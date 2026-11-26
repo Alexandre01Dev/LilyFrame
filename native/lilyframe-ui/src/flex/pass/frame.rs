@@ -165,6 +165,11 @@ fn turn(style: &Style) -> Style {
     turned.table.spacing_y = style.table.spacing_x;
     turned.contain_intrinsic_width = style.contain_intrinsic_height;
     turned.contain_intrinsic_height = style.contain_intrinsic_width;
+    // `overflow` is the inline axis's value in a frame, `overflow_y` the block axis's.
+    if let Some(vertical) = style.overflow_y {
+        turned.overflow = vertical;
+        turned.overflow_y = Some(style.overflow);
+    }
     turned
 }
 

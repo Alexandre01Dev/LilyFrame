@@ -10,7 +10,7 @@ use crate::computed::Computed;
 use crate::html::ElementId;
 use crate::node::{Node, NodeId};
 use crate::selector::{self, MatchState};
-use crate::ui::{UiDisplay, UiFloat, UiPosition, UiStyle};
+use crate::ui::{UiDisplay, UiPosition, UiStyle};
 use std::collections::{HashMap, HashSet};
 
 /// One change of state being applied: what it restyles, and what it found on the way.
@@ -661,10 +661,10 @@ impl Compilation {
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             // The canvas's images stay where the viewport put them (the root element's).
             let background = if self.moved_to_viewport.get(&old).is_some_and(|m| m.1) { &o.background } else { &f.background };
-            if o.image != f.image || o.background != *background || o.radii_percent != f.radii_percent || o.mask != f.mask {
-                let (image, background, radii, mask) = (f.image.clone(), background.clone(), f.radii_percent, f.mask.clone());
+            if o.image != f.image || o.background != *background || o.radii_percent != f.radii_percent || o.radii_y_percent != f.radii_y_percent || o.mask != f.mask {
+                let (image, background, radii, radii_y, mask) = (f.image.clone(), background.clone(), f.radii_percent, f.radii_y_percent, f.mask.clone());
                 let o = &mut self.tree[old];
-                (o.image, o.background, o.radii_percent, o.mask) = (image, background, radii, mask);
+                (o.image, o.background, o.radii_percent, o.radii_y_percent, o.mask) = (image, background, radii, radii_y, mask);
                 changed = true;
             }
             if self.tree[old].strut != self.tree[fresh].strut {
@@ -866,7 +866,7 @@ fn outer_kind(n: &Node) -> u32 {
     if s.position == UiPosition::Absolute || s.position == UiPosition::Fixed {
         return 1;
     }
-    if s.float != UiFloat::None {
+    if s.floats() {
         return 2;
     }
     match s.display {
@@ -946,7 +946,10 @@ pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
             || a.grid_row_start != b.grid_row_start
             || a.grid_row_end != b.grid_row_end
             || a.grid_column_start != b.grid_column_start
-            || a.grid_column_end != b.grid_column_end,
+            || a.grid_column_end != b.grid_column_end
+            || a.orphans != b.orphans
+            || a.widows != b.widows
+            || a.baseline_flags != b.baseline_flags,
     );
     bit(1, a.direction != b.direction);
     bit(2, a.wrap != b.wrap);
@@ -995,7 +998,8 @@ pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
             || a.text_flags != b.text_flags,
     );
     bit(29, a.border_rgba != b.border_rgba);
-    bit(30, a.radii != b.radii);
+    // The corners, both axes (document ABI 45: radii_y the vertical ones).
+    bit(30, a.radii != b.radii || a.radii_y != b.radii_y);
     bit(31, a.text_rgba != b.text_rgba);
     f
 }
@@ -1165,5 +1169,18 @@ mod tests {
         let d = UiStyle { width: UiLength::Calc(-20.0, 100.0), ..a };
         let e = UiStyle { width: UiLength::Calc(-20.0, 50.0), ..a };
         assert_eq!(changes(&d, &e), 1 << 16);
+    }
+
+    /// Document ABI 45: orphans, widows and the baseline flags under the display, the vertical radii under the radii,
+    /// the stacking-context marker under the background.
+    #[test]
+    fn abi45_members_are_patched_under_their_masks() {
+        use crate::ui::{UiBaselineFlags, UiCorners};
+        let a = UiStyle::initial();
+        assert_eq!(changes(&a, &UiStyle { orphans: 3, ..a }), FIELD_DISPLAY);
+        assert_eq!(changes(&a, &UiStyle { widows: 3, ..a }), FIELD_DISPLAY);
+        assert_eq!(changes(&a, &UiStyle { baseline_flags: UiBaselineFlags::IgnoresOverflow, ..a }), FIELD_DISPLAY);
+        assert_eq!(changes(&a, &UiStyle { radii_y: UiCorners::new(1.0, 0.0, 0.0, 0.0), ..a }), 1 << 30);
+        assert_eq!(changes(&a, &UiStyle { paint_flags: UiPaintFlags::StackingContext, ..a }), 1 << 11);
     }
 }

@@ -59,6 +59,8 @@ pub fn logical_to_physical(property: &str) -> &str {
         "-webkit-text-decoration" => "text-decoration",
         // Chromium's aliases of transforms, animations and transitions.
         "-webkit-transform" => "transform",
+        "-webkit-perspective" => "perspective",
+        "-webkit-transform-style" => "transform-style",
         "-webkit-transition" => "transition",
         "-webkit-transform-origin" => "transform-origin",
         "-webkit-animation" => "animation",

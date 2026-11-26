@@ -28,8 +28,10 @@
 //! event or path buffer is too small, no pointer state changes.
 
 use super::paint::{Layer, clamped, inner};
-use super::{Corners, NodeId, Rect, UiDocument, committed_node};
-use crate::flex::{Display, Overflow, Position};
+use super::{NodeId, Radii, Rect, UiDocument, committed_node};
+#[cfg(test)]
+use crate::flex::Overflow;
+use crate::flex::{Display, Position};
 use crate::layout::MAX_DEPTH;
 
 /// Pointers tracked at once (mouse, pens and touch contacts together).
@@ -174,46 +176,53 @@ pub(super) struct PointerState {
     pressed: [NodeId; DEPTH],
 }
 
-/// Whether `(x, y)` is in `rect` (half-open) and outside its rounded corners.
-fn contains_rounded(rect: Rect, radii: Corners, x: f64, y: f64) -> bool {
+/// Whether `(x, y)` is in `rect` (half-open) and outside its rounded corners, elliptical ones (document ABI 45) too.
+fn contains_rounded(rect: Rect, radii: Radii, x: f64, y: f64) -> bool {
     if !rect.contains(x, y) {
         return false;
     }
-    if radii.is_zero() {
+    if radii.is_square() {
         return true;
     }
-    let outside = |radius: f64, center_x: f64, center_y: f64, inside_x: bool, inside_y: bool| {
-        radius > 0.0
+    // Outside a corner's ellipse, centred `(rx, ry)` in from the corner, within its quarter of the box.
+    let outside = |rx: f64, ry: f64, center_x: f64, center_y: f64, inside_x: bool, inside_y: bool| {
+        rx > 0.0
+            && ry > 0.0
             && !inside_x
             && !inside_y
-            && (x - center_x).powi(2) + (y - center_y).powi(2) > radius * radius
+            && ((x - center_x) / rx).powi(2) + ((y - center_y) / ry).powi(2) > 1.0
     };
     let (left, top) = (rect.x, rect.y);
     let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    let (rx, ry) = (radii.x, radii.y);
     !(outside(
-        radii.top_left,
-        left + radii.top_left,
-        top + radii.top_left,
-        x >= left + radii.top_left,
-        y >= top + radii.top_left,
+        rx.top_left,
+        ry.top_left,
+        left + rx.top_left,
+        top + ry.top_left,
+        x >= left + rx.top_left,
+        y >= top + ry.top_left,
     ) || outside(
-        radii.top_right,
-        right - radii.top_right,
-        top + radii.top_right,
-        x < right - radii.top_right,
-        y >= top + radii.top_right,
+        rx.top_right,
+        ry.top_right,
+        right - rx.top_right,
+        top + ry.top_right,
+        x < right - rx.top_right,
+        y >= top + ry.top_right,
     ) || outside(
-        radii.bottom_right,
-        right - radii.bottom_right,
-        bottom - radii.bottom_right,
-        x < right - radii.bottom_right,
-        y < bottom - radii.bottom_right,
+        rx.bottom_right,
+        ry.bottom_right,
+        right - rx.bottom_right,
+        bottom - ry.bottom_right,
+        x < right - rx.bottom_right,
+        y < bottom - ry.bottom_right,
     ) || outside(
-        radii.bottom_left,
-        left + radii.bottom_left,
-        bottom - radii.bottom_left,
-        x >= left + radii.bottom_left,
-        y < bottom - radii.bottom_left,
+        rx.bottom_left,
+        ry.bottom_left,
+        left + rx.bottom_left,
+        bottom - ry.bottom_left,
+        x >= left + rx.bottom_left,
+        y < bottom - ry.bottom_left,
     ))
 }
 
@@ -873,10 +882,13 @@ impl Hit<'_> {
             return false;
         };
         let border = style.layout.border;
-        style.layout.overflow != Overflow::Visible
+        // On the axes it clips (one alone for `overflow-x: clip` beside `overflow-y: visible`).
+        let (clips_x, clips_y) = style.layout.clip_axes();
+        (clips_x || clips_y)
             && style.layout.display != Display::Contents
             && (node.first_child.is_some() || style.text.is_some() || style.content.is_some())
-            && !(rect.width - border.horizontal() > 0.0 && rect.height - border.vertical() > 0.0)
+            && !((!clips_x || rect.width - border.horizontal() > 0.0)
+                && (!clips_y || rect.height - border.vertical() > 0.0))
     }
 
     /// What is inside it can hold the point: it does not clip, or its clip holds the point.
@@ -885,13 +897,24 @@ impl Hit<'_> {
             return false;
         };
         // A `display: contents` node has no box to clip with.
-        if style.layout.overflow == Overflow::Visible || style.layout.display == Display::Contents {
+        let (clips_x, clips_y) = style.layout.clip_axes();
+        if !(clips_x || clips_y) || style.layout.display == Display::Contents {
             return true;
         }
         let Some(rect) = self.node(slot).and_then(|node| node.rect) else {
             return false;
         };
         let border = style.layout.border;
+        if !(clips_x && clips_y) {
+            // One axis alone: a band of the padding box's extent on that axis, endless on the other and without
+            // rounded corners (Blink: `LayoutBox::OverflowClipRect`, `ApplyVisibleOverflowToClipRect`; a rounded clip
+            // needs both axes, paint/paint_property_tree_builder.cc `NeedsInnerBorderRadiusClip`).
+            return if clips_x {
+                at.0 >= rect.x + border.left && at.0 < rect.x + rect.width - border.right
+            } else {
+                at.1 >= rect.y + border.top && at.1 < rect.y + rect.height - border.bottom
+            };
+        }
         let padding_box = Rect {
             x: rect.x + border.left,
             y: rect.y + border.top,
@@ -1162,18 +1185,18 @@ impl Hit<'_> {
 }
 
 /// A node's border-box radii, scaled to its box as the display list draws them.
-fn clamped_radii(document: &UiDocument, slot: u32, rect: Rect) -> Corners {
+fn clamped_radii(document: &UiDocument, slot: u32, rect: Rect) -> Radii {
     document
         .styles
         .get(slot as usize)
-        .map_or(Corners::default(), |style| {
+        .map_or(Radii::default(), |style| {
             let area = super::paint::PaintRect {
                 x: rect.x,
                 y: rect.y,
                 width: rect.width,
                 height: rect.height,
             };
-            clamped(style.radii, area)
+            clamped(style.border_radii(), area)
         })
 }
 

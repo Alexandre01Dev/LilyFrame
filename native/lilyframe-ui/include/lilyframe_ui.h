@@ -412,10 +412,54 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * middle of each gap between two columns that hold content: node the container, rect the rule, rgba its
  * colour, content its LF_UI_RULE_* style (the host draws it as one side of a border). Document ABIs 1 to
  * 43 are refused.
+ * Document ABI 45: lf_ui_style grows to 976 bytes (lf_ui_op 1160: semantics 1016 -> 1056, extras 1020
+ * -> 1060, math 1024 -> 1064, multicol 1088 -> 1128; lf_ui_paint_command 120). Elliptical corners:
+ * radii_y (944, under LF_UI_FIELD_RADII), the vertical radii, radii the horizontal ones (CSS
+ * border-radius: 10px / 20px); a corner's 0 in radii_y takes its horizontal radius, a circular corner as
+ * before (a square corner is 0 in radii). The display list gives both: radii_y at 104 of FILL, BORDER and
+ * PUSH_CLIP, a corner square when either of its radii is 0; a clip's are each horizontal radius less its
+ * side's border, each vertical one less its top's or bottom's (CSS Backgrounds 3 §5.2; before, each
+ * less the wider of the two), and hit-testing follows the ellipses. A clip's radii are not scaled to its
+ * padding box: one corner taking a whole side keeps a radius longer than that side less the border (a
+ * padding box 100 high, radii_y 102 at one corner): the clip is the ellipse cut by the box, and a host
+ * must not take a clip's radius to be at most its side (the audit of document ABI 45, F3). Under a
+ * transformation that flips an axis, radii are scaled by the axis's size: never negative. Under LF_UI_FIELD_DISPLAY: orphans and widows
+ * (936, 938; CSS Fragmentation 3 §3.3, 0 for their initial 2, larger values clamped to 65535 by the
+ * host), the fewest lines of a block container a column ends with before a break between its lines and
+ * starts with after one, when the columns can keep them (as Blink's block fragmentation: otherwise the
+ * break goes before the block, or violates them); and baseline_flags (940, LF_UI_BASELINE_*): where an
+ * inline-level box finds its baseline in its line. LF_UI_BASELINE_IGNORES_OVERFLOW keeps its own
+ * baseline (an inline-block's last line box's) whatever its overflow; LF_UI_BASELINE_EDGE_* is the edge
+ * of its box the baseline is synthesized from when it has none, or its overflow hides it (margin, the
+ * default, border or content). Blink's user agent style (@158) sets IGNORES_OVERFLOW | EDGE_CONTENT on
+ * buttons (<button>, input type=button, submit, reset), IGNORES_OVERFLOW | EDGE_BORDER on checkboxes and
+ * radios, IGNORES_OVERFLOW alone on file, text and date/time inputs and a select's inner box,
+ * EDGE_BORDER alone on range inputs; other boxes zero. paint_flags gains LF_UI_PAINT_FLAG_STACKING_CONTEXT
+ * (under LF_UI_FIELD_RGBA, paint and hit-testing only): the node is a stacking context for a reason the
+ * core does not see, painted as a transformed box is (at its z-index, 0 for auto): isolation: isolate, a
+ * mix-blend-mode other than normal, opacity below 1, a filter or backdrop-filter, a clip-path or a mask,
+ * contain: paint, layout, strict or content, will-change of a property that would make one. A sticky box
+ * is a stacking context too, as in Chromium.
+ * Document ABIs 1 to 44 are refused.
+ * Document ABI 46: lf_ui_box ends with the border box where it is drawn (drawn_x, drawn_y, drawn_width,
+ * drawn_height at offset 232; lf_ui_box 264 bytes): through the box's transformation and those of its
+ * ancestors, its scroll containers' offsets between them, as getBoundingClientRect and
+ * IntersectionObserver read it (x, y, width and height stay the box as laid out, its size untransformed:
+ * offsetWidth, ResizeObserver). Nothing else changes. Document ABIs 1 to 45 are refused.
+ * Document ABI 47: no member changes. It is 46 with the core's lot of ABI 45 as audited (its follow-ups: a
+ * clip's radii, orphans and widows in balanced columns, the stacking-context marker's hit tests, the flipped
+ * axis's radii), so that a host knows it has them. Document ABIs 1 to 46 are refused.
+ * Document ABI 48 (the core's lot of fields): no size changes; values in free bits and values of existing words, 0 keeping their
+ * meaning: text_align's bits 8 to 11 text-align-last (LF_UI_TEXT_ALIGN_LAST_*, read by the layout); overflow's bits 8
+ * to 11 overflow-y plus one (LF_UI_OVERFLOW_Y_SHIFT; visible beside hidden, scroll or auto is malformed);
+ * table_layout's bit 8 a collapsed track (LF_UI_TABLE_TRACK_COLLAPSED); LF_UI_ALIGN_SAFE on align_items,
+ * align_self, align_content, justify_content; justify_content and align_content 7 and 8 (baseline, last baseline);
+ * wrap's bits 16 to 31 flex-line-count; float_side's bits 8 to 31 initial-letter (LF_UI_INITIAL_LETTER_*). All but
+ * text-align-last are decoded and kept: the layouts read them as they land. Document ABIs 1 to 47 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 44u
+#define LF_UI_DOCUMENT_ABI_VERSION 48u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -621,6 +665,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_INLINE_MATH 21u         /* ABI 42: display: inline math, one unbreakable box in a line */
 #define LF_UI_TABLE_LAYOUT_AUTO 0u
 #define LF_UI_TABLE_LAYOUT_FIXED 1u
+/* table_layout's bit 8, on a table-row, a row group, a table-column or a column group only (malformed elsewhere):
+ * visibility: collapse, the track takes no room. Decoded and kept; the table layout does not read it yet. */
+#define LF_UI_TABLE_TRACK_COLLAPSED 0x100u
 #define LF_UI_BORDER_SEPARATE 0u
 #define LF_UI_BORDER_COLLAPSE 1u
 #define LF_UI_CAPTION_TOP 0u
@@ -657,6 +704,22 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_WRAP_WRAP 1u
 #define LF_UI_WRAP_WRAP_REVERSE 2u
 #define LF_UI_WRAP_BALANCE 3u      /* flex-wrap: balance (ABI 33) */
+/* Lot 48. LF_UI_ALIGN_SAFE, or-ed into align_items, align_self, align_content and justify_content: CSS safe (a box or
+ * a content that overflows is aligned to the start). LF_UI_JUSTIFY_BASELINE / _LAST_BASELINE for justify_content and
+ * LF_UI_ALIGN_CONTENT_BASELINE / _LAST_BASELINE for align_content: CSS baseline and last baseline content alignment.
+ * wrap's bits 16 to 31 are flex-line-count (0 as 1; bits 8 to 15 are zero). All decoded and kept: the layouts read
+ * the fallback alignments (start, end) and no line count until theirs land. */
+#define LF_UI_ALIGN_SAFE 0x100u
+/* Lot 48. float_side above its low byte: CSS initial-letter on an inline-level box (a ::first-letter's), its size in
+ * 64ths of a line in bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines
+ * of the size, raise is 1). With LF_UI_FLOAT_NONE only. Decoded and kept: no layout reads it yet. */
+#define LF_UI_INITIAL_LETTER_SIZE_SHIFT 8u
+#define LF_UI_INITIAL_LETTER_SINK_SHIFT 24u
+#define LF_UI_JUSTIFY_BASELINE 7u
+#define LF_UI_JUSTIFY_LAST_BASELINE 8u
+#define LF_UI_ALIGN_CONTENT_BASELINE 7u
+#define LF_UI_ALIGN_CONTENT_LAST_BASELINE 8u
+#define LF_UI_FLEX_LINE_COUNT_SHIFT 16u
 #define LF_UI_JUSTIFY_FLEX_START 0u
 #define LF_UI_JUSTIFY_FLEX_END 1u
 #define LF_UI_JUSTIFY_CENTER 2u
@@ -707,6 +770,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_OVERFLOW_SCROLL 2u
 #define LF_UI_OVERFLOW_AUTO 3u
 #define LF_UI_OVERFLOW_CLIP 4u
+/* overflow's low byte is overflow-x (LF_UI_OVERFLOW_*); its bits 8 to 11 are overflow-y plus one, 0 for the same
+ * value as overflow-x (every other bit is zero). The computed pair: visible and clip go only with each other
+ * (CSS Overflow 3: visible beside a scrolling value computes to auto, clip to hidden), another pair is malformed.
+ * The second axis is decoded and kept; the layout reads overflow-x for both until its per-axis layout lands. */
+#define LF_UI_OVERFLOW_Y_SHIFT 8u
 #define LF_UI_BOX_SIZING_CONTENT_BOX 0u
 #define LF_UI_BOX_SIZING_BORDER_BOX 1u
 #define LF_UI_LENGTH_AUTO 0u
@@ -732,6 +800,14 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_TEXT_ALIGN_END 1u
 #define LF_UI_TEXT_ALIGN_CENTER 2u
 #define LF_UI_TEXT_ALIGN_JUSTIFY 3u     /* every line but the last fills the width at its spaces */
+/* text_align's bits 8 to 11 are CSS text-align-last (its low byte is text-align; every other bit is zero):
+ * where a block's last line goes, and each line a forced break ends. Paint only, as text_align. */
+#define LF_UI_TEXT_ALIGN_LAST_SHIFT 8u
+#define LF_UI_TEXT_ALIGN_LAST_AUTO 0u    /* as text-align, but a justified block's last line at the start */
+#define LF_UI_TEXT_ALIGN_LAST_START 1u
+#define LF_UI_TEXT_ALIGN_LAST_END 2u
+#define LF_UI_TEXT_ALIGN_LAST_CENTER 3u
+#define LF_UI_TEXT_ALIGN_LAST_JUSTIFY 4u /* the last line fills the width too (one without a space: the start) */
 #define LF_UI_Z_INDEX_AUTO 0u           /* z_index zero */
 #define LF_UI_Z_INDEX_INTEGER 1u        /* z_index: a stacking context's layer (positioned boxes, flex items) */
 #define LF_UI_VERTICAL_ALIGN_BASELINE 0u    /* ABI 14: on the parent's baseline */
@@ -795,7 +871,8 @@ typedef struct lf_ui_edges {
     double bottom;          /* offset 24 */
 } lf_ui_edges;              /* size 32 */
 
-/* Corner radii of the border box, in points: circular, finite, 0..LF_UI_MAX_COORDINATE. */
+/* Four corner radii of the border box along one axis, in points: finite, 0..LF_UI_MAX_COORDINATE (the
+ * style's radii: the horizontal ones, a circular corner's; radii_y the vertical ones, document ABI 45). */
 typedef struct lf_ui_corners {
     double top_left;        /* offset 0 */
     double top_right;       /* offset 8 */
@@ -955,7 +1032,20 @@ typedef struct lf_ui_style {
     /* ABI 39, FIELD_CONTENT */
     uint32_t font_kerning;      /* offset 928: TEXT: LF_UI_FONT_KERNING_* */
     uint32_t text_flags;        /* offset 932: TEXT (document ABI 41): LF_UI_TEXT_FLAGS_* */
-} lf_ui_style;                  /* size 936 */
+    /* ABI 45, FIELD_DISPLAY */
+    uint16_t orphans;           /* offset 936: a block container's orphans, 0 for the initial 2 */
+    uint16_t widows;            /* offset 938: its widows, 0 for the initial 2 */
+    uint32_t baseline_flags;    /* offset 940: an inline-level box's LF_UI_BASELINE_* */
+    /* ABI 45, FIELD_RADII */
+    lf_ui_corners radii_y;      /* offset 944: elliptical corners' vertical radii; 0 takes radii's */
+} lf_ui_style;                  /* size 976 */
+
+/* lf_ui_style.baseline_flags (document ABI 45): IGNORES_OVERFLOW, or-ed with one edge (bits 1 and 2;
+ * both set is malformed). */
+#define LF_UI_BASELINE_IGNORES_OVERFLOW 1u
+#define LF_UI_BASELINE_EDGE_MARGIN 0u
+#define LF_UI_BASELINE_EDGE_BORDER 2u
+#define LF_UI_BASELINE_EDGE_CONTENT 4u
 
 /* CSS font-kerning (document ABI 39): the font's kerning pairs apply but with NONE. */
 #define LF_UI_FONT_KERNING_AUTO 0u
@@ -1068,11 +1158,11 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 1016: LF_UI_SEMANTIC_* mask */
-    uint32_t extras;        /* offset 1020: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
-    lf_ui_math math;        /* offset 1024: with LF_UI_EXTRA_MATH, else zero */
-    lf_ui_multicol multicol; /* offset 1088: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
-} lf_ui_op;                 /* size 1120 */
+    uint32_t semantics;     /* offset 1056 (1016 before document ABI 45): LF_UI_SEMANTIC_* mask */
+    uint32_t extras;        /* offset 1060: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
+    lf_ui_math math;        /* offset 1064: with LF_UI_EXTRA_MATH, else zero */
+    lf_ui_multicol multicol; /* offset 1128: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
+} lf_ui_op;                 /* size 1160 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -1379,8 +1469,8 @@ typedef struct lf_ui_box {
     lf_ui_node_id node;         /* offset 0 */
     uint32_t flags;             /* offset 16: LF_UI_BOX_* */
     uint32_t reserved;          /* offset 20: zero */
-    double x;                   /* offset 24: the border box where it is drawn (getBoundingClientRect): */
-    double y;                   /* offset 32:   as laid out, moved by its scroll containers' offsets */
+    double x;                   /* offset 24: the border box as laid out, moved by its scroll containers' */
+    double y;                   /* offset 32:   offsets (its size as laid out: offsetWidth, ResizeObserver) */
     double width;               /* offset 40 */
     double height;              /* offset 48 */
     lf_ui_edges margin;         /* offset 56: used margins, physical (auto ones as distributed) */
@@ -1397,7 +1487,12 @@ typedef struct lf_ui_box {
                                   * the root and a fixed box (a host maps the root to body as it needs) */
     double offset_x;            /* offset 216: its border box from the offset parent's padding edge, as */
     double offset_y;            /* offset 224:   laid out (no scroll offset counts); from the origin without one */
-} lf_ui_box;                    /* size 232 */
+    double drawn_x;             /* offset 232 (document ABI 46): the border box where it is drawn */
+    double drawn_y;             /* offset 240:   (getBoundingClientRect, IntersectionObserver): through its */
+    double drawn_width;         /* offset 248:   own and its ancestors' transformations, the scroll offsets */
+    double drawn_height;        /* offset 256:   between them (the bounds of its corners); x, y, width and
+                                 *   height when nothing transforms it; within +-1e18 */
+} lf_ui_box;                    /* size 264 */
 
 /* One box per node; box_capacity must be at least node_count. Buffer and status rules as for
  * hit-testing. */
@@ -1592,10 +1687,12 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
  * For each box:
  *   FILL its border box with rgba when rgba's alpha is nonzero and the box is not empty;
  *   BORDER when a border width is positive and border_rgba visible: the band between the border box
- *     and the box moved in by border (left, top, right, bottom), outer corners rounded by radii, the
- *     inner curves following from them as in CSS (a cell of a table whose borders collapse: its box
- *     grown by half its border on each side, the border centred on its edges);
- *   PUSH_CLIP its padding box (radii: each corner less the wider adjacent border) when its overflow
+ *     and the box moved in by border (left, top, right, bottom), outer corners rounded by radii and
+ *     radii_y (elliptical, document ABI 45), the inner curves following from them as in CSS (a cell of a
+ *     table whose borders collapse: its box grown by half its border on each side, the border centred on
+ *     its edges);
+ *   PUSH_CLIP its padding box (radii: each horizontal radius less its side's border, radii_y each
+ *     vertical one less its top's or bottom's) when its overflow
  *     is not VISIBLE and it has children or content; everything up to the matching POP_CLIP is clipped
  *     to it, within the clips already pushed. An empty padding box hides everything inside, which is
  *     then not written (nor the clip);
@@ -1622,6 +1719,7 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
 #define LF_UI_PAINT_COLUMN_RULE 10u    /* ABI 44: rect the rule, rgba, content its LF_UI_RULE_* style */
 /* lf_ui_style.paint_flags (document ABI 43, under LF_UI_FIELD_RGBA) */
 #define LF_UI_PAINT_FLAG_OUTLINE (1u << 0)
+#define LF_UI_PAINT_FLAG_STACKING_CONTEXT (1u << 1) /* ABI 45: a stacking context the core does not see */
 
 typedef struct lf_ui_paint_rect {
     float x;                /* offset 0 */
@@ -1661,7 +1759,8 @@ typedef struct lf_ui_paint_command {
     float font_size;            /* offset 92: TEXT */
     float baseline;             /* offset 96: TEXT: absolute y */
     uint32_t reserved;          /* offset 100: zero */
-} lf_ui_paint_command;          /* size 104 */
+    lf_ui_paint_corners radii_y; /* offset 104: FILL, BORDER, PUSH_CLIP: the vertical radii (ABI 45) */
+} lf_ui_paint_command;          /* size 120 */
 
 typedef struct lf_ui_paint_glyph {
     uint32_t codepoint;     /* offset 0: a Unicode scalar value */

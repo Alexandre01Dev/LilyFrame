@@ -16,6 +16,7 @@ use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overla
 use crate::flex::Direction;
 use crate::flex::{MATH_PARAMS, MathKind, MathStyle, math_flags};
 use crate::flex::Multicol;
+use crate::flex::{BaselineEdge, InlineBaseline};
 use crate::flex::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
@@ -30,7 +31,7 @@ use crate::retained::{
     access, cursor, extras, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{
-    FontKerning, LineHeight, OverflowWrap, TextAlign, TextIndent, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
+    FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextIndent, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
     WordBreak,
 };
 
@@ -139,7 +140,25 @@ pub use pointer::{
 /// by an INSERT or a PATCH with `LF_UI_EXTRA_MULTICOL` (zero otherwise): a container's `column-count`, `column-width`,
 /// `column-fill` and rule, a child's `column-span`, `break-inside` and breaks (`flex::Multicol`); the display list
 /// gains `LF_UI_PAINT_COLUMN_RULE` (10). The style is unchanged (936 bytes).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 44;
+/// Version 45: a block container's CSS Fragmentation 3 `orphans` and `widows` (936 and 938, `u16`, 0 for their
+/// initial 2: the fewest of its lines the columns leave before a break between them and carry after it) and
+/// `baseline_flags` (940, `LF_UI_BASELINE_*`: an inline-level box's baseline whatever its overflow, and the edge one is
+/// synthesized from without one, as the user agent's style of Blink's buttons sets them), under
+/// `LF_UI_FIELD_DISPLAY`; `radii_y` (944, the vertical radii of elliptical corners, under `LF_UI_FIELD_RADII`: a
+/// corner's 0 takes its horizontal radius), `lf_ui_style` 976 bytes, `lf_ui_op` 1160 (`semantics` 1056, `extras`
+/// 1060, `math` 1064, `multicol` 1128); the paint command's `radii_y` (104, `lf_ui_paint_command` 120 bytes), a
+/// clip's radii each less its own side's border. `paint_flags` gains `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (2, under
+/// `LF_UI_FIELD_RGBA`): the node is a stacking context the core does not see (`isolation`, opacity, a filter...); and
+/// a sticky box is one.
+/// Version 46: `lf_ui_box` ends with the border box where it is drawn (`drawn_*` at 232, `lf_ui_box` 264 bytes),
+/// through the box's and its ancestors' transformations (`NodeBoxes::drawn_box`); its `x`..`height` stay the box as
+/// laid out with the scroll offsets.
+/// Version 47: no member changes; 46 with the core's lot of ABI 45 as audited (`lily/core-abi45` ad6c5dc: a clip's
+/// radii, orphans and widows in balanced columns, the stacking-context marker's hit tests, a flipped axis's radii).
+/// Version 48: the core's lot of fields (`lily/core-text-align-last` 254c70d): text-align-last, overflow-y, collapsed
+/// table tracks, `safe` alignment, content baselines, `flex-line-count`, `initial-letter`, in free bits and values of
+/// existing words; no size changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 48;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [
@@ -258,6 +277,8 @@ const GRID_LINE_SPAN: u32 = 2;
 /// `LF_UI_TABLE_LAYOUT_*`, `LF_UI_BORDER_*` and `LF_UI_CAPTION_*`.
 const TABLE_LAYOUT_AUTO: u32 = 0;
 const TABLE_LAYOUT_FIXED: u32 = 1;
+/// `LF_UI_TABLE_TRACK_COLLAPSED`: `table_layout`'s bit 8.
+const TABLE_TRACK_COLLAPSED: u32 = 1 << 8;
 const BORDER_SEPARATE: u32 = 0;
 const BORDER_COLLAPSE: u32 = 1;
 const CAPTION_TOP: u32 = 0;
@@ -321,6 +342,16 @@ const TEXT_ALIGN_START: u32 = 0;
 const TEXT_ALIGN_END: u32 = 1;
 const TEXT_ALIGN_CENTER: u32 = 2;
 const TEXT_ALIGN_JUSTIFY: u32 = 3;
+/// `text_align`: its low byte is `text-align`, its bits 8 to 11 `text-align-last` (`LF_UI_TEXT_ALIGN_LAST_*`).
+const TEXT_ALIGN_LAST_SHIFT: u32 = 8;
+const TEXT_ALIGN_MASK: u32 = 0xff;
+const TEXT_ALIGN_LASTS: [TextAlignLast; 5] = [
+    TextAlignLast::Auto,
+    TextAlignLast::Start,
+    TextAlignLast::End,
+    TextAlignLast::Center,
+    TextAlignLast::Justify,
+];
 
 /// `LF_UI_Z_INDEX_*`: whether `z_index` is `auto` or an integer.
 const Z_INDEX_AUTO: u32 = 0;
@@ -401,6 +432,47 @@ const PAINT_OUTLINE: u32 = 9;
 const PAINT_COLUMN_RULE: u32 = 10;
 /// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags`: the node has an outline.
 pub(crate) const PAINT_FLAG_OUTLINE: u32 = 1;
+/// `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (document ABI 45): the node is a stacking context for a reason the core does
+/// not see (`retained::Style::stacking_context`).
+pub(crate) const PAINT_FLAG_STACKING_CONTEXT: u32 = 2;
+/// The style's `baseline_flags` (document ABI 45, `flex::InlineBaseline`): `LF_UI_BASELINE_IGNORES_OVERFLOW`, and in
+/// bits 1 and 2 `LF_UI_BASELINE_EDGE_*` (margin 0, border, content; 3 is malformed).
+pub(crate) const BASELINE_IGNORES_OVERFLOW: u32 = 1;
+pub(crate) const BASELINE_EDGE_BORDER: u32 = 2;
+pub(crate) const BASELINE_EDGE_CONTENT: u32 = 4;
+const BASELINE_EDGE: u32 = BASELINE_EDGE_BORDER | BASELINE_EDGE_CONTENT;
+
+/// How an inline-level box finds its baseline, from the style's `baseline_flags`: known bits and a known edge.
+fn inline_baseline(flags: u32) -> Option<InlineBaseline> {
+    if flags & !(BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE) != 0 {
+        return None;
+    }
+    let edge = match flags & BASELINE_EDGE {
+        0 => BaselineEdge::Margin,
+        BASELINE_EDGE_BORDER => BaselineEdge::Border,
+        BASELINE_EDGE_CONTENT => BaselineEdge::Content,
+        _ => return None,
+    };
+    Some(InlineBaseline {
+        ignores_overflow: flags & BASELINE_IGNORES_OVERFLOW != 0,
+        edge,
+    })
+}
+
+/// The style's `baseline_flags` for `baseline`, the inverse of [`inline_baseline`].
+fn baseline_flags(baseline: InlineBaseline) -> u32 {
+    u32::from(baseline.ignores_overflow)
+        | match baseline.edge {
+            BaselineEdge::Margin => 0,
+            BaselineEdge::Border => BASELINE_EDGE_BORDER,
+            BaselineEdge::Content => BASELINE_EDGE_CONTENT,
+        }
+}
+
+/// `orphans` or `widows` from the style: 0 is the initial 2.
+fn lines_kept(raw: u16) -> u16 {
+    if raw == 0 { 2 } else { raw }
+}
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -593,6 +665,14 @@ pub struct RawStyle {
     /// 41: `overflow-wrap` and `word-break`), under `LF_UI_FIELD_CONTENT`.
     pub font_kerning: u32,
     pub text_flags: u32,
+    /// A block container's `orphans` and `widows` (0 for their initial 2) and how an inline-level box finds its
+    /// baseline (`LF_UI_BASELINE_*`), under `LF_UI_FIELD_DISPLAY` (document ABI 45).
+    pub orphans: u16,
+    pub widows: u16,
+    pub baseline_flags: u32,
+    /// The vertical radii of elliptical corners, under `LF_UI_FIELD_RADII` (document ABI 45): a corner's 0 takes its
+    /// horizontal radius (`radii`).
+    pub radii_y: RawCorners,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -653,6 +733,8 @@ pub struct RawPaintCommand {
     pub font_size: f32,
     pub baseline: f32,
     pub reserved: u32,
+    /// FILL, BORDER, PUSH_CLIP: the corners' vertical radii (document ABI 45; `radii` the horizontal ones).
+    pub radii_y: RawPaintCorners,
 }
 
 /// `lf_ui_paint_glyph`: a character drawn with its origin at (x, its line's baseline).
@@ -838,7 +920,6 @@ const _: () = {
     assert!(std::mem::offset_of!(RawStyle, radii) == 464);
     assert!(std::mem::offset_of!(RawStyle, font) == 496);
     assert!(std::mem::offset_of!(RawStyle, font_size) == 512);
-    assert!(size_of::<RawPaintCommand>() == 104);
     assert!(std::mem::offset_of!(RawPaintCommand, rect) == 24);
     assert!(std::mem::offset_of!(RawPaintCommand, content) == 72);
     assert!(std::mem::offset_of!(RawPaintCommand, baseline) == 96);
@@ -854,16 +935,22 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 1120);
-    assert!(std::mem::offset_of!(RawOperation, multicol) == 1088);
+    assert!(size_of::<RawOperation>() == 1160);
+    assert!(std::mem::offset_of!(RawOperation, multicol) == 1128);
     assert!(size_of::<RawMulticol>() == 32);
     assert!(std::mem::offset_of!(RawMulticol, column_width) == 8);
     assert!(std::mem::offset_of!(RawMulticol, rule_style) == 28);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 1016);
-    assert!(std::mem::offset_of!(RawOperation, extras) == 1020);
-    assert!(std::mem::offset_of!(RawOperation, math) == 1024);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 1056);
+    assert!(std::mem::offset_of!(RawOperation, extras) == 1060);
+    assert!(std::mem::offset_of!(RawOperation, math) == 1064);
     assert!(size_of::<RawMath>() == 64);
-    assert!(size_of::<RawStyle>() == 936);
+    assert!(size_of::<RawStyle>() == 976);
+    assert!(std::mem::offset_of!(RawStyle, radii_y) == 944);
+    assert!(size_of::<RawPaintCommand>() == 120);
+    assert!(std::mem::offset_of!(RawPaintCommand, radii_y) == 104);
+    assert!(std::mem::offset_of!(RawStyle, orphans) == 936);
+    assert!(std::mem::offset_of!(RawStyle, widows) == 938);
+    assert!(std::mem::offset_of!(RawStyle, baseline_flags) == 940);
     assert!(std::mem::offset_of!(RawStyle, transform) == 824);
     assert!(std::mem::offset_of!(RawStyle, text_indent) == 904);
     assert!(std::mem::offset_of!(RawStyle, word_spacing) == 920);
@@ -1415,7 +1502,8 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             rgba,
             node: raw_id(Some(node)),
             rect: rect(area),
-            radii: paint_corners(radii),
+            radii: paint_corners(radii.x),
+            radii_y: paint_corners(radii.y),
             ..RawPaintCommand::default()
         },
         PaintCommand::Border {
@@ -1429,7 +1517,8 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             rgba,
             node: raw_id(Some(node)),
             rect: rect(area),
-            radii: paint_corners(radii),
+            radii: paint_corners(radii.x),
+            radii_y: paint_corners(radii.y),
             border: RawPaintEdges {
                 left: paint_float(widths.left),
                 top: paint_float(widths.top),
@@ -1478,7 +1567,8 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             kind: PAINT_PUSH_CLIP,
             node: raw_id(Some(node)),
             rect: rect(area),
-            radii: paint_corners(radii),
+            radii: paint_corners(radii.x),
+            radii_y: paint_corners(radii.y),
             ..RawPaintCommand::default()
         },
         PaintCommand::PopClip { node } => RawPaintCommand {
@@ -1841,6 +1931,20 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         {
             (layout.display, layout.inline) = display(raw.display)?;
             layout.table = table(raw)?;
+            // A collapsed track is a row, a row group, a column or a column group.
+            if layout.table.track_collapsed
+                && !matches!(
+                    layout.display,
+                    Display::TableRow
+                        | Display::TableRowGroup
+                        | Display::TableHeaderGroup
+                        | Display::TableFooterGroup
+                        | Display::TableColumn
+                        | Display::TableColumnGroup
+                )
+            {
+                return None;
+            }
             (layout.grid, style.grid) = grid(raw)?;
             layout.writing_mode = tag(raw.writing_mode, &WRITING_MODES)?;
             layout.text_direction = tag(raw.text_direction, &[Direction::Ltr, Direction::Rtl])?;
@@ -1848,6 +1952,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.contain_intrinsic_width = intrinsic_size(&raw.contain_intrinsic_width)?;
             layout.contain_intrinsic_height = intrinsic_size(&raw.contain_intrinsic_height)?;
             layout.line_clamp = raw.line_clamp;
+            layout.orphans = lines_kept(raw.orphans);
+            layout.widows = lines_kept(raw.widows);
+            layout.inline_baseline = inline_baseline(raw.baseline_flags)?;
         },
         raw.display == 0
             && raw.writing_mode == 0
@@ -1856,6 +1963,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && zero_length(&raw.contain_intrinsic_width)
             && zero_length(&raw.contain_intrinsic_height)
             && raw.line_clamp == 0
+            && raw.orphans == 0
+            && raw.widows == 0
+            && raw.baseline_flags == 0
             && raw.table_layout == 0
             && raw.border_collapse == 0
             && raw.border_spacing_x.to_bits() == 0
@@ -1870,16 +1980,28 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         layout.direction = direction(raw.direction)?,
         raw.direction == 0
     );
-    field!(fields::WRAP, layout.wrap = wrap(raw.wrap)?, raw.wrap == 0);
+    field!(
+        fields::WRAP,
+        {
+            // The low byte is `flex-wrap`; bits 16 to 31, `flex-line-count` (0 as 1); bits 8 to 15 are zero.
+            layout.wrap = wrap(raw.wrap & 0xffff)?;
+            layout.flex_line_count = (raw.wrap >> 16) as u16;
+        },
+        raw.wrap == 0
+    );
     field!(
         fields::JUSTIFY_CONTENT,
-        layout.justify_content = justify(raw.justify_content)?,
+        {
+            layout.justify_content = justify(raw.justify_content & !ALIGN_SAFE)?;
+            layout.justify_content_safe = raw.justify_content & ALIGN_SAFE != 0;
+        },
         raw.justify_content == 0
     );
     field!(
         fields::ALIGN_ITEMS,
         {
-            layout.align_items = align(raw.align_items)?;
+            layout.align_items = align(raw.align_items & !ALIGN_SAFE)?;
+            layout.align_items_safe = raw.align_items & ALIGN_SAFE != 0;
             layout.justify_items = justification(raw.justify_items)?;
         },
         raw.align_items == 0 && raw.justify_items == 0
@@ -1887,7 +2009,8 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     field!(
         fields::ALIGN_SELF,
         {
-            layout.align_self = align(raw.align_self)?;
+            layout.align_self = align(raw.align_self & !ALIGN_SAFE)?;
+            layout.align_self_safe = raw.align_self & ALIGN_SAFE != 0;
             layout.justify_self = justification(raw.justify_self)?;
             layout.vertical_align = vertical_align(raw.vertical_align, raw.vertical_align_value)?;
         },
@@ -1898,14 +2021,26 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::ALIGN_CONTENT,
-        layout.align_content = align_content(raw.align_content)?,
+        {
+            layout.align_content = align_content(raw.align_content & !ALIGN_SAFE)?;
+            layout.align_content_safe = raw.align_content & ALIGN_SAFE != 0;
+        },
         raw.align_content == 0
     );
     field!(
         fields::POSITION,
         {
             layout.position = position(raw.position)?;
-            layout.float = tag(raw.float_side, &[Float::None, Float::Left, Float::Right])?;
+            layout.float = tag(raw.float_side & 0xff, &[Float::None, Float::Left, Float::Right])?;
+            // Bits 8 to 23: `initial-letter`'s size in 64ths of a line, 0 for none; bits 24 to 31: its sink. A size
+            // under a line, a size without a sink or a sink without a size, or a float too, is malformed.
+            layout.initial_letter = match ((raw.float_side >> 8) as u16, (raw.float_side >> 24) as u8) {
+                (0, 0) => None,
+                (size_64ths, sink) if size_64ths >= 64 && sink >= 1 && layout.float == Float::None => {
+                    Some(crate::flex::InitialLetter { size_64ths, sink })
+                }
+                _ => return None,
+            };
             layout.clear = tag(
                 raw.clear,
                 &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
@@ -1927,7 +2062,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     field!(
         fields::OVERFLOW,
         {
-            layout.overflow = overflow(raw.overflow)?;
+            (layout.overflow, layout.overflow_y) = overflow_axes(raw.overflow)?;
             layout.scrollbar_width = raw.scrollbar_width;
         },
         raw.overflow == 0 && raw.scrollbar_width.to_bits() == 0
@@ -1942,7 +2077,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         fields::RGBA,
         {
             style.rgba = raw.rgba;
-            style.outline = paint_flags(raw.paint_flags)?;
+            (style.outline, style.stacking_context) = paint_flags(raw.paint_flags)?;
         },
         raw.rgba == 0 && raw.paint_flags == 0
     );
@@ -2062,13 +2197,15 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             letter_spacing: raw.letter_spacing,
             word_spacing: raw.word_spacing,
             white_space: tag(raw.white_space, &WHITE_SPACES)?,
-            align: match raw.text_align {
+            align: match raw.text_align & TEXT_ALIGN_MASK {
                 TEXT_ALIGN_START => TextAlign::Start,
                 TEXT_ALIGN_END => TextAlign::End,
                 TEXT_ALIGN_CENTER => TextAlign::Center,
                 TEXT_ALIGN_JUSTIFY => TextAlign::Justify,
                 _ => return None,
             },
+            // Bits 8 to 11; a bit above them, or a value past the last one, is refused.
+            align_last: *TEXT_ALIGN_LASTS.get((raw.text_align >> TEXT_ALIGN_LAST_SHIFT) as usize)?,
             indent: text_indent(&raw.text_indent)?,
             kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
             wrap: text_wrap(raw.text_flags)?,
@@ -2118,22 +2255,19 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         style.border_rgba = raw.border_rgba,
         raw.border_rgba == 0
     );
+    let corners = |raw: &RawCorners| Corners {
+        top_left: raw.top_left,
+        top_right: raw.top_right,
+        bottom_right: raw.bottom_right,
+        bottom_left: raw.bottom_left,
+    };
+    let zero = |raw: &RawCorners| {
+        [raw.top_left, raw.top_right, raw.bottom_right, raw.bottom_left].iter().all(|value| value.to_bits() == 0)
+    };
     field!(
         fields::RADII,
-        style.radii = Corners {
-            top_left: raw.radii.top_left,
-            top_right: raw.radii.top_right,
-            bottom_right: raw.radii.bottom_right,
-            bottom_left: raw.radii.bottom_left,
-        },
-        [
-            raw.radii.top_left,
-            raw.radii.top_right,
-            raw.radii.bottom_right,
-            raw.radii.bottom_left
-        ]
-        .iter()
-        .all(|value| value.to_bits() == 0)
+        (style.radii, style.radii_y) = (corners(&raw.radii), corners(&raw.radii_y)),
+        zero(&raw.radii) && zero(&raw.radii_y)
     );
     field!(
         fields::TEXT_RGBA,
@@ -2336,7 +2470,8 @@ fn table(raw: &RawStyle) -> Option<TableStyle> {
     };
     (raw.column_span <= MAX_COLUMN_SPAN && raw.row_span <= MAX_ROW_SPAN).then_some(())?;
     Some(TableStyle {
-        fixed: flag(raw.table_layout, TABLE_LAYOUT_AUTO, TABLE_LAYOUT_FIXED)?,
+        fixed: flag(raw.table_layout & !TABLE_TRACK_COLLAPSED, TABLE_LAYOUT_AUTO, TABLE_LAYOUT_FIXED)?,
+        track_collapsed: raw.table_layout & TABLE_TRACK_COLLAPSED != 0,
         collapse: flag(raw.border_collapse, BORDER_SEPARATE, BORDER_COLLAPSE)?,
         spacing_x: raw.border_spacing_x,
         spacing_y: raw.border_spacing_y,
@@ -2483,19 +2618,36 @@ fn wrap(value: u32) -> Option<FlexWrap> {
     )
 }
 
+/// `LF_UI_ALIGN_SAFE`: or-ed into `align_items`, `align_self`, `align_content` and `justify_content` (lot 48), the
+/// bit of `LF_UI_JUSTIFY_SELF_SAFE`.
+const ALIGN_SAFE: u32 = 0x100;
+
+const JUSTIFY_CONTENTS: [JustifyContent; 9] = [
+    JustifyContent::FlexStart,
+    JustifyContent::FlexEnd,
+    JustifyContent::Center,
+    JustifyContent::SpaceBetween,
+    JustifyContent::SpaceAround,
+    JustifyContent::SpaceEvenly,
+    JustifyContent::Stretch,
+    JustifyContent::Baseline,
+    JustifyContent::LastBaseline,
+];
+
+const ALIGN_CONTENTS: [AlignContent; 9] = [
+    AlignContent::FlexStart,
+    AlignContent::FlexEnd,
+    AlignContent::Center,
+    AlignContent::Stretch,
+    AlignContent::SpaceBetween,
+    AlignContent::SpaceAround,
+    AlignContent::SpaceEvenly,
+    AlignContent::Baseline,
+    AlignContent::LastBaseline,
+];
+
 fn justify(value: u32) -> Option<JustifyContent> {
-    tag(
-        value,
-        &[
-            JustifyContent::FlexStart,
-            JustifyContent::FlexEnd,
-            JustifyContent::Center,
-            JustifyContent::SpaceBetween,
-            JustifyContent::SpaceAround,
-            JustifyContent::SpaceEvenly,
-            JustifyContent::Stretch,
-        ],
-    )
+    tag(value, &JUSTIFY_CONTENTS)
 }
 
 fn align(value: u32) -> Option<Align> {
@@ -2515,18 +2667,7 @@ fn align(value: u32) -> Option<Align> {
 }
 
 fn align_content(value: u32) -> Option<AlignContent> {
-    tag(
-        value,
-        &[
-            AlignContent::FlexStart,
-            AlignContent::FlexEnd,
-            AlignContent::Center,
-            AlignContent::Stretch,
-            AlignContent::SpaceBetween,
-            AlignContent::SpaceAround,
-            AlignContent::SpaceEvenly,
-        ],
-    )
+    tag(value, &ALIGN_CONTENTS)
 }
 
 fn position(value: u32) -> Option<Position> {
@@ -2540,6 +2681,23 @@ fn position(value: u32) -> Option<Position> {
             Position::Sticky,
         ],
     )
+}
+
+/// `overflow`: its low byte is `overflow-x`; its bits 8 to 11 are `overflow-y` plus one, 0 for the same value. The
+/// pair is the computed one (Blink 158: `StyleAdjuster::AdjustOverflow`, core/css/resolver/style_adjuster.cc, with
+/// `SingleAxisScrollContainers` stable): `visible` beside `hidden`, `scroll` or `auto` computes to `auto`, so that
+/// pair is malformed; `clip` beside them stays `clip` (a container that scrolls along one axis only). A bit above
+/// bit 11 is malformed.
+fn overflow_axes(word: u32) -> Option<(Overflow, Option<Overflow>)> {
+    let x = overflow(word & 0xff)?;
+    let y = match word >> 8 {
+        0 => return Some((x, None)),
+        above => overflow(above - 1)?,
+    };
+    let scrolls = |axis: Overflow| !matches!(axis, Overflow::Visible | Overflow::Clip);
+    let visible_beside_scrolling =
+        (x == Overflow::Visible && scrolls(y)) || (y == Overflow::Visible && scrolls(x));
+    (!visible_beside_scrolling).then_some((x, (y != x).then_some(y)))
 }
 
 fn overflow(value: u32) -> Option<Overflow> {
@@ -2809,19 +2967,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 FlexWrap::WrapReverse,
                 FlexWrap::Balance,
             ],
-        ),
-        justify_content: index(
-            layout.justify_content,
-            &[
-                JustifyContent::FlexStart,
-                JustifyContent::FlexEnd,
-                JustifyContent::Center,
-                JustifyContent::SpaceBetween,
-                JustifyContent::SpaceAround,
-                JustifyContent::SpaceEvenly,
-                JustifyContent::Stretch,
-            ],
-        ),
+        ) | u32::from(layout.flex_line_count) << 16,
+        justify_content: index(layout.justify_content, &JUSTIFY_CONTENTS) | if layout.justify_content_safe { ALIGN_SAFE } else { 0 },
         align_items: index(
             layout.align_items,
             &[
@@ -2832,8 +2979,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Align::Stretch,
                 Align::Baseline,
                 Align::Normal,
+                Align::LastBaseline,
             ],
-        ),
+        ) | if layout.align_items_safe { ALIGN_SAFE } else { 0 },
         align_self: index(
             layout.align_self,
             &[
@@ -2844,20 +2992,10 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Align::Stretch,
                 Align::Baseline,
                 Align::Normal,
+                Align::LastBaseline,
             ],
-        ),
-        align_content: index(
-            layout.align_content,
-            &[
-                AlignContent::FlexStart,
-                AlignContent::FlexEnd,
-                AlignContent::Center,
-                AlignContent::Stretch,
-                AlignContent::SpaceBetween,
-                AlignContent::SpaceAround,
-                AlignContent::SpaceEvenly,
-            ],
-        ),
+        ) | if layout.align_self_safe { ALIGN_SAFE } else { 0 },
+        align_content: index(layout.align_content, &ALIGN_CONTENTS) | if layout.align_content_safe { ALIGN_SAFE } else { 0 },
         position: index(
             layout.position,
             &[
@@ -2868,16 +3006,17 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Position::Sticky,
             ],
         ),
-        overflow: index(
-            layout.overflow,
-            &[
+        overflow: {
+            let axes = [
                 Overflow::Visible,
                 Overflow::Hidden,
                 Overflow::Scroll,
                 Overflow::Auto,
                 Overflow::Clip,
-            ],
-        ),
+            ];
+            index(layout.overflow, &axes)
+                | layout.overflow_y.filter(|y| *y != layout.overflow).map_or(0, |y| (index(y, &axes) + 1) << 8)
+        },
         box_sizing: index(
             layout.box_sizing,
             &[BoxSizing::ContentBox, BoxSizing::BorderBox],
@@ -2926,6 +3065,12 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             bottom_right: style.radii.bottom_right,
             bottom_left: style.radii.bottom_left,
         },
+        radii_y: RawCorners {
+            top_left: style.radii_y.top_left,
+            top_right: style.radii_y.top_right,
+            bottom_right: style.radii_y.bottom_right,
+            bottom_left: style.radii_y.bottom_left,
+        },
         font: text.map_or(0, |(font, _)| font),
         text_offset: style.text.map_or(0, |text| text.start),
         text_length: style.text.map_or(0, |text| text.length),
@@ -2950,11 +3095,14 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 .position(|entry| *entry == text.white_space)
                 .unwrap() as u32
         }),
-        text_align: text.map_or(0, |(_, text)| match text.align {
-            TextAlign::Start => TEXT_ALIGN_START,
-            TextAlign::End => TEXT_ALIGN_END,
-            TextAlign::Center => TEXT_ALIGN_CENTER,
-            TextAlign::Justify => TEXT_ALIGN_JUSTIFY,
+        text_align: text.map_or(0, |(_, text)| {
+            (match text.align {
+                TextAlign::Start => TEXT_ALIGN_START,
+                TextAlign::End => TEXT_ALIGN_END,
+                TextAlign::Center => TEXT_ALIGN_CENTER,
+                TextAlign::Justify => TEXT_ALIGN_JUSTIFY,
+            }) | (TEXT_ALIGN_LASTS.iter().position(|last| *last == text.align_last).unwrap() as u32)
+                << TEXT_ALIGN_LAST_SHIFT
         }),
         line_height_unit: text.map_or(0, |(_, text)| match text.line_height {
             LineHeight::Normal => LINE_HEIGHT_NORMAL,
@@ -2980,7 +3128,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             TABLE_LAYOUT_FIXED
         } else {
             TABLE_LAYOUT_AUTO
-        },
+        } | if layout.table.track_collapsed { TABLE_TRACK_COLLAPSED } else { 0 },
         border_collapse: if layout.table.collapse {
             BORDER_COLLAPSE
         } else {
@@ -3015,7 +3163,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         } else {
             0
         },
-        paint_flags: if style.outline { PAINT_FLAG_OUTLINE } else { 0 },
+        paint_flags: if style.outline { PAINT_FLAG_OUTLINE } else { 0 }
+            | if style.stacking_context { PAINT_FLAG_STACKING_CONTEXT } else { 0 },
         grid_row_start: raw_grid_line(layout.grid.row_start, grid_parts[grid_part::ROW_START]),
         grid_row_end: raw_grid_line(layout.grid.row_end, grid_parts[grid_part::ROW_END]),
         grid_column_start: raw_grid_line(
@@ -3029,7 +3178,10 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         pointer: style.pointer,
         margin_trim: u32::from(layout.margin_trim),
         writing_mode: index(layout.writing_mode, &WRITING_MODES),
-        float_side: index(layout.float, &[Float::None, Float::Left, Float::Right]),
+        float_side: index(layout.float, &[Float::None, Float::Left, Float::Right])
+            | layout
+                .initial_letter
+                .map_or(0, |letter| u32::from(letter.size_64ths) << 8 | u32::from(letter.sink) << 24),
         clear: index(
             layout.clear,
             &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
@@ -3063,6 +3215,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             FontKerning::None => 2,
         }),
         text_flags: text.map_or(0, |(_, text)| text_flags(text.wrap, text.bidi)),
+        orphans: if layout.orphans == 2 { 0 } else { layout.orphans },
+        widows: if layout.widows == 2 { 0 } else { layout.widows },
+        baseline_flags: baseline_flags(layout.inline_baseline),
     }
 }
 
@@ -3091,9 +3246,11 @@ fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
     Some(Some(transform))
 }
 
-/// `LF_UI_PAINT_FLAG_*` bits (document ABI 43): whether the box has an outline; `None` for an unknown bit.
-fn paint_flags(raw: u32) -> Option<bool> {
-    (raw & !PAINT_FLAG_OUTLINE == 0).then_some(raw & PAINT_FLAG_OUTLINE != 0)
+/// `LF_UI_PAINT_FLAG_*` bits (document ABIs 43 and 45): whether the box has an outline, whether it is a stacking
+/// context; `None` for an unknown bit.
+fn paint_flags(raw: u32) -> Option<(bool, bool)> {
+    (raw & !(PAINT_FLAG_OUTLINE | PAINT_FLAG_STACKING_CONTEXT) == 0)
+        .then_some((raw & PAINT_FLAG_OUTLINE != 0, raw & PAINT_FLAG_STACKING_CONTEXT != 0))
 }
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.

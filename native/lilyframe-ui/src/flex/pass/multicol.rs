@@ -2,11 +2,11 @@
 //! children are laid out at the width of a column, then shared out between the columns, balanced as Blink balances
 //! them. Step 2a (CSS Fragmentation 3, as Edge 158 breaks): a block is split between its block children, and an empty
 //! block with a height anywhere; a split box is the union of its fragments, as Edge's `getBoundingClientRect`. Step
-//! 2b: a block whose content is one run of text and inline boxes is split between its lines, `orphans` and `widows`
-//! at their initial 2; the painter breaks its lines again in its first fragment and moves each one to its column. Step
-//! 2c: a box with a background, a border or padding is split too, its border and padding sliced at the breaks
-//! (`box-decoration-break: slice`: its block-start edge in its first fragment, its block-end edge in its last), and the
-//! painter draws its background and border once in each fragment (`Workspace::box_fragments`).
+//! 2b: a block whose content is one run of text and inline boxes is split between its lines, as its `orphans` and
+//! `widows` allow (document ABI 45; 2 before); the painter breaks its lines again in its first fragment and moves each
+//! one to its column. Step 2c: a box with a background, a border or padding is split too, its border and padding sliced
+//! at the breaks (`box-decoration-break: slice`: its block-start edge in its first fragment, its block-end edge in its
+//! last), and the painter draws its background and border once in each fragment (`Workspace::box_fragments`).
 //!
 //! As Blink: `third_party/blink/renderer/core/layout/column_layout_algorithm.cc` and `length_utils.cc`
 //! (`ResolveUsedColumnCount`, `ResolveUsedColumnInlineSize`) @158.0.8127.100, read and reimplemented; the splitting
@@ -61,7 +61,8 @@ pub(crate) fn columns_for(multicol: &Multicol, style: &Style, available: f64) ->
 /// margin, how it breaks, and whether it may be cut anywhere (an empty block with a height, CSS Fragmentation 3 §4.4:
 /// Edge 158 cuts one 100 high in two columns into two 50 high).
 /// A line of a block split between its lines is a piece too: `group` is its block (an index into the boxes), `line`
-/// its index in the block's lines and `lines` how many the block has (`group` is [`NONE`] for any other piece).
+/// its index in the block's lines, `lines` how many the block has and `orphans` and `widows` the block's (`group` is
+/// [`NONE`] for any other piece).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColumnItem {
     pub top: f64,
@@ -72,15 +73,12 @@ pub(crate) struct ColumnItem {
     pub group: u32,
     pub line: u32,
     pub lines: u32,
+    pub orphans: u16,
+    pub widows: u16,
     /// The block-end border and padding of a box the columns split (step 2c): a break before it is a last resort, as
     /// Blink's `FinishFragmentation` has it, so the column takes the box's last piece along when it can (`fill`).
     pub tail: bool,
 }
-
-/// CSS Fragmentation 3 §3.3 `orphans` and `widows`, at their initial values (not in the ABI yet): the fewest lines
-/// of a block a column starts or ends with, when it can.
-const ORPHANS: usize = 2;
-const WIDOWS: usize = 2;
 
 /// The line boxes a block whose content is one run got inside columns (`Pass::keep_lines`): its record's children
 /// (its layout identity, [`NONE`] until the record is made) and its lines in `Workspace::line_boxes` (their tops
@@ -194,30 +192,35 @@ pub(crate) struct LineShift {
     pub dy: f64,
 }
 
-/// Where the column after a line of a block that does not fit starts (as Blink's `BreakBeforeChildIfNeeded` and
-/// `UpdateEarlyBreakBetweenLines`, `orphans` and `widows` 2): before the block's first line in this column when
-/// fewer than `orphans` (on a later fragment, as many as `widows` too) would stay and something comes before it;
-/// earlier by the lines `widows` needs after the break when as many stay; else before the line (a break that violates
-/// them, Blink's last resort). `start` is the column's first item.
-fn line_break(items: &[ColumnItem], index: usize, start: usize) -> usize {
+/// Where the column after a line of a block that does not fit starts, and whether that break violates the block's
+/// `orphans` or `widows` (Blink's `kBreakAppealViolatingOrphansAndWidows`: the balancing makes the columns taller
+/// then), as Blink's `BreakBeforeChildIfNeeded` and `FinalizeForFragmentation` break a block's lines
+/// (`block_layout_algorithm.cc` @158.0.8127.100, BSD; read and reimplemented) with the block's CSS Fragmentation 3
+/// §3.3 `orphans` and `widows` (0 taken as 1). Fewer of its lines here than `orphans` (on a later fragment, than
+/// `widows` too): before its first line here when something comes before it, else before the line, violating them.
+/// Enough, but fewer than `widows` lines from this one to the block's end: before its line `max(here + remaining -
+/// widows, orphans)` here, a break Blink takes as perfect even when it leaves fewer than `widows` (Edge 158: seven
+/// lines with `widows: 3` in three columns are 3 + 2 + 2, as with 2). Else before the line. `start` is the column's
+/// first item.
+fn line_break(items: &[ColumnItem], index: usize, start: usize) -> (usize, bool) {
     let item = items[index];
     let mut first = index;
     while first > start && items[first - 1].group == item.group {
         first -= 1;
     }
     let here = index - first;
-    let need = if items[first].line == 0 { ORPHANS } else { ORPHANS.max(WIDOWS) };
-    let remaining = (item.lines - item.line) as usize;
+    let (orphans, widows) = (usize::from(item.orphans.max(1)), usize::from(item.widows.max(1)));
+    let need = if items[first].line == 0 { orphans } else { orphans.max(widows) };
     if here < need {
-        return if first > start { first } else { index };
+        return if first > start { (first, false) } else { (index, true) };
     }
-    if remaining < WIDOWS {
-        let back = WIDOWS - remaining;
-        if here >= need + back && index - back > start {
-            return index - back;
-        }
+    let remaining = (item.lines - item.line) as usize;
+    if remaining < widows {
+        // At least `orphans` (at most `here`, since `need` is at least `orphans`) and fewer than `here`: the column
+        // keeps a line of the block and the break goes no later than the line.
+        return (first + (here + remaining).saturating_sub(widows).max(orphans), false);
     }
-    index
+    (index, false)
 }
 
 impl ColumnItem {
@@ -233,6 +236,8 @@ impl ColumnItem {
             group: NONE,
             line: 0,
             lines: 0,
+            orphans: 2,
+            widows: 2,
             tail: true,
         }
     }
@@ -264,14 +269,15 @@ const MAX_SLICED_COLUMNS: u32 = 2 * Multicol::MAX_COUNT;
 /// item cut at column ends). The first column starts at the content box's top (its first item's top margin in it), the
 /// others at their first item's border box (the margin truncated at the break, as Blink's block fragmentation does) or
 /// where the item they go on with was cut. Returns the number of columns used and the smallest amount by which a
-/// taller column would have kept a whole item in its column (none when every item fits). `tops`, when given, receives
-/// the columns' tops (from the content box's top, in the single column) as [`Tops`] segments.
+/// taller column would have kept a whole item in its column (none when every item fits), and whether a break violates a
+/// block's `orphans` or `widows` (`line_break`). `tops`, when given, receives the columns' tops (from the content
+/// box's top, in the single column) as [`Tops`] segments.
 fn fill(
     items: &[ColumnItem],
     height: f64,
     placement: &mut [(u32, u32)],
     mut tops: Option<&mut Vec<Tops>>,
-) -> Result<(u32, Option<f64>), FlexError> {
+) -> Result<(u32, Option<f64>, bool), FlexError> {
     let record = |tops: &mut Option<&mut Vec<Tops>>, segment: Tops| -> Result<(), FlexError> {
         if let Some(tops) = tops.as_deref_mut() {
             tops.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
@@ -287,19 +293,34 @@ fn fill(
     let mut start = 0usize;
     let mut column_top = 0.0;
     let mut shortage: Option<f64> = None;
+    let mut violating = false;
     // A column shorter than 1/64 px cuts nothing: every cut moves the content on by at least that.
     let cuts = height >= 1.0 / 64.0;
     let mut index = 0;
-    // Each break starts a column further on and takes at most one line back with it (`line_break`), two pieces before a
-    // box's block-end border and padding: a pass is at most three steps per item. Test builds hold every pass to it, so
+    // Each break starts a column further on and takes at most one line back with it (`line_break`) while `orphans` and
+    // `widows` are 2, two pieces before a box's block-end border and padding: a pass is at most three steps per item.
+    // Larger ones take more lines back, at most twice a block (at its first break by `orphans`, at its last by
+    // `widows`: after it the rest fits the next column or no line goes back), fewer each time than the block has: at most
+    // `min(orphans, lines) - 2` and `min(widows, lines) - 2` steps more a block. Test builds hold every pass to it, so
     // that no test needs a clock to see a loop that is not.
+    #[cfg(test)]
+    let limit = 3 * items.len()
+        + 2
+        + items
+            .iter()
+            .filter(|item| item.group != NONE && item.line == 0)
+            .map(|item| {
+                let lines = item.lines as usize;
+                lines.min(usize::from(item.orphans)).saturating_sub(2) + lines.min(usize::from(item.widows)).saturating_sub(2)
+            })
+            .sum::<usize>();
     #[cfg(test)]
     let mut steps = 0usize;
     while index < items.len() {
         #[cfg(test)]
         {
             steps += 1;
-            assert!(steps <= 3 * items.len() + 2, "fill: {steps} steps for {} items", items.len());
+            assert!(steps <= limit, "fill: {steps} steps for {} items", items.len());
         }
         let item = &items[index];
         let sliced = item.sliceable && cuts;
@@ -321,14 +342,23 @@ fn fill(
                     let short = used - height;
                     shortage = Some(shortage.map_or(short, |known: f64| known.min(short)));
                     if item.group != NONE {
-                        at = line_break(items, index, start);
+                        let violates;
+                        (at, violates) = line_break(items, index, start);
+                        violating |= violates;
                     } else if item.tail && index - 1 > start {
                         // A break before a box's block-end border and padding is a last resort: its last piece goes on
                         // to the next column with them when something stays in this one (Edge 158, `column-fill:
                         // auto` 60 high: two blocks 30 high in a box with a 10 px bottom border, the second and the
                         // border in the second column), `orphans` and `widows` kept when that piece is a line.
                         let before = index - 1;
-                        at = if items[before].group != NONE { line_break(items, before, start) } else { before };
+                        at = if items[before].group != NONE {
+                            let violates;
+                            (at, violates) = line_break(items, before, start);
+                            violating |= violates;
+                            at
+                        } else {
+                            before
+                        };
                     }
                 }
                 column += 1;
@@ -361,7 +391,7 @@ fn fill(
         placement[index] = (first, column);
         index += 1;
     }
-    Ok((column + u32::from(!items.is_empty()), shortage))
+    Ok((column + u32::from(!items.is_empty()), shortage, violating))
 }
 
 /// Columns' tops from `column` on (from the content box's top, in the single column): `top`, then `step` lower for
@@ -471,7 +501,9 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
 /// The balanced column height for `items` in `count` columns, within `limit` (a definite or maximum height of the
 /// container's content box): Blink's initial estimate (`ResolveColumnAutoBlockSizeInternal`: the content between
 /// forced breaks split by implicit breaks assumed in the tallest run, never below the tallest item), then stretched
-/// by the smallest shortage until every item fits in `count` columns (the balancing passes of `LayoutLine`).
+/// by the smallest shortage until every item fits in `count` columns and no break violates a block's `orphans` or
+/// `widows` (the balancing passes of `LayoutLine`, `has_violating_break`: Edge 158 puts seven lines with
+/// `orphans: 1000` in three columns in one column 140 high, not 3 + 3 + 1).
 pub(crate) fn balanced_height(
     items: &[ColumnItem],
     count: u32,
@@ -516,10 +548,11 @@ pub(crate) fn balanced_height(
     };
     // Each pass either fits or makes the columns taller by at least the smallest item that did not fit, as Blink's;
     // past `STRETCH_PASSES`, the least height that fits is searched for on the 1/64 px lattice (a pass is a fill of
-    // every piece, and stretching may take one for every two of them: audit of step 2c, C1).
+    // every piece, and stretching may take one for every two of them: audit of step 2c, C1). The columns fit when no
+    // break violates a block's `orphans` or `widows` either (Blink's `has_violating_break`; document ABI 45).
     for pass in 0..=items.len() {
-        let (used, shortage) = fill(items, height, placement, None)?;
-        if used <= count || count <= forced_breaks + 1 {
+        let (used, shortage, violating) = fill(items, height, placement, None)?;
+        if (used <= count && !violating) || count <= forced_breaks + 1 {
             break;
         }
         let Some(shortage) = shortage else { break };
@@ -558,7 +591,11 @@ fn least_fitting(
     high: f64,
     placement: &mut [(u32, u32)],
 ) -> Result<f64, FlexError> {
-    let mut fits = |height: f64| -> Result<bool, FlexError> { Ok(fill(items, height, placement, None)?.0 <= count) };
+    // At most `count` columns, and no break that violates a block's `orphans` or `widows` (`balanced_height`).
+    let mut fits = |height: f64| -> Result<bool, FlexError> {
+        let (used, _, violating) = fill(items, height, placement, None)?;
+        Ok(used <= count && !violating)
+    };
     if !fits(high)? {
         return Ok(high);
     }
@@ -716,6 +753,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             group: if lines > 0 { 0 } else { NONE },
             line,
             lines,
+            // A container's own lines keep its `orphans` and `widows` (Blink's anonymous block of them inherits
+            // them).
+            orphans: style.orphans,
+            widows: style.widows,
             tail: false,
         };
         if breaks && count >= 2 {
@@ -1123,6 +1164,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         style.display == Display::Block
             && !style.inline
             && matches!(style.overflow, Overflow::Visible | Overflow::Clip)
+            && matches!(style.overflow_y(), Overflow::Visible | Overflow::Clip)
             && style.writing_mode == WritingMode::HorizontalTb
             && !independent_context(style)
             && flags & multicol_flags::AVOID_BREAK_INSIDE == 0
@@ -1306,6 +1348,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // Its block-end border and padding: a piece of their own after its last line (step 2c).
                 let tail = pass.tail_of(&laid);
                 items.try_reserve(lines.len() + 1).map_err(|_| FlexError::AllocationFailed)?;
+                let style = pass.style(laid.node);
+                let (orphans, widows) = (style.orphans, style.widows);
                 for (line, &[top, height]) in lines.iter().enumerate() {
                     let last = line + 1 == lines.len() && tail <= 0.0;
                     items.push(ColumnItem {
@@ -1318,6 +1362,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         group: index as u32,
                         line: line as u32,
                         lines: set.count,
+                        orphans,
+                        widows,
                         tail: false,
                     });
                 }
@@ -1339,6 +1385,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     group: NONE,
                     line: 0,
                     lines: 0,
+                    orphans: 2,
+                    widows: 2,
                     tail: false,
                 });
                 before = 0;
@@ -1811,7 +1859,19 @@ mod tests {
     }
 
     fn item(top: f64, height: f64) -> ColumnItem {
-        ColumnItem { top, height, margin_after: 0.0, flags: 0, sliceable: false, group: NONE, line: 0, lines: 0, tail: false }
+        ColumnItem {
+            top,
+            height,
+            margin_after: 0.0,
+            flags: 0,
+            sliceable: false,
+            group: NONE,
+            line: 0,
+            lines: 0,
+            orphans: 2,
+            widows: 2,
+            tail: false,
+        }
     }
 
     /// `balanced_height` with each item's first column in `starts`.
@@ -1920,6 +1980,58 @@ mod tests {
     /// on the shapes that take lines back the most: one paragraph of 10 000 lines in columns one line high and one and
     /// a half high (every break violates `orphans` or `widows`), 3 000 paragraphs of three lines (two lines never fit
     /// on both sides) and of two. Every line is placed, in order, each column after the one before.
+    /// A paragraph's lines as column items: `count` lines 20 high from `at`, of block `group`.
+    fn lines_of(count: u32, group: u32, at: f64, orphans: u16, widows: u16) -> Vec<ColumnItem> {
+        (0..count)
+            .map(|line| ColumnItem { group, line, lines: count, orphans, widows, ..item(at + f64::from(line) * 20.0, 20.0) })
+            .collect()
+    }
+
+    /// The audit of document ABI 45, F2: `orphans` 0 reaches `fill` through the Rust API only (the C ABI takes 0 as
+    /// 2), where it is 1 (`line_break`), or a column would start again at its own first line for ever: paragraphs
+    /// of `orphans` 0 and `widows` 0 to 9 000 in columns of every height end, each line placed once, in order.
+    #[test]
+    fn orphans_of_zero_end() {
+        for widows in [0u16, 1, 2, 3, 7, 9_000] {
+            for lines in [1u32, 2, 3, 7, 40] {
+                let items = lines_of(lines, 0, 0.0, 0, widows);
+                for height in [1.0, 19.0, 20.0, 30.0, 40.0, 60.0, 100.0, 1e6] {
+                    let mut placement = vec![(0u32, 0u32); items.len()];
+                    let (used, _, _) = fill(&items, height, &mut placement, None).unwrap();
+                    assert!(used >= 1 && used <= lines, "widows {widows}, {lines} lines in {height}: {used}");
+                    assert!(placement.windows(2).all(|pair| pair[0].0 <= pair[1].0), "widows {widows}, {lines} in {height}");
+                }
+            }
+        }
+    }
+
+    /// The audit of document ABI 45, M14 and M29: a break that violates a block's `orphans` is a column that does not
+    /// fit, in the search of the lattice too (`least_fitting`: seven lines of `orphans` 1 000 fit three columns 60
+    /// high, each break violating: the least height without one is the whole paragraph's, 140), and the break taken
+    /// before a split box's block-end border reports it (two lines of `orphans` 3 and a border 10 high in columns 45
+    /// high: the border takes the second line along, one line left where three are asked).
+    #[test]
+    fn violating_breaks_do_not_fit() {
+        let items = lines_of(7, 0, 0.0, 1_000, 2);
+        let mut placement = vec![(0u32, 0u32); items.len()];
+        assert_eq!(fill(&items, 60.0, &mut placement, None).unwrap(), (3, Some(20.0), true));
+        assert_eq!(least_fitting(&items, 3, 20.0, 140.0, &mut placement).unwrap(), 140.0);
+        // Without the paragraph's wish, 60 fits.
+        let plain = lines_of(7, 0, 0.0, 1, 1);
+        assert_eq!(least_fitting(&plain, 3, 20.0, 140.0, &mut placement).unwrap(), 60.0);
+
+        let mut bordered = lines_of(2, 0, 0.0, 3, 2);
+        bordered.push(ColumnItem::tail(40.0, 10.0, 0.0, 0));
+        let mut placement = vec![(0u32, 0u32); bordered.len()];
+        let (used, _, violating) = fill(&bordered, 45.0, &mut placement, None).unwrap();
+        assert_eq!((used, violating), (2, true));
+        assert_eq!(placement.iter().map(|&(first, _)| first).collect::<Vec<_>>(), [0, 1, 1]);
+        // With lines enough before the break (orphans 1), none.
+        let mut kept = lines_of(2, 0, 0.0, 1, 1);
+        kept.push(ColumnItem::tail(40.0, 10.0, 0.0, 0));
+        assert!(!fill(&kept, 45.0, &mut placement, None).unwrap().2);
+    }
+
     #[test]
     fn line_breaks_take_one_line_back_at_most() {
         let paragraph = |count: u32, group: u32, at: f64| -> Vec<ColumnItem> {
@@ -1944,7 +2056,7 @@ mod tests {
             for height in [20.0, 30.0, 45.0, 60.0, 1.0] {
                 let mut placement = vec![(0, 0); items.len()];
                 let mut tops = Vec::new();
-                let (used, _) = fill(items, height, &mut placement, Some(&mut tops)).unwrap();
+                let (used, _, _) = fill(items, height, &mut placement, Some(&mut tops)).unwrap();
                 assert!(placement.windows(2).all(|pair| pair[0].0 <= pair[1].0));
                 assert_eq!(placement.last().map(|place| place.1 + 1), Some(used));
                 assert!(used as usize <= items.len());
@@ -1980,7 +2092,7 @@ mod tests {
             for height in [35.0, 40.0, 45.0, 20.0, 1.0] {
                 let mut placement = vec![(0, 0); items.len()];
                 let mut tops = Vec::new();
-                let (used, _) = fill(items, height, &mut placement, Some(&mut tops)).unwrap();
+                let (used, _, _) = fill(items, height, &mut placement, Some(&mut tops)).unwrap();
                 assert!(placement.windows(2).all(|pair| pair[0].0 <= pair[1].0));
                 assert_eq!(placement.last().map(|place| place.1 + 1), Some(used));
                 assert!(used as usize <= items.len());
@@ -2059,14 +2171,14 @@ mod tests {
         let block = ColumnItem { sliceable: true, ..item(0.0, 1e9) };
         let mut placement = vec![(0, 0)];
         let mut tops = Vec::new();
-        let (used, shortage) = fill(&[block], 1.0 / 64.0, &mut placement, Some(&mut tops)).unwrap();
+        let (used, shortage, _) = fill(&[block], 1.0 / 64.0, &mut placement, Some(&mut tops)).unwrap();
         assert_eq!(used, MAX_SLICED_COLUMNS + 1);
         assert_eq!(placement[0], (0, MAX_SLICED_COLUMNS));
         assert_eq!(tops.len(), 2);
         assert_eq!(top_of(&tops, MAX_SLICED_COLUMNS), f64::from(MAX_SLICED_COLUMNS) / 64.0);
         assert!(shortage.is_none());
         // A column 0 high cuts nothing.
-        let (used, _) = fill(&[block], 0.0, &mut placement, None).unwrap();
+        let (used, _, _) = fill(&[block], 0.0, &mut placement, None).unwrap();
         assert_eq!(used, 1);
     }
 

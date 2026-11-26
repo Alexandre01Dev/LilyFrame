@@ -178,6 +178,7 @@ fn text_page(font: u32) -> Scenario {
                             bidi: crate::text::UnicodeBidi::Normal,
                             white_space: crate::text::WhiteSpace::Normal,
                             align: crate::text::TextAlign::Start,
+                            align_last: Default::default(),
                         },
                         start,
                         length: text.len() as u32 - start,

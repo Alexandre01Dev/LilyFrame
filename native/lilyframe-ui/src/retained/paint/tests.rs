@@ -43,6 +43,7 @@ const SET: TextStyle = TextStyle {
     bidi: crate::text::UnicodeBidi::Normal,
     white_space: crate::text::WhiteSpace::Normal,
     align: crate::text::TextAlign::Start,
+    align_last: crate::text::TextAlignLast::Auto,
 };
 
 const INK: u32 = 0x0000_00ff;
@@ -204,31 +205,31 @@ fn backgrounds_borders_and_clips_come_in_tree_order() {
             PaintCommand::Fill {
                 node: ids[0],
                 rect: rect(0.0, 0.0, 100.0, 80.0),
-                radii: corners(10.0),
+                radii: Radii::circular(corners(10.0)),
                 rgba: 0x1020_30ff,
             },
             PaintCommand::Border {
                 node: ids[0],
                 rect: rect(0.0, 0.0, 100.0, 80.0),
-                radii: corners(10.0),
+                radii: Radii::circular(corners(10.0)),
                 widths: edges(2.0),
                 rgba: 0x0000_00ff,
             },
             PaintCommand::PushClip {
                 node: ids[0],
                 rect: rect(2.0, 2.0, 96.0, 76.0),
-                radii: corners(8.0),
+                radii: Radii::circular(corners(8.0)),
             },
             PaintCommand::Fill {
                 node: ids[1],
                 rect: rect(5.0, 5.0, 40.0, 20.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0xff00_00ff,
             },
             PaintCommand::Border {
                 node: ids[2],
                 rect: rect(45.0, 5.0, 40.0, 20.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 widths: edges(1.0),
                 rgba: 0x00ff_00ff,
             },
@@ -248,11 +249,15 @@ fn backgrounds_borders_and_clips_come_in_tree_order() {
     );
 }
 
+/// CSS Backgrounds 3 §5.5 and §5.2 on elliptical corners (document ABI 45): the horizontal radii along the top and the
+/// bottom, the vertical ones along the left and the right, all scaled by the tightest side; a padding box's radii lose
+/// their own side's border on each axis (a corner left with 0 on one is square).
 #[test]
 fn overlapping_radii_scale_down_together() {
     let area = rect(0.0, 0.0, 60.0, 40.0);
+    let round = |radius: f64| Radii::circular(corners(radius));
     // Every side holds 100 of radius: the tightest side (40 / 100) scales all four.
-    assert_eq!(clamped(corners(50.0), area), corners(20.0));
+    assert_eq!(clamped(round(50.0), area), round(20.0));
     let uneven = Corners {
         top_left: 30.0,
         top_right: 10.0,
@@ -260,21 +265,24 @@ fn overlapping_radii_scale_down_together() {
         bottom_left: 0.0,
     };
     assert_eq!(
-        clamped(uneven, rect(0.0, 0.0, 20.0, 100.0)),
-        Corners {
+        clamped(Radii::circular(uneven), rect(0.0, 0.0, 20.0, 100.0)),
+        Radii::circular(Corners {
             top_left: 15.0,
             top_right: 5.0,
             bottom_right: 0.0,
             bottom_left: 0.0,
-        }
+        })
     );
     // Radii that fit are kept; an empty box takes none.
-    assert_eq!(clamped(corners(5.0), area), corners(5.0));
-    assert_eq!(
-        clamped(corners(5.0), rect(0.0, 0.0, 0.0, 10.0)),
-        corners(0.0)
-    );
-    // Inner radii lose the wider adjacent border.
+    assert_eq!(clamped(round(5.0), area), round(5.0));
+    assert_eq!(clamped(round(5.0), rect(0.0, 0.0, 0.0, 10.0)), round(0.0));
+    // Elliptical top corners 40 wide and 10 high: the top's 80 in 60 scales both axes by 0.75.
+    let top = |x: f64, y: f64| Radii {
+        x: Corners { top_left: x, top_right: x, ..Corners::default() },
+        y: Corners { top_left: y, top_right: y, ..Corners::default() },
+    };
+    assert_eq!(clamped(top(40.0, 10.0), area), top(30.0, 7.5));
+    // Inner radii: each axis less its own side's border.
     let border = Edges {
         left: 1.0,
         top: 4.0,
@@ -282,14 +290,142 @@ fn overlapping_radii_scale_down_together() {
         bottom: 9.0,
     };
     assert_eq!(
-        inner(corners(6.0), border),
-        Corners {
-            top_left: 2.0,
-            top_right: 2.0,
-            bottom_right: 0.0,
-            bottom_left: 0.0,
+        inner(round(6.0), border),
+        Radii {
+            x: Corners { top_left: 5.0, top_right: 6.0, bottom_right: 6.0, bottom_left: 5.0 },
+            y: Corners { top_left: 2.0, top_right: 2.0, bottom_right: 0.0, bottom_left: 0.0 },
         }
     );
+    // The vertical radii of the left side alone past the height (the right side's fit): scaled by the left's 40 / 80
+    // (the audit of document ABI 45, M31: the tests' radii were the same left and right).
+    let left = Radii {
+        x: Corners { top_left: 10.0, bottom_left: 10.0, ..Corners::default() },
+        y: Corners { top_left: 50.0, bottom_left: 30.0, ..Corners::default() },
+    };
+    let scaled = clamped(left, area);
+    assert_eq!((scaled.y.top_left, scaled.y.bottom_left, scaled.x.top_left), (25.0, 15.0, 5.0));
+    // And the right side's alone.
+    let right = Radii {
+        x: Corners { top_right: 10.0, bottom_right: 10.0, ..Corners::default() },
+        y: Corners { top_right: 50.0, bottom_right: 30.0, ..Corners::default() },
+    };
+    assert_eq!(clamped(right, area).y.top_right, 25.0);
+    // A flipped axis scales radii by its size: never negative (F4).
+    let flipped = Map { sx: -1.0, sy: 2.0, ..Map::IDENTITY }.corners(Radii { x: corners(3.0), y: corners(4.0) });
+    assert_eq!(flipped, Radii { x: corners(3.0), y: corners(8.0) });
+    // The vertical axis flipped (`scale(2, -1)`): the vertical radii by its size too.
+    let upside_down = Map { sx: 2.0, sy: -1.0, ..Map::IDENTITY }.corners(Radii { x: corners(3.0), y: corners(4.0) });
+    assert_eq!(upside_down, Radii { x: corners(6.0), y: corners(4.0) });
+    // A side border wider than the top one takes nothing from the vertical radii (it did when each radius lost the
+    // wider of its two borders).
+    let wide_sides = Edges { left: 5.0, top: 1.0, right: 5.0, bottom: 1.0 };
+    assert_eq!(inner(round(6.0), wide_sides), Radii { x: corners(1.0), y: corners(5.0) });
+}
+
+/// Document ABI 45: a style's `radii_y` makes its corners elliptical in the display list (its fill, its border, and
+/// its clip less the border on each axis), a 0 there taking the horizontal radius; overlapping radii are scaled on both
+/// axes by the tightest side (a box 100 by 60: radii 80 by 20 scale by 100 / 160); a patch of the radii lays out
+/// nothing and reaches the list. Hit-testing follows the ellipse: a 100 by 60 box with corners 50 by 30 (an ellipse)
+/// is missed at (10, 10), which a circle of 30 would hold, and hit at (20, 15).
+#[test]
+fn elliptical_corners_reach_the_display_list_and_hit_testing() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut root = sized(400.0, 400.0);
+    root.layout.display = Display::Block;
+    root.rgba = 0x1111_11ff;
+    let mut boxed = sized(100.0, 60.0);
+    boxed.layout.position = Position::Static;
+    boxed.layout.border = edges(2.0);
+    boxed.layout.overflow = Overflow::Hidden;
+    boxed.rgba = 0x2222_22ff;
+    boxed.border_rgba = 0x3333_33ff;
+    (boxed.radii, boxed.radii_y) = (corners(40.0), corners(10.0));
+    // Static: painted inside the clip once (a positioned one would have it pushed again around it).
+    let mut child = sized(10.0, 10.0);
+    child.layout.position = Position::Static;
+    child.rgba = 0x4444_44ff;
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), boxed), insert(Some(1), child)], "");
+    let radii_of = |document: &UiDocument| -> Vec<(&str, Radii)> {
+        document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, radii, .. } if node == ids[1] => Some(("fill", radii)),
+                PaintCommand::Border { node, radii, .. } if node == ids[1] => Some(("border", radii)),
+                PaintCommand::PushClip { node, radii, .. } if node == ids[1] => Some(("clip", radii)),
+                _ => None,
+            })
+            .collect()
+    };
+    let ellipse = |x: f64, y: f64| Radii { x: corners(x), y: corners(y) };
+    assert_eq!(radii_of(&document), [("fill", ellipse(40.0, 10.0)), ("border", ellipse(40.0, 10.0)), ("clip", ellipse(38.0, 8.0))]);
+    for ((x, y), drawn, clip) in [
+        // 0: circular, scaled by the height's 60 / 160.
+        ((80.0, 0.0), ellipse(30.0, 30.0), ellipse(28.0, 28.0)),
+        // The width's 100 / 160.
+        ((80.0, 20.0), ellipse(50.0, 12.5), ellipse(48.0, 10.5)),
+    ] {
+        boxed.radii = corners(x);
+        boxed.radii_y = corners(y);
+        apply(&mut document, &[patch(ids[1], fields::RADII, boxed)], "");
+        assert_eq!(radii_of(&document), [("fill", drawn), ("border", drawn), ("clip", clip)], "{x} / {y}");
+    }
+    assert_eq!(drawn(&document.display_list()), reference(&document));
+}
+
+/// The audit of document ABI 45, M23 to M25: a patch of the vertical radii alone, or of the stacking context's marker
+/// alone, is a change of paint (the scene revision advances, and not when the patch changes nothing); and a vertical
+/// radius of -0 is committed as +0, as every double of a style (a style read back with -0 would be refused: the
+/// decoder compares bits).
+#[test]
+fn vertical_radii_and_the_marker_are_paint() {
+    let (mut document, _) = document();
+    let mut root = sized(100.0, 60.0);
+    root.rgba = 0x1111_11ff;
+    root.radii = corners(10.0);
+    let ids = apply(&mut document, &[insert(None, root)], "");
+    let mut scene = document.scene_revision();
+    let mut changed = |document: &mut UiDocument, fields: u32, style: Style| {
+        apply(document, &[patch(ids[0], fields, style)], "");
+        let now = document.scene_revision();
+        let moved = now != scene;
+        scene = now;
+        moved
+    };
+    assert!(!changed(&mut document, fields::RADII, root), "the same radii");
+    root.radii_y = corners(5.0);
+    assert!(changed(&mut document, fields::RADII, root), "radii_y alone");
+    assert!(!changed(&mut document, fields::RADII, root), "the same radii_y");
+    root.stacking_context = true;
+    assert!(changed(&mut document, fields::RGBA, root), "the marker alone");
+    assert!(!changed(&mut document, fields::RGBA, root), "the same marker");
+    root.radii_y = Corners { top_left: -0.0, top_right: 0.0, bottom_right: -0.0, bottom_left: 5.0 };
+    apply(&mut document, &[patch(ids[0], fields::RADII, root)], "");
+    let committed = document.style_of(ids[0]).unwrap().radii_y;
+    for radius in [committed.top_left, committed.top_right, committed.bottom_right] {
+        assert_eq!(radius.to_bits(), 0, "a vertical radius of -0 committed as it came");
+    }
+}
+
+/// Document ABI 45: hit-testing an elliptical corner (`elliptical_corners_reach_the_display_list_and_hit_testing`).
+#[test]
+fn hit_testing_follows_elliptical_corners() {
+    use crate::flex::Position;
+    for (radii_y, outer_hit) in [(30.0, false), (0.0, true)] {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let mut oval = sized(100.0, 60.0);
+        oval.layout.position = Position::Static;
+        oval.rgba = 0x2222_22ff;
+        (oval.radii, oval.radii_y) = if radii_y > 0.0 { (corners(50.0), corners(radii_y)) } else { (corners(30.0), corners(0.0)) };
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), oval)], "");
+        let expected = if outer_hit { ids[1] } else { ids[0] };
+        assert_eq!(document.hit_test(10.0, 10.0), Some(expected), "{radii_y}");
+        assert_eq!(document.hit_test(20.0, 15.0), Some(ids[1]), "{radii_y}");
+    }
 }
 
 #[test]
@@ -885,8 +1021,11 @@ pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
             .is_some_and(|parent| document.styles[parent as usize].layout.display == Display::Flex)
             && !style.layout.position.out_of_flow();
         match style.z_index {
-            // A fixed box always makes a context (as Chromium).
-            z if style.layout.position == Position::Fixed => Kind::Context(z.unwrap_or(0)),
+            // A fixed or sticky box always makes a context (as Chromium), and so does one the host marks (document
+            // ABI 45).
+            z if matches!(style.layout.position, Position::Fixed | Position::Sticky) || style.stacking_context => {
+                Kind::Context(z.unwrap_or(0))
+            }
             Some(z) if positioned || in_flex => Kind::Context(z),
             _ if positioned => Kind::Positioned,
             _ => Kind::Flow,
@@ -1071,7 +1210,7 @@ fn reference(document: &UiDocument) -> Vec<Drawn> {
                 (area.width - border.horizontal()).max(0.0),
                 (area.height - border.vertical()).max(0.0),
             ),
-            radii: inner(clamped(style.radii, area), border),
+            radii: inner(clamped(style.border_radii(), area), border),
         })
     }
     fn visit(document: &UiDocument, boxes: &Boxes, slot: u32, list: &mut DisplayList) {
@@ -1081,7 +1220,7 @@ fn reference(document: &UiDocument) -> Vec<Drawn> {
         }
         let (layout, area) = boxes[&slot];
         let id = document.id_of(slot);
-        let radii = clamped(style.radii, area);
+        let radii = clamped(style.border_radii(), area);
         let empty = !(area.width > 0.0 && area.height > 0.0);
         if style.rgba & 0xff != 0 && !empty {
             list.commands.push(PaintCommand::Fill {
@@ -1726,6 +1865,76 @@ fn contexts_of_different_layers_share_their_ancestors_clips() {
     assert!(list.commands.len() * 10 < document.command_budget().others);
 }
 
+/// Document ABI 45: a box the host marks as a stacking context (`isolation: isolate`, opacity, a filter...:
+/// `Style::stacking_context`) is one, as a sticky box is: a positioned box with z-index auto holding a cover of
+/// z-index -1 and one of 1, then a sibling of z-index 0. Unmarked, the covers are the root context's: the negative one
+/// under the box's background, the positive one over the sibling. Marked or sticky, the box is a context of z-index 0: both stay
+/// in it, after its background, under the later sibling. Hit-testing follows: the positive cover is under the sibling
+/// at the point they share once the box is a context.
+#[test]
+fn a_marked_or_sticky_box_is_a_stacking_context() {
+    use crate::flex::Position;
+    for (marked, position, contained) in [
+        (false, Position::Relative, false),
+        (true, Position::Relative, true),
+        (false, Position::Sticky, true),
+        (true, Position::Static, true),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        root.rgba = 0x1111_11ff;
+        let mut boxed = sized(100.0, 100.0);
+        boxed.layout.position = position;
+        boxed.rgba = 0x2222_22ff;
+        boxed.stacking_context = marked;
+        let cover = |z: i32, rgba: u32| {
+            let mut style = sized(100.0, 100.0);
+            style.layout.position = Position::Absolute;
+            style.layout.inset =
+                EdgeLengths { left: Length::Points(0.0), top: Length::Points(0.0), ..EdgeLengths::AUTO };
+            style.z_index = Some(z);
+            style.rgba = rgba;
+            style
+        };
+        let mut sibling = sized(100.0, 100.0);
+        sibling.layout.position = Position::Relative;
+        sibling.layout.margin.top = Length::Points(-100.0);
+        sibling.z_index = Some(0);
+        sibling.rgba = 0x5555_55ff;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), boxed),
+                insert(Some(1), cover(-1, 0x3333_33ff)),
+                insert(Some(1), cover(1, 0x4444_44ff)),
+                insert(Some(0), sibling),
+            ],
+            "",
+        );
+        let [body, boxed, under, over, sibling] = ids[..] else { panic!("{ids:?}") };
+        let fills: Vec<NodeId> = document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, .. } => Some(node),
+                _ => None,
+            })
+            .collect();
+        let label = format!("marked {marked}, {position:?}");
+        if contained {
+            assert_eq!(fills, [body, boxed, under, over, sibling], "{label}");
+        } else {
+            assert_eq!(fills, [body, under, boxed, sibling, over], "{label}");
+        }
+        assert_eq!(drawn(&document.display_list()), reference(&document), "{label}");
+        let hit = document.hit_test(50.0, 50.0);
+        assert_eq!(hit, Some(if contained { sibling } else { over }), "{label}");
+    }
+}
+
 /// Documents that never say static, or always do, and set no z-index paint in tree order, as before.
 #[test]
 fn documents_without_mixed_positions_paint_in_tree_order() {
@@ -2007,6 +2216,7 @@ fn breaks_and_struts_are_validated() {
         font: 0,
         style: TextStyle {
             align: crate::text::TextAlign::Center,
+            align_last: Default::default(),
             ..TextStyle::default()
         },
     });
@@ -3508,6 +3718,70 @@ fn an_inline_block_sits_on_its_last_line() {
     );
     assert_eq!(ab, (0.0, 19.0, 16.0, 16.0));
     assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
+}
+
+/// A box whose baseline ignores its overflow (document ABI 45, `InlineBaseline`, as Blink's user agent style sets it on
+/// a `<button>`: `html_button_element.cc`, `HTMLButtonElement::AdjustStyle`, @158.0.8127.100) sits on its last line
+/// though it clips its content, as the inline-block or as the block child it ends with (36 high, its last baseline 31
+/// down, "ab" 12 above its own); without a line, its baseline is its style's edge's bottom: the margin box's by default
+/// (an empty box with a 2 border, a 4 padding and a 3 bottom margin: 15 down), the border box's (12), the content box's
+/// (6). The painted lines agree (`beside_ab`).
+#[test]
+fn a_button_sits_on_its_last_line_whatever_its_overflow() {
+    use crate::flex::{BaselineEdge, InlineBaseline};
+    let button = InlineBaseline {
+        ignores_overflow: true,
+        edge: BaselineEdge::Content,
+    };
+    for (baseline, ab_top) in [(InlineBaseline::default(), 24.0), (button, 19.0)] {
+        // The inline-block clips its two lines.
+        let (ab, boxed) = beside_ab(
+            |_, _| {
+                let mut style = Style::default();
+                style.layout.overflow = Overflow::Hidden;
+                style.layout.inline_baseline = baseline;
+                style
+            },
+            |operations, at, font, text| operations.push(insert(Some(at), block_text(font, text, "cd ef"))),
+        );
+        assert_eq!(ab, (0.0, ab_top, 16.0, 16.0), "{baseline:?}");
+        assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0), "{baseline:?}");
+        // Its block child does.
+        let (ab, boxed) = beside_ab(
+            |_, _| Style::default(),
+            |operations, at, font, text| {
+                let mut clipped = block_text(font, text, "cd ef");
+                clipped.layout.overflow = Overflow::Hidden;
+                clipped.layout.inline_baseline = baseline;
+                operations.push(insert(Some(at), clipped));
+            },
+        );
+        assert_eq!(ab, (0.0, ab_top, 16.0, 16.0), "child {baseline:?}");
+        assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0), "child {baseline:?}");
+    }
+    // Empty: (edge, "ab"'s top, the box's top); the strut's baseline is 13 down the line, lower when the box's is.
+    for (edge, ab_top, box_top) in
+        [(BaselineEdge::Margin, 3.0, 0.0), (BaselineEdge::Border, 1.0, 1.0), (BaselineEdge::Content, 1.0, 7.0)]
+    {
+        for ignores_overflow in [false, true] {
+            let (ab, boxed) = beside_ab(
+                |_, _| {
+                    let mut style = Style::default();
+                    style.layout.border = Edges::all(2.0);
+                    style.layout.padding = padding(Length::Points(4.0));
+                    style.layout.margin = EdgeLengths {
+                        bottom: Length::Points(3.0),
+                        ..padding(Length::Points(0.0))
+                    };
+                    style.layout.inline_baseline = InlineBaseline { ignores_overflow, edge };
+                    style
+                },
+                |_, _, _, _| {},
+            );
+            assert_eq!(ab, (0.0, ab_top, 16.0, 16.0), "{edge:?}");
+            assert_eq!(boxed, (16.0, box_top, 32.0, 12.0), "{edge:?}");
+        }
+    }
 }
 
 /// A cell's own height is the least its row gets, and its content is aligned in the row by the height that content
@@ -5412,6 +5686,13 @@ fn overflow_patches_carry_the_scrollbar_width() {
         "",
     );
     assert_eq!(rects_of(&document, &ids[1..])[0].2, 85.0);
+    // The patch carries the second axis too (lot 48): set, then given back to `overflow-x`'s value.
+    scrolling.layout.overflow_y = Some(Overflow::Hidden);
+    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    assert_eq!(document.style_of(ids[0]).unwrap().layout.overflow_y, Some(Overflow::Hidden));
+    scrolling.layout.overflow_y = None;
+    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    assert_eq!(document.style_of(ids[0]).unwrap().layout.overflow_y(), Overflow::Scroll);
 }
 
 /// `position: fixed` (document ABI 19), the root as the viewport, with the boxes Edge 158 gives (a 756 × 488 page):
@@ -8285,6 +8566,151 @@ fn boxes_read_as_the_cssom_view_reads_them() {
         "",
     );
     assert_eq!(document.node_boxes(ids[3]), None);
+}
+
+/// A transformed box is read where it is drawn (document ABI 37), as Edge 158's `getBoundingClientRect` gives it: moved,
+/// scaled about its centre, turned (the bounds of its corners), inside a translated box, and inside a box that scrolls
+/// inside a scaled one (the scroll first, the scale about the outer box after). Its offsets stay as laid out.
+#[test]
+fn transformed_boxes_read_where_they_are_drawn() {
+    use crate::flex::Position;
+    use crate::retained::Transform;
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style
+    };
+    let mut root = block(1000.0, 600.0);
+    root.layout.position = Position::Relative;
+    // translate(30px, 40px)
+    let mut moved = block(100.0, 50.0);
+    moved.transform = Some(Transform { e: 30.0, f: 40.0, ..Transform::IDENTITY });
+    // scale(2) about the centre: x' = 2 x - w / 2, y' = 2 y - h / 2.
+    let mut scaled = block(100.0, 50.0);
+    scaled.transform = Some(Transform { a: 2.0, d: 2.0, ew: -0.5, fh: -0.5, ..Transform::IDENTITY });
+    // rotate(45deg) about the centre.
+    let (sin, cos) = std::f64::consts::FRAC_PI_4.sin_cos();
+    let mut turned = block(100.0, 100.0);
+    turned.transform = Some(Transform {
+        a: cos,
+        b: sin,
+        c: -sin,
+        d: cos,
+        ew: 0.5 - 0.5 * cos,
+        eh: 0.5 * sin,
+        fw: -0.5 * sin,
+        fh: 0.5 - 0.5 * cos,
+        ..Transform::IDENTITY
+    });
+    // translate(0, 100px) around a box translated (5px, 5px) itself.
+    let mut outer = block(300.0, 100.0);
+    outer.transform = Some(Transform { f: 100.0, ..Transform::IDENTITY });
+    let mut inner = block(100.0, 50.0);
+    inner.transform = Some(Transform { e: 5.0, f: 5.0, ..Transform::IDENTITY });
+    // scale(0.5) about its top left corner, around a box that scrolls.
+    let mut shrunk = block(300.0, 200.0);
+    shrunk.transform = Some(Transform { a: 0.5, d: 0.5, ..Transform::IDENTITY });
+    let mut scroller = block(200.0, 100.0);
+    scroller.layout.overflow = Overflow::Hidden;
+    let (mut document, _) = document();
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), moved),
+            insert(Some(0), scaled),
+            insert(Some(0), turned),
+            insert(Some(0), outer),
+            insert(Some(4), inner),
+            insert(Some(0), shrunk),
+            insert(Some(6), scroller),
+            insert(Some(7), block(100.0, 150.0)),
+            insert(Some(7), block(100.0, 50.0)),
+            insert(Some(7), block(100.0, 300.0)),
+        ],
+        "",
+    );
+    document.set_scroll(ids[7], 0.0, 100.0).unwrap().unwrap();
+    let round = |value: f64| (value * 100.0).round() / 100.0;
+    let rect = |index: usize| {
+        let rect = document.node_boxes(ids[index]).unwrap().drawn_box;
+        (round(rect.x), round(rect.y), round(rect.width), round(rect.height))
+    };
+    let laid = |index: usize| {
+        let rect = document.node_boxes(ids[index]).unwrap().border_box;
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // The border box stays as laid out (offsetWidth, ResizeObserver), the scroll offsets counted.
+    assert_eq!(laid(2), (0.0, 50.0, 100.0, 50.0));
+    assert_eq!(laid(3), (0.0, 100.0, 100.0, 100.0));
+    assert_eq!(laid(9), (0.0, 350.0, 100.0, 50.0));
+    // The root and what nothing transforms: the border box itself.
+    let root = document.node_boxes(ids[0]).unwrap();
+    assert_eq!(root.drawn_box, root.border_box);
+    assert_eq!(rect(1), (30.0, 40.0, 100.0, 50.0));
+    assert_eq!(rect(2), (-50.0, 25.0, 200.0, 100.0));
+    assert_eq!(rect(3), (-20.71, 79.29, 141.42, 141.42));
+    assert_eq!(rect(4), (0.0, 300.0, 300.0, 100.0));
+    assert_eq!(rect(5), (5.0, 305.0, 100.0, 50.0));
+    assert_eq!(rect(6), (0.0, 300.0, 150.0, 100.0));
+    assert_eq!(rect(7), (0.0, 300.0, 100.0, 50.0));
+    // Laid out at 450, scrolled up 100 in its box, then halved about the outer box's corner at 300.
+    assert_eq!(rect(9), (0.0, 325.0, 50.0, 25.0));
+    // Offsets ignore transformations.
+    let moved = document.node_boxes(ids[1]).unwrap();
+    assert_eq!((moved.offset, moved.client), ((0.0, 0.0), (100.0, 50.0)));
+    // From the root (its parent is static), as laid out: not moved 100 + 5 down.
+    assert_eq!(document.node_boxes(ids[5]).unwrap().offset, (0.0, 200.0));
+}
+
+/// Hostile transformations (audit of 2026-11-25, F5, for the drawn box): finite ones compose to infinities through a
+/// deep tree, and a scale of 0 after one makes 0 times infinity. The drawn box stays finite, within the limit, never NaN;
+/// the border box stays as laid out.
+#[test]
+fn hostile_transformations_keep_the_drawn_box_finite() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_hostile_transformations_keep_the_drawn_box_finite).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_hostile_transformations_keep_the_drawn_box_finite() {
+    use crate::flex::Position;
+    use crate::retained::{DRAWN_LIMIT, Transform};
+    let block = |transform: Option<Transform>| {
+        let mut style = sized(10.0, 10.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.transform = transform;
+        style
+    };
+    let huge = Transform { a: 1e300, d: 1e300, e: 1e300, f: -1e300, ..Transform::IDENTITY };
+    let flat = Transform { a: 0.0, b: 0.0, c: 0.0, d: 0.0, ..Transform::IDENTITY };
+    let turned = Transform { a: f64::MAX, b: -f64::MAX, c: f64::MAX, d: f64::MAX, ..Transform::IDENTITY };
+    let (mut document, _) = document();
+    let mut operations = vec![insert(None, block(None))];
+    // 120 levels each scaled by 1e300, then one flattened to a point and a turned one inside it.
+    for level in 0..120 {
+        operations.push(insert(Some(level), block(Some(huge))));
+    }
+    operations.push(insert(Some(120), block(Some(flat))));
+    operations.push(insert(Some(121), block(Some(turned))));
+    operations.push(insert(Some(122), block(None)));
+    let ids = apply(&mut document, &operations, "");
+    for (index, id) in ids.iter().enumerate() {
+        let boxes = document.node_boxes(*id).unwrap();
+        let drawn = boxes.drawn_box;
+        for value in [drawn.x, drawn.y, drawn.width, drawn.height] {
+            assert!(value.is_finite(), "node {index}: {drawn:?}");
+        }
+        assert!(drawn.x.abs() <= DRAWN_LIMIT && drawn.y.abs() <= DRAWN_LIMIT, "node {index}: {drawn:?}");
+        assert!(drawn.width >= 0.0 && drawn.height >= 0.0, "node {index}: {drawn:?}");
+        assert_eq!((boxes.border_box.width, boxes.border_box.height), (10.0, 10.0));
+    }
 }
 
 /// `clear` on a forced break (`br { clear: both }`, WPT css-flexbox `image-as-flexitem-size-*`): the line after it goes
@@ -11879,19 +12305,19 @@ fn a_translated_box_and_what_is_inside_it_are_drawn_and_hit_where_it_moved() {
             PaintCommand::Fill {
                 node: ids[3],
                 rect: rect(50.0, 0.0, 30.0, 30.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0x0000_ffff,
             },
             PaintCommand::Fill {
                 node: ids[1],
                 rect: rect(50.0, 10.0, 50.0, 40.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0xff00_00ff,
             },
             PaintCommand::Fill {
                 node: ids[2],
                 rect: rect(50.0, 10.0, 20.0, 10.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0x00ff_00ff,
             },
         ]
@@ -11938,13 +12364,13 @@ fn a_scaled_box_is_drawn_about_its_centre_with_its_text_at_the_drawn_size() {
             PaintCommand::Fill {
                 node: ids[1],
                 rect: rect(-20.0, -10.0, 80.0, 40.0),
-                radii: corners(8.0),
+                radii: Radii::circular(corners(8.0)),
                 rgba: 0xff00_00ff,
             },
             PaintCommand::Border {
                 node: ids[1],
                 rect: rect(-20.0, -10.0, 80.0, 40.0),
-                radii: corners(8.0),
+                radii: Radii::circular(corners(8.0)),
                 widths: edges(4.0),
                 rgba: 0x0000_00ff,
             },
@@ -11994,7 +12420,7 @@ fn a_rotated_box_is_pushed_as_a_matrix_drawn_as_laid_out_inside_and_hit_through_
             PaintCommand::Fill {
                 node: ids[2],
                 rect: rect(50.0, 0.0, 30.0, 30.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0x0000_ffff,
             },
             PaintCommand::PushTransform {
@@ -12004,7 +12430,7 @@ fn a_rotated_box_is_pushed_as_a_matrix_drawn_as_laid_out_inside_and_hit_through_
             PaintCommand::Fill {
                 node: ids[1],
                 rect: rect(0.0, 0.0, 50.0, 40.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0xff00_00ff,
             },
             PaintCommand::PopTransform { node: ids[1] },
@@ -14871,6 +15297,119 @@ fn lines_are_split_between_columns_as_edge_splits_them() {
     }
 }
 
+/// Document ABI 45: each block's own `orphans` and `widows` break its lines between columns as Edge 158 breaks them
+/// (probed 2026-11-25, 20 px line boxes in a 300 wide container, a gap of 12). Fewer than `widows` lines left: the
+/// break goes before line `max(lines - widows, orphans)` of the column, even when that leaves fewer (`widows: 3`,
+/// seven lines in three columns: 3 + 2 + 2, as with 2). A break that violates them makes the balanced columns taller
+/// (`orphans: 1000`: all seven lines in one column 140 high; `widows: 1000`: 2 + 5 in columns 100 high), not columns of
+/// a definite height filled one after the other.
+#[test]
+fn orphans_and_widows_break_lines_between_columns_as_edge_does() {
+    use crate::flex::{Multicol, multicol_flags};
+    let col3 = |column: u32, line: u32| (f64::from(column) * 104.0, f64::from(line) * 20.0);
+    let col2 = |column: u32, line: u32| (f64::from(column) * 156.0, f64::from(line) * 20.0);
+    let seven_3_2_2 = vec![col3(0, 0), col3(0, 1), col3(0, 2), col3(1, 0), col3(1, 1), col3(2, 0), col3(2, 1)];
+    let seven_3_3_1 = vec![col3(0, 0), col3(0, 1), col3(0, 2), col3(1, 0), col3(1, 1), col3(1, 2), col3(2, 0)];
+    // (count, paragraphs' line counts (0: an empty block 20 high), orphans, widows, a definite height filled one column
+    // after the other, the container's height, each paragraph's lines (x, y))
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(u32, Vec<usize>, u16, u16, Option<f64>, f64, Vec<Vec<(f64, f64)>>)> = vec![
+        (3, vec![7], 2, 3, None, 60.0, vec![seven_3_2_2]),
+        (3, vec![7], 3, 2, None, 60.0, vec![seven_3_3_1.clone()]),
+        (3, vec![7], 1, 1, None, 60.0, vec![seven_3_3_1]),
+        (
+            3,
+            vec![3, 3, 3, 3],
+            1,
+            1,
+            None,
+            80.0,
+            vec![
+                vec![col3(0, 0), col3(0, 1), col3(0, 2)],
+                vec![col3(0, 3), col3(1, 0), col3(1, 1)],
+                vec![col3(1, 2), col3(1, 3), col3(2, 0)],
+                vec![col3(2, 1), col3(2, 2), col3(2, 3)],
+            ],
+        ),
+        (2, vec![10], 2, 4, None, 100.0, vec![(0..10).map(|line| col2(line / 5, line % 5)).collect()]),
+        (2, vec![0, 4], 3, 2, None, 80.0, vec![vec![col2(0, 1), col2(0, 2), col2(0, 3), col2(1, 0)]]),
+        (2, vec![0, 4], 2, 3, None, 60.0, vec![vec![col2(0, 1), col2(0, 2), col2(1, 0), col2(1, 1)]]),
+        (
+            3,
+            vec![7],
+            2,
+            1000,
+            None,
+            100.0,
+            vec![vec![col3(0, 0), col3(0, 1), col3(1, 0), col3(1, 1), col3(1, 2), col3(1, 3), col3(1, 4)]],
+        ),
+        (3, vec![7], 1000, 2, None, 140.0, vec![(0..7).map(|line| col3(0, line)).collect()]),
+        (
+            2,
+            vec![7],
+            2,
+            3,
+            Some(100.0),
+            100.0,
+            vec![vec![col2(0, 0), col2(0, 1), col2(0, 2), col2(0, 3), col2(1, 0), col2(1, 1), col2(1, 2)]],
+        ),
+        (2, vec![0, 0, 0, 0, 4], 3, 2, Some(100.0), 100.0, vec![(0..4).map(|line| col2(1, line)).collect()]),
+        (3, vec![0, 0, 0, 4], 2, 3, Some(100.0), 100.0, vec![vec![col3(0, 3), col3(0, 4), col3(1, 0), col3(1, 1)]]),
+    ];
+    for (count, paragraphs, orphans, widows, definite, height, expected) in cases {
+        let label = format!("{paragraphs:?} in {count}, orphans {orphans}, widows {widows}, {definite:?}");
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = definite.map_or(Length::Auto, Length::Points);
+        container.layout.column_gap = Length::Points(12.0);
+        let flags = if definite.is_some() { multicol_flags::FILL_AUTO } else { 0 };
+        container.multicol = Some(Multicol { count, flags, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let mut leaves = Vec::new();
+        for &lines in &paragraphs {
+            if lines == 0 {
+                let mut empty = static_block(0.0, 20.0);
+                empty.layout.width = Length::Auto;
+                operations.push(insert(Some(1), empty));
+                continue;
+            }
+            let (mut block, leaf) = column_paragraph(font, &mut text, lines);
+            (block.layout.orphans, block.layout.widows) = (orphans, widows);
+            let at = operations.len();
+            operations.push(insert(Some(1), block));
+            leaves.push(operations.len());
+            operations.push(insert(Some(at), leaf));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{label}");
+        let drawn: Vec<Vec<(f64, f64)>> = leaves.iter().map(|&leaf| drawn_lines(&document, ids[leaf])).collect();
+        assert_eq!(drawn, expected, "{label}");
+    }
+    // A patch of the display's members lays the columns out again: `orphans: 1000`, then 2 again, on seven lines.
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let (mut block, leaf) = column_paragraph(font, &mut text, 7);
+    let operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), block), insert(Some(2), leaf)];
+    let ids = apply(&mut document, &operations, &text);
+    assert_eq!(rects_of(&document, &ids)[1].3, 60.0);
+    for (orphans, height, column) in [(1000, 140.0, 0.0), (2, 60.0, 208.0)] {
+        block.layout.orphans = orphans;
+        apply(&mut document, &[patch(ids[2], fields::DISPLAY, block)], "");
+        assert_eq!(rects_of(&document, &ids)[1].3, height, "orphans {orphans}");
+        assert_eq!(drawn_lines(&document, ids[3]).last().map(|line| line.0), Some(column), "orphans {orphans}");
+    }
+}
+
 /// Step 2b: an inline box over a column break is drawn in each column its lines went to (its fragments move with their
 /// lines), and a paragraph holding an atomic inline (an inline-block: painted from its own box) stays whole.
 #[test]
@@ -16500,6 +17039,16 @@ fn probed_rows(parent: usize) -> Vec<Mutation> {
 /// entry open that every later container's rows went into. Each case draws its own rules only.
 #[test]
 fn column_rows_are_their_own_container_s_only() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_column_rows_are_their_own_container_s_only).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_column_rows_are_their_own_container_s_only() {
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
     // An empty container with rules, last in one with spanners: no rule of its own.
@@ -17012,6 +17561,16 @@ fn a_commit_without_layout_keeps_the_committed_era_s_tables() {
 /// its spanner, and S's committed ones too.
 #[test]
 fn rows_left_open_by_a_failed_pass_are_dropped() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_rows_left_open_by_a_failed_pass_are_dropped).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_rows_left_open_by_a_failed_pass_are_dropped() {
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
     let (mut page, _) = document();
@@ -18239,6 +18798,16 @@ fn an_inline_level_absolute_box_on_an_empty_right_to_left_line_ignores_the_align
 /// z-indices, ask for 400 000 commands: refused with the text as without it.
 #[test]
 fn hidden_text_buys_no_commands_of_other_kinds() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_hidden_text_buys_no_commands_of_other_kinds).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_hidden_text_buys_no_commands_of_other_kinds() {
     use crate::flex::Position;
     for hidden_text in [false, true] {
         let (mut document, font) = document();
@@ -18319,6 +18888,9 @@ fn glyphs_past_the_budget_reach_no_sink() {
     assert_eq!((out.counts.commands, out.counts.glyphs), (2, 3));
     assert_eq!((list.commands.len(), list.glyphs.len()), (1, 2));
 }
+
+/// Overflow by axis (`overflow-x` beside another `overflow-y`, lot 48).
+mod overflow_axes;
 
 /// A column flex item in a perpendicular writing mode: its main size is its inline size, its base size and its
 /// content-based minimum its own intrinsic inline sizes, a percentage inline size inside it unresolved where the

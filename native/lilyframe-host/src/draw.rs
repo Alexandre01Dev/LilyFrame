@@ -538,7 +538,7 @@ impl DrawList {
     }
 
     /// A rectangle of the current space as the bounds of where it lands on screen.
-    fn on_screen(&self, r: Rect) -> Rect {
+    pub(crate) fn on_screen(&self, r: Rect) -> Rect {
         if self.current_matrix < 0 {
             return r;
         }
@@ -710,6 +710,12 @@ impl DrawList {
     /// (empty: all of it); `image` a texture shown through it, `(texture, rect, uv)`: that rectangle at those coordinates
     /// (none: its colour alone). Nothing for values that are not finite.
     pub fn cut_shape(&mut self, rect: Rect, rgba: u32, radii: Corners, cut: [f32; 4], part: Rect, image: Option<(u32, Rect, Rect)>) {
+        self.cut_shape_xy(rect, rgba, radii, radii, cut, part, image);
+    }
+
+    /// `cut_shape` for a fill whose corners are ellipses: `rx` their radii across, `ry` down.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cut_shape_xy(&mut self, rect: Rect, rgba: u32, rx: Corners, ry: Corners, cut: [f32; 4], part: Rect, image: Option<(u32, Rect, Rect)>) {
         let finite = |r: &Rect| r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite();
         let (texture, image_rect, image_uv) = image.unwrap_or((0, Rect::default(), Rect::default()));
         if !self.cut_shapes
@@ -723,12 +729,12 @@ impl DrawList {
             return;
         }
         let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        let r = radii.map(clean);
+        let (rx, ry) = (rx.map(clean), ry.map(clean));
         let cut = [cut[0], cut[1], cut[2].max(0.0), cut[3].max(0.0)];
         let index = self.shapes.len() as u32 + 1;
         if let Some(item) = self.push(ItemKind::Shape, rect, rgba) {
             item.texture = index;
-            self.shapes.push(Shape { rx: r, ry: r, cut, image: texture, image_rect, image_uv, part, ..Shape::default() });
+            self.shapes.push(Shape { rx, ry, cut, image: texture, image_rect, image_uv, part, ..Shape::default() });
         }
     }
 
@@ -973,6 +979,20 @@ pub fn fit_corners(radii: Corners, width: f32, height: f32) -> Corners {
         }
     }
     if f < 1.0 { r.map(|v| v * f) } else { r }
+}
+
+/// `fit_corners` for corners with a radius each way (`rx` across, `ry` down): scaled down together until each side
+/// holds the two on it, the top and bottom by the radii across, the left and right by the radii down (§5.5).
+pub fn fit_corners_xy(rx: Corners, ry: Corners, width: f32, height: f32) -> (Corners, Corners) {
+    let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let (x, y) = (rx.map(clean), ry.map(clean));
+    let mut f = 1.0f32;
+    for (side, a, b) in [(width, x[0], x[1]), (width, x[3], x[2]), (height, y[0], y[3]), (height, y[1], y[2])] {
+        if a + b > 0.0 && side.max(0.0) < (a + b) {
+            f = f.min(side.max(0.0) / (a + b));
+        }
+    }
+    if f < 1.0 { (x.map(|v| v * f), y.map(|v| v * f)) } else { (x, y) }
 }
 
 /// The squares a box's rounded corners are drawn in (`rect_corners`, `ring_corners`): each the larger of its radius and
@@ -1526,5 +1546,44 @@ mod tests {
         });
         assert!(list.items[1..mask].iter().all(|i| i.rgba == 0xFFFF_FFFF));
         assert_eq!(list.items[mask + 2].rgba, 0x00FF_00FF);
+    }
+
+    /// The core clips one axis alone (`overflow-x: clip` beside `overflow-y: visible`) with a band from -1e9 to 1e9 on
+    /// the other axis. Snapped at a scale of 3 and resolved against the clips around it, the band keeps its own axis
+    /// exact and stays endless, finite and not empty on the other; inside another clip it takes that clip's extent.
+    #[test]
+    fn a_clip_endless_on_an_axis_stays_a_band() {
+        let far = 1.0e9;
+        for (band, inside) in [
+            (Rect::new(10.0, -far, 50.0, 2.0 * far), Rect::new(10.0, 0.0, 50.0, 600.0)),
+            (Rect::new(-far, 10.0, 2.0 * far, 50.0), Rect::new(0.0, 10.0, 800.0, 50.0)),
+        ] {
+            let snapped = snap(band, 3.0);
+            let across = band.w < far;
+            if across {
+                assert_eq!((snapped.x, snapped.w), (10.0, 50.0));
+                assert!(snapped.y <= -far && snapped.bottom() >= far && snapped.h.is_finite(), "{snapped:?}");
+            } else {
+                assert_eq!((snapped.y, snapped.h), (10.0, 50.0));
+                assert!(snapped.x <= -far && snapped.right() >= far && snapped.w.is_finite(), "{snapped:?}");
+            }
+            assert!(!snapped.is_empty());
+            // Alone: itself. It holds a point anywhere along its endless axis, none beside it.
+            let mut list = DrawList::new();
+            list.push_clip(snapped);
+            assert_eq!(list.current_clip(), Some(snapped));
+            let at = |along: f32, beside: f32| if across { snapped.contains(beside, along) } else { snapped.contains(along, beside) };
+            assert!(at(-1.0e6, 30.0) && at(0.0, 30.0) && at(1.0e6, 30.0));
+            assert!(!at(0.0, 5.0) && !at(0.0, 65.0));
+            list.pop_clip();
+            // Inside the window's clip: the window's extent on the endless axis.
+            list.push_clip(Rect::new(0.0, 0.0, 800.0, 600.0));
+            list.push_clip(snapped);
+            assert_eq!(list.current_clip(), Some(inside));
+            // And a clip pushed inside the band is cut by it on the band's axis only.
+            list.push_clip(Rect::new(0.0, 0.0, 30.0, 30.0));
+            let inner = if across { Rect::new(10.0, 0.0, 20.0, 30.0) } else { Rect::new(0.0, 10.0, 30.0, 20.0) };
+            assert_eq!(list.current_clip(), Some(inner));
+        }
     }
 }

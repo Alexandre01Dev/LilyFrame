@@ -31,6 +31,12 @@ struct HostState {
     laid_out: std::collections::HashMap<&'static str, Laid>,
     /// Where the window (`null`) and each box are scrolled, as the host has them.
     scrolled: std::collections::HashMap<String, (f64, f64)>,
+    /// `layout` answers given as they are, by host id, before the model's.
+    raw_layout: std::collections::HashMap<&'static str, String>,
+    /// This page shown in an iframe (`frame`, as the hosts answer it): its viewport's origin, its visible part, the top
+    /// viewport's size, in the top page; None: the top page. `raw_frame`: an answer as it is.
+    frame: Option<[f64; 8]>,
+    raw_frame: Option<String>,
     /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
     canvases: Vec<String>,
     /// An envelope (and its script's source) the host tries to give the world inside each of its calls, as a host
@@ -41,16 +47,19 @@ struct HostState {
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
-/// scrolls itself (None: it does not scroll).
+/// scrolls itself (None: it does not scroll), and where a transformation draws its border box in the document (None:
+/// where it is laid out).
 #[derive(Clone, Copy)]
 struct Laid {
     rect: [f64; 4],
     around: Option<&'static str>,
     scrolls: Option<f64>,
+    drawn: Option<[f64; 4]>,
 }
 
 impl HostState {
-    fn shown(&self, id: &str) -> Option<([f64; 4], Laid)> {
+    /// Where an element shows (its border box as laid out, then as drawn), the scroll around it counted.
+    fn shown(&self, id: &str) -> Option<([f64; 4], [f64; 4], Laid)> {
         let laid = *self.laid_out.get(id)?;
         let (mut dx, mut dy) = self.scrolled.get("null").copied().unwrap_or_default();
         let mut around = laid.around;
@@ -59,7 +68,12 @@ impl HostState {
             (dx, dy) = (dx + x, dy + y);
             around = self.laid_out[a].around;
         }
-        Some(([laid.rect[0] - dx, laid.rect[1] - dy, laid.rect[2], laid.rect[3]], laid))
+        let drawn = laid.drawn.unwrap_or(laid.rect);
+        Some((
+            [laid.rect[0] - dx, laid.rect[1] - dy, laid.rect[2], laid.rect[3]],
+            [drawn[0] - dx, drawn[1] - dy, drawn[2], drawn[3]],
+            laid,
+        ))
     }
 }
 
@@ -131,16 +145,26 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None
         }
         "box" if state.laid_out.contains_key(arg) => {
-            let ([x, y, w, h], _) = state.shown(arg).unwrap();
+            let (_, [x, y, w, h], _) = state.shown(arg).unwrap();
             Some(format!("[{x},{y},{w},{h}]"))
         }
         // Its overflow as its style computes it (the core's number): auto for a box that scrolls, visible for the others.
         "overflow" if state.laid_out.contains_key(arg) => Some(if state.laid_out[arg].scrolls.is_some() { "3" } else { "0" }.to_string()),
+        // A host's answer as it is, whatever it holds (the security tests' malformed ones).
+        "layout" if state.raw_layout.contains_key(arg) => Some(state.raw_layout[arg].clone()),
+        "frame" if state.raw_frame.is_some() => state.raw_frame.clone(),
+        "frame" => state.frame.map(|f| format!("[{}]", f.map(|v| v.to_string()).join(","))),
         "layout" if state.laid_out.contains_key(arg) => {
-            let ([x, y, w, h], laid) = state.shown(arg).unwrap();
+            let ([x, y, w, h], [dx, dy, dw, dh], laid) = state.shown(arg).unwrap();
             let (sx, sy) = state.scrolled.get(arg).copied().unwrap_or_default();
             let max = laid.scrolls.unwrap_or(0.0);
-            Some(format!("[{x},{y},{w},{h},{},0,0,0,0,0,0,0,0,0,0,0,0,{w},{h},{w},{},{sx},{sy},-1,{},{}]", laid.scrolls.is_some() as u8, h + max, laid.rect[0], laid.rect[1]))
+            Some(format!(
+                "[{x},{y},{w},{h},{},0,0,0,0,0,0,0,0,0,0,0,0,{w},{h},{w},{},{sx},{sy},-1,{},{},{dx},{dy},{dw},{dh}]",
+                laid.scrolls.is_some() as u8,
+                h + max,
+                laid.rect[0],
+                laid.rect[1]
+            ))
         }
         // #outer (host id 7) a box 60 px tall that scrolls, #go (8) below its bottom in the layout; others anywhere.
         "box" => Some(match arg { "7" => "[0,100,200,60]", "8" => "[10,180,30,20]", _ => "[10,20,30,40]" }.to_string()),
@@ -1242,6 +1266,236 @@ fn the_computed_zoom_is_one_as_the_page_is_drawn() {
     assert_eq!(w.eval(level), "1");
 }
 
+/// A transformed box as Edge 158 reads it (the hosts give where it is drawn, core document ABI 46): getBoundingClientRect
+/// and IntersectionObserver where it is drawn, a scaled scroller clipping at its scaled padding box; offsetWidth and
+/// ResizeObserver at its size as laid out.
+#[test]
+fn transformed_boxes_are_observed_where_they_are_drawn_and_sized_as_laid_out() {
+    let mut w = World::new();
+    // #s1 translated 250 px down; #s2 scaled by half about its centre; #box (scrolling 200 px) scaled by half about its
+    // top left corner, #in 150 px into it drawn 75 px into it.
+    w.host.laid_out.insert("4", Laid { rect: [0.0, 0.0, 400.0, 200.0], around: None, scrolls: None, drawn: Some([0.0, 250.0, 400.0, 200.0]) });
+    w.host.laid_out.insert("5", Laid { rect: [0.0, 200.0, 400.0, 200.0], around: None, scrolls: None, drawn: Some([100.0, 250.0, 200.0, 100.0]) });
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: Some([0.0, 700.0, 100.0, 50.0]) });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: Some([0.0, 775.0, 50.0, 25.0]) });
+    w.call("__lily_load", SECTIONS);
+    w.call("__lily_run", "");
+    w.eval(
+        "var seen = [];
+         const show = (es) => { for (const e of es) seen.push([e.target.id, e.isIntersecting, e.intersectionRatio, e.boundingClientRect.y, e.boundingClientRect.height].join(' ')); };
+         const io = new IntersectionObserver(show, { threshold: [0, 0.25, 0.5, 1] });
+         io.observe(document.getElementById('s1')); io.observe(document.getElementById('s2'));
+         new IntersectionObserver(show, { root: document.getElementById('box'), threshold: [0, 1] }).observe(document.getElementById('in'));
+         new ResizeObserver((es) => seen.push('size ' + es[0].contentRect.width + 'x' + es[0].contentRect.height)).observe(document.getElementById('s2'));
+         var s2 = document.getElementById('s2');",
+    );
+    assert_eq!(
+        w.eval("const r = s2.getBoundingClientRect(); [r.x, r.y, r.width, r.height, s2.offsetWidth, s2.offsetHeight, s2.offsetTop].join()"),
+        "100,250,200,100,400,200,200"
+    );
+    // #s1 shows its top 50 px (a quarter), #s2 its top 50 of 100 (half); #in is under #box's scaled scrollport (700 to
+    // 750). The resize observer sees #s2 as laid out.
+    w.call("__lily_pump", "20");
+    assert_eq!(w.eval("seen.splice(0).join('|')"), "size 400x200|s1 true 0.25 250 200|s2 true 0.5 250 100|in false 0 775 25");
+    // The window scrolled 200: both sections all in view.
+    w.scroll(&[("null", 0.0, 200.0)]);
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("seen.splice(0).join('|')"), "s1 true 1 50 200|s2 true 1 50 100");
+}
+
+/// The scrolls a script asked of the host (`scroll` operations), in order.
+fn scrolls_asked(w: &World) -> Vec<String> {
+    w.host.asked.iter().filter(|(op, _)| op == "scroll").map(|(_, arg)| arg.clone()).collect()
+}
+
+/// scrollIntoView in a box drawn at half its size, as Edge 158 does it: the distance on the screen turned into the box's
+/// own units (twice as far), then the window for what is left.
+#[test]
+fn scroll_into_view_scrolls_a_scaled_box_in_its_own_units() {
+    let mut w = World::new();
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: Some([0.0, 700.0, 100.0, 50.0]) });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: Some([0.0, 775.0, 50.0, 25.0]) });
+    w.call("__lily_load", SECTIONS);
+    w.call("__lily_run", "");
+    // #in is drawn 775 to 800, #box's scrollport 700 to 750: 50 px on the screen, 100 in #box's units; then the window
+    // brings #in (now 725 to 750) to its bottom (300): 450.
+    w.eval("document.getElementById('in').scrollIntoView({ block: 'nearest' })");
+    assert_eq!(scrolls_asked(&w), ["[7,0,100]", "[null,0,450]"]);
+}
+
+/// The drawn box a host gives (document ABI 46) is taken only when it is four finite numbers with a size of zero or more;
+/// a box drawn flat or vanishingly small is not scrolled into view; nothing throws, nothing that is not a number reaches
+/// the host or the observers (the hosts' answers are the core's, bounded; these are malformed on purpose).
+#[test]
+fn malformed_drawn_boxes_fall_back_to_the_laid_out_box_and_never_reach_the_host() {
+    let laid = "0,700,200,100,1,0,0,0,0,0,0,0,0,0,0,0,0,200,100,200,300,0,0,-1,0,700";
+    for (case, drawn, box_scrolled) in [
+        ("not numbers", r#","x",null,{},[]"#, true),
+        ("negative size", ",0,700,-100,50", true),
+        ("too short", ",0,700,100", true),
+        ("flat", ",0,700,0,0", false),
+        ("vanishing", ",0,700,1e-320,1e-320", false),
+        ("huge", ",1e18,-1e18,1e18,1e18", true),
+    ] {
+        let mut w = World::new();
+        w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: None });
+        w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: None });
+        w.host.raw_layout.insert("7", format!("[{laid}{drawn}]"));
+        w.call("__lily_load", SECTIONS);
+        w.call("__lily_run", "");
+        let out = w.eval(
+            "var seen = [];
+             new IntersectionObserver((es) => { for (const e of es) seen.push(e.intersectionRatio); }, { root: document.getElementById('box'), threshold: [0, 0.5, 1] }).observe(document.getElementById('in'));
+             new ResizeObserver((es) => seen.push(es[0].contentRect.width)).observe(document.getElementById('box'));
+             const r = document.getElementById('box').getBoundingClientRect();
+             document.getElementById('in').scrollIntoView({ block: 'nearest' });
+             [r.width, document.getElementById('box').offsetWidth].join()",
+        );
+        assert_eq!(out, "200,200", "{case}");
+        w.call("__lily_pump", "20");
+        let seen = w.eval("seen.join()");
+        for value in seen.split(',') {
+            let v: f64 = value.parse().unwrap_or_else(|_| panic!("{case}: {seen}"));
+            assert!(v.is_finite() && v >= 0.0, "{case}: {seen}");
+        }
+        let asked = scrolls_asked(&w);
+        assert_eq!(asked.iter().any(|a| a.starts_with("[7,")), box_scrolled, "{case}: {asked:?}");
+        for a in &asked {
+            let numbers: Vec<&str> = a.trim_matches(['[', ']']).split(',').skip(1).collect();
+            assert!(numbers.iter().all(|n| n.parse::<f64>().is_ok_and(f64::is_finite)), "{case}: {asked:?}");
+        }
+    }
+}
+
+/// An observer with the implicit root in an iframe's page, as Edge 158 gives it (measured: an iframe 400 × 300 with a
+/// 5 px border, 100 px into a scrolling box of the page, the page in an 800 × 450 window): the top page's viewport is
+/// the root (grown by the root margin, `rootBounds` in the top page), seen through the frame's viewport and what the
+/// boxes around the frame leave visible; the target's rectangles stay in the frame's viewport. The document as an
+/// explicit root keeps the frame's own viewport (edges that touch meeting). A frame out of sight, and an answer of the
+/// host that is not a frame's, as Edge and as before.
+#[test]
+fn an_iframes_implicit_root_is_the_top_pages_viewport_seen_through_the_frame() {
+    let mut w = World::new();
+    w.host.laid_out.insert("4", Laid { rect: [0.0, 100.0, 400.0, 100.0], around: None, scrolls: None, drawn: None });
+    w.host.laid_out.insert("5", Laid { rect: [0.0, 600.0, 400.0, 100.0], around: None, scrolls: None, drawn: None });
+    // At the start, only the frame's top 45 px show (its content at 55, 405, the window 450 high).
+    w.host.frame = Some([55.0, 405.0, 55.0, 405.0, 455.0, 450.0, 800.0, 450.0]);
+    w.call("__lily_load", SECTIONS);
+    w.call("__lily_run", "");
+    w.eval(
+        "var log = [];
+         const fmt = (r) => r ? [r.x, r.y, r.width, r.height].join(',') : 'null';
+         const watch = (tag, options) => {
+           const o = new IntersectionObserver((es) => { for (const e of es) log.push([tag, e.target.id, e.isIntersecting, e.intersectionRatio.toFixed(3), 'rect', fmt(e.intersectionRect), 'box', fmt(e.boundingClientRect), 'root', fmt(e.rootBounds)].join(' ')); }, options);
+           o.observe(document.getElementById('s1')); o.observe(document.getElementById('s2'));
+         };
+         watch('io', { threshold: [0, 0.5, 1] });
+         watch('margin', { rootMargin: '-50px', threshold: [0, 0.5, 1] });
+         watch('doc', { root: document, threshold: [0, 0.5, 1] });",
+    );
+    w.call("__lily_pump", "20");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 false 0.000 rect 0,0,0,0 box 0,100,400,100 root 0,0,800,450\n\
+         io s2 false 0.000 rect 0,0,0,0 box 0,600,400,100 root 0,0,800,450\n\
+         margin s1 false 0.000 rect 0,0,0,0 box 0,100,400,100 root 50,50,700,350\n\
+         margin s2 false 0.000 rect 0,0,0,0 box 0,600,400,100 root 50,50,700,350\n\
+         doc s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 0,0,400,300\n\
+         doc s2 false 0.000 rect 0,0,0,0 box 0,600,400,100 root 0,0,400,300"
+    );
+    // The frame's content at 55, 310, the window showing 310 to 450 of it: #s1 (410 to 510) shows its top 40 px in the
+    // viewport, none of it within the root margin's (to 400).
+    w.host.frame = Some([55.0, 310.0, 55.0, 310.0, 455.0, 450.0, 800.0, 450.0]);
+    w.call("__lily_relaid", "");
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("log.splice(0).join('\\n')"), "io s1 true 0.400 rect 0,100,400,40 box 0,100,400,100 root 0,0,800,450");
+    // The page scrolled 150 and its box 120: the frame's content at 55, 135, the box showing 150 to 350 of it. #s1
+    // (235 to 335 in the top page) shows whole, in both; told when the host says the frame moved (`__lily_relaid`).
+    w.host.frame = Some([55.0, 135.0, 55.0, 150.0, 455.0, 350.0, 800.0, 450.0]);
+    w.call("__lily_relaid", "");
+    w.call("__lily_pump", "60");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 0,0,800,450\n\
+         margin s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 50,50,700,350"
+    );
+    // The frame's viewport narrowed by its scrollbar (384 of its 400 px): #s1 cut at its edge, the part under the bar not
+    // seen, whatever the frame's box shows of it in the top page; then back.
+    w.call("__lily_viewport", "[384,300,1]");
+    w.call("__lily_pump", "80");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 true 0.960 rect 0,100,384,100 box 0,100,400,100 root 0,0,800,450\n\
+         margin s1 true 0.960 rect 0,100,384,100 box 0,100,400,100 root 50,50,700,350\n\
+         doc s1 true 0.960 rect 0,100,384,100 box 0,100,400,100 root 0,0,384,300"
+    );
+    w.call("__lily_viewport", "[400,300,1]");
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("log.splice(0).length"), "3");
+    // The frame scrolled 200: #s1 above its viewport (touching it, for the document).
+    w.scroll(&[("null", 0.0, 200.0)]);
+    w.call("__lily_pump", "120");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 false 0.000 rect 0,0,0,0 box 0,-100,400,100 root 0,0,800,450\n\
+         margin s1 false 0.000 rect 0,0,0,0 box 0,-100,400,100 root 50,50,700,350\n\
+         doc s1 true 0.000 rect 0,0,400,0 box 0,-100,400,100 root 0,0,400,300"
+    );
+    // Back, but the frame out of sight within the window (its box scrolled it away: nothing of it visible): nothing shows
+    // with the implicit root, though #s1 is in its own viewport, where the document sees it.
+    w.scroll(&[("null", 0.0, 0.0)]);
+    w.host.frame = Some([55.0, 135.0, 0.0, 0.0, -1.0, -1.0, 800.0, 450.0]);
+    w.call("__lily_relaid", "");
+    w.call("__lily_pump", "140");
+    assert_eq!(w.eval("log.splice(0).join('\\n')"), "doc s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 0,0,400,300");
+    // An answer that is not a frame's (seven numbers, nine, a string, 1e400, a negative window, a window past 1e7 that a
+    // root margin in % would make infinite, a number past 1e9, not JSON at all): the page's own viewport, as before, its
+    // observers still told (an unreadable answer silences none of them).
+    for (k, raw) in [
+        "[1,2,3,4,5,6,7]",
+        "[1,2,3,4,5,6,7,8,9]",
+        "[0,0,0,0,400,300,\"800\",450]",
+        "[0,0,0,0,400,300,1e400,450]",
+        "[0,0,0,0,400,300,-800,450]",
+        "[0,0,0,0,400,300,1e308,450]",
+        "[0,0,0,0,400,300,800,20000000]",
+        "[-2e9,0,0,0,400,300,800,450]",
+        "55,10",
+    ]
+    .iter()
+    .enumerate()
+    {
+        w.host.raw_frame = Some(raw.to_string());
+        w.call("__lily_relaid", "");
+        w.call("__lily_pump", &(160 + 40 * k).to_string());
+        let all = w.eval("log.splice(0).join('|')");
+        let io: Vec<&str> = all.split('|').filter(|l| l.starts_with("io s1")).collect();
+        assert_eq!(io, ["io s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 0,0,400,300"], "{raw}: {all}");
+        // (and out of sight again, for the next answer)
+        w.host.raw_frame = None;
+        w.call("__lily_relaid", "");
+        w.call("__lily_pump", &(180 + 40 * k).to_string());
+        w.eval("log.length = 0");
+    }
+    // A frame told nothing of the page around it (`[]`: a `sandbox` iframe, an opaque origin): its own viewport, no root
+    // bounds, and its observers' margins not applied, root or scroll (Chromium honours no margin where it reports no root
+    // bounds). Nothing of the top page's geometry reaches it. #in (220 to 270) is 20 px below #box's scrollport (100 to
+    // 200): a scroll margin of 30 px would show 10 px of it.
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 100.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: None });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 220.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: None });
+    w.host.raw_frame = Some("[]".to_string());
+    w.call("__lily_relaid", "");
+    w.call("__lily_pump", "700");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root null\n\
+         margin s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root null"
+    );
+    w.eval("var inSeen = []; new IntersectionObserver((es) => { for (const e of es) inSeen.push([e.isIntersecting, e.intersectionRatio, String(e.rootBounds)].join(' ')); }, { scrollMargin: '30px' }).observe(document.getElementById('in'));");
+    w.call("__lily_pump", "720");
+    assert_eq!(w.eval("inSeen.join('|')"), "false 0 null");
+}
+
 #[test]
 fn scrollend_follows_a_scripts_scroll_at_once_and_the_hosts_when_it_has_come_to_rest() {
     // As Edge 158 sends it: after the scroll event of the same frame for a script's (instant) scroll; for the host's
@@ -1286,8 +1540,8 @@ fn the_root_scrolls_the_window_and_scroll_into_view_scrolls_the_boxes_around_the
     let mut w = World::new();
     // #outer (host id 7) a box 60 px tall at 300 in the document that scrolls 50 px, #go (8) 80 px into it (below its
     // bottom); the host's boxes are where they show (the window's scroll and #outer's counted).
-    w.host.laid_out.insert("7", Laid { rect: [0.0, 300.0, 200.0, 60.0], around: None, scrolls: Some(50.0) });
-    w.host.laid_out.insert("8", Laid { rect: [10.0, 380.0, 30.0, 20.0], around: Some("7"), scrolls: None });
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 300.0, 200.0, 60.0], around: None, scrolls: Some(50.0), drawn: None });
+    w.host.laid_out.insert("8", Laid { rect: [10.0, 380.0, 30.0, 20.0], around: Some("7"), scrolls: None, drawn: None });
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
     // The scrolling element (the root element in standards mode) is the window's, read and set.
@@ -1324,10 +1578,10 @@ fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_a
     // Three sections 200 px tall from the top of a 300 px window; #box (100 px tall at 700, scrolling 200 px) with #in
     // (50 px tall) 150 px into it, below its scrollport.
     for (id, y) in [("4", 0.0), ("5", 200.0), ("6", 400.0)] {
-        w.host.laid_out.insert(id, Laid { rect: [0.0, y, 400.0, 200.0], around: None, scrolls: None });
+        w.host.laid_out.insert(id, Laid { rect: [0.0, y, 400.0, 200.0], around: None, scrolls: None, drawn: None });
     }
-    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0) });
-    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None });
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: None });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: None });
     w.call("__lily_load", SECTIONS);
     w.call("__lily_run", "");
     // Bootstrap's ScrollSpy (agency's root margin, its thresholds); an element box as the root, 10 px around it; the
@@ -1417,8 +1671,8 @@ fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_a
     w.eval("new ResizeObserver((es) => seen.push('size ' + es[0].contentRect.height)).observe(document.getElementById('s3'))");
     w.call("__lily_pump", "160");
     assert_eq!(w.eval("seen.splice(0).join('\\n')"), "size 200");
-    w.host.laid_out.insert("5", Laid { rect: [0.0, 50.0, 400.0, 200.0], around: None, scrolls: None });
-    w.host.laid_out.insert("6", Laid { rect: [0.0, 250.0, 400.0, 300.0], around: None, scrolls: None });
+    w.host.laid_out.insert("5", Laid { rect: [0.0, 50.0, 400.0, 200.0], around: None, scrolls: None, drawn: None });
+    w.host.laid_out.insert("6", Laid { rect: [0.0, 250.0, 400.0, 300.0], around: None, scrolls: None, drawn: None });
     w.call("__lily_pump", "180");
     assert_eq!(w.eval("seen.length"), "0");
     w.call("__lily_relaid", "");

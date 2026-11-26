@@ -539,6 +539,9 @@ pub struct Node {
     pub date_input: Option<Box<crate::dates::DateInput>>,
     pub shadows: Option<Vec<Shadow>>,
     pub radii_percent: UiCorners,
+    /// The corners' vertical radii's percentages of the border box's height (document ABI 45, RADII_Y_PERCENT), as
+    /// written: the horizontal ones' for a circular corner (`border-radius: 50%` is an ellipse on a rectangle).
+    pub radii_y_percent: UiCorners,
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
     pub click: bool,
@@ -648,6 +651,7 @@ impl Node {
             label_for: None,
             shadows: None,
             radii_percent: UiCorners::default(),
+            radii_y_percent: UiCorners::default(),
             hover_rgba: 0,
             pressed_rgba: 0,
             click: false,

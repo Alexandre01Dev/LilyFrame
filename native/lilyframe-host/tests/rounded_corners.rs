@@ -810,14 +810,117 @@ fn a_percentage_radius_makes_an_ellipse_of_a_box_that_is_not_square() {
     assert!(ridge.iter().all(|(i, s)| if i.rect.x == 200.0 { (s.rx, s.ry) == ([65.0; 4], [40.0; 4]) } else { (s.rx, s.ry) == ([62.0; 4], [37.0; 4]) }), "{ridge:?}");
     let outline = at(Rect::new(198.0, 18.0, 134.0, 84.0), 0x0000_FFFF);
     assert_eq!((outline.rx, outline.ry, outline.widths), ([67.0; 4], [42.0; 4], [2.0; 4]));
-    // A box with a shadow keeps its circles (its shadow's texture is made of them): the item it always was.
-    assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == Rect::new(380.0, 20.0, 130.0, 80.0) && i.rgba == 0x22AA_77FF && i.radius == 40.0), "{:?}", list.items);
+    // A box with a shadow is an ellipse as the others (its shadow too: `a_shadow_follows_its_boxs_elliptical_corners`).
+    let shadowed = at(Rect::new(380.0, 20.0, 130.0, 80.0), 0x22AA_77FF);
+    assert_eq!((shadowed.rx, shadowed.ry), ([65.0; 4], [40.0; 4]));
     // A square box's 50% is a circle: the item it always was too.
     assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == Rect::new(540.0, 20.0, 80.0, 80.0) && i.radius == 40.0));
     // Without shapes, circles as before: nothing takes two radii a corner.
     let list = draw("oval-plain", page);
     assert!(list.shapes.is_empty());
     assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == boxed && i.rgba == 0x22AA_77FF && i.radius == 40.0));
+}
+
+/// A host whose renderer draws cut shapes and that keeps the textures it was asked for: their names, sizes and pixels.
+#[derive(Default)]
+struct KeepingHost {
+    made: Vec<(String, u32, u32, Vec<u8>)>,
+}
+
+impl Textures for KeepingHost {
+    fn texture(&mut self, name: &str, w: u32, h: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        self.made.push((name.to_string(), w, h, make()));
+        self.made.len() as u32
+    }
+}
+
+impl Host for KeepingHost {
+    fn glyph(&mut self, a: &str, b: f32, c: u32) -> Option<Glyph> {
+        FakeHost.glyph(a, b, c)
+    }
+    fn round_shapes(&self) -> bool {
+        true
+    }
+    fn cut_shapes(&self) -> bool {
+        true
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn a_shadow_follows_its_boxs_elliptical_corners() {
+    if !fonts() {
+        return;
+    }
+    // border-radius: 50% of a box of 130 by 80 with a shadow: the box was kept a stadium (circles of 40) because its
+    // shadow's texture was made of circles. Both are now the ellipse Edge draws: 65 across, 40 down.
+    let page = "<!doctype html><style>body{margin:0}div{position:absolute;top:40px;width:130px;height:80px;border-radius:50%}\
+.a{left:20px;background:#2a7;box-shadow:0 0 6px #000}\
+.b{left:180px;background:rgba(255,255,255,.3);box-shadow:0 0 12px rgba(0,0,0,.5)}\
+.c{left:340px;box-shadow:0 0 0 4px rgba(0,0,255,.5)}\
+.d{left:500px;background:#2a7;box-shadow:inset 0 0 6px 2px #000}</style><div class=a></div><div class=b></div><div class=c></div><div class=d></div>";
+    let mut host = KeepingHost::default();
+    let list = draw_with("oval-shadow", page, &mut host);
+    let names = || host.made.iter().map(|t| t.0.as_str()).collect::<Vec<_>>();
+    let shapes = shapes_of(&list);
+    // The box itself: a shape of both radii.
+    let fill = shapes.iter().find(|(i, _)| i.rect == Rect::new(20.0, 40.0, 130.0, 80.0) && i.rgba == 0x22AA_77FF).expect("the box's fill").1;
+    assert_eq!((fill.rx, fill.ry), ([65.0; 4], [40.0; 4]));
+    // Its shadow's texture: the whole shape (its corners fill it both ways) in a margin of 9 (a deviation of 3), named
+    // by both radii.
+    let (name, w, h, pixels) = host.made.iter().find(|t| t.0.starts_with("box-shadow#") && t.0.contains(":130x80:65/40:")).unwrap_or_else(|| panic!("{:?}", names()));
+    assert!(name.ends_with(":9"), "{name}");
+    assert_eq!((*w, *h), (148, 98));
+    let alpha = |x: usize, y: usize| pixels[((y + 9) * 148 + x + 9) * 4 + 3];
+    assert!(alpha(65, 40) > 250, "its middle: {}", alpha(65, 40));
+    // Inside circles of 40 (the stadium) by 2.6 px, outside the ellipse by as much: mostly clear (a stadium's: 200).
+    assert!(alpha(25, 5) < 110, "{}", alpha(25, 5));
+    // An ellipse is the same in its four quarters.
+    for (x, y) in [(104, 5), (25, 74), (104, 74)] {
+        assert!(alpha(x, y).abs_diff(alpha(25, 5)) <= 1, "({x}, {y}): {} against {}", alpha(x, y), alpha(25, 5));
+    }
+    // The translucent box: its shadow is left out of its ellipse, each corner's rectangle (65 by 40) a cut piece of the
+    // shadow's texture about the box's middle (where its four corners' ellipses are centred). No layer at all.
+    assert_eq!(layer_begins(&list), 0, "{:?}", list.items);
+    let cuts = cut_shapes(&list);
+    let blurred: Vec<&(Item, Shape)> = cuts.iter().filter(|(_, s)| s.image != 0).collect();
+    assert!(blurred.len() >= 4 && blurred.iter().all(|(_, s)| s.cut == [245.0, 80.0, 65.0, 40.0]), "{cuts:?}");
+    // The sharp shadow (a spread of 4): its own shape, the box grown by 4 and its radii with it each way, drawn in each
+    // corner's rectangle only.
+    let sharp: Vec<&(Item, Shape)> = cuts.iter().filter(|(_, s)| s.image == 0).collect();
+    assert_eq!(sharp.len(), 4, "{cuts:?}");
+    for (item, s) in &sharp {
+        assert_eq!((item.rect, s.rx, s.ry, s.cut), (Rect::new(336.0, 36.0, 138.0, 88.0), [69.0; 4], [44.0; 4], [405.0, 80.0, 65.0, 40.0]));
+        assert_eq!((s.part.w, s.part.h), (65.0, 40.0));
+    }
+    // The inset shadow: its padding box's ellipse, and its hole's (a spread of 2 less each way).
+    let inset = host.made.iter().find(|t| t.0.starts_with("box-shadow-inset#")).unwrap_or_else(|| panic!("{:?}", names()));
+    assert!(inset.0.contains(":65/40:") && inset.0.ends_with(":63/38"), "{}", inset.0);
+    // Without cut shapes (the shader's mode 11 alone): each corner's rectangle through a mask, a ring as a shape whose
+    // inside is the ellipse (twice the radii, as wide as them).
+    let list = draw_with("oval-shadow-masked", page, &mut ShapesHost);
+    let rings: Vec<(Item, Shape)> = shapes_of(&list).into_iter().filter(|(i, s)| i.rgba == 0xFFFF_FFFF && s.widths == [40.0, 65.0, 40.0, 65.0]).collect();
+    assert_eq!(rings.len(), 8, "four corners of two boxes: {rings:?}");
+    assert!(rings.iter().all(|(i, s)| (i.rect.w, i.rect.h) == (260.0, 160.0) && (s.rx, s.ry) == ([130.0; 4], [80.0; 4])), "{rings:?}");
+    // Without shapes, circles as before: nothing takes two radii a corner.
+    let list = draw("oval-shadow-plain", page);
+    assert!(list.shapes.is_empty());
+    assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == Rect::new(20.0, 40.0, 130.0, 80.0) && i.rgba == 0x22AA_77FF && i.radius == 40.0));
 }
 
 #[test]
@@ -941,4 +1044,54 @@ fn the_frames_scale_reaches_the_list_for_a_dashed_borders_centre_line() {
     let (one, two) = (arc_at(1.0), arc_at(2.0));
     assert_eq!(one.widths, two.widths);
     assert!(one.arcs[0] > two.arcs[0], "{:?} {:?}", one.arcs, two.arcs);
+}
+
+#[test]
+fn the_cores_vertical_radii_make_elliptical_corners() {
+    if !fonts() {
+        return;
+    }
+    // border-radius: 40px / 20px as a compiler of document ABI 45 writes it: the style's radii 40 across, its radii_y
+    // (at 944) 20 down. The core gives each command both; the host draws them where its renderer draws shapes.
+    let page = "<!doctype html><style>body{margin:0}div{position:absolute;top:20px;width:160px;height:90px;box-sizing:border-box;border-radius:40px}\
+.a{left:20px;background:#2a7;border:5px solid #123456;overflow:hidden}.a p{margin:0;width:160px;height:90px;background:#a00}\
+.b{left:220px;background:#2a7;outline:2px solid #00f}\
+.c{left:420px;background:#2a7}</style><div class=a><p></p></div><div class=b></div><div class=c></div>";
+    let draw_as = |name: &str, host: &mut dyn Host| {
+        let (mut view, dir) = open_page(name, page);
+        let boxes: Vec<usize> = view.page.nodes.iter().enumerate().filter(|(_, n)| n.style.radii()[0] == 40.0).map(|(i, _)| i).collect();
+        assert_eq!(boxes.len(), 3);
+        // (The first two boxes; the third stays circular: it writes no vertical radius.)
+        for &n in &boxes[..2] {
+            for corner in 0..4 {
+                view.page.nodes[n].style.set_f64(944 + 8 * corner, 20.0);
+            }
+            assert_eq!(view.page.nodes[n].style.radii_y(), [20.0; 4]);
+        }
+        assert_eq!(view.page.nodes[boxes[2]].style.radii_y(), [40.0; 4]);
+        let mut list = DrawList::new();
+        view.frame(host, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+        let _ = std::fs::remove_dir_all(&dir);
+        list
+    };
+    let list = draw_as("abi45", &mut ShapesHost);
+    let shapes = shapes_of(&list);
+    let at = |rect: Rect, rgba: u32| shapes.iter().find(|(i, _)| i.rect == rect && i.rgba == rgba).unwrap_or_else(|| panic!("{rect:?} {rgba:#x}: {shapes:?}")).1;
+    let boxed = Rect::new(20.0, 20.0, 160.0, 90.0);
+    let fill = at(boxed, 0x22AA_77FF);
+    assert_eq!((fill.rx, fill.ry, fill.widths), ([40.0; 4], [20.0; 4], [0.0; 4]));
+    let ring = at(boxed, 0x1234_56FF);
+    assert_eq!((ring.rx, ring.ry, ring.widths), ([40.0; 4], [20.0; 4], [5.0; 4]));
+    // The clip of what it holds: the core's, each radius less the border beside it or above and below it.
+    let mask = at(Rect::new(25.0, 25.0, 150.0, 80.0), 0xFFFF_FFFF);
+    assert_eq!((mask.rx, mask.ry), ([35.0; 4], [15.0; 4]));
+    // The outline round the second box, 2 px outside: each radius 2 more.
+    let outline = at(Rect::new(218.0, 18.0, 164.0, 94.0), 0x0000_FFFF);
+    assert_eq!((outline.rx, outline.ry, outline.widths), ([42.0; 4], [22.0; 4], [2.0; 4]));
+    // The third box, circular: the item it always was.
+    assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == Rect::new(420.0, 20.0, 160.0, 90.0) && i.radius == 40.0), "{:?}", list.items);
+    // Without shapes, circles of the horizontal radii, as before.
+    let list = draw_as("abi45-plain", &mut FakeHost);
+    assert!(list.shapes.is_empty());
+    assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == boxed && i.rgba == 0x22AA_77FF && i.radius == 40.0));
 }

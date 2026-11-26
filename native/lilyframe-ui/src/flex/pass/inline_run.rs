@@ -877,7 +877,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                     let height = laid.height + margins.vertical();
                     // An inline-block's last line box's baseline (CSS 2.1 §10.8.1), an inline-flex's or inline-table's
-                    // first baseline; its bottom margin edge when it has none or clips its content.
+                    // first baseline; its bottom margin edge when it has none or clips its content, unless its style
+                    // says otherwise (a button's, `InlineBaseline`).
                     let own = if matches!(
                         style.display,
                         Display::Flex | Display::Table | Display::Grid | Display::Math
@@ -886,18 +887,34 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     } else {
                         self.ws.last_baseline(&laid)
                     };
-                    // In a vertical line, its middle when it has none (`LineMode`); where the line-over side is
-                    // the block end, its own is that far from its other edge (Chromium's
-                    // `LogicalBoxFragment::BaselineMetrics`).
-                    let baseline = match own {
-                        Some(baseline) if style.overflow == Overflow::Visible => {
-                            if mode.flipped {
-                                margins.bottom + laid.height - baseline
-                            } else {
-                                margins.top + baseline
+                    let baseline = if mode.central {
+                        // In a vertical line, its middle when it has none (`LineMode`); where the line-over side is
+                        // the block end, its own is that far from its other edge (Chromium's
+                        // `LogicalBoxFragment::BaselineMetrics`).
+                        match own {
+                            Some(baseline) if style.overflow == Overflow::Visible => {
+                                if mode.flipped {
+                                    margins.bottom + laid.height - baseline
+                                } else {
+                                    margins.top + baseline
+                                }
                             }
+                            _ => mode.synthesized(height),
                         }
-                        _ => mode.synthesized(height),
+                    } else {
+                        // In a horizontal one, as its style says (document ABI 45's `InlineBaseline`: a button's
+                        // baseline whatever its overflow, synthesized from the edge it names).
+                        let bar = if laid.flags & HORIZONTAL_BAR != 0 { style.scrollbar_width } else { 0.0 };
+                        style.inline_baseline.baseline(
+                            own,
+                            style.overflow_y(),
+                            laid.height,
+                            (margins.top, margins.bottom),
+                            (
+                                style.border.top + laid.padding.top,
+                                style.border.bottom + laid.padding.bottom + bar,
+                            ),
+                        )
                     };
                     // A block's line is the whole line, as tall as its margin box.
                     let width = if block {
@@ -952,6 +969,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     strut.align,
                 )
             });
+        let align_last = strut.map_or(Default::default(), |strut| strut.align_last);
         let mut em = em_of(strut);
         (em.ascent, em.descent) = mode.area((em.ascent, em.descent));
         // `text-indent`: the container's first line's, so only for the run its content starts with.
@@ -985,6 +1003,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             shape: shape.as_ref().map(|shape| shape as &dyn inline::Shape),
             strut: metrics,
             align,
+            align_last,
             em,
             indent,
             rtl,
@@ -1076,6 +1095,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 shape: None,
                 strut: None,
                 align: TextAlign::Start,
+                align_last: Default::default(),
                 em: Em::default(),
                 indent,
                 rtl: false,
@@ -1224,7 +1244,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .measurer
             .as_deref()
             .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
-            .map_or(TextAlign::Start, |strut| strut.align);
+            .map_or(TextAlign::Start, |strut| strut.align_last.of_line(strut.align, true));
         // Beside floats, in the room they leave at the run's top (Chromium 158 gives a line, an empty one too, its
         // layout opportunity's offset, `inline/inline_layout_algorithm.cc`; Edge 158, WPT CSS2
         // `new-fc-separates-from-float-4`: an empty `<span>` beside a 200 wide left float is 200 in).

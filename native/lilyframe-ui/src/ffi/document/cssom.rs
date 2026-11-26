@@ -34,10 +34,17 @@ pub struct RawBox {
     pub offset_parent: RawNodeId,
     pub offset_x: f64,
     pub offset_y: f64,
+    /// Document ABI 46: the border box where it is drawn (`NodeBoxes::drawn_box`).
+    pub drawn_x: f64,
+    pub drawn_y: f64,
+    pub drawn_width: f64,
+    pub drawn_height: f64,
 }
 
 const _: () = {
-    assert!(size_of::<RawBox>() == 232);
+    assert!(size_of::<RawBox>() == 264);
+    assert!(std::mem::offset_of!(RawBox, drawn_x) == 232);
+    assert!(std::mem::offset_of!(RawBox, drawn_height) == 256);
     assert!(std::mem::offset_of!(RawBox, x) == 24);
     assert!(std::mem::offset_of!(RawBox, margin) == 56);
     assert!(std::mem::offset_of!(RawBox, client_width) == 152);
@@ -78,6 +85,10 @@ fn raw_box(node: NodeId, boxes: Option<NodeBoxes>) -> RawBox {
         offset_parent: raw_id(boxes.offset_parent),
         offset_x: boxes.offset.0,
         offset_y: boxes.offset.1,
+        drawn_x: boxes.drawn_box.x,
+        drawn_y: boxes.drawn_box.y,
+        drawn_width: boxes.drawn_box.width,
+        drawn_height: boxes.drawn_box.height,
     }
 }
 

@@ -1607,7 +1607,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let record = self.compute(
             node, depth, cb_width, cb_height, None, None, cb_width, None, false, false,
         )?;
-        let extra = extra_of(&style, false, cb_width) + scroll_gutter(&style);
+        let extra = extra_of(&style, false, cb_width) + scroll_gutter_block(&style);
         Ok((self.ws.records[record as usize].height - extra).max(0.0))
     }
 

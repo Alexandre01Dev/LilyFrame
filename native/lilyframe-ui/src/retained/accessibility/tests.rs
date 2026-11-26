@@ -70,6 +70,7 @@ fn words(text: &mut String, string: &str) -> Style {
                 bidi: crate::text::UnicodeBidi::Normal,
                 white_space: crate::text::WhiteSpace::Normal,
                 align: crate::text::TextAlign::Start,
+                align_last: Default::default(),
             },
             start,
             length: string.len() as u32,

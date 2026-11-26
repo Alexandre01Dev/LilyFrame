@@ -81,8 +81,12 @@ pub struct Style {
     pub border_rgba: u32,
     /// Text color of a text leaf. Paint only.
     pub text_rgba: u32,
-    /// Corner radii of the border box, in points. Paint only.
+    /// Corner radii of the border box, in points: the horizontal ones (and the vertical ones of a circular corner).
+    /// Paint only.
     pub radii: Corners,
+    /// The vertical radii of elliptical corners (document ABI 45, `border-radius: 10px / 20px`): a corner's 0 takes its
+    /// horizontal radius, a circular corner, as in every style before (a square one is 0 in `radii`). Paint only.
+    pub radii_y: Corners,
     /// CSS `z-index`: `None` is `auto`. An integer makes a positioned box, or a flex item, a stacking context
     /// painted in that layer of its parent context (CSS 2 Appendix E). Paint and hit-testing only.
     pub z_index: Option<i32>,
@@ -123,6 +127,12 @@ pub struct Style {
     /// where Chromium paints it, and the host draws the ring around the command's border box (its width, style,
     /// colour and offset are the host's). Paint only.
     pub outline: bool,
+    /// The box is a stacking context for a reason the core does not see (document ABI 45,
+    /// `LF_UI_PAINT_FLAG_STACKING_CONTEXT`): `isolation: isolate`, a `mix-blend-mode`, `opacity` below 1, a `filter`,
+    /// a `clip-path` or a mask, `contain: paint`, `will-change` of such a property, as the host's compiler finds them.
+    /// It is painted as a transformed box is, at its `z-index` (0 for auto). Paint and hit-testing only: it changes no
+    /// layout (the containing blocks some of those make are not given by it).
+    pub stacking_context: bool,
     /// A MathML box's layout (document ABI 42): its kind and parameters, for a `display: math` box; `None` for
     /// any other (a `display: math` box without one is a row).
     pub math: Option<flex::MathStyle>,
@@ -386,7 +396,7 @@ pub mod access {
     pub const ALL: u32 = (1 << 9) - 1;
 }
 
-/// Corner radii, in points: circular corners, scaled down together when adjacent ones overlap (CSS).
+/// Four corners' radii along one axis, in points (a style's `radii` and `radii_y`, the two halves of [`Radii`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Corners {
     pub top_left: f64,
@@ -425,6 +435,41 @@ impl Corners {
     }
 }
 
+/// A box's corners as the display list rounds them (document ABI 45: elliptical, CSS `border-radius: 10px / 20px`):
+/// each corner's horizontal radius in `x`, its vertical one in `y`, in points; a corner is square when either is 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Radii {
+    pub x: Corners,
+    pub y: Corners,
+}
+
+impl Radii {
+    /// Circular corners: each radius on both axes.
+    pub const fn circular(radii: Corners) -> Radii {
+        Radii { x: radii, y: radii }
+    }
+
+    /// No corner is rounded: each has a radius of 0 on one axis at least.
+    pub fn is_square(&self) -> bool {
+        let (x, y) = (self.x, self.y);
+        (x.top_left == 0.0 || y.top_left == 0.0)
+            && (x.top_right == 0.0 || y.top_right == 0.0)
+            && (x.bottom_right == 0.0 || y.bottom_right == 0.0)
+            && (x.bottom_left == 0.0 || y.bottom_left == 0.0)
+    }
+
+    /// The same corners with those not kept square (a fragment's: the corners a break cuts off are square).
+    pub(crate) fn keep(self, top_left: bool, top_right: bool, bottom_right: bool, bottom_left: bool) -> Radii {
+        let pick = |corners: Corners| Corners {
+            top_left: if top_left { corners.top_left } else { 0.0 },
+            top_right: if top_right { corners.top_right } else { 0.0 },
+            bottom_right: if bottom_right { corners.bottom_right } else { 0.0 },
+            bottom_left: if bottom_left { corners.bottom_left } else { 0.0 },
+        };
+        Radii { x: pick(self.x), y: pick(self.y) }
+    }
+}
+
 /// A text leaf: its font, how it is set, and where its string is.
 ///
 /// In a mutation, `start` and `length` give the string's UTF-8 bytes in the batch's text (on character boundaries).
@@ -455,6 +500,7 @@ impl Style {
         Self {
             layout: self.layout.canonical(),
             radii: self.radii.canonical(),
+            radii_y: self.radii_y.canonical(),
             text: self.text.map(|text| Text {
                 style: canonical(text.style),
                 ..text
@@ -596,6 +642,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
     Some(flex::Strut {
         metrics: font.map(|font| text::line_metrics(font, &strut.style)),
         align: strut.style.align,
+        align_last: strut.style.align_last,
         area: font.map_or((0.0, 0.0), |font| text::content_area(font, &strut.style)),
         size: if font.is_some() {
             strut.style.font_size
@@ -705,6 +752,11 @@ impl StylePatch {
             to.contain_intrinsic_height = from.contain_intrinsic_height;
             // So does the line clamp (document ABI 32).
             to.line_clamp = from.line_clamp;
+            // And a block container's `orphans` and `widows`, and where an inline-level box finds its baseline (document
+            // ABI 45).
+            to.orphans = from.orphans;
+            to.widows = from.widows;
+            to.inline_baseline = from.inline_baseline;
             style.grid = self.style.grid;
         }
         if has(fields::DIRECTION) {
@@ -737,6 +789,7 @@ impl StylePatch {
         // The scrollbars' width goes with the overflow (document ABI 9).
         if has(fields::OVERFLOW) {
             to.overflow = from.overflow;
+            to.overflow_y = from.overflow_y;
             to.scrollbar_width = from.scrollbar_width;
         }
         if has(fields::BOX_SIZING) {
@@ -801,10 +854,12 @@ impl StylePatch {
             style.z_index = self.style.z_index;
             style.transform = self.style.transform;
         }
-        // The outline goes with the background (document ABI 43): paint only.
+        // The outline goes with the background (document ABI 43), and so does the stacking context's marker (45): paint
+        // only.
         if has(fields::RGBA) {
             style.rgba = self.style.rgba;
             style.outline = self.style.outline;
+            style.stacking_context = self.style.stacking_context;
         }
         if has(fields::CONTENT) {
             style.content = self.style.content;
@@ -818,6 +873,7 @@ impl StylePatch {
         }
         if has(fields::RADII) {
             style.radii = self.style.radii;
+            style.radii_y = self.style.radii_y;
         }
         if has(fields::TEXT_RGBA) {
             style.text_rgba = self.style.text_rgba;
@@ -914,6 +970,21 @@ pub enum RetainedError {
 }
 
 impl Style {
+    /// Its border box's corner radii on both axes: `radii` and `radii_y`, a vertical 0 taking the horizontal radius.
+    pub fn border_radii(&self) -> Radii {
+        let (x, y) = (self.radii, self.radii_y);
+        let or = |vertical: f64, horizontal: f64| if vertical == 0.0 { horizontal } else { vertical };
+        Radii {
+            x,
+            y: Corners {
+                top_left: or(y.top_left, x.top_left),
+                top_right: or(y.top_right, x.top_right),
+                bottom_right: or(y.bottom_right, x.bottom_right),
+                bottom_left: or(y.bottom_left, x.bottom_left),
+            },
+        }
+    }
+
     /// Whether the node itself may take focus (focusable and not disabled); a hidden ancestor is not considered.
     pub fn takes_focus(&self) -> bool {
         self.focus.is_some() && self.access & access::DISABLED == 0
@@ -1188,6 +1259,8 @@ fn same_paint(left: &Style, right: &Style) -> bool {
         && left.border_rgba == right.border_rgba
         && left.text_rgba == right.text_rgba
         && left.radii == right.radii
+        && left.radii_y == right.radii_y
+        && left.stacking_context == right.stacking_context
         && left.content == right.content
         && left.text == right.text
 }
@@ -2515,6 +2588,7 @@ impl UiDocument {
                 || !flex::valid_style(&style.layout)
                 || style.multicol.is_some_and(|multicol| !multicol.is_valid())
                 || !style.radii.is_valid()
+                || !style.radii_y.is_valid()
                 || style.access & !access::ALL != 0
                 || !text_valid
             {
@@ -2732,14 +2806,23 @@ impl UiDocument {
             return (0.0, 0.0);
         };
         let block = self.content_box(parent.slot, parent.rect);
-        let view = self
-            .placement
-            .iter()
-            .rev()
-            .filter(|placement| !placement.contents)
-            .find(|placement| scroll::scrolls(self.styles[placement.slot as usize].layout.overflow))
-            .map(|scroller| self.scrollport(scroller.slot, scroller.rect))
-            .unwrap_or_else(|| self.placement.first().map_or(rect, |root| root.rect));
+        // Each axis sticks to the nearest scroll container that scrolls on that axis (Blink:
+        // `LayoutObject::ContainingScrollContainerLayer(PhysicalAxis)`, core/layout/layout_object.cc, and
+        // `FragmentBuilder::PropagateStickyDescendants`: a single-axis scroller consumes its axis only).
+        let view_on = |vertical: bool| {
+            self.placement
+                .iter()
+                .rev()
+                .filter(|placement| !placement.contents)
+                .find(|placement| {
+                    let layout = &self.styles[placement.slot as usize].layout;
+                    if vertical { layout.overflow_y().scrollable() } else { layout.overflow.scrollable() }
+                })
+                .map(|scroller| self.scrollport(scroller.slot, scroller.rect))
+                .unwrap_or_else(|| self.placement.first().map_or(rect, |root| root.rect))
+        };
+        let (across, down) = (view_on(false), view_on(true));
+        let view = Rect { x: across.x, width: across.width, y: down.y, height: down.height };
         sticky_shift(
             &self.styles[slot as usize].layout,
             rect,
@@ -2881,7 +2964,7 @@ impl UiDocument {
             laid_out.baseline
         };
         // A scroll container keeps what its scrollable overflow needs: its end padding and its scrollbars.
-        let scroller = if scroll::scrolls(layout.overflow) {
+        let scroller = if layout.scroll_container() {
             let bar = |flag: u8| {
                 if laid_out.flags & flag != 0 {
                     layout.scrollbar_width as f32
@@ -3751,10 +3834,18 @@ impl UiDocument {
             {
                 let block = self.content_box(parent, absolute[parent as usize]);
                 let mut view = absolute[root as usize];
+                let (mut found_x, mut found_y) = (false, false);
                 let mut above = Some(parent);
                 while let Some(index) = above {
-                    if scroll::scrolls(self.styles[index as usize].layout.overflow) {
-                        view = self.scrollport(index, absolute[index as usize]);
+                    let layout = &self.styles[index as usize].layout;
+                    let port = self.scrollport(index, absolute[index as usize]);
+                    if !found_x && layout.overflow.scrollable() {
+                        (view.x, view.width, found_x) = (port.x, port.width, true);
+                    }
+                    if !found_y && layout.overflow_y().scrollable() {
+                        (view.y, view.height, found_y) = (port.y, port.height, true);
+                    }
+                    if found_x && found_y {
                         break;
                     }
                     above = self.boxes().parent(index);
@@ -4177,7 +4268,7 @@ pub use focus::{
 mod scroll;
 pub use scroll::{ScrollError, ScrollState};
 mod cssom;
-pub use cssom::{NodeBoxes, box_flags};
+pub use cssom::{DRAWN_LIMIT, NodeBoxes, box_flags};
 
 mod pointer;
 pub use pointer::{

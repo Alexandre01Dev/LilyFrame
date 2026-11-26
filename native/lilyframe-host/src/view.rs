@@ -16,7 +16,7 @@ use crate::paint_order;
 use crate::scroll::{ScrollAnimation, ScrollBehavior};
 use crate::scrollbar::{Geometry, Scrollbar, ScrollbarStyle, Textures};
 use crate::selection::{SelectionStyle, TextSelection};
-use crate::style::{OVERFLOW_AUTO, OVERFLOW_SCROLL, OVERFLOW_VISIBLE};
+
 
 /// A glyph as the host rasterized it, in logical pixels: its atlas, size, bearings and UVs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -227,6 +227,16 @@ const HOVER_AFTER_SCROLL: std::time::Duration = std::time::Duration::from_millis
 /// How far outside the window a command is still drawn (shadows, overhanging glyphs).
 const CULL_MARGIN: f32 = 128.0;
 
+/// Where an iframe's page is shown, on screen (the draw list's space, as its clips are): its viewport's origin, the part
+/// of it the boxes and iframes around it leave visible (None: out of sight, or not drawn), and the top page's viewport.
+/// What its scripts' observers with the implicit root see through (Edge 158's: the top page's viewport is their root).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FramePlace {
+    pub origin: (f32, f32),
+    pub visible: Option<Rect>,
+    pub top: Rect,
+}
+
 /// The page in a window.
 pub struct View {
     pub page: Page,
@@ -381,6 +391,17 @@ pub struct View {
     /// Ctrl held (a list box's Ctrl+click adds or takes away an option).
     pub(crate) ctrl: bool,
     pub cursor: CursorShape,
+    /// Where this page is shown when it is an iframe's (the view around it sets it as it paints it): its scripts'
+    /// observers with the implicit root see the top page's viewport through it (`Scripts`' `frame`); None for the top
+    /// page.
+    pub frame_place: Option<FramePlace>,
+    /// An iframe's page told nothing of the page around it (its scripts' `frame` is `[]`, no place): an iframe with a
+    /// `sandbox` attribute, one whose host cannot read its attributes (a page opened from a bundle), and every iframe
+    /// within such a one. An opaque origin learns nothing of the page that embeds it.
+    pub frame_withheld: bool,
+    /// `bounds` on screen, where the draw list puts them as this frame starts (through the transformations around this
+    /// view, not its elements' own): what its iframes' places are measured in.
+    pub(crate) screen_bounds: Rect,
     pub frames: u64,
     wake: Option<Instant>,
     fonts_for_faces: HashMap<String, String>,
@@ -768,6 +789,9 @@ impl View {
             swallow_text: false,
             ctrl: false,
             cursor: CursorShape::Default,
+            frame_place: None,
+            frame_withheld: false,
+            screen_bounds: Rect::default(),
             frames: 0,
             wake: None,
             fonts_for_faces: HashMap::new(),
@@ -1119,7 +1143,7 @@ impl View {
     }
 
     pub(crate) fn scrolls(&self) -> bool {
-        matches!(self.page.nodes[self.page.root()].style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL)
+        self.page.nodes[self.page.root()].style.user_scrolls()
     }
 
     /// A precise scroll (a trackpad, a Magic Mouse) as macOS gives it (the engine's window_scroll_event): `dy` pixels,
@@ -1506,7 +1530,7 @@ impl View {
     /// C# host's 49435a85).
     fn vertical_gutter(&self) -> f32 {
         let root = &self.page.nodes[self.page.root()].style;
-        if root.overflow() == crate::style::OVERFLOW_SCROLL || self.content_height > self.bounds.h {
+        if root.overflow_y() == crate::style::OVERFLOW_SCROLL || self.content_height > self.bounds.h {
             root.scrollbar_width() as f32
         } else {
             0.0
@@ -1616,7 +1640,7 @@ impl View {
                 break;
             }
             let node = &self.page.nodes[p];
-            if !(node.style.overflow() == OVERFLOW_VISIBLE && node.field.is_none())
+            if (node.style.clips() || node.field.is_some())
                 && let Some(b) = self.doc.box_of(p)
                 && (x < b.x || y < b.y || x >= b.x + b.width || y >= b.y + b.height)
             {
@@ -2135,6 +2159,7 @@ impl View {
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
+        self.screen_bounds = list.on_screen(bounds);
         // The shadow textures no frame drew for long, or past their pixels, given back.
         self.shadow_textures.begin_frame(host);
         list.round_shapes = host.round_shapes();
@@ -2196,7 +2221,7 @@ impl View {
         if self.clipped.is_none() {
             let root = self.page.root();
             self.clipped = Some(self.subtrees(
-                |n| n != root && (self.page.nodes[n].style.overflow() != OVERFLOW_VISIBLE || self.page.nodes[n].field.is_some()),
+                |n| n != root && (self.page.nodes[n].style.clips() || self.page.nodes[n].field.is_some()),
                 true,
             ));
         }
@@ -2344,7 +2369,7 @@ impl View {
                     // rounded as its own; db85b9ba).
                     if let (Some(backdrop), Some(under)) = (backdrop, laid) {
                         let node = &self.page.nodes[faded];
-                        let k = if node.radii_percent != [0.0; 4] { node.radii_in(under.w as f64, under.h as f64) } else { node.style.radii() };
+                        let k = if node.radii_have_percent() { node.radii_in(under.w as f64, under.h as f64) } else { node.style.radii() };
                         let (top, bottom) = (k[0] as f32, k[3] as f32);
                         list.add_backdrop(under, &backdrop.filter, backdrop.opacity as f32, top, (bottom != top).then_some(bottom));
                     }
@@ -2672,7 +2697,7 @@ impl View {
     /// resolved with its pixels when it has any, else the core's.
     fn corners(&self, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) -> Corners {
         match owner {
-            Some(n) if self.page.nodes[n].radii_percent != [0.0; 4] => {
+            Some(n) if self.page.nodes[n].radii_have_percent() => {
                 self.page.nodes[n].radii_in(rect.w as f64, rect.h as f64).map(|r| r as f32)
             }
             _ => c.radii,
@@ -2682,17 +2707,30 @@ impl View {
     /// A box's corners as ellipses, each corner's horizontal and vertical radius in its border box of `width` by
     /// `height` (`Node::radii_xy`): when its radii have percentages (which the host resolves: `border-radius: 50%` of a
     /// box that is not square is an ellipse, as Edge draws it), the renderer draws shapes (they alone take two radii a
-    /// corner), and they are not circles. None otherwise: `corners`, circular. A box with a shadow keeps its circles
-    /// too: its shadow's texture is made of circular corners, and would show beside an ellipse.
+    /// corner), and they are not circles. None otherwise: `corners`, circular. Its shadows take the same ellipses
+    /// (`shadow::paint_outer_xy`, `paint_inset_xy`).
     fn oval_corners(&self, list: &DrawList, owner: Option<usize>, width: f64, height: f64) -> Option<(Corners, Corners)> {
         let node = &self.page.nodes[owner?];
-        if !list.round_shapes || node.radii_percent == [0.0; 4] || node.shadows.is_some() {
+        if !list.round_shapes {
             return None;
         }
         let (rx, ry) = node.radii_xy(width, height);
-        let (rx, ry) = (rx.map(|r| r as f32), ry.map(|r| r as f32));
-        let clean = rx.iter().chain(&ry).all(|v| v.is_finite() && *v >= 0.0);
-        (clean && (0..4).any(|c| (rx[c] - ry[c]).abs() > 0.01)).then_some((rx, ry))
+        oval((rx.map(|r| r as f32), ry.map(|r| r as f32)))
+    }
+
+    /// A FILL, BORDER or PUSH_CLIP command's corners as ellipses: its box's percentages, which the host resolves
+    /// (`oval_corners`, in a box of `width` by `height`), when it has any; else the core's two radii a corner (document
+    /// ABI 45: `radii` across and `radii_y` down, from `border-radius: 40px / 20px`, fitted to the box and scaled with it
+    /// already; a corner with a radius of zero either way is square). None for circles and without shapes, as
+    /// `oval_corners`.
+    fn command_oval(&self, list: &DrawList, c: &core::PaintCommand, owner: Option<usize>, width: f64, height: f64) -> Option<(Corners, Corners)> {
+        if owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.radii_have_percent())) {
+            return self.oval_corners(list, owner, width, height);
+        }
+        if !list.round_shapes {
+            return None;
+        }
+        oval((c.radii, c.radii_y))
     }
 
     /// Pushes a clip command's clip (its padding box `rect`), its corners rounded when it has any (on whole device
@@ -2712,6 +2750,13 @@ impl View {
                 return list.push_rounded_clip_xy(if straight { snap(rect, scale) } else { rect }, inner_x, inner_y, scale);
             }
         }
+        // (No percentage: the core's clip radii, each axis its own, exact since document ABI 45: the border box's less
+        // the border beside, above or below. They may be longer than the clip's sides: the shape is the ellipse cut by
+        // the box.)
+        let percent = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.radii_have_percent()));
+        if !percent && let Some((rx, ry)) = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64) {
+            return list.push_rounded_clip_xy(if straight { snap(rect, scale) } else { rect }, rx, ry, scale);
+        }
         let radii = self.clip_corners(c, owner);
         if !radii.iter().any(|&r| r > 0.0) {
             list.push_clip(rect);
@@ -2723,7 +2768,7 @@ impl View {
     /// A clip's corners: its padding box's, each radius less the wider border beside it, as the core gives them; those of
     /// a box whose radii have percentages (which the core does not see) resolved in its border box first.
     fn clip_corners(&self, c: &core::PaintCommand, owner: Option<usize>) -> Corners {
-        let Some(n) = owner.filter(|&n| self.page.nodes.get(n).is_some_and(|node| node.radii_percent != [0.0; 4])) else {
+        let Some(n) = owner.filter(|&n| self.page.nodes.get(n).is_some_and(|node| node.radii_have_percent())) else {
             return c.radii;
         };
         let Some(b) = self.doc.box_of(n) else { return c.radii };
@@ -2745,7 +2790,7 @@ impl View {
         commands: &[core::PaintCommand],
     ) {
         let radii = self.corners(c, owner, rect);
-        let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
+        let oval = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64);
         // Its outer shadows, under its background (box-shadow; the C# host's LilyShadowPainter.Paint), left out of the box
         // when its background colour is not opaque, as Blink decides it (by the colour alone: a white menu whose
         // background stops at its padding keeps the shadow under its translucent border, as Edge 158 shows it).
@@ -2754,7 +2799,9 @@ impl View {
         {
             let covered = c.rgba != FILL_MARKER && self.doc.fill_rgba(c) & 0xFF == 0xFF;
             // A shadow waiting for its texture (past the frame's budget): another frame wanted.
-            self.rasters_pending |= crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, radii, shadows, 0x0000_00FF, scale, !covered);
+            // (Its corners as its background has them: ellipses when it has any.)
+            let (across, down) = oval.unwrap_or((radii, radii));
+            self.rasters_pending |= crate::shadow::paint_outer_xy(&mut self.shadow_textures, host, list, rect, across, down, shadows, 0x0000_00FF, scale, !covered);
         }
         let mut fill = if owner == Some(self.page.root()) && radii == [0.0; 4] {
             Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
@@ -2873,7 +2920,17 @@ impl View {
                 less(radii[2], right, border_bottom),
                 less(radii[3], left, border_bottom),
             ];
-            self.rasters_pending |= crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, inner, shadows, scale);
+            // Elliptical corners: each radius less the border beside it (across) or above or below it (down), as the
+            // padding box's curve runs.
+            match oval {
+                Some((rx, ry)) => {
+                    let (l, t, r, b) = (left as f32, border_top as f32, right as f32, border_bottom as f32);
+                    let inner_x = [(rx[0] - l).max(0.0), (rx[1] - r).max(0.0), (rx[2] - r).max(0.0), (rx[3] - l).max(0.0)];
+                    let inner_y = [(ry[0] - t).max(0.0), (ry[1] - t).max(0.0), (ry[2] - b).max(0.0), (ry[3] - b).max(0.0)];
+                    self.rasters_pending |= crate::shadow::paint_inset_xy(&mut self.shadow_textures, host, list, padding, inner_x, inner_y, shadows, scale);
+                }
+                None => self.rasters_pending |= crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, inner, shadows, scale),
+            }
         }
         // A video's picture and controls.
         if let Some(n) = owner
@@ -3056,12 +3113,12 @@ impl View {
             if let Some(sides) = &self.page.nodes[n].border_sides {
                 // Rounded corners: the ring rasterized, its sides cut on the corners as Chromium cuts them.
                 let node = &self.page.nodes[n];
-                let radii = if node.radii_percent != [0.0; 4] {
+                let radii = if node.radii_have_percent() {
                     node.radii_in(rect.w as f64, rect.h as f64).map(|r| r as f32)
                 } else {
                     c.radii
                 };
-                let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
+                let oval = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64);
                 if radii != [0.0; 4] {
                     // Shapes where the renderer draws them (a colour and a band of the ring each). Elsewhere its corners
                     // square, as a box without radii: straight bands, dashes and dots within the frame's budget, nothing
@@ -3079,7 +3136,7 @@ impl View {
             }
         }
         let radii = self.corners(c, owner, rect);
-        let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
+        let oval = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64);
         if left == top && left == right && left == bottom {
             match oval {
                 Some((rx, ry)) => list.ring_corners_xy(rect, c.rgba, left, rx, ry, scale),
@@ -3775,7 +3832,7 @@ impl View {
     /// window's).
     pub(crate) fn user_scrolls(&self, n: usize) -> bool {
         n != self.page.root()
-            && self.page.nodes.get(n).is_some_and(|node| node.text.is_none() && matches!(node.style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL))
+            && self.page.nodes.get(n).is_some_and(|node| node.text.is_none() && node.style.user_scrolls())
     }
 
     /// A scrolling box's bars in its scrollport `port`, over what it drew and under what comes after it: the vertical one
@@ -3914,7 +3971,7 @@ impl View {
             return;
         }
         // Its corners follow the border box's, each grown by how far it lies outside (a square corner stays square).
-        let own = if node.radii_percent != [0.0; 4] { node.radii_in(border_box.w as f64, border_box.h as f64) } else { node.style.radii() };
+        let own = if node.radii_have_percent() { node.radii_in(border_box.w as f64, border_box.h as f64) } else { node.style.radii() };
         let radii = own.map(|r| node.corner_radius.max(r as f32));
         ring = snap(ring, scale);
         let width = width as f32;
@@ -4546,6 +4603,12 @@ fn border_shapes(
         band(list, half, std::array::from_fn(|i| widths[i] - half[i]), 0, &|i| (line(i) == BorderLine::TwoTone).then_some(sides[i].inner_rgba));
     }
     true
+}
+
+/// Corners as ellipses when a corner's two radii differ and all are numbers (None: circles of the first ones).
+fn oval((rx, ry): (Corners, Corners)) -> Option<(Corners, Corners)> {
+    let clean = rx.iter().chain(&ry).all(|v| v.is_finite() && *v >= 0.0);
+    (clean && (0..4).any(|c| (rx[c] - ry[c]).abs() > 0.01)).then_some((rx, ry))
 }
 
 /// Pops the clip pushed last (a rounded one's mask closed with it: `DrawList::pop_rounded_clip`).

@@ -12,8 +12,12 @@ use crate::scrollbar::{ScrollbarKind, ScrollbarStyle};
 /// element's natural size (tag 28) for the core to measure its leaf by, align normal (document ABI 24); a gauge (tag
 /// 29) and a list box's choice (tag 30).
 /// The format this reader takes (8: the core's style at document ABI 33, 824 bytes; 7 added the IFRAME record, tag 31;
-/// 6 and 7 still read, their 784-byte styles zero-extended).
-pub const VERSION: u32 = 13;
+/// 6 and 7 still read, their 784-byte styles zero-extended). 14: the core's style at document ABI 45 (976 bytes: orphans,
+/// widows, the baseline flags, the vertical radii and the stacking-context marker), the vertical radii's percentages
+/// (RADII_Y_PERCENT); 13 and before still read, their styles zero-extended. 15: the core's style at document ABI 48 (no
+/// size changes: text-align-last, overflow-y, collapsed table tracks, safe alignment, content baselines,
+/// flex-line-count and initial-letter in free bits of existing words); 14 and before still read, as before.
+pub const VERSION: u32 = 15;
 pub const OLDEST_VERSION: u32 = 6;
 
 /// A little-endian reader over a byte slice; every read is checked.
@@ -163,6 +167,9 @@ pub struct Bundle {
     pub dom: Option<crate::scripts::Dom>,
     /// A page compiled in the process: its compilation, for its states (it has no STAT or MDIA section).
     pub live: Option<crate::live::LiveStates>,
+    /// A page compiled in the process: its iframes with a `sandbox` attribute, by their node's place. None for a bundle
+    /// read from a file, whose iframe records do not say it yet (its frames are then told nothing of the page around).
+    pub sandboxed: Option<std::collections::HashSet<usize>>,
 }
 
 impl Bundle {

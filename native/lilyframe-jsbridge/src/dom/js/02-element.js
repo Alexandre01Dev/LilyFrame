@@ -520,13 +520,17 @@
       const l = layoutOf(p);
       if (!l || !(l.flags & 1)) continue;
       const s = scrollState.get(p) || { left: l.scrollX, top: l.scrollY };
-      // Its scrollport: its padding box less its scrollbars.
-      const dx = delta(x, e.width, l.x + l.border[0], l.clientWidth, inline);
-      const dy = delta(y, e.height, l.y + l.border[1], l.clientHeight, block);
-      if (dx || dy) scrollTo(p, s.left + dx, s.top + dy);
+      // Its scrollport where it is drawn; what it scrolls is in its own units (a box drawn at half its size scrolls
+      // twice as far as the element moves on the screen).
+      const { port: [left, top, right, bottom], scale: [sx, sy] } = drawnPort(l);
+      const dx = delta(x, e.width, left, right - left, inline);
+      const dy = delta(y, e.height, top, bottom - top, block);
+      // A box drawn flat, or so small that the distance in its units is not a number, is left where it is.
+      const toLeft = s.left + (dx ? dx / sx : 0), toTop = s.top + (dy ? dy / sy : 0);
+      if ((dx || dy) && Number.isFinite(toLeft) && Number.isFinite(toTop)) scrollTo(p, toLeft, toTop);
       const now = scrollState.get(p) || s;
-      x -= now.left - s.left;
-      y -= now.top - s.top;
+      x -= (now.left - s.left) * sx;
+      y -= (now.top - s.top) * sy;
     }
     const dx = delta(x, e.width, 0, viewport[0], inline), dy = delta(y, e.height, 0, viewport[1], block);
     if (dx || dy) scrollWindow(windowScroll.x + dx, windowScroll.y + dy, false);
@@ -610,12 +614,28 @@
     const r = hostJson('layout', String(h));
     if (!Array.isArray(r)) return null;
     // [] : no box (display none, not laid out): all zero, no offset parent.
-    if (r.length < 26) return { x: 0, y: 0, width: 0, height: 0, flags: 0, border: [0, 0, 0, 0], clientWidth: 0, clientHeight: 0, scrollWidth: 0, scrollHeight: 0, scrollX: 0, scrollY: 0, offsetParent: -1, offsetX: 0, offsetY: 0 };
+    if (r.length < 26) return { x: 0, y: 0, width: 0, height: 0, flags: 0, border: [0, 0, 0, 0], clientWidth: 0, clientHeight: 0, scrollWidth: 0, scrollHeight: 0, scrollX: 0, scrollY: 0, offsetParent: -1, offsetX: 0, offsetY: 0, drawn: [0, 0, 0, 0] };
     return {
       x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13),
       clientWidth: r[17], clientHeight: r[18], scrollWidth: r[19], scrollHeight: r[20], scrollX: r[21], scrollY: r[22],
-      offsetParent: r[23], offsetX: r[24], offsetY: r[25],
+      offsetParent: r[23], offsetX: r[24], offsetY: r[25], drawn: drawnOf(r),
     };
+  }
+  // Where a `layout` answer's box is drawn ([x, y, width, height]): through the transformations (its last four values,
+  // the core's document ABI 46), else as laid out (a host without them, or four values that are not finite numbers with
+  // a size of zero or more).
+  function drawnOf(r) {
+    const d = r.length >= 30 ? r.slice(26, 30) : null;
+    return d && d.every((v) => typeof v === 'number' && Number.isFinite(v)) && d[2] >= 0 && d[3] >= 0 ? d : r.slice(0, 4);
+  }
+  // A box's scrollport (its padding box less its scrollbars) where it is drawn, as [left, top, right, bottom], and the
+  // scale it is drawn at ([x, y]): its drawn box inset by its borders, both scaled as it is (a translated box exactly, a
+  // turned one by its bounds).
+  function drawnPort(l) {
+    const [x, y, w, h] = l.drawn;
+    const sx = l.width > 0 ? w / l.width : 1, sy = l.height > 0 ? h / l.height : 1;
+    const left = x + l.border[0] * sx, top = y + l.border[1] * sy;
+    return { port: [left, top, left + l.clientWidth * sx, top + l.clientHeight * sy], scale: [sx, sy] };
   }
   function boxOf(id) {
     const h = N.hostId(id);

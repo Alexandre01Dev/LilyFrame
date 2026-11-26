@@ -9,6 +9,10 @@
 //! the spread), blurred the same way, cut to the padding box's rounded shape. Unlike the C# host, an outer shadow is left
 //! out of a box whose background does not cover it, as Chromium clips it out of the border box.
 //!
+//! A box's corners may be ellipses (a radius across and a radius down: `border-radius: 50%` of a box that is not
+//! square, `40px / 20px`): its shadows' shapes, their holes and the curve an outer shadow is left out of then take
+//! both (`paint_outer_xy`, `paint_inset_xy`); circles keep the textures, the names and the arithmetic they had.
+//!
 //! At steady state nothing is allocated: the textures are found by plain keys (`Cache`), the slices and the parts around
 //! a box are fixed arrays.
 //!
@@ -19,7 +23,7 @@
 //! blur is as smooth). A page of a thousand different shadows, or of twenty of the largest blur, no longer stops the
 //! host for seconds (250 to 280 ms each before).
 
-use crate::draw::{fit_corners, Corners, DrawList, Rect};
+use crate::draw::{fit_corners, fit_corners_xy, Corners, DrawList, Rect, Shape};
 use crate::scrollbar::Textures;
 use lilyframe_compiler::node::Shadow;
 use std::collections::HashMap;
@@ -110,15 +114,21 @@ struct OuterPlan {
 
 impl OuterPlan {
     /// As `paint_outer` laid it out at the screen's scale, at `density` (the same arithmetic at the screen's).
+    #[cfg(test)]
     fn at(shape: Rect, r: Corners, sigma: f32, density: f32) -> (OuterPlan, u64) {
+        Self::at_xy(shape, r, r, sigma, density)
+    }
+
+    /// `r` the shape's radii across, `ry` down (the same for circles).
+    fn at_xy(shape: Rect, r: Corners, ry: Corners, sigma: f32, density: f32) -> (OuterPlan, u64) {
         let margin = (3.0 * sigma * density).ceil() as i32;
-        let rd = device_radii(r, shape, density);
-        let core = 2 * (i64::from(rd.into_iter().max().unwrap_or(0)) + i64::from(margin)) + 2;
+        let (rd, rdy) = device_radii_xy(r, ry, shape, density);
+        let (core_x, core_y) = cores(rd, rdy, margin);
         let (tw, th) = (round(shape.w * density).max(1), round(shape.h * density).max(1));
-        let (w, h) = (i64::from(tw).min(core), i64::from(th).min(core));
+        let (w, h) = (i64::from(tw).min(core_x), i64::from(th).min(core_y));
         let pixels = (w + 2 * i64::from(margin)).saturating_mul(h + 2 * i64::from(margin));
         let s = sigma * density;
-        let key = OuterKey { width: w as i32, height: h as i32, radius: rd, sigma: s.to_bits(), margin };
+        let key = OuterKey { width: w as i32, height: h as i32, radius: rd, radius_y: rdy, sigma: s.to_bits(), margin };
         let plan = OuterPlan { density, key, tw, th, work: work(pixels, margin) };
         (plan, plan.work)
     }
@@ -145,9 +155,9 @@ fn outer_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList
     }
     let k = p.key;
     let (w, h, s) = (k.width, k.height, f32::from_bits(k.sigma));
-    let name = format!("box-shadow#{}:{w}x{h}:{}:{:08x}:{}", cache.id, radii_name(k.radius), k.sigma, k.margin);
+    let name = format!("box-shadow#{}:{w}x{h}:{}:{:08x}:{}", cache.id, radii_name_xy(k.radius, k.radius_y), k.sigma, k.margin);
     cache.wanted(&name);
-    let t = host.texture(&name, (w + 2 * k.margin) as u32, (h + 2 * k.margin) as u32, &mut || make_outer(w, h, k.radius, s, k.margin));
+    let t = host.texture(&name, (w + 2 * k.margin) as u32, (h + 2 * k.margin) as u32, &mut || make_outer(w, h, k.radius, k.radius_y, s, k.margin));
     if t != 0 {
         let pixels = ((w + 2 * k.margin) as u64) * ((h + 2 * k.margin) as u64);
         cache.pixels += pixels;
@@ -161,8 +171,10 @@ fn outer_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList
 struct OuterKey {
     width: i32,
     height: i32,
-    /// Top-left, top-right, bottom-right, bottom-left.
+    /// Top-left, top-right, bottom-right, bottom-left: each corner's radius across.
     radius: [i32; 4],
+    /// And down (the same for a circle).
+    radius_y: [i32; 4],
     sigma: u32,
     margin: i32,
 }
@@ -174,11 +186,13 @@ struct InsetKey {
     width: i32,
     height: i32,
     radius: [i32; 4],
+    radius_y: [i32; 4],
     hole_x: i32,
     hole_y: i32,
     hole_width: i32,
     hole_height: i32,
     hole_radius: [i32; 4],
+    hole_radius_y: [i32; 4],
     sigma: u32,
     margin: i32,
 }
@@ -365,7 +379,7 @@ fn whole(target: i32) -> Spans {
 /// are rounded. Disjoint, so that nothing is drawn twice.
 #[cfg(test)]
 fn around(hole: Rect, radii: Corners, extent: Rect) -> Few<Rect, 8> {
-    let parts = around_parts(hole, radii, extent);
+    let parts = around_parts(hole, radii, radii, extent);
     let mut out = Few { items: [Rect::default(); 8], count: parts.count };
     for (i, p) in parts.as_slice().iter().enumerate() {
         out.items[i] = p.0;
@@ -373,26 +387,35 @@ fn around(hole: Rect, radii: Corners, extent: Rect) -> Few<Rect, 8> {
     out
 }
 
-/// `around`, each part with its corner's radius when it is a corner's square (None for a band): in a corner's square the
-/// shadow shows only outside the box's curve (`outside_curve`).
-fn around_parts(hole: Rect, radii: Corners, extent: Rect) -> Few<(Rect, Option<(f32, usize)>), 8> {
+/// A box's corner as its shadow is left out of it: its radius across, its radius down, and which (top-left, top-right,
+/// bottom-right, bottom-left).
+type Curve = (f32, f32, usize);
+
+/// `around`, each part with its corner's radii when it is a corner's square (None for a band): in a corner's square the
+/// shadow shows only outside the box's curve (`outside_curve`). An elliptical corner's is a rectangle, its radius across
+/// by its radius down (`radii_y`: the same as `radii` for circles).
+fn around_parts(hole: Rect, radii: Corners, radii_y: Corners, extent: Rect) -> Few<(Rect, Option<Curve>), 8> {
     let (x0, y0, x1, y1) = (extent.x, extent.y, extent.x + extent.w, extent.y + extent.h);
     let (hx1, hy1) = (hole.x + hole.w, hole.y + hole.h);
     // Each corner's square: alike, as large as half the hole at most (as before); else fitted to its sides together.
-    let r = if radii.iter().all(|&v| v == radii[0]) {
-        [radii[0].min(hole.w / 2.0).min(hole.h / 2.0).max(0.0); 4]
+    let (r, ry) = if radii != radii_y {
+        fit_corners_xy(radii, radii_y, hole.w, hole.h)
+    } else if radii.iter().all(|&v| v == radii[0]) {
+        let r = [radii[0].min(hole.w / 2.0).min(hole.h / 2.0).max(0.0); 4];
+        (r, r)
     } else {
-        fit_corners(radii, hole.w, hole.h)
+        let r = fit_corners(radii, hole.w, hole.h);
+        (r, r)
     };
     let all = [
         (Rect::new(x0, y0, x1 - x0, hole.y - y0), None),
         (Rect::new(x0, hy1, x1 - x0, y1 - hy1), None),
         (Rect::new(x0, hole.y, hole.x - x0, hole.h), None),
         (Rect::new(hx1, hole.y, x1 - hx1, hole.h), None),
-        (Rect::new(hole.x, hole.y, r[0], r[0]), Some((r[0], 0))),
-        (Rect::new(hx1 - r[1], hole.y, r[1], r[1]), Some((r[1], 1))),
-        (Rect::new(hole.x, hy1 - r[3], r[3], r[3]), Some((r[3], 3))),
-        (Rect::new(hx1 - r[2], hy1 - r[2], r[2], r[2]), Some((r[2], 2))),
+        (Rect::new(hole.x, hole.y, r[0], ry[0]), Some((r[0], ry[0], 0))),
+        (Rect::new(hx1 - r[1], hole.y, r[1], ry[1]), Some((r[1], ry[1], 1))),
+        (Rect::new(hole.x, hy1 - ry[3], r[3], ry[3]), Some((r[3], ry[3], 3))),
+        (Rect::new(hx1 - r[2], hy1 - ry[2], r[2], ry[2]), Some((r[2], ry[2], 2))),
     ];
     let mut out = Few { items: [(Rect::default(), None); 8], count: 0 };
     for p in all {
@@ -409,21 +432,28 @@ fn around_parts(hole: Rect, radii: Corners, extent: Rect) -> Few<(Rect, Option<(
 /// layer whose mask is a ring about a square twice the radius from that corner (its other corners and its outer edge
 /// beyond the corner's square), its inside the box's curve; as Chromium leaves a transparent box's own shape out of its
 /// shadow.
-fn outside_curve(list: &mut DrawList, hole: Rect, (r, corner): (f32, usize)) {
+fn outside_curve(list: &mut DrawList, hole: Rect, (r, ry, corner): Curve) {
     let x = if corner == 0 || corner == 3 { hole.x } else { hole.x + hole.w - 2.0 * r };
-    let y = if corner < 2 { hole.y } else { hole.y + hole.h - 2.0 * r };
+    let y = if corner < 2 { hole.y } else { hole.y + hole.h - 2.0 * ry };
     list.push_mask_layer();
-    list.ring(Rect::new(x - r, y - r, 4.0 * r, 4.0 * r), 0xFFFF_FFFF, r, 2.0 * r);
+    if r == ry {
+        list.ring(Rect::new(x - r, y - r, 4.0 * r, 4.0 * r), 0xFFFF_FFFF, r, 2.0 * r);
+    } else {
+        // An ellipse: the ring as a shape (a list that has elliptical corners draws them), as wide as the radius each way,
+        // so that its inside is the box's curve.
+        let ring = Shape { rx: [2.0 * r; 4], ry: [2.0 * ry; 4], widths: [ry, r, ry, r], ..Shape::default() };
+        list.shape(Rect::new(x - r, y - ry, 4.0 * r, 4.0 * ry), 0xFFFF_FFFF, ring, 0);
+    }
     list.begin_masked_content();
     list.push_isolated_layer(1.0, None);
 }
 
 /// The box `hole`'s corner `corner` (top-left, top-right, bottom-right, bottom-left) rounded by `r` as the ellipse a cut
 /// shape leaves out (`DrawList::cut_shape`): `[x, y, rx, ry]`, its centre that corner moved in by the radius.
-fn curve(hole: Rect, (r, corner): (f32, usize)) -> [f32; 4] {
+fn curve(hole: Rect, (r, ry, corner): Curve) -> [f32; 4] {
     let x = if corner == 0 || corner == 3 { hole.x + r } else { hole.x + hole.w - r };
-    let y = if corner < 2 { hole.y + r } else { hole.y + hole.h - r };
-    [x, y, r, r]
+    let y = if corner < 2 { hole.y + ry } else { hole.y + hole.h - ry };
+    [x, y, r, ry]
 }
 
 /// How a translucent box's corner's square shows its shadow outside the box's curve: one cut shape a piece where the
@@ -437,7 +467,7 @@ enum Corner {
     Whole,
 }
 
-fn corner_way(list: &mut DrawList, hole: Rect, c: (f32, usize)) -> Corner {
+fn corner_way(list: &mut DrawList, hole: Rect, c: Curve) -> Corner {
     if list.cut_shapes && !list.has_matrix() {
         Corner::Cut(curve(hole, c))
     } else if list.take_mask() {
@@ -487,11 +517,30 @@ pub fn paint_outer(
     scale: f32,
     clip_out: bool,
 ) -> bool {
+    paint_outer_xy(cache, host, list, rect, radii, radii, shadows, current, scale, clip_out)
+}
+
+/// `paint_outer` for a box whose corners may be ellipses: `radii` across and `radii_y` down (a corner with no radius
+/// one way is square). The shadow's shape takes both, grown by the spread each way; so do its texture (its corners'
+/// rectangles and a middle to stretch each way) and the curve it is left out of.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_outer_xy(
+    cache: &mut Cache,
+    host: &mut dyn Textures,
+    list: &mut DrawList,
+    rect: Rect,
+    radii: Corners,
+    radii_y: Corners,
+    shadows: &[Shadow],
+    current: u32,
+    scale: f32,
+    clip_out: bool,
+) -> bool {
     if disabled() {
         return false;
     }
     let scale = if scale.is_finite() { scale.clamp(1.0, 16.0) } else { 1.0 };
-    let radii = radii.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
+    let (radii, radii_y) = squared(radii, radii_y);
     if ![rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) {
         return false;
     }
@@ -507,29 +556,31 @@ pub fn paint_outer(
             continue;
         }
         // Each radius grows with the spread (a square corner stays square).
-        let r = radii.map(|radius| if radius > 0.0 { (radius + spread).max(0.0) } else { 0.0 });
+        let grown = |radius: f32| if radius > 0.0 { (radius + spread).max(0.0) } else { 0.0 };
+        let (r, ry) = squared(radii.map(grown), radii_y.map(grown));
         let sigma = (shadow.blur as f32 / 2.0).min(MAX_SIGMA / scale);
         let margin = (3.0 * sigma * scale).ceil() as i32;
-        let rd = device_radii(r, shape, scale);
-        let core = 2 * (i64::from(rd.into_iter().max().unwrap_or(0)) + i64::from(margin)) + 2;
+        let (rd, rdy) = device_radii_xy(r, ry, shape, scale);
+        let (core_x, core_y) = cores(rd, rdy, margin);
         let (tw, th) = (round(shape.w * scale).max(1), round(shape.h * scale).max(1));
-        let (w, h) = (i64::from(tw).min(core), i64::from(th).min(core));
+        let (w, h) = (i64::from(tw).min(core_x), i64::from(th).min(core_y));
         let too_large = (w + 2 * i64::from(margin)) * (h + 2 * i64::from(margin)) > MAX_TEXTURE_PIXELS;
         if sigma * scale < 0.1 || too_large || !drawable(shape, scale) {
             if clip_out {
                 // The rounded shape kept whole, drawn through each part around the box (in a corner's square, outside its
                 // curve only).
-                for &(k, corner) in around_parts(rect, radii, shape).as_slice() {
+                for &(k, corner) in around_parts(rect, radii, radii_y, shape).as_slice() {
                     let way = corner.map_or(Corner::Whole, |c| corner_way(list, rect, c));
                     if let Corner::Cut(cut) = way {
-                        list.cut_shape(shape, rgba, fit_corners(r, shape.w, shape.h), cut, k, None);
+                        let (fx, fy) = if r == ry { (fit_corners(r, shape.w, shape.h), fit_corners(r, shape.w, shape.h)) } else { fit_corners_xy(r, ry, shape.w, shape.h) };
+                        list.cut_shape_xy(shape, rgba, fx, fy, cut, k, None);
                         continue;
                     }
                     list.push_clip(k);
                     if let (Corner::Masked, Some(c)) = (way, corner) {
                         outside_curve(list, rect, c);
                     }
-                    list.rect_corners(shape, rgba, r, scale);
+                    list.rect_corners_xy(shape, rgba, r, ry, scale);
                     if way == Corner::Masked {
                         list.pop_layer();
                         list.pop_layer();
@@ -537,18 +588,18 @@ pub fn paint_outer(
                     list.pop_clip();
                 }
             } else {
-                list.rect_corners(shape, rgba, r, scale);
+                list.rect_corners_xy(shape, rgba, r, ry, scale);
             }
             continue;
         }
         // At the screen's density, or lower for a texture that alone costs more than a frame's budget; not made yet
         // and past this frame's budget: a stand-in for this frame, the view asked for another.
-        let plan = within(scale, BLUR_WORK_PER_FRAME, |d| OuterPlan::at(shape, r, sigma, d));
+        let plan = within(scale, BLUR_WORK_PER_FRAME, |d| OuterPlan::at_xy(shape, r, ry, sigma, d));
         let (p, texture) = match outer_texture(cache, host, list, &plan, false) {
             Some(t) => (plan, t),
             None => {
                 pending = true;
-                let small = within(scale, STAND_IN_WORK, |d| OuterPlan::at(shape, r, sigma, d));
+                let small = within(scale, STAND_IN_WORK, |d| OuterPlan::at_xy(shape, r, ry, sigma, d));
                 match outer_texture(cache, host, list, &small, true) {
                     Some(t) => (small, t),
                     None => continue,
@@ -567,7 +618,7 @@ pub fn paint_outer(
             continue;
         }
         // Around the box: the bands, then each rounded corner's square outside its curve.
-        let parts = around_parts(rect, radii, Rect::new(x, y, target_width as f32 / d, target_height as f32 / d));
+        let parts = around_parts(rect, radii, radii_y, Rect::new(x, y, target_width as f32 / d, target_height as f32 / d));
         let mut bands = Few { items: [Rect::default(); 8], count: 0 };
         for &(part, corner) in parts.as_slice() {
             if corner.is_none() {
@@ -600,11 +651,27 @@ pub fn paint_outer(
 #[allow(clippy::too_many_arguments)]
 /// Returns whether a shadow waits for its texture (drawn from a stand-in, or not at all, this frame).
 pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList, padding: Rect, radii: Corners, shadows: &[Shadow], scale: f32) -> bool {
+    paint_inset_xy(cache, host, list, padding, radii, radii, shadows, scale)
+}
+
+/// `paint_inset` for a padding box whose corners may be ellipses: `radii` across and `radii_y` down; the hole's
+/// shrink with the spread each way. Returns as `paint_inset`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_inset_xy(
+    cache: &mut Cache,
+    host: &mut dyn Textures,
+    list: &mut DrawList,
+    padding: Rect,
+    radii: Corners,
+    radii_y: Corners,
+    shadows: &[Shadow],
+    scale: f32,
+) -> bool {
     if disabled() {
         return false;
     }
     let scale = if scale.is_finite() { scale.clamp(1.0, 16.0) } else { 1.0 };
-    let radii = radii.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
+    let (radii, radii_y) = squared(radii, radii_y);
     let mut pending = false;
     for shadow in shadows.iter().rev() {
         let Some(rgba) = shadow.rgba else { continue };
@@ -613,25 +680,29 @@ pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawLi
         }
         // No blur: the padding box less its hole, without a texture (no budget, no stand-in; the short check: a shadow that
         // hides what is under it, `inset 0 0 0 200px`, must never miss a frame). A ring when the hole is not moved, bands
-        // when the box is square cornered; else the texture, as before. Only for four equal radii: the sharp path draws one.
-        if shadow.blur as f32 / 2.0 * scale < 0.1
-            && radii.iter().all(|&r| r == radii[0])
-            && sharp_inset(list, padding, radii[0], shadow, rgba)
-        {
+        // when the box is square cornered; else the texture, as before. Only for corners all alike and circular (the ring
+        // takes one radius): elliptical or differing corners take the texture.
+        let alike = radii == radii_y && radii.iter().all(|&r| r == radii[0]);
+        if alike && shadow.blur as f32 / 2.0 * scale < 0.1 && sharp_inset(list, padding, radii[0], shadow, rgba) {
             continue;
         }
-        let (full, pixels) = InsetPlan::at(padding, radii, shadow, scale, scale);
+        let (full, pixels) = InsetPlan::at(padding, radii, radii_y, shadow, scale, scale);
         if pixels > MAX_TEXTURE_PIXELS {
             // Too large a texture: a shadow without a hole (spread past the box) is the padding box filled; another is
             // not drawn.
             if 2 * i64::from(full.spread) >= full.min_side {
+                if radii != radii_y {
+                    let (fx, fy) = fit_corners_xy(radii, radii_y, padding.w, padding.h);
+                    list.rect_corners_xy(padding, rgba, fx, fy, scale);
+                    continue;
+                }
                 let r = radii.map(|r| r.min(padding.w.min(padding.h) / 2.0));
                 list.rect_corners(padding, rgba, if r.iter().all(|&v| v == r[0]) { r } else { fit_corners(radii, padding.w, padding.h) }, scale);
             }
             continue;
         }
         let at = |d: f32| {
-            let (p, _) = InsetPlan::at(padding, radii, shadow, scale, d);
+            let (p, _) = InsetPlan::at(padding, radii, radii_y, shadow, scale, d);
             (p, p.work)
         };
         let plan = within(scale, BLUR_WORK_PER_FRAME, at);
@@ -723,7 +794,7 @@ struct InsetPlan {
 impl InsetPlan {
     /// As `paint_inset` laid it out at the screen's scale, at `density` (the same arithmetic at the screen's); the
     /// texture's pixels with its margins.
-    fn at(padding: Rect, radii: Corners, shadow: &Shadow, scale: f32, density: f32) -> (InsetPlan, i64) {
+    fn at(padding: Rect, radii: Corners, radii_y: Corners, shadow: &Shadow, scale: f32, density: f32) -> (InsetPlan, i64) {
         let deviation = shadow.blur as f32 / 2.0 * density;
         let sigma = if density == scale { deviation.min(MAX_SIGMA) } else { deviation.min(MAX_SIGMA * density / scale) };
         let margin = (3.0 * sigma).ceil() as i32;
@@ -731,14 +802,16 @@ impl InsetPlan {
         let spread = (shadow.spread * f64::from(density)).round_ties_even() as i32;
         let dx = (shadow.x * f64::from(density)).round_ties_even() as i32;
         let dy = (shadow.y * f64::from(density)).round_ties_even() as i32;
-        let rd = device_radii(radii, padding, density);
+        let (rd, rdy) = device_radii_xy(radii, radii_y, padding, density);
         let hole_radius = rd.map(|r| (r - spread).max(0));
+        let hole_radius_y = rdy.map(|r| (r - spread).max(0));
         let widest = rd.into_iter().chain(hole_radius).max().unwrap_or(0);
+        let widest_y = rdy.into_iter().chain(hole_radius_y).max().unwrap_or(0);
         let (pw, ph) = (round(padding.w * density).max(1), round(padding.h * density).max(1));
         // Wide enough that the hole's middle is three deviations and a corner from everything that varies.
         let wide = |a: i32| i64::from(a);
         let core_x = 2 * (wide(widest) + wide(margin)) + 2 + 2 * wide(spread).abs() + 2 * wide(dx).abs();
-        let core_y = 2 * (wide(widest) + wide(margin)) + 2 + 2 * wide(spread).abs() + 2 * wide(dy).abs();
+        let core_y = 2 * (wide(widest_y) + wide(margin)) + 2 + 2 * wide(spread).abs() + 2 * wide(dy).abs();
         let (w, h) = (wide(pw).min(core_x), wide(ph).min(core_y));
         let pixels = (w + 2 * wide(margin)).saturating_mul(h + 2 * wide(margin));
         let min_side = w.min(h);
@@ -747,11 +820,13 @@ impl InsetPlan {
             width: w,
             height: h,
             radius: rd,
+            radius_y: rdy,
             hole_x: dx + spread,
             hole_y: dy + spread,
             hole_width: w - 2 * spread,
             hole_height: h - 2 * spread,
             hole_radius,
+            hole_radius_y,
             sigma: sigma.to_bits(),
             margin,
         };
@@ -783,14 +858,14 @@ fn inset_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList
         cache.id,
         k.width,
         k.height,
-        radii_name(k.radius),
+        radii_name_xy(k.radius, k.radius_y),
         k.sigma,
         k.margin,
         k.hole_x,
         k.hole_y,
         k.hole_width,
         k.hole_height,
-        radii_name(k.hole_radius)
+        radii_name_xy(k.hole_radius, k.hole_radius_y)
     );
     cache.wanted(&name);
     let sigma = f32::from_bits(k.sigma);
@@ -896,6 +971,75 @@ fn corner_coverage(x: i32, y: i32, width: i32, height: i32, radii: [i32; 4]) -> 
     coverage
 }
 
+/// `corner_coverage` for corners that may be ellipses (`radii` across, `radii_y` down; all circles: `corner_coverage`).
+/// In a corner's rectangle the pixel is as far inside as its distance to the ellipse says, taken along the ellipse's
+/// gradient (first order; exact on a circle).
+fn corner_coverage_xy(x: i32, y: i32, width: i32, height: i32, radii: [i32; 4], radii_y: [i32; 4]) -> f32 {
+    if radii == radii_y {
+        return corner_coverage(x, y, width, height, radii);
+    }
+    if width <= 0 || height <= 0 || x < 0 || y < 0 || x >= width || y >= height {
+        return 0.0;
+    }
+    let (px, py, w, h) = (x as f32 + 0.5, y as f32 + 0.5, width as f32, height as f32);
+    let mut coverage = 1.0f32;
+    for corner in 0..4 {
+        // (No radius one way: a square corner.)
+        if radii[corner] <= 0 || radii_y[corner] <= 0 {
+            continue;
+        }
+        let (a, b) = (radii[corner] as f32, radii_y[corner] as f32);
+        let (left, top) = (corner == 0 || corner == 3, corner < 2);
+        let (cx, cy) = (if left { a } else { w - a }, if top { b } else { h - b });
+        let inside = (if left { px < cx } else { px > cx }) && (if top { py < cy } else { py > cy });
+        if inside {
+            let (dx, dy) = ((px - cx) / a, (py - cy) / b);
+            let (s, g) = ((dx * dx + dy * dy).sqrt(), ((dx / a) * (dx / a) + (dy / b) * (dy / b)).sqrt());
+            if g > 0.0 {
+                coverage = coverage.min((0.5 - (s - 1.0) * s / g).clamp(0.0, 1.0));
+            }
+        }
+    }
+    coverage
+}
+
+/// Radii across and down as a shadow takes them: none negative nor out of any float, and a corner with no radius one
+/// way square (none the other way either).
+fn squared(rx: Corners, ry: Corners) -> (Corners, Corners) {
+    let clean = |r: f32| if r.is_finite() { r.max(0.0) } else { 0.0 };
+    let (mut x, mut y) = (rx.map(clean), ry.map(clean));
+    for i in 0..4 {
+        if x[i] == 0.0 || y[i] == 0.0 {
+            (x[i], y[i]) = (0.0, 0.0);
+        }
+    }
+    (x, y)
+}
+
+/// The least an outer shadow's texture holds each way: its two widest corners and their margins, and a middle to
+/// stretch (across: by the radii across; down: by the radii down).
+fn cores(rd: [i32; 4], rdy: [i32; 4], margin: i32) -> (i64, i64) {
+    let core = |r: [i32; 4]| 2 * (i64::from(r.into_iter().max().unwrap_or(0)) + i64::from(margin)) + 2;
+    (core(rd), core(rdy))
+}
+
+/// `device_radii` for corners that may be ellipses: across and down, fitted to the shape's sides together; circles as
+/// `device_radii` has them.
+fn device_radii_xy(rx: Corners, ry: Corners, shape: Rect, scale: f32) -> ([i32; 4], [i32; 4]) {
+    if rx == ry {
+        let d = device_radii(rx, shape, scale);
+        return (d, d);
+    }
+    let (x, y) = fit_corners_xy(rx, ry, shape.w, shape.h);
+    (x.map(|r| (r * scale).ceil() as i32), y.map(|r| (r * scale).ceil() as i32))
+}
+
+/// `radii_name` for corners that may be ellipses: the radii across, a slash, the radii down; circles keep the name they
+/// always had.
+fn radii_name_xy(r: [i32; 4], ry: [i32; 4]) -> String {
+    if r == ry { radii_name(r) } else { format!("{}/{}", radii_name(r), radii_name(ry)) }
+}
+
 /// A shape's radii in whole device pixels: alike, as large as half its smaller side at most (as they always were); else
 /// fitted to its sides together (CSS Backgrounds 3 §5.5), each rounded up.
 fn device_radii(radii: Corners, shape: Rect, scale: f32) -> [i32; 4] {
@@ -988,14 +1132,14 @@ fn blur_boxes(values: &mut [f32], w: usize, h: usize, sigma: f32, clamp: bool) {
 
 /// The blurred shape: a rounded rectangle of width by height device pixels in a margin of three deviations, its coverage
 /// blurred along x then y (the C# `Make`; three boxes when the Gaussian would cost too much).
-fn make_outer(width: i32, height: i32, radii: [i32; 4], sigma: f32, margin: i32) -> Vec<u8> {
+fn make_outer(width: i32, height: i32, radii: [i32; 4], radii_y: [i32; 4], sigma: f32, margin: i32) -> Vec<u8> {
     let (w, h) = ((width + 2 * margin) as usize, (height + 2 * margin) as usize);
     let m = margin as usize;
     let mut coverage = vec![0f32; w * h];
     for y in 0..height {
         for x in 0..width {
             // Distance into a corner's circle (only near the corners), else fully inside.
-            coverage[(y as usize + m) * w + x as usize + m] = corner_coverage(x, y, width, height, radii);
+            coverage[(y as usize + m) * w + x as usize + m] = corner_coverage_xy(x, y, width, height, radii, radii_y);
         }
     }
     if !exact((w * h) as i64, margin) {
@@ -1041,7 +1185,7 @@ fn make_inset(k: &InsetKey, sigma: f32, margin: i32) -> Vec<u8> {
     for y in 0..bh {
         for x in 0..bw {
             value[(y * bw + x) as usize] =
-                1.0 - corner_coverage(x - margin - k.hole_x, y - margin - k.hole_y, k.hole_width, k.hole_height, k.hole_radius);
+                1.0 - corner_coverage_xy(x - margin - k.hole_x, y - margin - k.hole_y, k.hole_width, k.hole_height, k.hole_radius, k.hole_radius_y);
         }
     }
     if !exact(i64::from(bw) * i64::from(bh), margin) {
@@ -1049,7 +1193,7 @@ fn make_inset(k: &InsetKey, sigma: f32, margin: i32) -> Vec<u8> {
         let mut rgba = vec![0u8; (k.width * k.height * 4) as usize];
         for y in 0..k.height {
             for x in 0..k.width {
-                let a = value[((y + margin) * bw + x + margin) as usize] * corner_coverage(x, y, k.width, k.height, k.radius);
+                let a = value[((y + margin) * bw + x + margin) as usize] * corner_coverage_xy(x, y, k.width, k.height, k.radius, k.radius_y);
                 let i = ((y * k.width + x) * 4) as usize;
                 rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha(a)]);
             }
@@ -1074,7 +1218,7 @@ fn make_inset(k: &InsetKey, sigma: f32, margin: i32) -> Vec<u8> {
             for j in -margin..=margin {
                 sum += across[((y + margin + j).clamp(0, bh - 1) * bw + x + margin) as usize] * kn[(j + margin) as usize];
             }
-            let a = sum * corner_coverage(x, y, k.width, k.height, k.radius);
+            let a = sum * corner_coverage_xy(x, y, k.width, k.height, k.radius, k.radius_y);
             let i = ((y * k.width + x) * 4) as usize;
             rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha(a)]);
         }
@@ -1457,7 +1601,7 @@ mod tests {
     #[test]
     fn an_outer_shadow_texture_is_opaque_inside_and_fades_out() {
         // 20 by 20 square, deviation 2, margin 6.
-        let rgba = make_outer(20, 20, [0; 4], 2.0, 6);
+        let rgba = make_outer(20, 20, [0; 4], [0; 4], 2.0, 6);
         let w = 32;
         let at = |x: usize, y: usize| rgba[(y * w + x) * 4 + 3];
         assert_eq!(at(16, 16), 255, "the middle covered");
@@ -1469,7 +1613,7 @@ mod tests {
     fn three_boxes_come_close_to_the_gaussian() {
         // A 40 × 40 square blurred with deviation 10 both ways: within 3 / 255 everywhere.
         let (width, margin, sigma) = (40, 30, 10.0);
-        let exact_rgba = make_outer(width, width, [0; 4], sigma, margin);
+        let exact_rgba = make_outer(width, width, [0; 4], [0; 4], sigma, margin);
         let w = (width + 2 * margin) as usize;
         let mut coverage = vec![0f32; w * w];
         for y in margin as usize..(margin + width) as usize {
@@ -1502,10 +1646,125 @@ mod tests {
 
     #[test]
     fn an_inset_texture_is_clear_in_its_hole() {
-        let k = InsetKey { width: 30, height: 30, radius: [0; 4], hole_x: 4, hole_y: 4, hole_width: 30, hole_height: 30, hole_radius: [0; 4], sigma: 1.5f32.to_bits(), margin: 5 };
+        let k = InsetKey { width: 30, height: 30, radius: [0; 4], radius_y: [0; 4], hole_x: 4, hole_y: 4, hole_width: 30, hole_height: 30, hole_radius: [0; 4], hole_radius_y: [0; 4], sigma: 1.5f32.to_bits(), margin: 5 };
         let rgba = make_inset(&k, 1.5, 5);
         let at = |x: usize, y: usize| rgba[(y * 30 + x) * 4 + 3];
         assert_eq!(at(0, 0), 255, "the shadow at the top left, outside the moved hole");
         assert_eq!(at(25, 25), 0, "none in the hole's middle");
+    }
+
+    /// The share of pixel (x, y) inside the ellipse of radii (a, b) about (cx, cy), by 64 samples.
+    fn sampled(x: i32, y: i32, cx: f32, cy: f32, a: f32, b: f32) -> f32 {
+        let mut inside = 0;
+        for j in 0..8 {
+            for i in 0..8 {
+                let (dx, dy) = ((x as f32 + (i as f32 + 0.5) / 8.0 - cx) / a, (y as f32 + (j as f32 + 0.5) / 8.0 - cy) / b);
+                if dx * dx + dy * dy <= 1.0 {
+                    inside += 1;
+                }
+            }
+        }
+        inside as f32 / 64.0
+    }
+
+    #[test]
+    fn an_elliptical_corners_coverage_is_its_ellipses() {
+        // A shape of 130 by 80 whose four corners are 65 across and 40 down: an ellipse. Each pixel is covered as its
+        // share of the ellipse says, within a fifth of a pixel.
+        let (w, h, rx, ry) = (130, 80, [65; 4], [40; 4]);
+        let mut worst = 0f32;
+        for y in 0..h {
+            for x in 0..w {
+                worst = worst.max((corner_coverage_xy(x, y, w, h, rx, ry) - sampled(x, y, 65.0, 40.0, 65.0, 40.0)).abs());
+            }
+        }
+        assert!(worst < 0.2, "{worst}");
+        // A thin one (60 across, 6 down, at the ends of a box of 200 by 40), where the curve turns fastest.
+        let mut worst = 0f32;
+        for y in 0..6 {
+            for x in 0..60 {
+                worst = worst.max((corner_coverage_xy(x, y, 200, 40, [60; 4], [6; 4]) - sampled(x, y, 60.0, 6.0, 60.0, 6.0)).abs());
+            }
+        }
+        assert!(worst < 0.3, "{worst}");
+        // Not the stadium that circles of 40 make: a pixel inside those circles and outside the ellipse.
+        assert_eq!(corner_coverage(25, 5, w, h, [40; 4]), 1.0);
+        assert_eq!(corner_coverage_xy(25, 5, w, h, rx, ry), 0.0);
+        // Circles are the function they always were; a corner with no radius one way is square.
+        for (x, y) in [(0, 0), (3, 3), (11, 2), (60, 40), (129, 79), (120, 3)] {
+            assert_eq!(corner_coverage_xy(x, y, w, h, [12; 4], [12; 4]), corner_coverage(x, y, w, h, [12; 4]));
+        }
+        assert_eq!(corner_coverage_xy(0, 0, w, h, [12, 20, 20, 20], [0, 8, 8, 8]), 1.0);
+        assert_eq!(corner_coverage_xy(129, 0, w, h, [12, 20, 20, 20], [0, 8, 8, 8]), 0.0);
+        assert_eq!(corner_coverage_xy(-1, 0, w, h, rx, ry), 0.0);
+        assert_eq!(corner_coverage_xy(0, 80, w, h, rx, ry), 0.0);
+    }
+
+    #[test]
+    fn an_elliptical_shadows_texture_holds_its_corners_each_way() {
+        // Corners of 60 across and 20 down under a blur of 8 (a deviation of 4: a margin of 12): the texture holds two
+        // corners and a middle each way, 146 across but only 66 down (circles of 60 took 146 both ways).
+        let shape = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let (oval, _) = OuterPlan::at_xy(shape, [60.0; 4], [20.0; 4], 4.0, 1.0);
+        assert_eq!((oval.key.width, oval.key.height, oval.key.radius, oval.key.radius_y, oval.key.margin), (146, 66, [60; 4], [20; 4], 12));
+        let (round, _) = OuterPlan::at(shape, [60.0; 4], 4.0, 1.0);
+        assert_eq!((round.key.width, round.key.height, round.key.radius, round.key.radius_y), (146, 146, [60; 4], [60; 4]));
+        assert!(oval.key != round.key && oval.work < round.work);
+        // Named apart, a circle as it always was.
+        assert_eq!(radii_name_xy([60; 4], [20; 4]), "60/20");
+        assert_eq!(radii_name_xy([60, 0, 60, 0], [20, 0, 20, 0]), "60,0,60,0/20,0,20,0");
+        assert_eq!(radii_name_xy([60; 4], [60; 4]), "60");
+        // Radii across that fill the width and radii down that fill the height (50% of a box of 130 by 80) are kept,
+        // not cut to half the smaller side as circles are.
+        let boxed = Rect::new(0.0, 0.0, 130.0, 80.0);
+        assert_eq!(device_radii_xy([65.0; 4], [40.0; 4], boxed, 1.0), ([65; 4], [40; 4]));
+        assert_eq!(device_radii_xy([65.0; 4], [65.0; 4], boxed, 1.0), ([40; 4], [40; 4]));
+        assert_eq!(device_radii_xy([65.0; 4], [40.0; 4], boxed, 2.0), ([130; 4], [80; 4]));
+        // Too large for their sides together: scaled down together (§5.5).
+        assert_eq!(device_radii_xy([100.0; 4], [40.0; 4], Rect::new(0.0, 0.0, 100.0, 80.0), 1.0), ([50; 4], [20; 4]));
+        assert_eq!(fit_corners_xy([100.0, 0.0, 0.0, 0.0], [400.0, 0.0, 0.0, 0.0], 200.0, 100.0), ([25.0, 0.0, 0.0, 0.0], [100.0, 0.0, 0.0, 0.0]));
+        // No radius one way: square both ways.
+        assert_eq!(squared([10.0, 0.0, 5.0, f32::NAN], [0.0, 10.0, 5.0, 3.0]), ([0.0, 0.0, 5.0, 0.0], [0.0, 0.0, 5.0, 0.0]));
+        // An inset shadow's: its padding box's corners and its hole's, each way, the hole's less the spread.
+        let inset = Shadow { x: 0.0, y: 0.0, blur: 8.0, spread: 5.0, rgba: Some(0x0000_00FF), inset: true };
+        let (plan, _) = InsetPlan::at(shape, [60.0; 4], [20.0; 4], &inset, 1.0, 1.0);
+        assert_eq!((plan.key.radius, plan.key.radius_y, plan.key.hole_radius, plan.key.hole_radius_y), ([60; 4], [20; 4], [55; 4], [15; 4]));
+        assert_eq!((plan.key.width, plan.key.height), (2 * (60 + 12) + 2 + 10, 2 * (20 + 12) + 2 + 10));
+    }
+
+    #[test]
+    fn an_elliptical_corners_shadow_is_left_out_of_its_rectangle() {
+        // A box of 100 by 60 at (10, 10), its corners 30 across and 10 down: each corner's part is a rectangle of 30 by
+        // 10, and the curve its shadow is left out of is the ellipse of those radii about the corner moved in by them.
+        let hole = Rect::new(10.0, 10.0, 100.0, 60.0);
+        let parts = around_parts(hole, [30.0; 4], [10.0; 4], Rect::new(0.0, 0.0, 120.0, 80.0));
+        let corners: Vec<(Rect, Curve)> = parts.as_slice().iter().filter_map(|&(r, c)| c.map(|c| (r, c))).collect();
+        assert_eq!(
+            corners,
+            [
+                (Rect::new(10.0, 10.0, 30.0, 10.0), (30.0, 10.0, 0)),
+                (Rect::new(80.0, 10.0, 30.0, 10.0), (30.0, 10.0, 1)),
+                (Rect::new(10.0, 60.0, 30.0, 10.0), (30.0, 10.0, 3)),
+                (Rect::new(80.0, 60.0, 30.0, 10.0), (30.0, 10.0, 2)),
+            ]
+        );
+        assert_eq!(curve(hole, corners[0].1), [40.0, 20.0, 30.0, 10.0]);
+        assert_eq!(curve(hole, corners[3].1), [80.0, 60.0, 30.0, 10.0]);
+        // Circles: the squares they always were.
+        let round = around_parts(hole, [8.0; 4], [8.0; 4], Rect::new(0.0, 0.0, 120.0, 80.0));
+        assert_eq!(round.as_slice().iter().filter_map(|p| p.1).filter(|&(rx, ry, _)| (rx, ry) == (8.0, 8.0)).count(), 4);
+        // Without cut shapes, an elliptical corner's mask is a shape: a ring whose inside is the box's curve.
+        let mut list = DrawList::new();
+        list.round_shapes = true;
+        outside_curve(&mut list, hole, corners[0].1);
+        let ring = list.items.iter().find(|i| i.kind == crate::draw::ItemKind::Shape).expect("a shape");
+        assert_eq!(ring.rect, Rect::new(-20.0, 0.0, 120.0, 40.0));
+        let s = list.shapes[ring.texture as usize - 1];
+        assert_eq!((s.rx, s.ry, s.widths), ([60.0; 4], [20.0; 4], [10.0, 30.0, 10.0, 30.0]));
+        // A circle's stays the ring item it was.
+        let mut list = DrawList::new();
+        list.round_shapes = true;
+        outside_curve(&mut list, hole, (8.0, 8.0, 0));
+        assert!(list.shapes.is_empty() && list.items.iter().any(|i| i.kind == crate::draw::ItemKind::Ring));
     }
 }

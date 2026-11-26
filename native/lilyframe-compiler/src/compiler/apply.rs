@@ -2,7 +2,7 @@
 //! `ResolveUnits`, `FontSizeKind`, `GenericFamilyChange`, and `ApplyDeclarations` from the pseudo-elements file).
 
 use super::{lower_invariant, Compilation, IGNORED, INHERITED, INVALID_PREFIX};
-use crate::computed::{Computed, CustomProperties, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
+use crate::computed::{Computed, CustomProperties, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
 use crate::css_parser::Declaration;
 use crate::node::GridLine;
 use crate::number::parse_double;
@@ -154,11 +154,7 @@ impl Compilation {
             }
             return;
         }
-        // visibility hides without moving a box, but collapse takes a flex item out of its line.
-        if property == "visibility" && d.value.to_ascii_lowercase().contains("collapse") {
-            sink.insert("visibility: collapse".into());
-            return;
-        }
+
         if matches!(property.as_str(), "counter-reset" | "counter-increment" | "counter-set") {
             let mut counter = d.value.trim().to_string();
             if has_substitution(&counter) {
@@ -512,6 +508,9 @@ impl Compilation {
                 true
             }
             "justify-content" => {
+                // CSS safe (document ABI 48, LF_UI_ALIGN_SAFE): or-ed in by finish; unsafe is the default.
+                let (safe, value) = overflow_position(value);
+                c.safe = if safe { c.safe | SAFE_JUSTIFY } else { c.safe & !SAFE_JUSTIFY };
                 let r = match value {
                     "flex-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
                     "flex-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
@@ -526,14 +525,20 @@ impl Compilation {
                 set!(c.style.justify_content, r)
             }
             "align-items" => {
+                let (safe, value) = overflow_position(value);
+                c.safe = if safe { c.safe | SAFE_ITEMS } else { c.safe & !SAFE_ITEMS };
                 c.set_logical(LOGICAL_ITEMS, matches!(value, "start" | "end" | "self-start" | "self-end"));
                 set!(c.style.align_items, align(value, false))
             }
             "align-self" => {
+                let (safe, value) = overflow_position(value);
+                c.safe = if safe { c.safe | SAFE_SELF } else { c.safe & !SAFE_SELF };
                 c.set_logical(LOGICAL_SELF, matches!(value, "start" | "end" | "self-start" | "self-end"));
                 set!(c.style.align_self, align(value, true))
             }
             "align-content" => {
+                let (safe, value) = overflow_position(value);
+                c.safe = if safe { c.safe | SAFE_CONTENT } else { c.safe & !SAFE_CONTENT };
                 let r = match value {
                     "flex-start" | "start" => Some(UiAlignContent::FlexStart),
                     "flex-end" | "end" => Some(UiAlignContent::FlexEnd),
@@ -542,26 +547,34 @@ impl Compilation {
                     "space-between" => Some(UiAlignContent::SpaceBetween),
                     "space-around" => Some(UiAlignContent::SpaceAround),
                     "space-evenly" => Some(UiAlignContent::SpaceEvenly),
+                    // Content baselines (document ABI 48): Blink 158 takes baseline and first baseline here, not last
+                    // baseline (css_parsing_utils.cc, ConsumeContentDistributionOverflowPosition, ConsumeFirstBaseline).
+                    "baseline" | "first baseline" => Some(UiAlignContent::Baseline),
                     _ => None,
                 };
                 c.set_logical(LOGICAL_CONTENT, value == "start" || value == "end");
                 set!(c.style.align_content, r)
             }
+            // Each of the two values one alignment, `safe center` or `last baseline` included (document ABI 48).
             "place-content" => {
-                (parts.len() == 1 || parts.len() == 2) && self.apply_one(c, parent, "align-content", parts[0]) && {
-                    let last = parts[parts.len() - 1];
-                    self.apply_one(c, parent, "justify-content", if last == "stretch" { "normal" } else { last })
-                }
+                // Blink 158 (shorthands_custom.cc, PlaceContent::ParseShorthand): one value is both, but a baseline alone
+                // is align-content's, justify-content then start.
+                let Some(groups) = crate::validity::alignment_groups(value) else { return false };
+                let first = groups[0].as_str();
+                let last = match groups.len() {
+                    1 if first == "baseline" || first == "first baseline" => "start",
+                    _ => groups[groups.len() - 1].as_str(),
+                };
+                self.apply_one(c, parent, "align-content", first)
+                    && self.apply_one(c, parent, "justify-content", if last == "stretch" { "normal" } else { last })
             }
             "place-items" => {
-                (parts.len() == 1 || parts.len() == 2)
-                    && self.apply_one(c, parent, "align-items", parts[0])
-                    && self.apply_one(c, parent, "justify-items", parts[parts.len() - 1])
+                let Some(groups) = crate::validity::alignment_groups(value) else { return false };
+                self.apply_one(c, parent, "align-items", &groups[0]) && self.apply_one(c, parent, "justify-items", &groups[groups.len() - 1])
             }
             "place-self" => {
-                (parts.len() == 1 || parts.len() == 2)
-                    && self.apply_one(c, parent, "align-self", parts[0])
-                    && self.apply_one(c, parent, "justify-self", parts[parts.len() - 1])
+                let Some(groups) = crate::validity::alignment_groups(value) else { return false };
+                self.apply_one(c, parent, "align-self", &groups[0]) && self.apply_one(c, parent, "justify-self", &groups[groups.len() - 1])
             }
             "justify-items" => {
                 c.justify_items_side = side_of(value);
@@ -977,6 +990,9 @@ impl Compilation {
             }
             // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
             "font-kerning" => text(c, property, value, &["auto", "normal"]),
+            // Inherited (document ABI 48, text_align's bits 8 to 11): the keyword as written, auto not recorded; left and
+            // right are resolved with the direction where it is written (`build::text_align_of`).
+            "text-align-last" => text(c, property, value, &["auto"]),
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break" | "hyphens"
             | "text-wrap" | "text-wrap-mode" | "white-space-collapse" => {
                 text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse"])
@@ -1034,8 +1050,26 @@ impl Compilation {
                 c.with_motion(|m| m.transform_origin = Some(value.to_string()));
                 true
             }
-            // Nothing a flat box shows changes with it: its children are flattened as without it.
-            "perspective" => value == "none" || length(value, false).is_some(),
+            // Nothing a flat box shows changes with it: its children are flattened as without it. Other than none, it makes a
+            // stacking context (document ABI 45).
+            "perspective" => {
+                let valid = value == "none" || length(value, false).is_some();
+                if valid {
+                    use crate::computed::context::PERSPECTIVE;
+                    c.context_reasons = (c.context_reasons & !PERSPECTIVE) | if value != "none" { PERSPECTIVE } else { 0 };
+                }
+                valid
+            }
+            // content-visibility: auto applies layout and paint containment, a stacking context on a box eligible for it
+            // (document ABI 45; Blink's EffectiveContainment); hidden is reported.
+            "content-visibility" => {
+                let valid = matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice");
+                if valid {
+                    use crate::computed::context::CONTENT_VISIBILITY;
+                    c.context_reasons = (c.context_reasons & !CONTENT_VISIBILITY) | if value == "auto" { CONTENT_VISIBILITY } else { 0 };
+                }
+                valid
+            }
             "animation" => {
                 // Run by the host's animation runner from the element's keyframes (see animations_of).
                 if value == "none" {
@@ -1069,19 +1103,25 @@ impl Compilation {
                 // containment (paint, content, strict) clips to the padding box; layout and style change nothing drawn.
                 let mut contain = UiContain::None;
                 let mut paint_contained = false;
+                // Layout or paint containment: a stacking context on a box eligible for it (document ABI 45).
+                let mut layout = false;
                 for part in &parts {
                     match *part {
                         "none" if parts.len() == 1 => {}
-                        "strict" => (contain, paint_contained) = (UiContain::Size, true),
-                        "content" | "paint" => paint_contained = true,
+                        "strict" => (contain, paint_contained, layout) = (UiContain::Size, true, true),
+                        "content" => (paint_contained, layout) = (true, true),
+                        "paint" => paint_contained = true,
                         "size" => contain |= UiContain::Size,
                         "inline-size" => contain |= UiContain::InlineSize,
-                        "layout" | "style" => {}
+                        "layout" => layout = true,
+                        "style" => {}
                         _ => return false,
                     }
                 }
                 c.style.contain = contain;
                 c.paint_contained = paint_contained;
+                use crate::computed::context::CONTAIN_LAYOUT;
+                c.context_reasons = (c.context_reasons & !CONTAIN_LAYOUT) | if layout || paint_contained { CONTAIN_LAYOUT } else { 0 };
                 true
             }
             "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
@@ -1115,12 +1155,21 @@ impl Compilation {
                 }
                 true
             }
-            "container-type" | "content-visibility" | "zoom" | "container"
+            "container-type" | "zoom" | "container"
             | "container-name" | "box-decoration-break" | "shape-outside" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }
             _ => false,
         }
+    }
+}
+
+/// CSS <overflow-position> before an alignment keyword: whether it is safe, and the keyword (unsafe is the default).
+fn overflow_position(value: &str) -> (bool, &str) {
+    match value.split_once(' ') {
+        Some(("safe", rest)) => (true, rest.trim()),
+        Some(("unsafe", rest)) => (false, rest.trim()),
+        _ => (false, value),
     }
 }
 
@@ -1388,18 +1437,22 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "justify-content" => {
             s.justify_content = from.justify_content;
             c.set_logical(LOGICAL_JUSTIFY, source.has(LOGICAL_JUSTIFY));
+            c.safe = (c.safe & !SAFE_JUSTIFY) | (source.safe & SAFE_JUSTIFY);
         }
         "align-items" => {
             s.align_items = from.align_items;
             c.set_logical(LOGICAL_ITEMS, source.has(LOGICAL_ITEMS));
+            c.safe = (c.safe & !SAFE_ITEMS) | (source.safe & SAFE_ITEMS);
         }
         "align-self" => {
             s.align_self = from.align_self;
             c.set_logical(LOGICAL_SELF, source.has(LOGICAL_SELF));
+            c.safe = (c.safe & !SAFE_SELF) | (source.safe & SAFE_SELF);
         }
         "align-content" => {
             s.align_content = from.align_content;
             c.set_logical(LOGICAL_CONTENT, source.has(LOGICAL_CONTENT));
+            c.safe = (c.safe & !SAFE_CONTENT) | (source.safe & SAFE_CONTENT);
         }
         "justify-items" => {
             s.justify_items = from.justify_items;
@@ -1535,7 +1588,20 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             let v = source.motion.as_ref().and_then(|m| m.animations.clone());
             c.with_motion(|m| m.animations = v);
         }
-        "contain" | "zoom" | "perspective" => {}
+        // Containment and perspective with their stacking contexts (document ABI 45; contain's wide keywords changed
+        // nothing before).
+        "contain" => {
+            use crate::computed::context::CONTAIN_LAYOUT;
+            s.contain = from.contain;
+            c.paint_contained = source.paint_contained;
+            c.context_reasons = (c.context_reasons & !CONTAIN_LAYOUT) | (source.context_reasons & CONTAIN_LAYOUT);
+        }
+        "perspective" | "content-visibility" => {
+            use crate::computed::context::{CONTENT_VISIBILITY, PERSPECTIVE};
+            let bit = if property == "perspective" { PERSPECTIVE } else { CONTENT_VISIBILITY };
+            c.context_reasons = (c.context_reasons & !bit) | (source.context_reasons & bit);
+        }
+        "zoom" => {}
         _ => {
             if INHERITED.contains(&property) {
                 let v = source.text_other.get(property).cloned();

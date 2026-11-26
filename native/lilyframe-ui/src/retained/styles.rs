@@ -179,7 +179,7 @@ impl Fingerprint {
     }
 
     fn text(&mut self, style: &TextStyle) {
-        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, indent, kerning, wrap, bidi } = style;
+        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, indent, kerning, wrap, bidi } = style;
         self.number(*font_size);
         self.variant(line_height);
         match *line_height {
@@ -190,6 +190,7 @@ impl Fingerprint {
         self.number(*word_spacing);
         self.variant(white_space);
         self.variant(align);
+        self.variant(align_last);
         let TextIndent { value, percent } = *indent;
         self.number(value);
         self.word(percent.into());
@@ -246,6 +247,16 @@ impl Fingerprint {
             contain_intrinsic_height,
             line_clamp,
             replaced,
+            orphans,
+            widows,
+            inline_baseline,
+            align_items_safe,
+            align_self_safe,
+            align_content_safe,
+            justify_content_safe,
+            flex_line_count,
+            initial_letter,
+            overflow_y,
         } = layout;
         self.variant(display);
         self.variant(direction);
@@ -293,8 +304,8 @@ impl Fingerprint {
             | flex::VerticalAlign::Top
             | flex::VerticalAlign::Bottom => {}
         }
-        let flex::TableStyle { fixed, collapse, spacing_x, spacing_y, caption_bottom, column_span, row_span } = *table;
-        self.word(u64::from(fixed) | u64::from(collapse) << 1 | u64::from(caption_bottom) << 2);
+        let flex::TableStyle { fixed, collapse, spacing_x, spacing_y, caption_bottom, track_collapsed, column_span, row_span } = *table;
+        self.word(u64::from(fixed) | u64::from(collapse) << 1 | u64::from(caption_bottom) << 2 | u64::from(track_collapsed) << 3);
         self.number(spacing_x);
         self.number(spacing_y);
         self.word(u64::from(column_span) << 32 | u64::from(row_span));
@@ -308,6 +319,22 @@ impl Fingerprint {
         self.length(contain_intrinsic_width);
         self.length(contain_intrinsic_height);
         self.word((*line_clamp).into());
+        self.word(u64::from(*orphans) | u64::from(*widows) << 16);
+        let flex::InlineBaseline { ignores_overflow, edge } = inline_baseline;
+        self.word(u64::from(*ignores_overflow));
+        self.variant(edge);
+        // Lot 48 (document ABI 48).
+        self.word(
+            u64::from(*align_items_safe)
+                | u64::from(*align_self_safe) << 1
+                | u64::from(*align_content_safe) << 2
+                | u64::from(*justify_content_safe) << 3
+                | u64::from(*flex_line_count) << 16,
+        );
+        self.optional(initial_letter, |print, letter| {
+            print.word(u64::from(letter.size_64ths) << 8 | u64::from(letter.sink));
+        });
+        self.optional(overflow_y, |print, axis| print.variant(axis));
     }
 
     fn style(&mut self, style: &Style) {
@@ -335,6 +362,8 @@ impl Fingerprint {
             outline,
             math,
             multicol,
+            radii_y,
+            stacking_context,
         } = style;
         self.layout(layout);
         self.word(u64::from(*rgba) << 32 | u64::from(*border_rgba));
@@ -344,6 +373,11 @@ impl Fingerprint {
         for radius in [top_left, top_right, bottom_right, bottom_left] {
             self.number(radius);
         }
+        let Corners { top_left, top_right, bottom_right, bottom_left } = *radii_y;
+        for radius in [top_left, top_right, bottom_right, bottom_left] {
+            self.number(radius);
+        }
+        self.word(u64::from(*stacking_context));
         self.optional(z_index, |print, z| print.word(i64::from(*z) as u64));
         self.optional(text, |print, text| {
             let Text { font, style, start, length } = text;

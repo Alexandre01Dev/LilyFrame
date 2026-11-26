@@ -246,6 +246,9 @@ pub struct Node {
     pub line_break: bool,
     pub selectable: bool,
     pub fixed: bool,
+    /// Its style is of document ABI 45 or later: its compiler marks the stacking contexts the core does not see
+    /// (`Style::stacking_context`), so a box without the marker is none (`paint_order`).
+    pub contexts_marked: bool,
     pub click: bool,
     /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): the core's hit test passes through it.
     pub no_pointer: bool,
@@ -267,6 +270,11 @@ pub struct Node {
     pub image: Option<Box<Image>>,
     pub background: Option<Box<Image>>,
     pub radii_percent: [f64; 4],
+    /// The corners' vertical radii's percentages of the border box's height (document ABI 45, RADII_Y_PERCENT, bundle
+    /// format 14): written beside RADII_PERCENT whenever the box has a percentage on either axis, absent otherwise (and
+    /// in older bundles). A corner's vertical radius is `radii_y`'s px, or its horizontal px when `radii_y` is 0 and its
+    /// vertical percentage is its horizontal one (a circular corner), plus this percentage of the height.
+    pub radii_y_percent: Option<[f64; 4]>,
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
     pub counter: Option<Box<Counter>>,
@@ -382,6 +390,8 @@ pub mod prop {
     pub const IMAGE: u16 = 15;
     pub const BACKGROUND: u16 = 16;
     pub const RADII_PERCENT: u16 = 17;
+    /// The corners' vertical radii's percentages (document ABI 45; format 14): four doubles.
+    pub const RADII_Y_PERCENT: u16 = 52;
     pub const HOVER: u16 = 18;
     pub const PRESSED: u16 = 19;
     pub const COUNTER: u16 = 20;
@@ -567,7 +577,12 @@ impl Node {
         let mut r = Reader::new(bytes);
         let text = || std::str::from_utf8(bytes).ok().map(str::to_owned);
         match tag {
-            prop::STYLE => self.style = Style::from_bytes(bytes)?.into(),
+            prop::STYLE => {
+                self.style = Style::from_bytes(bytes)?.into();
+                // A style of document ABI 45 or later (976 bytes): its compiler marks the stacking contexts the core
+                // does not see.
+                self.contexts_marked = bytes.len() >= crate::style::STYLE_SIZE;
+            }
             prop::TEXT => self.text = Some(text()?),
             prop::TEXT_STYLE => self.text_style = text_style(&mut r)?,
             prop::STRUT => self.strut = Some(Box::new(text_style(&mut r)?)),
@@ -680,6 +695,7 @@ impl Node {
             prop::IMAGE => self.image = Some(Box::new(image(&mut r)?)),
             prop::BACKGROUND => self.background = Some(Box::new(image(&mut r)?)),
             prop::RADII_PERCENT => self.radii_percent = [r.f64()?, r.f64()?, r.f64()?, r.f64()?],
+            prop::RADII_Y_PERCENT => self.radii_y_percent = Some([r.f64()?, r.f64()?, r.f64()?, r.f64()?]),
             prop::HOVER => self.hover_rgba = r.u32()?,
             prop::PRESSED => self.pressed_rgba = r.u32()?,
             prop::COUNTER => {
@@ -996,6 +1012,7 @@ impl Node {
             prop::BLEND => self.blend = from.blend,
             prop::TEXT_OVERFLOW => self.text_overflow = from.text_overflow,
             prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
+            prop::RADII_Y_PERCENT => self.radii_y_percent = from.radii_y_percent,
             prop::HOVER => self.hover_rgba = from.hover_rgba,
             prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
             prop::COUNTER => self.counter = from.counter.clone(),
@@ -1058,6 +1075,7 @@ impl Node {
         check(prop::BACKGROUND, self.background == other.background);
         check(prop::MASK, self.mask == other.mask);
         check(prop::RADII_PERCENT, self.radii_percent == other.radii_percent);
+        check(prop::RADII_Y_PERCENT, self.radii_y_percent == other.radii_y_percent);
         check(prop::HOVER, self.hover_rgba == other.hover_rgba);
         check(prop::PRESSED, self.pressed_rgba == other.pressed_rgba);
         check(prop::COUNTER, self.counter == other.counter);
@@ -1124,6 +1142,12 @@ impl Node {
         matches!(self.control, Control::Checkbox | Control::Radio)
     }
 
+    /// Whether a corner's radius has a percentage, across (`radii_percent`) or down (`radii_y_percent`): the host
+    /// resolves such a box's corners in its border box (`radii_in`, `radii_xy`).
+    pub fn radii_have_percent(&self) -> bool {
+        self.radii_percent != [0.0; 4] || self.radii_y_percent.is_some_and(|p| p != [0.0; 4])
+    }
+
     /// The radii drawn in a border box of this size: its own and its percentages, scaled down together where they overlap.
     pub fn radii_in(&self, width: f64, height: f64) -> [f64; 4] {
         let side = width.min(height);
@@ -1143,11 +1167,23 @@ impl Node {
     /// percentage is of the box's width for a corner's horizontal radius and of its height for its vertical one, so that
     /// `border-radius: 50%` makes an ellipse of a box that is not square), scaled down together so that no two meet on a
     /// side (§5.5). `radii_in` is their circular stand-in, for what draws circles only.
+    ///
+    /// A corner's vertical radius (document ABI 45, bundle format 14): the style's `radii_y` px plus the bundle's
+    /// vertical percentage (`radii_y_percent`, prop 52) of the height. A `radii_y` of 0 with the same percentage both
+    /// ways is a corner written with one radius, whose vertical px is its horizontal one (`10px`, `calc(10px + 5%)`);
+    /// with another percentage it is none (`10px / 50%`: 10 across, half the height down). A bundle without prop 52
+    /// wrote one percentage a corner: it is taken both ways. A corner with no radius one way is square.
     pub fn radii_xy(&self, width: f64, height: f64) -> ([f64; 4], [f64; 4]) {
-        let px = self.style.radii();
+        let (px, raw) = (self.style.radii(), self.style.radii_y_raw());
         let pct = self.radii_percent;
-        let rx: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * width);
-        let ry: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * height);
+        let pct_y = self.radii_y_percent.unwrap_or(pct);
+        let mut rx: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * width);
+        let mut ry: [f64; 4] = std::array::from_fn(|i| (if raw[i] == 0.0 && pct_y[i] == pct[i] { px[i] } else { raw[i] }) + pct_y[i] / 100.0 * height);
+        for i in 0..4 {
+            if !(rx[i] > 0.0 && ry[i] > 0.0) {
+                (rx[i], ry[i]) = (0.0, 0.0);
+            }
+        }
         let mut f = 1.0f64;
         for (length, sum) in [(width, rx[0] + rx[1]), (width, rx[3] + rx[2]), (height, ry[0] + ry[3]), (height, ry[1] + ry[2])] {
             if sum > 0.0 {
@@ -1228,6 +1264,10 @@ pub struct Page {
     /// Why the page is shown no more: a restyle, or its scripts' changes, gave an element past the core's depth what
     /// flattening would lose (the audit's counter-check of 2026-11-25, M-1: the image before stayed shown).
     refusal: Option<String>,
+    /// Whether each iframe has a `sandbox` attribute, by node (from the bundle's `sandboxed`; `rebase` takes each kept
+    /// node's to its new place). A node not in it is not known: a page from a bundle file, an iframe a script or a
+    /// restructure made (its frame is told nothing, closed until the iframe's record says it).
+    sandboxed: std::collections::HashMap<usize, bool>,
 }
 
 /// What a change of states did to one node.
@@ -1311,6 +1351,11 @@ impl Page {
             v.resize(count, -1);
             v
         };
+        // Whether each iframe has a `sandbox` attribute: known for each when the page was compiled here, for none from a
+        // bundle file.
+        let sandboxed: std::collections::HashMap<usize, bool> = bundle.sandboxed.as_ref().map_or_else(Default::default, |set| {
+            nodes.iter().enumerate().filter(|(_, node)| node.iframe.is_some()).map(|(n, _)| (n, set.contains(&n))).collect()
+        });
         Ok(Page {
             rest: deltas
                 .iter()
@@ -1333,6 +1378,7 @@ impl Page {
             live: None,
             tree_change: None,
             refusal: None,
+            sandboxed,
         })
     }
 
@@ -1350,6 +1396,12 @@ impl Page {
     /// of it after.
     pub fn refused(&self) -> Option<String> {
         self.live.as_ref().and_then(|l| l.refused())
+    }
+
+    /// Whether node `n` (an iframe) has a `sandbox` attribute, as its compilation in the process found it; None for a
+    /// page from a bundle file, which does not say it (until the iframe's record does).
+    pub fn iframe_sandboxed(&self, n: usize) -> Option<bool> {
+        self.sandboxed.get(&n).copied()
     }
 
     /// Whether the page's states come from its compilation (it then follows the window's size itself).
@@ -1416,6 +1468,9 @@ impl Page {
         let mut old: Vec<Option<Node>> = std::mem::take(&mut self.nodes).into_iter().map(Some).collect();
         let mut old_to_new = vec![None; old.len()];
         let mut nodes: Vec<Node> = Vec::with_capacity(count);
+        // The iframes whose page a change made another (a new src or srcdoc: a navigation).
+        let mut navigated = std::collections::HashSet::new();
+        let address = |n: &Node| n.iframe.as_deref().map(|i| (i.source.clone(), i.file.clone(), i.url.clone(), i.srcdoc.clone()));
         for p in 0..count {
             let kept = change.was[p].and_then(|o| {
                 old_to_new[o] = Some(p);
@@ -1432,6 +1487,9 @@ impl Page {
                         && parent.is_some_and(|q| nodes[q].field.is_some())
                     {
                         (fresh.text, fresh.text_style.rgba) = (k.text.clone(), k.text_style.rgba);
+                    }
+                    if kept.as_ref().is_some_and(|k| address(k) != address(&fresh)) {
+                        navigated.insert(p);
                     }
                     fresh
                 }
@@ -1452,6 +1510,14 @@ impl Page {
         self.nodes = nodes;
         let place = |o: usize| old_to_new.get(o).copied().flatten();
         self.rest = std::mem::take(&mut self.rest).into_iter().filter_map(|(n, v)| place(n).map(|m| (m, v))).collect();
+        // A kept iframe keeps whether it has a sandbox, at its new place, as a browser keeps a frame's until it
+        // navigates; a new one, or one given another page (a new src or srcdoc: it navigates, and its sandbox may have
+        // changed), is not known, and so told nothing (audit N1 of step 4: places taken as they were let a sandboxed
+        // iframe a script inserted read its place).
+        self.sandboxed = std::mem::take(&mut self.sandboxed)
+            .into_iter()
+            .filter_map(|(n, s)| place(n).filter(|m| !navigated.contains(m)).map(|m| (m, s)))
+            .collect();
         self.key = StateKey {
             hover: self.key.hover.and_then(place),
             active: self.key.active.and_then(place),

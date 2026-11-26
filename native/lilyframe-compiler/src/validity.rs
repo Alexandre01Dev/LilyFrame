@@ -33,6 +33,9 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "align-content" => with(&["safe", "unsafe", "first", "last"]),
         "justify-items" => with(&["auto", "safe", "unsafe", "legacy", "first", "last", "self-start", "self-end"]),
         "justify-self" => with(&["auto", "safe", "unsafe", "first", "last", "self-start", "self-end"]),
+        // Inherited, one keyword (document ABI 48). match-parent is behind a flag that is off in Edge 158
+        // (css_parser_fast_paths.cc, CSSTextAlignMatchParent).
+        "text-align-last" => vec!["auto", "start", "end", "left", "right", "center", "justify"],
         "text-align" => vec![
             "start", "end", "left", "right", "center", "justify", "match-parent", "justify-all", "-webkit-left",
             "-webkit-right", "-webkit-center", "-webkit-match-parent",
@@ -191,7 +194,13 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if property == "font-size" && FONT_SIZE_KEYWORDS.contains(&value) {
         return true;
     }
+    if let Some(valid) = alignment_valid(property, value) {
+        return valid;
+    }
     let tokens: Vec<&str> = value.split(' ').filter(|t| !t.is_empty()).collect();
+    if property == "text-align-last" && tokens.len() != 1 {
+        return false;
+    }
     if let Some(keywords) = keywords(property) {
         return tokens.iter().all(|t| keywords.contains(t));
     }
@@ -232,6 +241,71 @@ fn allowed(property: &str, length: &str) -> bool {
 fn is_zero(length: &str) -> bool {
     let end = length.bytes().position(|c| !(c.is_ascii_digit() || c == b'+' || c == b'-' || c == b'.')).unwrap_or(length.len());
     crate::number::parse_double(&length[..end]) == Some(0.0)
+}
+
+/// An alignment's values, one or two, each a keyword, `safe` or `unsafe` and a keyword, or `first` or `last` and
+/// `baseline` (CSS Box Alignment 3; what the place-* shorthands take apart). None for anything else.
+pub fn alignment_groups(value: &str) -> Option<Vec<String>> {
+    let mut groups = Vec::new();
+    let mut words = value.split_whitespace();
+    while let Some(word) = words.next() {
+        groups.push(match word {
+            "safe" | "unsafe" | "first" | "last" => format!("{word} {}", words.next()?),
+            _ => word.to_string(),
+        });
+    }
+    (1..=2).contains(&groups.len()).then_some(groups)
+}
+
+/// The self and content alignment properties as Blink 158 parses them (css_parsing_utils.cc:
+/// ConsumeSelfPositionOverflowPosition, ConsumeContentDistributionOverflowPosition; longhands_custom.cc: AlignItems,
+/// AlignSelf, AlignContent, JustifyContent; shorthands_custom.cc: PlaceContent, PlaceItems, PlaceSelf): `safe` and
+/// `unsafe` only before a position, align-content's baseline only first, no baseline on justify-content, left and right
+/// on justify-content only. None for the other properties.
+fn alignment_valid(property: &str, value: &str) -> Option<bool> {
+    const SELF_POSITIONS: &[&str] = &["start", "end", "center", "self-start", "self-end", "flex-start", "flex-end", "anchor-center"];
+    const CONTENT_POSITIONS: &[&str] = &["start", "end", "center", "flex-start", "flex-end"];
+    const DISTRIBUTIONS: &[&str] = &["space-between", "space-around", "space-evenly", "stretch"];
+    fn positioned(value: &str, positions: &[&str], extra: &[&str]) -> bool {
+        let words: Vec<&str> = value.split_whitespace().collect();
+        match words[..] {
+            [position] => positions.contains(&position) || extra.contains(&position),
+            ["safe" | "unsafe", position] => positions.contains(&position) || extra.contains(&position),
+            _ => false,
+        }
+    }
+    fn self_alignment(value: &str, auto: bool) -> bool {
+        matches!(value, "normal" | "stretch" | "baseline" | "first baseline" | "last baseline")
+            || (auto && value == "auto")
+            || positioned(value, SELF_POSITIONS, &[])
+    }
+    fn content_alignment(value: &str, justify: bool) -> bool {
+        value == "normal"
+            || (!justify && (value == "baseline" || value == "first baseline"))
+            || DISTRIBUTIONS.contains(&value)
+            || positioned(value, CONTENT_POSITIONS, if justify { &["left", "right"] } else { &[] })
+    }
+    let groups = || alignment_groups(value);
+    let justify_words = |group: &str, own: bool| {
+        let keywords = keywords(if own { "justify-self" } else { "justify-items" }).unwrap_or_default();
+        group.split_whitespace().all(|w| keywords.contains(&w))
+    };
+    Some(match property {
+        "align-items" => self_alignment(value, false),
+        "align-self" => self_alignment(value, true),
+        "align-content" => content_alignment(value, false),
+        "justify-content" => content_alignment(value, true),
+        "place-content" => groups().is_some_and(|g| {
+            content_alignment(&g[0], false)
+                && match g.len() {
+                    1 => g[0] == "baseline" || g[0] == "first baseline" || content_alignment(&g[0], true),
+                    _ => content_alignment(&g[1], true),
+                }
+        }),
+        "place-items" => groups().is_some_and(|g| self_alignment(&g[0], false) && justify_words(&g[g.len() - 1], false)),
+        "place-self" => groups().is_some_and(|g| self_alignment(&g[0], true) && justify_words(&g[g.len() - 1], true)),
+        _ => return None,
+    })
 }
 
 fn known(property: &str) -> bool {

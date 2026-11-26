@@ -57,6 +57,12 @@ public enum UiPaintFlags : uint
     None = 0,
     /// <summary>The node has an outline (CSS <c>outline-style</c> not <c>none</c>): a <see cref="UiPaintKind.Outline"/> command.</summary>
     Outline = 1,
+    /// <summary>
+    /// The node is a stacking context for a reason the core does not see (document ABI 45): <c>isolation: isolate</c>,
+    /// a <c>mix-blend-mode</c>, <c>opacity</c> below 1, a filter, a clip-path or a mask, <c>contain: paint</c>,
+    /// <c>will-change</c>... It is painted as a transformed box is, a context at its z-index (0 for auto).
+    /// </summary>
+    StackingContext = 2,
 }
 
 /// <summary>An absolute rectangle of the display list, in scene points (<c>lf_ui_paint_rect</c>, 16 bytes).</summary>
@@ -114,6 +120,11 @@ public readonly record struct UiPaintCommand
     public (float A, float B, float C, float D, float E, float F) Matrix =>
         (Radii.TopLeft, Radii.TopRight, Radii.BottomRight, Radii.BottomLeft, Rect.X, Rect.Y);
     private readonly uint _reserved;
+    /// <summary>
+    /// <see cref="UiPaintKind.Fill"/>, <see cref="UiPaintKind.Border"/>, <see cref="UiPaintKind.PushClip"/>: the corners'
+    /// vertical radii (document ABI 45), <see cref="Radii"/> the horizontal ones; a corner is square when either is 0.
+    /// </summary>
+    public readonly UiPaintCorners RadiiY;
 }
 
 /// <summary>A glyph of a <see cref="UiPaintKind.Text"/> line (<c>lf_ui_paint_glyph</c>, 8 bytes).</summary>

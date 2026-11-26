@@ -1000,7 +1000,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             child_count,
         )?;
         let clip = |baseline: f64| {
-            if style.overflow != Overflow::Visible {
+            if style.overflow_y() != Overflow::Visible {
                 baseline.min(used_height)
             } else {
                 baseline
@@ -1030,7 +1030,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let record = self.compute(
                 node, depth, cb_width, cb_height, None, None, cb_width, None, false, false,
             )?;
-            let extra = extra_of(&style, false, cb_width) + scroll_gutter(&style);
+            let extra = extra_of(&style, false, cb_width) + scroll_gutter_block(&style);
             return Ok((self.ws.records[record as usize].height - extra).max(0.0));
         }
         let (extra_width, extra_height) = (

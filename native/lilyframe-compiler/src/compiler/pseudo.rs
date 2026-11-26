@@ -1,7 +1,7 @@
 //! `::before` and `::after`, and CSS counters (the C# `HtmlCssCompiler.PseudoElements.cs`).
 
 use crate::casing::InvariantCase;
-use super::build::{align_of, FILL_MARKER};
+use super::build::FILL_MARKER;
 use super::compute::expand;
 use super::{lower_invariant, Compilation};
 use crate::computed::Computed;
@@ -134,6 +134,9 @@ impl Compilation {
         if p.opacity * filter_opacity < 1.0 {
             (group_opacity, p.opacity) = (Some(p.opacity * filter_opacity), 1.0);
         }
+        // An opacity below 1 (its own or a filter's opacity()): a stacking context (document ABI 45). Read before the
+        // group opacity took it off p.opacity, as build.rs does with group_opacity.is_some().
+        let below_one = group_opacity.is_some();
         let best_effort = self.options.best_effort;
         let mut style = self.finish(&mut p, c, false, &format!("::{which}"), &mut sink, best_effort);
         if empty_table && style.width.unit == UiLengthUnit::Auto {
@@ -141,18 +144,27 @@ impl Compilation {
         }
         let backdrop = self.backdrop(&p, &mut not_drawn);
         self.finish_paint(&mut style, &p, &mut not_drawn, backdrop.is_some());
-        style.text_align = align_of(&p.text_align, &p.direction);
+        style.text_align = super::build::text_align_of(&p);
         let shadows = p.box_shadows.as_ref().filter(|a| !a.is_empty()).map(|all| {
             all.iter().map(|s| crate::node::Shadow { rgba: Some(s.rgba.unwrap_or(p.color)), ..s.clone() }).collect::<Vec<_>>()
         });
         if shadows.is_some() && style.rgba & 0xFF == 0 {
             style.rgba = FILL_MARKER;
         }
+        // A backdrop-filter on a transparent box too, as an element's: the fill command is where its layer is drawn.
+        if p.backdrop_filter.is_some() && style.rgba & 0xFF == 0 {
+            style.rgba = FILL_MARKER;
+        }
+        // A stacking context the core does not see, as an element's (document ABI 45).
+        if super::finish::stacking_context(&p, &style, below_one) {
+            style.paint_flags = UiPaintFlags(style.paint_flags.0 | UiPaintFlags::StackingContext.0);
+        }
         let mut node = Node::new(style);
         node.name = Some(format!("::{which}"));
         node.background = backdrop.map(Box::new);
         node.shadows = shadows;
         node.radii_percent = p.radii_percent;
+        node.radii_y_percent = p.radii_y_percent;
         node.z_index = p.z_index;
         node.strut = Some(Box::new(self.strut_of(&p)));
         node.cursor = p.cursor.clone().unwrap_or_default();
@@ -169,6 +181,15 @@ impl Compilation {
             Some(f) if f.drawn => Some(f.to_filter(p.color).unwrap_or_default()),
             Some(f) => f.to_filter(p.color),
             None => None,
+        };
+        // Its backdrop-filter and background-clip, as an element's (FrogLight's clip_backdrop_blend read them on
+        // elements only: a pseudo-element's were dropped).
+        node.backdrop = p.backdrop_filter.as_deref().map(|f| Box::new(crate::node::Backdrop { filter: f.to_filter(p.color).unwrap_or_default(), opacity: f.opacity }));
+        node.background_clip = match p.background_clip.as_deref() {
+            Some("padding-box") => crate::node::BACKGROUND_CLIP_PADDING_BOX,
+            Some("content-box") => crate::node::BACKGROUND_CLIP_CONTENT_BOX,
+            Some("text") => crate::node::BACKGROUND_CLIP_TEXT,
+            _ => crate::node::BACKGROUND_CLIP_BORDER_BOX,
         };
         let node = self.tree.add_node(node);
         // Its url() images among its text, each a box of its natural size on the baseline (Chromium's anonymous image;
@@ -585,7 +606,7 @@ impl Compilation {
             let mut first: Option<NodeId> = None;
             while at < list.len() {
                 let n = &self.tree[list[at]];
-                if matches!(n.style.position, UiPosition::Absolute | UiPosition::Fixed) || n.style.float != UiFloat::None || n.style.display == UiDisplay::None {
+                if matches!(n.style.position, UiPosition::Absolute | UiPosition::Fixed) || n.style.floats() || n.style.display == UiDisplay::None {
                     at += 1;
                     continue;
                 }
@@ -668,7 +689,7 @@ impl Compilation {
                 let node = &self.tree[n];
                 !(node.name.as_deref() == Some("::marker")
                     || matches!(node.style.position, UiPosition::Absolute | UiPosition::Fixed)
-                    || node.style.float != UiFloat::None
+                    || node.style.floats()
                     || node.style.display == UiDisplay::None
                     || node.text.as_deref().is_some_and(is_collapsible))
             });
@@ -725,10 +746,22 @@ impl Compilation {
         let backdrop = self.backdrop(&p, &mut not_drawn);
         self.finish_paint(&mut style, &p, &mut not_drawn, backdrop.is_some());
         let floated = style.float != UiFloat::None;
+        // initial-letter (document ABI 48, float_side's bits 8 to 31): on a letter that does not float.
+        if let (Some((size, sink)), false) = (p.initial_letter, floated) {
+            style.float = UiFloat(
+                style.float.0 | u32::from(size) << lot48::INITIAL_LETTER_SIZE_SHIFT | u32::from(sink) << lot48::INITIAL_LETTER_SINK_SHIFT,
+            );
+        }
+        // A stacking context the core does not see, as an element's (document ABI 45).
+        let below_one = p.opacity * p.filter.as_ref().map_or(1.0, |f| f.opacity) < 1.0;
+        if super::finish::stacking_context(&p, &style, below_one) {
+            style.paint_flags = UiPaintFlags(style.paint_flags.0 | UiPaintFlags::StackingContext.0);
+        }
         let mut node = Node::new(style);
         node.name = Some("::first-letter".into());
         node.background = backdrop.map(Box::new);
         node.radii_percent = p.radii_percent;
+        node.radii_y_percent = p.radii_y_percent;
         node.strut = Some(Box::new(self.strut_of(&p)));
         let boxed = self.tree.add_node(node);
         let letter = self.text_leaf(&text[..end], &p);

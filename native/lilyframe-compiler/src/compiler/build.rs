@@ -28,11 +28,14 @@ impl Compilation {
             Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
             _ => html,
         };
-        let overflow = match self.tree[from].style.overflow {
+        // Each axis (document ABI 48: overflow-y in the word's bits 8 to 11).
+        let viewport = |axis: UiOverflow| match axis {
             UiOverflow::Visible => UiOverflow::Auto,
             UiOverflow::Clip => UiOverflow::Hidden,
             other => other,
         };
+        let (x, y) = lot48::overflow_axes(self.tree[from].style.overflow);
+        let overflow = lot48::overflow_word(viewport(x), viewport(y));
         self.tree[from].style.overflow = UiOverflow::Visible;
         self.moved_to_viewport.insert(from, (true, false));
         // The canvas: the root's background, or the body's when the root's is none (a transparent colour and no image;
@@ -188,8 +191,8 @@ impl Compilation {
             Some(before) => self.animations_of(before, parent, is_root, &tag, animated_opacity, &mut paint),
             None => None,
         };
-        // Where its lines go (a container's text-align places the lines it lays out).
-        style.text_align = align_of(&c.text_align, &c.direction);
+        // Where its lines go (a container's text-align places the lines it lays out), and its last one.
+        style.text_align = text_align_of(&c);
         // A cell's colspan and rowspan, a column's or column group's span.
         if tag == "td" || tag == "th" {
             style.column_span = span(&self.dom[element], "colspan", 1).clamp(1, 1000) as u32;
@@ -312,6 +315,12 @@ impl Compilation {
         // command where Chromium paints it, at which the host draws the ring (document ABI 43, LF_UI_PAINT_FLAG_OUTLINE).
         let outline = if inside { None } else { outline_of(&c, &style) };
         style.paint_flags = if outline.is_some() { UiPaintFlags::Outline } else { UiPaintFlags::None };
+        // A stacking context the core does not see (document ABI 45): beside the outline, under the background's field.
+        if !inside && super::finish::stacking_context(&c, &style, group_opacity.is_some()) {
+            style.paint_flags = UiPaintFlags(style.paint_flags.0 | UiPaintFlags::StackingContext.0);
+        }
+        // Where a form control finds its baseline in its line (document ABI 45), as Blink's user agent style sets it.
+        style.baseline_flags = super::finish::baseline_flags_of(&self.dom, element, &c);
         let mut node = Node::new(style);
         {
             let e = &self.dom[element];
@@ -324,6 +333,7 @@ impl Compilation {
             node.mask = mask.map(Box::new);
             node.shadows = shadows;
             node.radii_percent = c.radii_percent;
+            node.radii_y_percent = c.radii_y_percent;
             node.media = media.clone().map(Box::new);
             node.href = if !inside && tag == "a" { e.attr("href").map(str::to_string) } else { None };
             node.fixed = c.is_fixed;
@@ -875,7 +885,7 @@ impl Compilation {
             s.direction = UiFlexDirection::Column;
             s.justify_content = UiJustifyContent::Center;
             s.align_items = UiAlign::Stretch;
-            let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: align_of(&c.text_align, &c.direction), shrink: 0.0, ..UiStyle::initial() });
+            let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: text_align_of(&c), shrink: 0.0, ..UiStyle::initial() });
             content.name = Some("#button-content".into());
             content.strut = Some(Box::new(self.strut_of(&c)));
             // An empty button has no line box: Blink's HTMLButtonElement::AdjustStyle puts its baseline at the bottom of
@@ -984,7 +994,7 @@ impl Compilation {
         }
         let leaf = UiStyle {
             display: UiDisplay::Inline,
-            text_align: align_of(&c.text_align, &c.direction),
+            text_align: text_align_of(c),
             white_space: match c.white_space.as_str() {
                 "nowrap" => UiWhiteSpace::NoWrap,
                 "pre" => UiWhiteSpace::Pre,
@@ -1364,6 +1374,22 @@ pub fn points(length: UiLength) -> f64 {
     if length.unit == UiLengthUnit::Points { length.value } else { 0.0 }
 }
 
+/// `text_align` as the core reads it: `text-align` in the low byte, `text-align-last` in bits 8 to 11 (document ABI 48,
+/// `LF_UI_TEXT_ALIGN_LAST_*`: 0 auto, 1 start, 2 end, 3 center, 4 justify; left and right in the element's direction).
+pub fn text_align_of(c: &Computed) -> UiTextAlign {
+    let rtl = c.direction == "rtl";
+    let last: u32 = match c.text_other.get("text-align-last").map(String::as_str) {
+        Some("start") => 1,
+        Some("end") => 2,
+        Some("left") => if rtl { 2 } else { 1 },
+        Some("right") => if rtl { 1 } else { 2 },
+        Some("center") => 3,
+        Some("justify") => 4,
+        _ => 0,
+    };
+    UiTextAlign(align_of(&c.text_align, &c.direction).0 | last << lot48::TEXT_ALIGN_LAST_SHIFT)
+}
+
 /// The core aligns start and end in the line's direction (document ABI 27): left and right are physical.
 pub fn align_of(text_align: &str, direction: &str) -> UiTextAlign {
     let rtl = direction == "rtl";
@@ -1582,7 +1608,7 @@ pub fn is_block_level(tree: &Tree, n: NodeId) -> bool {
         && matches!(n.style.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Flex | UiDisplay::Table | UiDisplay::Grid)
         && n.style.position != UiPosition::Absolute
         && n.style.position != UiPosition::Fixed
-        && n.style.float == UiFloat::None
+        && !n.style.floats()
 }
 
 /// An HTML span attribute's value (colspan, rowspan, span), or `fallback` when it has none or a bad one.
@@ -1611,7 +1637,7 @@ fn table_white_space(tree: &Tree, children: &mut Vec<NodeId>, breaks_kept: bool)
             return Some(breaks_kept);
         }
         let s = &node.style;
-        if s.display == UiDisplay::None || matches!(s.position, UiPosition::Absolute | UiPosition::Fixed) || s.float != UiFloat::None {
+        if s.display == UiDisplay::None || matches!(s.position, UiPosition::Absolute | UiPosition::Fixed) || s.floats() {
             return None;
         }
         if s.display == UiDisplay::Contents {

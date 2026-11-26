@@ -318,14 +318,25 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
         assert_eq!(found.1, offset, "{name}");
         checked += 1;
     }
-    assert!(checked >= 96, "{checked} members");
-    assert_eq!(core::mem::size_of::<UiStyle>(), 936);
-    assert!(header.contains("} lf_ui_style;                  /* size 936 */"));
+    // Document ABI 45's orphans, widows, baseline_flags and radii_y among them (936 to 976): the whole record.
+    assert!(checked >= 100, "{checked} members");
+    assert_eq!(core::mem::size_of::<UiStyle>(), 976);
+    assert!(header.contains("} lf_ui_style;                  /* size 976 */"));
     assert_eq!(core::mem::size_of::<UiLength>(), 16);
     assert!(header.contains("#define LF_UI_LENGTH_CALC 7u"));
     assert_eq!(UiLengthUnit::Calc.0, 7);
     assert!(header.contains("#define LF_UI_PAINT_FLAG_OUTLINE (1u << 0)"));
     assert_eq!(UiPaintFlags::Outline.0, 1);
+    assert!(header.contains("#define LF_UI_PAINT_FLAG_STACKING_CONTEXT (1u << 1)"));
+    assert_eq!(UiPaintFlags::StackingContext.0, 2);
+    for (define, value) in [
+        ("LF_UI_BASELINE_IGNORES_OVERFLOW", UiBaselineFlags::IgnoresOverflow),
+        ("LF_UI_BASELINE_EDGE_MARGIN", UiBaselineFlags::EdgeMargin),
+        ("LF_UI_BASELINE_EDGE_BORDER", UiBaselineFlags::EdgeBorder),
+        ("LF_UI_BASELINE_EDGE_CONTENT", UiBaselineFlags::EdgeContent),
+    ] {
+        assert!(header.contains(&format!("#define {define} {}u", value.0)), "{define}");
+    }
     for (define, value) in [
         ("LF_UI_TEXT_FLAGS_OVERFLOW_WRAP_BREAK_WORD", UiTextFlags::OverflowWrapBreakWord),
         ("LF_UI_TEXT_FLAGS_OVERFLOW_WRAP_ANYWHERE", UiTextFlags::OverflowWrapAnywhere),

@@ -23,8 +23,13 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             sink.insert(format!("display: {boxed} (a legacy flexbox, laid out only with -webkit-box-orient: vertical and -webkit-line-clamp)"));
         }
     }
-    // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test.
+    // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test. The
+    // bits of document ABI 48 that this function adds are taken off first (it may finish a style twice).
     let mut s = *c.style;
+    s.wrap = UiFlexWrap(s.wrap.0 & 0xff);
+    for align in [&mut s.align_items.0, &mut s.align_self.0, &mut s.align_content.0, &mut s.justify_content.0] {
+        *align &= !UiAlign::Safe.0;
+    }
     // An absolutely positioned or fixed box does not float; a float is blockified, as they are.
     if c.position == "absolute" || c.position == "fixed" {
         c.style.float = UiFloat::None;
@@ -149,27 +154,39 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     if c.paint_contained && c.overflow_x == "visible" && c.overflow_y == "visible" {
         (c.overflow_x, c.overflow_y) = ("clip".into(), "clip".into());
     }
-    // overflow-x and overflow-y: visible or clip beside a scrolling axis computes to auto or hidden.
-    let (mut x, mut y) = (c.overflow_x.clone(), c.overflow_y.clone());
-    if x != y {
-        let x_scrolls = matches!(x.as_str(), "hidden" | "scroll" | "auto");
-        let y_scrolls = matches!(y.as_str(), "hidden" | "scroll" | "auto");
-        if x_scrolls && !y_scrolls {
-            y = if y == "visible" { "auto".into() } else { "hidden".into() };
-        } else if y_scrolls && !x_scrolls {
-            x = if x == "visible" { "auto".into() } else { "hidden".into() };
+    // overflow-x and overflow-y, the computed pair (document ABI 48: overflow-y in the word's bits 8 to 11), as Blink 158's
+    // StyleAdjuster::AdjustOverflow (style_adjuster.cc) with SingleAxisScrollContainers: visible beside a scrolling axis
+    // (hidden, scroll, auto) is auto, clip beside one stays clip; a table takes only hidden and visible, a conflicting
+    // pair there both visible. overlay is auto.
+    let overlay = |axis: &str| if axis == "overlay" { "auto".to_string() } else { axis.to_string() };
+    let (mut x, mut y) = (overlay(&c.overflow_x), overlay(&c.overflow_y));
+    let scrolls = |axis: &str| matches!(axis, "hidden" | "scroll" | "auto");
+    if matches!(s.display, UiDisplay::Table | UiDisplay::InlineTable) && (scrolls(&x) || scrolls(&y)) {
+        for axis in [&mut x, &mut y] {
+            if axis != "hidden" {
+                *axis = "visible".into();
+            }
         }
+        if x == "visible" {
+            y = "visible".into();
+        } else if y == "visible" {
+            x = "visible".into();
+        }
+    } else if scrolls(&y) {
+        if x == "visible" {
+            x = "auto".into();
+        }
+    } else if scrolls(&x) && y == "visible" {
+        y = "auto".into();
     }
-    if x != y {
-        sink.insert(format!("overflow-x: {x} with overflow-y: {y}"));
-    }
-    s.overflow = match x.as_str() {
+    let axis = |axis: &str| match axis {
         "hidden" => UiOverflow::Hidden,
         "scroll" => UiOverflow::Scroll,
-        "auto" | "overlay" => UiOverflow::Auto,
+        "auto" => UiOverflow::Auto,
         "clip" => UiOverflow::Clip,
         _ => UiOverflow::Visible,
     };
+    s.overflow = lot48::overflow_word(axis(&x), axis(&y));
     // The direction (document ABI 27): inherited, sent on every node; rtl reverses the inline axis in the core.
     s.text_direction = if c.direction == "rtl" { UiTextDirection::Rtl } else { UiTextDirection::Ltr };
     // The writing mode (document ABI 25): the core lays the box's content out in it.
@@ -179,6 +196,26 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         s.display = UiDisplay::InlineBlock;
     }
     logical_alignment(c, &mut s, parent);
+    // Document ABI 48: safe or-ed into the four alignments (LF_UI_ALIGN_SAFE), flex-line-count above flex-wrap, and a
+    // collapsed table track (LF_UI_TABLE_TRACK_COLLAPSED, on the track displays only; visibility: collapse elsewhere is
+    // hidden).
+    use crate::computed::{SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
+    let safe = |bit: u8| if c.safe & bit != 0 { UiAlign::Safe.0 } else { 0 };
+    s.align_items.0 |= safe(SAFE_ITEMS);
+    s.align_self.0 |= safe(SAFE_SELF);
+    s.align_content.0 |= safe(SAFE_CONTENT);
+    s.justify_content.0 |= safe(SAFE_JUSTIFY);
+    s.wrap.0 |= u32::from(c.flex_line_count) << lot48::FLEX_LINE_COUNT_SHIFT;
+    let track = matches!(
+        s.display,
+        UiDisplay::TableRow
+            | UiDisplay::TableRowGroup
+            | UiDisplay::TableHeaderGroup
+            | UiDisplay::TableFooterGroup
+            | UiDisplay::TableColumn
+            | UiDisplay::TableColumnGroup
+    );
+    s.table_layout.0 = (s.table_layout.0 & !UiTableLayout::TrackCollapsed.0) | if c.collapsed && track { UiTableLayout::TrackCollapsed.0 } else { 0 };
     // transform, translate, rotate, scale and transform-origin, folded into one 2D map (document ABI 37): the core draws the
     // box and everything inside it through it (moves and scales in its rectangles, rotations, skews and flips as a matrix
     // the view draws through).
@@ -210,8 +247,74 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     {
         s.column_gap = UiLength::Points(c.font_size);
     }
+    // orphans and widows (document ABI 45), inherited: the core reads them on a block container.
+    (s.orphans, s.widows) = (c.orphans, c.widows);
     c.style = s.into();
     s
+}
+
+/// Whether a box is a stacking context for a reason the core does not see (document ABI 45,
+/// `LF_UI_PAINT_FLAG_STACKING_CONTEXT`): an opacity below 1 (`below_one`: its own, a filter's opacity() or an animation
+/// of it), a filter, a backdrop-filter, a mix-blend-mode, a mask, and `context_reasons`, as Blink 158's
+/// `ComputedStyle::CalculateIsStackingContextWithoutContainment` and `LayoutObject::IsStackingContext`
+/// (computed_style.cc, layout_object.h @158.0.8127.100; read, not copied): will-change: z-index where z-index applies (a
+/// positioned box, a flex or grid item); layout or paint containment, and content-visibility, on a box eligible for
+/// them (not an inline box, a table row, row group or column). The C# `StackingContext`.
+pub fn stacking_context(c: &Computed, s: &UiStyle, below_one: bool) -> bool {
+    use crate::computed::context;
+    if matches!(s.display, UiDisplay::None | UiDisplay::Contents) {
+        return false;
+    }
+    let reasons = c.context_reasons;
+    let z_index_applies = c.position != "static"
+        || matches!(c.parent_display.as_deref().unwrap_or("block"), "flex" | "inline-flex" | "grid" | "inline-grid");
+    let contained = !matches!(
+        s.display,
+        UiDisplay::Inline
+            | UiDisplay::TableRow
+            | UiDisplay::TableRowGroup
+            | UiDisplay::TableHeaderGroup
+            | UiDisplay::TableFooterGroup
+            | UiDisplay::TableColumn
+            | UiDisplay::TableColumnGroup
+    );
+    below_one
+        || c.filter.is_some()
+        || c.backdrop_filter.is_some()
+        || c.mix_blend != 0
+        || c.mask_image.is_some()
+        || reasons
+            & (context::ISOLATION | context::CLIP_PATH | context::PERSPECTIVE | context::PRESERVE_3D | context::VIEW_TRANSITION | context::WILL_CHANGE)
+            != 0
+        || (reasons & context::WILL_CHANGE_Z_INDEX != 0 && z_index_applies)
+        || (reasons & (context::CONTAIN_LAYOUT | context::CONTENT_VISIBILITY) != 0 && contained)
+}
+
+/// Where an inline-level box finds its baseline in its line (document ABI 45, `LF_UI_BASELINE_*`), from Blink 158's
+/// user agent style of the form controls (`HTMLButtonElement::AdjustStyle`, html_button_element.cc:78; layout_theme.cc;
+/// read, not copied): a button, IGNORES_OVERFLOW | EDGE_CONTENT; a checkbox or a radio of its native appearance,
+/// IGNORES_OVERFLOW | EDGE_BORDER; a file, text, date or time input and a drop-down select (here one box with its inner
+/// one), IGNORES_OVERFLOW; a range, EDGE_BORDER; every other box 0. The C# `BaselineFlagsOf`.
+pub fn baseline_flags_of(dom: &crate::html::Dom, element: crate::html::ElementId, c: &Computed) -> crate::ui::UiBaselineFlags {
+    use crate::ui::UiBaselineFlags as B;
+    let e = &dom[element];
+    if super::build::is_button(dom, element) {
+        return B(B::IgnoresOverflow.0 | B::EdgeContent.0);
+    }
+    match e.tag.as_str() {
+        "select" if !super::build::is_list_box(dom, element) => B::IgnoresOverflow,
+        "input" => {
+            let kind = super::build::input_type(dom, element).unwrap_or_default();
+            match kind.as_str() {
+                "checkbox" | "radio" if c.appearance != "none" => B(B::IgnoresOverflow.0 | B::EdgeBorder.0),
+                "" | "text" | "search" | "url" | "tel" | "email" | "password" | "number" | "file" | "date" | "time" | "datetime-local"
+                | "month" | "week" => B::IgnoresOverflow,
+                "range" => B::EdgeBorder,
+                _ => B::None,
+            }
+        }
+        _ => B::None,
+    }
 }
 
 /// A box's columns (document ABI 44), None when it has none: a container's count, width, `column-fill: auto` and rule
@@ -292,7 +395,7 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
             s.align_content
         };
     }
-    if c.has(LOGICAL_SELF) && parent.style.wrap == UiFlexWrap::WrapReverse {
+    if c.has(LOGICAL_SELF) && UiFlexWrap(parent.style.wrap.0 & 0xff) == UiFlexWrap::WrapReverse {
         s.align_self = flipped(s.align_self);
     }
 }
