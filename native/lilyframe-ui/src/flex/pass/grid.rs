@@ -1713,7 +1713,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let own = parts(self.grid_text(child));
         let bits = u8::from(strings::is_subgrid(own[0])) | (u8::from(strings::is_subgrid(own[1])) << 1);
         let turn = self.subgrid_turn(child);
-        if turn.swap {
+        // Orthogonal, only in both axes for now: its items are then sized in this grid's tracks alone, never in
+        // tracks of its own.
+        if turn.swap && bits != 3 {
             return 0;
         }
         turn.bits(bits)

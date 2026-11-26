@@ -10156,6 +10156,60 @@ fn a_subgrid_in_a_subgrid_of_the_other_direction_keeps_its_own() {
     assert_eq!(rects[4], (120.0, 0.0, 30.0, 10.0));
 }
 
+/// A vertical-rl subgrid in both axes of a horizontal grid lies across it (CSS Grid 2 §9; Edge 158, WPT css-grid
+/// `subgrid/orthogonal-writing-mode-003`): its columns are its parent's rows, its rows its parent's columns from the
+/// right. In columns `10px 40px` and rows `10px 20px`, its item on its row 1 and column 2 fills the second column and
+/// row; with `auto` tracks there, a 30 × 15 item makes them 30 and 15.
+#[test]
+fn an_orthogonal_subgrid_lies_across_its_parent() {
+    use crate::flex::{GridLine, WritingMode};
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let lay_out = |columns: &str, rows: &str, width: f64, size: Option<(f64, f64)>| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            width,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, rows)],
+        );
+        let mut subgrid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "subgrid"), (grid_part::TEMPLATE_ROWS, "subgrid")],
+        );
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::Auto;
+        subgrid.layout.writing_mode = WritingMode::VerticalRl;
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(1), line(3));
+        (subgrid.layout.grid.row_start, subgrid.layout.grid.row_end) = (line(1), line(3));
+        let mut item = grid_item(0.0, (line(2), GridLine::Auto), (line(1), GridLine::Auto));
+        (item.layout.width, item.layout.height) = size.map_or((Length::Auto, Length::Auto), |(width, height)| {
+            (Length::Points(width), Length::Points(height))
+        });
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), subgrid), insert(Some(1), item)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        (rects[1], rects[2])
+    };
+    assert_eq!(
+        lay_out("10px 40px", "10px 20px", 50.0, None),
+        ((0.0, 0.0, 50.0, 30.0), (10.0, 10.0, 40.0, 20.0))
+    );
+    assert_eq!(
+        lay_out("10px auto", "10px auto", 40.0, Some((30.0, 15.0))),
+        ((0.0, 0.0, 40.0, 25.0), (10.0, 10.0, 30.0, 15.0))
+    );
+}
+
 /// A box with a ratio stretched to its row sizes its automatic column from the row's height (as Edge 158): an empty
 /// 1/1 box beside a 10 × 100 one makes its column 100 wide; in a subgrid in both axes (WPT
 /// `subgrid-item-aspect-ratio-001`), it makes its subgrid and its parent's column 100 wide in a row of 100.
