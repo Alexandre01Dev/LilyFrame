@@ -113,9 +113,16 @@ fn a_toggle_with_appearance_none_is_the_pages_box() {
     assert!(c.page_look && c.control == Control::Checkbox && c.checked);
     let r = node(&p, "radio");
     assert!(r.page_look && r.control == Control::Radio);
+    // Nothing of the system's control is left: no 13 px where the page gave no size (a replaced toggle
+    // got them).
+    let bare = page("#bare { appearance: none }", "<input type=checkbox id=bare>");
+    let b = node(&bare, "bare");
+    assert!(b.page_look);
+    assert_ne!((b.style.width.value, b.style.height.value), (13.0, 13.0), "the system's size is not given to the page's box");
     // The system's control, as before: not the page's look, nothing built in it.
     let n = node(&p, "native");
     assert!(!n.page_look && n.control == Control::Checkbox && n.children.is_empty());
+    assert_eq!((n.style.width.value, n.style.height.value), (13.0, 13.0), "the system's control keeps its size");
     let nr = node(&p, "nativeradio");
     assert!(!nr.page_look && nr.control == Control::Radio && nr.checked);
 }
