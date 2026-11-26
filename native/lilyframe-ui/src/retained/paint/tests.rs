@@ -14843,3 +14843,104 @@ fn a_table_s_sums_of_64ths_saturate() {
         }
     }
 }
+
+/// Baseline sharing groups in a grid (CSS Box Alignment 3 §9.3, as Chromium's `GridItemData` and
+/// `GetTrackBaseline`): a `last baseline` item is in the group at its last row's end. In rows `50px 50px`, a 20 high
+/// item spanning both and a 30 high one in the second with a bottom margin of 5 share that row's last baseline, 5
+/// above its end: the first at 75, the second at 65 (grouped by its first row, the first stood alone at 80).
+#[test]
+fn last_baseline_grid_items_share_their_last_row_s_baseline() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "50px 50px"), (grid_part::TEMPLATE_ROWS, "50px 50px")],
+    );
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let mut spanning = grid_item(20.0, (line(1), GridLine::Auto), (line(1), line(3)));
+    spanning.layout.align_self = Align::LastBaseline;
+    let mut second = grid_item(30.0, (line(2), GridLine::Auto), (line(2), GridLine::Auto));
+    second.layout.align_self = Align::LastBaseline;
+    second.layout.margin.bottom = Length::Points(5.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), spanning), insert(Some(0), second)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].1, rects[2].1), (75.0, 65.0));
+}
+
+/// An item whose baseline is synthesized and whose height is a percentage of an intrinsic row depends on the row
+/// its baseline would size: it takes no part in baseline alignment and goes to its group's edge (CSS Grid 2 §10.6;
+/// Chromium's `GridItemData::SetAlignmentFallback`). Beside a 20 high item with a top margin of 10 in an `auto`
+/// row, an item `height: 50%` stays at the row's start, 15 high in the 30 high row.
+#[test]
+fn a_grid_item_sized_by_its_intrinsic_row_shares_no_baseline() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "50px 50px")],
+    );
+    grid.layout.align_items = Align::Baseline;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let mut fixed = grid_item(20.0, auto, auto);
+    fixed.layout.margin.top = Length::Points(10.0);
+    let mut percent = grid_item(0.0, auto, auto);
+    percent.layout.height = Length::Percent(50.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), fixed), insert(Some(0), percent)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].1, rects[1].3), (10.0, 20.0));
+    assert_eq!((rects[2].1, rects[2].3), (0.0, 15.0));
+}
+
+/// `justify-items: baseline` in a right-to-left grid (Chromium's `DetermineBaselineWritingMode` and
+/// `DetermineBaselineGroup`): a box parallel to its grid has its baseline synthesized in `vertical-rl`, at its left
+/// edge, measured from its right margin edge, and the group is at the column's start, on the right. In a 100 wide
+/// column at the right of a 200 wide grid, a 20 wide item with a right margin of 3 and a 30 wide one share their
+/// left edges 30 from the column's start: both at 170.
+#[test]
+fn baseline_justified_items_of_a_right_to_left_grid_share_their_left_edges() {
+    use crate::flex::{Direction, GridLine, Justify, JustifyAlign};
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        200.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "100px")],
+    );
+    grid.layout.text_direction = Direction::Rtl;
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    grid.layout.justify_items = JustifyAlign {
+        value: Justify::Baseline,
+        safe: false,
+    };
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let mut narrow = grid_item(10.0, auto, auto);
+    narrow.layout.width = Length::Points(20.0);
+    narrow.layout.margin.right = Length::Points(3.0);
+    let mut wide = grid_item(10.0, auto, auto);
+    wide.layout.width = Length::Points(30.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), narrow), insert(Some(0), wide)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].0, rects[2].0), (170.0, 170.0));
+}
