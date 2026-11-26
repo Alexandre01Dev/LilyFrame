@@ -71,22 +71,94 @@ struct Reply {
     ready: Condvar,
 }
 
+/// At most this many requests, and this many bytes of them, wait for a world's thread: past either, the worker's
+/// thread that asks waits for room (the security audit of 2026-11-25, W1: a worker logging 64 KiB lines in a loop
+/// while its page was away for 5 s took 1.9 GiB outside its world's memory limit).
+const MAX_QUEUED: usize = if cfg!(test) { 32 } else { 1024 };
+const MAX_QUEUED_BYTES: usize = if cfg!(test) { 256 << 10 } else { 8 << 20 };
+
+/// What one entry of a world's thread serves of its workers' requests at most, in number and in time (the request
+/// being served when the time is up is finished): the rest waits for its next entry, asked for at once. (The same
+/// audit: the page's next entry after those 5 s lasted 74.7 s, serving everything queued.)
+const SERVED_AT_MOST: usize = if cfg!(test) { 8 } else { 256 };
+const SERVING_TIME: Duration = Duration::from_millis(8);
+
+/// How often a thread waiting for room looks at its worker's stop (a request taken tells it at once; a stop wakes the
+/// worker's own wait, not this one). Long in the tests, which tell the two apart by it.
+const ROOM_LOOKED_AT: Duration = Duration::from_millis(if cfg!(test) { 2000 } else { 50 });
+
+#[derive(Default)]
+struct Queue {
+    list: VecDeque<Request>,
+    /// The bytes of the requests waiting (their operations' names and arguments).
+    bytes: usize,
+}
+
 /// The requests of a world's workers, shared with their threads, and how that world's thread is woken for them.
 #[derive(Default)]
 pub struct Requests {
-    queue: Mutex<VecDeque<Request>>,
+    queue: Mutex<Queue>,
+    /// Told when a request leaves the queue: a thread waiting for room looks again.
+    room: Condvar,
     count: AtomicUsize,
     waker: Mutex<Option<Waker>>,
 }
 
 impl Requests {
-    fn push(&self, r: Request) {
-        self.queue.lock().unwrap_or_else(|e| e.into_inner()).push_back(r);
+    /// Puts a request in the queue, waiting for room while it is full (`MAX_QUEUED`, `MAX_QUEUED_BYTES`; a request
+    /// larger than the bound goes alone). False, the request dropped, when `stopped` says so while it waits.
+    fn push(&self, r: Request, stopped: &dyn Fn() -> bool) -> bool {
+        let size = r.op.len() + r.arg.len();
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        while !queue.list.is_empty() && (queue.list.len() >= MAX_QUEUED || queue.bytes + size > MAX_QUEUED_BYTES) {
+            if stopped() {
+                return false;
+            }
+            // (Checked again now and then: a stop wakes the worker's thread, not this wait.)
+            queue = self.room.wait_timeout(queue, ROOM_LOOKED_AT).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        queue.bytes += size;
+        queue.list.push_back(r);
+        drop(queue);
         self.count.fetch_add(1, Ordering::SeqCst);
+        self.wake();
+        true
+    }
+
+    /// The next request to serve.
+    fn take(&self) -> Option<Request> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let r = queue.list.pop_front()?;
+        queue.bytes -= r.op.len() + r.arg.len();
+        self.count.fetch_sub(1, Ordering::SeqCst);
+        drop(queue);
+        self.room.notify_all();
+        Some(r)
+    }
+
+    /// Every request waiting, taken out (the world freed).
+    fn take_all(&self) -> Vec<Request> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.bytes = 0;
+        self.count.store(0, Ordering::SeqCst);
+        let all = queue.list.drain(..).collect();
+        drop(queue);
+        self.room.notify_all();
+        all
+    }
+
+    fn wake(&self) {
         let waker = self.waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(w) = waker {
             w();
         }
+    }
+
+    /// How many requests wait, and their bytes.
+    #[cfg(test)]
+    fn waiting(&self) -> (usize, usize) {
+        let queue = self.queue.lock().unwrap();
+        (queue.list.len(), queue.bytes)
     }
 
     pub fn set_waker(&self, waker: Option<Waker>) {
@@ -361,12 +433,16 @@ unsafe extern "C" fn worker_host(user: *mut c_void, js: *mut Lfjs, op: *const c_
     if link.stopped() {
         return 0;
     }
+    // (Either waits for room in the queue of the world that made the worker, until the worker is stopped.)
+    let stopped = || link.stopped();
     if op == "console" {
-        link.parent.push(Request { op, arg, reply: None });
+        link.parent.push(Request { op, arg, reply: None }, &stopped);
         return 0;
     }
     let reply = Arc::new(Reply::default());
-    link.parent.push(Request { op, arg, reply: Some(reply.clone()) });
+    if !link.parent.push(Request { op, arg, reply: Some(reply.clone()) }, &stopped) {
+        return 0;
+    }
     let mut answer = reply.answer.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if let Some((status, text)) = answer.take() {
@@ -389,15 +465,13 @@ pub fn serve(world: &World, js: *mut Lfjs) {
     if workers.requests.pending() == 0 {
         return;
     }
-    let batch: Vec<Request> = {
-        let mut queue = workers.requests.queue.lock().unwrap_or_else(|e| e.into_inner());
-        workers.requests.count.store(0, Ordering::SeqCst);
-        queue.drain(..).collect()
-    };
     let started = Instant::now();
-    let count = batch.len();
+    let mut count = 0;
     let mut ops: Vec<String> = Vec::new();
-    for r in batch {
+    // (One at a time: each taken makes room for a worker waiting to ask.)
+    while count < SERVED_AT_MOST && (count == 0 || started.elapsed() < SERVING_TIME) {
+        let Some(r) = workers.requests.take() else { break };
+        count += 1;
         if tracing() && ops.len() < 6 {
             ops.push(format!("{} {}", r.op, String::from_utf8_lossy(&r.arg[..r.arg.len().min(60)])));
         }
@@ -407,8 +481,14 @@ pub fn serve(world: &World, js: *mut Lfjs) {
             reply.ready.notify_all();
         }
     }
+    // What is left waits for this thread's next entry, asked for now (a host with no way to be woken comes back by
+    // itself while the page has workers).
+    let left = workers.requests.pending();
+    if left > 0 {
+        workers.requests.wake();
+    }
     if tracing() {
-        eprintln!("lfjs workers: {count} requests served in {:.1} ms: {}", started.elapsed().as_secs_f64() * 1000.0, ops.join(" | "));
+        eprintln!("lfjs workers: {count} requests served in {:.1} ms, {left} left: {}", started.elapsed().as_secs_f64() * 1000.0, ops.join(" | "));
     }
 }
 
@@ -419,11 +499,13 @@ fn serve_one(world: &World, js: *mut Lfjs, op: &str, arg: &[u8]) -> (c_int, Stri
         Ok(false) => return (0, String::new()),
         Ok(true) => {}
     }
-    world.serving.set(Some((-1, crate::trust::REALM_WORKER)));
-    *world.served.borrow_mut() = None;
+    // (What the world was serving before is put back after: a host that enters the world again while it serves a
+    // worker, and serves another request there, must not leave the page's realm named for the rest of the first.)
+    let before = world.serving.replace(Some((-1, crate::trust::REALM_WORKER)));
+    let outer = world.served.borrow_mut().take();
     let status = world.call_host(js, op, arg);
-    world.serving.set(None);
-    let text = world.served.borrow_mut().take().unwrap_or_default();
+    world.serving.set(before);
+    let text = std::mem::replace(&mut *world.served.borrow_mut(), outer).unwrap_or_default();
     (status, text)
 }
 
@@ -443,8 +525,7 @@ pub fn release(world: &World) {
         }
     }
     // Requests still waiting: answered with nothing (their workers are stopped).
-    let queue: Vec<Request> = workers.requests.queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
-    for r in queue {
+    for r in workers.requests.take_all() {
         if let Some(reply) = r.reply {
             *reply.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some((0, String::new()));
             reply.ready.notify_all();
@@ -458,7 +539,7 @@ pub fn release(world: &World) {
 #[cfg(test)]
 pub(crate) fn serve_forged(world: &World, js: *mut Lfjs, op: &str, arg: &str) -> (c_int, String) {
     let reply = Arc::new(Reply::default());
-    world.slot::<Workers>().requests.push(Request { op: op.to_string(), arg: arg.as_bytes().to_vec(), reply: Some(reply.clone()) });
+    world.slot::<Workers>().requests.push(Request { op: op.to_string(), arg: arg.as_bytes().to_vec(), reply: Some(reply.clone()) }, &|| false);
     serve(world, js);
     reply.answer.lock().unwrap().take().expect("the request served")
 }
@@ -496,6 +577,150 @@ mod tests {
         assert_eq!(asked, 0, "an operation a worker has no use for left its world");
         assert_eq!(ask("console", "[\"log\",\"x\"]"), 0);
         assert_eq!(asked, 1, "its console did not");
+        unsafe { crate::lfjs_free(js) };
+    }
+
+    /// A worker's thread asking faster than the world that made it serves (console lines in a loop, the page away)
+    /// waits for room: the queue stays within its bounds, in number and in bytes; a stop ends the wait, the request
+    /// dropped (the security audit of 2026-11-25, W1).
+    #[test]
+    fn a_workers_requests_wait_for_room_in_the_queue_of_the_world_that_made_it() {
+        let requests = Arc::new(Requests::default());
+        let link = Arc::new(Link::new(requests.clone()));
+        let pushed = Arc::new(AtomicUsize::new(0));
+        let line = |n: usize| Request { op: "console".into(), arg: vec![b'x'; n], reply: None };
+        let (their_link, their_count) = (link.clone(), pushed.clone());
+        let flood = std::thread::spawn(move || {
+            let stopped = || their_link.stopped();
+            // (Lines of 64 KiB, as the audit's worker logged: four fill the test's 256 KiB.)
+            while their_link.parent.push(line(64 << 10), &stopped) {
+                their_count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let settle = |what: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !what() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // The world away: the queue fills to its bound in bytes, and no further.
+        settle(&|| requests.waiting().1 + (64 << 10) > MAX_QUEUED_BYTES);
+        std::thread::sleep(Duration::from_millis(150));
+        let (count, bytes) = requests.waiting();
+        assert!(bytes <= MAX_QUEUED_BYTES, "{bytes} bytes waiting");
+        assert_eq!(count, pushed.load(Ordering::SeqCst), "what was pushed waits");
+        assert_eq!(requests.pending(), count);
+        // One taken: room for one more, taken at once by the thread that waited (told so: it does not wait for its next
+        // look at its worker's stop, two seconds apart here), five times.
+        for _ in 0..5 {
+            let before = pushed.load(Ordering::SeqCst);
+            let taken = Instant::now();
+            assert!(requests.take().is_some());
+            settle(&|| pushed.load(Ordering::SeqCst) > before);
+            assert_eq!(pushed.load(Ordering::SeqCst), before + 1);
+            assert!(taken.elapsed() < Duration::from_millis(600), "the thread waiting for room was not told of it: {:?}", taken.elapsed());
+            assert!(requests.waiting().1 <= MAX_QUEUED_BYTES);
+            // (Waiting again before the next is taken.)
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        // Stopped while it waits: the wait ends, the request dropped.
+        link.stop();
+        flood.join().unwrap();
+        assert_eq!(requests.waiting().0, pushed.load(Ordering::SeqCst) - 5);
+        // In number: small requests, no more than the bound; one larger than the bound in bytes goes alone.
+        let small = Arc::new(Requests::default());
+        let theirs = small.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let many = std::thread::spawn(move || {
+            let mut n = 0;
+            while theirs.push(Request { op: "console".into(), arg: vec![b'x'; 8], reply: None }, &|| stopping.load(Ordering::SeqCst)) {
+                n += 1;
+            }
+            n
+        });
+        settle(&|| small.waiting().0 >= MAX_QUEUED);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(small.waiting().0, MAX_QUEUED);
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(many.join().unwrap(), MAX_QUEUED);
+        assert_eq!(small.take_all().len(), MAX_QUEUED);
+        assert_eq!((small.waiting(), small.pending()), ((0, 0), 0));
+        assert!(small.push(line(MAX_QUEUED_BYTES * 2), &|| true), "a request larger than the bound goes alone");
+        assert!(!small.push(line(1), &|| true), "and nothing beside it");
+    }
+
+    /// The world that made the workers serves a bounded share of their requests at each entry of its thread, and asks
+    /// to be entered again for the rest (the same audit: everything queued was served in one entry, 74.7 s of it).
+    #[test]
+    fn a_world_serves_its_workers_requests_a_share_at_each_entry() {
+        let mut asked: u32 = 0;
+        // SAFETY: the host and its counter live through the world's life.
+        let js = unsafe { crate::new_world(Some(counting_host), (&mut asked) as *mut u32 as *mut c_void, 16 << 20, 1 << 20, 0, &|_: &World| {}, None) };
+        assert!(!js.is_null());
+        let world = unsafe { &*(crate::lilyjs_user(js) as *const World) };
+        let requests = world.slot::<Workers>().requests.clone();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let counting = woken.clone();
+        requests.set_waker(Some(Arc::new(move || {
+            counting.fetch_add(1, Ordering::SeqCst);
+        })));
+        let total = SERVED_AT_MOST * 2 + 3;
+        for _ in 0..total {
+            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None }, &|| false));
+        }
+        assert_eq!(woken.load(Ordering::SeqCst), total, "woken for each request");
+        let before = asked;
+        serve(world, js);
+        assert_eq!(asked - before, SERVED_AT_MOST as u32, "one entry serves its share");
+        assert_eq!(requests.pending(), total - SERVED_AT_MOST);
+        assert_eq!(woken.load(Ordering::SeqCst), total + 1, "and asks for the next");
+        serve(world, js);
+        serve(world, js);
+        assert_eq!(asked - before, total as u32);
+        assert_eq!(requests.pending(), 0);
+        assert_eq!(woken.load(Ordering::SeqCst), total + 2, "nothing left: not woken again");
+        // What the world was serving is what it serves again once a request served inside another is done (W5).
+        world.serving.set(Some((7, crate::trust::REALM_MAIN)));
+        serve_forged(world, js, "console", "[\"log\",\"x\"]");
+        assert_eq!(world.serving.get(), Some((7, crate::trust::REALM_MAIN)));
+        world.serving.set(None);
+        requests.set_waker(None);
+        unsafe { crate::lfjs_free(js) };
+    }
+
+    /// (calls, how deep now, how deep at most)
+    unsafe extern "C" fn reentering_host(user: *mut c_void, js: *mut Lfjs, _: *const c_char, _: usize, _: *const c_char, _: usize) -> c_int {
+        // SAFETY: the counters the test gave as the world's user.
+        let state = unsafe { &mut *(user as *mut (u32, u32, u32)) };
+        state.0 += 1;
+        state.1 += 1;
+        state.2 = state.2.max(state.1);
+        // The host comes back into the world while it answers (a script it runs for the request).
+        // SAFETY: a live world of this thread.
+        unsafe { crate::lfjs_run_jobs(js) };
+        state.1 -= 1;
+        0
+    }
+
+    /// A host that enters the world again while it answers a worker's request is inside an entry: no other request is
+    /// served there, under the first one's host call (the security audit of 2026-11-25, W5 and its mutant X1).
+    #[test]
+    fn a_host_entering_the_world_again_while_it_serves_a_worker_serves_no_other_request_there() {
+        let mut state: (u32, u32, u32) = (0, 0, 0);
+        // SAFETY: the host and its counters live through the world's life.
+        let js = unsafe { crate::new_world(Some(reentering_host), (&mut state) as *mut (u32, u32, u32) as *mut c_void, 16 << 20, 1 << 20, 0, &|_: &World| {}, None) };
+        assert!(!js.is_null());
+        let world = unsafe { &*(crate::lilyjs_user(js) as *const World) };
+        let requests = world.slot::<Workers>().requests.clone();
+        for _ in 0..3 {
+            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None }, &|| false));
+        }
+        // SAFETY: a live world of this thread.
+        unsafe { crate::lfjs_run_jobs(js) };
+        assert_eq!(state.0, 3, "the three requests served by the entry");
+        assert_eq!(state.2, 1, "a request served inside another's host call");
+        assert_eq!(requests.pending(), 0);
         unsafe { crate::lfjs_free(js) };
     }
 

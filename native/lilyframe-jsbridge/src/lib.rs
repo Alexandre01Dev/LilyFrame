@@ -364,16 +364,19 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
 /// (workers.rs), on this thread, outside any host call.
 fn entered(js: *mut Lfjs, f: impl FnOnce() -> c_int) -> c_int {
     let Some(w) = world::World::of(js) else { return f() };
+    // (Counted as entered before its workers are served: a host that enters the world again while it answers one of
+    // their requests is inside an entry, and serves no other request there. The security audit of 2026-11-25, W5 and
+    // its mutant X1.)
     let outermost = w.entries.get() == 0;
-    if outermost {
-        workers::serve(w, js);
-    }
     w.entries.set(w.entries.get() + 1);
-    let status = f();
-    w.entries.set(w.entries.get() - 1);
     if outermost {
         workers::serve(w, js);
     }
+    let status = f();
+    if outermost {
+        workers::serve(w, js);
+    }
+    w.entries.set(w.entries.get() - 1);
     status
 }
 
