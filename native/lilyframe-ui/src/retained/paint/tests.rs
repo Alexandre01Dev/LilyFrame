@@ -11887,6 +11887,36 @@ fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
     }
 }
 
+/// A percentage `vertical-align` refers to the box's own line height, which a box given no font inherits: its
+/// parent's (Chromium: `InlineLayoutStateStack::ApplyBaselineShift`, `kLength`; Edge 158, WPT CSS2
+/// `vertical-align-boxes-001`, an image at 50% in 60 px lines is 30 up). A 10 x 10 inline-block at 50% in 18 px
+/// lines is 9 up: the line grows to 19 above its baseline and 5 below, the box at its top.
+#[test]
+fn a_percentage_vertical_align_of_a_box_without_a_font_refers_to_its_parent_s_line_height() {
+    use crate::flex::VerticalAlign;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut boxed = sized(10.0, 10.0);
+    boxed.layout.display = Display::FlowRoot;
+    boxed.layout.vertical_align = VerticalAlign::Percent(50.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+            insert(Some(0), inline_level(boxed)),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[0].3, rects[2].1), (24.0, 0.0));
+}
+
 /// An inline box is bounded by its pieces that are not empty: one on a line where it holds nothing that takes room
 /// (a forced break alone) is left out, as Chromium bounds an inline box by its fragments that are not empty (Edge 158,
 /// WPT CSS2 `iframe-in-wrapped-span`: `<span><br><iframe></iframe></span>` is the piece on the iframe's line, as wide

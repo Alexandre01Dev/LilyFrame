@@ -178,7 +178,29 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 width: entry.width,
                 height: entry.height,
                 baseline: entry.baseline,
-                line_height: entry.strut.map_or(0.0, |strut| strut.height),
+                line_height: match entry.strut {
+                    Some(strut) => strut.height,
+                    // A box given no font of its own (replaced content) and a percentage `vertical-align`, which
+                    // refers to its own line height (Chromium: `inline/inline_box_state.cc`,
+                    // `InlineLayoutStateStack::ApplyBaselineShift`, `kLength`): `line-height` is inherited, so its
+                    // parent's (Edge 158, WPT CSS2 `vertical-align-boxes-001`: an image at 50% in 60 px lines is 30 up).
+                    None if matches!(
+                        self.source.style(node).vertical_align,
+                        crate::flex::VerticalAlign::Percent(_)
+                    ) =>
+                    {
+                        let parent = match self.entries.get(entry.parent as usize) {
+                            Some(parent) => parent.strut,
+                            None => self
+                                .source
+                                .parent(node)
+                                .and_then(|parent| self.measurer?.strut(NodeId(parent)))
+                                .and_then(|strut| strut.metrics),
+                        };
+                        parent.map_or(0.0, |strut| strut.height)
+                    }
+                    None => 0.0,
+                },
             },
             InlineKind::Block => Item::Block {
                 width: entry.width,
