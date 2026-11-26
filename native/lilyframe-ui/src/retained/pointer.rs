@@ -1020,7 +1020,10 @@ impl Hit<'_> {
             return self.layers_by_walks(slot, depth, sign, spot);
         }
         let end = {
-            let Ok(mut list) = self.document.hit_layers.try_borrow_mut() else { return None };
+            // The list held elsewhere (it is not, between a hit test's own borrows): the walks, as above.
+            let Ok(mut list) = self.document.hit_layers.try_borrow_mut() else {
+                return self.layers_by_walks(slot, depth, sign, spot);
+            };
             // From the highest layer, then from the last in tree order (the order they were gathered in).
             list[base..].sort_unstable_by_key(|entry| (std::cmp::Reverse(entry.z), entry.order));
             list.len()
@@ -1029,7 +1032,7 @@ impl Hit<'_> {
         for index in base..end {
             // Copied out: the context's own layers use the list past `end`, and take them off.
             let Some(entry) = self.document.hit_layers.try_borrow().ok().and_then(|list| list.get(index).copied()) else {
-                break;
+                return self.layers_by_walks(slot, depth, sign, spot);
             };
             found = self.context(entry.slot, entry.depth as usize + 1, entry.at);
             if found.is_some() {
