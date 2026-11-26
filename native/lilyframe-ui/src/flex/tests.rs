@@ -4043,3 +4043,31 @@ fn a_wrapping_column_item_s_content_minimum_is_one_line() {
     let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
     assert_eq!(bounds(&layout, item).height, 100.0);
 }
+
+/// A column item's base size from its ratio is not raised to its content's height (Edge 158, WPT css-flexbox
+/// `intrinsic-size/col-wrap-019`: `width: 10%` of 100, `aspect-ratio: 1 / 5`, `min-height: 0; flex: 0 0 auto`
+/// around 400 of content is 10 x 50).
+#[test]
+fn a_column_item_s_ratio_base_size_has_no_content_minimum() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        ..container(100.0, 100.0)
+    });
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                width: Length::Percent(10.0),
+                aspect_ratio: Some(0.2),
+                min_height: p(0.0),
+                grow: 0.0,
+                shrink: 0.0,
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    tree.add(item, block(Style { height: p(400.0), ..Style::default() })).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let laid = bounds(&layout, item);
+    assert_eq!((laid.width, laid.height), (10.0, 50.0));
+}

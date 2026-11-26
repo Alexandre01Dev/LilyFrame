@@ -493,7 +493,16 @@ fn variant_style(original: &Style, row: bool, ignore_preferred: bool) -> Style {
             style.width = basis_keyword(original.basis);
         }
     } else {
-        style.min_height = Length::Auto;
+        // A height its ratio gives is the base size as it is: an automatic minimum here would raise it to its
+        // content's, which is the flex minimum's to do, and not at all under `min-height: 0` (Chromium,
+        // `ConstructAndAppendFlexItems`'s `BlockSizeFunc`, flex_layout_algorithm.cc: `BlockSizeFromAspectRatio`
+        // alone; Edge 158, WPT css-flexbox `intrinsic-size/col-wrap-019`: `width: 10%` of 100, `aspect-ratio: 1/5`
+        // and `min-height: 0` around 400 of content is 50 high).
+        style.min_height = if original.aspect_ratio.is_some() {
+            Length::ZERO
+        } else {
+            Length::Auto
+        };
         style.max_height = Length::Auto;
         if ignore_preferred {
             style.height = basis_keyword(original.basis);
