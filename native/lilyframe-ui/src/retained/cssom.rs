@@ -26,14 +26,28 @@ pub mod box_flags {
     pub const INLINE: u32 = 1 << 3;
 }
 
+/// The furthest a drawn box's coordinates go ([`NodeBoxes::drawn_box`]), as the display list's: far past the core's
+/// coordinate limit, well within a float.
+pub const DRAWN_LIMIT: f64 = 1e18;
+
+/// A drawn coordinate within ±[`DRAWN_LIMIT`], NaN as 0.
+fn drawn(value: f64) -> f64 {
+    if value.is_nan() { 0.0 } else { value.clamp(-DRAWN_LIMIT, DRAWN_LIMIT) }
+}
+
 /// A node's boxes as the CSSOM View reads them; all zero for a node without a box.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NodeBoxes {
     /// [`box_flags`].
     pub flags: u32,
-    /// Its border box where it is drawn: as laid out, moved up and left by its scroll containers' offsets (up to the
-    /// fixed box it is in).
+    /// Its border box as laid out, moved up and left by its scroll containers' offsets (up to the fixed box it is in): its
+    /// size is the laid-out one (`offsetWidth`, `ResizeObserver`), whatever transformation draws it.
     pub border_box: crate::flex::Rect,
+    /// Its border box where it is drawn (document ABI 46; `getBoundingClientRect`, `IntersectionObserver`): through its
+    /// own transformation, then moved by each scroll container's offset and through each transformed ancestor's, up to
+    /// the fixed box it is in; the bounds of its four corners when one of them turns or skews it. The border box when
+    /// nothing transforms it; within ±[`DRAWN_LIMIT`].
+    pub drawn_box: crate::flex::Rect,
     /// Used margins, border widths and padding, physical.
     pub margin: Edges,
     pub border: Edges,
@@ -105,14 +119,16 @@ impl UiDocument {
             }
             None => (rect.x, rect.y),
         };
+        let border_box = crate::flex::Rect {
+            x: rect.x - dx,
+            y: rect.y - dy,
+            width: rect.width,
+            height: rect.height,
+        };
         Some(NodeBoxes {
             flags,
-            border_box: crate::flex::Rect {
-                x: rect.x - dx,
-                y: rect.y - dy,
-                width: rect.width,
-                height: rect.height,
-            },
+            border_box,
+            drawn_box: self.drawn_box(slot, rect, border_box),
             margin,
             border,
             padding,
@@ -126,6 +142,63 @@ impl UiDocument {
             }),
             offset,
         })
+    }
+
+    /// Where a committed slot's border box `rect` (as laid out) is drawn: the way back of the hit test (pointer.rs), its
+    /// four corners through its own transformation, then for each ancestor up to the fixed box it is in (which no
+    /// offset moves), less that ancestor's scroll offset and through its transformation, about its own box as laid out
+    /// (CSS Transforms 1 §3; CSSOM View `getBoundingClientRect`, as Chromium: the bounds of the corners). `scrolled` (its
+    /// border box less the offsets alone) when nothing on the way transforms it. Each step is kept within
+    /// ±[`DRAWN_LIMIT`], NaN as 0: finite transformations still compose to infinities (audit of 2026-11-25, F5).
+    fn drawn_box(&self, slot: u32, rect: Rect, scrolled: crate::flex::Rect) -> crate::flex::Rect {
+        let mut corners = [
+            (rect.x, rect.y),
+            (rect.x + rect.width, rect.y),
+            (rect.x, rect.y + rect.height),
+            (rect.x + rect.width, rect.y + rect.height),
+        ];
+        let mut transformed = false;
+        let mut through = |corners: &mut [(f64, f64); 4], at: u32, laid: Rect| {
+            if let Some(transform) = self.styles[at as usize].transform {
+                transformed = true;
+                let [a, b, c, d, e, f] = transform.absolute(laid.x, laid.y, laid.width, laid.height);
+                for (x, y) in corners.iter_mut() {
+                    (*x, *y) = (drawn(a * *x + c * *y + e), drawn(b * *x + d * *y + f));
+                }
+            }
+        };
+        through(&mut corners, slot, rect);
+        let mut current = slot;
+        for _ in 0..MAX_DEPTH {
+            if self.styles[current as usize].layout.position == Position::Fixed {
+                break;
+            }
+            let Some(parent) = self.slots[current as usize].node.as_ref().and_then(|node| node.parent) else {
+                break;
+            };
+            let (dx, dy) = self.scroll_of(parent);
+            for (x, y) in corners.iter_mut() {
+                (*x, *y) = (drawn(*x - dx), drawn(*y - dy));
+            }
+            if let Some(laid) = self.slots[parent as usize].node.as_ref().and_then(|node| node.rect) {
+                through(&mut corners, parent, laid);
+            }
+            current = parent;
+        }
+        if !transformed {
+            return scrolled;
+        }
+        let (mut left, mut top) = corners[0];
+        let (mut right, mut bottom) = corners[0];
+        for &(x, y) in &corners[1..] {
+            (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x), bottom.max(y));
+        }
+        crate::flex::Rect {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        }
     }
 
     fn committed_boxes(&self) -> Boxes<'_> {

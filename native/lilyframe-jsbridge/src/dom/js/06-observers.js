@@ -336,7 +336,8 @@
     if (layoutWatched()) queueRenderingStep();
   }
   // The layout as one frame's observations read it, each element's once (targets share their ancestors): the host's
-  // `layout` answer (null for no box), or its `box` for a host that does not give it.
+  // `layout` answer (null for no box; its size as laid out, `drawn` where it is drawn), or its `box` for a host that does
+  // not give it.
   function frameLayout() {
     const read = new Map();
     return (id) => {
@@ -348,10 +349,10 @@
         forceLayout();
         const r = hostJson('layout', String(h));
         if (Array.isArray(r)) {
-          if (r.length >= 26) l = { x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13), clientWidth: r[17], clientHeight: r[18] };
+          if (r.length >= 26) l = { x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13), clientWidth: r[17], clientHeight: r[18], drawn: drawnOf(r) };
         } else {
           const b = hostJson('box', String(h));
-          if (Array.isArray(b)) l = { x: b[0], y: b[1], width: b[2], height: b[3], flags: 0, border: [0, 0, 0, 0], clientWidth: b[2], clientHeight: b[3] };
+          if (Array.isArray(b)) l = { x: b[0], y: b[1], width: b[2], height: b[3], flags: 0, border: [0, 0, 0, 0], clientWidth: b[2], clientHeight: b[3], drawn: b.slice(0, 4) };
         }
       }
       read.set(id, l);
@@ -374,14 +375,45 @@
     }
     return true;
   }
+  // Where this realm's page is shown when it is an iframe's (the host's `frame`: [origin x, y, visible left, top, right,
+  // bottom, top viewport width, height], all in the top page's viewport): its viewport's origin there, the part of it
+  // the boxes and iframes around it leave visible (a right before its left, or a bottom before its top: none, the frame
+  // scrolled out of sight), and the top page's viewport. Null for the top page, a host that does not say, or an answer
+  // that is not eight finite numbers within ±FRAME_LIMIT, with a top viewport of no negative size and no more than
+  // FRAME_VIEWPORT_LIMIT (a root margin in % of a larger one would make rootBounds infinite), or an answer that is not
+  // JSON at all (it must never keep the frame's observers from their entries). `[]`: a frame that is told nothing of
+  // the page around it (a `sandbox` iframe, or one whose host cannot tell: an opaque origin learns nothing of the page
+  // that embeds it), WITHHELD.
+  const WITHHELD = {};
+  const FRAME_LIMIT = 1e9, FRAME_VIEWPORT_LIMIT = 1e7;
+  function framePlace() {
+    let r;
+    try { r = hostJson('frame'); } catch { return null; }
+    if (Array.isArray(r) && r.length === 0) return WITHHELD;
+    if (!Array.isArray(r) || r.length !== 8 || !r.every((v) => typeof v === 'number' && Math.abs(v) <= FRAME_LIMIT)) return null; // (NaN and the infinities fail too)
+    if (r[6] < 0 || r[7] < 0 || r[6] > FRAME_VIEWPORT_LIMIT || r[7] > FRAME_VIEWPORT_LIMIT) return null;
+    const visible = r[4] < r[2] || r[5] < r[3] ? null : [r[2], r[3], r[4], r[5]];
+    return { origin: [r[0], r[1]], visible, top: [r[6], r[7]] };
+  }
   // One target's intersection with an observer's root ("compute the intersection", as Chromium's IntersectionGeometry
-  // does it), all in the viewport: the target's border box (the host counts the window's and the boxes' scroll), clipped
-  // by each box around it that clips (its padding box, grown by the scroll margin) up to the root or a fixed box (which
-  // nothing around it moves or clips); then by the root's rectangle grown by the root margin: the viewport, or the root
-  // element's padding box when it clips (else its border box).
-  function intersectionOf(s, id, layout) {
+  // does it), all in the viewport: the target's border box where it is drawn (the host counts the window's and the
+  // boxes' scroll, and the transformations), clipped by each box around it that clips (its padding box where it is
+  // drawn, grown by the scroll margin) up to the root or a fixed box (which nothing around it moves or clips); then by
+  // the root's rectangle grown by the root margin: the viewport, or the root element's padding box when it clips (else
+  // its border box).
+  // In an iframe the implicit root is the top page's viewport, as Edge 158 has it: the target clipped by its frame's
+  // viewport, then, in the top page's viewport, by what the boxes and iframes around the frame leave visible and by the
+  // top viewport grown by the root margin; its rectangles stay in its frame's viewport, the root's bounds are the top
+  // page's (`placeOf`: the frame's place, asked once a frame). A frame told nothing (WITHHELD) keeps its own viewport and
+  // gets no root bounds, as Chromium gives none for an implicit root to a frame it does not report them to, and honours
+  // no margin there either, root or scroll (IntersectionObservation::GetIntersectionGeometryFlags and ComputeIntersection's
+  // honor_margins, IntersectionObserverEntry::rootBounds).
+  function intersectionOf(s, id, layout, placeOf = () => null) {
+    const told = s.rootId === 0 ? placeOf() : null;
+    const withheld = told === WITHHELD;
+    const place = withheld ? null : told;
     const target = isConnected(id) ? layout(id) : null;
-    const box = target ? [target.x, target.y, target.x + target.width, target.y + target.height] : null;
+    const box = target ? [target.drawn[0], target.drawn[1], target.drawn[0] + target.drawn[2], target.drawn[1] + target.drawn[3]] : null;
     let rect = box;
     let reached = s.rootId === 0 || N.kind(s.rootId) === 9;
     let below = target;
@@ -393,21 +425,31 @@
       if (!l) continue;
       if (below.flags & 2 && !(l.flags & 2)) break;
       if (l.flags & 1 && clipsInside(p, layout)) {
-        let clip = [l.x + l.border[0], l.y + l.border[1], l.x + l.border[0] + l.clientWidth, l.y + l.border[1] + l.clientHeight];
-        if (s.scrollMargined) clip = grow(clip, s.scrollMargin);
+        let clip = drawnPort(l).port;
+        if (s.scrollMargined && !withheld) clip = grow(clip, s.scrollMargin);
         rect = meet(rect, clip);
       }
       below = l;
     }
     let root = null;
-    if (s.rootId === 0 || N.kind(s.rootId) === 9) root = [0, 0, viewport[0], viewport[1]];
+    if (place) {
+      const [ox, oy] = place.origin;
+      root = grow([0, 0, place.top[0], place.top[1]], s.rootMargin);
+      if (rect) rect = meet(rect, [0, 0, viewport[0], viewport[1]]);
+      if (rect) rect = place.visible ? meet([rect[0] + ox, rect[1] + oy, rect[2] + ox, rect[3] + oy], place.visible) : null;
+      if (rect && root[0] <= root[2] && root[1] <= root[3]) rect = meet(rect, root);
+      else rect = null;
+      if (rect) rect = [rect[0] - ox, rect[1] - oy, rect[2] - ox, rect[3] - oy];
+    } else if (s.rootId === 0 || N.kind(s.rootId) === 9) root = [0, 0, viewport[0], viewport[1]];
     else {
       const l = isConnected(s.rootId) ? layout(s.rootId) : null;
-      if (l) root = l.flags & 1 ? [l.x + l.border[0], l.y + l.border[1], l.x + l.border[0] + l.clientWidth, l.y + l.border[1] + l.clientHeight] : [l.x, l.y, l.x + l.width, l.y + l.height];
+      if (l) root = l.flags & 1 ? drawnPort(l).port : [l.drawn[0], l.drawn[1], l.drawn[0] + l.drawn[2], l.drawn[1] + l.drawn[3]];
     }
-    if (root) root = grow(root, s.rootMargin);
-    if (rect && (!reached || !root || root[2] < root[0] || root[3] < root[1])) rect = null;
-    if (rect) rect = meet(rect, root);
+    if (!place) {
+      if (root && !withheld) root = grow(root, s.rootMargin);
+      if (rect && (!reached || !root || root[2] < root[0] || root[3] < root[1])) rect = null;
+      if (rect) rect = meet(rect, root);
+    }
     // The ratio of the target's area that shows, in floats as Chromium has it (1 for a target with no area that
     // touches the root); the index of the first threshold above it, 0 when it does not show.
     let ratio = 0, index = 0;
@@ -417,15 +459,18 @@
       ratio = box[2] - box[0] <= 0 || box[3] - box[1] <= 0 || whole <= 0 ? 1 : Math.min(Math.fround(area(rect) / whole), 1);
       while (index < s.thresholds.length && s.thresholds[index] <= ratio) index++;
     }
-    return { box, rect, root, ratio, index };
+    return { box, rect, root: withheld ? null : root, ratio, index };
   }
   // Run at a frame, after the animation frame callbacks.
   function updateLayoutObservers(time = clock + PAGE_TIME_OFFSET) {
+    // Sizes as laid out: a transformation draws a box larger or turned, it does not resize it.
+    const sized = frameLayout();
     for (const o of resizeObservers) {
       const s = layoutObserverState.get(o);
       const entries = [];
       for (const [id, t] of s.targets) {
-        const r = boxOf(id);
+        const l = sized(id);
+        const r = l ? { width: l.width, height: l.height } : { width: 0, height: 0 };
         const key = r.width + 'x' + r.height;
         if (key === t.last) continue;
         t.last = key;
@@ -443,10 +488,12 @@
     // IntersectionObservation does: crossing into the root below the lowest threshold gives none, and an entry under it
     // is not intersecting, whatever part of it shows.
     const layout = frameLayout();
+    let place;
+    const placeOf = () => (place === undefined ? (place = framePlace()) : place);
     for (const o of intersectionObservers) {
       const s = layoutObserverState.get(o);
       for (const [id, t] of s.targets) {
-        const r = intersectionOf(s, id, layout);
+        const r = intersectionOf(s, id, layout, placeOf);
         const visible = s.trackVisibility && r.index > 0;
         if (r.index === t.index && visible === t.visible) continue;
         t.index = r.index;

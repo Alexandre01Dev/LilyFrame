@@ -139,7 +139,10 @@ pub use pointer::{
 /// by an INSERT or a PATCH with `LF_UI_EXTRA_MULTICOL` (zero otherwise): a container's `column-count`, `column-width`,
 /// `column-fill` and rule, a child's `column-span`, `break-inside` and breaks (`flex::Multicol`); the display list
 /// gains `LF_UI_PAINT_COLUMN_RULE` (10). The style is unchanged (936 bytes).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 44;
+/// Version 46: `lf_ui_box` ends with the border box where it is drawn (`drawn_*` at 232, `lf_ui_box` 264 bytes),
+/// through the box's and its ancestors' transformations (`NodeBoxes::drawn_box`); its `x`..`height` stay the box as
+/// laid out with the scroll offsets.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 46;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [

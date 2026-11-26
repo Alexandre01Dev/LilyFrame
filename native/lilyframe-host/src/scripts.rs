@@ -291,18 +291,20 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             None
         }
         "box" => {
-            // An element's border box where it shows (getBoundingClientRect): the core's (ABI 26), moved by the scroll of
-            // the boxes around it as its paint moves it (up to a fixed box), and by the window's; none without a box.
+            // An element's border box where it shows (getBoundingClientRect): the core's drawn box (ABI 46), through its
+            // own and its ancestors' transformations, moved by the scroll of the boxes around it as its paint moves it (up
+            // to a fixed box), and by the window's; none without a box.
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
             let (b, _) = view.doc.read_box(node)?;
             let dy = view.shift(Some(node)) as f64;
-            Some(format!("[{},{},{},{}]", b.x, b.y + dy, b.width, b.height))
+            Some(format!("[{},{},{},{}]", b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height))
         }
         "layout" => {
             // The CSSOM View's boxes (ABI 26): [x, y, width, height, flags (1 scrolls, 2 fixed, 4 inline), margin, border,
             // padding (left, top, right, bottom each), client width and height, scroll width and height, scroll x and y,
-            // the offset parent's id (-1 for none), offset x and y]; [] for an element without a box. x and y are where
-            // it shows, as `box` gives them.
+            // the offset parent's id (-1 for none), offset x and y, then (ABI 46) the drawn box's x, y, width and height,
+            // as `box` gives it]; [] for an element without a box. The first four are the border box as laid out (its
+            // size untransformed: offsetWidth), moved by the scrolling as `box` is.
             let Some(&node) = arg.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id)) else { return Some("[]".into()) };
             let asked = Instant::now();
             let read = view.doc.read_box(node);
@@ -328,7 +330,22 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             values.extend(b.border);
             values.extend(b.padding);
             values.extend([b.client_width, b.client_height, b.scroll_width, b.scroll_height, b.scroll_x, b.scroll_y, parent as f64, b.offset_x, b.offset_y]);
+            values.extend([b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
             Some(format!("[{}]", values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")))
+        }
+        "frame" => {
+            // Where this page is shown when it is an iframe's (its view's `frame_place`, which the view around it sets):
+            // [its viewport's origin x, y, the part of it left visible: left, top, right, bottom (right before left:
+            // none), the top viewport's width, height], all in the top page's viewport; nothing for the top page. Its
+            // observers with the implicit root see the top page's viewport through it, as Edge 158's do. `[]` for a page
+            // told nothing of the page around it (`View::frame_withheld`: a `sandbox` iframe's): no place, no size.
+            if view.frame_withheld {
+                return Some("[]".into());
+            }
+            let p = view.frame_place?;
+            let (tx, ty) = (p.top.x, p.top.y);
+            let (l, t, r, b) = p.visible.map_or((0.0, 0.0, -1.0, -1.0), |v| (v.x - tx, v.y - ty, v.right() - tx, v.bottom() - ty));
+            Some(format!("[{},{},{l},{t},{r},{b},{},{}]", p.origin.0 - tx, p.origin.1 - ty, p.top.w, p.top.h))
         }
         "overflow" => {
             // An element's overflow as its style computes it, before any layout (getComputedStyle's overflow, Bootstrap's
@@ -658,6 +675,8 @@ pub struct Scripts {
     reported: bool,
     /// The document's geometry as the bridge last heard of it (`report_layout`).
     laid_out: Option<u64>,
+    /// Where an iframe's page was shown when the bridge last heard (`report_layout`: the page around it scrolled).
+    placed: Option<crate::view::FramePlace>,
     /// The page compiled in the process: the records are applied to its DOM, which is compiled again when they may
     /// change what is drawn (FrogLight's `--site`). None for a bundle's page.
     pub live: Option<crate::live::LiveSite>,
@@ -774,6 +793,7 @@ impl Scripts {
             bytecode_given: 0,
             reported: false,
             laid_out: None,
+            placed: None,
             live,
             compiles: 0,
         };
@@ -910,11 +930,13 @@ impl Scripts {
 
     /// The page laid out again since the bridge last heard (an image's size arrived, a transition or an animation moved a
     /// box, the scripts' own changes): told in one call (`__lily_relaid`), its intersection and resize observers look
-    /// again at its next frame, as a browser's do at each rendering. Nothing while the geometry stands.
+    /// again at its next frame, as a browser's do at each rendering. Nothing while the geometry stands. An iframe's page
+    /// moved in the top page (the page around it scrolled or was laid out again: `frame_place`) is told the same way.
     fn report_layout(&mut self, world: &mut dyn JsWorld, view: &mut View) {
         let geometry = view.doc.geometry_revision();
-        if self.laid_out != Some(geometry) {
+        if self.laid_out != Some(geometry) || self.placed != view.frame_place {
             self.laid_out = Some(geometry);
+            self.placed = view.frame_place;
             self.call(world, view, "__lily_relaid", "");
         }
     }

@@ -1228,6 +1228,10 @@ pub struct Page {
     /// Why the page is shown no more: a restyle, or its scripts' changes, gave an element past the core's depth what
     /// flattening would lose (the audit's counter-check of 2026-11-25, M-1: the image before stayed shown).
     refusal: Option<String>,
+    /// Whether each iframe has a `sandbox` attribute, by node (from the bundle's `sandboxed`; `rebase` takes each kept
+    /// node's to its new place). A node not in it is not known: a page from a bundle file, an iframe a script or a
+    /// restructure made (its frame is told nothing, closed until the iframe's record says it).
+    sandboxed: std::collections::HashMap<usize, bool>,
 }
 
 /// What a change of states did to one node.
@@ -1311,6 +1315,11 @@ impl Page {
             v.resize(count, -1);
             v
         };
+        // Whether each iframe has a `sandbox` attribute: known for each when the page was compiled here, for none from a
+        // bundle file.
+        let sandboxed: std::collections::HashMap<usize, bool> = bundle.sandboxed.as_ref().map_or_else(Default::default, |set| {
+            nodes.iter().enumerate().filter(|(_, node)| node.iframe.is_some()).map(|(n, _)| (n, set.contains(&n))).collect()
+        });
         Ok(Page {
             rest: deltas
                 .iter()
@@ -1333,6 +1342,7 @@ impl Page {
             live: None,
             tree_change: None,
             refusal: None,
+            sandboxed,
         })
     }
 
@@ -1350,6 +1360,12 @@ impl Page {
     /// of it after.
     pub fn refused(&self) -> Option<String> {
         self.live.as_ref().and_then(|l| l.refused())
+    }
+
+    /// Whether node `n` (an iframe) has a `sandbox` attribute, as its compilation in the process found it; None for a
+    /// page from a bundle file, which does not say it (until the iframe's record does).
+    pub fn iframe_sandboxed(&self, n: usize) -> Option<bool> {
+        self.sandboxed.get(&n).copied()
     }
 
     /// Whether the page's states come from its compilation (it then follows the window's size itself).
@@ -1416,6 +1432,9 @@ impl Page {
         let mut old: Vec<Option<Node>> = std::mem::take(&mut self.nodes).into_iter().map(Some).collect();
         let mut old_to_new = vec![None; old.len()];
         let mut nodes: Vec<Node> = Vec::with_capacity(count);
+        // The iframes whose page a change made another (a new src or srcdoc: a navigation).
+        let mut navigated = std::collections::HashSet::new();
+        let address = |n: &Node| n.iframe.as_deref().map(|i| (i.source.clone(), i.file.clone(), i.url.clone(), i.srcdoc.clone()));
         for p in 0..count {
             let kept = change.was[p].and_then(|o| {
                 old_to_new[o] = Some(p);
@@ -1432,6 +1451,9 @@ impl Page {
                         && parent.is_some_and(|q| nodes[q].field.is_some())
                     {
                         (fresh.text, fresh.text_style.rgba) = (k.text.clone(), k.text_style.rgba);
+                    }
+                    if kept.as_ref().is_some_and(|k| address(k) != address(&fresh)) {
+                        navigated.insert(p);
                     }
                     fresh
                 }
@@ -1452,6 +1474,14 @@ impl Page {
         self.nodes = nodes;
         let place = |o: usize| old_to_new.get(o).copied().flatten();
         self.rest = std::mem::take(&mut self.rest).into_iter().filter_map(|(n, v)| place(n).map(|m| (m, v))).collect();
+        // A kept iframe keeps whether it has a sandbox, at its new place, as a browser keeps a frame's until it
+        // navigates; a new one, or one given another page (a new src or srcdoc: it navigates, and its sandbox may have
+        // changed), is not known, and so told nothing (audit N1 of step 4: places taken as they were let a sandboxed
+        // iframe a script inserted read its place).
+        self.sandboxed = std::mem::take(&mut self.sandboxed)
+            .into_iter()
+            .filter_map(|(n, s)| place(n).filter(|m| !navigated.contains(m)).map(|m| (m, s)))
+            .collect();
         self.key = StateKey {
             hover: self.key.hover.and_then(place),
             active: self.key.active.and_then(place),

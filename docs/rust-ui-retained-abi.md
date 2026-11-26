@@ -995,8 +995,9 @@ result's `scene_revision` changes whenever a box moves: a layout version for `Re
 `IntersectionObserver`):
 
 - `lf_ui_document_read_boxes(doc, nodes, count, lf_ui_box *boxes, capacity, &result)` (C# `ReadBoxes`, `UiBox`,
-  `UiBoxFlags`): a node's boxes as the CSSOM View reads them, in scene coordinates. The border box where it is drawn
-  (`getBoundingClientRect`: as laid out, moved by its scroll containers' offsets up to the fixed box it is in); its used
+  `UiBoxFlags`): a node's boxes as the CSSOM View reads them, in scene coordinates. The border box as laid out, moved
+  by its scroll containers' offsets up to the fixed box it is in (where it is drawn through the transformations is
+  document ABI 46's `drawn_*`); its used
   margins (auto ones as distributed), border widths and used padding, physical, from the layout's record of the box;
   its client size (the padding box less its scrollbars, `clientWidth`; zero for an inline box); its scroll size (the
   client size plus how far it scrolls, `scrollWidth`) and where it is scrolled (`scrollLeft`); its offset parent (its
@@ -1385,3 +1386,20 @@ rules than children (A1), 19 999 children with a forced break on every other one
 second (A2: the balancing estimate's implicit breaks through a heap), and the Rust API (`Style::multicol`,
 `FlexTree::set_multicol`) refuses what the C ABI refuses (A3, A4: `Multicol::is_valid`).
 Document ABIs 1 to 43 are refused.
+
+## Document ABI 46: the box where it is drawn
+
+`lf_ui_box` ends with `drawn_x`, `drawn_y`, `drawn_width` and `drawn_height` (offset 232; `lf_ui_box` 264 bytes; C#
+`UiBox.DrawnX`..): the border box where it is drawn, as Edge 158's `getBoundingClientRect` and `IntersectionObserver`
+read it. Its four corners go through its own transformation (document ABI 37), then, for each ancestor up to the fixed
+box it is in, less that ancestor's scroll offset and through its transformation, about the ancestor's box as laid out:
+the way back of the hit test. The drawn box is the bounds of the corners (a turned box's is larger than it). When
+nothing on the way transforms it, it is `x`, `y`, `width` and `height`, which stay the border box as laid out with the
+scroll offsets (its size untransformed: `offsetWidth`, `ResizeObserver`). No other structure or behaviour changes.
+
+Probed in Edge 158 (headless) on translated, scaled, turned and nested boxes, a scroller inside a scaled box and a
+flex track moved by `translate3d`: the core's drawn boxes are Edge's to the hundredth
+(`transformed_boxes_read_where_they_are_drawn`). Each step is kept within ±1e18, NaN as 0, as the display list's values
+(audit F5): 120 nested boxes
+each scaled by 1e300, then one scaled by 0 and one by `f64::MAX`, give finite drawn boxes
+(`hostile_transformations_keep_the_drawn_box_finite`). Document ABIs 1 to 45 are refused (45 is another branch's: the core's orphans and widows).

@@ -752,6 +752,33 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void TransformedBoxesAreReadWhereTheyAreDrawnThroughTheAbi()
+    {
+        // Document ABI 46: lf_ui_box (264 bytes) ends with the box where it is drawn. A 100 × 50 box scaled by 2 about
+        // its centre: laid out at (0, 0), drawn at (-50, -25), 200 × 100.
+        Assert.Equal(264, System.Runtime.CompilerServices.Unsafe.SizeOf<UiBox>());
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle root = Box(1000, 600) with { Display = UiDisplay.Block };
+        UiStyle scaled = Box(100, 50) with
+        {
+            Display = UiDisplay.Block,
+            Position = UiPosition.Static,
+            Transform = new UiTransform(2, 0, 0, 2, 0, 0, -0.5, 0, 0, -0.5),
+        };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, root),
+            UiOperation.Insert(UiNodeRef.Inserted(0), scaled),
+        ], text, out _));
+        UiBox[] boxes = new UiBox[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadBoxes([fixture.Inserted[1]], boxes, out _));
+        Assert.Equal((0.0, 0.0, 100.0, 50.0), (boxes[0].X, boxes[0].Y, boxes[0].Width, boxes[0].Height));
+        Assert.Equal((-50.0, -25.0, 200.0, 100.0),
+            (boxes[0].DrawnX, boxes[0].DrawnY, boxes[0].DrawnWidth, boxes[0].DrawnHeight));
+    }
+
+    [Fact]
     public void LayoutReadsGoThroughTheAbi()
     {
         // Document ABI 26: a 200 × 100 scroll container 10 from the left, border 2, holding a 300 × 400 box, scrolled
@@ -792,6 +819,9 @@ public sealed class RustUiPaintTests
         Assert.Equal((12.0 - 30.0, 2.0 - 40.0), (boxes[1].X, boxes[1].Y));
         Assert.Equal((fixture.Inserted[1], 0.0, 0.0), (boxes[1].OffsetParent, boxes[1].OffsetX, boxes[1].OffsetY));
         Assert.Equal(default, boxes[2]);
+        // Nothing transforms them: drawn where they are (document ABI 46).
+        Assert.Equal((boxes[1].X, boxes[1].Y, boxes[1].Width, boxes[1].Height),
+            (boxes[1].DrawnX, boxes[1].DrawnY, boxes[1].DrawnWidth, boxes[1].DrawnHeight));
         UiStyle[] styles = new UiStyle[1];
         Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadStyles([fixture.Inserted[2]], styles, out _));
         Assert.Equal((UiDisplay.Block, UiPosition.Static, UiLength.Points(300)),

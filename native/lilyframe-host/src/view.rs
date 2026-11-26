@@ -227,6 +227,16 @@ const HOVER_AFTER_SCROLL: std::time::Duration = std::time::Duration::from_millis
 /// How far outside the window a command is still drawn (shadows, overhanging glyphs).
 const CULL_MARGIN: f32 = 128.0;
 
+/// Where an iframe's page is shown, on screen (the draw list's space, as its clips are): its viewport's origin, the part
+/// of it the boxes and iframes around it leave visible (None: out of sight, or not drawn), and the top page's viewport.
+/// What its scripts' observers with the implicit root see through (Edge 158's: the top page's viewport is their root).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FramePlace {
+    pub origin: (f32, f32),
+    pub visible: Option<Rect>,
+    pub top: Rect,
+}
+
 /// The page in a window.
 pub struct View {
     pub page: Page,
@@ -381,6 +391,17 @@ pub struct View {
     /// Ctrl held (a list box's Ctrl+click adds or takes away an option).
     pub(crate) ctrl: bool,
     pub cursor: CursorShape,
+    /// Where this page is shown when it is an iframe's (the view around it sets it as it paints it): its scripts'
+    /// observers with the implicit root see the top page's viewport through it (`Scripts`' `frame`); None for the top
+    /// page.
+    pub frame_place: Option<FramePlace>,
+    /// An iframe's page told nothing of the page around it (its scripts' `frame` is `[]`, no place): an iframe with a
+    /// `sandbox` attribute, one whose host cannot read its attributes (a page opened from a bundle), and every iframe
+    /// within such a one. An opaque origin learns nothing of the page that embeds it.
+    pub frame_withheld: bool,
+    /// `bounds` on screen, where the draw list puts them as this frame starts (through the transformations around this
+    /// view, not its elements' own): what its iframes' places are measured in.
+    pub(crate) screen_bounds: Rect,
     pub frames: u64,
     wake: Option<Instant>,
     fonts_for_faces: HashMap<String, String>,
@@ -756,6 +777,9 @@ impl View {
             swallow_text: false,
             ctrl: false,
             cursor: CursorShape::Default,
+            frame_place: None,
+            frame_withheld: false,
+            screen_bounds: Rect::default(),
             frames: 0,
             wake: None,
             fonts_for_faces: HashMap::new(),
@@ -2061,6 +2085,7 @@ impl View {
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
+        self.screen_bounds = list.on_screen(bounds);
         // The shadow textures no frame drew for long, or past their pixels, given back.
         self.shadow_textures.begin_frame(host);
         list.round_shapes = host.round_shapes();
