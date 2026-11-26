@@ -6503,6 +6503,70 @@ fn an_empty_inline_box_is_beside_the_floats() {
     assert_eq!((rects[2], rects[3]), ((0.0, 0.0, 100.0, 50.0), (100.0, 0.0, 0.0, 0.0)));
 }
 
+/// Clearance and collapsing margins as Chromium 158 has them (`block_layout_algorithm.cc`: `FinishInflow`,
+/// `ComputeInflowPosition`, `FinishLayout`), as Edge 158 lays out WPT CSS2 `no-clearance-due-to-large-margin`,
+/// `no-clearance-adjoining-opposite-float`, `margin-collapse-033` and `margin-collapse-clear-012`:
+/// - a `clear: left` block with a 150 top margin, the first child of a block without border or padding, below a 100
+///   high float: its margin takes it past the float, no clearance, and it collapses through its parent (both at 151,
+///   under a 1 px padding);
+/// - the same with a right float in an earlier sibling the margins collapse through: that float goes down with the
+///   margin (to 168 after an 18 high block), not cleared by `clear: left`;
+/// - an empty `clear: left` block after a 1 high float, then an empty block with a 99 top margin: the margins after
+///   the clearance stay in their parent, 100 high;
+/// - under a 1 px border, a 100 high float, an empty `clear: left` block with margins of 40 and 80, an empty block
+///   with a 140 bottom margin: the second one is 40 below the float, the parent 201 high.
+#[test]
+fn clearance_counts_the_margins_that_adjoin_and_keeps_those_after_it() {
+    use crate::flex::{Clear, Float};
+    let float = |side: Float, width: f64, height: f64| {
+        let mut style = float_block(Some(width), Some(height), [0.0; 4]);
+        style.layout.float = side;
+        style
+    };
+    let cleared = |top: f64, bottom: f64, height: Option<f64>| {
+        let mut style = float_block(None, height, [top, 0.0, bottom, 0.0]);
+        style.layout.clear = Clear::Left;
+        style
+    };
+    let plain = || float_block(None, None, [0.0; 4]);
+    let mut padded = plain();
+    padded.layout.padding.top = Length::Points(1.0);
+    let rects = float_tree(&[
+        (0, float(Float::Left, 100.0, 100.0)),
+        (0, padded),
+        (2, plain()),
+        (3, cleared(150.0, 0.0, Some(10.0))),
+    ]);
+    assert_eq!((rects[3].1, rects[4].1, rects[2].3), (151.0, 151.0, 161.0));
+    let rects = float_tree(&[
+        (0, float_block(None, Some(18.0), [0.0, 0.0, 16.0, 0.0])),
+        (0, float(Float::Left, 10.0, 100.0)),
+        (0, plain()),
+        (3, plain()),
+        (4, float(Float::Right, 10.0, 200.0)),
+        (3, plain()),
+        (6, cleared(150.0, 0.0, None)),
+    ]);
+    assert_eq!((rects[2].1, rects[3].1, rects[5].1, rects[7].1), (34.0, 168.0, 168.0, 168.0));
+    let rects = float_tree(&[
+        (0, float_block(Some(100.0), None, [0.0; 4])),
+        (1, float(Float::Left, 10.0, 1.0)),
+        (1, cleared(0.0, 0.0, None)),
+        (1, float_block(None, None, [99.0, 0.0, 0.0, 0.0])),
+    ]);
+    assert_eq!((rects[1].3, rects[3].1), (100.0, 1.0));
+    let mut bordered = float_block(Some(500.0), None, [0.0; 4]);
+    bordered.layout.border.top = 1.0;
+    let rects = float_tree(&[
+        (0, bordered),
+        (1, float(Float::Left, 100.0, 100.0)),
+        (1, cleared(40.0, 80.0, None)),
+        (1, float_block(None, None, [0.0, 0.0, 140.0, 0.0])),
+        (0, float_block(None, Some(100.0), [0.0; 4])),
+    ]);
+    assert_eq!((rects[1].3, rects[3].1, rects[4].1, rects[5].1), (201.0, 101.0, 141.0, 201.0));
+}
+
 /// A column-wrap flex container's max-content width is its columns side by side (Edge 158, WPT css-flexbox
 /// `intrinsic-size/col-wrap-001`): 100 tall, `width: max-content`, two 50 wide items of 100 base size make two columns:
 /// 100 wide, the items at 0 and 50.

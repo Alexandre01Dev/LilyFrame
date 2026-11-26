@@ -53,6 +53,20 @@ pub(super) struct FloatSpace {
     pub y: f64,
 }
 
+/// What adjoins a block's top margin above it, for the blocks in it whose top margins adjoin its own (CSS 2.1
+/// §8.3.1): whether one of them needs clearance depends on where its border edge would be with all those margins
+/// collapsed, which only the box that holds the first of them knows (Chromium 158 `block_layout_algorithm.cc`: the
+/// margin strut and the BFC offset estimate a child's constraint space carries).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Above {
+    /// Where the margins start, in the context.
+    pub edge: f64,
+    /// The margins that adjoin, the block's own top margin with them.
+    pub margins: MarginSet,
+    /// Where the floats placed among those margins start in `Workspace::exclusions`.
+    pub floats: usize,
+}
+
 /// The floats a band of a context's height overlaps: the room they leave of `left..right`, and the highest of their
 /// bottoms (where the room changes), `None` when no float overlaps the band.
 fn opening(

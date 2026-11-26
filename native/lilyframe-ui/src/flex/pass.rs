@@ -1178,7 +1178,7 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The block formatting context of the block container being laid out, and the one a block child in its flow is
     /// about to lay its floats out in (`float.rs`).
     floats: FloatSpace,
-    shared: Option<(u32, FloatSpace)>,
+    shared: Option<(u32, FloatSpace, Option<float::Above>)>,
     /// The frame (writing mode and direction) of the box being laid out: styles are read in its terms (`frame.rs`).
     frame: frame::Frame,
     /// No node has a writing mode of its own: styles are read as they are.
@@ -1791,7 +1791,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // A block laid out among floats of its parent's context, or one that places floats there, is laid out each
         // time (`float.rs`).
-        let around = matches!(self.shared, Some((shared, space))
+        let around = matches!(self.shared, Some((shared, space, _))
             if shared == node && self.ws.exclusions.len() > space.base);
         // A subgrid lays out in its parent's tracks, which the key does not hold.
         // A box in a line clamp's formatting context ends where its lines run out, which the key does not hold.
@@ -5069,12 +5069,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // The block formatting context (`float.rs`): its parent's when this box is in its flow (handed over just
         // before), else its own.
         let outer_space = self.floats;
-        let shared = match self.shared {
-            Some((shared, space)) if shared == node => {
+        let (shared, above) = match self.shared {
+            Some((shared, space, above)) if shared == node => {
                 self.shared = None;
-                Some(space)
+                (Some(space), above)
             }
-            _ => None,
+            _ => (None, None),
         };
         let own_context = shared.is_none();
         let space = shared.unwrap_or(FloatSpace {
@@ -5107,6 +5107,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut first = MarginSet::ZERO;
         let mut collapsing_first = true;
         let mut all_through = true;
+        // The children since a cleared one all collapse through: their margins stay in this box (see the loop).
+        let mut after_clearance = false;
         let statics = self.ws.statics.len();
         let run_statics = self.ws.run_statics.len();
         let mut static_y = committed;
@@ -5279,6 +5281,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     }
                     collapsing_first = false;
                     all_through = false;
+                    after_clearance = false;
                     let (margin, after) = bottom.unwrap_or((0.0, MarginSet::ZERO));
                     committed = run_top + lines.height - margin;
                     active = after;
@@ -5348,13 +5351,35 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let avoids = self.has_floats() && self.avoids_floats(child);
             let shares = child_style.display == Display::Block && !self.avoids_floats(child);
             let floats_before = self.ws.exclusions.len();
+            // The child's top margin adjoins this box's own: where it lands is known from what is above this box
+            // (`float::Above`), not from here.
+            let chained = collapsing_first && own_top;
+            // A float of the side it clears placed among the margins that adjoin its own: it goes below it whatever
+            // those margins are (Chromium 158 `block_layout_algorithm.cc`, `HasClearancePastAdjoiningFloats`).
+            let adjoining = match above {
+                Some(above) if chained && clear_line.is_some() => self
+                    .ws
+                    .exclusions
+                    .get(above.floats..floats_before)
+                    .is_some_and(|floats| {
+                        floats.iter().any(|float| match clear {
+                            Clear::None => false,
+                            Clear::Left => !float.right_side,
+                            Clear::Right => float.right_side,
+                            Clear::Both => true,
+                        })
+                    }),
+                _ => false,
+            };
             let mut attempt = committed
-                + if collapsing_first && own_top {
+                + if chained {
                     0.0
                 } else {
                     active.join(MarginSet::of(child_margin.top)).resolve()
                 };
-            if let Some(line) = clear_line {
+            if let Some(line) = clear_line
+                && (avoids || !chained || above.is_none() || adjoining)
+            {
                 attempt = attempt.max(line);
             }
             let (left_edge, right_edge) =
@@ -5401,6 +5426,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     }
                 }
                 if shares {
+                    // What adjoins the child's top margin above it: this box's own when theirs adjoin, else what is
+                    // pending here.
+                    let child_above = match (chained, above) {
+                        (true, Some(above)) => Some(float::Above {
+                            margins: above.margins.join(MarginSet::of(child_margin.top)),
+                            ..above
+                        }),
+                        (true, None) => None,
+                        (false, _) => Some(float::Above {
+                            edge: space.y + committed,
+                            margins: active.join(MarginSet::of(child_margin.top)),
+                            floats: floats_before,
+                        }),
+                    };
                     self.shared = Some((
                         child,
                         FloatSpace {
@@ -5408,6 +5447,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             x: left_edge + child_margin.left,
                             y: space.y + attempt,
                         },
+                        child_above,
                     ));
                 }
                 // An aligned box (a table) beside floats is as wide as its content within the room they leave (as
@@ -5474,15 +5514,36 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     active.join(top).resolve()
                 };
                 let mut child_top = committed + offset;
+                // Clearance (CSS 2.1 §9.5.2) is needed when the border edge would be above the floats' end with
+                // every margin that adjoins its top margin collapsed, those above this box too when its own top
+                // margin is one of them (Chromium 158 `block_layout_algorithm.cc`, `FinishInflow`: the estimate
+                // `BfcBlockOffset() + EndMarginStrut().Sum()` against the clearance offset; WPT CSS2
+                // `no-clearance-due-to-large-margin`). Chromium's estimate for a box its margins collapse through
+                // starts at this box's top, not after the boxes before it: such a box is cleared whenever the
+                // floats end below that.
+                let clear_floor = match clear_line {
+                    Some(line) => {
+                        let needed = match above {
+                            _ if adjoining => true,
+                            Some(above) if chained => {
+                                line + space.y > above.edge + above.margins.join(top).resolve()
+                            }
+                            _ if through && !chained => line > active.join(top).resolve(),
+                            _ => line > child_top,
+                        };
+                        if needed { line } else { f64::NEG_INFINITY }
+                    }
+                    None => f64::NEG_INFINITY,
+                };
                 // Clearance, or room beside the floats lower down: the box goes there, its margins no longer adjoin.
-                let floor = clear_line.unwrap_or(f64::NEG_INFINITY).max(if avoids {
+                let floor = clear_floor.max(if avoids {
                     attempt
                 } else {
                     f64::NEG_INFINITY
                 });
-                let cleared = floor > child_top;
+                let cleared = floor > child_top || (through && clear_floor > f64::NEG_INFINITY);
                 if cleared {
-                    child_top = floor;
+                    child_top = child_top.max(floor);
                     offset = child_top - committed;
                 }
                 if avoids && tries <= 2 * self.exclusions().len() + 2 {
@@ -5575,8 +5636,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     // Its top and bottom margins adjoin: they join the pending ones and nothing is committed.
                     active = active.join(top).join(bottom);
                     static_y = committed + laid_out.height + offset;
+                } else if through && clear_floor > f64::NEG_INFINITY {
+                    // A cleared box its margins collapse through: what follows starts from its place less its own
+                    // top margins, which stay pending with its bottom ones, apart from the margins before the
+                    // clearance (Chromium 158 `block_layout_algorithm.cc`, `ComputeInflowPosition`; WPT CSS2
+                    // `margin-collapse-clear-012`: below a 100 high float, an empty box with margins of 40 and 80
+                    // puts the next box 40 below the float). Those margins do not join this box's bottom margin
+                    // (CSS 2.1 §8.3.1), `after_clearance`.
+                    all_through = false;
+                    committed = child_top + laid_out.height - top.resolve();
+                    active = top.join(bottom);
+                    after_clearance = true;
+                    static_y = committed + active.resolve();
                 } else {
                     all_through = false;
+                    after_clearance = false;
                     committed += laid_out.height + offset;
                     active = bottom;
                     static_y = committed + active.resolve();
@@ -5656,7 +5730,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     + gutter_height,
             )
         };
-        let mut own_bottom = own_bottom;
+        // The margins pending after a cleared box they collapse through count in this box's height (Chromium 158
+        // `block_layout_algorithm.cc`, `FinishLayout`: `self_collapsing_child_had_clearance`; WPT CSS2
+        // `margin-collapse-033`).
+        let mut own_bottom = own_bottom && !after_clearance;
         // The last child's bottom margin was dropped: neither in the box nor after it.
         let mut dropped = false;
         let height = match height {
