@@ -6840,6 +6840,111 @@ fn writing_modes_lay_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The principal writing mode (CSS Writing Modes 3 §8) as Edge 158 lays it out (WPT css-writing-modes
+/// `background-position-vlr-003`, `wm-propagation-body-032`): a layout root that scrolls is a viewport, and its first
+/// block the root element, which is not orthogonal in it. Its auto inline size fills the viewport's height, its
+/// block size fits its content, and with blocks stacking from the right it starts at the viewport's right edge. In a
+/// root that does not scroll the same box is an orthogonal one, as high as its content.
+#[test]
+fn a_viewport_takes_its_root_elements_writing_mode() {
+    use crate::flex::{Overflow, Position, WritingMode};
+    let block = |width: Option<f64>, height: Option<f64>, mode: WritingMode| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = width.map_or(Length::Auto, Length::Points);
+        style.layout.height = height.map_or(Length::Auto, Length::Points);
+        style.layout.writing_mode = mode;
+        style
+    };
+    let wide = std::cell::Cell::new(100.0);
+    let lay_out = |mode: WritingMode, overflow: Overflow, sideways_height: Option<f64>| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut viewport = block(Some(1000.0), Some(600.0), WritingMode::HorizontalTb);
+        viewport.layout.overflow = overflow;
+        viewport.layout.scrollbar_width = 15.0;
+        let mut body = block(None, sideways_height, mode);
+        let margin = Length::Points(8.0);
+        body.layout.margin = EdgeLengths {
+            left: margin,
+            top: margin,
+            right: margin,
+            bottom: margin,
+        };
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, viewport),
+                insert(Some(0), block(None, None, mode)),
+                insert(Some(1), body),
+                insert(Some(2), block(Some(wide.get()), Some(50.0), mode)),
+            ],
+            "",
+        );
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    assert_eq!(
+        lay_out(WritingMode::VerticalLr, Overflow::Auto, None),
+        [
+            [0.0, 0.0, 116.0, 600.0],
+            [8.0, 8.0, 100.0, 584.0],
+            [8.0, 8.0, 100.0, 50.0]
+        ]
+    );
+    assert_eq!(
+        lay_out(WritingMode::VerticalRl, Overflow::Auto, None),
+        [
+            [884.0, 0.0, 116.0, 600.0],
+            [892.0, 8.0, 100.0, 584.0],
+            [892.0, 8.0, 100.0, 50.0]
+        ]
+    );
+    // sideways-lr: lines run upwards, a body 180 high starts at the bottom (`block-flow-direction-slr-043`).
+    assert_eq!(
+        lay_out(WritingMode::SidewaysLr, Overflow::Auto, Some(180.0)),
+        [
+            [0.0, 0.0, 116.0, 600.0],
+            [8.0, 412.0, 100.0, 180.0],
+            [8.0, 542.0, 100.0, 50.0]
+        ]
+    );
+    // Not a viewport: an orthogonal box, its inline size fitting its content.
+    assert_eq!(
+        lay_out(WritingMode::VerticalLr, Overflow::Visible, None),
+        [
+            [0.0, 0.0, 116.0, 66.0],
+            [8.0, 8.0, 100.0, 50.0],
+            [8.0, 8.0, 100.0, 50.0]
+        ]
+    );
+    // The body filling the viewport's height is within it: no scrollbar (above). A root element wider than the
+    // viewport overflows its left edge when its blocks stack from the right, and the viewport scrolls to it: a
+    // horizontal scrollbar takes 15 of the height.
+    wide.set(1200.0);
+    assert_eq!(
+        lay_out(WritingMode::VerticalRl, Overflow::Auto, None),
+        [
+            [-216.0, 0.0, 1216.0, 585.0],
+            [-208.0, 8.0, 1200.0, 569.0],
+            [-208.0, 8.0, 1200.0, 50.0]
+        ]
+    );
+    assert_eq!(
+        lay_out(WritingMode::VerticalLr, Overflow::Auto, None),
+        [
+            [0.0, 0.0, 1216.0, 585.0],
+            [8.0, 8.0, 1200.0, 569.0],
+            [8.0, 8.0, 1200.0, 50.0]
+        ]
+    );
+}
+
 /// What an emulated DOM reads of the layout (document ABI 26): a box where it is drawn in a scrolled container, its
 /// offset parent and offsets as laid out, its client and scroll sizes, used auto margins, and nothing for a node
 /// without a box.

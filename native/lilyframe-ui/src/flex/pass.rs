@@ -2295,6 +2295,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let (mut right, mut bottom) = (0.0f64, 0.0f64);
         let (mut left, mut top) = (INFINITY, INFINITY);
+        // A viewport whose root element stacks its blocks from the right (`block`) scrolls to what overflows its left
+        // edge: its content starts at the right.
+        let mut from_right = false;
         for index in 0..laid.child_count as usize {
             let child =
                 self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
@@ -2303,6 +2306,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .style(self.source_of(child.node))
                 .position
                 .out_of_flow();
+            from_right |= in_flow
+                && laid.node == self.root
+                && self.orthogonal(child.node)
+                && self.frame_of(child.node).block_reversed();
             // In the block axis the end padding goes after the child's margin box, a negative margin pulling it in
             // (Edge 158, WPT css-overflow `overflow-negative-margin`: a 100 high child with a -10 margin and 10 of
             // padding after it fills a 100 high scroller without a scrollbar).
@@ -2331,7 +2338,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (false, false)
         };
         (
-            right > right_edge || (reverse_x && left < style.border.left - EPSILON),
+            right > right_edge || ((reverse_x || from_right) && left < style.border.left - EPSILON),
             bottom > bottom_edge || (reverse_y && top < style.border.top - EPSILON),
         )
     }
@@ -2343,6 +2350,43 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if depth < MAX_FLEX_DEPTH
             && self.source.style(self.source_of(record.node)).overflow == Overflow::Visible
         {
+            // A box in another frame holds its children in its own (`frame.rs`): what they reach there, turned into
+            // the frame the box is placed in.
+            let outer = self.frame;
+            let inner = if self.uniform {
+                outer
+            } else {
+                self.frame_of(record.node)
+            };
+            if inner != outer {
+                let turned = |(width, height): (f64, f64), frame: frame::Frame| {
+                    if frame.is_vertical() {
+                        (height, width)
+                    } else {
+                        (width, height)
+                    }
+                };
+                let physical = turned((record.width, record.height), outer);
+                let (mut inner_right, mut inner_bottom) = turned(physical, inner);
+                self.frame = inner;
+                for index in 0..record.child_count as usize {
+                    let child = self.ws.records
+                        [self.ws.record_children[record.children as usize + index] as usize];
+                    let (child_right, child_bottom) = self.reach(&child, depth + 1);
+                    inner_right = f64::max(inner_right, child_right);
+                    inner_bottom = f64::max(inner_bottom, child_bottom);
+                }
+                self.frame = outer;
+                let (x, y, width, height) = frame::logical_rect(
+                    frame::physical_rect((0.0, 0.0, inner_right, inner_bottom), inner, physical),
+                    outer,
+                    physical,
+                );
+                return (
+                    f64::max(right, record.x + x + width),
+                    f64::max(bottom, record.y + y + height),
+                );
+            }
             if record.child_count == 0 {
                 // Text that does not fit its box overflows it.
                 if let Some(reach) = self.overflow_reach(record) {
@@ -5117,6 +5161,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let inline_block = style.inline && style.display == Display::FlowRoot;
         // Children before this index were laid out with a run of inline-level boxes.
         let mut run_end = 0usize;
+        // The layout root's first block-level child in its flow is the root element.
+        let mut root_element_seen = false;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             self.push_static(node, child, index >= run_end, (static_y, content_left, inner_width))?;
@@ -5332,6 +5378,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 inner_width
             };
+            // A layout root that scrolls is a viewport, and its first block in flow the root element. In another
+            // writing mode than the viewport's, it is not orthogonal: the initial containing block is in the root
+            // element's (the principal writing mode, CSS Writing Modes 3 §8; Chromium 158 `StyleResolver::
+            // PropagateStyleToViewport` gives the viewport the root's `writing-mode` and `direction`), so the box is
+            // a block in its own flow: an auto inline size fills the viewport's height (CSS 2.1 §10.3.3 on the inline
+            // axis; `ComputeInlineSizeForFragment` in `length_utils.cc`) and it starts at the block-start edge.
+            let principal = (node == self.root
+                && !root_element_seen
+                && scroll_container(&style)
+                && self.orthogonal(child))
+            .then(|| self.frame_of(child));
+            root_element_seen = true;
+            let fill_height = match (principal, inner_height) {
+                (Some(_), Some(room))
+                    if (child_style.height.is_auto() || child_style.height == Length::Stretch)
+                        && child_style.display != Display::Table =>
+                {
+                    Some((room - child_margin.vertical()).max(0.0))
+                }
+                _ => None,
+            };
             // Floats (`float.rs`): `clear` puts the box below the floats it names; a box that avoids floats goes
             // beside them (lower where it does not fit), an auto width narrowed to the room; a block in this box's
             // flow lays its floats out in this context, told where it is, and again if it lands elsewhere.
@@ -5399,7 +5466,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     Some(inner_width),
                     inner_height,
                     fill_width,
-                    None,
+                    fill_height,
                     Some(limit),
                     None,
                     child_style.display.is_block(),
@@ -5495,7 +5562,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     attempt = child_top;
                     continue;
                 }
-                let x = content_left + child_margin.left + justified + shift;
+                let mut x = content_left + child_margin.left + justified + shift;
+                // Blocks stack from the right in the root element's writing mode: it starts at the right edge of
+                // the initial containing block, and overflows to the left.
+                if principal.is_some_and(|frame| frame.block_reversed()) {
+                    x = content_left + inner_width - child_margin.right - laid_out.width;
+                }
                 let placed = self.place(
                     record,
                     x,
