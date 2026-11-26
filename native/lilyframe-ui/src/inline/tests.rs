@@ -741,6 +741,33 @@ fn top_and_bottom_aligned_boxes_grow_the_line() {
     assert_eq!(collect.words[0].3, 35.0);
 }
 
+/// The whole subtree of a box aligned to the line's top or bottom is aligned, not the box alone (CSS 2.1 §10.8.1;
+/// Chromium's `ApplyBaselineShift` aligns the box's metrics united with its descendants'; Edge 158, WPT CSS2
+/// `anonymous-inline-inherit-001`). A box aligned to the top that holds a 40 high atomic inline on its baseline and
+/// "ab": the atomic inline's top is the line's, the box's baseline 40 down, the line 45 high. A box aligned to the
+/// bottom that holds an atomic inline hanging 40 below its baseline: that one's bottom is the line's, 53 high.
+#[test]
+fn a_top_or_bottom_aligned_box_s_subtree_is_aligned() {
+    let mut tree = Tree::new();
+    let boxed = tree.aligned(0, Node::Inline, VerticalAlign::Top);
+    tree.fonts[boxed as usize] = true;
+    let tall = tree.add(boxed, Node::Atomic(20.0, 40.0, 40.0));
+    let ab = tree.add(boxed, Node::Text("ab", STYLE));
+    let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+    assert_eq!(lines.height, 45.0);
+    assert_eq!(collect.atomics, [(tall, 0.0, 0.0)]);
+    assert_eq!(collect.words, [word(ab, "ab", 20.0, 40.0)]);
+    assert_eq!(collect.edges, [(boxed, true, 0.0, 40.0), (boxed, false, 36.0, 40.0)]);
+
+    let mut tree = Tree::new();
+    let boxed = tree.aligned(0, Node::Inline, VerticalAlign::Bottom);
+    tree.fonts[boxed as usize] = true;
+    let low = tree.add(boxed, Node::Atomic(20.0, 40.0, 0.0));
+    let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+    assert_eq!(lines.height, 53.0);
+    assert_eq!(collect.atomics, [(low, 0.0, 13.0)]);
+}
+
 /// An inline box's `vertical-align` moves what it holds: a superscript box's text sits 16 / 3 in 64ths, truncated, and
 /// 1 above the line's baseline, its edges with it; text after the box is back on the baseline.
 #[test]
