@@ -160,11 +160,21 @@ pub fn glyph_code_point(c: u32) -> Option<u32> {
     (0x10_0000..=0x10_FFFD).contains(&c).then(|| c - 0x10_0000)
 }
 
+/// The largest font file read (256 MB, as lilyframe-svg's `MAX_IN_MEMORY`): a larger one is not loaded. The check of
+/// main after the merge of 26/11, F-1: `load` read a file whole without a bound, so a page whose font named a file of
+/// several GB held all of it in memory, once a face it named (`#0`, `#1`...).
+pub const MAX_FONT_FILE: u64 = 256 << 20;
+
 impl TrueType {
-    /// A font file, or a collection's face named "path#index" (msyh.ttc#1: the C# host's TrueTypeMetrics.Load).
+    /// A font file, or a collection's face named "path#index" (msyh.ttc#1: the C# host's TrueTypeMetrics.Load). None for
+    /// a file larger than `MAX_FONT_FILE` (its length asked first: nothing of it is read).
     pub fn load(path: &str) -> Option<TrueType> {
         let (file, face) = split_face(path);
-        Self::parse_face(&std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok()?, face)
+        let file = lilyframe_compiler::site::os_path(&file);
+        if std::fs::metadata(&*file).ok()?.len() > MAX_FONT_FILE {
+            return None;
+        }
+        Self::parse_face(&std::fs::read(&*file).ok()?, face)
     }
 
     pub fn parse(font: &[u8]) -> Option<TrueType> {

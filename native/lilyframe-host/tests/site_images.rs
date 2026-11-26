@@ -920,3 +920,40 @@ fn another_site_forgets_the_previous_sites_verdicts() {
     assert_eq!(made, before);
     std::fs::remove_dir_all(&base).ok();
 }
+
+/// H5 of the check of main after the merge of 26/11 (a mutant that survived): set_site forgets the previous site's
+/// refusals too. An image whose decode was given up (too slow: the store allowed it no time) is refused for good; the
+/// site given again (a host opening it anew), it is decoded and shown.
+#[test]
+fn another_site_forgets_the_previous_sites_refusals() {
+    if !windows() {
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("lilyframe-site-images-unrefuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("red.png"), png([255, 0, 0, 255])).unwrap();
+    let address = base.join("red.png").to_string_lossy().into_owned();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(base.to_string_lossy().into_owned()));
+    let allowed = store.decode_time;
+    store.decode_time = std::time::Duration::ZERO;
+    let started = std::time::Instant::now();
+    loop {
+        store.begin_frame();
+        assert!(store.image(&address, None, (10.0, 10.0), &mut |_, _, _, _| 1).is_none(), "a decode given up shown");
+        if !store.pending(&address) {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // Refused for good while the site stands.
+    store.begin_frame();
+    assert!(store.image(&address, None, (10.0, 10.0), &mut |_, _, _, _| 1).is_none() && !store.pending(&address));
+    store.decode_time = allowed;
+    store.set_site(Some(base.to_string_lossy().into_owned()));
+    let (mut made, mut dropped) = (0u32, Vec::new());
+    assert!(shown_at(&mut store, &address, 10.0, &mut made, &mut dropped) > 0);
+    std::fs::remove_dir_all(&base).ok();
+}

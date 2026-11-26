@@ -99,20 +99,25 @@ pub fn local_font_file(name: &str) -> bool {
 
 /// Whether a drive letter is a local disk (fixed, removable, optical, RAM), as the system's table of drives says.
 #[cfg(windows)]
-fn local_drive(letter: u8) -> bool {
+pub fn local_drive(letter: u8) -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetDriveTypeW(root: *const u16) -> u32;
     }
     let root = [u16::from(letter.to_ascii_uppercase()), u16::from(b':'), u16::from(b'\\'), 0];
     // SAFETY: a NUL-terminated root name, read for the call only.
-    // (2 removable, 3 fixed, 5 optical, 6 RAM; 0 unknown, 1 no such root, 4 remote: refused.)
-    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6)
+    local_drive_type(unsafe { GetDriveTypeW(root.as_ptr()) })
 }
 
 #[cfg(not(windows))]
-fn local_drive(_: u8) -> bool {
+pub fn local_drive(_: u8) -> bool {
     false
+}
+
+/// Whether a drive of this type (`GetDriveTypeW`'s answer) is a local disk: 2 removable, 3 fixed, 5 optical, 6 RAM.
+/// Refused: 0 unknown, 1 no such root, 4 remote (a network drive mapped to a letter is a share), anything else.
+pub fn local_drive_type(kind: u32) -> bool {
+    matches!(kind, 2 | 3 | 5 | 6)
 }
 
 /// A name a page or a bundle gave, as said on the host's stderr: its control characters (a line break that would forge
