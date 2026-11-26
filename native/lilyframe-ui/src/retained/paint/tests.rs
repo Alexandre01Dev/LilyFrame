@@ -14224,3 +14224,72 @@ fn a_table_s_sums_of_64ths_saturate() {
         }
     }
 }
+
+/// The audit of scroll-geometry, H1: reading a box's used margins and padding counted the siblings before it, the
+/// siblings squared for a read of each (40 000 siblings 7.2 s a pass). A box keeps its record's index from its
+/// placement: 2 000 siblings with a left margin of 1 to 50 % of their 400 px container, three of them in a
+/// `display: contents` wrapper, read in a scattered order, have each its own used margin (4 px a percent) and no
+/// sibling is counted; nor after a block is inserted before them all, one is removed from their middle and their
+/// container is made 200 wide (2 px a percent).
+#[test]
+fn a_box_s_used_edges_are_read_without_counting_its_siblings() {
+    const COUNT: usize = 2_000;
+    let (mut document, _) = document();
+    let mut root = static_block(400.0, 0.0);
+    root.layout.height = Length::Auto;
+    let child = |percent: usize| {
+        let mut style = static_block(100.0, 1.0);
+        style.layout.margin.left = Length::Percent(percent as f64);
+        style
+    };
+    let mut operations = vec![insert(None, root)];
+    // (operation, percent) of each box read below.
+    let mut read = Vec::new();
+    for index in 0..COUNT {
+        let percent = index % 50 + 1;
+        if index == 700 {
+            // A wrapper without a box: its children take records of the container.
+            let mut wrapper = Style::default();
+            wrapper.layout.display = Display::Contents;
+            let at = operations.len();
+            operations.push(insert(Some(0), wrapper));
+            for inner in 0..3 {
+                read.push((operations.len(), inner + 7));
+                operations.push(insert(Some(at), child(inner + 7)));
+            }
+        }
+        read.push((operations.len(), percent));
+        operations.push(insert(Some(0), child(percent)));
+    }
+    let ids = apply(&mut document, &operations, "");
+    let check = |document: &UiDocument, a_percent: f64, skipped: Option<NodeId>, label: &str| {
+        UiDocument::siblings_counted();
+        for step in 0..read.len() {
+            // Scattered: 7 919 is prime to the count.
+            let (operation, percent) = read[step * 7_919 % read.len()];
+            if Some(ids[operation]) == skipped {
+                continue;
+            }
+            let boxes = document.node_boxes(ids[operation]).unwrap();
+            assert_eq!(boxes.margin.left, percent as f64 * a_percent, "{label}: box {operation}");
+        }
+        assert_eq!(UiDocument::siblings_counted(), 0, "{label}");
+    };
+    check(&document, 4.0, None, "as laid out");
+    // A block of no height inserted first: every box stays where it was, one record further.
+    let mut empty = child(3);
+    empty.layout.height = Length::Points(0.0);
+    apply(
+        &mut document,
+        &[Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: Some(NodeRef::Existing(ids[1])), style: empty }],
+        "",
+    );
+    check(&document, 4.0, None, "an empty block inserted first");
+    let removed = ids[read[1_000].0];
+    apply(&mut document, &[Mutation::RemoveSubtree { target: NodeRef::Existing(removed) }], "");
+    check(&document, 4.0, Some(removed), "one removed");
+    let mut narrow = static_block(200.0, 0.0);
+    narrow.layout.height = Length::Auto;
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, narrow)], "");
+    check(&document, 2.0, Some(removed), "the container narrowed");
+}
