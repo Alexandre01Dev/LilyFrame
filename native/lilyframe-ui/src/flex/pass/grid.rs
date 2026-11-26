@@ -710,7 +710,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let row_space = inner_height.map_or(Space::MaxContent, Space::Definite);
         self.size_axis(&frame, 1, row_space, row_gaps, percent_height, depth)?;
         // Items whose widths follow their rows' height: the columns again, then the rows (CSS Grid 2 §12.1).
-        if self.rows_known(&frame, gaps) {
+        if self.rows_known(&frame, gaps, depth)? {
             let space = Space::Definite(inner_width);
             self.size_axis(&frame, 0, space, gaps, Some(inner_width), depth)?;
             self.forget_rows(&frame);
@@ -1022,7 +1022,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             });
             let rows = own.map_or(Space::MaxContent, Space::Definite);
             self.size_axis(&frame, 1, rows, gaps, own, depth)?;
-            if self.rows_known(&frame, gaps) {
+            if self.rows_known(&frame, gaps, depth)? {
                 self.size_axis(&frame, 0, space, gaps, None, depth)?;
             }
         }
@@ -1509,6 +1509,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (child_base, child_count): (usize, usize),
         flow: (bool, bool),
     ) -> Result<(), PassError> {
+        let major = usize::from(!flow.0);
         let flow_base = self.ws.flow.len();
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
@@ -1571,6 +1572,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let (start, end) = *lines;
                 *lines = if automatic {
                     (start, start + (end - start).min(span))
+                } else if axis == major {
+                    // In the axis the items flow along, where its lines put it: an item locked to a line outside
+                    // the subgrid takes the first place of that line, and is clamped once all are placed (Chromium's
+                    // `GridPlacement::RunAutoPlacementAlgorithm` clamps after its steps 1 and 2; Edge 158, WPT
+                    // css-grid `subgrid/parent-repeat-auto-fit-002`: five items on five lines past a subgrid's last
+                    // row all end in its last row's first column).
+                    (start, end)
                 } else {
                     let start = start.clamp(0, span - 1);
                     (start, end.clamp(start + 1, span))
@@ -1615,6 +1623,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .grid_subgrids
             .iter()
             .any(|subgrid| subgrid.node == node)
+    }
+
+    /// The axes (columns, rows) `node` is a subgrid in for the parent grid placing or laying it out.
+    pub(super) fn subgridded_axes(&self, node: u32) -> [bool; 2] {
+        self.subgrid_of(node)
+            .map_or([false; 2], |context| [context.span[0] > 0, context.span[1] > 0])
     }
 
     /// The context `node`'s parent grid placed or lays it out in, when it is a subgrid there.
@@ -3510,6 +3524,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         // A subgrid's item: its subgrids' gap differences and edges as extra margins (CSS Grid 2 §9.3).
         Ok(match self.carried_of(&entry) {
+            // A nested subgrid's edge no item touches: its margin, border and padding are margins like its
+            // ancestors' gutter differences, a narrower gutter taking from them (CSS Grid 2 §9, subgrid item
+            // contribution; Edge 158, WPT css-grid `row-subgrid-extra-margin-009`: an empty subgrid with 13 of padding
+            // in a subgrid whose gap is 5 narrower and whose padding is 10 makes its row 20.5 high).
+            Some(carried) if entry.empty => {
+                let (before, after) = carried.extra[axis];
+                let (start, end) = carried.gutter[axis];
+                (value + start + end + before + after).max(0.0)
+            }
             Some(carried) => {
                 let (before, after) = carried.extra[axis];
                 let (start, end) = carried.gutter[axis];
@@ -3643,6 +3666,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && !scroll_container(&style)
                 && entry.subgrid == 0
                 && self.carried_of(&entry).is_none()
+                && !self.orthogonal(entry.node)
                 && self.stretched_height(frame, &entry)
             {
                 let extra_height = extra_of(&style, false, None);
@@ -3662,10 +3686,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let width = self.intrinsic(entry.node, depth + 1, true, kind == 1, None, height);
             self.leave_subgrid(mark);
             width? + margins.horizontal()
-        } else if self.orthogonal_item(&entry) {
+        } else if self.orthogonal_item(&entry)
+            || (style.height.is_auto() && entry.subgrid == 0 && self.orthogonal(entry.node))
+        {
             // An orthogonal item's inline size is along the rows: its own min-content and max-content inline sizes
             // (Chromium's `ContributionSizeForGridItem`: `MinContentSize` and `MaxContentSize` when the item is
             // parallel with the track direction).
+            // (A subgrid's item carried into this grid counts too, its height automatic: lot C, WPT css-grid
+            // `subgrid/standalone-axis-size-010` to `-013`.)
             let width = self.item_width(frame, item, gaps, depth)?;
             let margins = style.margin.resolve(Some(width));
             self.intrinsic(entry.node, depth + 1, false, kind == 1, Some(width), None)? + margins.vertical()
@@ -3874,6 +3902,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.aspect_ratio.is_some() {
             return percent_of_height(&style) || self.stretched_ratio(frame, entry);
         }
+        // A box whose block axis is this grid's inline one: its lines are as long as its rows are high, so its columns
+        // are sized again once its rows are (Chromium's `ContributionSizeForGridItem`, `BlockContributionSize`: such
+        // an item is `is_sizing_dependent_on_block_size`).
+        if entry.subgrid == 0 && style.width.is_auto() && self.orthogonal(entry.node) {
+            return true;
+        }
         // Content whose width follows the item's height: a box with a ratio and a percentage height in an item whose
         // height its rows give (a percentage one, or stretched), once its rows are sized (CSS Grid 2 §12.1 step 3;
         // Edge 158, WPT css-grid `grid-items/grid-item-inline-contribution-002`: a 10 by 10 canvas `height: 100%` in
@@ -3970,12 +4004,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// Give the items whose widths follow their rows' height that height, forgetting their column contributions;
     /// whether there is any.
-    fn rows_known(&mut self, frame: &GridFrame<'s>, gaps: [f64; 2]) -> bool {
+    fn rows_known(&mut self, frame: &GridFrame<'s>, gaps: [f64; 2], depth: usize) -> Result<bool, PassError> {
         let (items, count) = frame.items;
         let mut any = false;
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
             if self.width_follows(frame, &entry) {
+                if entry.axes == 1 && self.carried_of(&entry).is_some() && self.orthogonal(entry.node) {
+                    // A subgrid's item in this grid's columns, its rows a subgrid's own: its area there, now that this
+                    // grid's rows give that subgrid its height (Chromium's `ComputeGridGeometry` sizes the columns
+                    // again when a subgrid's standalone tracks were not definite and an item's contribution depends
+                    // on its block size).
+                    let height = self.carried_row_height(frame, item, gaps, depth)?;
+                    let entry = &mut self.ws.grid_items[item];
+                    entry.row_height = height;
+                    entry.contributions[0] = [f64::NAN; 3];
+                    any = true;
+                    continue;
+                }
                 if let Some(carried) = self.carried_of(&entry).filter(|_| entry.axes & 1 != 0) {
                     // A subgrid's item in this grid's columns and rows: its rows less its subgrids' edges, when they
                     // are fixed (Edge 158 sizes its columns before its other rows).
@@ -4015,7 +4061,84 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 any = true;
             }
         }
-        any
+        Ok(any)
+    }
+
+    /// The height of an item's area (less its subgrids' edges): its rows' in `frame`; a subgrid's item not in this
+    /// grid's rows, its area's in its subgrid's own rows, sized in the height this grid's rows give that subgrid (its
+    /// own, or its area's when it stretches there; else its content's).
+    fn carried_row_height(
+        &mut self,
+        frame: &GridFrame<'s>,
+        item: usize,
+        gaps: [f64; 2],
+        depth: usize,
+    ) -> Result<f64, PassError> {
+        if depth > MAX_FLEX_DEPTH {
+            return Err(self.fail(frame.node, FlexError::DepthLimit));
+        }
+        let entry = self.ws.grid_items[item];
+        let carried = match self.carried_of(&entry) {
+            Some(carried) if entry.axes & 2 == 0 && carried.source != NONE => carried,
+            carried => {
+                let ((before, after), (start, end)) = carried
+                    .map_or(((0.0, 0.0), (0.0, 0.0)), |carried| {
+                        (carried.extra[1], carried.gutter[1])
+                    });
+                let area = self.area_size(frame, entry, 1, gaps[1]);
+                return Ok((area - before - after - start - end).max(0.0));
+            }
+        };
+        let owner = frame.items.0 + carried.owner as usize;
+        let subgrid = self.ws.grid_items[owner];
+        let area = self.item_width(frame, owner, gaps, depth)?;
+        let style = self.style(subgrid.node);
+        let margins = style.margin.resolve(Some(area));
+        let extra_height = extra_of(&style, false, Some(area));
+        let inner = (area
+            - margins.horizontal()
+            - extra_of(&style, true, Some(area))
+            - scroll_gutter(&style))
+        .max(0.0);
+        // Its height: its own, or its area's in this grid's rows when it fills it.
+        let rows = self.area_size(frame, subgrid, 1, gaps[1]);
+        let outer = match dimension(style.height, Some(rows), extra_height, &style) {
+            Some(height) => Some(height),
+            None if subgrid.subgrid & 2 != 0 || self.stretched_height(frame, &subgrid) => {
+                Some((rows - margins.vertical()).max(0.0))
+            }
+            None => None,
+        };
+        let inner_height = outer.map(|outer| {
+            (clamp_dimension(outer, &style, false, Some(rows), extra_height) - extra_height).max(0.0)
+        });
+        let mark = self.enter_subgrid(frame, owner, gaps, [true, true], Some(area))?;
+        let own = self.grid_gaps(subgrid.node, &style, Some(inner), inner_height);
+        let (child_base, child_count) = self.push_children(subgrid.node)?;
+        let limits = self.grid_limits(&style, Some(area), Some(rows), 0.0, 0.0);
+        let sub = self.grid_frame(
+            subgrid.node,
+            (child_base, child_count),
+            [Some(inner), inner_height],
+            limits,
+            own,
+        )?;
+        let space = inner_height.map_or(Space::MaxContent, Space::Definite);
+        let height = self
+            .size_axis(&sub, 0, Space::Definite(inner), own, Some(inner), depth + 1)
+            .and_then(|()| self.size_axis(&sub, 1, space, own, inner_height, depth + 1))
+            .and_then(|()| {
+                let source = sub.items.0 + carried.source as usize;
+                if source < sub.items.0 + sub.items.1 {
+                    self.carried_row_height(&sub, source, own, depth + 1)
+                } else {
+                    Ok(0.0)
+                }
+            });
+        self.end_grid_frame(&sub);
+        self.ws.children.truncate(child_base);
+        self.leave_subgrid(mark);
+        height
     }
 
     /// Forget every item's row contributions and baseline (their widths changed).
