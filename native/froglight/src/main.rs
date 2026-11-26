@@ -2220,14 +2220,17 @@ struct FrameTimes {
 }
 
 impl FrameTimes {
-    /// One line on the error output, then counted from zero again (`present`: None for a frame not drawn).
+    /// One line on the error output, then counted from zero again (`present`: None for a frame not drawn). Written at
+    /// once: `eprintln!` writes each piece of its format to the unbuffered error output by itself, some seventeen writes
+    /// a frame, which took 58 % of the main thread over VsCompiled's menus with the output in a file.
     fn report(&mut self, frame: u64, started: Instant, present: Option<f64>) {
+        use std::io::Write;
         let drawn = match present {
             Some(p) => format!("draw {:.1}, present {p:.1}", self.draw),
             None => "not drawn".to_string(),
         };
-        eprintln!(
-            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms",
+        let line = format!(
+            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms\n",
             started.elapsed().as_secs_f64(),
             self.waited,
             self.input,
@@ -2236,6 +2239,7 @@ impl FrameTimes {
             self.scripts,
             self.view
         );
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
         *self = FrameTimes::default();
     }
 }
