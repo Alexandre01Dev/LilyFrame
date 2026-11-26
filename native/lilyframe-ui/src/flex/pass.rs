@@ -3489,6 +3489,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     )?
                     .height
                 } + if beside { lefts + rights } else { 0.0 };
+                // A line's max-content width is never below its min-content one, which a negative margin on the
+                // line can leave wider (Chromium `InlineNode::ComputeMinMaxSizes`, `layout/inline/inline_node.cc`:
+                // `max_size = max(min_size, max_size)`; Edge 158, WPT css-sizing
+                // `min-content-le-max-content.tentative`: a 100 wide inline-block and one with `margin-right: -50px`
+                // make a `max-content` block 100 wide, not 50). Only a negative margin after a box can do that: one
+                // before it pulls what follows back into the line in Chromium's min-content size too, which this
+                // min-content size does not follow (WPT CSS2 `linebox/inline-negative-margin-001`: `123 ` and a span
+                // with `margin-left: -8ch` around `1234 ` make an inline-block 0 wide); left alone. Left to right.
+                let pulled = row
+                    && !minimum
+                    && (index..end).any(|at| {
+                        self.style(self.ws.children[child_base + at]).margin.resolve(inner_width).right < 0.0
+                    });
+                let contribution = if pulled {
+                    let least = self.run_inline_size(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        (inner_width, inner_height),
+                        true,
+                    )?;
+                    contribution.max(least + if beside { lefts + rights } else { 0.0 })
+                } else {
+                    contribution
+                };
                 value = if sum_up {
                     value + contribution
                 } else {
@@ -3581,11 +3606,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             contribution = clamp_dimension(main, &style, row, reference, extra) + margins;
         }
         let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
-        if (grows && shrinks) || (minimum && multi_line) {
+        if minimum && multi_line {
             return Ok((contribution, 0.0));
         }
+        // A wrapping row's max-content width is never below an item's min-content contribution, whatever the
+        // margins take from the sum (Chromium `FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer`,
+        // `layout/flex/flex_layout_algorithm.cc`: `max_size = max(max_size, min_size)`; Edge 158, WPT css-flexbox
+        // `intrinsic-size/row-wrap-002.tentative`: items of `width: 100px` and `width: 0; margin-left: -10px` make
+        // it 100 wide, not 90).
+        let lowest = if multi_line && row {
+            self.intrinsic(child, depth + 1, row, true, inner_width, inner_height)? + margins
+        } else {
+            0.0
+        };
+        if grows && shrinks {
+            return Ok((contribution, lowest));
+        }
         let Some(basis) = dimension(style.basis, None, extra, &style) else {
-            return Ok((contribution, 0.0));
+            return Ok((contribution, lowest));
         };
         let maximum = if row { style.max_width } else { style.max_height };
         let maximum = dimension(maximum, reference, extra, &style).unwrap_or(INFINITY);
@@ -3604,7 +3642,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             0.0
         };
-        Ok((value, floor))
+        Ok((value, floor.max(lowest)))
     }
 
     /// An inline-level absolute box among block-level boxes, outside any run of lines: its static position is where an

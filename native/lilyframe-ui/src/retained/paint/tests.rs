@@ -14609,3 +14609,51 @@ fn a_compressible_replaced_box_s_keyword_minimum_contributes_nothing() {
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[1].2, rects[2].2), (0.0, 100.0));
 }
+
+/// A wrapping row's max-content width is never below its widest item's min-content contribution (Edge 158, WPT
+/// css-flexbox `intrinsic-size/row-wrap-002.tentative`: items of `width: 100px` and `width: 0; margin-left: -10px`
+/// make a `width: max-content` row 100 wide, not 90).
+#[test]
+fn a_wrapping_row_s_max_content_width_holds_its_widest_item() {
+    use crate::flex::FlexWrap;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut row = sized(0.0, 100.0);
+    row.layout.position = crate::flex::Position::Static;
+    row.layout.width = Length::MaxContent;
+    row.layout.wrap = FlexWrap::Wrap;
+    let mut pulled = sized(0.0, 100.0);
+    pulled.layout.margin.left = Length::Points(-10.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), row), insert(Some(1), sized(100.0, 100.0)), insert(Some(1), pulled)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[1].2, 100.0);
+}
+
+/// A line's max-content width is never below its min-content one (Edge 158, WPT css-sizing
+/// `min-content-le-max-content.tentative`: a 100 wide inline-block followed by one with `margin-right: -50px` makes a
+/// `width: max-content` block 100 wide, not 50).
+#[test]
+fn a_line_s_max_content_width_is_at_least_its_min_content_width() {
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut boxed = static_block(0.0, 0.0);
+    boxed.layout.width = Length::MaxContent;
+    boxed.layout.height = Length::Auto;
+    let piece = |width: f64, margin: f64| {
+        let mut piece = sized(width, 50.0);
+        (piece.layout.display, piece.layout.inline) = (Display::FlowRoot, true);
+        piece.layout.margin.right = Length::Points(margin);
+        piece
+    };
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), boxed), insert(Some(1), piece(100.0, 0.0)), insert(Some(1), piece(0.0, -50.0))],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[1].2, 100.0);
+}
