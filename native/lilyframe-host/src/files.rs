@@ -511,31 +511,42 @@ mod tests {
     /// starts like it, on another drive or a share.
     #[test]
     fn a_pages_addresses_stay_in_its_site() {
-        let root = r"C:\Users\me\site";
-        let inside = |a: &str| within_site(root, a);
-        assert_eq!(inside("file:///C:/Users/me/site/out/nls.json").as_deref(), Some(r"C:\Users\me\site\out\nls.json"));
-        assert_eq!(inside("file:///c:/users/ME/site/a.js?x#y").as_deref(), Some(r"C:\users\ME\site\a.js"));
-        assert_eq!(inside("file:///C:/Users/me/site/out/../a.js").as_deref(), Some(r"C:\Users\me\site\a.js"));
+        // A site's folder is one that is there (a root the system does not resolve holds nothing: within-root-unc, R5).
+        let base = std::env::temp_dir().join(format!("lf-files-site-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("site").join("out")).unwrap();
+        let root = lilyframe_compiler::site::full_path(&base.join("site").to_string_lossy());
+        let url = format!("file:///{}", root.replace('\\', "/"));
+        let inside = |a: &str| within_site(&root, a);
+        assert_eq!(inside(&format!("{url}/out/nls.json")), Some(format!(r"{root}\out\nls.json")));
+        // Its drive in the other case, its folder's too; a query and a fragment cut.
+        let swapped = format!("file:///{}{}", root[..1].to_ascii_lowercase(), root[1..].replace('\\', "/").to_ascii_uppercase());
+        assert!(inside(&format!("{swapped}/a.js?x#y")).is_some_and(|p| p.to_ascii_lowercase() == format!(r"{root}\a.js").to_ascii_lowercase()));
+        assert_eq!(inside(&format!("{url}/out/../a.js")), Some(format!(r"{root}\a.js")));
+        let other_drive = if root.starts_with('C') { "D" } else { "C" };
         for outside in [
-            "file:///C:/Users/me/site/../secret.txt",
-            "file:///C:/Users/me/site/out/../../secret.txt",
-            "file:///C:/Users/me/site/%2e%2e/secret.txt",
-            "file:///C:/Users/me/site/..%5Csecret.txt",
-            "file:///C:/Users/me/site-other/a.js",
-            "file:///C:/Users/me/sitex",
-            "file:///C:/Users/me/site",
-            "file:///D:/Users/me/site/a.js",
-            "file:///C:/Windows/System32/drivers/etc/hosts",
-            "file://server/share/site/a.js",
-            "file:////server/share/a.js",
-            "https://example.com/a.js",
-            r"\\?\C:\Users\me\site\a.js",
-            r"\\server\share\a.js",
-            "a.js",
-            "",
+            format!("{url}/../secret.txt"),
+            format!("{url}/out/../../secret.txt"),
+            format!("{url}/%2e%2e/secret.txt"),
+            format!("{url}/..%5Csecret.txt"),
+            format!("{url}-other/a.js"),
+            format!("{url}x"),
+            url.clone(),
+            format!("file:///{other_drive}{}/a.js", &url[9..]),
+            "file:///C:/Windows/System32/drivers/etc/hosts".to_string(),
+            "file://server/share/site/a.js".to_string(),
+            "file:////server/share/a.js".to_string(),
+            "https://example.com/a.js".to_string(),
+            format!(r"\\?\{root}\a.js"),
+            r"\\server\share\a.js".to_string(),
+            "a.js".to_string(),
+            String::new(),
         ] {
-            assert_eq!(inside(outside), None, "{outside}");
+            assert_eq!(inside(&outside), None, "{outside}");
         }
+        // A site that is not there holds nothing.
+        assert_eq!(within_site(r"C:\Users\no-such-user\site", "file:///C:/Users/no-such-user/site/a.js"), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
