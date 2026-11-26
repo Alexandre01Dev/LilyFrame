@@ -62,6 +62,37 @@ pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
     declared(bytes).filter(|&(w, h)| allowed(w, h))
 }
 
+/// How much of a file is read to find its size (`size_of_head`).
+pub const HEAD_BYTES: usize = 64 << 10;
+
+/// `size` from the head of a file (its first `HEAD_BYTES`, or all of it when it is shorter) and its whole `length`:
+/// the file is not read to say how large its picture is (the check of 61935a0, N3: twenty files of 31 MB, read whole by
+/// the thread that paints, held the first frame 0.6 s). `read(at, count)` gives another part of it, asked only for an
+/// icon whose first image lies past the head (its header: 32 bytes) and for a JPEG whose frame header does (after
+/// metadata longer than the head: the whole file then, `MAX_BYTES` at most).
+pub fn size_of_head(head: &[u8], length: u64, read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>) -> Option<(u32, u32)> {
+    if head.is_empty() || length > MAX_BYTES as u64 {
+        return None;
+    }
+    let whole = head.len() as u64 >= length;
+    let found = match format(head)? {
+        Format::Ico => {
+            let at = le32(head, 18)? as usize;
+            if whole || at.checked_add(32)? <= head.len() {
+                declared(head)
+            } else if (at as u64) < length {
+                let image = read(at as u64, 32)?;
+                if image.starts_with(b"\x89PNG\r\n\x1a\n") { declared(&image) } else { dib(&image, 0, true) }
+            } else {
+                None
+            }
+        }
+        Format::Jpeg if !whole => declared(head).or_else(|| read(0, length as usize).and_then(|all| declared(&all))),
+        _ => declared(head),
+    };
+    found.filter(|&(w, h)| allowed(w, h))
+}
+
 /// An image's pixels: width, height and straight RGBA (top row first); None for a file that is none of the formats
 /// (`format`), an empty or truncated file, a file past `MAX_BYTES`, a size past `allowed` (refused by its header before
 /// anything is allocated: a decompression bomb's tiny file declaring 65,535 by 65,535; a header that says no size is
@@ -333,8 +364,13 @@ mod platform {
             let frame = Com(frame);
             // Its size as the decoder read it, refused past the bounds before anything is converted or allocated (a
             // format whose header this did not read: BMP, WebP, ICO).
+            // And never larger than the header said: the page's budgets and the size it is uploaded at were worked out
+            // from the header (the check of 61935a0, N1: a GIF of 46 KB, its screen 1 by 1 and its frame 8,192 by 8,192,
+            // was counted one pixel, decoded to 257 MB and uploaded whole for a 10 px drawing). A codec may give less
+            // (an icon's other image, a GIF's frame smaller than its screen).
+            let (dw, dh) = super::declared(bytes)?;
             let (mut fw, mut fh) = (0u32, 0u32);
-            if method::<GetSize>(frame.0, 3)(frame.0, &mut fw, &mut fh) < 0 || !super::allowed(fw, fh) {
+            if method::<GetSize>(frame.0, 3)(frame.0, &mut fw, &mut fh) < 0 || !super::allowed(fw, fh) || fw > dw || fh > dh {
                 return None;
             }
             let mut converter = std::ptr::null_mut();
@@ -348,7 +384,7 @@ mod platform {
             }
             // IWICBitmapSource::GetSize (3), CopyPixels (7).
             let (mut w, mut h) = (0u32, 0u32);
-            if method::<GetSize>(converter.0, 3)(converter.0, &mut w, &mut h) < 0 || !super::allowed(w, h) {
+            if method::<GetSize>(converter.0, 3)(converter.0, &mut w, &mut h) < 0 || (w, h) != (fw, fh) {
                 return None;
             }
             let stride = w.checked_mul(4)?;
@@ -581,6 +617,12 @@ mod tests {
         assert_eq!(format(&bmp(2, 1, &[0; 8])), Some(Format::Bmp));
         assert_eq!(format(b"RIFF\x1a\0\0\0WEBPVP8L"), Some(Format::WebP));
         assert_eq!(format(&ico(&png())), Some(Format::Ico));
+        // A BMP is its two letters and an information header of a known length: text that starts with them is none.
+        assert_eq!(format(b"BM is how this plain text begins, nothing more"), None);
+        let mut odd = bmp(2, 1, &[0; 8]);
+        odd[14..18].copy_from_slice(&41u32.to_le_bytes());
+        assert_eq!(format(&odd), None, "an information header of 41 bytes");
+        assert!(decode(&odd).is_none() && size(&odd).is_none());
         // A file of one format's signature is given to that format's decoder only: a BMP's bytes after a PNG's
         // signature are no PNG, whatever another codec would make of what follows.
         let mut masked = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01".to_vec();
@@ -608,6 +650,47 @@ mod tests {
         assert_eq!(declared(&webp(b"ALPH\x10\0\0\0")), None);
         assert!(!allowed(16_384, 16_384));
         assert!(size(&webp(b"VP8X\x0a\0\0\0\0\0\0\0\xff\x3f\0\xff\x3f\0")).is_none(), "a WebP canvas of 16,384 by 16,384");
+    }
+
+    /// A size is read from a file's head (`size_of_head`): an icon's first image past the head asked where it is, a
+    /// JPEG's frame header past it found in the whole file, nothing else asked for; a length past MAX_BYTES refused.
+    #[test]
+    fn a_size_is_read_from_a_files_head() {
+        let mut asked: Vec<(u64, usize)> = Vec::new();
+        let whole = png();
+        let mut none = |at: u64, count: usize| -> Option<Vec<u8>> {
+            asked.push((at, count));
+            None
+        };
+        assert_eq!(size_of_head(&whole[..40], 31 << 20, &mut none), Some((2, 1)), "a PNG's first 40 bytes of 31 MB");
+        assert_eq!(size_of_head(&whole[..40], MAX_BYTES as u64 + 1, &mut none), None, "a file past MAX_BYTES");
+        assert_eq!(size_of_head(&[], 0, &mut none), None);
+        assert_eq!(size_of_head(&tiff(), 111, &mut none), None);
+        assert!(asked.is_empty(), "nothing more asked of the file: {asked:?}");
+        // An icon whose image is at 100,000: its header asked there, 32 bytes.
+        let image = png_declaring(300, 200);
+        let mut far = ico(&image)[..22].to_vec();
+        far[18..22].copy_from_slice(&100_000u32.to_le_bytes());
+        let mut parts: Vec<(u64, usize)> = Vec::new();
+        let size = size_of_head(&far, 100_000 + image.len() as u64, &mut |at, count| {
+            parts.push((at, count));
+            Some(image[..count.min(image.len())].to_vec())
+        });
+        assert_eq!((size, parts), (Some((300, 200)), vec![(100_000, 32)]));
+        assert_eq!(size_of_head(&far, 50_000, &mut |_, _| panic!("an image past the file's end is not read")), None);
+        // A JPEG whose frame header comes after metadata longer than the head: the whole file asked, once.
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF];
+        jpeg.resize(6 + 0xFFFD, 0);
+        jpeg.extend_from_slice(&jpeg_declaring(640, 480)[2..]);
+        let mut reads = 0;
+        let size = size_of_head(&jpeg[..HEAD_BYTES], jpeg.len() as u64, &mut |at, count| {
+            reads += 1;
+            assert_eq!((at, count), (0, jpeg.len()));
+            Some(jpeg.clone())
+        });
+        assert_eq!((size, reads), (Some((640, 480)), 1));
+        // A size past the bounds is refused from the head as from the file.
+        assert_eq!(size_of_head(&png_declaring(16_384, 16_384), 100, &mut |_, _| None), None);
     }
 
     /// A BMP and an icon are decoded, each by the system's decoder of its own format (found by the container's name).

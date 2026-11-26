@@ -387,14 +387,15 @@ fn large_images_drawn_small_are_decoded_off_the_frame_and_uploaded_small() {
     let (longest, count) = frames(&mut view, &mut host);
     eprintln!("12 images of {side} px drawn at 10 px: {count} frames in {:?}, the longest {longest:?}", started.elapsed());
     assert_eq!(host.uploads.len(), 12, "{:?}", host.uploads);
-    assert!(host.uploads.iter().all(|u| (u.1, u.2) == (10, 10)), "each at the size it is drawn: {:?}", host.uploads);
-    assert_eq!(host.images.raster_texture_pixels, 12 * 100);
+    // (Drawn at 10 px: uploaded at the first step of widths, 64 px, not at its own 16 M pixels.)
+    assert!(host.uploads.iter().all(|u| (u.1, u.2) == (64, 64)), "each at the step over the size it is drawn: {:?}", host.uploads);
+    assert_eq!(host.images.raster_texture_pixels, 12 * 64 * 64);
     assert_eq!(host.images.raster_decoded_pixels, 12 * u64::from(side) * u64::from(side), "each decoded once");
     assert!(count > 3, "decoded over frames, not in one");
     assert!(!view.media_loading(), "at rest once they are all drawn");
-    if !cfg!(debug_assertions) {
-        assert!(longest.as_millis() < 100, "a frame waited for a decode: {longest:?}");
-    }
+    // (No bound on a frame's time here: on a machine other sessions load it fails without a fault. What a frame must
+    // not do is counted instead: `the_file_system_is_asked_once_an_address`, and no decode but by a worker, above.)
+    let _ = longest;
     // A header past the bound (the audit's 16,384 px): no size, never decoded, nothing uploaded.
     let (other, mut view, mut host) = site_of("bomb", &[("bomb.png", large_png(16_384))], "<img src=bomb.png width=10 height=10>");
     let (_, _) = frames(&mut view, &mut host);
@@ -472,4 +473,274 @@ fn another_format_under_a_png_name_and_a_bundles_data_url_are_not_decoded() {
     assert_eq!((uploads, bundle.raster_decoded_pixels, bundle.pending_count()), (0, 0, 0));
     assert!(host.images.has(&data), "a site's page shows it");
     std::fs::remove_dir_all(&base).ok();
+}
+
+/// É1 of the check of 61935a0: the thread that paints asked the file system where an image is at every draw (two
+/// canonicalize: 0.3 ms; one file named 10,000 times took 5.3 s a frame, for ever). An address is looked for once:
+/// 10,000 draws of an image, uploaded or not, and of one that is not the site's, ask the file system twice in all.
+#[test]
+fn the_file_system_is_asked_once_an_address() {
+    if !windows() {
+        return;
+    }
+    let (base, mut view, mut host) = site_of("asked-once", &[("a.png", png([200, 30, 30, 255]))], "<img src=a.png width=40 height=40>");
+    frames(&mut view, &mut host);
+    assert_eq!(host.uploads.len(), 1);
+    let inside = base.join("a.png").to_string_lossy().into_owned();
+    let outside = base.join("..").join("elsewhere.png").to_string_lossy().into_owned();
+    let before = host.images.address_checks.get();
+    let mut uploads = 0;
+    for _ in 0..10_000 {
+        assert!(host.images.image(&inside, None, (40.0, 40.0), &mut |_, _, _, _| { uploads += 1; 1 }).is_some());
+        assert!(host.images.image(&outside, None, (40.0, 40.0), &mut |_, _, _, _| { uploads += 1; 1 }).is_none());
+        assert!(host.images.has(&inside) && !host.images.has(&outside));
+        assert_eq!(host.images.size(&inside), Some((2, 2)));
+    }
+    assert_eq!(uploads, 0, "uploaded once, before");
+    assert!(host.images.address_checks.get() - before <= 1, "{} checks for 40,000 questions", host.images.address_checks.get() - before);
+    // The whole page too: a hundred frames more ask nothing.
+    let at = host.images.address_checks.get();
+    let mut list = DrawList::new();
+    for _ in 0..100 {
+        list.clear();
+        view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+    }
+    assert_eq!(host.images.address_checks.get(), at);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// A GIF: `screen` its logical screen's side, `frame` its only image's (both square), one colour, its pixels' data
+/// whatever (`data`: the LZW blocks).
+fn gif(screen: u16, frame: u16, data: &[u8]) -> Vec<u8> {
+    let mut g = b"GIF89a".to_vec();
+    g.extend_from_slice(&screen.to_le_bytes());
+    g.extend_from_slice(&screen.to_le_bytes());
+    g.extend_from_slice(&[0x80, 0, 0, 0xFF, 0xFF, 0xFF, 0, 0, 0]);
+    g.extend_from_slice(&[0x2C, 0, 0, 0, 0]);
+    g.extend_from_slice(&frame.to_le_bytes());
+    g.extend_from_slice(&frame.to_le_bytes());
+    g.push(0);
+    g.extend_from_slice(data);
+    g.push(0x3B);
+    g
+}
+
+/// N1: a codec's frame larger than the header said is not decoded (a GIF of 46 KB, its screen 1 by 1 and its frame
+/// 8,192 by 8,192, was counted one pixel, decoded to 257 MB and uploaded whole for a 10 px drawing): nothing is
+/// uploaded for it, and the page's other images are shown. One whose frame is its screen's size, or smaller, is shown.
+#[test]
+fn a_frame_larger_than_its_header_is_not_decoded() {
+    if !windows() {
+        return;
+    }
+    // One pixel of index 0 (clear, 0, end); two by two of it (clear, 0, 0, 0, 0, end: the codes stay 3 bits).
+    let one = [2u8, 2, 0x44, 0x01, 0];
+    let four = [2u8, 3, 0x04, 0x00, 0x05, 0];
+    let files = [("big.gif", gif(1, 2, &four)), ("same.gif", gif(2, 2, &four)), ("small.gif", gif(2, 1, &one)), ("a.png", png([200, 30, 30, 255]))];
+    let body = "<img src=big.gif width=10 height=10><img src=same.gif width=10 height=10><img src=small.gif width=10 height=10><img src=a.png width=10 height=10>";
+    let (base, mut view, mut host) = site_of("frame", &files, body);
+    frames(&mut view, &mut host);
+    let names: Vec<&str> = host.uploads.iter().map(|u| u.0.rsplit(['\\', '/']).next().unwrap()).collect();
+    assert!(!names.iter().any(|n| n.starts_with("big.gif")), "a frame of 2 by 2 on a screen of 1 by 1: {names:?}");
+    assert!(names.iter().any(|n| n.starts_with("a.png")), "the page's other images are shown: {names:?}");
+    assert!(names.iter().any(|n| n.starts_with("same.gif")), "a frame the size of its screen is shown: {names:?}");
+    assert!(host.uploads.iter().all(|u| u.1 <= 2 && u.2 <= 2), "{:?}", host.uploads);
+    assert!(host.images.raster_texture_pixels <= 4 + 4 + 4, "{}", host.images.raster_texture_pixels);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// N2: a large image drawn at another size (a window resized) gives back the texture of the size it is drawn at no
+/// more, and its pixels to the page's budget (a photo in `width: 100%` kept a texture a window width: at the 99th it
+/// was shown no more, 267 MB kept). And it asks for a few sizes, by steps, not for one a pixel.
+#[test]
+fn a_large_image_resized_gives_back_the_sizes_it_is_drawn_at_no_more() {
+    if !windows() {
+        return;
+    }
+    let side: u32 = 2304;
+    let dir = std::env::temp_dir().join(format!("lilyframe-site-images-resized-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("big.png"), large_png(side)).unwrap();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    let address = dir.join("big.png").to_string_lossy().into_owned();
+    let mut uploads: Vec<(u32, u32)> = Vec::new();
+    let mut dropped: Vec<u32> = Vec::new();
+    let started = std::time::Instant::now();
+    // Drawn at 300 widths, 2 px apart, each until it is shown.
+    for step in 0..300u32 {
+        let width = 200.0 + 2.0 * step as f32;
+        loop {
+            let shown = store.image(&address, None, (width, width), &mut |_, w, h, _| {
+                uploads.push((w, h));
+                uploads.len() as u32
+            });
+            dropped.extend(store.take_dropped());
+            if shown.is_some() {
+                break;
+            }
+            assert!(store.pending(&address), "at {width} px: neither shown nor coming ({} uploads, {} decoded)", uploads.len(), store.raster_decoded_pixels);
+            assert!(started.elapsed().as_secs() < 240);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    // 200 to 798 px by steps of 64: ten sizes or so, not 300.
+    assert!((8..=12).contains(&uploads.len()), "{} sizes uploaded: {uploads:?}", uploads.len());
+    assert!(uploads.iter().all(|u| u.0 % 64 == 0 && u.0 == u.1), "{uploads:?}");
+    // All but the one drawn now given back, each once; the budget holds that one only.
+    assert_eq!(dropped.len(), uploads.len() - 1, "{dropped:?}");
+    let mut once = dropped.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), dropped.len());
+    assert!(!dropped.contains(&(uploads.len() as u32)), "the texture drawn now is kept");
+    let last = uploads.last().unwrap();
+    assert_eq!(store.raster_texture_pixels, u64::from(last.0) * u64::from(last.1));
+    assert_eq!(store.raster_decoded_pixels, uploads.len() as u64 * u64::from(side) * u64::from(side), "one decode a size");
+    // Two sizes of it drawn at every frame (two elements) keep both.
+    let mut two = ImageStore::new(Default::default());
+    two.set_site(Some(dir.to_string_lossy().into_owned()));
+    let (mut made, mut gone) = (0u32, 0usize);
+    for _ in 0..4000 {
+        let mut shown = 0;
+        for width in [100.0f32, 500.0] {
+            shown += usize::from(two.image(&address, None, (width, width), &mut |_, _, _, _| { made += 1; made }).is_some());
+            gone += two.take_dropped().len();
+        }
+        if shown == 2 && two.pending_count() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    for _ in 0..50 {
+        for width in [100.0f32, 500.0] {
+            assert!(two.image(&address, None, (width, width), &mut |_, _, _, _| { made += 1; made }).is_some());
+            gone += two.take_dropped().len();
+        }
+    }
+    assert!(made <= 3 && gone <= 1, "{made} uploads, {gone} given back: both sizes kept once settled");
+    assert_eq!(two.raster_texture_pixels, 128 * 128 + 512 * 512);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// N3 and the bounds of what is drawn: a file's size is read from its head, not the file (a 31 MB file with a PNG's
+/// header: its size known without its megabytes; an icon's first image past the head, read where it is); a large image
+/// drawn at no size, larger than it is, or at less than a pixel is uploaded within NATURAL_TEXTURE_PIXELS, a step or a
+/// pixel's worth, never at its own size.
+#[test]
+fn a_size_is_read_from_the_head_and_a_large_image_is_never_uploaded_whole() {
+    if !windows() {
+        return;
+    }
+    use lilyframe_host::images::NATURAL_TEXTURE_PIXELS;
+    let dir = std::env::temp_dir().join(format!("lilyframe-site-images-head-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A PNG's header, then 31 MB the size never reads (its length set, not written).
+    let long = dir.join("long.png");
+    std::fs::write(&long, &png([1, 2, 3, 255])[..64]).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&long).unwrap().set_len(31 << 20).unwrap();
+    // An icon whose only image, a PNG of 2 by 2, starts 100 KB into the file.
+    let image = png([9, 9, 9, 255]);
+    let mut ico = vec![0u8, 0, 1, 0, 1, 0, 2, 2, 0, 0, 1, 0, 32, 0];
+    ico.extend_from_slice(&(image.len() as u32).to_le_bytes());
+    ico.extend_from_slice(&100_000u32.to_le_bytes());
+    ico.resize(100_000, 0);
+    ico.extend_from_slice(&image);
+    std::fs::write(dir.join("far.ico"), &ico).unwrap();
+    std::fs::write(dir.join("big.png"), large_png(2304)).unwrap();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let started = std::time::Instant::now();
+    assert_eq!(store.size(&at("long.png")), Some((2, 2)));
+    assert_eq!(store.size(&at("far.ico")), Some((2, 2)), "its first image's header, read where it is");
+    assert_eq!(store.size(&at("big.png")), Some((2304, 2304)));
+    eprintln!("three sizes read in {:?}", started.elapsed());
+    // The large one at no size, larger than it is, at less than a pixel.
+    for (shown, most) in [((0.0f32, 0.0f32), NATURAL_TEXTURE_PIXELS), ((5000.0, 5000.0), NATURAL_TEXTURE_PIXELS), ((0.4, 0.4), 64 * 64)] {
+        let mut fresh = ImageStore::new(Default::default());
+        fresh.set_site(Some(dir.to_string_lossy().into_owned()));
+        let mut uploaded = None;
+        for _ in 0..60_000 {
+            if fresh.image(&at("big.png"), None, shown, &mut |_, w, h, _| { uploaded = Some((w, h)); 1 }).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let (w, h) = uploaded.unwrap_or_else(|| panic!("never uploaded at {shown:?}"));
+        assert!(u64::from(w) * u64::from(h) <= most && w < 2304, "drawn at {shown:?}: uploaded {w} by {h}");
+        assert_eq!(fresh.raster_texture_pixels, u64::from(w) * u64::from(h));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The workers: two decodes at most at once in the process, the others waiting and said to be coming (a capture waits
+/// for them); a decode slower than the store waits for is given up, the image shown no more and not asked again.
+#[test]
+fn two_decodes_at_once_the_others_wait_and_a_slow_one_is_given_up() {
+    if !windows() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-site-images-workers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let names: Vec<String> = (0..6).map(|k| format!("w{k}.png")).collect();
+    for name in &names {
+        std::fs::write(dir.join(name), large_png(2304)).unwrap();
+    }
+    let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    let mut shown = vec![false; names.len()];
+    let (mut most, mut waited) = (0usize, 0usize);
+    let started = std::time::Instant::now();
+    while shown.iter().any(|s| !s) {
+        for (k, name) in names.iter().enumerate() {
+            if !shown[k] {
+                shown[k] = store.image(&at(name), None, (10.0, 10.0), &mut |_, _, _, _| 1).is_some();
+                // Not shown yet: coming, whether a worker has it or it waits for one.
+                assert!(shown[k] || store.pending(&at(name)), "{name}: neither shown nor coming");
+            }
+        }
+        let running = ImageStore::decodes_running();
+        most = most.max(running);
+        waited = waited.max(store.pending_count().saturating_sub(running));
+        assert!(running <= lilyframe_host::images::DECODES_AT_ONCE, "{running} decodes at once");
+        assert!(started.elapsed().as_secs() < 240);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(most, lilyframe_host::images::DECODES_AT_ONCE, "both places taken at some time");
+    assert!(waited >= 1, "some waited for a place");
+    // A decode the store waits no time for: given up at the next draw, not waited for, not asked again.
+    let mut hasty = ImageStore::new(Default::default());
+    hasty.set_site(Some(dir.to_string_lossy().into_owned()));
+    hasty.decode_time = std::time::Duration::ZERO;
+    let mut uploads = 0;
+    // (It may wait for a place first, the file's other tests decoding too: drawn until a worker has had it for a
+    // moment, which is longer than this store waits.)
+    let started = std::time::Instant::now();
+    loop {
+        assert!(hasty.image(&at("w0.png"), None, (10.0, 10.0), &mut |_, _, _, _| { uploads += 1; 1 }).is_none(), "shown: its decode was waited for");
+        if !hasty.pending(&at("w0.png")) {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 120, "still coming");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let decoded = hasty.raster_decoded_pixels;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    for _ in 0..20 {
+        assert!(hasty.image(&at("w0.png"), None, (10.0, 10.0), &mut |_, _, _, _| { uploads += 1; 1 }).is_none());
+    }
+    assert_eq!((uploads, hasty.raster_decoded_pixels, hasty.pending_count()), (0, decoded, 0), "not asked again");
+    // (Its worker ends on its own and gives its place back.)
+    for _ in 0..5000 {
+        if ImageStore::decodes_running() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

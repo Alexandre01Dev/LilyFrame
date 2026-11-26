@@ -477,6 +477,45 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
 /// The largest image file read.
 pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
+/// The first `count` bytes of an image and its whole length: enough to read its header without reading the file (a
+/// data: URL is its bytes already: all of them). None for a file that is not there or past `MAX_IMAGE_BYTES`.
+pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
+    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+        let bytes = read_image(address)?;
+        let length = bytes.len() as u64;
+        return Some((bytes, length));
+    }
+    use std::io::Read;
+    let file = std::fs::File::open(&*os_path(address)).ok()?;
+    let length = file.metadata().ok()?.len();
+    if length > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let mut head = Vec::new();
+    file.take(count as u64).read_to_end(&mut head).ok()?;
+    Some((head, length))
+}
+
+/// `count` bytes of an image from `at` (fewer at its end), `MAX_IMAGE_BYTES` at most: a part of it `read_image_head` did
+/// not give.
+pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> {
+    let count = count.min(MAX_IMAGE_BYTES as usize);
+    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+        let bytes = read_image(address)?;
+        let from = usize::try_from(at).ok().filter(|&f| f <= bytes.len())?;
+        return Some(bytes[from..bytes.len().min(from.saturating_add(count))].to_vec());
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(&*os_path(address)).ok()?;
+    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    file.seek(SeekFrom::Start(at)).ok()?;
+    let mut part = Vec::new();
+    file.take(count as u64).read_to_end(&mut part).ok()?;
+    Some(part)
+}
+
 /// An image's natural size: a PNG's, GIF's, JPEG's, WebP's or SVG's.
 pub fn image_size(address: &str) -> Option<(f64, f64)> {
     let data = read_image(address)?;
