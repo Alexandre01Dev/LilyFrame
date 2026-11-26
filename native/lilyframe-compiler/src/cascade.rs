@@ -2092,6 +2092,9 @@ mod tests {
         for bad in ["(width < calc(1rem * ))", "(width < calc(10px + 5%))", "(width < calc(3))", "(width < calc(1furlong * 2))", "(width < calc(1px / 0))"] {
             assert_eq!(at(1000.0).evaluate(bad), Some(false), "{bad}");
         }
+        // (A unit that is none is not a pixel: the query that would be true with it taken for one is false.)
+        assert_eq!(at(1000.0).evaluate("(width > calc(1furlong * 2))"), Some(false));
+        assert_eq!(at(1000.0).evaluate("(min-width: calc(1furlong * 2))"), Some(false));
         let deep = format!("(width < calc({}1px{}))", "(".repeat(100_000), ")".repeat(100_000));
         assert_eq!(at(1000.0).evaluate(&deep), Some(false), "nested past any bound: false, no overflow");
     }
