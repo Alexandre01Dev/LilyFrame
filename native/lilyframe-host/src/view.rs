@@ -3205,7 +3205,14 @@ impl View {
         // it: at twice its size when the engine draws text corrected, three times otherwise.
         let turned = list.has_matrix();
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
-        let baseline = if turned { self.bounds.y + c.baseline + dy + field_dy } else { round(self.bounds.y + c.baseline + dy) + field_dy };
+        // On a whole pixel, a half rounded up as Chromium rounds it: a label centred in a box of an odd height has its
+        // baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
+        // Edge's (seen by superposing: 12.5 was 12, Edge's 13; 30.5 was 30, Edge's 31).
+        let baseline = if turned {
+            self.bounds.y + c.baseline + dy + field_dy
+        } else {
+            crate::draw::round_half_up(self.bounds.y + c.baseline + dy) + field_dy
+        };
         let rgba = if mask { 0xFFFF_FFFF } else { self.doc.text_rgba(c) };
         if !mask && rgba & 0xFF == 1 && self.clip_text_only(owner) {
             return;
