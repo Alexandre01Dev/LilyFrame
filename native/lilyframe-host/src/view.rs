@@ -97,6 +97,12 @@ pub trait Host: Textures {
     fn cut_shapes(&self) -> bool {
         false
     }
+    /// Whether the renderer cuts a clip's rounded corners off what it draws through it (`DrawList::clip_rounds`; the
+    /// engine's `engine_ui_shader_rounded_clip`): `overflow: hidden` on a box with rounded corners then needs no mask layer
+    /// and no target of its own. None by default: masked.
+    fn round_clips(&self) -> bool {
+        false
+    }
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
     /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
     /// (a host may upload it no larger). Its width and height are always its natural ones. `None` when it is not there.
@@ -2164,6 +2170,7 @@ impl View {
         self.shadow_textures.begin_frame(host);
         list.round_shapes = host.round_shapes();
         list.cut_shapes = list.round_shapes && host.cut_shapes();
+        list.round_clips = host.round_clips();
         list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
