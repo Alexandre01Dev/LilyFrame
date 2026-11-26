@@ -3785,6 +3785,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 area[axis] = (from, (to - from).max(0.0));
             }
         }
+        // A grid that only keeps its absolute boxes because it is a frame root is not their containing block: at its
+        // static position (both insets automatic), such a box is aligned in the grid's content box, not in the area
+        // its lines name (as Blink: grid_layout_algorithm.cc `PlaceOutOfFlowItems` @158.0.8127.100, the area only
+        // when the grid is the absolute container, else the border, scrollbar and padding offset and the content
+        // size; WPT css-grid `abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-003`).
+        let grid_style = self.style(frame.node);
+        if grid_style.position == Position::Static
+            && frame.node != self.root
+            && !self.source.contains_positioned(self.source_of(frame.node))
+        {
+            let inset = child_style.inset;
+            for (axis, (start, end), (before, after)) in [
+                (0, (inset.left, inset.right), (padding.left, padding.right)),
+                (1, (inset.top, inset.bottom), (padding.top, padding.bottom)),
+            ] {
+                if start.is_auto() && end.is_auto() {
+                    area[axis] = (before, (padding_box[axis] - before - after).max(0.0));
+                }
+            }
+        }
         area
     }
 
