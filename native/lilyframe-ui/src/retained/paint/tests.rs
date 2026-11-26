@@ -9263,6 +9263,134 @@ fn an_orthogonal_grid_item_s_column_follows_its_rows() {
     }
 }
 
+/// An empty subgrid's padding in a subgrid whose gap is narrower than its parent's: half the difference comes off it
+/// (CSS Grid 2 §9; Edge 158, WPT css-grid
+/// `grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-009`). Rows `auto auto`
+/// 20 apart, a row subgrid across both with 10 of top padding and a gap of 15, in its first row an empty row subgrid
+/// with 13 of padding: the first row is 13 + 10 - 2.5 = 20.5 high, the grid 40.5.
+#[test]
+fn a_nested_empty_subgrid_s_edges_take_the_gutter_difference() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 100.0, (0.0, 20.0), &[(grid_part::TEMPLATE_ROWS, "auto auto")]);
+    grid.layout.align_content = flex::AlignContent::FlexStart;
+    let mut inner = grid_container(&mut text, 0.0, (0.0, 15.0), &[(grid_part::TEMPLATE_ROWS, "subgrid")]);
+    inner.layout.width = Length::Auto;
+    inner.layout.align_self = Align::Auto;
+    inner.layout.box_sizing = BoxSizing::ContentBox;
+    inner.layout.padding.top = Length::Points(10.0);
+    (inner.layout.grid.row_start, inner.layout.grid.row_end) =
+        (GridLine::Auto, GridLine::Span { count: 2, named: false });
+    let mut leaf = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_ROWS, "subgrid")]);
+    leaf.layout.width = Length::Auto;
+    leaf.layout.align_self = Align::Auto;
+    leaf.layout.row_gap = Length::Auto;
+    leaf.layout.box_sizing = BoxSizing::ContentBox;
+    leaf.layout.padding.top = Length::Points(11.0);
+    leaf.layout.padding.bottom = Length::Points(2.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), inner), insert(Some(1), leaf)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[0].3, 40.5);
+    assert_eq!((rects[2].1, rects[2].3), (10.0, 13.0));
+}
+
+/// A subgrid's items on lines past its last row are placed where those lines put them, then clamped into it (Chromium's
+/// `GridPlacement::RunAutoPlacementAlgorithm`; Edge 158, WPT css-grid `subgrid/parent-repeat-auto-fit-002`): two items
+/// on rows 5 and 6 of a subgrid of two rows both end in its last row's first column, one over the other; two on row 5
+/// sit side by side.
+#[test]
+fn a_subgrid_s_items_are_clamped_after_they_are_placed() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line { number, named: false };
+    let span = GridLine::Span { count: 2, named: false };
+    for (second, x) in [(6, 0.0), (5, 20.0)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            40.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "20px 20px"), (grid_part::TEMPLATE_ROWS, "10px 10px")],
+        );
+        let mut subgrid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "subgrid"), (grid_part::TEMPLATE_ROWS, "subgrid")],
+        );
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::Auto;
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(1), span);
+        (subgrid.layout.grid.row_start, subgrid.layout.grid.row_end) = (line(1), span);
+        let item = |row| {
+            let mut item = grid_item(0.0, (GridLine::Auto, GridLine::Auto), (line(row), GridLine::Auto));
+            item.layout.height = Length::Auto;
+            item
+        };
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), subgrid), insert(Some(1), item(5)), insert(Some(1), item(second))],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2], (0.0, 10.0, 20.0, 10.0), "{second}");
+        assert_eq!(rects[3], (x, 10.0, 20.0, 10.0), "{second}");
+    }
+}
+
+/// A subgrid fills its area in its subgridded axis whatever its own size and limits there (CSS Grid 2 §9: it is always
+/// stretched; Edge 158, WPT css-grid `subgrid/subgrid-stretch`): in a 100 px row or column, a subgrid with a size of
+/// 50 or 150, a maximum of 50 or a minimum of 150 is 100.
+#[test]
+fn a_subgrid_fills_its_area_whatever_its_limits() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for rows in [true, false] {
+        for case in 0..4 {
+            let (mut document, _) = document();
+            let mut text = String::new();
+            let mut grid = grid_container(
+                &mut text,
+                100.0,
+                (0.0, 0.0),
+                &[(grid_part::TEMPLATE_COLUMNS, "100px"), (grid_part::TEMPLATE_ROWS, "100px")],
+            );
+            grid.layout.align_items = Align::FlexStart;
+            let part = if rows { grid_part::TEMPLATE_ROWS } else { grid_part::TEMPLATE_COLUMNS };
+            let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(part, "subgrid")]);
+            subgrid.layout.width = Length::Auto;
+            subgrid.layout.align_self = Align::Auto;
+            let (size, minimum, maximum) = if rows {
+                (&mut subgrid.layout.height, &mut subgrid.layout.min_height, &mut subgrid.layout.max_height)
+            } else {
+                (&mut subgrid.layout.width, &mut subgrid.layout.min_width, &mut subgrid.layout.max_width)
+            };
+            match case {
+                0 => *size = Length::Points(50.0),
+                1 => *size = Length::Points(150.0),
+                2 => *maximum = Length::Points(50.0),
+                _ => *minimum = Length::Points(150.0),
+            }
+            let ids = apply(
+                &mut document,
+                &[insert(None, grid), insert(Some(0), subgrid), insert(Some(1), grid_item(10.0, auto, auto))],
+                &text,
+            );
+            let rect = rects_of(&document, &ids)[1];
+            let filled = if rows { rect.3 } else { rect.2 };
+            assert_eq!(filled, 100.0, "rows {rows}, case {case}");
+        }
+    }
+}
+
 /// A block-level replaced box (measured content) with an automatic width takes its natural width, not its line
 /// (CSS 2.1 §10.3.4, as Edge 158 lays out WPT CSS2 `normal-flow/block-replaced-width-001`): 15 × 13 in a 192 wide
 /// block, its automatic margins centering it at 88.5.

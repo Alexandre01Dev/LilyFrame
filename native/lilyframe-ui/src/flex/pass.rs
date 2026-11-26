@@ -2146,6 +2146,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 extra_height,
             ));
         }
+        // A subgrid fills its area in its subgridded axes whatever its own sizes and limits (CSS Grid 2 §9: it is
+        // always stretched there; Chromium's `GridLayoutAlgorithm::CreateConstraintSpace` fixes those sizes).
+        if style.display == Display::Grid && (forced_width.is_some() || forced_height.is_some()) {
+            let subgridded = self.subgridded_axes(node);
+            if subgridded[0] && forced_width.is_some() {
+                width = forced_width.map(|value| value.max(extra_width));
+            }
+            if subgridded[1] && forced_height.is_some() {
+                height = forced_height.map(|value| value.max(extra_height));
+            }
+        }
         // A content keyword as the minimum or maximum height (`min-content`, `max-content`, `fit-content`): the block
         // size the box's content gives it, as an automatic height would (CSS Sizing 3 §3.2, as Edge 158 resolves CSS
         // WG issue 3973: `height: 0; min-height: max-content` is its content's height).

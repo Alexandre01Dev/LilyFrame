@@ -1444,6 +1444,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (child_base, child_count): (usize, usize),
         flow: (bool, bool),
     ) -> Result<(), PassError> {
+        let major = usize::from(!flow.0);
         let flow_base = self.ws.flow.len();
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
@@ -1506,6 +1507,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let (start, end) = *lines;
                 *lines = if automatic {
                     (start, start + (end - start).min(span))
+                } else if axis == major {
+                    // In the axis the items flow along, where its lines put it: an item locked to a line outside
+                    // the subgrid takes the first place of that line, and is clamped once all are placed (Chromium's
+                    // `GridPlacement::RunAutoPlacementAlgorithm` clamps after its steps 1 and 2; Edge 158, WPT
+                    // css-grid `subgrid/parent-repeat-auto-fit-002`: five items on five lines past a subgrid's last
+                    // row all end in its last row's first column).
+                    (start, end)
                 } else {
                     let start = start.clamp(0, span - 1);
                     (start, end.clamp(start + 1, span))
@@ -1549,6 +1557,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .grid_subgrids
             .iter()
             .any(|subgrid| subgrid.node == node)
+    }
+
+    /// The axes (columns, rows) `node` is a subgrid in for the parent grid placing or laying it out.
+    pub(super) fn subgridded_axes(&self, node: u32) -> [bool; 2] {
+        self.subgrid_of(node)
+            .map_or([false; 2], |context| [context.span[0] > 0, context.span[1] > 0])
     }
 
     /// The context `node`'s parent grid placed or lays it out in, when it is a subgrid there.
@@ -3435,6 +3449,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         // A subgrid's item: its subgrids' gap differences and edges as extra margins (CSS Grid 2 §9.3).
         Ok(match self.carried_of(&entry) {
+            // A nested subgrid's edge no item touches: its margin, border and padding are margins like its
+            // ancestors' gutter differences, a narrower gutter taking from them (CSS Grid 2 §9, subgrid item
+            // contribution; Edge 158, WPT css-grid `row-subgrid-extra-margin-009`: an empty subgrid with 13 of padding
+            // in a subgrid whose gap is 5 narrower and whose padding is 10 makes its row 20.5 high).
+            Some(carried) if entry.empty => {
+                let (before, after) = carried.extra[axis];
+                let (start, end) = carried.gutter[axis];
+                (value + start + end + before + after).max(0.0)
+            }
             Some(carried) => {
                 let (before, after) = carried.extra[axis];
                 let (start, end) = carried.gutter[axis];
