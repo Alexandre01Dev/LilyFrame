@@ -4462,3 +4462,489 @@ fn stretch_width_limits_fill_the_room_beside_a_float() {
     }
 }
 
+// ───────────────────────────── flex-line-count, safe alignment (document ABI 48) ─────────────────────────────
+
+fn rects(layout: &FlexLayout, ids: &[NodeId]) -> Vec<(f64, f64, f64, f64)> {
+    ids.iter()
+        .map(|&id| {
+            let rect = bounds(layout, id);
+            (rect.x, rect.y, rect.width, rect.height)
+        })
+        .collect()
+}
+
+/// A `flex-wrap: balance` row `width` wide with `flex-line-count: count`, its items `size` square and `gap` apart;
+/// returns the items' positions and the row's height.
+fn balanced_row(width: f64, count: u16, gap: f64, size: f64, items: usize) -> (Vec<(f64, f64)>, f64) {
+    let root = Style {
+        wrap: FlexWrap::Balance,
+        flex_line_count: count,
+        row_gap: p(gap),
+        column_gap: p(gap),
+        width: p(width),
+        height: Length::Auto,
+        ..Style::default()
+    };
+    let (layout, ids) = flex(root, &vec![leaf(size, size, Style::default()); items]);
+    let places = ids
+        .iter()
+        .map(|&id| (bounds(&layout, id).x, bounds(&layout, id).y))
+        .collect();
+    (places, bounds(&layout, NodeId::ROOT).height)
+}
+
+/// `flex-line-count` (CSS Flexbox 2) gives a `flex-wrap: balance` container more lines than its room makes, as Edge
+/// 158 lays out WPT css-flexbox `balance/balance-min-line-count-001`, `-003`, `-005` and `balance-start-bias-003`
+/// (the boxes of the bench's report, from the container's content box): nine 20 px items 20 apart in 984 with a count
+/// of 4 make lines of 3, 2, 2 and 2 (140 high); with 6, lines of 2, 2, 2, 1, 1 and 1 (no room makes six: the items
+/// that end a line exactly move down from the last); seven 25 px items 10 apart in 100 with 5 make 2, 2, 1, 1 and 1;
+/// four 100 x 25 items in 200 with 4 make four lines.
+#[test]
+fn flex_line_count_makes_a_balanced_container_s_fewest_lines() {
+    let lines = |counts: &[usize], step: f64| {
+        let mut out = Vec::new();
+        for (line, &count) in counts.iter().enumerate() {
+            for at in 0..count {
+                out.push((at as f64 * step, line as f64 * step));
+            }
+        }
+        out
+    };
+    let (places, height) = balanced_row(984.0, 4, 20.0, 20.0, 9);
+    assert_eq!(places, lines(&[3, 2, 2, 2], 40.0));
+    assert_eq!(height, 140.0);
+    let (places, height) = balanced_row(984.0, 6, 20.0, 20.0, 9);
+    assert_eq!(places, lines(&[2, 2, 2, 1, 1, 1], 40.0));
+    assert_eq!(height, 220.0);
+    let (places, height) = balanced_row(100.0, 5, 10.0, 25.0, 7);
+    assert_eq!(places, lines(&[2, 2, 1, 1, 1], 35.0));
+    assert_eq!(height, 165.0);
+    // The count means nothing past the items there are, nor under another `flex-wrap`.
+    let (places, _) = balanced_row(984.0, 600, 20.0, 20.0, 3);
+    assert_eq!(places, lines(&[1, 1, 1], 40.0));
+    let root = Style {
+        wrap: FlexWrap::Balance,
+        flex_line_count: 4,
+        width: p(200.0),
+        height: Length::Auto,
+        ..Style::default()
+    };
+    let (layout, ids) = flex(root, &[leaf(100.0, 25.0, Style::default()); 4]);
+    let ys: Vec<f64> = ids.iter().map(|&id| bounds(&layout, id).y).collect();
+    assert_eq!(ys, [0.0, 25.0, 50.0, 75.0]);
+    assert_eq!(bounds(&layout, NodeId::ROOT).height, 100.0);
+    let wrapping = Style {
+        wrap: FlexWrap::Wrap,
+        ..root
+    };
+    let (layout, ids) = flex(wrapping, &[leaf(100.0, 25.0, Style::default()); 4]);
+    let ys: Vec<f64> = ids.iter().map(|&id| bounds(&layout, id).y).collect();
+    assert_eq!(ys, [0.0, 0.0, 25.0, 25.0]);
+}
+
+/// The max-content size of a balanced container under `flex-line-count` is its longest line's, the lines broken in
+/// no room at all, as Edge 158 sizes WPT css-flexbox `balance/balance-line-count-intrinsic-001`, `-003`, `-005` and
+/// `-006` (`inline-flex`, here an item of a row that does not stretch it, and a child of a column sized by its
+/// content): three 40 wide items 20 apart in two lines make a row 100 wide (not 160), its lines stretched to 40 in
+/// 100; 100, 30 and 30 make 100 (100, then 30 + 20 + 30); a column of three 40 x 40 items is 100 x 100, the third
+/// item in the second column; one of items 100, 30 and 30 high is 100 x 100.
+#[test]
+fn a_balanced_container_s_max_content_size_is_its_longest_line_s() {
+    let outer = Style {
+        align_items: Align::FlexStart,
+        ..container(984.0, 300.0)
+    };
+    let balanced = Style {
+        wrap: FlexWrap::Balance,
+        flex_line_count: 2,
+        row_gap: p(20.0),
+        column_gap: p(20.0),
+        width: Length::Auto,
+        ..Style::default()
+    };
+    for (widths, expected) in [
+        (
+            [40.0, 40.0, 40.0],
+            [(0.0, 0.0, 40.0, 40.0), (60.0, 0.0, 40.0, 40.0), (0.0, 60.0, 40.0, 40.0)],
+        ),
+        (
+            [100.0, 30.0, 30.0],
+            [(0.0, 0.0, 100.0, 40.0), (0.0, 60.0, 30.0, 40.0), (50.0, 60.0, 30.0, 40.0)],
+        ),
+    ] {
+        let tall = Style {
+            height: p(100.0),
+            ..balanced
+        };
+        let item = |width: f64| Style {
+            width: p(width),
+            ..Style::default()
+        };
+        // As a flex item.
+        let mut tree = FlexTree::new(outer);
+        let row = tree.add(NodeId::ROOT, tall).unwrap();
+        let ids: Vec<NodeId> = widths
+            .iter()
+            .map(|&width| tree.add(row, item(width)).unwrap())
+            .collect();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(rects(&layout, &[row]), [(0.0, 0.0, 100.0, 100.0)], "{widths:?}");
+        assert_eq!(rects(&layout, &ids), expected, "{widths:?}");
+        // Inside a column sized by its content, which asks the row its max-content width.
+        let mut tree = FlexTree::new(outer);
+        let column = Style {
+            direction: FlexDirection::Column,
+            width: Length::Auto,
+            ..Style::default()
+        };
+        let column = tree.add(NodeId::ROOT, column).unwrap();
+        let row = tree.add(column, tall).unwrap();
+        let ids: Vec<NodeId> = widths
+            .iter()
+            .map(|&width| tree.add(row, item(width)).unwrap())
+            .collect();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(
+            rects(&layout, &[column, row]),
+            [(0.0, 0.0, 100.0, 100.0); 2],
+            "{widths:?}"
+        );
+        assert_eq!(rects(&layout, &ids), expected, "{widths:?}");
+    }
+    for (heights, expected) in [
+        (
+            [40.0, 40.0, 40.0],
+            [(0.0, 0.0, 40.0, 40.0), (0.0, 60.0, 40.0, 40.0), (60.0, 0.0, 40.0, 40.0)],
+        ),
+        (
+            [100.0, 30.0, 30.0],
+            [(0.0, 0.0, 40.0, 100.0), (60.0, 0.0, 40.0, 30.0), (60.0, 50.0, 40.0, 30.0)],
+        ),
+    ] {
+        let mut tree = FlexTree::new(outer);
+        let column = Style {
+            direction: FlexDirection::Column,
+            height: Length::Auto,
+            ..balanced
+        };
+        let column = tree.add(NodeId::ROOT, column).unwrap();
+        let ids: Vec<NodeId> = heights
+            .iter()
+            .map(|&height| tree.add(column, leaf(40.0, height, Style::default())).unwrap())
+            .collect();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(rects(&layout, &[column]), [(0.0, 0.0, 100.0, 100.0)], "{heights:?}");
+        assert_eq!(rects(&layout, &ids), expected, "{heights:?}");
+    }
+}
+
+/// Under `flex-line-count: n`, the items are measured in the cross-axis room n lines and their gaps leave each,
+/// their percentages still referring to the container (Chromium 158, `FlexLayoutAlgorithm::BuildSpaceForLayout`).
+/// Edge 158, WPT css-flexbox `balance/balance-available-size-001`: in a 220 wide column with two lines 20 apart, items
+/// whose content is two 100 wide boxes fit in 100 and wrap, the third item in the second column at 120 (here the
+/// content is measured text of 100 at least and 200 at most in 20 px lines, where the page has 50 px boxes: 40 high
+/// items, a column of 40 + 20 + 40). `balance/balance-percentage-size-001` and `-002`: `width: 60%` items with
+/// `aspect-ratio: 1` in a 100 wide column are 60 wide (not 60% of 40), two a column, the second column at 80; in a
+/// 220 x 100 row, `height: 60%` ones are 60 high, the third on the second line at 80.
+#[test]
+fn a_balanced_container_s_items_are_measured_in_a_line_s_share_of_the_cross_size() {
+    let balanced = Style {
+        wrap: FlexWrap::Balance,
+        flex_line_count: 2,
+        row_gap: p(20.0),
+        column_gap: p(20.0),
+        ..Style::default()
+    };
+    let mut measurer = IntrinsicMeasurer::default();
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(220.0),
+        height: Length::Auto,
+        ..balanced
+    });
+    let ids: Vec<NodeId> = (0..3)
+        .map(|_| measurer.add(&mut tree, NodeId::ROOT, Style::default(), 100.0, 200.0))
+        .collect();
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    assert_eq!(
+        rects(&layout, &ids),
+        [(0.0, 0.0, 100.0, 40.0), (0.0, 60.0, 100.0, 40.0), (120.0, 0.0, 100.0, 40.0)]
+    );
+    assert_eq!(bounds(&layout, NodeId::ROOT).height, 100.0);
+
+    let square = Style {
+        aspect_ratio: Some(1.0),
+        shrink: 0.0,
+        ..Style::default()
+    };
+    let root = Style {
+        direction: FlexDirection::Column,
+        width: p(100.0),
+        height: Length::Auto,
+        ..balanced
+    };
+    let item = Style {
+        width: Length::Percent(60.0),
+        height: Length::Auto,
+        ..square
+    };
+    let (layout, ids) = flex(root, &[item; 4]);
+    assert_eq!(
+        rects(&layout, &ids),
+        [
+            (0.0, 0.0, 60.0, 60.0),
+            (0.0, 80.0, 60.0, 60.0),
+            (80.0, 0.0, 60.0, 60.0),
+            (80.0, 80.0, 60.0, 60.0)
+        ]
+    );
+    assert_eq!(bounds(&layout, NodeId::ROOT).height, 140.0);
+    let root = Style {
+        width: p(220.0),
+        height: p(100.0),
+        ..balanced
+    };
+    let item = Style {
+        width: Length::Auto,
+        height: Length::Percent(60.0),
+        ..square
+    };
+    let (layout, ids) = flex(root, &[item; 3]);
+    assert_eq!(
+        rects(&layout, &ids),
+        [(0.0, 0.0, 60.0, 60.0), (80.0, 0.0, 60.0, 60.0), (0.0, 80.0, 60.0, 60.0)]
+    );
+}
+
+/// `flex-line-count` on hostile trees: 4,096 items of no size, of a NaN, an infinite or a huge one, with the
+/// largest count, are laid out or refused (a size that is not finite), without a panic or an endless loop.
+#[test]
+fn the_fewest_lines_are_found_in_bounded_steps() {
+    for size in [0.0, 10.0, f64::NAN, f64::INFINITY, 1e300] {
+        let root = Style {
+            wrap: FlexWrap::Balance,
+            flex_line_count: u16::MAX,
+            width: p(100.0),
+            height: Length::Auto,
+            ..Style::default()
+        };
+        let item = Style {
+            basis: p(size),
+            shrink: 0.0,
+            height: p(1.0),
+            ..Style::default()
+        };
+        let mut tree = FlexTree::new(root);
+        let ids: Vec<NodeId> = (0..4096).map(|_| tree.add(NodeId::ROOT, item).unwrap()).collect();
+        let layout = compute_layout(&tree, Constraints::default(), None);
+        if size == 10.0 {
+            // As many lines as items.
+            let layout = layout.unwrap();
+            assert_eq!(bounds(&layout, ids[4095]).y, 4095.0);
+            assert_eq!(bounds(&layout, ids[4095]).x, 0.0);
+        }
+    }
+}
+
+/// `safe` on `justify-content`, `align-content` and `align-items` / `align-self` (CSS Box Alignment 3 §4.4): what
+/// overflows is aligned to the start, the top or left end of the axis even when it runs backward. WPT css-flexbox
+/// `flexbox-safe-overflow-position-001` to `-004` (not compiled by the bench: the expected boxes are those of the
+/// pages' references, `-001-ref` with `start` in place of the three alignments, and the 100 px square of `-002` to
+/// `-004` at its container's corner): six 30 px items in an 85 x 65 row with `justify-content: safe center` start at
+/// 0 (not -47.5), the 92 high one at the top with `align-items: safe center` (not -13.5), the others centered; six
+/// in a 65 high wrapping column with `align-content: safe flex-end` make columns from 0 (not -5); a 100 px item in a
+/// 90 px `wrap-reverse`, `row-reverse` or `column-reverse` container with `safe flex-start` is at its corner (not
+/// -10 up or left).
+#[test]
+fn safe_alignment_starts_what_overflows_at_the_start() {
+    let places = |layout: &FlexLayout, ids: &[NodeId]| -> Vec<(f64, f64)> {
+        ids.iter()
+            .map(|&id| (bounds(layout, id).x, bounds(layout, id).y))
+            .collect()
+    };
+    for safe in [false, true] {
+        let root = Style {
+            justify_content: JustifyContent::Center,
+            align_items: Align::Center,
+            align_content: AlignContent::FlexEnd,
+            justify_content_safe: safe,
+            align_items_safe: safe,
+            align_content_safe: safe,
+            ..container(85.0, 65.0)
+        };
+        let small = leaf(
+            30.0,
+            30.0,
+            Style {
+                shrink: 0.0,
+                ..Style::default()
+            },
+        );
+        let big = Style {
+            height: p(92.0),
+            ..small
+        };
+        let (layout, ids) = flex(root, &[small, small, big, small, small, small]);
+        let (left, top) = if safe { (0.0, 0.0) } else { (-47.5, -13.5) };
+        let expected: Vec<(f64, f64)> = (0..6)
+            .map(|at| (left + 30.0 * at as f64, if at == 2 { top } else { 17.5 }))
+            .collect();
+        assert_eq!(places(&layout, &ids), expected, "safe: {safe}");
+
+        let root = Style {
+            direction: FlexDirection::Column,
+            wrap: FlexWrap::Wrap,
+            ..root
+        };
+        let (layout, ids) = flex(root, &[small; 6]);
+        let left = if safe { 0.0 } else { -5.0 };
+        let expected: Vec<(f64, f64)> = (0..6)
+            .map(|at| (left + 30.0 * (at / 2) as f64, 2.5 + 30.0 * (at % 2) as f64))
+            .collect();
+        assert_eq!(places(&layout, &ids), expected, "safe: {safe}");
+
+        for (direction, wrap, unsafe_place) in [
+            (FlexDirection::Row, FlexWrap::WrapReverse, (0.0, -10.0)),
+            (FlexDirection::RowReverse, FlexWrap::NoWrap, (-10.0, 0.0)),
+            // `-004`.
+            (FlexDirection::ColumnReverse, FlexWrap::NoWrap, (0.0, -10.0)),
+        ] {
+            let root = Style {
+                direction,
+                wrap,
+                align_content: AlignContent::FlexStart,
+                justify_content_safe: safe,
+                align_content_safe: safe,
+                ..container(90.0, 90.0)
+            };
+            let item = Style {
+                basis: p(100.0),
+                shrink: 0.0,
+                ..leaf(100.0, 100.0, Style::default())
+            };
+            let (layout, ids) = flex(root, &[item]);
+            let expected = if safe { (0.0, 0.0) } else { unsafe_place };
+            assert_eq!(
+                places(&layout, &ids),
+                [expected],
+                "{direction:?} {wrap:?} safe: {safe}"
+            );
+        }
+    }
+    // An item that fits is aligned as asked, `safe` or not; one that does not is at its line's top (not 20 above).
+    for (wrap, height, expected) in [
+        (FlexWrap::NoWrap, 20.0, 80.0),
+        (FlexWrap::WrapReverse, 20.0, 0.0),
+        (FlexWrap::NoWrap, 120.0, 0.0),
+    ] {
+        let root = Style {
+            wrap,
+            ..container(100.0, 100.0)
+        };
+        let item = Style {
+            align_self: Align::FlexEnd,
+            align_self_safe: true,
+            ..leaf(20.0, height, Style::default())
+        };
+        let (layout, ids) = flex(root, &[item]);
+        assert_eq!(bounds(&layout, ids[0]).y, expected, "{wrap:?} {height}");
+    }
+}
+
+/// `align-self: safe center` on an absolute child of a flex container, at its static position: larger than the
+/// container, it starts at the container's edge across it, as with `start` (WPT css-flexbox
+/// `abspos/flex-abspos-staticpos-align-self-safe-001`, not compiled by the bench: its reference is the page with
+/// `align-self: start`; a 69 px box in a 50 px container with a 3 px border). `safe end` on a box that fits stays at
+/// the end (`-safe-003`: a 29 px box at 21 in the padding box). Chromium 158, `ComputeInsets`
+/// (layout/absolute_utils.cc).
+#[test]
+fn a_safely_aligned_absolute_box_starts_at_its_container_s_edge() {
+    for (direction, size, align, safe, expected) in [
+        (FlexDirection::Row, 69.0, Align::Center, true, (3.0, 3.0)),
+        (FlexDirection::Column, 69.0, Align::Center, true, (3.0, 3.0)),
+        (FlexDirection::Row, 69.0, Align::Center, false, (3.0, -6.5)),
+        (FlexDirection::Column, 69.0, Align::Center, false, (-6.5, 3.0)),
+        (FlexDirection::Row, 69.0, Align::FlexEnd, true, (3.0, 3.0)),
+        (FlexDirection::Row, 29.0, Align::FlexEnd, true, (3.0, 24.0)),
+        (FlexDirection::Column, 29.0, Align::FlexEnd, true, (24.0, 3.0)),
+        (FlexDirection::Row, 29.0, Align::Center, true, (3.0, 13.5)),
+    ] {
+        let root = Style {
+            direction,
+            border: Edges::all(3.0),
+            ..container(50.0, 50.0)
+        };
+        let child = Style {
+            position: Position::Absolute,
+            align_self: align,
+            align_self_safe: safe,
+            ..leaf(size, size, Style::default())
+        };
+        let (layout, ids) = flex(root, &[child]);
+        let rect = bounds(&layout, ids[0]);
+        assert_eq!(
+            (rect.x, rect.y),
+            expected,
+            "{direction:?} {size} {align:?} safe: {safe}"
+        );
+    }
+}
+
+/// `align-content: baseline` and `last baseline` in a flex container both pack the lines at the flex start: Chromium
+/// 158's `InitialContentPositionOffset` (flex_layout_algorithm.cc) has `kBaseline` and `kLastBaseline` with
+/// `kFlowStart` (read in its source; no page of the bench shows it). And no `align-content` moves an absolute child's
+/// static position (WPT css-flexbox `abspos/flex-abspos-staticpos-align-content-001`, its `data-offset-x` and
+/// `data-offset-y`, from the padding box: an 8 x 6 box with `align-self: center` in a 16 x 10 wrapping container
+/// with `padding: 1px 2px` is at 2, 3; in a 4 x 2 one at 2, -1).
+#[test]
+fn content_baselines_pack_a_flex_container_s_lines_at_the_start() {
+    for align in [AlignContent::Baseline, AlignContent::LastBaseline] {
+        for (wrap, expected) in [
+            (FlexWrap::Wrap, [0.0, 20.0]),
+            (FlexWrap::WrapReverse, [80.0, 60.0]),
+        ] {
+            let root = Style {
+                wrap,
+                align_content: align,
+                ..container(100.0, 100.0)
+            };
+            let (layout, ids) = flex(root, &[leaf(60.0, 20.0, Style::default()); 2]);
+            let ys: Vec<f64> = ids.iter().map(|&id| bounds(&layout, id).y).collect();
+            assert_eq!(ys, expected, "{align:?} {wrap:?}");
+        }
+    }
+    for align in [
+        AlignContent::Stretch,
+        AlignContent::Baseline,
+        AlignContent::LastBaseline,
+        AlignContent::SpaceBetween,
+        AlignContent::SpaceAround,
+        AlignContent::SpaceEvenly,
+        AlignContent::Center,
+        AlignContent::FlexStart,
+        AlignContent::FlexEnd,
+    ] {
+        for (width, height, y) in [(16.0, 10.0, 3.0), (4.0, 2.0, -1.0)] {
+            let root = Style {
+                wrap: FlexWrap::Wrap,
+                align_content: align,
+                padding: EdgeLengths {
+                    left: p(2.0),
+                    right: p(2.0),
+                    ..EdgeLengths::all(p(1.0))
+                },
+                border: Edges::all(1.0),
+                ..container(width, height)
+            };
+            let child = Style {
+                position: Position::Absolute,
+                align_self: Align::Center,
+                ..leaf(8.0, 6.0, Style::default())
+            };
+            let (layout, ids) = flex(root, &[child]);
+            let rect = bounds(&layout, ids[0]);
+            // From the border box: the padding box's 2, 3 (or 2, -1) past the 1 px border.
+            assert_eq!((rect.x, rect.y), (3.0, y + 1.0), "{align:?} {width}");
+        }
+    }
+}
