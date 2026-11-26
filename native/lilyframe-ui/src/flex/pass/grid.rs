@@ -743,7 +743,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // percentages resolved against it (§7.2.1), their fractions in it; a maximum height smaller than they
                 // are leaves them as they are (they overflow, as Chromium).
                 let inner = (used - inset_height).max(0.0);
-                let space = inner.max(rows_height);
+                // Rows that depend on the available size (a fraction or a percentage) are sized in the height the
+                // grid has, a maximum height included (CSS Grid 2 §12.7.1; Edge 158, WPT css-grid
+                // `layout-algorithm/flex-sizing-rows-min-max-height-001`: `minmax(10px, 1fr) minmax(10px, 4fr)` with
+                // a gap of 33 under `max-height: 70px` are 10 and 27).
+                let (first_row, row_count) = frame.axis(1);
+                let dependent = self.ws.grid_tracks[first_row..first_row + row_count].iter().any(|track| {
+                    track.flex().is_some()
+                        || [track.template.min, track.template.max].iter().any(|breadth| {
+                            matches!(breadth, Breadth::Percent(_) | Breadth::FitContentPercent(_))
+                        })
+                });
+                let space = if dependent { inner } else { inner.max(rows_height) };
                 self.size_axis(&frame, 1, Space::Definite(space), row_gaps, Some(inner), depth)?;
                 used
             }
@@ -985,7 +996,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let gaps = self.grid_gaps(node, &style, None, None);
         let limits = self.grid_limits(&style, cb_width, cb_height, extra_width, extra_height);
         let (child_base, child_count) = self.push_children(node)?;
-        let frame = self.grid_frame(node, (child_base, child_count), [None, None], limits, gaps)?;
+        // A definite height counts the rows' automatic repeats, as it does in layout (Edge 158, WPT css-grid
+        // `grid-definition/grid-auto-repeat-rows-dynamic-height-001`: `height: 100%` of 200 repeats 100 px rows
+        // twice, so four items flowing in columns are two columns wide).
+        let inner_height = dimension(style.height, cb_height, extra_height, &style).map(|height| {
+            let height = clamp_dimension(height, &style, false, cb_height, extra_height);
+            (height - extra_height - scroll_gutter(&style)).max(0.0)
+        });
+        let frame =
+            self.grid_frame(node, (child_base, child_count), [None, inner_height], limits, gaps)?;
         self.baselines(&frame, 0, gaps, depth, false)?;
         let space = if minimum {
             Space::MinContent
@@ -1099,7 +1118,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut template_tracks = [0u32; 2];
         for axis in 0..2 {
             let list = parts[axis];
-            let available = inner[axis].or(limits[axis].1);
+            // A minimum size above the maximum one wins (CSS 2.1 §10.4, §10.7; Edge 158, WPT css-grid
+            // `grid-definition/grid-auto-fill-rows-001`: `max-height: 90px; min-height: 130px` repeats 30 px rows
+            // with gaps of 20 three times).
+            let available = inner[axis]
+                .or(limits[axis].1.map(|max| max.max(limits[axis].0.unwrap_or(0.0))));
             let repetitions = if subgrid[axis] > 0 {
                 subgrid_repetitions(list, subgrid[axis])
             } else {
@@ -2493,7 +2516,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         }
         rows += i64::from(major_hi) - i64::from(major_lo);
-        let width = (hi - lo).max(1) as usize;
+        // The items locked to a major line go past the minor axis's end when their line is full, and the implicit
+        // grid grows with them (§8.5 step 2, then step 3 counts the columns): at most by all their spans.
+        let mut locked = 0i64;
+        for entry in &self.ws.grid_items[items..items + count] {
+            if entry.automatic[minor] && !entry.automatic[major] {
+                locked = locked.saturating_add(i64::from(entry.lines[minor].1));
+            }
+        }
+        let reach = (i64::from(hi).saturating_add(locked))
+            .min(i64::from(hi).max(i64::from(strings::MAX_GRID_LINE))) as i32;
+        let width = (reach - lo).max(1) as usize;
         let base = frame.cells;
         let against_items = width as i64 * rows.max(1) > MAX_CELLS;
         #[cfg(test)]
@@ -2535,12 +2568,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
             }
             let mut column = start;
-            while column + span <= hi {
+            while column + span <= reach {
                 match self.taken(how, placed, major, rows, (column, column + span)) {
-                    Some((next, _)) => column = next.min(hi - span + 1).max(column + 1),
+                    Some((next, _)) => column = next.min(reach - span + 1).max(column + 1),
                     None => break,
                 }
             }
+            hi = hi.max(column.saturating_add(span));
             let entry = &mut self.ws.grid_items[item];
             entry.lines[minor] = (column, column + span);
             entry.automatic[minor] = false;
@@ -3249,9 +3283,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Under a min- or max-content constraint, an intrinsic minimum takes the item's limited min-content
             // contribution: its min-content one within the fixed maximums it spans, at least its minimum one; across
             // flexible tracks, the part beyond its inflexible tracks scaled by their factors (at most 1). Browsers keep
-            // a scroll container's minimum (CSS Grid 1 §11.5, as Chromium).
+            // a scroll container's minimum (CSS Grid 1 §11.5, as Chromium). Not across flexible tracks under a
+            // min-content constraint: there Chromium keeps the minimum contribution, none for an item that spans a
+            // flexible track and another (Edge 158, WPT css-grid `grid-flex-spanning-items-001`: a `min-content` grid
+            // of `1fr 30px` around an item 300 wide across both is 30 wide).
             if step == Step::IntrinsicMinimums
                 && !matches!(space_kind, Space::Definite(_))
+                && !(flex && matches!(space_kind, Space::MinContent))
                 && !scroller
             {
                 let min_content = self.contribution(frame, item, axis, 1, gaps, depth)?;
@@ -3520,9 +3558,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 margins.vertical()
             };
-            if !minimum.is_auto() {
+            if axis == 0 && matches!(minimum, Length::MinContent | Length::MaxContent | Length::FitContent) {
+                // A content keyword as minimum width: that contribution (Chromium resolves the minimum length with
+                // the item's content sizes; Edge 158, WPT css-grid `grid-items/grid-item-min-width-margin-box-001`:
+                // `min-width: min-content` around a 75 px word in `minmax(auto, 0px)` makes the column 75).
+                let kind = if minimum == Length::MinContent { 1 } else { 2 };
+                self.raw_contribution(frame, item, axis, kind, gaps, depth)?
+            } else if !minimum.is_auto() {
+                // A percentage has nothing to resolve against yet: none, the padding and border stay (same page:
+                // `min-width: 50%` with 41 of padding and border and 24 of margins makes the column 65).
                 let extra = extra_of(&style, axis == 0, reference);
-                dimension(minimum, None, extra, &style).unwrap_or(0.0) + outer
+                dimension(minimum, None, extra, &style).unwrap_or(extra) + outer
             } else if scroll_container(&style) {
                 outer
             } else {
