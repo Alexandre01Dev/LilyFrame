@@ -56,12 +56,17 @@ const KNOWN_HEIGHT: u8 = 1 << 3;
 /// The `known_height` of a content size measured with the box's own height indefinite for its children's percentages,
 /// whatever its style says (NaN: no inner height; its own key).
 const OWN_HEIGHT_INDEFINITE: Option<f64> = Some(f64::NAN);
-/// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
-const COLLAPSE: u16 = 1 << 6;
+/// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's. The
+/// flags are above the byte of the key's lengths that are there (`key`, one bit a length): the seventh, the width
+/// spanners take, had this flag's bit, and a width of 0 the key of no spanners (the short check of the nested
+/// spanners, R1: in a container 0 wide, a block kept the layout it had with or without columns).
+const COLLAPSE: u16 = 1 << 8;
 /// Layout cache keys with this bit are for the layout root, the containing block of last resort.
-const ROOT: u16 = 1 << 7;
+const ROOT: u16 = 1 << 9;
 /// Layout cache keys with this bit are for a box whose given height is indefinite for its children's percentages.
-const INDEFINITE_HEIGHT: u16 = 1 << 8;
+const INDEFINITE_HEIGHT: u16 = 1 << 10;
+/// The flags of a layout cache key: none is a bit of its lengths' byte.
+const _: () = assert!((COLLAPSE | ROOT | INDEFINITE_HEIGHT) & 0xff == 0);
 
 /// The tree a pass lays out. Node identifiers are below `capacity()`.
 pub(crate) trait LayoutSource {
@@ -685,6 +690,8 @@ pub(crate) struct Workspace {
     /// the painter draws each fragment's background and border (step 2c).
     box_fragments: Vec<multicol::BoxFragments>,
     fragment_runs: Vec<multicol::FragmentRun>,
+    /// The runs of fragments this pass may still keep (`multicol::run_budget`).
+    pub(crate) runs_left: usize,
     /// The painter's tables of the era of the committed layout once it ended (`CommittedEra`).
     committed: CommittedEra,
     /// The era of the last layout committed (`Workspace::note_committed`).
@@ -1032,6 +1039,14 @@ impl Workspace {
     }
 
     fn prepare(&mut self, capacity: usize) -> Result<(), PassError> {
+        // The runs of fragments a pass may keep for the painter, which draws no more fragments than that
+        // (`paint::FRAGMENTS_PER_NODE`), and the most an era holds of them, the passes laid out again in it adding
+        // theirs: past it the era ends (the short check of the nested spanners, R2 and S3: 64 runs a box and a pass,
+        // about five passes an era and the committed era's copy kept 4.7 GB for 158 000 nodes, 30 KB a node).
+        self.runs_left = multicol::run_budget(capacity);
+        if self.fragment_runs.len() > multicol::RUN_PASSES_AN_ERA * multicol::run_budget(capacity) {
+            self.clear();
+        }
         if let Some(baseline) = self.baseline {
             let outgrown = |len: usize, base: usize| {
                 len > ERA_FACTOR * base + pool_slack(base, baseline.slack)

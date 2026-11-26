@@ -198,6 +198,16 @@ impl ColumnItem {
 /// (`Workspace::fragment_runs`): a box in more rows is drawn over the union of its fragments.
 const MAX_FRAGMENT_RUNS: usize = 64;
 
+/// The runs of fragments a pass keeps for the painter in a document of `capacity` nodes: the fragments the painter
+/// draws at most (four a node and 256, `retained::paint`'s budget); a box past them is drawn over the union of its
+/// fragments, as one in more than `MAX_FRAGMENT_RUNS` rows.
+pub(crate) fn run_budget(capacity: usize) -> usize {
+    capacity.saturating_mul(4).saturating_add(256)
+}
+
+/// The passes' worth of runs an era holds before it ends (`Workspace::prepare`).
+pub(crate) const RUN_PASSES_AN_ERA: usize = 2;
+
 /// The most columns sliced items run on into: past them, the rest of an item overflows its last column (a column
 /// 1/64 px high would otherwise cut a box 1e9 high 6.4e10 times).
 const MAX_SLICED_COLUMNS: u32 = 2 * Multicol::MAX_COUNT;
@@ -778,8 +788,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Whether a box inside columns lets its children span them (`column-span: all`, `Pass::span_width`): a block in
     /// its parent's flow that the columns may split, as `fragmentation` reads its style (Edge 158 lets no spanner out
     /// of a box with `overflow: hidden` or of a `flow-root`).
+    /// Not a spanner itself (the short check of the nested spanners, R3: a spanner in one was laid out 300 wide in a
+    /// content box 290 wide); what is on a line carries none either (`inline_run` lays it out with no width for
+    /// spanners: one in a block in an inline box was 300 wide in a box 92 wide).
     pub(super) fn carries_spanners(&self, node: u32, style: &Style) -> bool {
-        style.float == Float::None && !style.position.out_of_flow() && self.splits_by_style(node, style)
+        style.float == Float::None
+            && !style.position.out_of_flow()
+            && !self.spanner(node)
+            && self.splits_by_style(node, style)
     }
 
     /// Whether the columns may split a box, by its style: a block in the block direction of the columns, with no
@@ -1245,7 +1261,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // In several fragments: where each of them is, for the painter (step 2c), a run for each row it is in. Its
             // first runs from where the single column put it to its row's end, the ones between are their rows'
             // height, its last ends where it ends (Edge 158's `getClientRects`).
-            if several {
+            if several && own.len() <= self.ws.runs_left {
+                self.ws.runs_left -= own.len();
                 let laid_box = boxes[index];
                 let within = |value: f64| (value - rect.y).max(0.0).min(rect.height.max(0.0));
                 let left =

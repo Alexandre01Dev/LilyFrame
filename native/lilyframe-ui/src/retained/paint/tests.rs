@@ -14305,11 +14305,12 @@ fn a_spanner_s_width_follows_its_container_through_the_layout_cache() {
 fn a_box_in_many_rows_keeps_few_runs_of_fragments() {
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
-    for spanners in [300usize, 3] {
+    // 63 and 64 spanners: 64 rows, the most kept, and 65 (the cap itself, in two nested blocks: within the pass's budget).
+    for (spanners, depths) in [(300usize, 20usize), (3, 20), (63, 2), (64, 2)] {
         let (mut page, _) = document();
         let mut operations = vec![insert(None, root), insert(Some(0), columns_of_count(3))];
         let mut parent = 1;
-        for _ in 0..20 {
+        for _ in 0..depths {
             let mut block = column_block(None);
             block.rgba = 0xcccc_ccff;
             operations.push(insert(Some(parent), block));
@@ -14323,17 +14324,142 @@ fn a_box_in_many_rows_keeps_few_runs_of_fragments() {
         let ids = apply(&mut page, &operations, "");
         let rects = rects_of(&page, &ids);
         let runs = page.engine.fragment_run_count();
-        for depth in 0..20 {
+        for depth in 0..depths {
             let fills = fills_of_node(&page, ids[2 + depth]);
-            if spanners == 300 {
+            if spanners >= 64 {
                 assert_eq!(fills, [rects[2 + depth]], "depth {depth}");
             } else {
                 assert!(fills.len() > 4, "depth {depth}: {fills:?}");
             }
         }
         // A run for each small block, cut across the columns; the nested blocks' none past 64 rows, one a row else.
-        let nested = if spanners == 300 { 0 } else { 20 * (spanners + 1) };
+        let nested = if spanners >= 64 { 0 } else { depths * (spanners + 1) };
         assert_eq!(runs, spanners + 1 + nested);
+    }
+}
+
+/// The short check of the nested spanners, R2: the runs of fragments kept for the painter are bounded for the whole
+/// document, not for each box only. Eight chains of 20 nested blocks with a background in two columns, the deepest of
+/// each holding 63 spanners between 64 blocks (every block of a chain in 64 rows, just under a box's cap: 10 880 runs
+/// a pass): a pass keeps at most its budget (four a node and 256), the boxes past it drawn over their union; and 40
+/// changes of a height later, the era holds at most three passes' worth (it ends past two: 64 runs a box and a pass,
+/// five passes an era and the committed era's copy kept 30 KB a node).
+#[test]
+fn the_runs_of_fragments_of_a_document_are_bounded() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), columns_of_count(2))];
+    let mut firsts = Vec::new();
+    for _ in 0..8 {
+        let mut parent = 1;
+        for _ in 0..20 {
+            let mut block = column_block(None);
+            block.rgba = 0xcccc_ccff;
+            operations.push(insert(Some(parent), block));
+            parent = operations.len() - 1;
+        }
+        for _ in 0..63 {
+            operations.push(insert(Some(parent), flow_block(20.0, false)));
+            operations.push(insert(Some(parent), flow_block(30.0, true)));
+        }
+        firsts.push(operations.len());
+        operations.push(insert(Some(parent), flow_block(20.0, false)));
+    }
+    let ids = apply(&mut page, &operations, "");
+    let budget = crate::flex::pass::multicol::run_budget(page.slots.len());
+    assert!(budget < 10_880, "the shape is past a pass's budget: {budget}");
+    let kept = page.engine.fragment_run_count();
+    assert!(kept > budget / 2 && kept <= budget, "{kept} runs in the first pass, a budget of {budget}");
+    // Still painted: every block of the chains filled, by its fragments or over its box.
+    // (A chain is 20 blocks, 126 children and a last one: the last chain starts at 2 + 7 * 147.)
+    assert!(!fills_of_node(&page, ids[2]).is_empty() && !fills_of_node(&page, ids[2 + 7 * 147 + 19]).is_empty());
+    let mut most = kept;
+    for round in 0..40 {
+        let taller = flow_block(20.0 + f64::from(round % 3), false);
+        apply(&mut page, &[patch(ids[firsts[round as usize % 8]], fields::HEIGHT, taller)], "");
+        most = most.max(page.engine.fragment_run_count());
+        assert!(page.engine.fragment_run_count() <= 3 * budget, "round {round}: {} runs", page.engine.fragment_run_count());
+    }
+    assert!(most > budget, "the era held more than a pass: {most}");
+}
+
+/// The short check of the nested spanners, R1: the width spanners take is in a block's layout key also when it is 0
+/// (its presence had the bit of a flag). A container 0 wide of two columns holding a block with a spanner 30 high
+/// (margins of 10) and a block 20 high: with the columns the block is 70 high at 0 (the spanner's margins inside
+/// it), without them 60 high at 10 (they collapse through it); the columns removed, then given again, the block is as
+/// in a document made so.
+#[test]
+fn a_spanner_width_of_zero_is_in_the_layout_key() {
+    let build = |columns: bool| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let (mut page, _) = document();
+        let mut container = columns_of_count(2);
+        container.layout.width = Length::Points(0.0);
+        let plain = Style { multicol: None, ..container };
+        let operations = vec![
+            insert(None, root),
+            insert(Some(0), if columns { container } else { plain }),
+            insert(Some(1), column_block(None)),
+            insert(Some(2), flow_block(30.0, true)),
+            insert(Some(2), flow_block(20.0, false)),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        (page, ids, container, plain)
+    };
+    let fresh = |columns: bool| {
+        let (page, ids, ..) = build(columns);
+        rects_of(&page, &ids)[2]
+    };
+    assert_ne!(fresh(true), fresh(false));
+    let (mut page, ids, container, plain) = build(true);
+    for (round, columns) in [false, true, false, true].into_iter().enumerate() {
+        let style = if columns { container } else { plain };
+        apply(&mut page, &[Mutation::Patch {
+            target: NodeRef::Existing(ids[1]),
+            fields: StylePatch { fields: 0, semantics: 0, extras: crate::retained::extras::MULTICOL, style },
+        }], "");
+        assert_eq!(rects_of(&page, &ids)[2], fresh(columns), "round {round}, columns {columns}");
+    }
+}
+
+/// The short check of the nested spanners, R3: a spanner takes the columns' width through the blocks the columns may
+/// split, not through an inline-block, an inline box nor another spanner: in three columns 92 wide of a container 300 wide,
+/// a spanner in a block in an inline-block is as wide as that block (92), and one in a spanner with a padding of 5 as
+/// that spanner's content box (290); through plain blocks it is 300 wide.
+#[test]
+fn spanners_do_not_span_out_of_an_inline_block_or_a_spanner() {
+    for (case, width) in [("blocks", 300.0), ("inline-block", 92.0), ("inline box", 92.0), ("spanner", 290.0)] {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let (mut page, _) = document();
+        let mut middle = column_block(None);
+        match case {
+            "inline-block" => {
+                middle.layout.display = Display::FlowRoot;
+                middle.layout.inline = true;
+                middle.layout.width = Length::Percent(100.0);
+            }
+            // An inline box holding blocks (the check's probe).
+            "inline box" => middle.layout.inline = true,
+            "spanner" => {
+                middle = flow_block(0.0, true);
+                middle.layout.height = Length::Auto;
+                middle.layout.padding = padding(Length::Points(5.0));
+            }
+            _ => {}
+        }
+        let operations = vec![
+            insert(None, root),
+            insert(Some(0), columns_of_count(3)),
+            insert(Some(1), column_block(None)),
+            insert(Some(2), middle),
+            insert(Some(3), column_block(None)),
+            insert(Some(4), flow_block(30.0, true)),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(rects_of(&page, &ids)[5].2, width, "{case}");
     }
 }
 

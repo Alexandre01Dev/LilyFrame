@@ -629,6 +629,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let line = inner_width.map(|width| (width - margins.horizontal()).max(0.0));
                     // A block in an inline box fills the line, as in its container's flow.
                     let fill = line.filter(|_| block && style.width.is_auto());
+                    // What is on a line spans no columns (`Pass::span_width`: a block in an inline box is not the columns' to
+                    // split, the short check of the nested spanners, R3).
+                    let outer_span = self.span_width.take();
                     let record = self.compute(
                         entry.node,
                         depth + 1,
@@ -643,6 +646,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         block,
                         false,
                     )?;
+                    self.span_width = outer_span;
                     let laid = self.ws.records[record as usize];
                     if block {
                         margins = self.collapsed_margins(&laid, margins);
@@ -1156,6 +1160,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     })?
                 }
                 InlineKind::Other => {
+                    // What is on a line spans no columns (`Pass::span_width`: a block in an inline box is not the columns' to
+                    // split, the short check of the nested spanners, R3).
+                    let outer_span = self.span_width.take();
                     let record = self.compute(
                         entry.node,
                         depth + 1,
@@ -1168,6 +1175,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         false,
                         false,
                     )?;
+                    self.span_width = outer_span;
                     self.place(record, x, y, Edges::default(), inner_width, inner_height)?
                 }
                 InlineKind::Box => {
