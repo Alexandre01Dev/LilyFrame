@@ -6503,6 +6503,51 @@ fn an_empty_inline_box_is_beside_the_floats() {
     assert_eq!((rects[2], rects[3]), ((0.0, 0.0, 100.0, 50.0), (100.0, 0.0, 0.0, 0.0)));
 }
 
+/// A float after content in a run is anchored by the lines as the floats before it leave them (Chromium places each
+/// float while it breaks the lines; Edge 158, WPT CSS2 `floats-137`). In an 80 wide block: "a", a 16 × 36 left
+/// float, a 72 wide word, then left floats 8 × 36 and 8 × 90. The first float pushes the word down to 36, where the
+/// second float fits beside it (72 + 8) and the third does not: it goes below that line, at 54, beside the second
+/// (anchored by the lines broken without floats, on the line at 18, it went to 36 over the word).
+#[test]
+fn a_float_after_content_is_anchored_around_the_floats_before_it() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut word = |string: &str| {
+        let mut style = text_leaf(Style::default(), font, &mut text, string);
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style
+    };
+    let mut block = sized(80.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let float = |width: f64, height: f64| {
+        let mut float = sized(width, height);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Left;
+        float
+    };
+    let operations = [
+        insert(None, block),
+        insert(Some(0), word("a ")),
+        insert(Some(0), float(16.0, 36.0)),
+        insert(Some(0), word("aaaaaaaaa ")),
+        insert(Some(0), float(8.0, 36.0)),
+        insert(Some(0), float(8.0, 90.0)),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        (rects[2], rects[4], rects[5]),
+        ((0.0, 0.0, 16.0, 36.0), (0.0, 36.0, 8.0, 36.0), (8.0, 54.0, 8.0, 90.0))
+    );
+    assert_eq!((rects[3].0, rects[3].1), (8.0, 37.0));
+}
+
 /// Clearance and collapsing margins as Chromium 158 has them (`block_layout_algorithm.cc`: `FinishInflow`,
 /// `ComputeInflowPosition`, `FinishLayout`), as Edge 158 lays out WPT CSS2 `no-clearance-due-to-large-margin`,
 /// `no-clearance-adjoining-opposite-float`, `margin-collapse-033` and `margin-collapse-clear-012`:

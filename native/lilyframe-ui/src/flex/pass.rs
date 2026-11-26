@@ -5171,7 +5171,36 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 )?;
                 let nested = self.ws.nested_floats.len();
                 if self.ws.float_anchors.len() > anchors {
-                    for at in anchors..self.ws.float_anchors.len() {
+                    let count = self.ws.float_anchors.len() - anchors;
+                    // Chromium places a float while it breaks the lines, around the floats before it (`inline/
+                    // line_breaker.cc`, `HandleFloat`). A float that comes after other content than the float before
+                    // it is anchored by lines broken around the floats placed so far (Edge 158, WPT CSS2
+                    // `floats-137`: a word a first float pushes two lines down takes the floats after it there);
+                    // a bounded number of times in one run, then by the last lines broken.
+                    let mut refreshes = 0u32;
+                    for at in anchors..anchors + count {
+                        if at > anchors
+                            && refreshes < float::ANCHOR_REFRESHES
+                            && self.ws.float_anchors[at].1.is_some()
+                            && self.ws.float_anchors[at].1 != self.ws.float_anchors[at - 1].1
+                        {
+                            refreshes += 1;
+                            self.ws.float_anchors.truncate(anchors);
+                            self.ws.run_statics.truncate(statics_mark);
+                            self.lay_out_run(
+                                node,
+                                depth,
+                                (child_base, index, end),
+                                result_base,
+                                (Some(inner_width), inner_height),
+                                (content_left, run_top),
+                                true,
+                            )?;
+                            // The same floats in the same order, however the lines break.
+                            if self.ws.float_anchors.len() != anchors + count {
+                                return Err(self.fail(node, FlexError::InvalidTree));
+                            }
+                        }
                         let (member, anchor, cleared) = self.ws.float_anchors[at];
                         // A float inside an inline box: placed the same way, its record kept for the run's boxes.
                         if member & float::NESTED_FLOAT != 0 {
