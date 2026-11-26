@@ -696,7 +696,8 @@ extern void lfdom_set_native_budget(uint64_t ms);
 #else
 #  define LILYJS_THREAD _Thread_local
 #endif
-/* The deadline the native operations see on this thread: the innermost world's being run, 0 for none. */
+/* The deadline the native operations see on this thread: the innermost world's being run (no later than those around
+   it), 0 for none. */
 static LILYJS_THREAD uint64_t native_deadline;
 
 static void tell_native_deadline(uint64_t deadline)
@@ -724,6 +725,12 @@ static void enter(lilyjs *js)
         JS_SetMaxStackSize(js->rt, limit);
         js->interrupted = 0;
         js->deadline = js->budget ? now_ms() + js->budget : 0;
+        /* No later than the deadline of a world entered around this one on this thread (a host call of its script
+           entered this one): the innermost world's budget replaced the outer one's, an outer world of 3 s waited 60 s
+           for an inner one, and without an inner budget its query went to its end (the audit's counter-check of
+           2026-11-26, a weak point). */
+        if (native_deadline != 0 && (js->deadline == 0 || native_deadline < js->deadline))
+            js->deadline = native_deadline;
         js->outer_native_deadline = native_deadline;
         tell_native_deadline(js->deadline);
     }

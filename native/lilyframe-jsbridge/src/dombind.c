@@ -366,6 +366,8 @@ FN(stream_write)
     size_t n = 0;
     const uint32_t *out = lfdom_stream_write(W, u(ctx, argc, argv, 0), chunk.p, chunk.n, u(ctx, argc, argv, 2), &n);
     sfree(ctx, &chunk);
+    /* A parse the budget stopped (status 4) is not answered as wanting more input: the script is interrupted. */
+    STOPPED_AT_BUDGET();
     JSValue array = JS_NewArray(ctx);
     for (size_t i = 0; i < n; i++)
         JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, out[i]));

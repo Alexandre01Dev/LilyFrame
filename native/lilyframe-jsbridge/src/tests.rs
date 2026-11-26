@@ -76,6 +76,19 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "fs.available" => Some("1".to_string()),
         "pty.available" => Some("{\"available\":true}".to_string()),
         "console" => {
+            if arg.contains("spend-the-native-budget") {
+                // The native operations' budget spent, the script's own not (its deadline is the world's): what a
+                // native walk then does with it is seen alone.
+                dom::set_native_budget(1);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            } else if arg.contains("enter-the-other-world") {
+                // Another world of this thread entered from this host call, as a host may.
+                let other = OTHER_WORLD.with(|o| o.get());
+                let code = "(() => { const t = Date.now(); while (Date.now() - t < 8000) {} return 'ran to its end' })()";
+                let t = std::time::Instant::now();
+                let status = unsafe { lfjs_eval(other, code.as_ptr().cast(), code.len(), c"other.js".as_ptr(), 0) };
+                OTHER_RAN.with(|r| r.set(Some((status, t.elapsed()))));
+            }
             state.console.push(arg.to_string());
             None
         }
@@ -2390,4 +2403,185 @@ fn a_long_native_walk_stops_at_the_scripts_budget() {
     }
     unsafe { lfjs_set_budget(w.js, 2000) };
     assert_eq!(w.eval("1 + 1"), "2");
+}
+
+thread_local! {
+    /// The world a host call enters from another one's script (`enter-the-other-world`), and how that went.
+    static OTHER_WORLD: std::cell::Cell<*mut Lfjs> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static OTHER_RAN: std::cell::Cell<Option<(c_int, std::time::Duration)>> = const { std::cell::Cell::new(None) };
+}
+
+/// A host that answers nothing (a world without a page).
+unsafe extern "C" fn quiet_host(_: *mut c_void, _: *mut Lfjs, _: *const c_char, _: usize, _: *const c_char, _: usize) -> c_int {
+    0
+}
+
+#[test]
+fn each_long_native_walk_stops_at_the_budget_itself() {
+    // The audit's counter-check of 2026-11-26 (its mutants B10 to B13 survived): with the scripts' budget at 1 ms the
+    // engine stopped the script right after a walk, so no test saw whether the walk itself had stopped. Here the walks
+    // are run natively on 20,000 paragraphs, the budget spent: a tree's text, its serialisation, a deep copy, its
+    // elements and a streaming parse each stop part way (4,096 steps), and go to their end when there is no budget.
+    // A streaming parse the budget stopped says so (status 4), for good, where it answered "more input wanted" and,
+    // with `last`, the rest of its input was dropped as if parsed.
+    use dom::ffi::{lfdom_elements, lfdom_free, lfdom_new, lfdom_stream_open, lfdom_stream_write};
+    let n = 20_000;
+    let w = lfdom_new();
+    let body = unsafe {
+        let d = &mut (*w).dom;
+        let main = d.main;
+        dom::treebuilder::parse_document(d, main, &format!("<body>{}", "<p>x</p>".repeat(n)), true);
+        d.query(main, "body", false).unwrap()[0]
+    };
+    let chunk = "<i>y</i>".repeat(n);
+    // [text, serialisation, copy, elements, the stream's status, its next status]
+    let walks = || -> [usize; 6] {
+        let d = unsafe { &mut (*w).dom };
+        let text = d.text_content(body).len();
+        let html = d.serialize_outer(body).len();
+        let main = d.main;
+        let copy = d.clone_node(body, true, main);
+        let copied = d.descendants(copy).count();
+        let sink = d.create_element(main, dom::NS_HTML, "", "div");
+        let mut elements = 0usize;
+        unsafe { lfdom_elements(w, body, 0, c"".as_ptr(), 0, &mut elements) };
+        let stream = unsafe { lfdom_stream_open(w, sink, sink, 0, 1, 0, 0) };
+        let status = |last: u32, chunk: &str| unsafe {
+            let mut length = 0usize;
+            let out = lfdom_stream_write(w, stream, chunk.as_ptr().cast(), chunk.len(), last, &mut length);
+            *out.add(length - 2) as usize
+        };
+        let first = status(0, &chunk);
+        dom::set_native_budget(0);
+        let next = status(1, "");
+        [text, html, copied, elements, first, next]
+    };
+    dom::set_native_budget(0);
+    let whole = walks();
+    assert!(whole[0] == n && whole[1] > 8 * n && whole[2] >= 2 * n && whole[3] >= n && whole[4..] == [0, 3], "{whole:?}");
+    dom::set_native_budget(1);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let stopped = walks();
+    for (i, what) in ["the text", "the serialisation", "the copy", "the elements"].iter().enumerate() {
+        assert!(stopped[i] < whole[i] / 2, "{what} went on past the budget: {stopped:?}, {whole:?}");
+    }
+    assert_eq!(stopped[4..], [4, 4], "the stream stopped at the budget");
+    unsafe { lfdom_free(w) };
+}
+
+#[test]
+fn a_copy_stopped_at_the_budget_is_not_answered() {
+    // The audit's counter-check of 2026-11-26 (its mutant B16 survived): a deep copy the budget stopped part way was
+    // handed to the script as if whole when dombind.c did not look (the engine stopped the script soon after, so no test
+    // saw it). Here only the native budget is spent (by the host call before), the script's own holds: the copy throws.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'.repeat(20000); 1");
+    let code = "console.log('spend-the-native-budget'); let r; try { r = 'answered with ' + big.cloneNode(true).childNodes.length } catch (e) { r = 'stopped' } r";
+    let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"copy.js".as_ptr(), 0) };
+    assert!(status != LFJS_OK || w.text() == "stopped", "{status}: {}", w.text());
+    assert_eq!(w.eval("String(big.cloneNode(true).childNodes.length)"), "20000");
+}
+
+#[cfg(not(feature = "v8"))]
+#[test]
+fn a_world_entered_from_another_runs_no_longer_than_the_one_around_it() {
+    // The audit's counter-check of 2026-11-26, a weak point: the innermost world's budget replaced the outer one's, so an
+    // outer world of 3 s that entered an inner one of 60 s waited 60 s, and without an inner budget the inner script
+    // went to its end. The earlier of the two deadlines holds now (lilyjs.c, enter; V8 aborts entering another isolate
+    // from a callback, so QuickJS alone). The inner world here loops 8 s, the outer's budget is 300 ms.
+    let outer = World::new();
+    let inner = World::new();
+    for inner_budget in [20_000, 0] {
+        unsafe { lfjs_set_budget(inner.js, inner_budget) };
+        unsafe { lfjs_set_budget(outer.js, 300) };
+        OTHER_WORLD.with(|o| o.set(inner.js));
+        OTHER_RAN.with(|r| r.set(None));
+        let code = "console.log('enter-the-other-world'); 1";
+        unsafe { lfjs_eval(outer.js, code.as_ptr().cast(), code.len(), c"outer.js".as_ptr(), 0) };
+        let (status, took) = OTHER_RAN.with(|r| r.get()).expect("the inner world was entered");
+        assert_eq!(status, LFJS_INTERRUPTED, "inner budget {inner_budget}: took {took:?}");
+        assert!(took < std::time::Duration::from_secs(4), "inner budget {inner_budget}: {took:?}");
+        // Each world's own budget back after.
+        assert_eq!(dom::native_deadline(), None);
+        unsafe { lfjs_set_budget(outer.js, 2000) };
+        unsafe { lfjs_set_budget(inner.js, 2000) };
+        assert_eq!(inner.eval("(() => { const u = Date.now(); while (Date.now() - u < 500) {} return 'own budget' })()"), "own budget");
+        assert_eq!(outer.eval("1 + 1"), "2");
+    }
+    OTHER_WORLD.with(|o| o.set(std::ptr::null_mut()));
+}
+
+#[test]
+fn no_world_is_made_or_entered_on_a_thread_with_too_little_stack() {
+    // The audit's counter-check of 2026-11-26, a weak point: on a thread of 64 or 48 KiB V8 overflowed the thread making
+    // the world, ending the process. With less than MIN_STACK left (96 KiB) no world is made, under both engines; a
+    // thread of 256 KiB makes one and runs it.
+    let made = |kib: usize| {
+        std::thread::Builder::new()
+            .stack_size(kib << 10)
+            .spawn(|| {
+                let js = unsafe { lfjs_new(Some(quiet_host), std::ptr::null_mut(), 64 << 20, 0, LFJS_DOM) };
+                if js.is_null() {
+                    return None;
+                }
+                let code = "String(typeof document)";
+                let status = unsafe { lfjs_eval(js, code.as_ptr().cast(), code.len(), c"small.js".as_ptr(), 0) };
+                unsafe { lfjs_free(js) };
+                Some(status)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    assert_eq!(made(64), None);
+    assert_eq!(made(256), Some(LFJS_OK));
+    // V8: a world made elsewhere is not entered from such a thread either (V8's own C++ would overflow it).
+    #[cfg(feature = "v8")]
+    {
+        let js = unsafe { lfjs_new(Some(quiet_host), std::ptr::null_mut(), 64 << 20, 0, 0) } as usize;
+        assert_ne!(js, 0);
+        let status = std::thread::Builder::new()
+            .stack_size(64 << 10)
+            .spawn(move || {
+                let code = "1 + 1";
+                unsafe { lfjs_eval(js as *mut Lfjs, code.as_ptr().cast(), code.len(), c"small.js".as_ptr(), 0) }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(status, LFJS_EXCEPTION);
+        let code = "1 + 1";
+        assert_eq!(unsafe { lfjs_eval(js as *mut Lfjs, code.as_ptr().cast(), code.len(), c"big.js".as_ptr(), 0) }, LFJS_OK);
+        unsafe { lfjs_free(js as *mut Lfjs) };
+    }
+}
+
+#[test]
+fn the_stack_the_host_asks_for_is_its_scripts() {
+    // The audit's counter-check of 2026-11-26 (its mutant V3 survived): no test asked for more than the 1 MiB given when
+    // the host asks for nothing, so V8 could ignore the size asked. On a thread of 32 MiB, scripts given 8 MiB recurse
+    // more than four times as deep as with the default.
+    let depths = std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(|| {
+            [0usize, 8 << 20].map(|size| {
+                let js = unsafe { lfjs_new(Some(quiet_host), std::ptr::null_mut(), 256 << 20, size, 0) };
+                assert!(!js.is_null());
+                unsafe { lfjs_set_budget(js, 30_000) };
+                let code = "let depth = 0; function f(n) { try { return f(n + 1) } catch (e) { depth = n; return n } } f(0); String(depth)";
+                let status = unsafe { lfjs_eval(js, code.as_ptr().cast(), code.len(), c"deep.js".as_ptr(), 0) };
+                assert_eq!(status, LFJS_OK);
+                let mut length = 0usize;
+                let p = unsafe { lfjs_text(js, &mut length) };
+                let depth: usize = unsafe { std::str::from_utf8(std::slice::from_raw_parts(p as *const u8, length)) }.unwrap().parse().unwrap();
+                unsafe { lfjs_free(js) };
+                depth
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(depths[1] > 4 * depths[0], "{depths:?}");
 }

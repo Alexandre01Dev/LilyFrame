@@ -99,6 +99,8 @@ pub struct StreamSink {
 /// A parse that goes on across calls: the tree builder's state between chunks.
 pub struct StreamParser {
     saved: Option<Saved>,
+    /// Stopped at the scripts' budget: it parses no more, each write answers so (status 4).
+    stopped: bool,
 }
 
 struct Saved {
@@ -170,12 +172,17 @@ pub fn stream_open(dom: &mut Dom, context: Id, parent: Id, reference: Id, script
         parent, reference, root, log: Vec::new(), fresh: Default::default(), touched: Default::default(), script: NONE,
         broken: false, run_scripts, shadow_roots, no_shadow_hosts: Vec::new(),
     }));
-    StreamParser { saved: Some(b.save()) }
+    StreamParser { saved: Some(b.save()), stopped: false }
 }
 
 /// Parses `chunk` (and, when `last`, to the end): the log, then the status (0 more input wanted, 1 stopped after a
-/// script, 2 the reference node left, 3 done) and the script.
+/// script, 2 the reference node left, 3 done, 4 stopped at the scripts' budget) and the script. A parse the budget
+/// stopped is not taken up again: each write after answers 4. It answered 0, more input wanted, and with `last` the rest
+/// of the input was dropped as if parsed (the audit's counter-check of 2026-11-26, a weak point).
 pub fn stream_write(dom: &mut Dom, p: &mut StreamParser, chunk: &str, last: bool) -> Vec<u32> {
+    if p.stopped {
+        return vec![4, NONE];
+    }
     let Some(saved) = p.saved.take() else { return vec![3, NONE] };
     let mut b = Builder::restore(dom, saved);
     {
@@ -194,7 +201,8 @@ pub fn stream_write(dom: &mut Dom, p: &mut StreamParser, chunk: &str, last: bool
     }
     let s = b.stream.as_mut().unwrap();
     let mut out = std::mem::take(&mut s.log);
-    let status = if s.broken { 2 } else if s.script != NONE { 1 } else if b.done { 3 } else { 0 };
+    p.stopped = !b.done && super::past_budget();
+    let status = if s.broken { 2 } else if p.stopped { 4 } else if s.script != NONE { 1 } else if b.done { 3 } else { 0 };
     out.push(status);
     out.push(s.script);
     p.saved = Some(b.save());

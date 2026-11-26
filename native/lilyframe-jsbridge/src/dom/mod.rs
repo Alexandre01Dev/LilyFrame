@@ -63,9 +63,31 @@ pub(crate) fn out_of_budget(steps: &mut u32) -> bool {
 
 /// The scripts' budget from now, in milliseconds (0: none), as the engine set it at its entry point.
 pub fn set_native_budget(ms: u64) {
-    NATIVE_DEADLINE.with(|d| d.set((ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms))));
+    set_native_deadline((ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms)));
+}
+
+/// The deadline the native operations stop at on this thread (None: never).
+pub fn native_deadline() -> Option<std::time::Instant> {
+    NATIVE_DEADLINE.with(|d| d.get())
+}
+
+/// The deadline the native operations stop at on this thread, as an engine sets it when its world is entered and puts
+/// the one before back when it is left (v8world.rs, Watchdog).
+pub fn set_native_deadline(at: Option<std::time::Instant>) {
+    NATIVE_DEADLINE.with(|d| d.set(at));
     MATCH_STEPS.with(|s| s.set(0));
     MATCH_STOPPED.with(|s| s.set(None));
+}
+
+/// The earlier of two deadlines, None being never: a world entered from inside another one's host call runs no longer
+/// than the one around it may (the audit's counter-check of 2026-11-26, a weak point: the innermost world's budget
+/// replaced the outer one's, an outer world of 3 s waited 60 s for an inner one, and without an inner budget a query
+/// went to its end).
+pub fn earliest(a: Option<std::time::Instant>, b: Option<std::time::Instant>) -> Option<std::time::Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 pub mod serialize;
 pub mod tokenizer;

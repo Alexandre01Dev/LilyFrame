@@ -26,7 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use crate::dom::ffi::{self as dom, DomWorld};
-use crate::{LFJS_BAD_BYTECODE, LFJS_EXCEPTION, LFJS_INTERRUPTED, LFJS_NO_FUNCTION, LFJS_OK, Lfjs, LfjsHost};
+use crate::{LFJS_BAD_BYTECODE, LFJS_EXCEPTION, LFJS_INTERRUPTED, LFJS_NO_FUNCTION, LFJS_OK, Lfjs, LfjsHost, stack_left, too_little_stack};
 
 /// A world (returned to the host as its `Lfjs`).
 pub struct World {
@@ -151,6 +151,9 @@ struct WatchState {
     deadline: Option<Instant>,
     fired: bool,
     quit: bool,
+    /// The native operations' deadline when the world was entered (another world's around it on this thread), put back
+    /// when it is left.
+    outer_native: Option<Instant>,
     /// The world whose memory is checked while a script runs (a world with a limit), and when next.
     memory: Option<usize>,
     next_check: Instant,
@@ -161,7 +164,7 @@ const MEMORY_CHECK: Duration = Duration::from_millis(20);
 
 impl Watchdog {
     fn start(handle: v8::IsolateHandle) -> Arc<Watchdog> {
-        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, memory: None, next_check: Instant::now() };
+        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, outer_native: None, memory: None, next_check: Instant::now() };
         let dog = Arc::new(Watchdog { state: Mutex::new(state), wake: Condvar::new() });
         let d = dog.clone();
         std::thread::spawn(move || {
@@ -206,9 +209,13 @@ impl Watchdog {
         let mut s = self.state.lock().unwrap();
         s.armed = true;
         s.fired = false;
-        s.deadline = (budget > 0).then(|| Instant::now() + Duration::from_millis(budget as u64));
+        // No later than a world entered around this one on this thread (lilyjs.c's enter does the same; the audit's
+        // counter-check of 2026-11-26, a weak point: the innermost world's budget replaced the outer one's).
+        let outer = crate::dom::native_deadline();
+        s.deadline = crate::dom::earliest((budget > 0).then(|| Instant::now() + Duration::from_millis(budget as u64)), outer);
+        s.outer_native = outer;
         s.next_check = Instant::now() + MEMORY_CHECK;
-        crate::dom::set_native_budget(budget as u64);
+        crate::dom::set_native_deadline(s.deadline);
         self.wake.notify_one();
     }
 
@@ -222,7 +229,7 @@ impl Watchdog {
         let mut s = self.state.lock().unwrap();
         s.armed = false;
         s.deadline = None;
-        crate::dom::set_native_budget(0);
+        crate::dom::set_native_deadline(s.outer_native.take());
         std::mem::take(&mut s.fired)
     }
 
@@ -1710,6 +1717,10 @@ fn stream_write(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, m
     let (c, cn) = pn(&chunk);
     let mut n = 0usize;
     let out = unsafe { dom::lfdom_stream_write(dom_of(scope), handle, c, cn, last, &mut n) };
+    // A parse the budget stopped (status 4) is not answered as wanting more input: the script is stopped.
+    if stopped_at_budget(scope) {
+        return;
+    }
     rv.set(array_of(scope, out, n).into());
 }
 
@@ -2000,54 +2011,6 @@ pub unsafe fn lilyjs_engine_version() -> *const c_char {
     VERSION.get_or_init(|| std::ffi::CString::new(format!("v8 {}", v8::V8::get_version())).unwrap()).as_ptr()
 }
 
-/// How much of this thread's stack is left below here (0: not known), as lilyjs.c's stack_left.
-#[inline(never)]
-fn stack_left() -> usize {
-    let here = 0u8;
-    let at = std::hint::black_box(&here) as *const u8 as usize;
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
-        }
-        let (mut low, mut high) = (0usize, 0usize);
-        // SAFETY: two out-parameters.
-        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
-        if low != 0 && at > low { at - low } else { 0 }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: the attributes are initialised by pthread_getattr_np and destroyed after.
-        unsafe {
-            let mut attr: libc::pthread_attr_t = std::mem::zeroed();
-            if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 {
-                return 0;
-            }
-            let (mut low, mut size) = (std::ptr::null_mut(), 0usize);
-            libc::pthread_attr_getstack(&attr, &mut low, &mut size);
-            libc::pthread_attr_destroy(&mut attr);
-            let low = low as usize;
-            if low != 0 && at > low { at - low } else { 0 }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: the calling thread's own attributes.
-        unsafe {
-            let top = libc::pthread_get_stackaddr_np(libc::pthread_self()) as usize;
-            let size = libc::pthread_get_stacksize_np(libc::pthread_self());
-            let low = top.saturating_sub(size);
-            if top != 0 && at > low { at - low } else { 0 }
-        }
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        let _ = at;
-        0
-    }
-}
-
 /// What the host keeps of the stack left when scripts are entered, under their frames, and what they may use when the host
 /// gives no size: lilyjs.c's HOST_RESERVE and DEFAULT_STACK (half of what is left, 4 MiB once that is more than 8; 1 MiB),
 /// set at each outermost entry (`enter`). V8 left the host 79 KiB at the scripts' deepest on a thread of 1 MiB, and
@@ -2197,6 +2160,12 @@ pub unsafe fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
 /// Runs `f` in the world's main context under a TryCatch, as an entry point from the host.
 fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> c_int) -> c_int {
     let w = unsafe { &mut *(js as *mut World) };
+    // An outermost entry from a thread with too little stack left for V8's own C++ under the scripts (lib.rs,
+    // MIN_STACK): refused, where it overflowed the thread (the audit's counter-check of 2026-11-26).
+    if w.depth == 0 && too_little_stack() {
+        set_text(&mut w.error, b"too little stack left on this thread to run scripts");
+        return LFJS_EXCEPTION;
+    }
     enter(w);
     let status = 'run: {
         if w.dead {
