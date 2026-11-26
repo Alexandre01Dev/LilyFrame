@@ -11,8 +11,9 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use super::{RetainedError, Style};
+use super::{Corners, GridText, Label, RetainedError, Strut, Style, Text, Transform};
 use crate::flex;
+use crate::text::{LineHeight, TextIndent, TextStyle, TextWrap};
 
 const NONE: u32 = u32::MAX;
 
@@ -42,58 +43,393 @@ fn failed<E>(_: E) -> RetainedError {
     RetainedError::AllocationFailed
 }
 
-/// A fingerprint of the fields that tell most styles apart; styles with equal fingerprints are compared whole.
+thread_local! {
+    /// The steps this thread's tables walked along their chains (`find`, `unlink`): the work a batch's styles cost
+    /// beyond their number, held to a count instead of a clock.
+    static CHAIN_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+// TEMPORARY: mutants by LF_MUTANT.
+fn mutant(name: &str) -> bool {
+    static M: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    M.get_or_init(|| std::env::var("LF_MUTANT").unwrap_or_default()) == name
+}
+
+fn stepped() {
+    if mutant("counter") {
+        return;
+    }
+    CHAIN_STEPS.with(|steps| steps.set(steps.get().wrapping_add(1)));
+}
+
+/// The steps this thread's style tables walked along their chains since the thread started (for measures and tests).
+pub fn chain_steps() -> u64 {
+    CHAIN_STEPS.with(|steps| steps.get())
+}
+
+/// A style's fingerprint: every field `==` compares goes into it, so that styles of one fingerprint are equal (or
+/// their hashes collide). Styles of equal fingerprints share a chain, compared whole one after the other.
+///
+/// It was "the fields that tell most styles apart" (the colours, the content, the sizes, the margins and the padding):
+/// the styles that differed only elsewhere made one chain, and every style a batch set walked all of it. 5,000 boxes
+/// whose radii or border widths an animation moves: 62 million steps a frame, 3 to 5 s (audit of 2026-11-26, H1); the
+/// same for their insets, transformations, gaps, least and greatest heights, line heights and letter spacings, and
+/// for a page of as many boxes placed each at its own `left` and `top`, or each on its own grid lines, when it is
+/// built.
+///
+/// The structures are taken apart field by field, without `..`: a field added to one of them does not compile until
+/// it is given here.
 fn key(style: &Style) -> u64 {
-    fn length(state: &mut impl Hasher, l: &flex::Length) {
-        std::mem::discriminant(l).hash(state);
-        match *l {
-            flex::Length::Points(v) | flex::Length::Percent(v) => v.to_bits().hash(state),
-            flex::Length::Calc { px, percent, .. } => (px.to_bits(), percent.to_bits()).hash(state),
-            _ => {}
+    let mut print = Fingerprint::new();
+    print.style(style);
+    print.finish()
+}
+
+/// A style's fields as words, hashed in one piece once gathered: the hasher takes one long buffer much faster than as
+/// many short writes (every field this way costs about 590 ns a style, where the few fields written one by one cost
+/// 400).
+struct Fingerprint {
+    hasher: std::collections::hash_map::DefaultHasher,
+    words: [u8; Fingerprint::ROOM],
+    used: usize,
+}
+
+/// The number a discriminant hashes as.
+struct Tag(u64);
+
+impl Hasher for Tag {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(byte);
         }
     }
-    fn edges(state: &mut impl Hasher, e: &flex::EdgeLengths) {
-        for l in [&e.left, &e.top, &e.right, &e.bottom] {
-            length(state, l);
+}
+
+impl Fingerprint {
+    /// 64 words gathered at a time, then hashed and the room taken again: a style gives about 100 (230 with everything
+    /// it may have), so every style goes through both.
+    const ROOM: usize = 8 * 64;
+
+    fn new() -> Self {
+        Fingerprint { hasher: std::collections::hash_map::DefaultHasher::new(), words: [0; Self::ROOM], used: 0 }
+    }
+
+    fn finish(mut self) -> u64 {
+        self.hasher.write(&self.words[..self.used]);
+        self.hasher.finish()
+    }
+
+    fn word(&mut self, value: u64) {
+        if self.used == Self::ROOM {
+            if !mutant("flush") {
+                self.hasher.write(&self.words);
+            }
+            self.used = 0;
+        }
+        self.words[self.used..self.used + 8].copy_from_slice(&value.to_ne_bytes());
+        self.used += 8;
+    }
+
+    /// A number as `==` takes it: the two zeros are one.
+    fn number(&mut self, value: f64) {
+        if mutant("numbers") {
+            return;
+        }
+        if mutant("zero") {
+            self.word(value.to_bits());
+            return;
+        }
+        self.word((value + 0.0).to_bits());
+    }
+
+    /// Which variant of its enum a value is.
+    fn variant<T>(&mut self, value: &T) {
+        if mutant("tags") {
+            return;
+        }
+        let mut tag = Tag(0);
+        std::mem::discriminant(value).hash(&mut tag);
+        self.word(tag.0);
+    }
+
+    fn optional<T>(&mut self, value: &Option<T>, some: impl FnOnce(&mut Self, &T)) {
+        self.word(u64::from(value.is_some()));
+        if let Some(value) = value {
+            some(self, value);
         }
     }
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (
-        style.rgba,
-        style.border_rgba,
-        style.text_rgba,
-        style.content,
-        style.z_index,
-        style.focus,
-    )
-        .hash(&mut h);
-    (
-        style.access,
-        style.pointer,
-        style.cursor,
-        style.user_select,
-        style.line_break,
-    )
-        .hash(&mut h);
-    if let Some(text) = &style.text {
-        (
-            text.font,
-            text.start,
-            text.length,
-            text.style.font_size.to_bits(),
-        )
-            .hash(&mut h);
+
+    fn length(&mut self, length: &flex::Length) {
+        use flex::Length::{Auto, Calc, FitContent, MaxContent, MinContent, Percent, Points, Stretch};
+        self.variant(length);
+        match *length {
+            Points(value) | Percent(value) => self.number(value),
+            Calc { px, percent, nonnegative } => {
+                self.number(px.into());
+                self.number(percent.into());
+                self.word(nonnegative.into());
+            }
+            Auto | MinContent | MaxContent | FitContent | Stretch => {}
+        }
     }
-    let l = &style.layout;
-    std::mem::discriminant(&l.display).hash(&mut h);
-    std::mem::discriminant(&l.position).hash(&mut h);
-    (l.inline, l.order, l.grow.to_bits(), l.shrink.to_bits()).hash(&mut h);
-    for len in [&l.width, &l.height, &l.basis, &l.min_width, &l.max_width] {
-        length(&mut h, len);
+
+    fn edges(&mut self, edges: &flex::EdgeLengths) {
+        let flex::EdgeLengths { left, top, right, bottom } = edges;
+        for length in [left, top, right, bottom] {
+            self.length(length);
+        }
     }
-    edges(&mut h, &l.margin);
-    edges(&mut h, &l.padding);
-    h.finish()
+
+    fn label(&mut self, label: &Label) {
+        let Label { start, length } = *label;
+        self.word(u64::from(start) << 32 | u64::from(length));
+    }
+
+    fn grid_line(&mut self, line: &flex::GridLine) {
+        use flex::GridLine::{Auto, Line, Span};
+        self.variant(line);
+        match *line {
+            Auto => {}
+            Line { number, named } => self.word((i64::from(number) as u64) << 1 | u64::from(named)),
+            Span { count, named } => self.word(u64::from(count) << 1 | u64::from(named)),
+        }
+    }
+
+    fn text(&mut self, style: &TextStyle) {
+        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, indent, kerning, wrap, bidi } = style;
+        self.number(*font_size);
+        if !mutant("spacing") {
+        self.variant(line_height);
+        match *line_height {
+            LineHeight::Normal => {}
+            LineHeight::Number(value) | LineHeight::Length(value) => self.number(value),
+        }
+        self.number(*letter_spacing);
+        }
+        self.number(*word_spacing);
+        self.variant(white_space);
+        self.variant(align);
+        let TextIndent { value, percent } = *indent;
+        self.number(value);
+        self.word(percent.into());
+        self.variant(kerning);
+        let TextWrap { overflow, word_break } = wrap;
+        self.variant(overflow);
+        self.variant(word_break);
+        self.variant(bidi);
+    }
+
+    fn layout(&mut self, layout: &flex::Style) {
+        let flex::Style {
+            display,
+            direction,
+            wrap,
+            justify_content,
+            align_items,
+            align_self,
+            align_content,
+            justify_items,
+            justify_self,
+            grow,
+            shrink,
+            basis,
+            width,
+            height,
+            min_width,
+            min_height,
+            max_width,
+            max_height,
+            padding,
+            border,
+            margin,
+            row_gap,
+            column_gap,
+            box_sizing,
+            aspect_ratio,
+            position,
+            float,
+            clear,
+            inset,
+            overflow,
+            scrollbar_width,
+            order,
+            inline,
+            vertical_align,
+            table,
+            grid,
+            margin_trim,
+            writing_mode,
+            text_direction,
+            contain,
+            contain_intrinsic_width,
+            contain_intrinsic_height,
+            line_clamp,
+            replaced,
+        } = layout;
+        self.variant(display);
+        self.variant(direction);
+        self.variant(wrap);
+        self.variant(justify_content);
+        self.variant(align_items);
+        self.variant(align_self);
+        self.variant(align_content);
+        self.variant(justify_items);
+        self.variant(justify_self);
+        self.number(*grow);
+        self.number(*shrink);
+        for length in [basis, width, height, min_width, max_width] {
+            self.length(length);
+        }
+        if !mutant("heights") {
+            self.length(min_height);
+            self.length(max_height);
+        }
+        if !mutant("gaps") {
+            self.length(row_gap);
+            self.length(column_gap);
+        }
+        self.edges(padding);
+        let flex::Edges { left, top, right, bottom } = *border;
+        for width in [left, top, right, bottom] {
+            if !mutant("border") {
+                self.number(width);
+            }
+        }
+        self.edges(margin);
+        self.variant(box_sizing);
+        if !mutant("ratio") {
+            self.optional(aspect_ratio, |print, ratio| print.number(*ratio));
+        }
+        self.variant(position);
+        self.variant(float);
+        self.variant(clear);
+        if !mutant("inset") {
+            self.edges(inset);
+        }
+        self.variant(overflow);
+        self.number(*scrollbar_width);
+        self.word(i64::from(*order) as u64);
+        self.word(u64::from(*inline) | u64::from(*replaced) << 1 | u64::from(*margin_trim) << 8 | u64::from(*contain) << 16);
+        self.variant(vertical_align);
+        match *vertical_align {
+            flex::VerticalAlign::Length(value) | flex::VerticalAlign::Percent(value) => self.number(value),
+            flex::VerticalAlign::Baseline
+            | flex::VerticalAlign::Sub
+            | flex::VerticalAlign::Super
+            | flex::VerticalAlign::TextTop
+            | flex::VerticalAlign::TextBottom
+            | flex::VerticalAlign::Middle
+            | flex::VerticalAlign::Top
+            | flex::VerticalAlign::Bottom => {}
+        }
+        let flex::TableStyle { fixed, collapse, spacing_x, spacing_y, caption_bottom, column_span, row_span } = *table;
+        self.word(u64::from(fixed) | u64::from(collapse) << 1 | u64::from(caption_bottom) << 2);
+        self.number(spacing_x);
+        self.number(spacing_y);
+        self.word(u64::from(column_span) << 32 | u64::from(row_span));
+        let flex::GridStyle { flow_column, dense, row_start, row_end, column_start, column_end } = grid;
+        self.word(u64::from(*flow_column) | u64::from(*dense) << 1);
+        for line in [row_start, row_end, column_start, column_end] {
+            if !mutant("grid") {
+                self.grid_line(line);
+            }
+        }
+        self.variant(writing_mode);
+        self.variant(text_direction);
+        self.length(contain_intrinsic_width);
+        self.length(contain_intrinsic_height);
+        self.word((*line_clamp).into());
+    }
+
+    fn style(&mut self, style: &Style) {
+        let Style {
+            layout,
+            rgba,
+            content,
+            border_rgba,
+            text_rgba,
+            radii,
+            z_index,
+            text,
+            focus,
+            role,
+            access,
+            label,
+            strut,
+            line_break,
+            grid,
+            cursor,
+            cursor_image,
+            user_select,
+            pointer,
+            transform,
+            outline,
+            math,
+            multicol,
+        } = style;
+        self.layout(layout);
+        self.word(u64::from(*rgba) << 32 | u64::from(*border_rgba));
+        self.word(u64::from(*text_rgba) << 32 | u64::from(*access));
+        self.optional(content, |print, content| print.word(*content));
+        let Corners { top_left, top_right, bottom_right, bottom_left } = *radii;
+        for radius in [top_left, top_right, bottom_right, bottom_left] {
+            if !mutant("radii") {
+                self.number(radius);
+            }
+        }
+        self.optional(z_index, |print, z| print.word(i64::from(*z) as u64));
+        self.optional(text, |print, text| {
+            let Text { font, style, start, length } = text;
+            print.word((*font).into());
+            print.text(style);
+            print.word(u64::from(*start) << 32 | u64::from(*length));
+        });
+        self.optional(focus, |print, index| print.word(i64::from(*index) as u64));
+        self.variant(role);
+        self.optional(label, Self::label);
+        if !mutant("strut") {
+        self.optional(strut, |print, strut| {
+            let Strut { font, style } = strut;
+            print.word((*font).into());
+            print.text(style);
+        });
+        }
+        self.word(u64::from(*line_break) | u64::from(*outline) << 1 | u64::from(*cursor) << 8 | u64::from(*user_select) << 16);
+        self.optional(grid, |print, grid| {
+            let GridText { parts } = grid;
+            for part in parts {
+                print.label(part);
+            }
+        });
+        self.word(u64::from(*cursor_image) << 32 | u64::from(*pointer));
+        self.optional(transform, |print, transform| {
+            let Transform { a, b, c, d, e, f, ew, fw, eh, fh } = *transform;
+            for number in [a, b, c, d, e, f, ew, fw, eh, fh] {
+                if !mutant("transform") {
+                    print.number(number);
+                }
+            }
+        });
+        self.optional(math, |print, math| {
+            let flex::MathStyle { kind, flags, params } = math;
+            print.variant(kind);
+            print.word((*flags).into());
+            for param in params {
+                print.number((*param).into());
+            }
+        });
+        self.optional(multicol, |print, multicol| {
+            let flex::Multicol { count, width, flags, rule_width, rule_rgba, rule_style } = *multicol;
+            print.word(u64::from(count) << 32 | u64::from(flags));
+            print.number(width);
+            print.number(rule_width);
+            print.word(u64::from(rule_rgba) << 32 | u64::from(rule_style));
+        });
+    }
 }
 
 impl StyleTable {
@@ -216,6 +552,7 @@ impl StyleTable {
     fn find(&self, style: &Style, key: u64) -> Option<u32> {
         let mut id = *self.heads.get(&key)?;
         while id != NONE {
+            stepped();
             if self.unique[id as usize] == *style {
                 return Some(id);
             }
@@ -317,6 +654,7 @@ impl StyleTable {
         } else {
             let mut at = head;
             while at != NONE {
+                stepped();
                 let n = self.next[at as usize];
                 if n == id {
                     self.next[at as usize] = after;
