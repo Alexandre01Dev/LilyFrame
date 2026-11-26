@@ -4094,6 +4094,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             // Flex base size ignores the item's main-axis min/max (§9.2). Using an already-clamped natural layout
             // here changes scaled shrink weights and produces incorrect redistribution.
+            let mut fitted = None;
             let basis = match basis {
                 // A table's definite base size in a column is its grid box's: its captions come on top (Edge 158, WPT
                 // css-flexbox `table-as-item-stretch-cross-size-3`: `height: 90px` under a 10 high caption is 100 high).
@@ -4144,11 +4145,35 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             false,
                         )?
                     };
+                    fitted = (!row).then_some(natural);
                     main_of(&self.ws.records[natural as usize], row)
                 }
             };
             let minimum =
                 self.minimum_main(child, depth + 1, row, inner_width, percent_height, cross_force)?;
+            // A column item its container does not stretch is fit-content wide: its content-based minimum is the
+            // height of that layout, the one its base size comes from, not its content's at the container's width
+            // (Chromium, `ConstructAndAppendFlexItems`'s `BlockSizeFunc`, flex_layout_algorithm.cc; Edge 158, WPT
+            // css-flexbox `fit-content-item-001`: `align-self: start` around a 100 wide block and one with
+            // `padding-bottom: 50%` is 100 high, not 50 more than half the container's width).
+            let minimum = match fitted {
+                Some(natural)
+                    if cross_force.is_none()
+                        && definite_cross.is_some()
+                        && child_style.basis.is_auto()
+                        && child_style.height.is_auto()
+                        && child_style.width.is_auto()
+                        && child_style.min_height.is_auto()
+                        && child_style.aspect_ratio.is_none()
+                        && child_style.display != Display::Table
+                        && !scroll_container(&child_style) =>
+                {
+                    let fit = self.ws.records[natural as usize].height;
+                    let maximum = dimension(child_style.max_height, percent_main, child_extra, &child_style);
+                    f64::max(child_extra, f64::min(fit, maximum.unwrap_or(INFINITY)))
+                }
+                _ => minimum,
+            };
             let main_maximum = if row {
                 child_style.max_width
             } else {

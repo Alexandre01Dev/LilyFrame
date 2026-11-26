@@ -3985,3 +3985,30 @@ fn a_table_item_s_definite_base_size_in_a_column_adds_its_captions() {
         assert_eq!(bounds(&layout, table).height, expected, "{caption}");
     }
 }
+
+/// The content-based minimum of a column item that is not stretched is its fit-content layout's height (Edge 158,
+/// WPT css-flexbox `fit-content-item-001`: `align-self: start` around a block 100 x 50 and one with
+/// `padding-bottom: 50%`, in a column 984 wide, is 100 x 100).
+#[test]
+fn an_unstretched_column_item_s_content_minimum_is_its_fit_content_height() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(984.0),
+        ..Style::default()
+    });
+    let item = tree
+        .add(NodeId::ROOT, block(Style { align_self: Align::FlexStart, ..Style::default() }))
+        .unwrap();
+    tree.add(item, block(Style { width: p(100.0), height: p(50.0), ..Style::default() })).unwrap();
+    tree.add(
+        item,
+        block(Style {
+            padding: EdgeLengths { bottom: Length::Percent(50.0), ..EdgeLengths::ZERO },
+            ..Style::default()
+        }),
+    )
+    .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let laid = bounds(&layout, item);
+    assert_eq!((laid.width, laid.height), (100.0, 100.0));
+}
