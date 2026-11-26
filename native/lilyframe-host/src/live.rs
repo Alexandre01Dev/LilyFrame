@@ -732,7 +732,7 @@ impl LiveSite {
     /// The elements the records changed since the last call (and forgets them), for the page's states
     /// (`LiveStates::restructure`).
     pub fn take_touched(&mut self) -> Touched {
-        Touched { epoch: self.epoch, elements: std::mem::take(&mut self.dom.touched) }
+        Touched { epoch: self.epoch, elements: self.dom.take_touched() }
     }
 
     /// What the records applied since the last call changed (and forgets it).
@@ -863,9 +863,31 @@ impl std::ops::Deref for TrackedDom {
 }
 
 impl TrackedDom {
+    /// Notes an element as changed. The list holds each element a few times at most: an element changed again and
+    /// again (a parent given its children one by one: noted once for each, its children copied as many times, 977 ms
+    /// for 40 000 insertions) is in it once when it is taken, and while nothing takes it (a page without states) it
+    /// stays within a few times the DOM's size (the audit of 2026-11-25, L1 and L2).
+    fn note(&mut self, e: ElementId) {
+        if self.touched.last() != Some(&e) {
+            self.touched.push(e);
+        }
+        if self.touched.len() > 2 * self.dom.nodes.len() + 64 {
+            self.touched.sort_unstable();
+            self.touched.dedup();
+        }
+    }
+
+    /// The elements noted since the last call, each once.
+    fn take_touched(&mut self) -> Vec<ElementId> {
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.sort_unstable();
+        touched.dedup();
+        touched
+    }
+
     /// The element, to change it.
     fn el(&mut self, e: ElementId) -> &mut Element {
-        self.touched.push(e);
+        self.note(e);
         &mut self.dom[e]
     }
 
@@ -873,24 +895,48 @@ impl TrackedDom {
         self.dom.create(element)
     }
 
+    /// Whether `child` put under `parent` would be under itself (the parent is the child, or under it). No DOM
+    /// records that (it throws), but a record is what a page's script says: the tree walked after such a one never
+    /// ended (the same audit, L3). Such a record is not applied.
+    fn would_loop(&self, parent: ElementId, child: ElementId) -> bool {
+        let mut at = Some(parent);
+        let mut steps = 0;
+        while let Some(a) = at {
+            if a == child || steps > self.dom.nodes.len() {
+                return true;
+            }
+            at = self.dom[a].parent;
+            steps += 1;
+        }
+        false
+    }
+
     fn add(&mut self, parent: ElementId, child: ElementId) {
-        self.touched.extend([parent, child]);
+        if self.would_loop(parent, child) {
+            return;
+        }
+        self.note(parent);
+        self.note(child);
         self.dom.add(parent, child);
     }
 
     fn insert_before(&mut self, parent: ElementId, child: ElementId, before: Option<ElementId>) {
-        if let Some(from) = self.dom[child].parent {
-            self.touched.push(from);
+        if self.would_loop(parent, child) {
+            return;
         }
-        self.touched.extend([parent, child]);
+        if let Some(from) = self.dom[child].parent {
+            self.note(from);
+        }
+        self.note(parent);
+        self.note(child);
         self.dom.insert_before(parent, child, before);
     }
 
     fn detach(&mut self, child: ElementId) {
         if let Some(from) = self.dom[child].parent {
-            self.touched.push(from);
+            self.note(from);
         }
-        self.touched.push(child);
+        self.note(child);
         self.dom.detach(child);
     }
 }
@@ -981,6 +1027,51 @@ mod tests {
         assert_eq!(states.follow(live.dom(), &touched), None);
         assert_eq!(first_difference(&states.page.dom, live.dom()), None);
         assert_eq!(live.dom()[live.element(a).unwrap()].attr("class"), Some("after"));
+    }
+
+    /// A batch that changes one element again and again (a parent given thousands of children) notes it once: the
+    /// states' copy takes each element once; with nothing taking them, the notes stay within a few times the DOM; a
+    /// record putting a node under itself is not applied (the audit of 2026-11-25, L1, L2, L3).
+    #[test]
+    fn the_elements_touched_are_each_noted_once_and_a_node_is_never_put_under_itself() {
+        let html = "<!doctype html><style>p:hover{color:red}</style><body><div id=a class=x><p id=p1>one</p><p id=p2>two</p></div><ul id=u></ul></body>";
+        let options = desktop_options(800.0, 600.0);
+        let mut live = LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let id = |live: &LiveSite, name: &str| live.js_id(live.dom().find_by_id(DOCUMENT, name).unwrap()).unwrap();
+        let (a, p1, u) = (id(&live, "a"), id(&live, "p1"), id(&live, "u"));
+        // Nothing takes the notes: one element changed 100 000 times.
+        for n in 0..100_000 {
+            live.apply(&record_of(&format!(r#"{{"o":"attr","i":{a},"n":"title","v":"{n}"}}"#)));
+            live.apply(&record_of(&format!(r#"{{"o":"attr","i":{p1},"n":"title","v":"{n}"}}"#)));
+        }
+        assert!(live.dom.touched.len() <= 2 * live.dom().nodes.len() + 65, "{} notes for {} nodes", live.dom.touched.len(), live.dom().nodes.len());
+        // One parent given 3000 children in a batch: each element once, the parent among them.
+        for n in 0..3000 {
+            live.apply(&record_of(&format!(r#"{{"o":"insert","p":{u},"b":null,"n":{{"i":{},"t":"li","a":{{}},"c":[{{"i":{},"x":"item"}}]}}}}"#, 20_000 + 2 * n, 20_001 + 2 * n)));
+        }
+        let touched = live.take_touched();
+        let mut once = touched.elements.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), touched.elements.len(), "an element noted twice");
+        assert!(touched.elements.contains(&live.element(u).unwrap()));
+        assert!(touched.elements.len() <= live.dom().nodes.len());
+        assert!(states.follow(live.dom(), &touched).is_some());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        // A node put under itself, and under a node that is under it: not applied; the DOM is still a tree.
+        let before = nodes_and_self(live.dom(), DOCUMENT).len();
+        live.apply(&record_of(&format!(r#"{{"o":"insert","p":{a},"b":null,"n":{{"i":{a},"t":"div","a":{{"id":"a","class":"x"}},"c":[{{"i":{p1},"t":"p","a":{{"id":"p1"}},"c":[]}}]}}}}"#)));
+        live.apply(&record_of(&format!(r#"{{"o":"insert","p":{p1},"b":null,"n":{{"i":{a},"t":"div","a":{{"id":"a","class":"x"}},"c":[{{"i":{p1},"t":"p","a":{{"id":"p1"}},"c":[]}}]}}}}"#)));
+        let after = nodes_and_self(live.dom(), DOCUMENT);
+        assert!(after.len() <= before, "{} nodes after, {before} before", after.len());
+        let mut once = after.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), after.len(), "a node reached twice: the DOM is no tree");
+        let a_now = live.element(a).unwrap();
+        assert_ne!(live.dom()[a_now].parent, Some(a_now));
+        assert!(live.compile().is_ok());
     }
 
     #[test]
