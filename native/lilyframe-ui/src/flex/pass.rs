@@ -2719,6 +2719,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A viewport whose root element stacks its blocks from the right (`block`) scrolls to what overflows its left
         // edge: its content starts at the right.
         let mut from_right = false;
+        let inner_width =
+            (laid.width - style.border.horizontal() - padding.horizontal() - gutter_width).max(0.0);
+        let inner_height = (style.height != Length::Auto).then(|| {
+            (laid.height - style.border.vertical() - padding.vertical() - gutter_height).max(0.0)
+        });
         for index in 0..laid.child_count as usize {
             let child =
                 self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
@@ -2731,22 +2736,47 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && laid.node == self.root
                 && self.orthogonal(child.node)
                 && self.frame_of(child.node).block_reversed();
-            // In the block axis the end padding goes after the child's margin box, a negative margin pulling it in
-            // (Edge 158, WPT css-overflow `overflow-negative-margin`: a 100 high child with a -10 margin and 10 of
-            // padding after it fills a 100 high scroller without a scrollbar).
-            let (end_x, end_y) = if in_flow {
-                (padding.right, child.margins.bottom + padding.bottom)
-            } else {
-                (0.0, 0.0)
-            };
             if self.fixed_to_view(&child, fixed_inside) {
                 continue;
             }
             let (reach_x, reach_y) = self.reach(&child, 0, fixed_inside);
-            right = f64::max(right, f64::max(child.x + child.width + end_x, reach_x));
-            bottom = f64::max(bottom, f64::max(child.y + child.height + end_y, reach_y));
+            right = f64::max(right, reach_x);
+            bottom = f64::max(bottom, reach_y);
             left = f64::min(left, child.x);
             top = f64::min(top, child.y);
+            let child_style = self.style(child.node);
+            if child_style.position.out_of_flow() {
+                continue;
+            }
+            // The end padding goes after the in-flow children's bounds (Chromium 158 `box_fragment_builder.cc`,
+            // `BoxFragmentBuilder::AddChild`, the inflow bounds; `scrollable_overflow_calculator.cc`, `Result`): a
+            // child's box where it is before `position: relative` moves it, with its end margins, a negative one
+            // pulling the bounds in by the box's size at most. In the block axis the margin is the one its bottom
+            // margin collapses into, its last descendants' with it (Edge 158, WPT css-overflow
+            // `overflow-negative-margin`: a 100 high child with a -10 margin and 10 of padding after it fills a 100
+            // high scroller without a scrollbar; `overflow-negative-margin-dynamic`: so does one with a margin of 10
+            // around a 100 high child with a margin of -20). In the inline axis it is the block-level child's own
+            // (`scrollable-overflow-padding`).
+            let (moved_x, moved_y) = child_style.relative_offset(Some(inner_width), inner_height);
+            let collapse = self.collapse_of(&child);
+            let end = if child.collapse == NONE || collapse.through {
+                child.margins.bottom
+            } else {
+                collapse.bottom.resolve()
+            };
+            let side = if child_style.inline {
+                0.0
+            } else {
+                child_style.margin.resolve(Some(inner_width)).right
+            };
+            right = f64::max(
+                right,
+                child.x - moved_x + child.width + f64::max(side, -child.width) + padding.right,
+            );
+            bottom = f64::max(
+                bottom,
+                child.y - moved_y + child.height + f64::max(end, -child.height) + padding.bottom,
+            );
         }
         // A flex container scrolls to what overflows the start of a reversed axis too (Chromium): its content
         // starts at the other end.
