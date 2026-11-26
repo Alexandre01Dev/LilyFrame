@@ -249,6 +249,49 @@ pub(crate) fn physical_rect(
     }
 }
 
+/// The inverse of [`physical_rect`]: a physical box (from its parent's border-box top left corner, the parent's border
+/// box being `parent` physically) in `frame`'s terms.
+pub(crate) fn logical_rect(
+    (left, top, width, height): (f64, f64, f64, f64),
+    frame: Frame,
+    (parent_width, parent_height): (f64, f64),
+) -> (f64, f64, f64, f64) {
+    let reversed = frame.inline_reversed();
+    if frame.is_vertical() {
+        let y = if frame.block_reversed() {
+            parent_width - left - width
+        } else {
+            left
+        };
+        let x = if reversed {
+            parent_height - top - height
+        } else {
+            top
+        };
+        (x, y, height, width)
+    } else if reversed {
+        (parent_width - left - width, top, width, height)
+    } else {
+        (left, top, width, height)
+    }
+}
+
+/// A box in `from`'s terms in `to`'s, both from the same parent's border box, `parent` physically (an absolute box
+/// laid out in its containing block's frame and placed in its static parent's: Chromium `out_of_flow_layout_part.cc`
+/// turns a static position to physical and back the same way).
+pub(crate) fn reframe_rect(
+    rect: (f64, f64, f64, f64),
+    from: Frame,
+    to: Frame,
+    parent: (f64, f64),
+) -> (f64, f64, f64, f64) {
+    if from == to {
+        rect
+    } else {
+        logical_rect(physical_rect(rect, from, parent), to, parent)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +366,42 @@ mod tests {
         assert_eq!(
             physical_rect(rect, frame(WritingMode::VerticalLr, true), parent),
             (10.0, 100.0, 50.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn rects_turn_there_and_back() {
+        let rect = (20.0, 10.0, 100.0, 50.0);
+        let parent = (300.0, 200.0);
+        let modes = [
+            WritingMode::HorizontalTb,
+            WritingMode::VerticalRl,
+            WritingMode::VerticalLr,
+            WritingMode::SidewaysRl,
+            WritingMode::SidewaysLr,
+        ];
+        for mode in modes {
+            for rtl in [false, true] {
+                let frame = frame(mode, rtl);
+                assert_eq!(
+                    logical_rect(physical_rect(rect, frame, parent), frame, parent),
+                    rect
+                );
+                assert_eq!(
+                    reframe_rect(reframe_rect(rect, Frame::HORIZONTAL, frame, parent), frame, Frame::HORIZONTAL, parent),
+                    rect
+                );
+            }
+        }
+        // 20 from the left of a parent 300 wide, 100 wide: 180 from the right, where right-to-left lines start.
+        assert_eq!(
+            reframe_rect(rect, Frame::HORIZONTAL, frame(WritingMode::HorizontalTb, true), parent),
+            (180.0, 10.0, 100.0, 50.0)
+        );
+        // In vertical-rl its inline offset is its top, its block offset its distance from the right.
+        assert_eq!(
+            reframe_rect(rect, Frame::HORIZONTAL, frame(WritingMode::VerticalRl, false), parent),
+            (10.0, 180.0, 50.0, 100.0)
         );
     }
 }

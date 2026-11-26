@@ -14469,3 +14469,73 @@ fn an_inline_level_absolute_box_after_the_last_content_stays_on_its_line() {
     assert_eq!(lay_out(WritingMode::VerticalLr, true), [18.0, 16.0, 18.0, 8.0]);
     assert_eq!(lay_out(WritingMode::VerticalRl, true), [24.0, 16.0, 18.0, 8.0]);
 }
+
+/// An absolute box below a static box whose direction or writing mode is not its containing block's is placed by
+/// that containing block's physical edges, and its static position is its parent's (CSS Writing Modes 3 §7.1;
+/// Chromium `out_of_flow_layout_part.cc`; Edge 158, WPT css-writing-modes `dynamic-offset-rtl-001`: `left: 0` under
+/// a right-to-left `html` is at the left; `orthogonal-static-position-margin`: 20 of right margin from the right
+/// edge of a right-to-left or vertical-rl parent).
+#[test]
+fn an_absolute_box_below_a_box_of_another_frame_keeps_its_containing_block_s_edges() {
+    use crate::flex::{Direction, WritingMode};
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.position = Position::Static;
+        style
+    };
+    let rtl = |mut style: Style| {
+        style.layout.text_direction = Direction::Rtl;
+        style
+    };
+    let vertical = |mut style: Style| {
+        style.layout.writing_mode = WritingMode::VerticalRl;
+        style
+    };
+    let absolute = |mut style: Style, inset: EdgeLengths| {
+        style.layout.position = Position::Absolute;
+        style.layout.inset = inset;
+        style
+    };
+    let lay_out = |nodes: &[(usize, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(1000.0, 600.0))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let points = Length::Points;
+    // Insets: a right-to-left block 300 wide, a right-to-left block 100 wide in it with
+    // 10 of right padding, and in that one a box 10 from the root's left, one 5 from its right, and one without
+    // insets, at the inner block's content box's right.
+    let mut inner = rtl(block(100.0, 50.0));
+    inner.layout.padding.right = points(10.0);
+    inner.layout.margin.top = points(30.0);
+    let left = EdgeLengths { left: points(10.0), top: points(5.0), ..EdgeLengths::AUTO };
+    let right = EdgeLengths { right: points(5.0), bottom: points(0.0), ..EdgeLengths::AUTO };
+    assert_eq!(
+        lay_out(&[
+            (0, rtl(block(300.0, 200.0))),
+            (1, inner),
+            (2, absolute(rtl(block(20.0, 10.0)), left)),
+            (2, absolute(rtl(block(20.0, 10.0)), right)),
+            (2, absolute(rtl(block(20.0, 10.0)), EdgeLengths::AUTO)),
+        ])[2..],
+        [[10.0, 5.0, 20.0, 10.0], [975.0, 590.0, 20.0, 10.0], [270.0, 30.0, 20.0, 10.0]]
+    );
+    // Static positions: a relative block 400 wide holds a block 200 wide, right to left or vertical-rl, whose
+    // absolute child has 20 of right margin: 20 from the block's right edge.
+    let mut cb = block(400.0, 100.0);
+    cb.layout.position = Position::Relative;
+    let mut child = absolute(vertical(block(50.0, 50.0)), EdgeLengths::AUTO);
+    child.layout.margin.right = points(20.0);
+    for parent in [rtl(block(200.0, 100.0)), vertical(block(200.0, 100.0))] {
+        assert_eq!(lay_out(&[(0, cb), (1, parent), (2, child)])[2], [130.0, 0.0, 50.0, 50.0]);
+    }
+}
