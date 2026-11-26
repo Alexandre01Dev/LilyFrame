@@ -1157,6 +1157,10 @@ impl<'a> Setter<'a> {
         };
         let mut lines = 0;
         let breaks = self.style.wrap.breaks_overflowing() && wraps;
+        // A text leaf set alone (a field's value or placeholder, a flex item's text) with right-to-left text: its base
+        // direction is its first strong character's (UAX #9 P2 and P3, as `dir=auto`), its lines reordered.
+        let reorders = !text.is_ascii() && crate::bidi::has_right_to_left(text);
+        let level = u8::from(reorders && matches!(crate::bidi::text_class(text), crate::bidi::Class::R | crate::bidi::Class::Al));
         loop {
             // A first word too wide for the line breaks where it overflows: the rest starts the next line.
             let mut next = None;
@@ -1184,13 +1188,17 @@ impl<'a> Setter<'a> {
             let width = ceil_unit(width.max(0.0));
             let (offset, share) = self.align(limit - width, next.is_some(), spaces);
             let mut x = offset + indent;
-            self.place(first.text, &mut x, sink);
-            for word in rest.take(count) {
-                x += word.joiner;
-                if word.spaced {
-                    x += share;
+            // A line with right-to-left text goes where the bidi algorithm puts it; any other, or one too long or
+            // without the memory to reorder, word after word.
+            if !(reorders && self.place_reordered(&first, rest.clone().take(count), share, level, x, sink)) {
+                self.place(first.text, &mut x, sink);
+                for word in rest.take(count) {
+                    x += word.joiner;
+                    if word.spaced {
+                        x += share;
+                    }
+                    self.place(word.text, &mut x, sink);
                 }
-                self.place(word.text, &mut x, sink);
             }
             sink.end_line(offset, if share > 0.0 { limit } else { width });
             lines += 1;
@@ -1221,6 +1229,83 @@ impl<'a> Setter<'a> {
                 *x += self.kern(character, next);
             }
         }
+    }
+
+    /// Places a line's words from `x` in the order the bidi algorithm gives their characters in a paragraph of base
+    /// level `level` (`crate::bidi`, character by character, each with the marks that hold to it; a space between
+    /// two words is a neutral as wide as their joiner, `share` more when justified), right-to-left characters
+    /// mirrored (UAX #9 L4). No kerning across what is reordered. False, nothing placed, for a line past
+    /// `inline::CHARACTER_UNITS` characters or without the memory to reorder it.
+    fn place_reordered<'w>(
+        &self,
+        first: &Word<'w>,
+        rest: impl Iterator<Item = Word<'w>> + Clone,
+        share: f64,
+        level: u8,
+        x: f64,
+        sink: &mut impl LineSink,
+    ) -> bool {
+        use crate::bidi::{self, Class};
+        use crate::inline::{CHARACTER_UNITS, holds_to_previous, mirrored, with_room};
+        // A unit: a cluster of a word (its bytes), or the space before a word (its width).
+        enum Unit<'w> {
+            Cluster(&'w str),
+            Space(f64),
+        }
+        let words = std::iter::once((first.text, 0.0, false)).chain(rest.map(|word| (word.text, word.joiner, word.spaced)));
+        let mut count = 0usize;
+        for (text, _, _) in words.clone() {
+            count = count.saturating_add(text.chars().take(CHARACTER_UNITS + 1).count() + 1);
+            if count > CHARACTER_UNITS {
+                return false;
+            }
+        }
+        let (Some(mut units), Some(mut classes)) = (with_room::<Unit<'w>>(count), with_room::<Class>(count)) else {
+            return false;
+        };
+        for (index, (text, joiner, spaced)) in words.enumerate() {
+            let gap = joiner + if spaced { share } else { 0.0 };
+            if index > 0 && gap != 0.0 {
+                units.push(Unit::Space(gap));
+            }
+            let mut start = 0;
+            for (at, character) in text.char_indices().skip(1) {
+                if !holds_to_previous(character) {
+                    units.push(Unit::Cluster(&text[start..at]));
+                    start = at;
+                }
+            }
+            units.push(Unit::Cluster(&text[start..]));
+        }
+        for unit in &units {
+            classes.push(match unit {
+                Unit::Cluster(cluster) => cluster.chars().next().map_or(Class::N, bidi::char_class),
+                Unit::Space(_) => Class::N,
+            });
+        }
+        let (Some(mut embedding), Some(mut levels), Some(mut order)) =
+            (with_room::<u8>(units.len()), with_room::<u8>(units.len()), with_room::<usize>(units.len()))
+        else {
+            return false;
+        };
+        embedding.resize(units.len(), level);
+        if !bidi::resolve(&classes, &embedding, level, &mut levels) {
+            return false;
+        }
+        bidi::visual_order(&levels, &mut order);
+        let mut x = x;
+        for &unit in &order {
+            match units[unit] {
+                Unit::Space(width) => x += width,
+                Unit::Cluster(cluster) => {
+                    for character in cluster.chars() {
+                        sink.glyph(if levels[unit] % 2 == 1 { mirrored(character) } else { character }, x);
+                        x += self.character(character);
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// The width of `text` as a word: its characters' advances and the kerning between them.

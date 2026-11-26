@@ -309,10 +309,12 @@ impl Field {
         self.value.is_empty()
     }
 
-    /// What the field shows: its placeholder when empty, a password's bullets, else its value.
+    /// What the field shows: its placeholder when empty, a password's bullets, else its value. A placeholder's Arabic
+    /// letters are in their contextual forms (`arabic::shape`, as any text leaf's: the core then places the leaf's
+    /// right-to-left text in visual order); a value is left as typed, the caret counts its characters.
     pub fn shown(&self) -> String {
         if self.value.is_empty() {
-            self.placeholder.clone()
+            crate::arabic::shape(&self.placeholder).into_owned()
         } else if self.kind == FieldKind::Password {
             "•".repeat(self.value.encode_utf16().count())
         } else {

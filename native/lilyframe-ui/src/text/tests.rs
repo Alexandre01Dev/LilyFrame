@@ -206,6 +206,43 @@ fn overflow_wrap_and_word_break_break_words() {
     assert_eq!(xs(&collect.0), [0.0, 8.0, 16.0, 0.0, 8.0, 16.0, 0.0]);
 }
 
+/// A text leaf set alone (a field's placeholder or value) with right-to-left text is placed where the bidi algorithm
+/// puts it: a Hebrew text reads right to left, its last letter leftmost, the space kept between its words; in a text
+/// that starts with Latin only the Hebrew word is reversed; brackets around right-to-left text are mirrored. Letters
+/// 8 wide, Hebrew ones 10, 11, 12 and 13, brackets 5, the space 4.
+#[test]
+fn a_lone_text_with_right_to_left_text_is_placed_in_visual_order() {
+    let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0), ('(' as u32, 5.0), (')' as u32, 5.0)];
+    glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+    glyphs.extend([(0x5D0, 10.0), (0x5D1, 11.0), (0x5D2, 12.0), (0x5D3, 13.0)]);
+    glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
+    let font = Font::new(METRICS, &glyphs).unwrap();
+    struct Collect(Vec<(char, f64)>);
+    impl LineSink for Collect {
+        fn glyph(&mut self, character: char, x: f64) {
+            self.0.push((character, x));
+        }
+        fn end_line(&mut self, _: f64, _: f64) {}
+    }
+    let placed = |text: &str| {
+        let mut collect = Collect(Vec::new());
+        assert_eq!(set(&font, text, &STYLE, 1000.0, &mut collect), 1);
+        collect.0
+    };
+    let (alef, bet, gimel, dalet) = ('א', 'ב', 'ג', 'ד');
+    // "אב גד": dalet, gimel, the space, bet, alef.
+    assert_eq!(placed("אב גד"), [(dalet, 0.0), (gimel, 13.0), (bet, 29.0), (alef, 40.0)]);
+    // "ab אב cd": the Latin words where they were, the Hebrew word reversed between them.
+    assert_eq!(
+        placed("ab אב cd"),
+        [('a', 0.0), ('b', 8.0), (bet, 20.0), (alef, 31.0), ('c', 45.0), ('d', 53.0)]
+    );
+    // "א(ב)": a right-to-left line, its brackets mirrored: bet's closing bracket is drawn "(" on its left.
+    assert_eq!(placed("א(ב)"), [('(', 0.0), (bet, 5.0), (')', 16.0), (alef, 21.0)]);
+    // Left-to-right text is placed as before.
+    assert_eq!(placed("ab cd"), [('a', 0.0), ('b', 8.0), ('c', 20.0), ('d', 28.0)]);
+}
+
 /// CJK text breaks between its letters as Edge 158 breaks it (`breaks_ideographic`): each case is what Edge sets in a
 /// box three ideographs wide, ideographs, kana, Hangul and emoji 16 wide here, letters 8, ASCII quotes 4.
 #[test]
