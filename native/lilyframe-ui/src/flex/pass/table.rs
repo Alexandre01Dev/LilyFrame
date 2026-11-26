@@ -1245,12 +1245,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     fn column_widths(&mut self, column: u32, first: usize, span: usize, group: Option<u32>) {
         let mut width = self.source.style(column).width;
         let mut minimum = self.source.style(column).min_width;
-        if let Some(group) = group {
+        // A column without a width has its group's in an automatic table, with the group's minimum; in a fixed table
+        // (`table-layout: fixed` and a width) it has none (Blink's `ColumnConstraintsBuilder::VisitCol`,
+        // `table_layout_utils.cc` @158.0.8127.100, BSD: the group's width is the default "!is_fixed_layout_" only;
+        // Edge 158, WPT CSS2 `fixed-table-layout-013`: a 50 px group's column of a 200 px table is 100 wide).
+        let fixed_table = group
+            .and_then(|group| self.source.parent(group))
+            .is_some_and(|table| {
+                let style = self.source.style(table);
+                style.table.fixed && !style.width.is_auto()
+            });
+        if let Some(group) = group.filter(|_| !fixed_table) {
             if width == Length::Auto {
                 width = self.source.style(group).width;
-            }
-            if !matches!(minimum, Length::Points(_)) {
-                minimum = self.source.style(group).min_width;
+                if !matches!(minimum, Length::Points(_)) {
+                    minimum = self.source.style(group).min_width;
+                }
             }
         }
         // A width or a percentage above 0 (not a `min-width` alone, nor a `calc()` of a length, which a column takes as

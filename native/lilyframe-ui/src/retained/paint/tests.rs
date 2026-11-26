@@ -14554,3 +14554,31 @@ fn mergeable_columns_take_no_room_and_spacing_is_whole_pixels() {
     assert_eq!((at(table).2, at(table).3), (3.0 * 37.0 + 32.0, 2.0 * 37.0 + 18.0));
     assert_eq!((at(cells[0]).0, at(cells[0]).1, at(cells[1]).0), (37.0, 37.0, 37.0 + 16.0 + 37.0));
 }
+
+/// wpt-tableaux, widths (Blink's `ColumnConstraintsBuilder::VisitCol`; WPT CSS2 `fixed-table-layout-013`, `-015`): a
+/// column group's width is its columns' in an automatic table only; in a fixed one a column without a width shares
+/// what is left (two columns of a 200 px table are 100 each under a 50 px group).
+#[test]
+fn a_fixed_table_s_columns_do_not_take_their_group_s_width() {
+    let (_, font) = document();
+    for (fixed, widths) in [(true, [100.0, 100.0]), (false, [50.0, 150.0])] {
+        let mut tables = Tables::new(font, 900.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.fixed = fixed;
+            style.layout.width = Length::Points(200.0);
+        }
+        let group = tables.part(table, Display::TableColumnGroup);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[group] {
+            style.layout.width = Length::Points(50.0);
+        }
+        tables.part(group, Display::TableColumn);
+        let other = tables.part(table, Display::TableColumnGroup);
+        tables.part(other, Display::TableColumn);
+        let row = tables.part(table, Display::TableRow);
+        let cells = [tables.cell(row, "a", 0, 0), tables.cell(row, "b", 0, 0)];
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!([at(cells[0]).2, at(cells[1]).2], widths, "fixed {fixed}");
+    }
+}
