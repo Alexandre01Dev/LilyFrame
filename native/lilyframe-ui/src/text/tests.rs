@@ -1352,3 +1352,19 @@ fn a_paragraph_s_last_line_goes_where_text_align_last_says() {
     // The alignments are paint's alone: two styles that differ only there measure the same.
     assert!(style(TextAlign::Start, TextAlignLast::Auto).same_layout(&style(TextAlign::End, TextAlignLast::Center)));
 }
+
+/// Collapsible spaces a zero-width space parts do not collapse with each other (CSS Text 3 §4.1.1: only a space right
+/// after another one collapses; Edge 158, WPT CSS2 `white-space-normal-006`).
+#[test]
+fn spaces_parted_by_zero_width_spaces_do_not_collapse() {
+    // "a" (8), three spaces (12), "b" (8); two spaces in a row are still one.
+    assert_eq!(measured("a\u{200B} \u{200B} \u{200B} \u{200B}b", MeasureMode::Undefined, 0.0), (28.0, 18.0));
+    assert_eq!(measured("a  \u{200B}  b", MeasureMode::Undefined, 0.0), (24.0, 18.0));
+    assert_eq!(measured("a \u{200B}b", MeasureMode::Undefined, 0.0), (20.0, 18.0));
+    let mut words = run_words(font(), &STYLE, "\u{200B}a \u{200B} ");
+    let word = words.next().unwrap();
+    assert!(words.broke() && !word.spaced);
+    assert!(words.next().is_none());
+    assert_eq!(words.trailing_collapsed(), 8.0);
+    assert!(words.broke());
+}

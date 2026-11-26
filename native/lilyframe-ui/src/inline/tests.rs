@@ -1556,3 +1556,58 @@ fn a_collapsed_wrapping_space_after_a_nowrap_space_is_an_opportunity() {
     let (lines, _) = lay_out(&tree, 30.0, None, TextAlign::Start);
     assert_eq!(lines.count, 1);
 }
+
+/// Collapsible spaces a zero-width space parts do not collapse with each other (CSS Text 3 §4.1.1; Edge 158, WPT CSS2
+/// `white-space-normal-005`, `-006`): within a text, at its end, and in a text of nothing else.
+#[test]
+fn spaces_parted_by_zero_width_spaces_each_take_room() {
+    let mut tree = Tree::new();
+    let text = tree.add(0, Node::Text("a\u{200B} \u{200B} \u{200B} \u{200B}b", STYLE));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(text, "a", 0.0, 13.0), word(text, "b", 20.0, 13.0)]);
+
+    let mut tree = Tree::new();
+    let a = tree.add(0, Node::Text("a", STYLE));
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Text(" \u{200B} \u{200B} ", STYLE));
+    let b = tree.add(0, Node::Text("b", STYLE));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(a, "a", 0.0, 13.0), word(b, "b", 20.0, 13.0)]);
+    assert_eq!(collect.edges, [(span, true, 8.0, 13.0), (span, false, 20.0, 13.0)]);
+}
+
+/// A text of zero-width spaces only takes no room (it is no collapsible space) and is a break opportunity (Edge 158,
+/// WPT CSS2 `text-indent-intrinsic-002`: two inline-blocks with `&#x200B;` between them touch, and may part).
+#[test]
+fn a_text_of_a_zero_width_space_is_an_opportunity_of_no_width() {
+    let mut tree = Tree::new();
+    let first = tree.add(0, Node::Atomic(12.0, 12.0, 12.0));
+    tree.add(0, Node::Text("\u{200B}", STYLE));
+    let second = tree.add(0, Node::Atomic(24.0, 12.0, 12.0));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.atomics, [(first, 0.0, 0.0), (second, 12.0, 0.0)]);
+    assert_eq!(lines.widest, 36.0);
+    let (lines, collect) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(collect.atomics, [(first, 0.0, 0.0), (second, 0.0, 12.0)]);
+    assert_eq!(lines.count, 2);
+    // Before a text's first word and after its last one too.
+    let mut tree = Tree::new();
+    let ab = tree.add(0, Node::Text("ab\u{200B}", STYLE));
+    let cd = tree.add(0, Node::Text("cd", STYLE));
+    let ef = tree.add(0, Node::Text("\u{200B}ef", STYLE));
+    let (_, collect) = lay_out(&tree, 20.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [word(ab, "ab", 0.0, 13.0), word(cd, "cd", 0.0, 31.0), word(ef, "ef", 0.0, 49.0)]
+    );
+    // The end edge of the box it ends comes before the break (Edge 158, WPT css-text `line-breaking-006`:
+    // `X<span>&#x200B;</span>X`, the span whole on the first line).
+    let mut tree = Tree::new();
+    let ab = tree.add(0, Node::Text("ab", STYLE));
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Text("\u{200B}", STYLE));
+    let cd = tree.add(0, Node::Text("cd", STYLE));
+    let (_, collect) = lay_out(&tree, 20.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(ab, "ab", 0.0, 13.0), word(cd, "cd", 0.0, 31.0)]);
+    assert_eq!(collect.edges, [(span, true, 16.0, 13.0), (span, false, 16.0, 13.0)]);
+}
