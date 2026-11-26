@@ -572,8 +572,11 @@
     return dispatch(target, event, legacyOverride);
   }
 
-  // Exceptions from listeners, timers and handlers: an ErrorEvent at the window, then the console.
+  // Exceptions from listeners, timers and handlers: an ErrorEvent at the window, then the console. In a worker's scope,
+  // one its handlers did not cancel is told to its Worker too (`unhandledError`, 0865-workers.js), as Blink's
+  // WorkerGlobalScope::ExceptionThrown does once the scope's error event is dispatched and not canceled.
   let reportingError = false;
+  let unhandledError = null;
   function reportException(e) {
     if (reportingError) return logError(e);
     reportingError = true;
@@ -586,7 +589,10 @@
       const column = e && typeof e === 'object' && typeof e.columnNumber === 'number' ? e.columnNumber : frame ? +frame[3] : 0;
       const event = new ErrorEvent('error', { message: (e instanceof Error ? 'Uncaught ' + (e.name || 'Error') + ': ' : 'Uncaught ') + message,
         filename: file, lineno: line, colno: column, error: e, cancelable: true });
-      if (fireEvent(G, event)) logError(e);
+      if (fireEvent(G, event)) {
+        if (unhandledError) unhandledError(event);
+        logError(e);
+      }
     } finally {
       reportingError = false;
     }

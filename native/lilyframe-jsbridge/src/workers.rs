@@ -76,6 +76,8 @@ struct Request {
     arg: Vec<u8>,
     /// Where the answer goes; None for one nothing waits for (console).
     reply: Option<Arc<Reply>>,
+    /// The worker that asks: a request of a worker stopped while it waited is never served (`serve`).
+    from: Option<Arc<Link>>,
 }
 
 #[derive(Default)]
@@ -475,12 +477,18 @@ unsafe extern "C" fn worker_host(user: *mut c_void, js: *mut Lfjs, op: *const c_
     }
     // (Either waits for room in the queue of the world that made the worker, until the worker is stopped.)
     let stopped = || link.stopped();
+    // SAFETY: the pointer is an Arc's (Arc::into_raw in the worker's thread), alive while this world is: one more
+    // reference, for the request to know whether its worker was stopped since.
+    let from = Some(unsafe {
+        Arc::increment_strong_count(user as *const Link);
+        Arc::from_raw(user as *const Link)
+    });
     if op == "console" {
-        link.parent.push(Request { op, arg, reply: None }, &stopped);
+        link.parent.push(Request { op, arg, reply: None, from }, &stopped);
         return 0;
     }
     let reply = Arc::new(Reply::default());
-    if !link.parent.push(Request { op, arg, reply: Some(reply.clone()) }, &stopped) {
+    if !link.parent.push(Request { op, arg, reply: Some(reply.clone()), from }, &stopped) {
         return 0;
     }
     let mut answer = reply.answer.lock().unwrap_or_else(|e| e.into_inner());
@@ -515,7 +523,11 @@ pub fn serve(world: &World, js: *mut Lfjs) {
         if tracing() && ops.len() < 6 {
             ops.push(format!("{} {}", r.op, String::from_utf8_lossy(&r.arg[..r.arg.len().min(60)])));
         }
-        let answer = serve_one(world, js, &r.op, &r.arg);
+        // A worker stopped since it asked (terminate(), or the world that made it freed) has nothing served, its
+        // console included: once terminate() returns, nothing of it reaches the host (Blink runs nothing of a worker
+        // whose shutdown is asked, WorkerThread::PrepareForShutdownOnWorkerThread). Its lines asked before arrived
+        // after it under V8 (the microtask-realms-suite's F2 test, one run in three).
+        let answer = if r.from.as_ref().is_some_and(|l| l.stopped()) { (0, String::new()) } else { serve_one(world, js, &r.op, &r.arg) };
         if let Some(reply) = r.reply {
             *reply.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
             reply.ready.notify_all();
@@ -579,7 +591,7 @@ pub fn release(world: &World) {
 #[cfg(test)]
 pub(crate) fn serve_forged(world: &World, js: *mut Lfjs, op: &str, arg: &str) -> (c_int, String) {
     let reply = Arc::new(Reply::default());
-    world.slot::<Workers>().requests.push(Request { op: op.to_string(), arg: arg.as_bytes().to_vec(), reply: Some(reply.clone()) }, &|| false);
+    world.slot::<Workers>().requests.push(Request { op: op.to_string(), arg: arg.as_bytes().to_vec(), reply: Some(reply.clone()), from: None }, &|| false);
     serve(world, js);
     reply.answer.lock().unwrap().take().expect("the request served")
 }
@@ -628,7 +640,7 @@ mod tests {
         let requests = Arc::new(Requests::default());
         let link = Arc::new(Link::new(requests.clone()));
         let pushed = Arc::new(AtomicUsize::new(0));
-        let line = |n: usize| Request { op: "console".into(), arg: vec![b'x'; n], reply: None };
+        let line = |n: usize| Request { op: "console".into(), arg: vec![b'x'; n], reply: None, from: None };
         let (their_link, their_count) = (link.clone(), pushed.clone());
         let flood = std::thread::spawn(move || {
             let stopped = || their_link.stopped();
@@ -674,7 +686,7 @@ mod tests {
         let stopping = stop.clone();
         let many = std::thread::spawn(move || {
             let mut n = 0;
-            while theirs.push(Request { op: "console".into(), arg: vec![b'x'; 8], reply: None }, &|| stopping.load(Ordering::SeqCst)) {
+            while theirs.push(Request { op: "console".into(), arg: vec![b'x'; 8], reply: None, from: None }, &|| stopping.load(Ordering::SeqCst)) {
                 n += 1;
             }
             n
@@ -707,7 +719,7 @@ mod tests {
         })));
         let total = SERVED_AT_MOST * 2 + 3;
         for _ in 0..total {
-            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None }, &|| false));
+            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None, from: None }, &|| false));
         }
         assert_eq!(woken.load(Ordering::SeqCst), total, "woken for each request");
         let before = asked;
@@ -754,7 +766,7 @@ mod tests {
         let world = unsafe { &*(crate::lilyjs_user(js) as *const World) };
         let requests = world.slot::<Workers>().requests.clone();
         for _ in 0..3 {
-            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None }, &|| false));
+            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None, from: None }, &|| false));
         }
         // SAFETY: a live world of this thread.
         unsafe { crate::lfjs_run_jobs(js) };

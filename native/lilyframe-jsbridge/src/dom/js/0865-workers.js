@@ -567,6 +567,8 @@
     'Path2D', 'TextMetrics', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame', 'console', 'Worker', 'reportError',
     'PromiseRejectionEvent', 'ProgressEvent', 'CloseEvent', 'DOMParser', 'origin', 'isSecureContext',
     'addEventListener', 'removeEventListener', 'dispatchEvent']);
+  // The uncaught errors a worker tells its Worker of in a turn of its event loop (below).
+  const WORKER_ERRORS_A_TURN = 16;
   function workerEntries() {
     return {
       // The scope made and its script run, the realm that made it giving its clock.
@@ -617,11 +619,23 @@
         for (const type of ['message', 'messageerror']) {
           Object.defineProperty(G, 'on' + type, { get: () => handlerOf(scope, type), set: (v) => setHandler(scope, type, v), configurable: true });
         }
-        // Its uncaught errors are told to its Worker too (an error event there), unless its own handler took them.
-        G.addEventListener('error', (e) => {
-          if (e.defaultPrevented || closed) return;
+        // Its uncaught errors are told to its Worker too (an error event there) once its own error event is dispatched,
+        // unless a handler of its canceled it (05-events.js's reportException, as Blink's
+        // WorkerGlobalScope::ExceptionThrown), at most WORKER_ERRORS_A_TURN of them a turn of its event loop (pumpTurns,
+        // 07-window.js); each is on its console. Blink tells them all; Edge 158 measured: a worker whose microtasks throw
+        // without end sends its page some 830 000 error events in 3.7 s, and the page's 10 ms timer runs 31 times instead
+        // of some 370. While a worker was a realm of its page's world, each error told was moreover a task of the page
+        // whose checkpoint ran up to a thousand more of the worker's jobs: the page ran nothing else and its world ran
+        // out of memory (the audit of 2026-11-26 on microtask-realms, F1). On a thread of its own a worker no longer
+        // feeds its page's checkpoints, and the bound keeps its errors from flooding the page's tasks.
+        let toldTurn = -1, told = 0;
+        unhandledError = (e) => {
+          if (closed) return;
+          if (toldTurn !== pumpTurns) { toldTurn = pumpTurns; told = 0; }
+          if (told >= WORKER_ERRORS_A_TURN) return;
+          told++;
           try { postNative(o.port, null, undefined, { message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno }); } catch { /* the page is gone */ }
-        });
+        };
         const failed = (e) => {
           hostCall('console', ['error', `Worker ${o.href}: ${e && (e.stack || e.message) || e}`]);
           try { postNative(o.port, null, undefined, { message: String(e && e.message || e), filename: o.href }); } catch { /* gone */ }
