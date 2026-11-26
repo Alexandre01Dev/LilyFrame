@@ -20,9 +20,10 @@ public sealed unsafe partial class RustHostView : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     internal struct HostTable
     {
-        public uint Size, Reserved0;
-        public IntPtr Context, Glyph, Texture, ClipboardSet, ClipboardGet, TextureIsColor, FrameTexture, FramePointer;
-        public IntPtr R0, R1, R2, R3, R4, R5, R6, R7;
+        public uint Size;
+        public LfhHostFlags Flags;
+        public IntPtr Context, Glyph, Texture, ClipboardSet, ClipboardGet, TextureIsColor, FrameTexture, FramePointer, GlyphVariant;
+        public IntPtr R0, R1, R2, R3, R4, R5, R6;
     }
 
     private readonly IntPtr _module;
@@ -38,6 +39,8 @@ public sealed unsafe partial class RustHostView : IDisposable
     private readonly delegate* unmanaged[Cdecl]<IntPtr, LfhFilterOp*> _filterOps;
     private uint _itemCount, _clipCount;
     private LfhFrameInfo _frameInfo;
+    private LfhFrame _lastFrame;
+    private bool _rendered;
 
     /// <summary>Loads the trusted host library, checks its ABI and opens <paramref name="bundlePath"/>.</summary>
     /// <exception cref="NotSupportedException">The library speaks another host ABI.</exception>
@@ -75,6 +78,7 @@ public sealed unsafe partial class RustHostView : IDisposable
             _filters = (delegate* unmanaged[Cdecl]<IntPtr, LfhFilter*>)Export("lfh_view_filters");
             _filterOps = (delegate* unmanaged[Cdecl]<IntPtr, LfhFilterOp*>)Export("lfh_view_filter_ops");
             BindLive();
+            BindRender();
             _host.Size = (uint)sizeof(HostTable);
             IntPtr view = IntPtr.Zero;
             LfhStatus status;

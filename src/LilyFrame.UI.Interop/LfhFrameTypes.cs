@@ -14,6 +14,11 @@ public enum LfhFrameFlags : uint
     Backdrops = 2,
     /// <summary>A layer blends with what is under it: the same.</summary>
     Blends = 4,
+    /// <summary>
+    /// H4.4, <see cref="LfhFrame"/> only: the view is settling (a scroll easing, a raster made on a worker), what a
+    /// capture waits for; its transitions and animations aside.
+    /// </summary>
+    Settling = 8,
 }
 
 /// <summary>What a frame's list holds besides its items and clips (<c>lfh_frame_info</c>, 16 bytes).</summary>
@@ -49,6 +54,9 @@ public unsafe struct LfhFilterOp
     public LfhFilterKind Kind;
     /// <summary>A <see cref="LfhFilterKind.Matrix"/>'s twelve values.</summary>
     public fixed float Matrix[12];
+
+    /// <summary>The matrix's value at <paramref name="index"/> (0 to 11, row by row), for callers without unsafe code.</summary>
+    public float MatrixAt(int index) => (uint)index < 12 ? Matrix[index] : 0;
     /// <summary>A blur's or a shadow's standard deviation, in CSS pixels.</summary>
     public float Sigma;
     /// <summary>A shadow's horizontal offset, in CSS pixels.</summary>

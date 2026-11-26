@@ -29,6 +29,11 @@
  * lfh_view_frame and the input calls): call from a thread with a large stack, 64 MB as FrogLight's main thread (the
  * compiler bounds its recursion; this is the safety net). The core refuses a tree deeper than 128 levels: the page
  * then fails to open (LFH_OPEN_FAILED) or to lay out (LFH_CORE_FAILED), nothing panics.
+ * The least: 1 MiB of stack on the calling thread (a .NET main thread's 1.5 MiB passes; tested at 512 KiB and at
+ * 1 MiB). A page's scripts are given half of what the thread has left when its world is made (lfh_view_open_site, an
+ * iframe's at its first frame), 1 MiB at most, so a script that recurses without end gets a RangeError and the host
+ * goes on; with less than 192 KiB left the page runs no script. Call a view from the same depth of the same thread:
+ * a call made with much less stack left than when the page was opened has only what is left.
  *
  * The parts. 1. The page (open, frame, draw list, input, scroll, scripts' requests): the shared host's.
  *            2. An app's window (lfh_view_app, lfh_view_title_regions, lfh_view_set_window): the window controls
@@ -99,6 +104,7 @@ typedef struct lfh_draw_item {
 #define LFH_FRAME_LAYERS 1u       /* the list holds a layer */
 #define LFH_FRAME_BACKDROPS 2u    /* a backdrop: the host draws the page into a target of its own to read it back */
 #define LFH_FRAME_BLENDS 4u       /* a layer blends with what is under it: the same */
+#define LFH_FRAME_SETTLING 8u     /* H4.4, lfh_frame only: settling (a scroll easing, a raster made on a worker): a capture waits */
 
 /* What a frame's list holds besides its items and clips. */
 typedef struct lfh_frame_info {
@@ -156,13 +162,24 @@ typedef struct lfh_pointer {
     uint32_t mods;
 } lfh_pointer;                    /* size 24 */
 
-#define LFH_HOST_RESERVED 8
+#define LFH_HOST_RESERVED 7
+
+/* H4.4: a glyph's variant as the host rasterized it: the glyph in logical pixels, and its face's flags. */
+typedef struct lfh_glyph_variant {
+    lfh_glyph glyph;
+    uint32_t flags;               /* offset 36: LFH_GLYPH_* */
+} lfh_glyph_variant;              /* size 40 */
+#define LFH_GLYPH_COLOR 1u        /* a colour page (an emoji's): drawn as an image at the text's alpha */
+#define LFH_GLYPH_QUARTER_PENS 2u /* the face places glyphs at quarter-pixel pens (the pen plus an eighth, its quarter) */
+#define LFH_GLYPH_CORRECTED 4u    /* the face's text is drawn corrected: turned text at twice its size, grayscale variants */
+#define LFH_VARIANT_GRAYSCALE 4u  /* glyph_variant's variant: 0-3 the pen's quarter, plus this for the grayscale glyph */
+#define LFH_HOST_BLURS_LAYERS 1u  /* lfh_host.flags: the host's renderer blurs a layer's picture */
 
 /* The host's engine calls. Strings are NUL-terminated UTF-8, valid for the call only. A callback may call this library
  * for another view; for the view being called it gets LFH_BUSY. */
 typedef struct lfh_host {
     uint32_t size;                /* offset 0: ABI 3: sizeof(lfh_host) */
-    uint32_t reserved0;           /* 0 */
+    uint32_t flags;               /* H4.4: LFH_HOST_* (0 before; unknown bits ignored) */
     void *context;                /* offset 8 */
     /* A glyph of a font file at a pixel size: 1 with *out written, 0 when the font has none. */
     int32_t (*glyph)(void *context, const char *font_file, int32_t size, uint32_t codepoint, lfh_glyph *out);
@@ -179,6 +196,10 @@ typedef struct lfh_host {
     int32_t (*frame_texture)(void *context, uint32_t node, const lfh_rect *content, float scale, lfh_image *out);
     /* ABI 3: the pointer over such an iframe: 1 when the host's iframe took it. */
     int32_t (*frame_pointer)(void *context, uint32_t node, const lfh_pointer *pointer);
+    /* H4.4: a glyph at the page's size (fractional) in a variant (the pen's quarter 0-3, plus LFH_VARIANT_GRAYSCALE): 1
+     * with *out written, 0 when the face has none. Asked once a glyph and variant; given, used instead of glyph, and the
+     * glyphs placed as the face's flags say (at a quarter-pixel pen, or on the device's pixels at the frame's scale). */
+    int32_t (*glyph_variant)(void *context, const char *font_file, float size, uint32_t codepoint, uint32_t variant, lfh_glyph_variant *out);
     /* Part 3, reserved (media, then what comes next): NULL. */
     void *reserved[LFH_HOST_RESERVED];
 } lfh_host;                       /* size 136 on 64-bit */
@@ -305,6 +326,55 @@ uint32_t lfh_view_cursor(const lfh_view *view);
 uint32_t lfh_view_animating(const lfh_view *view, double *wake);
 float lfh_view_scroll_y(const lfh_view *view);
 void lfh_view_set_scroll_y(lfh_view *view, float y);
+
+/* H4.4: a frame in one call (a host's frame: at most three calls, none per element). The host sets size; the library
+ * writes the rest. The tables are valid until the view's next frame; picture changes only when the list, its clips,
+ * matrices and filters do (a host keeps what it submitted for an unchanged picture). */
+typedef struct lfh_frame {
+    uint32_t size;                /* offset 0: sizeof(lfh_frame), set by the host */
+    uint32_t status;              /* offset 4: the frame's: LFH_OK, LFH_CORE_FAILED */
+    uint32_t flags;               /* offset 8: LFH_FRAME_* */
+    uint32_t cursor;              /* offset 12: as lfh_view_cursor */
+    const lfh_draw_item *items;   /* offset 16 */
+    const lfh_rect *clips;        /* offset 24 */
+    const lfh_matrix *matrices;   /* offset 32 */
+    const lfh_filter *filters;    /* offset 40 */
+    const lfh_filter_op *filter_ops; /* offset 48 */
+    uint32_t item_count, clip_count, matrix_count, filter_count, filter_op_count; /* offset 56 */
+    uint32_t animating;           /* offset 76: 1 while something moves on its own */
+    double wake;                  /* offset 80: seconds until the next frame wanted, < 0 none */
+    float scroll_y;               /* offset 88 */
+    uint32_t reserved0;
+    uint64_t picture;             /* offset 96: the same as the last frame's for the same picture */
+} lfh_frame;                      /* size 104 on 64-bit */
+/* Lays the page out and draws a frame, as lfh_view_frame, everything in *out. Returns the call's status. */
+uint32_t lfh_view_render(lfh_view *view, const lfh_host *host, float x, float y, float w, float h, float scale, lfh_frame *out);
+
+/* lfh_event.kind */
+#define LFH_EVENT_POINTER 1u      /* code: its kind as lfh_view_pointer's (1-5); action: the button; x, y, notches */
+#define LFH_EVENT_KEY 2u          /* code: GLFW's key; action: 0 release, 1 press, 2 repeat; typed: its character or 0 */
+#define LFH_EVENT_TEXT 3u         /* code: the code point typed */
+#define LFH_MAX_EVENTS 4096u
+
+typedef struct lfh_event {
+    uint32_t kind, code, action;
+    uint32_t mods;                /* GLFW's modifier bits */
+    float x, y, notches;
+    uint32_t typed;
+} lfh_event;                      /* size 32 */
+/* H4.4: a batch of input in one call, given in order as the single calls give theirs; taken (may be NULL, count bytes)
+ * = 1 for each key the page's scripts took. A batch holding an event that is not one is refused whole. */
+uint32_t lfh_view_events(lfh_view *view, const lfh_host *host, const lfh_event *events, uint32_t count, uint8_t *taken);
+/* H4.4: the view keeps the host's glyphs (asked once a face file, whole size and code point); forgets them when the
+ * host's atlas changed (a font given back, a scale changed): they are asked again as drawn. */
+uint32_t lfh_view_forget_glyphs(lfh_view *view);
+/* H4.4: the view's clock for its transitions and animations: on = 1, a frame a 60th of a second whatever the machine's
+ * speed (a capture's, a test's); 0, the real time (the default). Another value: LFH_INVALID_ARGUMENT. */
+uint32_t lfh_view_set_virtual_clock(lfh_view *view, uint32_t on);
+/* H4.4: the site a bundle's view belongs to, named by its host (never inferred from the bundle): where its iframes
+ * find their pages. folder: an absolute local folder that exists (no share, no device path); page: a relative path in
+ * it. LFH_INVALID_ARGUMENT otherwise. */
+uint32_t lfh_view_set_site(lfh_view *view, const char *folder, const char *page);
 
 /* ABI 3: what the page's scripts asked of the host, taken once: *length 0 when nothing; LFH_BUFFER_TOO_SMALL with the
  * length needed (the request kept). A page of its own site to go to (location), its path in the site's folder with

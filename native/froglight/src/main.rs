@@ -429,6 +429,13 @@ fn floats(s: &str) -> Vec<f32> {
     s.split(',').filter_map(|v| v.trim().parse().ok()).collect()
 }
 
+/// A `--site` folder as typed (`.`, `demo`), made whole here, once: absolute from the folder the program runs in, its
+/// links not followed. A site's root is an absolute folder (`files::site_root`); the host's paths take a relative one
+/// from the drive's root, which no site function takes for a site (the host-live check's N1).
+fn whole_site(typed: String) -> String {
+    std::path::absolute(&typed).map(|p| p.to_string_lossy().into_owned()).unwrap_or(typed)
+}
+
 fn parse() -> Result<Args, String> {
     let mut a = Args {
         steps_after: 0.0,
@@ -505,7 +512,7 @@ fn parse() -> Result<Args, String> {
             }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--batch" => a.batch = Some(value(&mut i)?),
-            "--site" => a.site = Some(value(&mut i)?),
+            "--site" => a.site = Some(whole_site(value(&mut i)?)),
             "--app" => a.app = true,
             // What the user grants the page beyond the DOM (grants.rs): refused without it, whatever the page's path.
             "--grant" => {
@@ -2324,6 +2331,23 @@ mod frame_site_tests {
 mod tests {
     /// The tests that point LILYFRAME_APPROVALS at a file of their own, one at a time.
     static APPROVALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// N1 of the host-live check (2026-11-26): `--site` as typed is made whole before anything takes it for a root.
+    #[test]
+    fn a_site_typed_relative_is_made_whole() {
+        let here = std::env::current_dir().unwrap();
+        for typed in ["demo", "./demo", "sub/demo"] {
+            let whole = super::whole_site(typed.to_string());
+            assert!(std::path::Path::new(&whole).is_absolute(), "{typed}: {whole}");
+            assert!(lilyframe_host::files::site_root(&whole).is_some(), "{typed}: {whole} is a site's root");
+            assert!(lilyframe_host::files::site_root(typed).is_none(), "{typed} as typed is none");
+        }
+        assert_eq!(std::path::PathBuf::from(super::whole_site("demo".into())), here.join("demo"));
+        assert_eq!(std::path::PathBuf::from(super::whole_site(".".into())).components().count(), here.components().count());
+        // A whole folder stays what it is.
+        let whole = here.join("demo").to_string_lossy().into_owned();
+        assert_eq!(super::whole_site(whole.clone()), whole);
+    }
 
     /// N1 (the video's counter-check, 2026-11-25): a bundle's own word on its site (`meta["site"]`: a share, a drive's
     /// root) is never a root: its iframes' pages are read from the bundle's folder, and without --site nothing else is

@@ -61,7 +61,9 @@ pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Optio
         return None;
     }
     let full = lilyframe_compiler::site::full_path(path);
-    let root = lilyframe_compiler::site::full_path(root);
+    // (A root that is no site's folder holds nothing: `.`, empty or `\\` was the drive's root to what follows. The
+    // host-live check's N1: `within_site`, `site_page` and `page_of_site` come through here.)
+    let root = site_root(root)?;
     let below = full.trim_end_matches('\\').len() > root.trim_end_matches('\\').len();
     if !below || !lilyframe_compiler::site::lexically_within(&root, &full) {
         return None;
@@ -76,24 +78,7 @@ pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Optio
 /// drive's root: a bundle opened by its file name alone had the whole drive as its site, the host-live audit's R1), a
 /// folder without its drive (`\\site`), a drive alone or its root (`C:`, `C:\\`), a share or a device path.
 pub fn site_root(root: &str) -> Option<String> {
-    let r = root.trim();
-    if r.is_empty() || r.contains('\0') || r.starts_with("\\\\") || r.starts_with("//") {
-        return None;
-    }
-    let b = r.as_bytes();
-    let rooted = if cfg!(windows) {
-        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
-    } else {
-        b[0] == b'/' || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
-    };
-    if !rooted {
-        return None;
-    }
-    let full = lilyframe_compiler::site::full_path(r);
-    // (A drive's root, or the root itself: no site.)
-    let below = full.trim_end_matches('\\');
-    let folder = below.rsplit_once('\\').map_or(below, |p| p.1);
-    (!folder.is_empty() && !folder.ends_with(':')).then_some(full)
+    lilyframe_compiler::site::site_root(root)
 }
 
 /// Whether `page`, as a host names a site's page to open (`index.html`, `docs/a.html?x#y`), is a file of the site in
