@@ -17652,8 +17652,14 @@ fn vertical_lines_align_about_the_central_baseline() {
         block.layout.display = Display::Block;
         block.layout.width = Length::Auto;
         block.strut = Some(Strut { font, style: SET });
+        // Inline-blocks: an empty `display: inline` box takes no width or height (CSS 2.1 §10.2, §10.5).
+        let atomic = |width: f64, height: f64| {
+            let mut style = within(inline_level(sized(width, height)));
+            style.layout.display = Display::FlowRoot;
+            style
+        };
         let aligned = |align: VerticalAlign| {
-            let mut style = within(inline_level(sized(20.0, 10.0)));
+            let mut style = atomic(20.0, 10.0);
             style.layout.vertical_align = align;
             style
         };
@@ -17662,7 +17668,7 @@ fn vertical_lines_align_about_the_central_baseline() {
             &[
                 insert(None, root),
                 insert(Some(0), block),
-                insert(Some(1), within(inline_level(sized(50.0, 40.0)))),
+                insert(Some(1), atomic(50.0, 40.0)),
                 insert(Some(1), aligned(VerticalAlign::Top)),
                 insert(Some(1), aligned(VerticalAlign::Bottom)),
                 insert(Some(1), aligned(VerticalAlign::Length(5.0))),
