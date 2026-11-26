@@ -96,7 +96,9 @@ struct lilyjs {
  * LILYJS_REALM_FRAME), its DOM the world's; or a worker's global scope (LILYJS_REALM_WORKER), with a native DOM of its
  * own (`dom`, freed with the world) and its own copy of the DOM's script, so that it holds no object of the realm that
  * made it (C2, audit 2026-11-25: a worker given the page's functions reached the page's global through their
- * constructor). The host entries its DOM registered (__lily_entries) are kept here.
+ * constructor). The host entries its DOM registered (__lily_entries) are kept here. A worker's realm has an owner, the
+ * realm of its Worker (`owner`: its id, 0 the main one; -1 before __lily_realm_link), and ends when its Worker is
+ * terminated (`ended`), and with its owner: see realm_ended.
  */
 #define LILYJS_REALM_MAIN 0
 #define LILYJS_REALM_FRAME 1
@@ -106,6 +108,8 @@ struct lilyjs_realm {
     int kind;
     void *dom;
     JSValue entries;
+    int owner;
+    int ended;
 };
 
 void lfdom_free(void *w);
@@ -125,6 +129,43 @@ static struct lilyjs_realm *realm_of(lilyjs *js, JSContext *ctx, int *id)
     if (id)
         *id = 0;
     return NULL;
+}
+
+/* Whether ctx is a terminated worker's realm, or one of the workers it made (their owner's end is theirs: Blink's
+   WorkerThread terminates its child threads first). Such a realm runs nothing more: its pending jobs are dropped unrun
+   (run_pending_job) and the host is asked nothing on its behalf (host_call), as Blink runs no task nor microtask of a
+   worker whose shutdown is asked and drops the messages it sent once its Worker is terminated
+   (WorkerThread::PrepareForShutdownOnWorkerThread, DedicatedWorkerMessagingProxy::PostMessageToWorkerObject). */
+static int realm_ended(lilyjs *js, JSContext *ctx)
+{
+    struct lilyjs_realm *r = realm_of(js, ctx, NULL);
+    for (size_t hops = 0; r != NULL && hops <= js->realm_count; hops++) {
+        if (r->ended)
+            return 1;
+        if (r->owner <= 0 || (size_t)r->owner > js->realm_count)
+            return 0;
+        r = &js->realms[r->owner - 1];
+    }
+    return 0;
+}
+
+#ifndef LILYJS_BELLARD
+/* vendor/quickjs-ng's (LilyFrame): the pending jobs of one context dropped unrun. */
+int JS_LilyDropPendingJobs(JSRuntime *rt, JSContext *ctx);
+#endif
+
+/* JS_ExecutePendingJob, the jobs of an ended realm at the head of the queue dropped first (realm_ended). (Bellard's
+   QuickJS cannot take a job out of its queue: there an ended realm's jobs still run, with nothing asked of the host.) */
+static int run_pending_job(lilyjs *js, JSContext **pctx)
+{
+#ifndef LILYJS_BELLARD
+    if (js->realm_count > 0) {
+        JSContext *next;
+        while ((next = JS_GetPendingJobContext(js->rt)) != NULL && realm_ended(js, next) && JS_LilyDropPendingJobs(js->rt, next) > 0) {
+        }
+    }
+#endif
+    return JS_ExecutePendingJob(js->rt, pctx);
 }
 
 void *lilyjs_dom_of(JSContext *ctx)
@@ -734,6 +775,14 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
             return JS_EXCEPTION;
         }
     }
+    /* A terminated worker's realm (realm_ended) asks the host nothing more, its console included; closing its ports
+       alone goes on (what its Worker's terminate() asks of it). An answer of nothing. */
+    if (js->realm_count > 0 && realm_ended(js, ctx) && !(op_length == 15 && memcmp(op, "lily.port.close", 15) == 0)) {
+        lilyjs_free_utf8(ctx, op, op_own);
+        if (arg)
+            lilyjs_free_utf8(ctx, arg, arg_own);
+        return JS_UNDEFINED;
+    }
     JSValue saved = js->result;
     js->result = JS_UNDEFINED;
     /* Which realm asks (lilyjs_calling_realm): the bridge refuses a worker's or an iframe's realm what the host granted
@@ -849,15 +898,16 @@ static JSValue global_function(JSContext *ctx, const char *name);
    every realm's DOM registers), never handed to the realm that ran the checkpoint (an object of the page given to a
    worker's error event gave the worker the page's global and its powers: the C2-ter audit's "Non vérifié",
    2026-11-25). A realm with no such entry has nothing to report it to: the exception is dropped, and nothing of it
-   reaches the caller. */
+   reaches the caller. A terminated worker's jobs are dropped unrun (run_pending_job). */
 static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     (void)this_val;
     (void)argc;
     (void)argv;
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
     for (;;) {
         JSContext *job_ctx;
-        int ran = JS_ExecutePendingJob(JS_GetRuntime(ctx), &job_ctx);
+        int ran = run_pending_job(js, &job_ctx);
         if (ran == 0)
             return JS_UNDEFINED;
         if (ran < 0) {
@@ -1141,6 +1191,33 @@ static JSValue entries_call(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_UNDEFINED;
 }
 
+/* __lily_realm_link(entries, ended): the worker's realm whose host entries these are (what __lily_new_worker_realm
+   gave) is the calling realm's, its Worker's (07-window.js's childRealms): `ended` false as the calling realm keeps it
+   (its owner, set once), true as its Worker is terminated (by its owner only): from then on it and the workers it made
+   run nothing more (realm_ended; its jobs are dropped as they come to the head of the queue). Known by the identity of
+   the entries, which no script of either realm holds. */
+static JSValue realm_link_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    if (argc < 1 || !JS_IsObject(argv[0]))
+        return JS_UNDEFINED;
+    int caller;
+    realm_of(js, ctx, &caller);
+    int ended = argc > 1 && JS_ToBool(ctx, argv[1]) > 0;
+    for (size_t i = 0; i < js->realm_count; i++) {
+        struct lilyjs_realm *r = &js->realms[i];
+        if (r->kind != LILYJS_REALM_WORKER || !JS_IsObject(r->entries) || JS_VALUE_GET_PTR(r->entries) != JS_VALUE_GET_PTR(argv[0]))
+            continue;
+        if (r->owner < 0)
+            r->owner = caller;
+        if (ended && r->owner == caller)
+            r->ended = 1;
+        break;
+    }
+    return JS_UNDEFINED;
+}
+
 /* A new realm of the world's runtime, of `kind` (its slot kept, its globals installed): NULL when out of memory. */
 static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
 {
@@ -1160,6 +1237,8 @@ static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
     r->kind = kind;
     r->dom = NULL;
     r->entries = JS_UNDEFINED;
+    r->owner = -1;
+    r->ended = 0;
     JS_SetContextOpaque(ctx, js);
 #ifndef LILYJS_BELLARD
     JS_AddIntrinsicDOMException(ctx);
@@ -1270,6 +1349,7 @@ static void install_globals(lilyjs *js, JSContext *ctx, int kind)
     JS_SetPropertyStr(ctx, global, "__lily_host", JS_NewCFunction(ctx, host_call, "__lily_host", 2));
     JS_SetPropertyStr(ctx, global, "__lily_eval", JS_NewCFunction(ctx, eval_call, "__lily_eval", 3));
     JS_SetPropertyStr(ctx, global, "__lily_microtasks", JS_NewCFunction(ctx, microtasks_call, "__lily_microtasks", 0));
+    JS_SetPropertyStr(ctx, global, "__lily_realm_link", JS_NewCFunction(ctx, realm_link_call, "__lily_realm_link", 2));
     JS_SetPropertyStr(ctx, global, "__lily_entries", JS_NewCFunction(ctx, entries_call, "__lily_entries", 1));
     if (kind != LILYJS_REALM_WORKER)
         JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 3));
@@ -1377,7 +1457,7 @@ static int finish(lilyjs *js, JSValue value, int module)
     if (module && !JS_IsException(value) && JS_IsPromise(value)) {
         /* A module evaluates to a promise (top-level await): its jobs run now, its rejection is the error. */
         JSContext *ctx;
-        while (JS_ExecutePendingJob(js->rt, &ctx) > 0) { }
+        while (run_pending_job(js, &ctx) > 0) { }
         if (JS_PromiseState(js->ctx, value) == JS_PROMISE_REJECTED) {
             JS_Throw(js->ctx, JS_PromiseResult(js->ctx, value));
             JS_FreeValue(js->ctx, value);
@@ -1424,7 +1504,7 @@ LILYJS_API int lilyjs_run_jobs(lilyjs *js)
     int count = 0;
     for (;;) {
         JSContext *ctx;
-        int ran = JS_ExecutePendingJob(js->rt, &ctx);
+        int ran = run_pending_job(js, &ctx);
         if (ran == 0)
             break;
         if (ran < 0) {

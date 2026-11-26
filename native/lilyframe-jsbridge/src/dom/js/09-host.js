@@ -1395,8 +1395,28 @@
   hostFunctions.__lily_report_exception = (e) => { reportException(e); };
   // The resolver for a host that asks with one string (`[specifier, base]`): its tests.
   hostFunctions.__lily_resolve_pair = (text) => { const [s, b] = JSON.parse(text); return resolveModule(s, b); };
-  // A worker's scope: the entries the realm that made it calls (0865-workers.js).
-  if (workerOptions) Object.assign(hostFunctions, workerEntries());
+  // A worker's scope: the entries the realm that made it calls (0865-workers.js). What they throw stays in this realm,
+  // reported to its own error event (a worker's exception is its own, told to its Worker as text), and they answer a
+  // string or nothing: the realm that calls them is never handed a value of this one, which its catch would give to its
+  // globals (the audit of 2026-11-26 on microtask-realms, S: a worker's pump threw an object of the worker's, which the
+  // page's pump gave to the page's String, replaced by the page).
+  if (workerOptions) {
+    Object.assign(hostFunctions, workerEntries());
+    for (const name of ['__lily_worker_start', '__lily_pump', '__lily_next', '__lily_close', '__lily_insecure']) {
+      const entry = hostFunctions[name];
+      if (typeof entry !== 'function') continue;
+      hostFunctions[name] = (text) => {
+        let r;
+        try {
+          r = entry(text);
+        } catch (e) {
+          try { reportException(e); } catch { /* reporting it threw too: nothing more of it */ }
+          return '';
+        }
+        return typeof r === 'string' ? r : '';
+      };
+    }
+  }
   // Given to the engine, which calls them from there (lilyjs_call, the module loader): no global of theirs, so a page's
   // script can neither call them (`__lily_load` with another address or capabilities, `__lily_event` as a forged user
   // gesture) nor put its own in their place. (An engine without __lily_entries: the old read-only globals.)

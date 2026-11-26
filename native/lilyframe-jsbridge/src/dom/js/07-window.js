@@ -3,6 +3,13 @@
 
   const runMicrotasks = G.__lily_microtasks;
   delete G.__lily_microtasks;
+  // A worker's realm kept by this one and terminated by it (lilyjs.c's __lily_realm_link): the engine then runs nothing
+  // more of it (an older engine's glue has none).
+  const realmLink = G.__lily_realm_link;
+  delete G.__lily_realm_link;
+  // The turns of this realm's event loop (each pump): a worker tells its Worker of so many of its errors a turn
+  // (0865-workers.js).
+  let pumpTurns = 0;
   let clock = 0;
   const PAGE_TIME_OFFSET = 1;
   // The page's clock as script reads it: the host's, but at least 5 µs later at each read (a busy wait on it ends,
@@ -119,13 +126,25 @@
     const apply = Reflect.apply, mapSet = Map.prototype.set, mapGet = Map.prototype.get, mapDelete = Map.prototype.delete, mapForEach = Map.prototype.forEach;
     const all = new Map(); // a realm's key (an iframe's global, a worker's state) -> { entries, worker }
     return Object.freeze({
-      add: (key, entries, worker) => { apply(mapSet, all, [key, { __proto__: null, entries, worker: !!worker }]); },
-      delete: (key) => { apply(mapDelete, all, [key]); },
+      add: (key, entries, worker) => {
+        apply(mapSet, all, [key, { __proto__: null, entries, worker: !!worker }]);
+        if (worker && realmLink) realmLink(entries, false);
+      },
+      // A worker's realm deleted is its Worker terminated: none of its jobs, timers or requests runs any more.
+      delete: (key) => {
+        const r = apply(mapGet, all, [key]);
+        apply(mapDelete, all, [key]);
+        if (r && r.worker && realmLink) realmLink(r.entries, true);
+      },
       get: (key) => { const r = apply(mapGet, all, [key]); return r ? r.entries : undefined; },
       // Each realm's entries (one made during the walk included); `workers`: the workers' only.
       each: (fn, workers) => { apply(mapForEach, all, [(r) => { if (!workers || r.worker) fn(r.entries); }]); },
     });
   })();
+  // What another realm's entry threw, as text for the console, the value itself never touched (the audit of 2026-11-26
+  // on microtask-realms, S: the pump's catch gave a worker's object to String, which the page may have replaced, and
+  // the page the worker's global): a primitive converted by the String the DOM took at start, an object not at all.
+  const foreignText = (v) => (v === null || (typeof v !== 'object' && typeof v !== 'function') ? hostStringOf(v) : 'an object of that realm');
   // The messages of the native ports between realms that share no object (0865-workers.js): taken at each pump.
   let portPoll = () => {};
   let portsPending = () => false;
@@ -134,7 +153,8 @@
     let due = tasks.length || portsPending() ? clock : Infinity;
     childRealms.each((r) => {
       let d = Infinity;
-      try { d = parseFloat(String(r.__lily_next())); } catch { /* a worker gone wrong */ }
+      // (A string only: nothing of another realm is handed to this one's globals.)
+      try { const t = r.__lily_next(); if (typeof t === 'string' && t !== '') d = +t; } catch { /* a worker gone wrong */ }
       if (d < due) due = d;
     });
     for (const t of timers.values()) if (t.due < due) due = t.due;
@@ -160,6 +180,7 @@
   // Runs what is due by the host's clock: tasks in order, timers by due time, a frame when one is due; up to the host's
   // turn (pumpSlice), at least one of them.
   function pump(now) {
+    pumpTurns++;
     if (now > clock) clock = now;
     netPoll();
     portPoll();
@@ -192,7 +213,7 @@
       }
       if (!id) {
         childRealms.each((r) => {
-          try { r.__lily_pump(String(clock)); } catch (e) { hostCall('console', ['error', 'A realm\'s pump failed: ' + String(e && e.message || e)]); }
+          try { r.__lily_pump(hostStringOf(clock)); } catch (e) { hostCall('console', ['error', 'A realm\'s pump failed: ' + foreignText(e)]); }
         });
         // What they sent this realm meanwhile.
         portPoll();

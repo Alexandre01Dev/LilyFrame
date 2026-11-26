@@ -13473,6 +13473,35 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
     return ret;
 }
 
+/* LilyFrame (microtask-realms-suite, vendor/quickjs-ng/LILYFRAME.md): the pending jobs of one context dropped unrun, in
+   order, the others kept; how many. The bridge drops a terminated worker's (its realm a context of the page's runtime,
+   its microtasks in the one queue): none of them runs again, as Blink runs no microtask of a worker once its shutdown
+   is asked (WorkerThread::PrepareForShutdownOnWorkerThread). Unlinked first, then freed: what freeing their values may
+   queue is left for the next call. */
+int JS_LilyDropPendingJobs(JSRuntime *rt, JSContext *ctx)
+{
+    struct list_head dropped, *el, *el1;
+    int i, n = 0;
+
+    init_list_head(&dropped);
+    list_for_each_safe(el, el1, &rt->job_list) {
+        JSJobEntry *e = list_entry(el, JSJobEntry, link);
+        if (e->ctx != ctx)
+            continue;
+        list_del(&e->link);
+        list_add_tail(&e->link, &dropped);
+        n++;
+    }
+    list_for_each_safe(el, el1, &dropped) {
+        JSJobEntry *e = list_entry(el, JSJobEntry, link);
+        list_del(&e->link);
+        for(i = 0; i < e->argc; i++)
+            JS_FreeValue(ctx, e->argv[i]);
+        js_free(ctx, e);
+    }
+    return n;
+}
+
 static inline uint32_t atom_get_free(const JSAtomStruct *p)
 {
     return (uintptr_t)p >> 1;

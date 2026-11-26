@@ -112,10 +112,29 @@ struct WorldSlot(*mut World);
 /// What a realm other than the main one is: its kind (trust.rs: 1 an iframe's window, 2 a worker's scope) and its own
 /// native DOM (a worker's) or null (the world's), by realm id - 1 (its index in `World::realms`). (Not a context's slot:
 /// rusty_v8's slots need a weak handle, which a shared isolate has not.)
+/// A worker's realm has an owner, the realm of its Worker (`owner`: its id, 0 the main one; -1 before
+/// `__lily_realm_link`), and ends when its Worker is terminated (`ended`), and with its owner (lilyjs.c's).
 #[derive(Clone, Copy)]
 struct RealmTag {
     kind: i32,
     dom: *mut DomWorld,
+    owner: i32,
+    ended: bool,
+}
+
+/// Whether realm `id` is a terminated worker's, or one of the workers it made (lilyjs.c's realm_ended): the host is
+/// asked nothing more on its behalf. (V8 cannot take a job out of its microtask queue, but runs that queue to its end
+/// at each checkpoint: a worker's microtasks never outlive the task of its pump that queued them.)
+fn realm_ended(w: &World, id: i32) -> bool {
+    let mut id = id;
+    for _ in 0..=w.realm_tags.len() {
+        let Some(t) = (id > 0).then(|| w.realm_tags.get(id as usize - 1)).flatten() else { return false };
+        if t.ended {
+            return true;
+        }
+        id = t.owner;
+    }
+    false
 }
 
 /// The current context's realm: (id, kind, its own DOM or null); 0 for the main one, found by the context's identity.
@@ -130,7 +149,7 @@ fn current_realm(scope: &v8::PinScope) -> (i32, i32, *mut DomWorld) {
     }
     for (i, r) in w.realms.iter().enumerate() {
         if v8::Local::new(scope, r) == current {
-            let t = w.realm_tags.get(i).copied().unwrap_or(RealmTag { kind: 1, dom: std::ptr::null_mut() });
+            let t = w.realm_tags.get(i).copied().unwrap_or(RealmTag { kind: 1, dom: std::ptr::null_mut(), owner: -1, ended: false });
             return (i as i32 + 1, t.kind, t.dom);
         }
     }
@@ -556,6 +575,11 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     };
     // Which realm asks (lilyjs_calling_realm): known by the context the call comes from, not by the script.
     let (id, kind, _) = current_realm(scope);
+    // A terminated worker's realm asks the host nothing more, its console included; closing its ports alone goes on
+    // (lilyjs.c's host_call). An answer of nothing.
+    if id > 0 && op != "lily.port.close" && realm_ended(w, id) {
+        return;
+    }
     let saved = w.result.take();
     let saved_calling = w.calling;
     w.calling = (id, kind);
@@ -597,8 +621,30 @@ fn entries_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
 fn tag_realm(scope: &v8::PinScope, realm: v8::Local<v8::Context>, kind: i32, dom: *mut DomWorld) -> i32 {
     let w = world(scope);
     w.realms.push(v8::Global::new(scope, realm));
-    w.realm_tags.push(RealmTag { kind, dom });
+    w.realm_tags.push(RealmTag { kind, dom, owner: -1, ended: false });
     w.realms.len() as i32
+}
+
+/// `__lily_realm_link(entries, ended)`: the worker's realm whose host entries these are is the calling realm's, kept
+/// (`ended` false: its owner, set once) or terminated by it (true): from then on it and the workers it made ask the host
+/// nothing more (lilyjs.c's realm_link_call).
+fn realm_link_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(0)) else { return };
+    let ended = args.length() > 1 && args.get(1).boolean_value(scope);
+    let (caller, _, _) = current_realm(scope);
+    let found = world(scope).entries.iter().enumerate().position(|(i, e)| i > 0 && e.as_ref().is_some_and(|e| v8::Local::new(scope, e) == object));
+    let Some(id) = found else { return };
+    let w = world(scope);
+    let Some(t) = w.realm_tags.get_mut(id - 1) else { return };
+    if t.kind != crate::trust::REALM_WORKER {
+        return;
+    }
+    if t.owner < 0 {
+        t.owner = caller;
+    }
+    if ended && t.owner == caller {
+        t.ended = true;
+    }
 }
 
 /// The entries a realm registered, as a local value (undefined before).
@@ -753,6 +799,7 @@ fn install_globals(scope: &mut v8::PinScope, worker: bool) {
     if !worker {
         put_functions!(scope, global, "__lily_new_realm" => new_realm_call);
     }
+    put_functions!(scope, global, "__lily_realm_link" => realm_link_call);
     install_wasm(scope);
 }
 
