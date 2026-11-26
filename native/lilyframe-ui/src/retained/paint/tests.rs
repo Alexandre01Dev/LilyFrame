@@ -2395,8 +2395,10 @@ fn an_inline_box_is_as_tall_as_its_font() {
 }
 
 /// Empty pieces where Chromium puts them: an empty inline box on no line at the aligned start of an empty line, one
-/// between words where the line puts it (its font's height), a `<br>`'s box at the end of its line's text, and an
-/// inline leaf with a size of its own laid out as one box (a replaced element).
+/// between words where the line puts it (its font's height), a `<br>`'s box at the end of its line's text; an
+/// inline box with a width and a height is an inline box all the same (they do not apply to it, CSS 2.1 §10.2 and
+/// §10.5; Edge 158, WPT CSS2 `width-applies-to-008`, `height-applies-to-008`: an empty `display: inline` div of
+/// 1in by 1in leaves no box and no line), while an inline-block has its size.
 #[test]
 fn empty_boxes_breaks_and_sized_leaves_in_lines() {
     use crate::retained::Strut;
@@ -2428,7 +2430,7 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
             // 1, 2: a centered block with only an empty span.
             insert(Some(0), block(TextAlign::Center)),
             insert(Some(1), with_font(inline_level(Style::default()))),
-            // 3 to 6: "ab", an empty span, "cd", then a sized leaf.
+            // 3 to 7: "ab", an empty span, "cd", then a sized empty inline box.
             insert(Some(0), block(TextAlign::Start)),
             insert(
                 Some(3),
@@ -2451,6 +2453,15 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
                 Some(8),
                 inline_level(text_leaf(Style::default(), font, &mut text, "two")),
             ),
+            // 12 to 14: a block with only a sized empty inline box; one with only a sized inline-block.
+            insert(Some(0), block(TextAlign::Start)),
+            insert(Some(12), with_font(inline_level(sized(96.0, 96.0)))),
+            insert(Some(0), block(TextAlign::Start)),
+            insert(Some(14), {
+                let mut atomic = inline_level(sized(96.0, 96.0));
+                atomic.layout.display = Display::FlowRoot;
+                atomic
+            }),
         ],
         &text,
     );
@@ -2466,12 +2477,60 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
     assert_eq!(rect_of(3), (0.0, 0.0, 300.0, 18.0));
     assert_eq!(rect_of(5), (16.0, 1.0, 0.0, 16.0));
     assert_eq!(rect_of(6), (16.0, 1.0, 16.0, 16.0));
-    // The sized leaf: one box on the baseline (its bottom), right after "cd".
-    assert_eq!(rect_of(7), (32.0, 3.0, 30.0, 10.0));
+    // The sized inline box: an empty inline box right after "cd", on the baseline (it has no font).
+    assert_eq!(rect_of(7), (32.0, 13.0, 0.0, 0.0));
     // The break: after "one" (24), its font's content area; "two" on the next line.
     assert_eq!(rect_of(8), (0.0, 18.0, 300.0, 36.0));
     assert_eq!(rect_of(10), (24.0, 19.0, 0.0, 16.0));
     assert_eq!(rect_of(11), (0.0, 37.0, 24.0, 16.0));
+    // The sized inline box alone: no line, no size; the inline-block: its size.
+    assert_eq!(rect_of(12), (0.0, 54.0, 300.0, 0.0));
+    assert_eq!(rect_of(13), (0.0, 54.0, 0.0, 0.0));
+    assert_eq!(rect_of(15), (0.0, 54.0, 96.0, 96.0));
+}
+
+/// A collapsible space after start edges alone is at its line's start and takes no room, whatever the edges' padding
+/// (Edge 158, WPT CSS2 `inlines-016`: `<span> XX</span>` with a left padding of 1em is as wide as the padding and
+/// the two letters); after a word, it stays.
+#[test]
+fn a_space_after_a_padded_start_edge_is_at_the_line_s_start() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let block = || {
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        block
+    };
+    let span = || {
+        let mut span = inline_level(Style::default());
+        span.layout.padding.left = Length::Points(40.0);
+        span.strut = Some(Strut { font, style: SET });
+        span
+    };
+    let mut root = sized(400.0, 400.0);
+    root.layout.display = Display::Block;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), block()),
+            insert(Some(1), span()),
+            insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, " cd"))),
+            insert(Some(0), block()),
+            insert(Some(4), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+            insert(Some(4), span()),
+            insert(Some(6), inline_level(text_leaf(Style::default(), font, &mut text, " cd"))),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].0, rects[2].2), (0.0, 56.0));
+    assert_eq!((rects[3].0, rects[3].2), (40.0, 16.0));
+    // After "ab": the padding, the space (4) and the letters.
+    assert_eq!((rects[6].0, rects[6].2), (16.0, 60.0));
 }
 
 /// A table's parts, built as a host sends them: the operations and the text, each node's index its insert's.
@@ -5210,6 +5269,35 @@ fn margin_trim_drops_the_margins_at_a_block_container_s_edges() {
         insert(Some(0), block(100.0, Some(30.0), 0.0, 0.0)),
     ]);
     assert_eq!((rects[1].1, rects[1].3, rects[3].1), (70.0, 0.0, 70.0));
+    // block-end reaches the margins that adjoin the container's end through its last children's ends (Edge 158,
+    // WPT css-box `margin-trim/block-container-block-end-nested-last-child-with-border`, `-self-collapsing-children-
+    // offsets-nested-multiple-times`): the box collapsing through inside the last child's last child sits where
+    // the 10 box before it ends, without that box's 25 nor its own margins; the container is 60 high.
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 0.0, 0.0), both)),
+        insert(Some(1), block(1000.0, None, 0.0, 0.0)),
+        insert(Some(2), block(50.0, Some(50.0), 0.0, 0.0)),
+        insert(Some(2), block(1000.0, None, 0.0, 300.0)),
+        insert(Some(4), block(50.0, Some(10.0), 0.0, 25.0)),
+        insert(Some(4), block(50.0, Some(0.0), 10.0, 10.0)),
+        insert(Some(1), block(50.0, Some(0.0), 40.0, 23.0)),
+    ]);
+    assert_eq!((rects[1].3, rects[4].1, rects[5].1), (60.0, 50.0, 50.0));
+    assert_eq!((rects[6].1, rects[7].1), (60.0, 60.0));
+    // A border under the last child's content ends the reach: the margins inside it stay (the box collapsing through
+    // 20 below the 10 box, its own 10 within those 20).
+    let mut bordered = block(1000.0, None, 0.0, 25.0);
+    bordered.layout.border.bottom = 10.0;
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 0.0, 0.0), both)),
+        insert(Some(1), bordered),
+        insert(Some(2), block(50.0, Some(10.0), 0.0, 20.0)),
+        insert(Some(2), block(50.0, Some(0.0), 10.0, 10.0)),
+        insert(Some(1), block(50.0, Some(0.0), 10.0, 10.0)),
+    ]);
+    assert_eq!((rects[2].3, rects[4].1, rects[5].1), (40.0, 30.0, 40.0));
 }
 
 /// A patch of the margins carries `margin-trim` (document ABI 20) and lays out again.

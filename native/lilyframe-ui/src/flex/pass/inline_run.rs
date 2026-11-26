@@ -550,11 +550,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             return InlineKind::Text;
         }
-        if self.source.is_measured(node) || style.has_size() {
-            // Measured content, or a leaf with a size of its own (a replaced element): one unbreakable box.
+        if self.source.is_measured(node) {
+            // Measured content (a replaced element): one unbreakable box.
             InlineKind::Atomic
         } else {
-            // An empty inline box: its edges, where the line puts it.
+            // An empty inline box: its edges, where the line puts it. `width`, `height` and `aspect-ratio` do not
+            // apply to it (CSS 2.1 §10.2, §10.5: not to non-replaced inline elements; Chromium 158 sizes an inline
+            // box from its font alone, `inline/inline_box_state.cc` `InlineBoxState::ComputeTextMetrics`; Edge 158,
+            // WPT CSS2 `width-applies-to-008`: an empty `display: inline` div with a width and a height of 1in
+            // leaves no box).
             InlineKind::Box
         }
     }

@@ -1528,6 +1528,8 @@ struct Segment<'s, S: Source> {
     after: Cursor<'s, S>,
     pieces: usize,
     content: bool,
+    /// It holds a word or an atomic inline, not edges alone.
+    inked: bool,
     /// The text item open after it.
     snap: Snap,
 }
@@ -1699,6 +1701,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             after,
             pieces: measure.pieces,
             content: measure.content,
+            inked: word || atomic,
             snap: measure.snap,
         }
     }
@@ -1738,6 +1741,12 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The white space waiting for what follows it, and the text it is in (the first one's: the others collapse).
         let mut pending: Option<(f64, u32)> = None;
         let mut placed = false;
+        // A word, an atomic inline or a kept space is on the line: a collapsible space after it takes room. One after
+        // edges alone is still at the line's start and goes, whatever the edges' padding (CSS Text 3 §4.1.2; Chromium
+        // 158 drops it when it builds the items, `inline/inline_items_builder.cc`, and skips a line's leading spaces
+        // in `inline/line_breaker.cc`; Edge 158, WPT CSS2 `inlines-016`: `<span> XX</span>` with a left padding, the
+        // words right after the padding).
+        let mut inked = false;
         let mut forced = false;
         let mut clear = Clear::None;
         let mut hanging = 0.0;
@@ -1784,10 +1793,11 @@ impl<'s, S: Source> Breaker<'s, S> {
                     ..
                 }) => {
                     glued = !breaks;
-                    if kept && !placed {
+                    if kept && !inked {
                         // Kept spaces that start the line indent it.
                         width += snap.before(Some(node), space) + space;
                         placed = true;
+                        inked = true;
                         continue;
                     }
                     pending = Some(match pending {
@@ -1847,13 +1857,13 @@ impl<'s, S: Source> Breaker<'s, S> {
                     // The pending space (in its text's item) and the edges waiting after it come before the segment, but
                     // for end edges that close the run: the space is at the end of its last line, and goes (Chromium:
                     // a box's end padding after it does not keep it, Edge 158, WPT CSS2 `inline-formatting-context-007`).
-                    let trailing = placed
+                    let trailing = inked
                         && pending.is_some()
                         && matches!(piece, Some(Piece::Close { .. }))
                         && self.closes_the_run(&before);
                     let mut ahead = snap;
                     let (space, space_gap) = match pending {
-                        Some((space, node)) if placed && !trailing => (space, ahead.before(Some(node), space)),
+                        Some((space, node)) if inked && !trailing => (space, ahead.before(Some(node), space)),
                         _ => (0.0, 0.0),
                     };
                     let after_space = ahead;
@@ -1868,11 +1878,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                         after,
                         pieces,
                         content,
+                        inked: segment_inked,
                         snap: segment_snap,
                     } = self.segment(&before, ahead);
                     if !content {
                         // Edges of no width after a pending space: they wait for what follows it.
-                        if placed && pending.is_some() {
+                        if inked && pending.is_some() {
                             match &mut deferred {
                                 Some((_, count)) => *count += pieces,
                                 None => deferred = Some((before, pieces)),
@@ -1925,7 +1936,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         cursor = from;
                         break;
                     }
-                    let spaced = placed && pending.is_some() && !trailing;
+                    let spaced = inked && pending.is_some() && !trailing;
                     let waiting = deferred.take();
                     if let Some((sink, offset, share, line)) = place.as_mut() {
                         // Each collapsed space so far, this one's included, takes its share of a justified line.
@@ -1942,6 +1953,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     spaces += usize::from(spaced);
                     extent = extent.join(piece_extent);
                     placed = true;
+                    inked |= segment_inked;
                     pending = None;
                     glued = false;
                     cursor = after;
