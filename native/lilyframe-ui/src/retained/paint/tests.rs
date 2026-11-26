@@ -41,6 +41,7 @@ const SET: TextStyle = TextStyle {
     bidi: crate::text::UnicodeBidi::Normal,
     white_space: crate::text::WhiteSpace::Normal,
     align: crate::text::TextAlign::Start,
+    align_last: crate::text::TextAlignLast::Auto,
 };
 
 const INK: u32 = 0x0000_00ff;
@@ -2051,6 +2052,7 @@ fn breaks_and_struts_are_validated() {
         font: 0,
         style: TextStyle {
             align: crate::text::TextAlign::Center,
+            align_last: Default::default(),
             ..TextStyle::default()
         },
     });

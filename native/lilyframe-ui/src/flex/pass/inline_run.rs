@@ -719,6 +719,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .map_or((None, TextAlign::Start), |strut| {
                 (strut.metrics, strut.align)
             });
+        let align_last = strut.map_or(Default::default(), |strut| strut.align_last);
         let em = em_of(strut);
         // `text-indent`: the container's first line's, so only for the run its content starts with.
         let indent = match strut {
@@ -750,6 +751,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             shape: shape.as_ref().map(|shape| shape as &dyn inline::Shape),
             strut: metrics,
             align,
+            align_last,
             em,
             indent,
             rtl,
@@ -837,6 +839,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 shape: None,
                 strut: None,
                 align: TextAlign::Start,
+                align_last: Default::default(),
                 em: Em::default(),
                 indent,
                 rtl: false,
@@ -979,7 +982,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .measurer
             .as_deref()
             .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
-            .map_or(TextAlign::Start, |strut| strut.align);
+            .map_or(TextAlign::Start, |strut| strut.align_last.of_line(strut.align, true));
         let empty_line = match align {
             TextAlign::Start | TextAlign::Justify => 0.0,
             TextAlign::End => inner_width.unwrap_or(0.0),

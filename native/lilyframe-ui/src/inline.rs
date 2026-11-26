@@ -1473,6 +1473,8 @@ pub(crate) struct Breaker<'s, S: Source> {
     pub shape: Option<&'s dyn Shape>,
     pub strut: Option<LineMetrics>,
     pub align: TextAlign,
+    /// `text-align-last`: the alignment of the last line and of each line a forced break ends.
+    pub align_last: text::TextAlignLast,
     /// How far the first line starts in (`text-indent`, resolved against the container's width; any sign).
     pub indent: f64,
     /// The container's font, which its inline-level children align to.
@@ -2102,12 +2104,12 @@ impl<'s, S: Source> Breaker<'s, S> {
             next = self.line_at(&line.end, line.forced, &mut next_top, 0.0);
             let room = line_width - line.width;
             let last = next.is_none() || line.forced;
-            let (offset, share) = match self.align {
+            let (offset, share) = match self.align_last.of_line(self.align, last) {
                 _ if room <= 0.0 || !room.is_finite() => (0.0, 0.0),
                 TextAlign::Start => (0.0, 0.0),
                 TextAlign::End => (room, 0.0),
                 TextAlign::Center => (text::half_unit(room), 0.0),
-                TextAlign::Justify if !last && line.spaces > 0 => (0.0, room / line.spaces as f64),
+                TextAlign::Justify if line.spaces > 0 => (0.0, room / line.spaces as f64),
                 TextAlign::Justify => (0.0, 0.0),
             };
             let offset = offset + left;

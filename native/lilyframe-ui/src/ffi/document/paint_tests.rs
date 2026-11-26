@@ -74,6 +74,7 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
                 bidi: crate::text::UnicodeBidi::Normal,
                 white_space: crate::text::WhiteSpace::Normal,
                 align: crate::text::TextAlign::Start,
+                align_last: Default::default(),
             },
             start,
             length,

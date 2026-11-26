@@ -31,7 +31,7 @@ use crate::retained::{
     access, cursor, extras, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{
-    FontKerning, LineHeight, OverflowWrap, TextAlign, TextIndent, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
+    FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextIndent, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
     WordBreak,
 };
 
@@ -332,6 +332,16 @@ const TEXT_ALIGN_START: u32 = 0;
 const TEXT_ALIGN_END: u32 = 1;
 const TEXT_ALIGN_CENTER: u32 = 2;
 const TEXT_ALIGN_JUSTIFY: u32 = 3;
+/// `text_align`: its low byte is `text-align`, its bits 8 to 11 `text-align-last` (`LF_UI_TEXT_ALIGN_LAST_*`).
+const TEXT_ALIGN_LAST_SHIFT: u32 = 8;
+const TEXT_ALIGN_MASK: u32 = 0xff;
+const TEXT_ALIGN_LASTS: [TextAlignLast; 5] = [
+    TextAlignLast::Auto,
+    TextAlignLast::Start,
+    TextAlignLast::End,
+    TextAlignLast::Center,
+    TextAlignLast::Justify,
+];
 
 /// `LF_UI_Z_INDEX_*`: whether `z_index` is `auto` or an integer.
 const Z_INDEX_AUTO: u32 = 0;
@@ -2134,13 +2144,15 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             letter_spacing: raw.letter_spacing,
             word_spacing: raw.word_spacing,
             white_space: tag(raw.white_space, &WHITE_SPACES)?,
-            align: match raw.text_align {
+            align: match raw.text_align & TEXT_ALIGN_MASK {
                 TEXT_ALIGN_START => TextAlign::Start,
                 TEXT_ALIGN_END => TextAlign::End,
                 TEXT_ALIGN_CENTER => TextAlign::Center,
                 TEXT_ALIGN_JUSTIFY => TextAlign::Justify,
                 _ => return None,
             },
+            // Bits 8 to 11; a bit above them, or a value past the last one, is refused.
+            align_last: *TEXT_ALIGN_LASTS.get((raw.text_align >> TEXT_ALIGN_LAST_SHIFT) as usize)?,
             indent: text_indent(&raw.text_indent)?,
             kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
             wrap: text_wrap(raw.text_flags)?,
@@ -3025,11 +3037,14 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 .position(|entry| *entry == text.white_space)
                 .unwrap() as u32
         }),
-        text_align: text.map_or(0, |(_, text)| match text.align {
-            TextAlign::Start => TEXT_ALIGN_START,
-            TextAlign::End => TEXT_ALIGN_END,
-            TextAlign::Center => TEXT_ALIGN_CENTER,
-            TextAlign::Justify => TEXT_ALIGN_JUSTIFY,
+        text_align: text.map_or(0, |(_, text)| {
+            (match text.align {
+                TextAlign::Start => TEXT_ALIGN_START,
+                TextAlign::End => TEXT_ALIGN_END,
+                TextAlign::Center => TEXT_ALIGN_CENTER,
+                TextAlign::Justify => TEXT_ALIGN_JUSTIFY,
+            }) | (TEXT_ALIGN_LASTS.iter().position(|last| *last == text.align_last).unwrap() as u32)
+                << TEXT_ALIGN_LAST_SHIFT
         }),
         line_height_unit: text.map_or(0, |(_, text)| match text.line_height {
             LineHeight::Normal => LINE_HEIGHT_NORMAL,

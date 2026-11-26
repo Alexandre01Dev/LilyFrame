@@ -2461,3 +2461,38 @@ fn an_outline_command_crosses_the_abi() {
         RawPaintCommand::default()
     );
 }
+
+/// `text_align` carries `text-align-last` in its bits 8 to 11 (`LF_UI_TEXT_ALIGN_LAST_*`): both decode and encode
+/// back; a value past `justify`, a bit above them, or an unknown `text-align` beside one is malformed.
+#[test]
+fn text_align_carries_text_align_last_above_its_low_byte() {
+    use crate::text::TextAlignLast;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = |text_align: u32| RawStyle {
+        content_kind: 3,
+        font: 1,
+        font_size: 16.0,
+        text_align,
+        ..base
+    };
+    let lasts = [
+        TextAlignLast::Auto,
+        TextAlignLast::Start,
+        TextAlignLast::End,
+        TextAlignLast::Center,
+        TextAlignLast::Justify,
+    ];
+    for (last, expected) in lasts.into_iter().enumerate() {
+        let word = 3 | (last as u32) << 8;
+        let style = decode_style(&raw(word), FIELD_ALL, semantic_fields::ALL).unwrap();
+        let set = style.strut.unwrap().style;
+        assert_eq!((set.align, set.align_last), (TextAlign::Justify, expected));
+        assert_eq!(raw_style(&style).text_align, word);
+    }
+    for malformed in [5 << 8, 1 << 12, 3 | 1 << 16, 4 | 1 << 8, 1 << 31, 0xff] {
+        assert!(
+            decode_style(&raw(malformed), FIELD_ALL, semantic_fields::ALL).is_none(),
+            "{malformed:#x}"
+        );
+    }
+}

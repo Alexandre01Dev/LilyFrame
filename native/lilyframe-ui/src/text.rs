@@ -267,6 +267,8 @@ pub struct TextStyle {
     pub white_space: WhiteSpace,
     /// Paint only: where each line goes in the width it is set in.
     pub align: TextAlign,
+    /// Paint only, as `align`: where the last line goes (`text-align-last`).
+    pub align_last: TextAlignLast,
     /// A block container's `text-indent`: how far its first line starts in (CSS Text 3 §8.1); its lines' only.
     pub indent: TextIndent,
     /// CSS `font-kerning`: whether the font's kerning pairs apply.
@@ -457,12 +459,42 @@ pub enum TextAlign {
     Justify,
 }
 
+/// CSS `text-align-last` (CSS Text 3 §6.3): where a block's last line goes, and each line a forced break ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlignLast {
+    /// As `text-align` says, but `justify`: at the start.
+    #[default]
+    Auto,
+    Start,
+    End,
+    Center,
+    /// The last line fills the width too.
+    Justify,
+}
+
+impl TextAlignLast {
+    /// A line's alignment under `align`: `last` for a block's last line or one a forced break ends. A line with
+    /// `Justify` fills the width at its spaces (one without a space is at the start).
+    pub fn of_line(self, align: TextAlign, last: bool) -> TextAlign {
+        match (last, self) {
+            (false, _) => align,
+            (true, TextAlignLast::Auto) if align == TextAlign::Justify => TextAlign::Start,
+            (true, TextAlignLast::Auto) => align,
+            (true, TextAlignLast::Start) => TextAlign::Start,
+            (true, TextAlignLast::End) => TextAlign::End,
+            (true, TextAlignLast::Center) => TextAlign::Center,
+            (true, TextAlignLast::Justify) => TextAlign::Justify,
+        }
+    }
+}
+
 impl TextStyle {
     /// The same style but for its alignment, which only paint reads: two texts that differ only there measure the
     /// same.
     pub fn same_layout(&self, other: &TextStyle) -> bool {
         TextStyle {
             align: other.align,
+            align_last: other.align_last,
             ..*self
         } == *other
     }
@@ -1117,14 +1149,14 @@ impl<'a> Setter<'a> {
     }
 
     /// Where a line `room` narrower than its width goes, and the room each of its `spaces` takes when justified
-    /// (`justifiable`: not a paragraph's last line).
-    fn align(&self, room: f64, justifiable: bool, spaces: usize) -> (f64, f64) {
-        match self.style.align {
+    /// (`last`: a paragraph's last line, which `text-align-last` places).
+    fn align(&self, room: f64, last: bool, spaces: usize) -> (f64, f64) {
+        match self.style.align_last.of_line(self.style.align, last) {
             _ if room <= 0.0 => (0.0, 0.0),
             TextAlign::Start => (0.0, 0.0),
             TextAlign::End => (room, 0.0),
             TextAlign::Center => (half_unit(room), 0.0),
-            TextAlign::Justify if justifiable && spaces > 0 => (0.0, room / spaces as f64),
+            TextAlign::Justify if spaces > 0 => (0.0, room / spaces as f64),
             TextAlign::Justify => (0.0, 0.0),
         }
     }
@@ -1145,7 +1177,7 @@ impl<'a> Setter<'a> {
             } else {
                 0.0
             };
-            let (offset, _) = self.align(limit - width, false, 0);
+            let (offset, _) = self.align(limit - width, true, 0);
             sink.end_line(offset, width);
             return 1;
         };
@@ -1182,7 +1214,7 @@ impl<'a> Setter<'a> {
                 width += words.trailing();
             }
             let width = ceil_unit(width.max(0.0));
-            let (offset, share) = self.align(limit - width, next.is_some(), spaces);
+            let (offset, share) = self.align(limit - width, next.is_none(), spaces);
             let mut x = offset + indent;
             self.place(first.text, &mut x, sink);
             for word in rest.take(count) {

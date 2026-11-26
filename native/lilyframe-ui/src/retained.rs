@@ -642,6 +642,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
     Some(flex::Strut {
         metrics: font.map(|font| text::line_metrics(font, &strut.style)),
         align: strut.style.align,
+        align_last: strut.style.align_last,
         area: font.map_or((0.0, 0.0), |font| text::content_area(font, &strut.style)),
         size: if font.is_some() {
             strut.style.font_size

@@ -3487,7 +3487,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .measurer
             .as_deref()
             .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
-            .map_or(crate::text::TextAlign::Start, |strut| strut.align);
+            .map_or(crate::text::TextAlign::Start, |strut| strut.align_last.of_line(strut.align, true));
         let x = self.empty_line_start((space.x + content_left, space.y + top), inner_width, align);
         if x != 0.0 {
             self.ws.static_xs[at] = x;

@@ -41,6 +41,16 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## To write: `text-align-last` (the core's `lily/core-text-align-last`, on document ABI 45's lot)
+
+The core reads CSS `text-align-last` in `text_align`'s bits 8 to 11 (`LF_UI_TEXT_ALIGN_LAST_*`: 0 `auto`, 1 `start`,
+2 `end`, 3 `center`, 4 `justify`; `left` and `right` as `start` and `end` in a left-to-right block, swapped in a
+right-to-left one, `match-parent` as `text-align` resolves it), beside `text-align` in the low byte, wherever
+`text_align` is written: a text leaf, a break, a container's strut. It is inherited; the initial value is `auto`
+(0: what every bundle holds today, so nothing changes until a compiler writes it). A value past 4 or a bit above
+bit 11 is refused. It takes its version number when the lot is rebased (after 47). Measured on
+`typo-text-features` (the colophon's `text-align: justify; text-align-last: center`): Edge centres the last line.
+
 ## To write: document ABI 45 (the core's `lily/core-abi45`)
 
 The core reads four new members of `lf_ui_style` (976 bytes; `lf_ui_op` 1160: `semantics` 1056, `extras` 1060,

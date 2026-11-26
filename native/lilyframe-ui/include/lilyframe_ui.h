@@ -761,6 +761,14 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_TEXT_ALIGN_END 1u
 #define LF_UI_TEXT_ALIGN_CENTER 2u
 #define LF_UI_TEXT_ALIGN_JUSTIFY 3u     /* every line but the last fills the width at its spaces */
+/* text_align's bits 8 to 11 are CSS text-align-last (its low byte is text-align; every other bit is zero):
+ * where a block's last line goes, and each line a forced break ends. Paint only, as text_align. */
+#define LF_UI_TEXT_ALIGN_LAST_SHIFT 8u
+#define LF_UI_TEXT_ALIGN_LAST_AUTO 0u    /* as text-align, but a justified block's last line at the start */
+#define LF_UI_TEXT_ALIGN_LAST_START 1u
+#define LF_UI_TEXT_ALIGN_LAST_END 2u
+#define LF_UI_TEXT_ALIGN_LAST_CENTER 3u
+#define LF_UI_TEXT_ALIGN_LAST_JUSTIFY 4u /* the last line fills the width too (one without a space: the start) */
 #define LF_UI_Z_INDEX_AUTO 0u           /* z_index zero */
 #define LF_UI_Z_INDEX_INTEGER 1u        /* z_index: a stacking context's layer (positioned boxes, flex items) */
 #define LF_UI_VERTICAL_ALIGN_BASELINE 0u    /* ABI 14: on the parent's baseline */
