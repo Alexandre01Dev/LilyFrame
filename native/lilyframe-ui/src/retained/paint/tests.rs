@@ -18958,3 +18958,40 @@ fn a_perpendicular_column_item_takes_its_own_intrinsic_inline_size() {
     assert_eq!(rects[1][3], 100.0, "not the initial containing block's 600: {rects:?}");
     assert_eq!(rects[2][3], 100.0, "{rects:?}");
 }
+
+/// A line holding nothing but an atomic inline still holds its container's strut (CSS 2.1 §10.8: the strut is on every
+/// line box; Edge 158, WPT css-writing-modes `range-input-appearance-native-horizontal`: a range input, its baseline
+/// on its border box's bottom, ends its line the strut's descent below that, not at its margin box). A box 16 high
+/// with margins of 2 above and below: its baseline 18 down the line (its margin and border box), the strut's 13 down
+/// in its 18; the line ends 5 below the baseline, 23 high, whatever the edge the box synthesizes its baseline from.
+#[test]
+fn a_line_with_only_an_atomic_inline_holds_its_strut() {
+    use crate::flex::{BaselineEdge, InlineBaseline};
+    use crate::retained::Strut;
+    for (edge, line) in [(BaselineEdge::Border, 23.0), (BaselineEdge::Margin, 20.0 + 5.0 - 0.0)] {
+        let (mut document, font) = document();
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut boxed = sized(100.0, 16.0);
+        boxed.layout.display = Display::FlowRoot;
+        boxed.layout.inline = true;
+        boxed.layout.margin = EdgeLengths {
+            top: Length::Points(2.0),
+            bottom: Length::Points(2.0),
+            ..padding(Length::Points(0.0))
+        };
+        boxed.layout.inline_baseline = InlineBaseline { ignores_overflow: true, edge };
+        // Its own font, as a form control has (the page's range input: 13.33 px): no line, so no baseline of its own.
+        boxed.strut = Some(Strut { font, style: SET });
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), boxed)], "");
+        let rects = document.snapshot().rects.to_vec();
+        let rect_of = |id| {
+            let rect = rects.iter().find(|rect| rect.id == id).unwrap();
+            (rect.x, rect.y, rect.width, rect.height)
+        };
+        assert_eq!(rect_of(ids[1]).1, 2.0, "{edge:?}");
+        assert_eq!(rect_of(ids[0]).3, line, "{edge:?}: the line's height");
+    }
+}
