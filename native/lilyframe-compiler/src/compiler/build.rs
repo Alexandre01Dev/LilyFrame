@@ -74,6 +74,13 @@ impl Compilation {
             Err(Opened::Done(node)) => return node,
             Err(Opened::Math(c, node, mut own)) => return self.build_math(element, &c, node, elements, &mut own),
         };
+        // A <details> without `open` shows its first <summary> child and nothing else (HTML Standard §15.6, the details
+        // element's rendering: its other content is in a slot that is not rendered, whatever display the page gives
+        // it). Its other children are built hidden, its own text left out. (Pico's dropdown, `nav details.dropdown {
+        // display: inline; margin: -1rem 0 }`: its list, a block shown inside the inline <details>, made the vertical
+        // margins take effect, the button 17 px too high and the page under it 16 px too high.)
+        let closed = open.tag == "details" && !self.dom[element].has_attr("open");
+        let summary = closed.then(|| open.children_ids.iter().copied().find(|&ch| self.dom[ch].tag == "summary")).flatten();
         for k in 0..open.children_ids.len() {
             let child = open.children_ids[k];
             if !self.dom[child].is_text() {
@@ -82,9 +89,16 @@ impl Compilation {
                     continue;
                 }
                 self.build_depth += 1;
-                let built = self.build(child, &open.c, false, open.inside, elements);
+                let unrendered = closed && Some(child) != summary;
+                let built = self.build(child, &open.c, false, open.inside || unrendered, elements);
                 self.build_depth -= 1;
+                if unrendered {
+                    // (Built as what lies under an element that is not rendered, and not rendered itself.)
+                    self.tree[built].style.display = UiDisplay::None;
+                }
                 open.children.push(built);
+            } else if closed {
+                continue;
             } else if open.runs {
                 self.text_child(&mut open, k, child);
             }
@@ -222,11 +236,18 @@ impl Compilation {
         let replaced_tags = [
             "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "progress", "meter",
         ];
+        // A checkbox or a radio button with appearance: none is the page's own box, not the system's control: its size,
+        // border, corners, background and ::before / ::after are the page's (Pico's switch, a pill with a round thumb in
+        // ::before; Bootstrap's .form-check-input, a light rounded square with its check as a background image). Blink
+        // lays such an input out as any inline-block and draws nothing of its own. It stays a toggle to the host (a
+        // click checks it, :checked restyles it), drawn with the page's look (`page_look`).
+        let page_toggle = is_toggle(&self.dom, element).is_some() && c.appearance == "none";
         if !inside
             && fallback.is_none()
             && field.is_none()
             && media.is_none()
             && !iframe
+            && !page_toggle
             && !is_button(&self.dom, element)
             && !is_file_input(&self.dom, element)
             && date_input_type(&self.dom, element).is_none()
@@ -388,7 +409,7 @@ impl Compilation {
             _ if !inside && tag == "meter" => Control::Meter,
             _ => Control::None,
         };
-        node.page_look = matches!(node.control, Control::Select | Control::ListBox) && c.appearance == "none";
+        node.page_look = matches!(node.control, Control::Select | Control::ListBox | Control::Checkbox | Control::Radio) && c.appearance == "none";
         {
             let e = &self.dom[element];
             node.checked = e.has_attr("checked");
@@ -797,6 +818,11 @@ impl Compilation {
                 }
             }
             self.tree[node].style.display = UiDisplay::Block;
+            // It is an inline box still: its vertical margins do not apply (CSS 2.1 §8.3), and the block in it is laid
+            // out by the inline's containing block, not moved by them. (Pico's `nav details.dropdown { display: inline;
+            // margin: -1rem 0 }` around its block <summary>: the button was drawn 1rem too high, the header 2rem short.)
+            self.tree[node].style.margin.top = UiLength::default();
+            self.tree[node].style.margin.bottom = UiLength::default();
             super::finish::inline_box_only(&mut self.tree[node].style);
             if hidden {
                 self.unsupported.extend(throwaway_own.iter().cloned());
