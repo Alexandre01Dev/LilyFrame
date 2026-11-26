@@ -32,6 +32,16 @@ div:empty { height: 7px; background: navy }
 #named .leaf { letter-spacing: 1px }
 .sib ~ div .leaf { color: olive }
 .outer.on > .mid .leaf::after { content: '!' }
+.hbox:has(.flag) { background: pink }
+.hbox:has(> .direct) > .t { color: teal }
+.sec:has(~ .flag) { display: none }
+.sec2:has(~ div .flag) { color: red }
+.h:has(+ .on) ~ .tail { color: navy }
+.hlist:has(> li:nth-child(3)) { background: #def }
+.hbox:has(> .slot:empty) { outline: 1px solid red }
+.hlist > li:has(+ li.big) { color: crimson }
+.n:not(:has(.flag)) { color: green }
+.card:has(.flag) .leaf2::after { content: '*' }
 </style>";
 
 /// As FrogLight compiles a page (best effort: what the compiler cannot do yet is approximated, the page still shown).
@@ -128,6 +138,80 @@ fn attributes_restyle_what_is_under_them_and_their_next_siblings() {
     same("<input id=c type=checkbox>", |dom| attributes(&[set(dom, "c", "checked", Some(""))]));
     // What is not drawn changes nothing.
     same("<p>p</p>", |dom| attributes(&[set(dom, "m", "content", Some("z"))]));
+}
+
+/// A change is seen by the :has() above it or before it (the audit of 2026-11-25, N-5: a change built again what is
+/// under it and after it only, and an element whose :has() looked at it kept its style: `.sec:has(~ .flag) { display:
+/// none }` stayed shown when a script added `.flag`). Each change compiled in place gives the page compiled again.
+#[test]
+fn a_has_above_or_before_a_change_is_asked_again() {
+    let text = |dom: &mut Dom, t: &str| dom.create(Element { tag: "#text".into(), text: Some(t.into()), ..Default::default() });
+    // Under it: a class set, noted or not, and taken away; an element inserted, and removed.
+    assert!(same("<div class=hbox><p><span id=s>x</span></p></div>", |dom| attributes(&[set(dom, "s", "class", Some("flag"))])) > 0);
+    assert!(same("<div class=hbox><p><span id=s>x</span></p></div>", |dom| noted(dom, "s", "class", Some("flag"))) > 0);
+    assert!(same("<div class=hbox><p><span id=s class=flag>x</span></p></div>", |dom| noted(dom, "s", "class", None)) > 0);
+    same("<div class=hbox><p id=p>x</p></div>", |dom| {
+        let p = id(dom, "p");
+        let e = element(dom, "b", &[("class", "flag")], Some("new"));
+        dom.add(p, e);
+        parents(&[p])
+    });
+    same("<div class=hbox><p id=p>x<b id=f class=flag>y</b></p></div>", |dom| {
+        let (p, f) = (id(dom, "p"), id(dom, "f"));
+        dom.detach(f);
+        parents(&[p])
+    });
+    // Asked from another compound than its rule's subject: what the rule reaches from it.
+    assert!(same("<div class=hbox><i id=i>i</i><b class=t>t</b></div>", |dom| noted(dom, "i", "class", Some("direct"))) > 0);
+    assert!(same("<div class=card><p><span id=s>x</span></p><u class=leaf2>leaf</u></div>", |dom| noted(dom, "s", "class", Some("flag"))) > 0);
+    // After it: a later sibling, what is under one; the element taken out of the page by it, and put back.
+    same("<p class=sec>secret</p><p>a</p><p id=f>b</p>", |dom| noted(dom, "f", "class", Some("flag")));
+    same("<p class=sec>secret</p><p>a</p><p id=f class=flag>b</p>", |dom| noted(dom, "f", "class", None));
+    assert!(same("<p class=sec2>s</p><div><span id=f>x</span></div>", |dom| noted(dom, "f", "class", Some("flag"))) > 0);
+    assert!(same("<i class=h>h</i><i id=n>n</i><i class=tail>tail</i>", |dom| noted(dom, "n", "class", Some("on"))) > 0);
+    // Its children changed: a place among them, :empty, a child's later sibling.
+    same("<ul class=hlist id=u><li>a</li><li>b</li></ul>", |dom| {
+        let u = id(dom, "u");
+        let li = element(dom, "li", &[], Some("c"));
+        dom.add(u, li);
+        parents(&[u])
+    });
+    same("<div class=hbox>box<span class=slot id=slot></span></div>", |dom| {
+        let slot = id(dom, "slot");
+        let t = text(dom, "x");
+        dom.add(slot, t);
+        parents(&[slot])
+    });
+    same("<ul class=hlist id=u><li>a</li></ul>", |dom| {
+        let u = id(dom, "u");
+        let li = element(dom, "li", &[("class", "big")], Some("b"));
+        dom.add(u, li);
+        parents(&[u])
+    });
+    // :not(:has()).
+    assert!(same("<div class=n>n<span id=s>x</span></div>", |dom| noted(dom, "s", "class", Some("flag"))) > 0);
+    // A class :has() alone names: the element it is set on and the one whose :has() looks at it, not what is around
+    // them (the eight elements after and under it).
+    let around = "<div class=hbox><p><span id=s>x</span><b>y<i>z</i></b><u>u</u></p><em>after</em><em>more <i>deep</i></em></div><p>p <i>q</i></p>";
+    let restyled = same_restyled(around, |dom| noted(dom, "s", "class", Some("flag")));
+    assert!(restyled <= 3, "{restyled} elements restyled for a class only :has() names");
+    // Several changes one after another on one page: each asks again what the one before answered.
+    let mut page = page_of("<div class=hbox id=b><p id=p>x</p></div><p class=sec>secret</p><p id=q>q</p>");
+    for step in 0..6 {
+        let (p, q) = (id(&page.dom, "p"), id(&page.dom, "q"));
+        let mut changes = DomChanges::default();
+        for (e, class) in [(p, "flag"), (q, "flag")] {
+            changes.note_previous(e, "class", page.dom[e].attr("class"));
+            if step % 2 == 0 {
+                page.dom[e].set_attr("class", class.to_string());
+            } else {
+                page.dom[e].remove_attr("class");
+            }
+            changes.attributes.insert(e);
+        }
+        page.restructure(&changes).unwrap_or_else(|why| panic!("step {step}: {why}"));
+        assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())), "step {step}");
+    }
 }
 
 /// An attribute changed with its value before noted (as FrogLight's live DOM notes it): only what a rule can reach

@@ -15,7 +15,7 @@ pub(crate) mod pseudo;
 mod states;
 mod structure;
 
-pub use structure::DomChanges;
+pub use structure::{DomChanges, REFUSED};
 pub mod transform;
 
 /// A CSS colour as straight 0xRRGGBBAA (the C# `HtmlCssCompiler.ParseColor`): what an SVG image's paints are read with.
@@ -129,6 +129,9 @@ pub struct CompileOptions {
     /// The compilation kept with the page even without states (a page whose scripts change it: its DOM's changes are
     /// compiled into its tree, `CompiledPage::restructure`).
     pub keep_compilation: bool,
+    /// The page's matching over its compilations and restyles (`selector::MatchWindow`): a live page compiled again
+    /// after its scripts changed it goes on in its second, and stays refused once refused. None: the compilation's own.
+    pub match_window: Option<crate::selector::PageWindow>,
 }
 
 impl Default for CompileOptions {
@@ -164,6 +167,7 @@ impl Default for CompileOptions {
             weight_matching: if cfg!(windows) { WeightMatching::DirectWrite } else { WeightMatching::Css },
             cascade_seed: None,
             keep_compilation: false,
+            match_window: None,
         }
     }
 }
@@ -201,6 +205,17 @@ pub struct CompiledPage {
     pub built: HashMap<ElementId, NodeId>,
     /// What the page's states (`:hover`, `:focus`, media queries…) restyle from: None when it has none.
     pub(crate) compilation: Option<Box<Compilation>>,
+}
+
+impl CompiledPage {
+    /// The page refused (the matching past its budget, `selector::MAX_MATCH_STEPS`): nothing of it drawn, its reason
+    /// first among what it could not compile, in place of the rules the matching gave up on past it.
+    pub(crate) fn refuse(&mut self, why: String) {
+        self.root = None;
+        let past = crate::selector::past_budget();
+        self.unsupported.retain(|u| !u.starts_with(&past));
+        self.unsupported.insert(0, why);
+    }
 }
 
 /// Properties that do not move a box: paint, interaction, and what only other layout modes read.
@@ -384,6 +399,12 @@ pub struct Compilation {
     /// The linked style sheets the document has, read, by address: each read once while a link to it stays in the
     /// document, as a browser fetches them (one whose last link left is forgotten, and read again if linked again).
     pub(crate) linked_sheets: HashMap<String, Rc<str>>,
+    /// The page's matching over its passes (`selector::MAX_MATCH_STEPS_PER_SECOND`), shared with the host that compiles
+    /// it again (`CompileOptions::match_window`).
+    pub(crate) match_window: crate::selector::PageWindow,
+    /// The elements `:has()` was asked of when they were last built, and how (`selector::HAS_BELOW`, `HAS_AFTER`,
+    /// `HAS_WIDE`): a change of the DOM they look at builds them again (`has_reach`).
+    pub(crate) has_asked: HashMap<ElementId, u8>,
 }
 
 /// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
@@ -402,6 +423,7 @@ impl Compilation {
         add_site_faces(&mut options, &cascade);
         // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
         let start = options.math_budget.as_ref().map_or(mathml::MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
+        let options_window = options.match_window.clone().unwrap_or_default();
         Compilation {
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
@@ -455,10 +477,41 @@ impl Compilation {
             seed_then,
             taken_again: 0,
             linked_sheets,
+            match_window: options_window,
+            has_asked: HashMap::new(),
         }
     }
 
     pub fn run(&mut self, root: ElementId) -> CompiledPage {
+        // The matching's budget for the compilation, counted in the page's second: past it, the page is refused (the
+        // audit of 2026-11-25, N-4), whatever `best_effort` says.
+        let pass = self.match_pass("compile");
+        let mut page = self.run_page(root);
+        self.note_has_asked(&pass);
+        if let Some(why) = pass.refused() {
+            page.refuse(why);
+        }
+        page
+    }
+
+    /// The matching's budget of a pass (a compilation, a restyle), from the page's window: held to its end.
+    pub(crate) fn match_pass(&self, kind: &'static str) -> crate::selector::MatchPass {
+        crate::selector::start_match_pass(&self.match_window, kind)
+    }
+
+    /// Keeps the elements `:has()` was asked of in the pass, with those of the passes before.
+    pub(crate) fn note_has_asked(&mut self, pass: &crate::selector::MatchPass) {
+        for (element, how) in pass.take_has_asked() {
+            *self.has_asked.entry(element).or_insert(0) |= how;
+        }
+    }
+
+    /// Why the page is refused: a pass of it went past the matching's budget.
+    pub(crate) fn refused(&self) -> Option<String> {
+        self.match_window.borrow().refused.clone()
+    }
+
+    fn run_page(&mut self, root: ElementId) -> CompiledPage {
         // Every ancestor's computed values first: the root inherits from them, and is placed by them.
         let mut chain = Vec::new();
         let mut e = self.dom[root].parent;

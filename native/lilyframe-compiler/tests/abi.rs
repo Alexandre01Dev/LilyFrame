@@ -34,3 +34,35 @@ fn compiles_a_site_through_the_c_abi() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The C ABI gives a page's state sections the budget a host has (`selector::MAX_MATCH_STEPS_A_BUNDLE`): it takes no
+/// argument for it, and past it the sections are empty (the audit's decision of 2026-11-26: only an offline tool's
+/// explicit option gives more). Shown with the budget lowered for this thread, which is all that can be done to it.
+#[test]
+fn the_c_abi_cannot_raise_the_state_sections_budget() {
+    use lilyframe_compiler::states::lower_state_budget_for_tests;
+    let dir = std::env::temp_dir().join(format!("lfc-abi-budget-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), "<!doctype html><style>.x:hover { color: blue } @media (max-width: 500px) { .x { margin: 4px } }</style><p class=x>Hello</p>").unwrap();
+    let folder = CString::new(dir.to_string_lossy().as_bytes()).unwrap();
+    let counts = || unsafe {
+        let page = lfc_compile_site(folder.as_ptr(), std::ptr::null(), 800.0, 600.0);
+        assert!(!page.is_null() && lfc_page_compiled(page));
+        let mut length = 0usize;
+        let stat = lfc_page_bytes(page, LFC_STATES, &mut length);
+        let deltas = i32::from_le_bytes(std::slice::from_raw_parts(stat, length)[0..4].try_into().unwrap());
+        let media = lfc_page_bytes(page, LFC_MEDIA, &mut length);
+        let ranges = i32::from_le_bytes(std::slice::from_raw_parts(media, length)[0..4].try_into().unwrap());
+        lfc_page_free(page);
+        (deltas, ranges)
+    };
+    assert_eq!(counts(), (1, 1));
+    // Five steps for all the sections' passes: none of them.
+    lower_state_budget_for_tests(Some(5));
+    assert_eq!(counts(), (0, 0));
+    // "Lowered" to more than a bundle's budget: the bundle's budget, as before.
+    lower_state_budget_for_tests(Some(u64::MAX));
+    assert_eq!(counts(), (1, 1));
+    lower_state_budget_for_tests(None);
+    std::fs::remove_dir_all(&dir).ok();
+}

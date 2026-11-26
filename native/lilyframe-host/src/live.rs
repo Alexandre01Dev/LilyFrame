@@ -84,6 +84,12 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
+    /// Why the page is refused: a restyle, or a compilation of its scripts' changes, went past the selectors' matching
+    /// budget (`CompiledPage::refused`; its window is the site's, `LiveSite`). Nothing of it is drawn after.
+    pub fn refused(&self) -> Option<String> {
+        self.page.refused()
+    }
+
     /// The boxes states and resizes should have added or removed, which are not (they restyle boxes in place).
     pub fn unapplied(&self) -> u32 {
         self.page.unapplied()
@@ -403,9 +409,12 @@ impl LiveSite {
         let dom = html::parse_with(text, options.xhtml, options.scripting);
         // Its stylesheets parsed once: each compilation after the scripts' changes starts from the last one's; its
         // compilation kept, for the scripts' changes to be compiled into its tree (`LiveStates::restructure`).
+        // Its selectors' matching counted over its compilations and restyles together, in one window (the audit of
+        // 2026-11-25, N-1: each compilation began a second of its own); refused once one goes past its budget.
         let options = CompileOptions {
             cascade_seed: Some(std::rc::Rc::new(std::cell::RefCell::new(Default::default()))),
             keep_compilation: true,
+            match_window: Some(Default::default()),
             ..options
         };
         let mut live = LiveSite {
@@ -741,6 +750,12 @@ impl LiveSite {
     /// The id the JS bridge knows a DOM element by.
     pub fn js_id(&self, e: ElementId) -> Option<i32> {
         self.ids.get(&e).copied()
+    }
+
+    /// The page's selectors' matching in its current second, over its compilations and its restyles together (the steps
+    /// taken, and why it is refused once a pass went past its budget): `selector::MatchWindow`.
+    pub fn matching(&self) -> (u64, Option<String>) {
+        self.options.match_window.as_ref().map_or((0, None), |w| (w.borrow().used, w.borrow().refused.clone()))
     }
 
     /// The page's DOM as its scripts left it.

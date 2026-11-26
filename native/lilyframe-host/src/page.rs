@@ -1342,6 +1342,12 @@ impl Page {
         self
     }
 
+    /// Why a page compiled in the process is refused after it was shown (`LiveStates::refused`): the view draws nothing
+    /// of it after.
+    pub fn refused(&self) -> Option<String> {
+        self.live.as_ref().and_then(|l| l.refused())
+    }
+
     /// Whether the page's states come from its compilation (it then follows the window's size itself).
     pub fn is_live(&self) -> bool {
         self.live.is_some()

@@ -115,10 +115,27 @@ const stale = pages.filter((p) => {
   p.stamp = stamp;
   try { return !fs.existsSync(p.bundle) || fs.readFileSync(p.bundle + '.stamp', 'utf8') !== stamp; } catch { return true; }
 });
+// The sites whose state sections honestly take more matching than a bundle's budget (250 million steps; big-mdn-grid
+// takes 816 million, big-bootstrap-docs-navbar 628 million): written with the offline tool's explicit budget, and said
+// at every run, so that they neither leave the corpus in silence nor stay in it by a budget nobody sees (the audit's
+// decision of 2026-11-26). A writer older than the option refuses it: the bundle is then written without.
+const RAISED = ['big-mdn-grid', 'big-bootstrap-docs-navbar'];
+const raisedHere = pages.filter((p) => RAISED.includes(p.name)).map((p) => `${p.suite}/${p.name}`);
+if (raisedHere.length) console.log(`state budget: ${raisedHere.join(', ')} written with --state-budget unlimited (more than a bundle's 250 million steps)`);
 await pool(stale, workers, async (p) => {
   fs.rmSync(p.bundle, { force: true });
-  await run(desktopExe, ['--site', p.site, '--size', '1000x1000', '--color-scheme', 'light', '--bundle', p.bundle]);
+  const write = (more) => run(desktopExe, ['--site', p.site, '--size', '1000x1000', '--color-scheme', 'light', ...more, '--bundle', p.bundle]);
+  if (RAISED.includes(p.name)) {
+    await write(['--state-budget', 'unlimited']);
+    if (!fs.existsSync(p.bundle)) {
+      console.log(`state budget: ${p.suite}/${p.name}: no bundle with --state-budget (a writer older than the option?): written without`);
+      await write([]);
+    }
+  } else {
+    await write([]);
+  }
   if (fs.existsSync(p.bundle)) fs.writeFileSync(p.bundle + '.stamp', p.stamp);
+  else if (RAISED.includes(p.name)) console.log(`state budget: ${p.suite}/${p.name}: NOT WRITTEN (refused?): the page is missing from this run`);
 });
 // --cs: the C# host's pictures taken again (another C# or core), `workers` hidden LilyFrameDesktops at once, as
 // native-<i>.bmp in each suite's "cs" folder (preferred to a native-<i>.png there).

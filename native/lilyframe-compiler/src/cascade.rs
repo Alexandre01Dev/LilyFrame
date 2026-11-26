@@ -353,11 +353,16 @@ const POSITIONAL: &[&str] = &[
 /// one-compound selector list inside one of its pseudo-classes: `:not(:first-child)`), and whether a longer list
 /// inside it matches by places or siblings (`:is(.a + .b)`, `:not(.a :first-child)`: anything around may be reached).
 /// A longer list without either (`:is(.list .row.action) .title`, in VS Code's workbench) matches by ancestors only.
+/// Not `:has()`'s list: what it looks at is built again from the elements it was asked of (`Compilation::has_reach`),
+/// and its places and siblings are those of what is under or after its element, not its element's.
 fn positional_of(compound: &selector::Compound) -> (bool, bool) {
     let (mut positional, mut unbounded) = (false, false);
     for part in compound.parts.iter() {
         if let Simple::Pseudo(p) = part {
             positional |= POSITIONAL.contains(&p.name.as_str());
+            if p.name == "has" {
+                continue;
+            }
             if let Some(list) = &p.selectors {
                 for complex in &list.selectors {
                     let mut inner = false;
@@ -489,13 +494,15 @@ fn content_hash(entry: &Entry) -> u64 {
 
 /// The ids, classes and attributes' names a compound names (`compiler::structure`'s kinds 1, 2 and 3), those of the
 /// selector lists inside its pseudo-classes included; `unbounded` when one of those lists has a combinator or counts
-/// siblings (what it names may then be anywhere around the element).
+/// siblings (what it names may then be anywhere around the element). Not what `:has()`'s list names: a change of it
+/// is seen from the elements `:has()` was asked of, above or before it (`Compilation::has_reach`), not around it.
 fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector::Name)>, unbounded: &mut bool) {
     for part in compound.parts.iter() {
         match part {
             Simple::Id(n) => out.push((1, n.clone())),
             Simple::Class(n) => out.push((2, n.clone())),
             Simple::Attribute(a) => out.push((3, selector::intern(&a.name.to_ascii_lowercase()))),
+            Simple::Pseudo(p) if p.name == "has" => {}
             Simple::Pseudo(p) => {
                 if let Some(list) = &p.selectors {
                     for complex in &list.selectors {
@@ -926,7 +933,13 @@ impl Cascade {
         // The ancestor filter: the element's ancestors' keys once, each rule needing one they lack passed over.
         let mut ancestors = None;
         for candidate in candidates {
+            // Each rule tried is a step of the matching's budget, and each name its ancestor filter asks for, whether the
+            // filters pass it over or not (the audit of 2026-11-25, N-3): past it the page is refused, and nothing more is
+            // tried.
             let keys = &self.entries[candidate].ancestor_keys;
+            if !selector::spend(1 + keys.len() as u64, &mut None) {
+                break;
+            }
             if !keys.is_empty() {
                 let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
                 if keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
@@ -2166,6 +2179,10 @@ impl RuleIndex {
                 if let Some(bucket) = bucket {
                     for &i in bucket {
                         let entry = &entries[self.rules[i]];
+                        // A step for the rule and for each name its filter asks for, as in `Cascade::cascade`.
+                        if !selector::spend(1 + entry.ancestor_keys.len() as u64, &mut None) {
+                            break;
+                        }
                         if !entry.ancestor_keys.is_empty() {
                             let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
                             if entry.ancestor_keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
