@@ -372,13 +372,89 @@ pub fn c(s: &str) -> CString {
 /// The engine library's file name on this platform.
 pub const LIBRARY: &str = if cfg!(windows) { "Engine.dll" } else if cfg!(target_os = "macos") { "Engine.dylib" } else { "libEngine.so" };
 
-/// Where the engine is: `FROG_ENGINE`, beside the executable, then the C# host's runtimes folders.
+/// The export that tells an engine FrogLight can use from one it cannot: `font_fallback_runs` came with the faces of font
+/// collections (`file#index`, FrogEngine-CPP f276ccd, 24/11/2026). The engine declares no version of its own; an engine
+/// without it takes `cambria.ttc#0`, the name the compiler gives a collection's face, for a file that does not exist:
+/// its text is not drawn (all running text of the corpus page layout-multicol, in Cambria), and it has no font fallback
+/// by character.
+pub const CURRENT_EXPORT: &str = "font_fallback_runs";
+
+/// Whether the library at `path` exports `name`, read from the file without loading it (a stale engine is never loaded
+/// to be looked at): a Windows DLL's export table (PE); elsewhere the name as a NUL-terminated string in the file. False
+/// for a file that cannot be read or is no library.
+pub fn exports(path: &std::path::Path, name: &str) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    if bytes.starts_with(b"MZ") {
+        return pe_exports(&bytes).is_some_and(|names| names.iter().any(|n| *n == name.as_bytes()));
+    }
+    let wanted: Vec<u8> = [&[0u8][..], name.as_bytes(), &[0u8]].concat();
+    bytes.windows(wanted.len()).any(|w| w == wanted.as_slice())
+}
+
+/// The names a PE image (a DLL) exports; None when its headers or its export table do not hold together.
+fn pe_exports(b: &[u8]) -> Option<Vec<&[u8]>> {
+    let u16_at = |at: usize| b.get(at..at + 2).map(|s| u16::from_le_bytes([s[0], s[1]]));
+    let u32_at = |at: usize| b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+    let pe = u32_at(0x3C)? as usize;
+    if b.get(pe..pe + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let sections = u16_at(pe + 6)? as usize;
+    let optional_size = u16_at(pe + 20)? as usize;
+    let optional = pe + 24;
+    // The export directory: the first data directory (96 bytes into a PE32 optional header, 112 into a PE32+ one).
+    let (count_at, directory_at) = match u16_at(optional)? {
+        0x10B => (optional + 92, optional + 96),
+        0x20B => (optional + 108, optional + 112),
+        _ => return None,
+    };
+    if u32_at(count_at)? == 0 {
+        return None;
+    }
+    let export_rva = u32_at(directory_at)? as usize;
+    let table = optional.checked_add(optional_size)?;
+    let offset = |rva: usize| -> Option<usize> {
+        (0..sections.min(96)).find_map(|i| {
+            let s = table + 40 * i;
+            let (size, va, raw_size, raw) = (u32_at(s + 8)? as usize, u32_at(s + 12)? as usize, u32_at(s + 16)? as usize, u32_at(s + 20)? as usize);
+            (rva >= va && rva < va + size.max(raw_size)).then(|| raw + (rva - va))
+        })
+    };
+    let directory = offset(export_rva)?;
+    let count = (u32_at(directory + 24)? as usize).min(1 << 16);
+    let names = offset(u32_at(directory + 32)? as usize)?;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = offset(u32_at(names + 4 * i)? as usize)?;
+        let rest = b.get(at..)?;
+        let end = rest.iter().take(512).position(|&c| c == 0)?;
+        out.push(&rest[..end]);
+    }
+    Some(out)
+}
+
+/// Why an engine is refused (it does not export `CURRENT_EXPORT`), to say on stderr.
+fn stale(path: &std::path::Path) -> String {
+    format!(
+        "froglight: {} is an engine older than FrogEngine-CPP f276ccd (24/11/2026: no {CURRENT_EXPORT}): it does not read a font \
+         collection's faces (\"file#index\") and their text would not be drawn",
+        path.display()
+    )
+}
+
+/// Where the engine is: `FROG_ENGINE`, beside the executable, then the C# host's runtimes folders. An engine found there
+/// that is older than the fonts' faces (`CURRENT_EXPORT`) is refused, said on stderr, and the next one taken: a default
+/// run never takes a stale engine. `FROG_ENGINE` is taken whatever it is (the caller named it), with the same warning.
 pub fn find() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     if let Ok(p) = std::env::var("FROG_ENGINE")
         && !p.is_empty()
     {
-        return Some(PathBuf::from(p));
+        let p = PathBuf::from(p);
+        if p.exists() && !exports(&p, CURRENT_EXPORT) {
+            eprintln!("{}; taken all the same: FROG_ENGINE names it", stale(&p));
+        }
+        return Some(p);
     }
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe()
@@ -396,10 +472,77 @@ pub fn find() -> Option<std::path::PathBuf> {
     }
     if let Ok(home) = std::env::var("USERPROFILE") {
         let home = PathBuf::from(home);
-        // The engine with Direct3D 11 and the interface memory profile (FrogEngine-CPP lf-ui-d3d), until Core/runtimes has it.
-        candidates.push(home.join(r"CLionProjects\FrogEngine-CPP-lf-d3d\cmake-build-release\Engine.dll"));
+        // (FrogEngine-CPP-lf-d3d's build was first here, for Direct3D 11 before Core/runtimes had it: its last build, of
+        // 23/11/2026, is older than the fonts' faces, and every default run took it.)
         candidates.push(home.join(r"RiderProjects\lf-wt\lily-host\Core\runtimes\win-x64\native\Engine.dll"));
         candidates.push(home.join(r"RiderProjects\lf-wt\integration\Core\runtimes\win-x64\native\Engine.dll"));
     }
-    candidates.into_iter().find(|p| p.exists())
+    first_current(candidates)
+}
+
+/// The first of `candidates` that exists and is current (`CURRENT_EXPORT`); each existing one refused said on stderr.
+fn first_current(candidates: Vec<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    candidates.into_iter().filter(|p| p.exists()).find(|p| {
+        let current = exports(p, CURRENT_EXPORT);
+        if !current {
+            eprintln!("{}: refused, the next engine is looked for", stale(p));
+        }
+        current
+    })
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    /// The engines this machine has, when it has them: one current, one from before the fonts' faces.
+    fn engines() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let home = std::path::PathBuf::from(std::env::var("USERPROFILE").ok()?);
+        let current = std::env::var("FROG_ENGINE").ok().filter(|p| !p.is_empty()).map(std::path::PathBuf::from)?;
+        let stale = home.join(r"CLionProjects\FrogEngine-CPP-lf-d3d\cmake-build-release\Engine.dll");
+        (current.exists() && stale.exists()).then_some((current, stale))
+    }
+
+    #[test]
+    fn a_dlls_exports_are_read_from_its_file() {
+        let Some((current, stale)) = engines() else {
+            eprintln!("(no current and stale engine on this machine: skipped)");
+            return;
+        };
+        assert!(exports(&current, CURRENT_EXPORT), "{}", current.display());
+        assert!(exports(&current, "font_load") && exports(&current, "engine_ui_shader_modes"));
+        assert!(!exports(&current, "font_fallback_run") && !exports(&current, "no_such_export"));
+        // The engine of 23/11, before the fonts' faces: it exports the rest, not this.
+        assert!(exports(&stale, "font_load"), "{}", stale.display());
+        assert!(!exports(&stale, CURRENT_EXPORT));
+        // Never loaded to be read: a library that cannot be loaded at all is read the same.
+        let dir = std::env::temp_dir().join(format!("froglight-exports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("Engine.dll");
+        std::fs::copy(&current, &copy).unwrap();
+        assert!(exports(&copy, CURRENT_EXPORT));
+        // Cut short, or no library: nothing, and no panic.
+        let bytes = std::fs::read(&current).unwrap();
+        for len in [0, 2, 0x40, 0x200, 4096, bytes.len() / 2] {
+            std::fs::write(&copy, &bytes[..len]).unwrap();
+            let _ = exports(&copy, CURRENT_EXPORT);
+        }
+        std::fs::write(&copy, b"MZ not a library").unwrap();
+        assert!(!exports(&copy, CURRENT_EXPORT));
+        assert!(!exports(&dir.join("missing.dll"), CURRENT_EXPORT));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_engine_is_passed_over_for_the_next() {
+        let Some((current, stale)) = engines() else {
+            eprintln!("(no current and stale engine on this machine: skipped)");
+            return;
+        };
+        let missing = std::env::temp_dir().join("froglight-no-engine-here").join(LIBRARY);
+        assert_eq!(first_current(vec![missing.clone(), stale.clone(), current.clone()]), Some(current.clone()));
+        assert_eq!(first_current(vec![stale.clone()]), None);
+        assert_eq!(first_current(vec![current.clone(), stale]), Some(current));
+        assert_eq!(first_current(vec![missing]), None);
+    }
 }
