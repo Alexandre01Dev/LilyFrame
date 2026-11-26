@@ -113,3 +113,41 @@ fn automatic_repeats_count_in_a_minimum_above_the_maximum() {
         ]
     );
 }
+
+/// A grid's content width counts its rows' automatic repeats in its definite height, as its layout does (Chromium
+/// resolves the block size before `ComputeAutomaticRepetitions` when it computes the minimum and maximum sizes
+/// too): 200 high, 100 px `auto-fill` rows are two, so four items flowing in 50 px columns make it 100 wide, not
+/// 200 (WPT `grid-definition/grid-auto-repeat-rows-dynamic-height-001`).
+#[test]
+fn a_grid_s_content_width_counts_row_repeats_in_its_height() {
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_ROWS, "repeat(auto-fill, 100px)"),
+            (grid_part::AUTO_COLUMNS, "50px"),
+        ],
+    );
+    grid.layout.width = Length::MaxContent;
+    grid.layout.height = Length::Points(200.0);
+    grid.layout.grid.flow_column = true;
+    let item = || grid_item(100.0, AUTO, AUTO);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, sized(500.0, 300.0)),
+            insert(Some(0), grid),
+            insert(Some(1), item()),
+            insert(Some(1), item()),
+            insert(Some(1), item()),
+            insert(Some(1), item()),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 100.0, 200.0));
+    assert_eq!(rects[5], (50.0, 100.0, 50.0, 100.0));
+}

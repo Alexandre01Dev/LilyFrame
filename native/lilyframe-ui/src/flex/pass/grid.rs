@@ -956,7 +956,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let gaps = self.grid_gaps(node, &style, None, None);
         let limits = self.grid_limits(&style, cb_width, cb_height, extra_width, extra_height);
         let (child_base, child_count) = self.push_children(node)?;
-        let frame = self.grid_frame(node, (child_base, child_count), [None, None], limits, gaps)?;
+        // A definite height counts the rows' automatic repeats, as it does in layout (Edge 158, WPT css-grid
+        // `grid-definition/grid-auto-repeat-rows-dynamic-height-001`: `height: 100%` of 200 repeats 100 px rows
+        // twice, so four items flowing in columns are two columns wide).
+        let inner_height = dimension(style.height, cb_height, extra_height, &style).map(|height| {
+            let height = clamp_dimension(height, &style, false, cb_height, extra_height);
+            (height - extra_height - scroll_gutter(&style)).max(0.0)
+        });
+        let frame =
+            self.grid_frame(node, (child_base, child_count), [None, inner_height], limits, gaps)?;
         self.justify_shims(&frame);
         let space = if minimum {
             Space::MinContent
