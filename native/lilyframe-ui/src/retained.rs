@@ -1470,6 +1470,9 @@ pub struct UiDocument {
     /// Committed styles with an outline (document ABI 43; removed nodes' included): none, and the painter skips its
     /// outline walks.
     pub(crate) outlined: usize,
+    /// The painter's list of the stacking contexts it gathers (`paint::Painter::gathered`), kept between paints so that
+    /// a paint allocates nothing once it has grown.
+    pub(crate) paint_layers: std::cell::RefCell<Vec<paint::Gathered>>,
     /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
     /// starts or stops painting an outline or a transformation needs no layout (`paints_itself`).
     pub(crate) multicols: usize,
@@ -1591,6 +1594,7 @@ impl UiDocument {
             live_count: 0,
             z_indexed: 0,
             outlined: 0,
+            paint_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
