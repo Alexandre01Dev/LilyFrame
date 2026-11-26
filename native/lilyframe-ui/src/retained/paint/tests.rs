@@ -9202,6 +9202,67 @@ fn a_subgrid_ratio_item_follows_only_fixed_rows() {
     );
 }
 
+/// A grid item whose lines run down its grid's rows (`writing-mode: vertical-lr` in a horizontal grid) is as wide as
+/// the lines its rows' height breaks its content into, so the columns are sized again once the rows are (CSS Grid 2
+/// §12.1; Edge 158, WPT css-grid `subgrid/standalone-axis-size-010` and
+/// `grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-with-row-standalone-axis-size-001`,
+/// `-006`): four 25 × 25 inline boxes in a 25 high row make four lines, a column 100 wide. It gives its rows its
+/// min-content and max-content inline sizes: `repeat(4, 1fr)` rows in 100 are 25 each, not as high as its one line.
+/// The same for a column subgrid's item in rows of that subgrid's own.
+#[test]
+fn an_orthogonal_grid_item_s_column_follows_its_rows() {
+    use crate::flex::{GridLine, WritingMode};
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (rows, height, nested) in [
+        ("25px", None, false),
+        ("repeat(4, 1fr)", Some(100.0), false),
+        ("25px", None, true),
+        ("repeat(4, 1fr)", Some(100.0), true),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let own: &[(usize, &str)] = &[(grid_part::TEMPLATE_ROWS, rows)];
+        let outer: &[(usize, &str)] = &[];
+        let mut grid = grid_container(&mut text, 0.0, (0.0, 0.0), if nested { outer } else { own });
+        grid.layout.width = Length::MinContent;
+        let inner: &[(usize, &str)] =
+            &[(grid_part::TEMPLATE_COLUMNS, "subgrid"), (grid_part::TEMPLATE_ROWS, rows)];
+        let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), inner);
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::Auto;
+        if let Some(height) = height {
+            let sized = if nested { &mut subgrid } else { &mut grid };
+            sized.layout.height = Length::Points(height);
+        }
+        let mut item = grid_item(0.0, auto, auto);
+        item.layout.display = Display::Block;
+        item.layout.height = Length::Auto;
+        item.layout.writing_mode = WritingMode::VerticalLr;
+        let mut glyph = sized(25.0, 25.0);
+        glyph.layout.display = Display::FlowRoot;
+        glyph.layout.inline = true;
+        glyph.layout.writing_mode = WritingMode::VerticalLr;
+        let mut operations = vec![insert(None, root), insert(Some(0), grid)];
+        let parent = if nested {
+            operations.push(insert(Some(1), subgrid));
+            2
+        } else {
+            1
+        };
+        operations.push(insert(Some(parent), item));
+        for _ in 0..4 {
+            operations.push(insert(Some(parent + 1), glyph));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), (100.0, height.unwrap_or(25.0)), "{rows} {nested}");
+        assert_eq!(rects[parent + 1], (0.0, 0.0, 100.0, 25.0), "{rows} {nested}");
+    }
+}
+
 /// A block-level replaced box (measured content) with an automatic width takes its natural width, not its line
 /// (CSS 2.1 §10.3.4, as Edge 158 lays out WPT CSS2 `normal-flow/block-replaced-width-001`): 15 × 13 in a 192 wide
 /// block, its automatic margins centering it at 88.5.
