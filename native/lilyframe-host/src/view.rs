@@ -2238,6 +2238,15 @@ impl View {
                     let laid = self.doc.box_of(faded).map(|b| {
                         Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
                     });
+                    if std::env::var_os("LILY_TRACE_LAYERS").is_some() {
+                        let n = &self.page.nodes[faded];
+                        eprintln!(
+                            "[layer] node {faded} <{}> name {:?} label {:?} box {:?} alpha {:?} filter {} clip-path {} blend {} backdrop {}",
+                            n.tag.as_deref().unwrap_or("?"), n.name, n.label,
+                            laid.map(|b| (b.w, b.h)), n.group_opacity,
+                            n.filter.is_some(), n.clip_path.is_some(), n.blend, n.backdrop.is_some()
+                        );
+                    }
                     if let (Some(shape), Some(clip_box)) = (shape, laid) {
                         // A clip-path: the box, and all it holds, one picture (an isolated layer) seen only through the
                         // shape's coverage in its border box (a mask layer around it; the C# host's 9f49e900).
