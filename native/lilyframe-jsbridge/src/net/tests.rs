@@ -224,6 +224,17 @@ fn read_request(s: &mut TcpStream) -> Option<HttpRequest> {
     Some(HttpRequest { method, path, headers, body })
 }
 
+/// `/pattern`'s body from `from` to `to`: it says whose it is and where each byte stands. Records of 8 bytes, the
+/// request's seed then the record's number (7 bytes, big-endian): a byte of another body, or out of place, shows.
+fn pattern(seed: u8, from: usize, to: usize) -> Vec<u8> {
+    (from..to)
+        .map(|i| match i % 8 {
+            0 => seed,
+            j => ((i / 8) as u64 >> (8 * (7 - j))) as u8,
+        })
+        .collect()
+}
+
 fn respond(s: &mut TcpStream, status: &str, headers: &[(&str, String)], body: &[u8]) {
     let mut out = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
     for (k, v) in headers {
@@ -261,6 +272,11 @@ fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
         "/big" => {
             let n: usize = req.query("n").and_then(|v| v.parse().ok()).unwrap_or(1000);
             respond(&mut s, "200 OK", &[], &vec![b'x'; n]);
+        }
+        "/pattern" => {
+            let n: usize = req.query("n").and_then(|v| v.parse().ok()).unwrap_or(1000);
+            let seed: u8 = req.query("seed").and_then(|v| v.parse().ok()).unwrap_or(0);
+            respond(&mut s, "200 OK", &[], &pattern(seed, 0, n));
         }
         "/gzip" => {
             let n: usize = req.query("n").and_then(|v| v.parse().ok()).unwrap_or(1000);

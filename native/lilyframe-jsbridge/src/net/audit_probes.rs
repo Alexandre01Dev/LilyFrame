@@ -623,65 +623,309 @@ fn parse_events(text: &str) -> Vec<(u64, String, usize, String)> {
     out
 }
 
+/// Each event of a poll's text with its payload's bytes: (id, kind, payload, the JSON line).
+fn events_with_bytes(text: &str) -> Vec<(u64, String, Vec<u8>, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let Some(nl) = chars[at..].iter().position(|&c| c == '\n') else { break };
+        let line: String = chars[at..at + nl].iter().collect();
+        let j = crate::json::Json::parse(&line).unwrap();
+        let n = j.get("n").and_then(|v| v.num()).unwrap_or(0.0) as usize;
+        let id = j.get("id").and_then(|v| v.num()).unwrap_or(0.0) as u64;
+        let kind = j.get("e").and_then(|v| v.str()).unwrap_or("").to_string();
+        let payload = chars[at + nl + 1..at + nl + 1 + n].iter().map(|&c| c as u32 as u8).collect();
+        out.push((id, kind, payload, line));
+        at += nl + 1 + n;
+    }
+    out
+}
+
+/// A request's handles as the transport traced them (`winhttp::TEST_TRACE`): (event, value, when).
+fn trace_of(tag: &str) -> Vec<(&'static str, usize, Instant)> {
+    super::super::winhttp::TEST_TRACE.lock().unwrap().iter().filter(|e| e.0 == tag).map(|e| (e.1, e.2, e.3)).collect()
+}
+
+/// Whose bytes `got` are, found at offset `at` of a body (`/pattern`'s records: a seed, then the record's number).
+fn whose(got: &[u8], at: usize, seeds: &[(u8, &str)]) -> String {
+    for j in 0..8 {
+        if got.len() < j + 8 {
+            break;
+        }
+        let Some(&(seed, name)) = seeds.iter().find(|(s, _)| *s == got[j]) else { continue };
+        let k = got[j + 1..j + 8].iter().fold(0u64, |v, &b| v << 8 | b as u64) as usize;
+        let Some(from) = k.checked_mul(8).and_then(|o| o.checked_sub(j)) else { continue };
+        if super::pattern(seed, from, from + got.len()) == got {
+            return if from == at { format!("{name}'s own bytes") } else { format!("{name}'s bytes of its offset {from}") };
+        }
+    }
+    format!("bytes of no request ({:02x?})", &got[..got.len().min(16)])
+}
+
+const P12_SEED_A: u8 = 0xA1;
+const P12_SEED_B: u8 = 0xB2;
+const P12_B_LENGTH: usize = 300_000;
+
+/// What B's events say: None when its body came whole, every byte its own and in place (however late); else whether it
+/// is wrong (a byte of another body, or of its own out of place: a hole), cut (fewer bytes, then an end or an error
+/// other than its idle timeout), or stopped (fewer bytes, all its own, then its idle timeout or nothing more).
+fn p12_verdict(body: &[u8], end: bool, error: Option<&str>, expected: &[u8]) -> Option<String> {
+    let n = expected.len();
+    let first_wrong = body.iter().zip(expected).position(|(g, e)| g != e).or((body.len() > n).then_some(n));
+    match (first_wrong, error, end) {
+        (Some(at), _, _) => Some(format!("B wrong at its offset {at}: {} ({} bytes received)", whose(&body[at..body.len().min(at + 32)], at, &[(P12_SEED_A, "A"), (P12_SEED_B, "B")]), body.len())),
+        (None, None, true) if body.len() == n => None,
+        (None, None, true) => Some(format!("B cut: it ended at {} of {n} bytes, all its own, without an error", body.len())),
+        (None, Some(e), _) if e.contains("\"timeout\":true") => Some(format!("B stopped: {} of {n} bytes, all its own, then its idle timeout ({e})", body.len())),
+        (None, Some(e), _) => Some(format!("B cut: {} of {n} bytes, all its own, then {e}", body.len())),
+        (None, None, false) => Some(format!("B stopped: {} of {n} bytes, all its own, nothing more in 60 s", body.len())),
+    }
+}
+
+/// P12's verdict tells a slow B (whole: it passes) from a wrong one (another's bytes, a hole) and a cut or stopped one.
+#[test]
+fn p12_tells_a_slow_b_from_a_wrong_or_cut_one() {
+    let b = super::pattern(P12_SEED_B, 0, P12_B_LENGTH);
+    assert_eq!(p12_verdict(&b, true, None, &b), None);
+    // A's bytes where B's should be (a body delivered to the wrong request).
+    let mut mixed = b[..100_000].to_vec();
+    mixed.extend(super::pattern(P12_SEED_A, 65_536, 65_536 + 200_000));
+    let v = p12_verdict(&mixed, true, None, &b).unwrap();
+    assert!(v.starts_with("B wrong at its offset 100000: A's bytes of its offset 65536"), "{v}");
+    // A hole: 8192 of B's bytes taken by another request's read.
+    let mut holed = b[..6].to_vec();
+    holed.extend_from_slice(&b[8198..]);
+    let v = p12_verdict(&holed, false, Some(r#"{"id":2,"e":"error","message":"NetworkError","timeout":false,"n":0}"#), &b).unwrap();
+    assert!(v.starts_with("B wrong at its offset 6: B's bytes of its offset 8198"), "{v}");
+    // Bytes of no request.
+    let mut foreign = b.clone();
+    foreign[262_144..262_160].copy_from_slice(&[b'x'; 16]);
+    assert!(p12_verdict(&foreign, true, None, &b).unwrap().starts_with("B wrong at its offset 262144: bytes of no request"));
+    // Cut: an end, or an error, after a prefix that is its own.
+    assert!(p12_verdict(&b[..262_144], true, None, &b).unwrap().starts_with("B cut: it ended at 262144"));
+    let closed = r#"{"id":2,"e":"error","message":"NetworkError: the connection was closed before the end of the body","timeout":false,"n":0}"#;
+    assert!(p12_verdict(&b[..262_144], false, Some(closed), &b).unwrap().starts_with("B cut: 262144 of 300000 bytes, all its own, then"));
+    // Stopped: its idle timeout, or nothing more, after a prefix that is its own (the old probe's "B got 262144").
+    let timeout = r#"{"id":2,"e":"error","message":"NetworkError: timed out","timeout":true,"n":0}"#;
+    assert!(p12_verdict(&b[..262_144], false, Some(timeout), &b).unwrap().starts_with("B stopped: 262144 of 300000 bytes, all its own, then its idle timeout"));
+    assert!(p12_verdict(&b[..262_144], false, None, &b).unwrap().starts_with("B stopped: 262144 of 300000 bytes, all its own, nothing more"));
+    // Longer than it should be.
+    let mut long = b.clone();
+    long.push(0);
+    assert!(p12_verdict(&long, true, None, &b).unwrap().starts_with("B wrong at its offset 300000"));
+}
+
+/// P12's tries: B whole (`late`: later than the old probe's 5 s), what went wrong, tries where A's handle was closed
+/// under a call, tries where B was given a value closed under a call still under way.
+struct P12 {
+    tries: usize,
+    whole: usize,
+    late: usize,
+    slowest: Duration,
+    wrong: Vec<String>,
+    closed_under_call: usize,
+    exposed: usize,
+    /// Tries where A had read its whole body before the abort (the interleaving not made).
+    a_done: usize,
+    /// The slowest B, and those later than 5 s, with B's trace (where its thread was when the probe saw it whole).
+    slowest_seen: String,
+    late_seen: Vec<String>,
+}
+
 /// P12: the interleaving that makes an aborted request's thread use its closed handle: the aborted thread paused between
 /// two WinHTTP calls (here by holding the inbox's lock, as a page's poll of a large inbox does), the abort's closer
-/// closing its handle, a new request opened meanwhile. Does the new request lose its body to the aborted thread?
-#[test]
-fn probe_p12_an_aborted_requests_thread_reads_the_next_requests_body() {
+/// closing its handle, a new request opened meanwhile (WinHTTP gives it the closed handle's value). Does the new request
+/// lose its body to the aborted thread? No fixed delay: each step waits for what it needs (A's handle closed, B's head
+/// received), bounded; B is read to its end, its error, or 60 s of nothing (its idle timeout, 30 s, says a B that stops).
+/// Each body says whose it is and where each byte stands (`/pattern`), so that a slow B (whole, late), a B with another's
+/// bytes or a hole (wrong), and a B cut short or stopped (an error, a timeout, nothing more) are told apart.
+fn p12(tries_wanted: usize, budget: Duration, late_call: Option<u64>) -> P12 {
+    static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let run = RUN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let s = server();
-    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"]}}}}"#, s.port));
+    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"],"idleTimeoutMs":30000}}}}"#, s.port));
     let net = net_of(raw.0);
-    let (mut ok, mut short, mut failed, mut tries) = (0, 0, 0, 0);
-    let mut examples = Vec::new();
-    let started = Instant::now();
-    while tries < 120 && started.elapsed() < Duration::from_secs(90) {
-        tries += 1;
-        let a: u64 = raw.op("net.fetch", &format!("{{\"url\":\"http://127.0.0.1:{}/big?n=4000000\",\"method\":\"GET\"}}\n", s.port)).unwrap().parse().unwrap();
+    let until = |what: &str, cond: &dyn Fn() -> bool| -> Option<String> {
         let t = Instant::now();
-        while !has_event(raw.0, a, "data") && t.elapsed() < Duration::from_secs(3) {
+        while !cond() {
+            if t.elapsed() > Duration::from_secs(30) {
+                return Some(format!("{what}: not within 30 s"));
+            }
             thread::sleep(Duration::from_millis(1));
+        }
+        None
+    };
+    let mut r = P12 { tries: 0, whole: 0, late: 0, slowest: Duration::ZERO, wrong: Vec::new(), closed_under_call: 0, exposed: 0, a_done: 0, slowest_seen: String::new(), late_seen: Vec::new() };
+    let expected = super::pattern(P12_SEED_B, 0, P12_B_LENGTH);
+    let started = Instant::now();
+    while r.tries < tries_wanted && started.elapsed() < budget {
+        r.tries += 1;
+        let (ta, tb) = (format!("p12-{run}-{}-a", r.tries), format!("p12-{run}-{}-b", r.tries));
+        let url = |n: usize, seed: u8, tag: &str| format!("{{\"url\":\"http://127.0.0.1:{}/pattern?n={n}&seed={seed}&lily-trace={tag}\",\"method\":\"GET\"}}\n", s.port);
+        let a_tag = if late_call.is_some() { format!("{ta}&lily-pause=1") } else { ta.clone() };
+        let a: u64 = raw.op("net.fetch", &url(4_000_000, P12_SEED_A, &a_tag)).unwrap().parse().unwrap();
+        let mut setup = until("A's first bytes", &|| has_event(raw.0, a, "data"));
+        // The residual made on purpose (`late_call`): A's thread paused that long in its next call but one, between the
+        // call's check and its entry into WinHTTP, as a thread preempted there would be.
+        if let Some(ms) = late_call {
+            super::super::winhttp::TEST_PAUSED.lock().unwrap().clear();
+            super::super::winhttp::TEST_SKIP.store(1, std::sync::atomic::Ordering::SeqCst);
+            super::super::winhttp::TEST_PAUSE_MS.store(ms, std::sync::atomic::Ordering::SeqCst);
+            setup = setup.or_else(|| until("A paused in a call", &|| !super::super::winhttp::TEST_PAUSED.lock().unwrap().is_empty()));
         }
         let guard = net.shared.inbox.lock().unwrap();
         raw.op("net.abort", &a.to_string()).unwrap();
-        thread::sleep(Duration::from_millis(20));
-        let b: u64 = raw.op("net.fetch", &format!("{{\"url\":\"http://127.0.0.1:{}/big?n=300000\",\"method\":\"GET\"}}\n", s.port)).unwrap().parse().unwrap();
-        thread::sleep(Duration::from_millis(80));
+        // A's handle closed: at once, by its call under way at that call's end, or after the grace.
+        setup = setup.or_else(|| until("A's handle closed", &|| trace_of(&ta).iter().any(|e| e.0.starts_with("closed"))));
+        let b: u64 = raw.op("net.fetch", &url(P12_B_LENGTH, P12_SEED_B, &tb)).unwrap().parse().unwrap();
+        // B's head received: its thread now waits for the inbox (held here) before its body, as A's does.
+        setup = setup.or_else(|| until("B's head", &|| trace_of(&tb).iter().any(|e| e.0 == "head")));
+        if late_call.is_some() {
+            setup = setup.or_else(|| until("A's late call returned", &|| trace_of(&ta).iter().any(|e| e.0 == "late-returned")));
+        }
         drop(guard);
-        let (mut bytes, mut end, mut error) = (0usize, false, None);
-        let t = Instant::now();
-        while !end && error.is_none() && t.elapsed() < Duration::from_secs(5) {
-            for (id, kind, n, line) in parse_events(&raw.op("net.poll", "0").unwrap()) {
+        let released = Instant::now();
+        let (mut body, mut end, mut error) = (Vec::new(), false, None);
+        while !end && error.is_none() && released.elapsed() < Duration::from_secs(60) {
+            for (id, kind, payload, line) in events_with_bytes(&raw.op("net.poll", "0").unwrap()) {
                 if id != b {
                     continue;
                 }
                 match kind.as_str() {
-                    "data" => bytes += n,
+                    "data" => body.extend_from_slice(&payload),
                     "end" => end = true,
                     "error" => error = Some(line),
                     _ => {}
                 }
             }
-            thread::sleep(Duration::from_millis(2));
+            if !end && error.is_none() {
+                thread::sleep(Duration::from_millis(1));
+            }
         }
-        match (&error, end, bytes) {
-            (None, true, 300000) => ok += 1,
-            (None, _, _) => {
-                short += 1;
-                if examples.len() < 3 {
-                    examples.push(format!("try {tries}: B got {bytes} of 300000, end={end}"));
+        let took = released.elapsed();
+        let (trace_a, trace_b) = (trace_of(&ta), trace_of(&tb));
+        let under_call = trace_a.iter().any(|e| e.0 == "closed-under-call");
+        let exposed = trace_b.iter().any(|e| e.0 == "exposed");
+        r.closed_under_call += under_call as usize;
+        r.exposed += exposed as usize;
+        r.a_done += trace_a.iter().any(|e| e.0 == "body-end") as usize;
+        super::super::winhttp::TEST_TRACE.lock().unwrap().retain(|e| e.0 != ta && e.0 != tb);
+        // An interleaving not made (A's handle never closed, B's head never came) fails the probe too; so does A's guard
+        // closing a handle twice (the second time a value WinHTTP may have given B: A's thread used its stale handle).
+        let b_verdict = p12_verdict(&body, end, error.as_deref(), &expected);
+        let a_closes: Vec<usize> = trace_a.iter().filter(|e| e.0.starts_with("closed")).map(|e| e.1).collect();
+        let outcome = if let Some(what) = &setup {
+            Some(format!("the interleaving was not made ({what}); B: {}", b_verdict.unwrap_or_else(|| "whole".into())))
+        } else if a_closes.len() > 1 {
+            let b_values: Vec<usize> = trace_b.iter().filter(|e| matches!(e.0, "connect" | "request")).map(|e| e.1).collect();
+            Some(format!(
+                "A's handle closed {} times, {}; B: {}",
+                a_closes.len(),
+                if a_closes[1..].iter().any(|v| b_values.contains(v)) { "again on the value B was given" } else { "again after the abort" },
+                b_verdict.unwrap_or_else(|| "whole".into())
+            ))
+        } else {
+            b_verdict
+        };
+        // The traces' times from the inbox's release: where B's own thread was when the probe saw what it saw.
+        let since = |t: &Instant| t.saturating_duration_since(released).as_millis() as i128 - released.saturating_duration_since(*t).as_millis() as i128;
+        // Each run of reads in one entry: how many, their bytes, the first's and the last's times.
+        let show = |tr: &[(&str, usize, Instant)]| {
+            let mut out: Vec<String> = Vec::new();
+            let mut at = 0;
+            while at < tr.len() {
+                let reads = tr[at..].iter().take_while(|e| e.0 == "read").count();
+                if reads > 0 {
+                    let bytes: usize = tr[at..at + reads].iter().map(|e| e.1).sum();
+                    out.push(format!("{reads} reads ({bytes} bytes) {:+}..{:+}ms", since(&tr[at].2), since(&tr[at + reads - 1].2)));
+                    at += reads;
+                } else {
+                    out.push(format!("{} {:#x} {:+}ms", tr[at].0, tr[at].1, since(&tr[at].2)));
+                    at += 1;
                 }
             }
-            (Some(e), _, _) => {
-                failed += 1;
-                if examples.len() < 3 {
-                    examples.push(format!("try {tries}: B got {bytes} then {e}"));
+            out.join(", ")
+        };
+        match outcome {
+            None => {
+                r.whole += 1;
+                if took > Duration::from_secs(5) {
+                    r.late += 1;
+                    if r.late_seen.len() < 6 {
+                        r.late_seen.push(format!("try {}: whole, seen at +{}ms; B [{}]", r.tries, took.as_millis(), show(&trace_b)));
+                    }
+                }
+                if took > r.slowest {
+                    r.slowest = took;
+                    r.slowest_seen = format!("try {}: seen at +{}ms; B [{}]", r.tries, took.as_millis(), show(&trace_b));
+                }
+            }
+            Some(what) => {
+                raw.op("net.abort", &b.to_string()).unwrap();
+                if r.wrong.len() < 6 {
+                    r.wrong.push(format!("try {}: {what}; setup {setup:?}; A [{}]; B [{}]", r.tries, show(&trace_a), show(&trace_b)));
                 }
             }
         }
     }
-    eprintln!("P12 {tries} tries in {:?}: B whole {ok}, B short without error {short}, B failed {failed}; {examples:?}", started.elapsed());
-    // E2: the aborted request's thread never touches B's handle: B always whole.
-    assert_eq!((ok, short, failed), (tries, 0, 0), "{examples:?}");
+    r
+}
+
+fn p12_report(what: &str, r: &P12, took: Duration) -> String {
+    format!(
+        "{what}: {} tries in {took:?}: B whole {} (later than 5 s: {} {:?}; the slowest {:?}, {}), A done before its abort {}, A closed under a call {}, B given a value closed under a call {} (the process: {} closed under a call, {} given such a value: {:?}); wrong {}: {:?}",
+        r.tries,
+        r.whole,
+        r.late,
+        r.late_seen,
+        r.slowest,
+        r.slowest_seen,
+        r.a_done,
+        r.closed_under_call,
+        r.exposed,
+        super::super::winhttp::TEST_CLOSED_UNDER_CALL.load(std::sync::atomic::Ordering::SeqCst),
+        super::super::winhttp::TEST_EXPOSED.load(std::sync::atomic::Ordering::SeqCst),
+        super::super::winhttp::TEST_EXPOSURES.lock().unwrap(),
+        r.tries - r.whole,
+        r.wrong
+    )
+}
+
+#[test]
+fn probe_p12_an_aborted_requests_thread_reads_the_next_requests_body() {
+    let started = Instant::now();
+    let r = p12(120, Duration::from_secs(90), None);
+    eprintln!("{}", p12_report("P12", &r, started.elapsed()));
+    // E2: the aborted request's thread never touches B's handle: B always whole, its own bytes in place.
+    assert!(r.wrong.is_empty(), "{:?}", r.wrong);
+    assert_eq!(r.whole, r.tries);
+}
+
+/// P12 looped (`LILY_P12_TRIES`, 1000 by default), for a run under load: `cargo test --release --lib -- --ignored
+/// probe_p12_looped` beside noisy neighbours.
+#[test]
+#[ignore]
+fn probe_p12_looped() {
+    let tries = std::env::var("LILY_P12_TRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
+    let started = Instant::now();
+    let r = p12(tries, Duration::from_secs(7200), None);
+    eprintln!("{}", p12_report("P12 looped", &r, started.elapsed()));
+    assert!(r.wrong.is_empty(), "{:?}", r.wrong);
+}
+
+/// P12 with E2's known residual made on purpose: A's thread paused `LILY_P12_PAUSE_MS` (120 by default) between a
+/// call's check and its entry into WinHTTP, beyond the grace, B given its handle's value meanwhile. What a late call does
+/// to B, as the probe reports it (2026-11-26: 20 tries, B given the value 19 times, once 8192 of its bytes taken: "B
+/// wrong at its offset 6: B's bytes of its offset 8198"). Measured, not asserted (only WinHTTP's asynchronous mode would
+/// close it): `cargo test --release --lib -- --ignored probe_p12_with_a_late_call`.
+#[test]
+#[ignore]
+fn probe_p12_with_a_late_call() {
+    let ms = std::env::var("LILY_P12_PAUSE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let started = Instant::now();
+    let r = p12(20, Duration::from_secs(300), Some(ms));
+    eprintln!("{}", p12_report(&format!("P12, A's call paused {ms} ms (the known residual)"), &r, started.elapsed()));
 }
 
 /// P13: what a request and a WebSocket handshake carry (no Origin? which agent?).
