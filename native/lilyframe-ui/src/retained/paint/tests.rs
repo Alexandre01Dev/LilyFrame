@@ -18996,3 +18996,98 @@ fn a_line_stays_beside_a_float_in_a_container_that_does_not_wrap() {
     assert_eq!(lay_out(WhiteSpace::Pre), (18.0, 1.0));
     assert_eq!(lay_out(WhiteSpace::Normal), (36.0, 19.0));
 }
+
+/// The lines of the inline-box tests below: a 300 wide static block with the test font (lines of 18, letters 8 wide,
+/// a space 4), "ab", a break, "cd " and a span that holds "ef", a break, "gh", `absolute` and " ij". Returns the
+/// absolute box's rectangle; `relative_span` says which of the block and the span is positioned.
+fn absolute_in_a_span(relative_span: bool, absolute: Style) -> (f64, f64, f64, f64) {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.layout.margin.left = Length::Points(50.0);
+    block.layout.position = if relative_span { Position::Static } else { Position::Relative };
+    block.strut = Some(Strut { font, style: SET });
+    let mut span = inline_level(Style::default());
+    span.layout.display = Display::Block;
+    span.layout.position = if relative_span { Position::Relative } else { Position::Static };
+    span.strut = Some(Strut { font, style: SET });
+    let leaf = |text: &mut String, string: &str| {
+        let mut leaf = inline_level(text_leaf(Style::default(), font, text, string));
+        leaf.layout.display = Display::Block;
+        leaf
+    };
+    let line_break = || {
+        let mut line_break = inline_level(Style::default());
+        line_break.layout.display = Display::Block;
+        line_break.strut = Some(Strut { font, style: SET });
+        line_break.line_break = true;
+        line_break
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), block),
+            insert(Some(1), leaf(&mut text, "ab")),
+            insert(Some(1), line_break()),
+            insert(Some(1), leaf(&mut text, "cd ")),
+            insert(Some(1), span),
+            insert(Some(5), leaf(&mut text, "ef")),
+            insert(Some(5), line_break()),
+            insert(Some(5), leaf(&mut text, "gh")),
+            insert(Some(5), absolute),
+            insert(Some(5), leaf(&mut text, " ij")),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (50.0, 0.0, 300.0, 54.0), "three lines");
+    rects[9]
+}
+
+/// An absolute box inside an inline box is laid out in its containing block with its insets, not left at its static
+/// position (Edge 158, WPT css-overflow `line-clamp/line-clamp-with-abspos-015`, `-016`, `-024`). A positioned inline
+/// box is that containing block (CSS 2.1 §10.1; Chromium 158 `out_of_flow_layout_part.cc`,
+/// `OutOfFlowLayoutPart::AddInlineContainingBlockInfo`): from its first fragment's start (20 into the second line,
+/// whose content area is from 19) to its last fragment's end (36 into the third line, down to 53). Else an ancestor
+/// is: the relative block, its corner at 50, 0.
+#[test]
+fn an_absolute_box_in_an_inline_box_is_laid_out_in_its_containing_block() {
+    use crate::flex::Position;
+    let absolute = |inline: bool, insets: [Length; 4]| {
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let [left, top, right, bottom] = insets;
+        absolute.layout.inset = EdgeLengths { left, top, right, bottom };
+        absolute
+    };
+    let (auto, at) = (Length::Auto, Length::Points);
+    for inline in [false, true] {
+        // The relative span's box: from (50 + 20, 19) to (50 + 36, 53).
+        let rect = absolute_in_a_span(true, absolute(inline, [at(3.0), at(5.0), auto, auto]));
+        assert_eq!(rect, (73.0, 24.0, 10.0, 10.0), "inline: {inline}");
+        let rect = absolute_in_a_span(true, absolute(inline, [auto, auto, at(0.0), at(1.0)]));
+        assert_eq!(rect, (76.0, 42.0, 10.0, 10.0), "inline: {inline}");
+        // The relative block's.
+        let rect = absolute_in_a_span(false, absolute(inline, [at(3.0), at(5.0), auto, auto]));
+        assert_eq!(rect, (53.0, 5.0, 10.0, 10.0), "inline: {inline}");
+        let rect = absolute_in_a_span(false, absolute(inline, [auto, auto, at(0.0), at(1.0)]));
+        assert_eq!(rect, (340.0, 43.0, 10.0, 10.0), "inline: {inline}");
+    }
+    // Without insets, its static position either way: after "gh" on the third line when it is inline-level, below
+    // that line at the block's start when it is block-level.
+    for relative_span in [false, true] {
+        let rect = absolute_in_a_span(relative_span, absolute(true, [auto; 4]));
+        assert_eq!(rect, (66.0, 36.0, 10.0, 10.0), "relative span: {relative_span}");
+        let rect = absolute_in_a_span(relative_span, absolute(false, [auto; 4]));
+        assert_eq!(rect, (50.0, 54.0, 10.0, 10.0), "relative span: {relative_span}");
+    }
+}

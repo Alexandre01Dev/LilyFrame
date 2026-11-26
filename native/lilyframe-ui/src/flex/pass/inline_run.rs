@@ -1438,6 +1438,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         ..laid
                     })?
                 }
+                // An absolute box inside an inline box: laid out in its containing block, not where the line is.
+                InlineKind::Other
+                    if entry.parent != NONE
+                        && self.own_style(entry.node).position.out_of_flow()
+                        && self.own_style(entry.node).display != Display::None =>
+                {
+                    self.absolute_in_inline_box(index, depth, (left, top), (x, y), rect)?
+                }
                 InlineKind::Other => {
                     // What is on a line spans no columns (`Pass::span_width`: a block in an inline box is not the columns' to
                     // split, the short check of the nested spanners, R3).
@@ -1681,6 +1689,109 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.note_block_margins(start, lines.count);
         self.end_run(start);
         Ok(lines)
+    }
+
+    /// The record of the absolute box at entry `index`, a descendant of an inline box of the run laid out from
+    /// `(left, top)`: its static position is `rect`'s corner, `(x, y)` from its parent's box.
+    ///
+    /// When an inline box between it and the container is positioned, that box is its containing block (CSS 2.1
+    /// §10.1): from the padding edge of the box's first fragment to the padding edge of its last one, a negative
+    /// size taken as zero (Chromium 158, `out_of_flow_layout_part.cc`,
+    /// `OutOfFlowLayoutPart::AddInlineContainingBlockInfo`: the start fragment's start offset plus the borders, the
+    /// end fragment's end offset less the borders, `ClampNegativeToZero`), and it is laid out here (Edge 158:
+    /// `top: 5px; left: 3px` in a relative span that opens 49.33 into the second line is 52.33 in, 5 below that
+    /// fragment's top). Left to right only for now. Otherwise it is left [`PENDING`](super::PENDING) at its static
+    /// position: the containing block, an ancestor, lays it out with its insets (`resolve_below`; Edge 158, WPT
+    /// css-overflow `line-clamp/line-clamp-with-abspos-024`: `top: 0; left: 0` in a static span is at its relative
+    /// block's corner).
+    #[inline(never)]
+    fn absolute_in_inline_box(
+        &mut self,
+        index: usize,
+        depth: usize,
+        (left, top): (f64, f64),
+        (x, y): (f64, f64),
+        rect: Rect4,
+    ) -> Result<u32, PassError> {
+        let entry = self.ws.inline_entries[index];
+        let mut containing = None;
+        if self.own_style(entry.node).position != crate::flex::Position::Fixed {
+            // Up the inline boxes it is in: each step is an earlier entry, so the walk ends.
+            let mut at = entry.parent as usize;
+            let mut below = index;
+            while at < below
+                && let Some(&outer) = self.ws.inline_entries.get(at)
+            {
+                if self.own_style(outer.node).position != crate::flex::Position::Static {
+                    containing = Some(at);
+                    break;
+                }
+                below = at;
+                at = outer.parent as usize;
+            }
+        }
+        let geometry = containing.and_then(|at| {
+            let outer = self.ws.inline_entries[at];
+            let extent = self.ws.inline_extents[at];
+            let style = self.own_style(outer.node);
+            let ltr = style.text_direction == crate::flex::Direction::Ltr;
+            (extent.placed && !extent.open.is_nan() && ltr && !outer.split).then(|| {
+                let (ascent, descent) = outer.area;
+                let border = style.border;
+                let start = (
+                    left + extent.open + border.left,
+                    top + extent.low - ascent - outer.inset.top + border.top,
+                );
+                let end = (
+                    left + extent.line_end - border.right,
+                    top + extent.high + descent + outer.inset.bottom - border.bottom,
+                );
+                (outer.node, start, end)
+            })
+        });
+        let Some((outer, start, end)) = geometry else {
+            let children = self.ws.record_children.len() as u32;
+            return self.push_record(BoxRecord {
+                node: entry.node,
+                children,
+                child_count: 0,
+                x,
+                y,
+                width: 0.0,
+                height: 0.0,
+                padding: Edges::default(),
+                margins: Edges::default(),
+                baseline: f64::NAN,
+                last: NONE,
+                collapse: NONE,
+                flags: super::PENDING | super::STATIC_X,
+                columns: 0,
+            });
+        };
+        let frame = super::StaticFrame {
+            x: rect.x - start.0,
+            y: rect.y - start.1,
+            width: 0.0,
+            height: 0.0,
+            block_y: Some(rect.y - start.1),
+            inline_x: Some(rect.x - start.0),
+        };
+        let outer_style = self.style(outer);
+        let (record, box_x, box_y, margins) = self.absolute_box(
+            entry.node,
+            depth,
+            (end.0 - start.0).max(0.0),
+            (end.1 - start.1).max(0.0),
+            &outer_style,
+            frame,
+        )?;
+        let laid = self.ws.records[record as usize];
+        self.push_record(BoxRecord {
+            x: start.0 + box_x - (rect.x - x),
+            y: start.1 + box_y - (rect.y - y),
+            margins,
+            ..laid
+        })
     }
 
     /// A block's margins in an inline box with what collapses through its top and bottom from its children (Edge 158:
