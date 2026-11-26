@@ -39,11 +39,15 @@ text on a path, a site's own fonts (`register_face` exists, no host calls it yet
   the first rasterizer. `LF_SVG_MSAA=0` turns it off.
 - Switches for measuring: `LF_SVG_DWRITE_GRAY=1` (DirectWrite's own grayscale antialiasing instead of ClearType's
   averaged), `LF_SVG_NO_DWRITE=1` (glyphs from their outlines, as on other platforms), `LF_SVG_DWRITE_TRACE=1` (each glyph
-  DirectWrite draws: its mode, size, box and a sum of its bytes), `LF_SVG_DWRITE_MODE=n` (a rendering mode forced). Open:
+  DirectWrite draws: its mode, size, box and a sum of its bytes), `LF_SVG_DWRITE_MODE=n` (a rendering mode forced),
+  `LF_SVG_DWRITE_BY_PATH=1` (font files given to DirectWrite by their path, as before 26/11/2026). Open:
   Edge's glyphs in an SVG image show seven grey levels (k/6 of a pixel); none of DirectWrite's modes, ClearType
-  averaged or grayscale, gives them (92.7 % of the text test pixels within 8 at best). Trap: while another process rasterizes the same fonts
-  (a bench's Edge or LilyFrameDesktop), DirectWrite can hand back a glyph a few levels off (seen on Segoe UI 21 px and
-  Arial Bold Italic 18 px); on an idle machine five runs are identical.
+  averaged or grayscale, gives them (92.7 % of the text test pixels within 8 at best).
+- Font files go to DirectWrite as bytes (its in-memory loader), not by their path. By path, a glyph's coverage depended
+  on Windows' font cache, which processes share: while another process rasterized the same fonts, or from one hour to
+  the next, DirectWrite handed back a glyph a few levels off (Segoe UI 21 px, Arial Bold Italic 18 px; the Georgia italic
+  of fx-filters-shadows' logo, two pictures 157 pixels apart). As bytes, four fresh processes draw the same glyphs
+  (`dwrite::tests::the_same_glyphs_in_fresh_processes`), the same as FrogEngine-CPP's engine_font.cpp draws them.
 
 - `cargo test --release` (unit tests: shapes, gradients, clips, the form controls).
 - `cargo run --release --example hashes -- <folders>`: a hash per SVG file and form control; diff two runs to see what
