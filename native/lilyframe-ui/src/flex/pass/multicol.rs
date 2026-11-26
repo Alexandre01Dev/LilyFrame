@@ -147,6 +147,45 @@ pub(crate) struct OwnLines {
     pub shifts: Vec<LineShift>,
 }
 
+impl OwnLines {
+    /// The container's baselines once its lines are in their columns, from the single column's (`first` its first
+    /// line's, `last` its last line's, from the content box's top; `lines` as given to `share_own_lines`): the highest
+    /// of the columns' first baselines and the lowest of their last ones, as Blink keeps the least first and the
+    /// greatest last baseline of its column fragments (`box_fragment_builder.cc` `PropagateBaselineFromChild`
+    /// @158.0.8127.100; WPT css-multicol `multicol-rule-color-inherit-002`: three inline-block containers of eighteen
+    /// lines in three columns sit on a line 120 high, not 360). Each column's first and last lines are taken to hold
+    /// their baseline where the run's first and last lines hold theirs.
+    pub(crate) fn baselines(&self, lines: &[[f64; 2]], first: Option<f64>, last: Option<f64>) -> (Option<f64>, Option<f64>) {
+        let (Some(head), Some(tail)) = (lines.first(), lines.last()) else {
+            return (first, last);
+        };
+        if self.shifts.is_empty() {
+            return (first, last);
+        }
+        let (mut high, mut low) = (first, None::<f64>);
+        let within_first = first.map(|first| first - head[0]);
+        let within_last = last.map(|last| last - tail[0]);
+        let (mut start, mut dy) = (0usize, 0.0);
+        for at in 0..=self.shifts.len() {
+            let end = self.shifts.get(at).map_or(lines.len(), |shift| (shift.from as usize).min(lines.len()));
+            if end > start {
+                if let Some(within) = within_first {
+                    let baseline = lines[start][0] + dy + within;
+                    high = Some(high.map_or(baseline, |high| high.min(baseline)));
+                }
+                if let Some(within) = within_last {
+                    let baseline = lines[end - 1][0] + dy + within;
+                    low = Some(low.map_or(baseline, |low| low.max(baseline)));
+                }
+            }
+            if let Some(shift) = self.shifts.get(at) {
+                (start, dy) = (end.max(start), shift.dy);
+            }
+        }
+        (high, low.or(last))
+    }
+}
+
 /// From line `from` on, a block's lines are `dx` and `dy` from where its first fragment's frame puts them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LineShift {

@@ -5675,6 +5675,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     maximum,
                 )?;
                 self.move_run_boxes(result_base..result_base + child_count, &lines, &own, content_top);
+                // Its baselines follow its lines to their columns (the lines' tops are from the content box's top).
+                let from_content = |baseline: Option<f64>| baseline.map(|baseline| baseline - content_top);
+                let (first, last) = own.baselines(&lines, from_content(first_baseline), from_content(last_baseline));
+                (first_baseline, last_baseline) =
+                    (first.map(|first| first + content_top), last.map(|last| last + content_top));
                 own_moved = Some(own);
                 (height, filled, None)
             } else {

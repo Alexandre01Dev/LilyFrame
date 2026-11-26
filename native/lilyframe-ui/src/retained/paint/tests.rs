@@ -13088,6 +13088,44 @@ fn a_container_s_own_lines_are_shared_out_between_its_columns() {
     assert_eq!((rects[5].0, rects[5].1, rects[5].3), (208.0, 2.0, 36.0), "{:?}", rects[5]);
 }
 
+/// A multi-column container whose own lines went to its columns has the baselines of its columns, not of its single
+/// column: its first baseline is the highest column's first line's, its last the lowest of the columns' last lines' (as
+/// Blink keeps the least first and the greatest last baseline of its column fragments, `PropagateBaselineFromChild`).
+/// An `inline-block` container of six lines in three columns (two lines in each, 40 high) sits on its parent's line by
+/// its second line's baseline, not its sixth's: the parent is as tall as it is (WPT css-multicol
+/// `multicol-rule-color-inherit-002`: 360 high instead of 120, the baseline five lines below the container's end).
+#[test]
+fn a_container_s_own_lines_give_it_its_columns_baselines() {
+    use crate::flex::Multicol;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut parent = static_block(1000.0, 0.0);
+    parent.layout.height = Length::Auto;
+    let (block, leaf) = column_paragraph(font, &mut text, 6);
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.display = Display::FlowRoot;
+    container.layout.inline = true;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    container.strut = block.strut;
+    // The parent's line has a strut of the same font: the container sits on its baseline.
+    parent.strut = block.strut;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), parent), insert(Some(1), container), insert(Some(2), leaf)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].2, rects[2].3), (300.0, 40.0), "{:?}", rects[2]);
+    // By its second line's baseline the container's line is as tall as the container; by its sixth's (the single
+    // column's last line) it would be four lines taller.
+    assert!(rects[1].3 < 60.0, "the parent's line holds the container by its second line's baseline: {rects:?}");
+    assert_eq!(rects[2].1, 0.0, "{rects:?}");
+}
+
 /// Step 2b with incremental layout: a paragraph split between its lines and laid out again (the column count patched
 /// from three to two and back, the container narrowed) gives what a document laid out from scratch gives, display
 /// list and boxes alike.
