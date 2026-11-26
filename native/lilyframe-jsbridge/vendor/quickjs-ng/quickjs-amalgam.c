@@ -12479,7 +12479,7 @@ static JSValue JS_NewObjectProtoList(JSContext *ctx, JSValueConst proto,
 static void js_set_uncatchable_error(JSValueConst val, bool flag);
 
 static JSValue js_new_callsite(JSContext *ctx, JSCallSiteData *csd);
-static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFrame *sf);
+static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFrame *sf, bool show_func);
 static void js_new_callsite_data2(JSContext *ctx, JSCallSiteData *csd, const char *filename, int line_num, int col_num);
 static int _JS_AddIntrinsicCallSite(JSContext *ctx);
 
@@ -19149,6 +19149,54 @@ static bool can_store_error_stack(JSValueConst obj)
     return true;
 }
 
+/* LilyFrame (C2-ter, vendor/quickjs-ng/LILYFRAME.md): what a stack trace hands over. A realm (a JSContext) runs while
+   another realm's frames are under it: a worker's code inside its page's pump, a page's inside the bridge's entries.
+   Upstream's CallSite.getFunction() gave the function of every frame, so the other realm's, and its global with it
+   (fn.constructor('return this')()).
+
+   lily_frame_func_shown: whether the function of the frame sf may be given to the code of ctx. Only a sloppy
+   function of ctx's own realm is: never a function of another realm, nor a strict one (as V8), nor a native one (V8's
+   built-ins are strict). build_backtrace also hides every frame under a hidden one (V8: the frames under a strict
+   function), the frames a filter function leaves out counted. */
+static bool lily_frame_func_shown(JSContext *ctx, JSStackFrame *sf)
+{
+    JSObject *p;
+    JSFunctionBytecode *b;
+
+    if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
+        return false;
+    p = JS_VALUE_GET_OBJ(sf->cur_func);
+    if (!js_class_has_bytecode(p->class_id))
+        return false; /* LilyFrame C2-ter guard G3: a native function */
+    b = p->u.func.function_bytecode;
+    if (b->realm != ctx)
+        return false; /* LilyFrame C2-ter guard G1: a function of another realm */
+    if (b->is_strict_mode)
+        return false; /* LilyFrame C2-ter guard G2: a strict function */
+    return true;
+}
+
+/* LilyFrame (C2-ter): whether a thrown value is of ctx's realm, for the backtrace an exception gets (and the call of
+   Error.prepareStackTrace it brings) in each function it leaves: a primitive, or an object whose prototype chain
+   reaches ctx's Object.prototype. An object of another realm cannot have it (the realms that share no object), nor
+   does a proxy or an object with no prototype: ctx's prepareStackTrace is not handed them, and what it returns is not
+   stored on them. No property is read and no trap runs. */
+static bool lily_thrown_in_realm(JSContext *ctx, JSValueConst val)
+{
+    JSObject *p, *object_proto;
+
+    if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
+        return true;
+    if (JS_VALUE_GET_TAG(ctx->class_proto[JS_CLASS_OBJECT]) != JS_TAG_OBJECT)
+        return false;
+    object_proto = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
+    for (p = JS_VALUE_GET_OBJ(val); p != NULL; p = p->shape->proto) {
+        if (p == object_proto)
+            return true;
+    }
+    return false;
+}
+
 #define JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL (1 << 0)
 /* only taken into account if filename is provided */
 #define JS_BACKTRACE_FLAG_SINGLE_LEVEL     (1 << 1)
@@ -19168,6 +19216,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     JSObject *p;
     JSFunctionBytecode *b;
     bool backtrace_barrier, has_prepare, has_filter_func;
+    bool lily_func_hidden; /* LilyFrame (C2-ter): a frame above gave no function, so none under it does */
     JSRuntime *rt;
     JSCallSiteData csd[64];
     uint32_t i;
@@ -19244,6 +19293,18 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
         }
     }
 
+    /* LilyFrame (C2-ter): the frames the filter function leaves out, itself included, hide those under them as the
+       frames shown do (not the very first: the native function that asked for the trace, skipped below). */
+    lily_func_hidden = false;
+    if (has_filter_func && sf_start != NULL && sf_start != rt->current_stack_frame) {
+        for (sf = rt->current_stack_frame->prev_frame; sf != NULL; sf = sf->prev_frame) {
+            if (!lily_frame_func_shown(ctx, sf))
+                lily_func_hidden = true;
+            if (sf == sf_start)
+                break;
+        }
+    }
+
     for (sf = sf_start; sf != NULL && i < stack_trace_limit; sf = sf->prev_frame) {
         if (backtrace_flags & JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL) {
             backtrace_flags &= ~JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL;
@@ -19259,8 +19320,12 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
             backtrace_barrier = b->backtrace_barrier;
         }
 
+        /* LilyFrame C2-ter guard G4: under a frame that gives no function, none does */
+        if (!lily_frame_func_shown(ctx, sf))
+            lily_func_hidden = true;
+
         if (has_prepare) {
-            js_new_callsite_data(ctx, &csd[i], sf);
+            js_new_callsite_data(ctx, &csd[i], sf, !lily_func_hidden);
         } else {
             /* func_name_str is UTF-8 encoded if needed */
             func_name_str = get_func_name(ctx, sf->cur_func);
@@ -33045,8 +33110,10 @@ DEF( typeof_is_function, 1, 1, 1, none)
         }
     }
  exception:
-    if (needs_backtrace(rt->current_exception)
-    || JS_IsUndefined(ctx->error_back_trace)) {
+    /* LilyFrame C2-ter guard G5: not for what another realm threw (lily_thrown_in_realm) */
+    if ((needs_backtrace(rt->current_exception)
+    || JS_IsUndefined(ctx->error_back_trace))
+    && lily_thrown_in_realm(ctx, rt->current_exception)) {
         sf->cur_pc = pc;
         build_backtrace(ctx, rt->current_exception, JS_UNDEFINED,
                         NULL, 0, 0, 0);
@@ -76287,13 +76354,16 @@ static JSValue js_new_callsite(JSContext *ctx, JSCallSiteData *csd) {
     return obj;
 }
 
-static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFrame *sf)
+/* LilyFrame (C2-ter): show_func, whether getFunction() gives the frame's function (lily_frame_func_shown and the
+   frames above it, in build_backtrace) or undefined. A CallSite holds nothing else of the frame: its name, file and
+   position are strings and numbers made here, in ctx. */
+static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFrame *sf, bool show_func)
 {
     const char *func_name_str;
     JSObject *p;
 
     csd->constructor = sf->is_constructor;
-    csd->func = js_dup(sf->cur_func);
+    csd->func = show_func ? js_dup(sf->cur_func) : JS_UNDEFINED;
     /* func_name_str is UTF-8 encoded if needed */
     func_name_str = get_func_name(ctx, sf->cur_func);
     if (!func_name_str || func_name_str[0] == '\0')
