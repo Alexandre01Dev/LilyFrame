@@ -4071,3 +4071,34 @@ fn a_column_item_s_ratio_base_size_has_no_content_minimum() {
     let laid = bounds(&layout, item);
     assert_eq!((laid.width, laid.height), (10.0, 50.0));
 }
+
+/// A percentage gap along a row its content sizes counts 0 in that size and is then resolved against it (Edge 158,
+/// WPT css-flexbox `flexbox-column-row-gap-004`: a wrapping row around two items of 50 with `column-gap: 10%` is 100
+/// long, and its second item is on a second line).
+#[test]
+fn a_percentage_gap_of_a_content_sized_row_resolves_against_its_size() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(500.0),
+        ..Style::default()
+    });
+    let row = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                wrap: FlexWrap::Wrap,
+                align_self: Align::FlexStart,
+                column_gap: Length::Percent(10.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let items: Vec<NodeId> = (0..2)
+        .map(|_| tree.add(row, leaf(50.0, 50.0, Style::default())).unwrap())
+        .collect();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let laid = bounds(&layout, row);
+    assert_eq!((laid.width, laid.height), (100.0, 100.0));
+    let second = bounds(&layout, items[1]);
+    assert_eq!((second.x, second.y), (0.0, 50.0));
+}

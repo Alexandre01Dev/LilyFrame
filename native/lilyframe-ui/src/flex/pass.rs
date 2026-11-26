@@ -4381,6 +4381,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     - main_inset)
                     .max(0.0);
         }
+        // A percentage gap along a row sized by its content: 0 for that size, then resolved against it (CSS Box
+        // Alignment 3 §8.3; Chromium, `FlexLayoutAlgorithm`'s constructor, flex_layout_algorithm.cc, resolves the gap
+        // against the size the layout has; Edge 158, WPT css-flexbox `flexbox-column-row-gap-004`: two items of 50
+        // with `column-gap: 10%` make a wrapping row 100 long, which then breaks them onto two lines).
+        let main_gap = if row && definite_main.is_none() {
+            style.column_gap.resolve_gap(Some(main_size))
+        } else {
+            main_gap
+        };
         let (line_base, line_count) = self.collect_lines(
             item_base,
             item_count,
