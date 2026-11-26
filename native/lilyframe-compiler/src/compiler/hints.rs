@@ -177,3 +177,22 @@ pub fn dimension(value: Option<&str>) -> Option<String> {
     let number = format_double(n);
     Some(if trimmed.as_bytes().get(end) == Some(&b'%') { format!("{number}%") } else { format!("{number}px") })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::svg_dimension;
+
+    /// What an svg's width or height attribute gives the sheet of hints: a number and a unit CSS knows, nothing else
+    /// (the text goes into a declaration: `1em;color:red` must not).
+    #[test]
+    fn an_svg_dimension_is_a_number_and_a_known_unit() {
+        assert_eq!(svg_dimension(Some(" 1em ")).as_deref(), Some("1em"));
+        assert_eq!(svg_dimension(Some("24")).as_deref(), Some("24px"));
+        assert_eq!(svg_dimension(Some("2.5REM")).as_deref(), Some("2.5rem"));
+        assert_eq!(svg_dimension(Some("50%")).as_deref(), Some("50%"));
+        for refused in ["1em;color:red", "1furlong", "1px1px", "1 em", "em", "0", "-3", "1e400", "", "1px}body{display:none"] {
+            assert_eq!(svg_dimension(Some(refused)), None, "{refused:?}");
+        }
+        assert_eq!(svg_dimension(None), None);
+    }
+}
