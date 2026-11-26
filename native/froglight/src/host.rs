@@ -92,9 +92,9 @@ impl<'a> EngineHost<'a> {
                 }
             }
         });
-        if handle < 0 && !file.is_empty() && self.not_loaded.insert(file.to_owned()) {
-            // Said once a face: its text is not drawn (its room is kept: the page was measured from the file).
-            eprintln!("froglight: {}", not_loaded(file));
+        // Said once a face: its text is not drawn (its room is kept: the page was measured from the file).
+        if let Some(said) = said_once(handle, file, &mut self.not_loaded) {
+            eprintln!("froglight: {said}");
         }
         if handle >= 0 && physical <= PRECACHE_ASCII_UP_TO {
             // FrogUI's CacheCommonCharacters: ASCII rasterized up front, only at a text size (UIFontCache.Get): a
@@ -203,8 +203,18 @@ fn load_face(face: &str, mut load: impl FnMut(&str) -> i32) -> i32 {
     }
 }
 
-/// What is said of a face the engine did not load.
+/// What is said on stderr of a face loaded or not (`handle`), once a name: the message the first time the engine refuses
+/// a face, None after (another size of the same face, another frame), None for a face loaded and for no face. `said`
+/// keeps the names already said (one entry a distinct name the page gives). The audit of cambria-collection's B1: the
+/// "once" had no test.
+fn said_once(handle: i32, face: &str, said: &mut std::collections::HashSet<String>) -> Option<String> {
+    (handle < 0 && !face.is_empty() && said.insert(face.to_owned())).then(|| not_loaded(face))
+}
+
+/// What is said of a face the engine did not load, its name made printable (`files::printable`: a line break or a
+/// terminal's escape in a name the page gave does not forge a line, B2).
 fn not_loaded(face: &str) -> String {
+    let face = &lilyframe_host::files::printable(face);
     match collection_face(face) {
         Some((_, index)) if index > 0 => format!(
             "the engine does not load the font {face}: its text is not drawn (face {index} of a collection: an engine that reads \"file#index\", FrogEngine-CPP f276ccd on, is needed; FROG_ENGINE names the engine to load)"
@@ -603,6 +613,26 @@ mod collection_face_tests {
         // The first face and a plain file were asked for by their file: no newer engine would load them.
         assert!(!not_loaded("a.ttc#0").contains("FROG_ENGINE"));
         assert!(!not_loaded("a.ttf").contains("FROG_ENGINE"));
+        // A name the page gave forges no line on stderr (B2 of the audit of cambria-collection).
+        let forged = not_loaded("a.ttc#1\n\u{1b}[2Jfroglight: forged line");
+        assert!(!forged.chars().any(char::is_control), "{forged:?}");
+    }
+
+    /// B1 of the audit of cambria-collection: a face the engine refuses is said once, whatever the sizes and frames
+    /// that ask for it again; each distinct name once; nothing for a face loaded or for no face.
+    #[test]
+    fn a_face_refused_is_said_once_a_name() {
+        let mut said = std::collections::HashSet::new();
+        assert!(super::said_once(-1, "a.ttc#1", &mut said).is_some());
+        for _ in 0..10 {
+            assert_eq!(super::said_once(-1, "a.ttc#1", &mut said), None, "said again");
+        }
+        let distinct = (0..1000).filter(|k| super::said_once(-1, &format!("f{k}.ttf"), &mut said).is_some()).count();
+        assert_eq!(distinct, 1000);
+        assert_eq!(said.len(), 1001);
+        assert_eq!(super::said_once(3, "loaded.ttf", &mut said), None);
+        assert_eq!(super::said_once(-1, "", &mut said), None);
+        assert!(!said.contains("loaded.ttf") && !said.contains(""));
     }
 
     /// A host as EngineHost is over an engine that knows no face of a collection: each face is loaded as
