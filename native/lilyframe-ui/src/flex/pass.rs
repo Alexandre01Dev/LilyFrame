@@ -3287,10 +3287,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             is_row(&style) == row
         };
+        // A wrapping column of indefinite height is one line, as high as its items together (Chromium,
+        // `FlexLayoutAlgorithm::PlaceFlexItems`, flex_layout_algorithm.cc, breaks lines at the main size it has; Edge
+        // 158, WPT css-flexbox `flex-minimum-height-flex-items-029`: two items of 50 make a minimum of 100).
         if minimum
             && style.display == Display::Flex
             && style.wrap != FlexWrap::NoWrap
             && is_row(&style) == row
+            && (row || inner_height.is_some())
         {
             sum_up = false;
         }

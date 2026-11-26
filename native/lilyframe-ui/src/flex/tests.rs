@@ -4012,3 +4012,34 @@ fn an_unstretched_column_item_s_content_minimum_is_its_fit_content_height() {
     let laid = bounds(&layout, item);
     assert_eq!((laid.width, laid.height), (100.0, 100.0));
 }
+
+/// The content-based minimum of a wrapping column is its items' heights together: with an indefinite height it is one
+/// line (Edge 158, WPT css-flexbox `flex-minimum-height-flex-items-029`: `flex: 1 0 0px; height: 500px` around two
+/// items 50 high, in a column of automatic height, is 100 high).
+#[test]
+fn a_wrapping_column_item_s_content_minimum_is_one_line() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(984.0),
+        ..Style::default()
+    });
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                direction: FlexDirection::Column,
+                wrap: FlexWrap::Wrap,
+                grow: 1.0,
+                shrink: 0.0,
+                basis: p(0.0),
+                height: p(500.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    for _ in 0..2 {
+        tree.add(item, Style { height: p(50.0), ..Style::default() }).unwrap();
+    }
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, item).height, 100.0);
+}
