@@ -14679,3 +14679,55 @@ fn a_size_contained_flex_row_is_as_wide_as_its_contained_size() {
     let rect = rects_of(&document, &ids)[1];
     assert_eq!((rect.2, rect.3), (111.0, 222.0));
 }
+
+/// A flex item's `min-width: fit-content` in a row of a definite width is its content's width within the room the row
+/// leaves it (Edge 158, WPT css-sizing `keyword-sizes-on-flex-item-001`: `width: 0; min-width: fit-content` with 10
+/// of margins in a 100 wide row is 90 wide, between its min-content 50 and its max-content 150).
+#[test]
+fn a_flex_item_fit_content_minimum_fits_the_row() {
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut row = sized(100.0, 50.0);
+    row.layout.position = crate::flex::Position::Static;
+    let mut item = static_block(0.0, 10.0);
+    item.layout.min_width = Length::FitContent;
+    item.layout.margin.left = Length::Points(5.0);
+    item.layout.margin.right = Length::Points(5.0);
+    let piece = || {
+        let mut piece = sized(50.0, 10.0);
+        (piece.layout.display, piece.layout.inline) = (Display::FlowRoot, true);
+        piece
+    };
+    let mut operations = vec![insert(None, root), insert(Some(0), row), insert(Some(1), item)];
+    operations.extend((0..3).map(|_| insert(Some(2), piece())));
+    let ids = apply(&mut document, &operations, "");
+    assert_eq!(rects_of(&document, &ids)[2].2, 90.0);
+}
+
+/// A box with a content keyword width has its content's block size measured at that width, not at its container's
+/// (Edge 158, WPT css-sizing `keyword-sizes-on-flex-item-002`: in a 100 wide column, an item with `width:
+/// max-content` around two words 150 wide in all is one line high; its automatic minimum height was two lines).
+#[test]
+fn a_keyword_width_is_the_width_a_block_size_is_measured_at() {
+    use crate::flex::FlexDirection;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut column = sized(100.0, 100.0);
+    column.layout.position = crate::flex::Position::Static;
+    column.layout.direction = FlexDirection::Column;
+    let mut item = static_block(0.0, 0.0);
+    item.layout.width = Length::MaxContent;
+    item.layout.height = Length::Auto;
+    let piece = || {
+        let mut piece = sized(50.0, 10.0);
+        (piece.layout.display, piece.layout.inline) = (Display::FlowRoot, true);
+        piece
+    };
+    let mut operations = vec![insert(None, root), insert(Some(0), column), insert(Some(1), item)];
+    operations.extend((0..3).map(|_| insert(Some(2), piece())));
+    let ids = apply(&mut document, &operations, "");
+    let rect = rects_of(&document, &ids)[2];
+    assert_eq!((rect.2, rect.3), (150.0, 10.0));
+}

@@ -3332,7 +3332,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let extra_height = extra_of(&style, false, self.edge_basis(node, cb_width));
         // The inner width the children see: the definite width within the min and max widths; for a block size
         // with an auto width, the containing block's width the container fills (less its margins).
+        // A content keyword width is the width its block size is measured at (Edge 158, WPT css-sizing
+        // `keyword-sizes-on-flex-item-002`: a column's item with `width: max-content` around two words is one line
+        // high, 30, whatever the column's width; Chromium lays the item out at its resolved inline size,
+        // `ResolveInlineLengthInternal`, `layout/length_utils.cc`).
+        let keyword_width = if !row
+            && matches!(
+                style.width,
+                Length::MinContent | Length::MaxContent | Length::FitContent
+            ) {
+            let margins = sum(style.margin.resolve(self.edge_basis(node, cb_width)), true);
+            let room = cb_width.map(|width| (width - margins).max(0.0));
+            self.keyword_width(node, depth, style.width, (cb_width, cb_height), extra_width, room)?
+        } else {
+            None
+        };
         let inner_width = dimension(style.width, cb_width, extra_width, &style)
+            .or(keyword_width)
             .or_else(|| {
                 (!row).then_some(cb_width).flatten().map(|width| {
                     (width - sum(style.margin.resolve(self.edge_basis(node, cb_width)), true))
@@ -3857,9 +3873,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Length::MinContent | Length::MaxContent | Length::FitContent
         ) {
             let least = minimum == Length::MinContent;
-            return Ok(self
-                .intrinsic_content(child, depth, row, least, cb_width, cb_height, None)?
-                + extra);
+            let size = self.intrinsic_content(child, depth, row, least, cb_width, cb_height, None)? + extra;
+            // `fit-content` in a row of a definite width: within the room the row leaves the item (Chromium
+            // `ResolveInlineLengthInternal`, `layout/length_utils.cc`: `ShrinkToFit(available_size - margins)`; Edge
+            // 158, WPT css-sizing `keyword-sizes-on-flex-item-001`: `width: 0; min-width: fit-content` with 10 of
+            // margins in a 100 wide row is 90 wide, not its max-content 150).
+            if let (Length::FitContent, true, Some(room)) = (minimum, row, cb_width) {
+                let room = (room - sum(style.margin.resolve(cb_width), true)).max(0.0);
+                if room < size {
+                    let lowest =
+                        self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra;
+                    return Ok(room.max(lowest));
+                }
+            }
+            return Ok(size);
         }
         // Hidden/auto/scroll are scrollable computed overflow values; visible and clip keep the content-based
         // automatic minimum. This is intentionally not the same as every overflow other than visible.
