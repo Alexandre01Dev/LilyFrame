@@ -634,3 +634,63 @@ fn gathered_layers_are_hit_as_a_walk_for_each_layer() {
     }
     assert!(hits > 10_000 && differing_layers > 1_000, "{hits} hits, {differing_layers} contexts");
 }
+
+/// Contexts of the same z-index are hit from the last in tree order, however many they are: 5 000 boxes over one
+/// another in one layer, where a sort that forgot the order they were gathered in would shuffle them (a short list
+/// is sorted by insertion, which keeps it: the audit of the hit test's layers, a mutant no test saw).
+#[test]
+fn a_large_layer_of_one_z_index_is_hit_from_its_last_context() {
+    let mut root = sized(200.0, 200.0);
+    root.layout.display = flex::Display::Block;
+    let mut operations = vec![insert(None, root)];
+    for index in 0..5_000u32 {
+        let mut boxed = sized(100.0, 100.0);
+        boxed.rgba = 0x1000_00ff;
+        boxed.layout.position = flex::Position::Absolute;
+        // The last hundred leave the corner at (150, 150) to the ones before them.
+        let reach = if index >= 4_900 { 0.0 } else { 60.0 };
+        boxed.layout.inset.left = Length::Points(reach);
+        boxed.layout.inset.top = Length::Points(reach);
+        boxed.z_index = Some(if index % 2 == 0 { 2 } else { 1 });
+        operations.push(insert(Some(0), boxed));
+    }
+    let (document, ids) = build(&operations);
+    // z-index 2 is on even indices: the last of them at each point.
+    assert_eq!(document.hit_test(50.0, 50.0), Some(ids[4_999]));
+    assert_eq!(document.hit_test(150.0, 150.0), Some(ids[4_899]));
+    HIT_LAYERS_BY_WALKS.with(|walks| walks.set(true));
+    let walked = (document.hit_test(50.0, 50.0), document.hit_test(150.0, 150.0));
+    HIT_LAYERS_BY_WALKS.with(|walks| walks.set(false));
+    assert_eq!(walked, (Some(ids[4_999]), Some(ids[4_899])));
+}
+
+/// A hit test whose list of layers is held elsewhere still finds its target, by the walks: with contexts to gather
+/// and with none.
+#[test]
+fn a_hit_test_whose_list_is_held_falls_back_to_the_walks() {
+    for contexts in [false, true] {
+        let mut root = sized(200.0, 200.0);
+        root.layout.display = flex::Display::Block;
+        let mut plain = sized(100.0, 100.0);
+        plain.rgba = 0x1000_00ff;
+        let mut raised = sized(50.0, 50.0);
+        raised.rgba = 0x1000_00ff;
+        raised.layout.position = flex::Position::Absolute;
+        raised.layout.inset.left = Length::Points(0.0);
+        raised.layout.inset.top = Length::Points(0.0);
+        raised.z_index = contexts.then_some(1);
+        let (document, ids) = build(&[insert(None, root), insert(Some(0), plain), insert(Some(0), raised)]);
+        let free = (document.hit_test(10.0, 10.0), document.hit_test(80.0, 80.0), document.hit_test(150.0, 150.0));
+        assert_eq!(free, (Some(ids[2]), Some(ids[1]), Some(ids[0])));
+        let held = document.hit_layers.borrow();
+        let while_held =
+            (document.hit_test(10.0, 10.0), document.hit_test(80.0, 80.0), document.hit_test(150.0, 150.0));
+        drop(held);
+        assert_eq!(while_held, free, "contexts: {contexts}");
+        let held = document.hit_layers.borrow_mut();
+        let while_held =
+            (document.hit_test(10.0, 10.0), document.hit_test(80.0, 80.0), document.hit_test(150.0, 150.0));
+        drop(held);
+        assert_eq!(while_held, free, "contexts: {contexts}, held for writing");
+    }
+}
