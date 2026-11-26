@@ -802,6 +802,8 @@ struct Reading<'s> {
     worded: bool,
     /// The text is empty and keeps newlines: one empty line.
     empty: bool,
+    /// It is set right to left whatever its characters (`Cursor::overridden_rtl`).
+    reversed: bool,
 }
 
 impl<'s> Reading<'s> {
@@ -939,6 +941,28 @@ impl<'s, S: Source> Cursor<'s, S> {
         }
     }
 
+    /// Whether `node`'s text is set right to left whatever its characters: the nearest inline box around it that
+    /// opens something for the bidi algorithm is a right-to-left override (`unicode-bidi: bidi-override` or
+    /// `isolate-override` with `direction: rtl`).
+    fn overridden_rtl(&self, node: u32) -> bool {
+        let mut at = self.source.parent(node);
+        // No deeper than a tree can be.
+        for _ in 0..1024 {
+            let Some(parent) = at.filter(|&parent| parent != self.run.container) else {
+                return false;
+            };
+            if let Some((bidi, rtl)) = self.source.embedding(parent) {
+                return rtl
+                    && matches!(
+                        bidi,
+                        crate::text::UnicodeBidi::BidiOverride | crate::text::UnicodeBidi::IsolateOverride
+                    );
+            }
+            at = self.source.parent(parent);
+        }
+        false
+    }
+
     /// The context inside `node`: the container's, or an inline box's within its parent's.
     fn context_of(&self, node: u32) -> Context {
         if node == self.run.container {
@@ -1072,6 +1096,20 @@ impl<'s, S: Source> Cursor<'s, S> {
                         (reading.font, reading.style, reading.place, reading.metrics);
                     let (node, keeps, breaks) = (reading.node, reading.keeps, reading.breaks);
                     let mut width = word.width;
+                    // Set right to left, its characters kern in the order they are drawn: each pair the other way
+                    // round (Chromium shapes a right-to-left segment in visual order,
+                    // `platform/fonts/shaping/harfbuzz_shaper.cc`; Edge 158, WPT CSS2 `inline-formatting-context-023`:
+                    // "txeT" under an override is narrower by Times New Roman's "T, e" pair).
+                    if reading.reversed {
+                        let mut characters = word.text.chars();
+                        let mut left = characters.next();
+                        for right in characters {
+                            if let Some(left) = left {
+                                width += text::kern(font, style, right, left) - text::kern(font, style, left, right);
+                            }
+                            left = Some(right);
+                        }
+                    }
                     // Only after a character some pair starts with: the look-ahead reads on to the next text.
                     if ends
                         && !self.peeking
@@ -1242,6 +1280,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         trailing: !keeps && (text::ends_spaced(text) || blank),
                         worded: false,
                         empty: text.is_empty() && white_space.keeps_newlines(),
+                        reversed: style.kerning != text::FontKerning::None && self.overridden_rtl(node),
                     });
                 }
                 Item::Atomic {

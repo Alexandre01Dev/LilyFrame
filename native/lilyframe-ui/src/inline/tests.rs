@@ -53,6 +53,8 @@ enum Node {
     Atomic(f64, f64, f64),
     Break,
     Inline,
+    /// An inline box with `unicode-bidi: bidi-override` and `direction: rtl`.
+    Overridden,
     /// An inline box with start and end edges.
     Boxed(f64, f64),
     Skip,
@@ -124,7 +126,7 @@ impl Source for Tree {
                 strut: Some(text::line_metrics(font(), &STYLE)),
                 em: Some(EM),
             },
-            Node::Inline => Item::Inline {
+            Node::Inline | Node::Overridden => Item::Inline {
                 start: 0.0,
                 end: 0.0,
                 strut: None,
@@ -155,6 +157,11 @@ impl Source for Tree {
 
     fn vertical_align(&self, node: u32) -> VerticalAlign {
         self.aligns[node as usize]
+    }
+
+    fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
+        matches!(self.nodes[node as usize].0, Node::Overridden)
+            .then_some((crate::text::UnicodeBidi::BidiOverride, true))
     }
 }
 
@@ -950,6 +957,20 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
         let a = tree.add(span, Node::KernedWith("A", second));
         let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
         assert_eq!((collect.words[1].0, collect.words[1].2), (a, 8.0));
+    }
+}
+
+/// Text under a right-to-left override kerns in the order it is drawn (Edge 158, WPT CSS2
+/// `inline-formatting-context-023`: "txeT relliF" is narrower by Times New Roman's "T, e" pair): "AP" is drawn "PA" and
+/// kerns as it, 14.5 wide; "PA" is drawn "AP", which no pair kerns, 16 wide.
+#[test]
+fn text_under_a_right_to_left_override_kerns_as_it_is_drawn() {
+    for (text, width) in [("AP", 14.5), ("PA", 16.0)] {
+        let mut tree = Tree::new();
+        let span = tree.add(0, Node::Overridden);
+        tree.add(span, Node::Kerned(text));
+        let (lines, _) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!(lines.widest, width, "{text}");
     }
 }
 
