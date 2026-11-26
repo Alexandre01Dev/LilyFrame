@@ -2329,7 +2329,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // The block formatting context its parent hands this box (`block`), kept for its layout: what its sizes
         // measure first (a size keyword's content, an `overflow: auto` descendant laid out for its scrollbar) lays
         // other boxes out, which hand theirs over in the same place.
-        let handed = self.shared.filter(|&(shared, _)| shared == node);
+        let handed = self.shared.filter(|&(shared, _, _)| shared == node);
         let basis = self.edge_basis(node, cb_width);
         let padding = style.padding.resolve(basis);
         let margin = style.margin.resolve(basis);
