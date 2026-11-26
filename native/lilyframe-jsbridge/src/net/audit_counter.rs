@@ -100,13 +100,15 @@ fn counter_r1_a_preemption_within_the_grace_leaves_the_next_request_whole() {
     assert_eq!((ok, bad), (tries, 0), "{examples:?}");
 }
 
-/// R1 beyond the grace: the known residual of E2 (only WinHTTP's asynchronous mode would close it). Measured, not
-/// asserted (`cargo test --release -- --ignored counter_r1_beyond`).
+/// R1 beyond the grace: E2's residual, now quarantined (winhttp.rs: the late call's value goes to no other request
+/// until that call returns). Timed with sleeps, so run apart (`cargo test --release -- --ignored counter_r1_beyond`);
+/// `e2_a_late_call_never_reaches_another_requests_handle` is its deterministic form.
 #[test]
 #[ignore]
 fn counter_r1_beyond_the_grace_is_the_known_residual() {
     let (tries, ok, bad, examples) = r1(120, 150);
-    eprintln!("R1 pause 120 ms (known residual): {tries} tries: B whole {ok}, B wrong {bad}; {examples:?}");
+    eprintln!("R1 pause 120 ms (E2's residual, quarantined): {tries} tries: B whole {ok}, B wrong {bad}; {examples:?}");
+    assert_eq!((ok, bad), (tries, 0), "{examples:?}");
 }
 
 /// A server that keeps each request's head and body (Content-Length), and answers 200 "local".

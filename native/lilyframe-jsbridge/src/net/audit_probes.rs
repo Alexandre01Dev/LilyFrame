@@ -914,18 +914,132 @@ fn probe_p12_looped() {
     assert!(r.wrong.is_empty(), "{:?}", r.wrong);
 }
 
-/// P12 with E2's known residual made on purpose: A's thread paused `LILY_P12_PAUSE_MS` (120 by default) between a
-/// call's check and its entry into WinHTTP, beyond the grace, B given its handle's value meanwhile. What a late call does
-/// to B, as the probe reports it (2026-11-26: 20 tries, B given the value 19 times, once 8192 of its bytes taken: "B
-/// wrong at its offset 6: B's bytes of its offset 8198"). Measured, not asserted (only WinHTTP's asynchronous mode would
-/// close it): `cargo test --release --lib -- --ignored probe_p12_with_a_late_call`.
+/// P12 with E2's residual made on purpose: A's thread paused `LILY_P12_PAUSE_MS` (120 by default) between a call's
+/// check and its entry into WinHTTP, beyond the grace. Before the quarantine (2026-11-26): 20 tries, B given A's
+/// closed value 19 times, once 8192 of its bytes taken ("B wrong at its offset 6: B's bytes of its offset 8198"). Now
+/// B is never given it and always whole (`e2_a_late_call_never_reaches_another_requests_handle` is the deterministic
+/// test): `cargo test --release --lib -- --ignored probe_p12_with_a_late_call`.
 #[test]
 #[ignore]
 fn probe_p12_with_a_late_call() {
     let ms = std::env::var("LILY_P12_PAUSE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
     let started = Instant::now();
     let r = p12(20, Duration::from_secs(300), Some(ms));
-    eprintln!("{}", p12_report(&format!("P12, A's call paused {ms} ms (the known residual)"), &r, started.elapsed()));
+    eprintln!("{}", p12_report(&format!("P12, A's call paused {ms} ms (E2's residual, quarantined)"), &r, started.elapsed()));
+    assert!(r.wrong.is_empty(), "{:?}", r.wrong);
+    assert_eq!(r.exposed, 0);
+}
+
+/// E2's residual, made deterministic: P12 with A's call stopped at the tests' gate (between its check and its entry
+/// into WinHTTP, counted as under way) for as long as the test needs, instead of a pause that may or may not outlast
+/// the grace under load. A aborted: its handle closed under that call after the grace. Three Bs opened meanwhile, their
+/// heads received, their bodies waiting (the inbox held): WinHTTP would give them A's closed value (19 times in 20
+/// before the quarantine, once 8192 of B's bytes taken). Then A's late call enters WinHTTP. No B was given A's value,
+/// nor any request of the process a value closed under a call (the trace's exposures), A's handle was closed once, and
+/// each B's body is whole, every byte its own and in place.
+#[test]
+fn e2_a_late_call_never_reaches_another_requests_handle() {
+    use super::super::winhttp as w;
+    let _one = w::TEST_HOLD_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let run = RUN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let s = server();
+    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"],"idleTimeoutMs":30000}}}}"#, s.port));
+    let net = net_of(raw.0);
+    let until = |what: &str, cond: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !cond() {
+            assert!(t.elapsed() < Duration::from_secs(30), "{what}: not within 30 s");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let url = |n: usize, seed: u8, tag: &str| format!("{{\"url\":\"http://127.0.0.1:{}/pattern?n={n}&seed={seed}&lily-trace={tag}\",\"method\":\"GET\"}}\n", s.port);
+    let exposed_before = w::TEST_EXPOSED.load(std::sync::atomic::Ordering::SeqCst);
+    let ta = format!("e2-{run}-a");
+    let a: u64 = raw.op("net.fetch", &url(4_000_000, P12_SEED_A, &format!("{ta}&lily-hold=1"))).unwrap().parse().unwrap();
+    until("A's first bytes", &|| has_event(raw.0, a, "data"));
+    // A's next call but one stops at the gate.
+    w::test_hold_arm(1);
+    let v = w::test_hold_held(Duration::from_secs(30)).expect("A's call did not reach the gate");
+    let guard = net.shared.inbox.lock().unwrap();
+    raw.op("net.abort", &a.to_string()).unwrap();
+    until("A's handle closed under its call", &|| trace_of(&ta).iter().any(|e| e.0 == "closed-under-call"));
+    let tags: Vec<String> = (0..3).map(|i| format!("e2-{run}-b{i}")).collect();
+    let bs: Vec<u64> = tags.iter().map(|tb| raw.op("net.fetch", &url(P12_B_LENGTH, P12_SEED_B, tb)).unwrap().parse().unwrap()).collect();
+    for tb in &tags {
+        until("B's head", &|| trace_of(tb).iter().any(|e| e.0 == "head"));
+    }
+    let quarantined_while_out = w::test_quarantined(v);
+    // A's late call enters WinHTTP while every B has its handles and its body unread.
+    w::test_hold_open();
+    until("A's late call returned", &|| trace_of(&ta).iter().any(|e| e.0 == "late-returned"));
+    drop(guard);
+    let expected = super::pattern(P12_SEED_B, 0, P12_B_LENGTH);
+    let mut bodies: Vec<(Vec<u8>, bool, Option<String>)> = vec![(Vec::new(), false, None); bs.len()];
+    let released = Instant::now();
+    while bodies.iter().any(|(_, end, error)| !end && error.is_none()) && released.elapsed() < Duration::from_secs(60) {
+        for (id, kind, payload, line) in events_with_bytes(&raw.op("net.poll", "0").unwrap()) {
+            let Some(at) = bs.iter().position(|&b| b == id) else { continue };
+            match kind.as_str() {
+                "data" => bodies[at].0.extend_from_slice(&payload),
+                "end" => bodies[at].1 = true,
+                "error" => bodies[at].2 = Some(line),
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let trace_a = trace_of(&ta);
+    let a_closes = trace_a.iter().filter(|e| e.0.starts_with("closed")).count();
+    let mut wrong = Vec::new();
+    for (i, tb) in tags.iter().enumerate() {
+        let trace_b = trace_of(tb);
+        let given: Vec<usize> = trace_b.iter().filter(|e| matches!(e.0, "connect" | "request")).map(|e| e.1).collect();
+        if given.contains(&v) || trace_b.iter().any(|e| e.0 == "exposed") {
+            wrong.push(format!("B{i} was given A's closed value {v:#x} ({given:x?})"));
+        }
+        if let Some(what) = p12_verdict(&bodies[i].0, bodies[i].1, bodies[i].2.as_deref(), &expected) {
+            wrong.push(format!("B{i}: {what}"));
+        }
+    }
+    let held = w::TEST_HELD.lock().unwrap().iter().filter(|e| e.2 == v).count();
+    eprintln!("E2 late call: A's value {v:#x}, held {held} times while its call was out; A's closes {a_closes}; {wrong:?}");
+    w::TEST_TRACE.lock().unwrap().retain(|e| e.0 != ta && !tags.contains(&e.0));
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(a_closes, 1, "A's handle closed more than once");
+    assert_eq!(w::TEST_EXPOSED.load(std::sync::atomic::Ordering::SeqCst), exposed_before, "{:?}", w::TEST_EXPOSURES.lock().unwrap());
+    assert!(quarantined_while_out, "A's value {v:#x}, closed under a call, was not quarantined");
+    assert!(!w::test_quarantined(v), "A's value stayed quarantined after its late call");
+}
+
+/// A socket WinHTTP gives with a quarantined value (made so here: `lily-park` quarantines the first socket's value
+/// as WinHTTP gives it) is shut down and held, and the handshake made again: the page's socket works on another value;
+/// a late send on the held one fails (nothing of the late call's request reaches that server); the quarantine's end
+/// closes it.
+#[test]
+fn e2_a_socket_given_a_quarantined_value_is_shut_down_held_and_replaced() {
+    use super::super::winhttp as w;
+    let s = server();
+    let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"]}}}}"#, s.port)), "file:///site/index.html");
+    let r = p.run(&format!(
+        "const ws = new WebSocket('ws://127.0.0.1:{}/ws?lily-park=1');
+         await new Promise((resolve) => {{ ws.onopen = resolve; }});
+         ws.send('own'); const echo = await new Promise((resolve) => {{ ws.onmessage = (e) => resolve(e.data); }});
+         const closed = new Promise((resolve) => {{ ws.onclose = (e) => resolve(e.code); }});
+         ws.close(1000); return [echo, await closed];",
+        s.port
+    ));
+    assert_eq!(r, r#"["own",1000]"#);
+    let held: Vec<usize> = w::TEST_HELD.lock().unwrap().iter().filter(|e| e.1 == "ws" && e.0.contains("lily-park")).map(|e| e.2).collect();
+    assert!(!held.is_empty(), "the socket given a quarantined value was not held");
+    let v = *held.last().unwrap();
+    assert!(w::test_quarantined(v));
+    // What a late send there does: WinHTTP refuses it (the socket was shut down before it was held).
+    let code = w::test_ws_send(v, b"a late call's bytes");
+    assert_ne!(code, 0, "a late send on the held socket went out");
+    w::test_release(v);
+    assert!(!w::test_quarantined(v));
+    p.assert_no_leak();
 }
 
 /// P13: what a request and a WebSocket handshake carry (no Origin? which agent?).
