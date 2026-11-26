@@ -33,6 +33,10 @@ struct HostState {
     scrolled: std::collections::HashMap<String, (f64, f64)>,
     /// `layout` answers given as they are, by host id, before the model's.
     raw_layout: std::collections::HashMap<&'static str, String>,
+    /// This page shown in an iframe (`frame`, as the hosts answer it): its viewport's origin, its visible part, the top
+    /// viewport's size, in the top page; None: the top page. `raw_frame`: an answer as it is.
+    frame: Option<[f64; 8]>,
+    raw_frame: Option<String>,
     /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
     canvases: Vec<String>,
 }
@@ -113,6 +117,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "overflow" if state.laid_out.contains_key(arg) => Some(if state.laid_out[arg].scrolls.is_some() { "3" } else { "0" }.to_string()),
         // A host's answer as it is, whatever it holds (the security tests' malformed ones).
         "layout" if state.raw_layout.contains_key(arg) => Some(state.raw_layout[arg].clone()),
+        "frame" if state.raw_frame.is_some() => state.raw_frame.clone(),
+        "frame" => state.frame.map(|f| format!("[{}]", f.map(|v| v.to_string()).join(","))),
         "layout" if state.laid_out.contains_key(arg) => {
             let ([x, y, w, h], [dx, dy, dw, dh], laid) = state.shown(arg).unwrap();
             let (sx, sy) = state.scrolled.get(arg).copied().unwrap_or_default();
@@ -1268,6 +1274,103 @@ fn malformed_drawn_boxes_fall_back_to_the_laid_out_box_and_never_reach_the_host(
             let numbers: Vec<&str> = a.trim_matches(['[', ']']).split(',').skip(1).collect();
             assert!(numbers.iter().all(|n| n.parse::<f64>().is_ok_and(f64::is_finite)), "{case}: {asked:?}");
         }
+    }
+}
+
+/// An observer with the implicit root in an iframe's page, as Edge 158 gives it (measured: an iframe 400 × 300 with a
+/// 5 px border, 100 px into a scrolling box of the page, the page in an 800 × 450 window): the top page's viewport is
+/// the root (grown by the root margin, `rootBounds` in the top page), seen through the frame's viewport and what the
+/// boxes around the frame leave visible; the target's rectangles stay in the frame's viewport. The document as an
+/// explicit root keeps the frame's own viewport (edges that touch meeting). A frame out of sight, and an answer of the
+/// host that is not a frame's, as Edge and as before.
+#[test]
+fn an_iframes_implicit_root_is_the_top_pages_viewport_seen_through_the_frame() {
+    let mut w = World::new();
+    w.host.laid_out.insert("4", Laid { rect: [0.0, 100.0, 400.0, 100.0], around: None, scrolls: None, drawn: None });
+    w.host.laid_out.insert("5", Laid { rect: [0.0, 600.0, 400.0, 100.0], around: None, scrolls: None, drawn: None });
+    // At the start, only the frame's top 45 px show (its content at 55, 405, the window 450 high).
+    w.host.frame = Some([55.0, 405.0, 55.0, 405.0, 455.0, 450.0, 800.0, 450.0]);
+    w.call("__lily_load", SECTIONS);
+    w.call("__lily_run", "");
+    w.eval(
+        "var log = [];
+         const fmt = (r) => r ? [r.x, r.y, r.width, r.height].join(',') : 'null';
+         const watch = (tag, options) => {
+           const o = new IntersectionObserver((es) => { for (const e of es) log.push([tag, e.target.id, e.isIntersecting, e.intersectionRatio.toFixed(3), 'rect', fmt(e.intersectionRect), 'box', fmt(e.boundingClientRect), 'root', fmt(e.rootBounds)].join(' ')); }, options);
+           o.observe(document.getElementById('s1')); o.observe(document.getElementById('s2'));
+         };
+         watch('io', { threshold: [0, 0.5, 1] });
+         watch('margin', { rootMargin: '-50px', threshold: [0, 0.5, 1] });
+         watch('doc', { root: document, threshold: [0, 0.5, 1] });",
+    );
+    w.call("__lily_pump", "20");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 false 0.000 rect 0,0,0,0 box 0,100,400,100 root 0,0,800,450\n\
+         io s2 false 0.000 rect 0,0,0,0 box 0,600,400,100 root 0,0,800,450\n\
+         margin s1 false 0.000 rect 0,0,0,0 box 0,100,400,100 root 50,50,700,350\n\
+         margin s2 false 0.000 rect 0,0,0,0 box 0,600,400,100 root 50,50,700,350\n\
+         doc s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 0,0,400,300\n\
+         doc s2 false 0.000 rect 0,0,0,0 box 0,600,400,100 root 0,0,400,300"
+    );
+    // The frame's content at 55, 310, the window showing 310 to 450 of it: #s1 (410 to 510) shows its top 40 px in the
+    // viewport, none of it within the root margin's (to 400).
+    w.host.frame = Some([55.0, 310.0, 55.0, 310.0, 455.0, 450.0, 800.0, 450.0]);
+    w.call("__lily_relaid", "");
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("log.splice(0).join('\\n')"), "io s1 true 0.400 rect 0,100,400,40 box 0,100,400,100 root 0,0,800,450");
+    // The page scrolled 150 and its box 120: the frame's content at 55, 135, the box showing 150 to 350 of it. #s1
+    // (235 to 335 in the top page) shows whole, in both; told when the host says the frame moved (`__lily_relaid`).
+    w.host.frame = Some([55.0, 135.0, 55.0, 150.0, 455.0, 350.0, 800.0, 450.0]);
+    w.call("__lily_relaid", "");
+    w.call("__lily_pump", "60");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 0,0,800,450\n\
+         margin s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 50,50,700,350"
+    );
+    // The frame's viewport narrowed by its scrollbar (384 of its 400 px): #s1 cut at its edge, the part under the bar not
+    // seen, whatever the frame's box shows of it in the top page; then back.
+    w.call("__lily_viewport", "[384,300,1]");
+    w.call("__lily_pump", "80");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 true 0.960 rect 0,100,384,100 box 0,100,400,100 root 0,0,800,450\n\
+         margin s1 true 0.960 rect 0,100,384,100 box 0,100,400,100 root 50,50,700,350\n\
+         doc s1 true 0.960 rect 0,100,384,100 box 0,100,400,100 root 0,0,384,300"
+    );
+    w.call("__lily_viewport", "[400,300,1]");
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("log.splice(0).length"), "3");
+    // The frame scrolled 200: #s1 above its viewport (touching it, for the document).
+    w.scroll(&[("null", 0.0, 200.0)]);
+    w.call("__lily_pump", "120");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 false 0.000 rect 0,0,0,0 box 0,-100,400,100 root 0,0,800,450\n\
+         margin s1 false 0.000 rect 0,0,0,0 box 0,-100,400,100 root 50,50,700,350\n\
+         doc s1 true 0.000 rect 0,0,400,0 box 0,-100,400,100 root 0,0,400,300"
+    );
+    // Back, but the frame out of sight within the window (its box scrolled it away: nothing of it visible): nothing shows
+    // with the implicit root, though #s1 is in its own viewport, where the document sees it.
+    w.scroll(&[("null", 0.0, 0.0)]);
+    w.host.frame = Some([55.0, 135.0, 0.0, 0.0, -1.0, -1.0, 800.0, 450.0]);
+    w.call("__lily_relaid", "");
+    w.call("__lily_pump", "140");
+    assert_eq!(w.eval("log.splice(0).join('\\n')"), "doc s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 0,0,400,300");
+    // An answer that is not a frame's (seven numbers, a string, a negative window): the page's own viewport, as before.
+    for (k, raw) in ["[1,2,3,4,5,6,7]", "[0,0,0,0,400,300,\"800\",450]", "[0,0,0,0,400,300,-800,450]"].iter().enumerate() {
+        w.host.raw_frame = Some(raw.to_string());
+        w.call("__lily_relaid", "");
+        w.call("__lily_pump", &(160 + 40 * k).to_string());
+        let all = w.eval("log.splice(0).join('|')");
+        let io: Vec<&str> = all.split('|').filter(|l| l.starts_with("io s1")).collect();
+        assert_eq!(io, ["io s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 0,0,400,300"], "{raw}: {all}");
+        // (and out of sight again, for the next answer)
+        w.host.raw_frame = None;
+        w.call("__lily_relaid", "");
+        w.call("__lily_pump", &(180 + 40 * k).to_string());
+        w.eval("log.length = 0");
     }
 }
 

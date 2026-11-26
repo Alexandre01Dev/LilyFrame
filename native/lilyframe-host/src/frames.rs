@@ -50,6 +50,8 @@ pub(crate) struct Frame {
     pub error: Option<String>,
     /// Its content box in the window, as last painted or loaded.
     pub content: Rect,
+    /// Where it was last placed in the top page (its view's, given to a view made later too).
+    pub place: Option<crate::view::FramePlace>,
     scripts: Option<FrameScripts>,
     /// Its page's share of the MathML assembly glyphs of the page around (security audit R1): its key, given back
     /// when the frame goes.
@@ -66,7 +68,7 @@ impl Drop for Frame {
 
 impl Frame {
     pub(crate) fn new(iframe: Iframe) -> Frame {
-        Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), scripts: None, budget: None }
+        Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), place: None, scripts: None, budget: None }
     }
 
     /// Its scripts' turn: the timers due by now, what they changed applied (the page compiled again when it must be).
@@ -106,6 +108,11 @@ impl View {
         self.iframes.get(&n).and_then(|f| f.view.as_deref())
     }
 
+    /// The view of an iframe's page, to change (its scripts started on it by a host or a test).
+    pub fn iframe_view_mut(&mut self, n: usize) -> Option<&mut View> {
+        self.iframes.get_mut(&n).and_then(|f| f.view.as_deref_mut())
+    }
+
     /// Why an iframe shows nothing, None when it shows its page (or was not loaded yet).
     pub fn iframe_error(&self, n: usize) -> Option<&str> {
         self.iframes.get(&n).and_then(|f| f.error.as_deref())
@@ -125,6 +132,29 @@ impl View {
         };
         f.content = content;
         f.painted_in = painted_in;
+        // Where its scripts' observers see it in the top page (Edge 158: their implicit root is the top viewport): its
+        // content box, what the clips around it here leave of it, the top viewport (its own when this page is the top).
+        // Set before its scripts run (`draw_frame`, its pump). In the draw list's space, as its clips are: where the box
+        // lands through the transformations around it (a translation keeps its page's coordinates; a scale or a turn is
+        // taken as the bounds of where it lands).
+        let (shown, bounds) = (list.on_screen(content), self.screen_bounds);
+        let top = self.frame_place.map_or(bounds, |p| p.top);
+        // (Edges that touch meet, as the observers' intersection has it; None when they do not.)
+        let meet = |a: Rect, b: Rect| {
+            let (x0, y0, x1, y1) = (a.x.max(b.x), a.y.max(b.y), a.right().min(b.right()), a.bottom().min(b.bottom()));
+            (x1 >= x0 && y1 >= y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+        };
+        // (A clip of no area hides it: nested clips that miss each other leave one, clamped where they would meet.)
+        let clip = Some(list.current_clip().unwrap_or(bounds)).filter(|c| c.w > 0.0 && c.h > 0.0).and_then(|c| meet(c, bounds));
+        let place = crate::view::FramePlace {
+            origin: (shown.x, shown.y),
+            visible: clip.and_then(|clip| meet(shown, clip)).filter(|_| content.w > 0.0 && content.h > 0.0),
+            top,
+        };
+        if let Some(v) = f.view.as_mut() {
+            v.frame_place = Some(place);
+        }
+        f.place = Some(place);
         // Out of the view (scrolled away), or empty: not drawn.
         let seen = content.intersect(&self.bounds);
         if content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0 {
@@ -132,6 +162,10 @@ impl View {
                 self.start_frame(&mut f);
             }
             self.draw_frame(host, list, &mut f, scale);
+        } else if f.started && content.w > 0.0 && content.h > 0.0 {
+            // Just out of the view (within the paint's margin, so not undrawn either): its scripts go on as an undrawn
+            // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them).
+            f.pump();
         }
         self.iframes.insert(n, f);
     }
@@ -220,6 +254,7 @@ impl View {
             Ok(opened) => {
                 let mut view = opened.view;
                 view.nested = true;
+                view.frame_place = f.place;
                 view.doc.fonts.share_loaded(&self.doc.fonts);
                 view.frame_site = Some(FrameSite { root: live.root().to_string(), directory: live.directory().to_string() });
                 view.worlds = self.worlds.clone();
@@ -281,6 +316,13 @@ impl View {
                 }
             };
             f.content = content;
+            // Not drawn: nothing of it shows in the top page (its observers with the implicit root see nothing), its own
+            // viewport not taken for the top one's.
+            let place = crate::view::FramePlace { origin: (content.x, content.y), visible: None, top: self.frame_place.map_or(self.screen_bounds, |p| p.top) };
+            if let Some(v) = f.view.as_mut() {
+                v.frame_place = Some(place);
+            }
+            f.place = Some(place);
             if !f.started {
                 self.start_frame(&mut f);
             }

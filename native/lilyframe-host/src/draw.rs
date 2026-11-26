@@ -363,7 +363,7 @@ impl DrawList {
     }
 
     /// A rectangle of the current space as the bounds of where it lands on screen.
-    fn on_screen(&self, r: Rect) -> Rect {
+    pub(crate) fn on_screen(&self, r: Rect) -> Rect {
         if self.current_matrix < 0 {
             return r;
         }

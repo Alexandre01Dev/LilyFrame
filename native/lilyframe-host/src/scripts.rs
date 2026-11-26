@@ -287,6 +287,16 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             values.extend([b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
             Some(format!("[{}]", values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")))
         }
+        "frame" => {
+            // Where this page is shown when it is an iframe's (its view's `frame_place`, which the view around it sets):
+            // [its viewport's origin x, y, the part of it left visible: left, top, right, bottom (right before left:
+            // none), the top viewport's width, height], all in the top page's viewport; nothing for the top page. Its
+            // observers with the implicit root see the top page's viewport through it, as Edge 158's do.
+            let p = view.frame_place?;
+            let (tx, ty) = (p.top.x, p.top.y);
+            let (l, t, r, b) = p.visible.map_or((0.0, 0.0, -1.0, -1.0), |v| (v.x - tx, v.y - ty, v.right() - tx, v.bottom() - ty));
+            Some(format!("[{},{},{l},{t},{r},{b},{},{}]", p.origin.0 - tx, p.origin.1 - ty, p.top.w, p.top.h))
+        }
         "overflow" => {
             // An element's overflow as its style computes it, before any layout (getComputedStyle's overflow, Bootstrap's
             // ScrollSpy choosing its root): the core's number (0 visible, 1 hidden, 2 scroll, 3 auto, 4 clip).
@@ -612,6 +622,8 @@ pub struct Scripts {
     reported: bool,
     /// The document's geometry as the bridge last heard of it (`report_layout`).
     laid_out: Option<u64>,
+    /// Where an iframe's page was shown when the bridge last heard (`report_layout`: the page around it scrolled).
+    placed: Option<crate::view::FramePlace>,
     /// The page compiled in the process: the records are applied to its DOM, which is compiled again when they may
     /// change what is drawn (FrogLight's `--site`). None for a bundle's page.
     pub live: Option<crate::live::LiveSite>,
@@ -726,6 +738,7 @@ impl Scripts {
             bytecode_given: 0,
             reported: false,
             laid_out: None,
+            placed: None,
             live,
             compiles: 0,
         };
@@ -853,11 +866,13 @@ impl Scripts {
 
     /// The page laid out again since the bridge last heard (an image's size arrived, a transition or an animation moved a
     /// box, the scripts' own changes): told in one call (`__lily_relaid`), its intersection and resize observers look
-    /// again at its next frame, as a browser's do at each rendering. Nothing while the geometry stands.
+    /// again at its next frame, as a browser's do at each rendering. Nothing while the geometry stands. An iframe's page
+    /// moved in the top page (the page around it scrolled or was laid out again: `frame_place`) is told the same way.
     fn report_layout(&mut self, world: &mut dyn JsWorld, view: &mut View) {
         let geometry = view.doc.geometry_revision();
-        if self.laid_out != Some(geometry) {
+        if self.laid_out != Some(geometry) || self.placed != view.frame_place {
             self.laid_out = Some(geometry);
+            self.placed = view.frame_place;
             self.call(world, view, "__lily_relaid", "");
         }
     }

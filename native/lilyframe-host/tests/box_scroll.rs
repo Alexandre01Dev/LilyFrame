@@ -7,7 +7,7 @@ use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::{keys, Pointer, PointerKind};
 use lilyframe_host::scroll::ScrollBehavior;
 use lilyframe_host::scrollbar::Textures;
-use lilyframe_host::view::{Glyph, Host, ImageTexture, View, ViewOptions};
+use lilyframe_host::view::{FramePlace, Glyph, Host, ImageTexture, View, ViewOptions};
 
 struct FakeHost;
 
@@ -308,6 +308,11 @@ fn the_scripts_boxes_are_where_they_show_the_boxes_scroll_counted_as_the_windows
     scripts.frame(&mut world, view);
     scripts.frame(&mut world, view);
     assert_eq!(world.relaid, first + 1);
+    // Shown elsewhere in the top page (an iframe's page whose frame moved, or was clipped otherwise): said too, once.
+    view.frame_place = Some(FramePlace { origin: (10.0, 20.0), visible: None, top: Rect::new(0.0, 0.0, 800.0, 450.0) });
+    scripts.frame(&mut world, view);
+    scripts.frame(&mut world, view);
+    assert_eq!(world.relaid, first + 2);
     std::fs::remove_dir_all(&dir).ok();
 }
 
