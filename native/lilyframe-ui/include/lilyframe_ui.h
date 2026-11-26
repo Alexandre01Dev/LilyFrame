@@ -449,10 +449,17 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 47: no member changes. It is 46 with the core's lot of ABI 45 as audited (its follow-ups: a
  * clip's radii, orphans and widows in balanced columns, the stacking-context marker's hit tests, the flipped
  * axis's radii), so that a host knows it has them. Document ABIs 1 to 46 are refused.
+ * Document ABI 48 (the core's lot of fields): no size changes; values in free bits and values of existing words, 0 keeping their
+ * meaning: text_align's bits 8 to 11 text-align-last (LF_UI_TEXT_ALIGN_LAST_*, read by the layout); overflow's bits 8
+ * to 11 overflow-y plus one (LF_UI_OVERFLOW_Y_SHIFT; visible beside hidden, scroll or auto is malformed);
+ * table_layout's bit 8 a collapsed track (LF_UI_TABLE_TRACK_COLLAPSED); LF_UI_ALIGN_SAFE on align_items,
+ * align_self, align_content, justify_content; justify_content and align_content 7 and 8 (baseline, last baseline);
+ * wrap's bits 16 to 31 flex-line-count; float_side's bits 8 to 31 initial-letter (LF_UI_INITIAL_LETTER_*). All but
+ * text-align-last are decoded and kept: the layouts read them as they land. Document ABIs 1 to 47 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 47u
+#define LF_UI_DOCUMENT_ABI_VERSION 48u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
