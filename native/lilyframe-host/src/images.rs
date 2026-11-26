@@ -55,21 +55,24 @@ pub struct ImageStore {
     /// The textures of each raster image, by address: one a size and rounding it is drawn at (`Variant`). When another
     /// is uploaded, those not drawn since it was first asked for are let go (N2: a photo in `width: 100%` kept a
     /// texture a window width, 98 of them, then was shown no more). `dropped` holds their textures for the host to
-    /// delete (`take_dropped`); `clock` counts the draws of raster images.
+    /// delete (`take_dropped`); `clock` counts the draws of raster images, `frame` the host's frames (`begin_frame`): a
+    /// texture drawn in the frame being made is never let go (N5 of the check of 2a70c60).
     variants: HashMap<String, Vec<Variant>>,
     asked: HashMap<String, u64>,
     clock: u64,
+    frame: u64,
     dropped: Vec<u32>,
     /// How long a decode is waited for (`decode::MAX_TIME`; a test sets less).
     pub decode_time: std::time::Duration,
 }
 
 /// A texture of a raster image: its key among the uploaded ones, its pixels in the page's budget, when it was last
-/// drawn (the store's `clock`).
+/// drawn (the store's `clock`) and in which of the host's frames (its `frame`).
 struct Variant {
     key: String,
     pixels: u64,
     used: u64,
+    frame: u64,
 }
 
 /// A raster image decoded by a worker: its natural size, and its pixels at the size they are kept at (its own, or the
@@ -135,6 +138,7 @@ impl ImageStore {
             variants: HashMap::new(),
             asked: HashMap::new(),
             clock: 0,
+            frame: 0,
             dropped: Vec::new(),
             decode_time: crate::decode::MAX_TIME,
         }
@@ -166,10 +170,20 @@ impl ImageStore {
     }
 
     /// The textures of raster images no longer drawn (another size of the image took their place), for the host to
-    /// delete: none of them is in the list being made (each was last drawn before its successor was first asked for,
-    /// at an earlier frame).
+    /// delete: none of them is in the list being made, as long as the host says when a frame begins (`begin_frame`):
+    /// a texture drawn since then is kept. N5 of the check of 2a70c60: "drawn before its successor was first asked
+    /// for" was not "at an earlier frame". A size asked for the first time just after another size's decode had ended
+    /// got its pixels in the same call, so the image's other sizes drawn earlier in that frame were given back, and
+    /// FrogLight deleted a texture of the list it was about to draw (12 items in 9,000 frames of a resize).
     pub fn take_dropped(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.dropped)
+    }
+
+    /// A new frame of the host's (the page's: an iframe's frames happen within it, and do not begin one): what is drawn
+    /// from now on is in its list, and no texture drawn in it is let go (`take_dropped`). A host that never calls it
+    /// keeps every texture an image is drawn at until the page goes (none is let go: always safe, but N2's bound gone).
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
     }
 
     /// The folder of the site the page is compiled from (`open_site`'s): its raster images are read from it, from
@@ -271,6 +285,10 @@ impl ImageStore {
         }
         self.queued.remove(address);
         let from = self.raster_address(address);
+        // The site's rule asked again by the worker, right before it reads (N6 of the check of 2a70c60): the address's
+        // verdict is kept for the page's life, and a site file replaced since by a link out of the site (or to a share)
+        // was read and drawn. Asked on the worker, so the paint's thread still asks the file system nothing.
+        let site = self.site.clone();
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         let worker = std::thread::Builder::new().name("lilyframe-image".into()).spawn(move || {
             struct Place;
@@ -280,7 +298,10 @@ impl ImageStore {
                 }
             }
             let _place = Place;
-            let decoded = from.and_then(|a| lilyframe_compiler::site::read_image(&a)).and_then(|bytes| crate::decode::decode_here(&bytes));
+            let still = |a: &String| {
+                a.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) || site.as_deref().is_some_and(|s| lilyframe_compiler::site::within_root(s, a))
+            };
+            let decoded = from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).and_then(|bytes| crate::decode::decode_here(&bytes));
             // Made smaller here, not by the paint's thread, when it is drawn smaller than it is.
             let decoded = decoded.map(|(w, h, rgba)| match shrunk {
                 Some((tw, th)) if tw < w && th < h => Decoded { natural: (w, h), width: tw, height: th, rgba: downscale(&rgba, w as usize, h as usize, tw as usize, th as usize) },
@@ -470,7 +491,7 @@ impl ImageStore {
         cache_key.push_str(suffix);
         if let Some(t) = self.uploaded.get(&cache_key) {
             if let Some(v) = self.variants.get_mut(key).and_then(|all| all.iter_mut().find(|v| v.key == cache_key)) {
-                v.used = self.clock;
+                (v.used, v.frame) = (self.clock, self.frame);
             }
             return Some(*t);
         }
@@ -490,9 +511,11 @@ impl ImageStore {
         let (width, height) = decoded.natural;
         self.rasters.borrow_mut().insert(key.to_owned(), Some(decoded.natural));
         // The image's textures not drawn since this one was asked for (another size of it: a window resized) are let
-        // go, their pixels given back to the page's budget, before this one is counted.
+        // go, their pixels given back to the page's budget, before this one is counted; but none drawn in this frame of
+        // the host's: it is in the list being made (N5).
+        let frame = self.frame;
         if let Some(all) = self.variants.get_mut(key) {
-            let (kept, gone): (Vec<Variant>, Vec<Variant>) = std::mem::take(all).into_iter().partition(|v| v.used >= asked);
+            let (kept, gone): (Vec<Variant>, Vec<Variant>) = std::mem::take(all).into_iter().partition(|v| v.used >= asked || v.frame == frame);
             *all = kept;
             for v in gone {
                 if let Some(t) = self.uploaded.remove(&v.key) {
@@ -519,7 +542,7 @@ impl ImageStore {
             self.textures += 1;
             self.texture_bytes += rgba.len();
             self.raster_texture_pixels += pixels;
-            self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock });
+            self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: self.frame });
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
