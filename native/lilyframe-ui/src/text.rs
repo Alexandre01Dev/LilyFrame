@@ -941,19 +941,23 @@ fn collapsible(character: char) -> bool {
 
 /// The breaks inside a word after `character` (`previous` before it in the word, `next` after it), as Edge 158 takes
 /// them (probed 2026-11-25 in boxes 1 px wide; Blink's table for ASCII pairs, ICU's rules past it):
-/// - after a hyphen that does not start the word, before a letter (`well-|known`, `e-|mail`, `a-|é`), and before a
-///   digit when a letter or a digit comes before the hyphen (`a-|1`, `2020-|11-|25`; a minus sign keeps its number,
-///   `-1`);
+/// - after a hyphen, wherever it is in the word: before a letter (`well-|known`, `e-|mail`, `a-|é`, `-|a`), before
+///   another hyphen (`a-|-|b`), before an opening bracket, a quote or a symbol (`a-|(b`, `a-|[b`, `a-|"b`, `a-|=b`,
+///   `a-|#b`: every ASCII character but those below), and before a digit when a letter or a digit comes before the
+///   hyphen (`a-|1`, `2020-|11-|25`; a minus sign keeps its number: `-1`, `a-|-1`); not before closing punctuation,
+///   a slash, a dollar sign or a backslash (`a-.b`, `a-,b`, `a-:b`, `a-;b`, `a-!b`, `a-?|b`, `a-)b`, `a-]b`, `a-}b`,
+///   `a-/b`, `a-$b`), nor past ASCII before what is not a letter;
 /// - after a question mark, before a letter or a digit (`a?|b`, `x?|y=z`, `9?|9`, `?|a`; not `a?)`, `a?!b`,
 ///   `a?/b`);
 /// - after a slash, only before a letter past ASCII that is not Hebrew (`a/|è`, `漢/|字`, `1/|é`): `and/or`,
 ///   `d/decade`, `km/h`, `a/b/c` and `http://example.com/path/file` stay whole (a justified column broke
 ///   "(−6.8 d/decade)" after its slash: corpus layout-multicol), and so `è/a`, `a/1`, `a/ב`.
-/// Not taken: Edge also breaks between two hyphens (`a-|-|b`) and after one before `(`.
 fn breaks_after(previous: Option<char>, character: char, next: char, starts_word: bool) -> bool {
     match character {
-        '-' if starts_word => false,
         '-' if next.is_ascii_digit() => previous.is_some_and(|before| before.is_ascii_alphanumeric()),
+        '-' if next.is_ascii() => {
+            next.is_ascii_graphic() && !matches!(next, '.' | ',' | ':' | ';' | '!' | '?' | ')' | ']' | '}' | '/' | '$' | '\\')
+        }
         '-' => next.is_alphabetic(),
         '?' => next.is_alphanumeric(),
         '/' => !starts_word && next.is_alphabetic() && !next.is_ascii() && !('\u{0590}'..='\u{05FF}').contains(&next),

@@ -857,8 +857,8 @@ fn lines_break_after_a_hyphen_or_a_slash_before_a_letter() {
         ("a/b/c", 1.0),
         ("a/1", 1.0),
         ("1/2", 1.0),
-        // After a hyphen: before a letter, and before a digit after a letter or a digit; never one that starts the
-        // word (a minus sign), nor before another hyphen.
+        // After a hyphen: before a letter, and before a digit after a letter or a digit (the hyphen takes no room in
+        // the test font: one that starts the word shares its line with what follows; the rule itself is below).
         ("e-mail", 2.0),
         ("a-1", 2.0),
         ("1-2", 2.0),
@@ -896,9 +896,24 @@ fn lines_break_after_a_hyphen_or_a_slash_before_a_letter() {
     ] {
         assert_eq!(super::breaks_after(Some(before), character, next, false), breaks, "{before}{character}{next}");
     }
-    // At the start of a word: a question mark breaks before a letter ("?" then "a" in Edge), a hyphen and a slash do not.
-    assert!(super::breaks_after(None, '?', 'a', true));
-    assert!(!super::breaks_after(None, '-', 'a', true) && !super::breaks_after(None, '/', '\u{e8}', true));
+    // At the start of a word: a question mark and a hyphen break before a letter ("?" then "a", "-" then "a" in
+    // Edge), a slash does not.
+    assert!(super::breaks_after(None, '?', 'a', true) && super::breaks_after(None, '-', 'a', true));
+    assert!(!super::breaks_after(None, '/', '\u{e8}', true));
+    // After a hyphen (57 strings probed 2026-11-26): Edge breaks before each of these, wherever the hyphen is...
+    for next in "ab-([{'\"#<=+*@&_~%>|^`".chars() {
+        assert!(super::breaks_after(Some('a'), '-', next, false), "a-{next}");
+        assert!(super::breaks_after(None, '-', next, true), "-{next}");
+    }
+    // ...and before none of these, nor before a space or past the text's ASCII before what is no letter.
+    for next in ".,:;!?)]}/$\\ \t\u{a0}\u{2014}".chars() {
+        assert!(!super::breaks_after(Some('a'), '-', next, false), "a-{next}");
+    }
+    // Before a digit, only after a letter or a digit: "1--2" is "1-" "-2", "a--1" is "a-" "-1", "(-1" whole.
+    assert!(super::breaks_after(Some('1'), '-', '2', false) && super::breaks_after(Some('z'), '-', '0', false));
+    for before in [None, Some('-'), Some('('), Some('='), Some('\u{e9}')] {
+        assert!(!super::breaks_after(before, '-', '1', before.is_none()), "{before:?}-1");
+    }
     // nowrap still sets one line.
     let nowrap = TextStyle {
         white_space: WhiteSpace::NoWrap,
