@@ -5688,6 +5688,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A multi-column container lays its children out at the width of a column, then shares them out between
         // its columns (`multicol.rs`, document ABI 44).
         let columns = self.columns_of(node, &style, inner_width, (child_base, child_count));
+        // Its content is one run of lines, which its columns share out (`multicol::share_own_lines`): the lines the
+        // run got, and whether the columns may break between them.
+        let own_run = columns.is_some_and(|(_, run)| run);
+        let columns = columns.map(|(columns, _)| columns);
+        let mut own_lines: Option<(Vec<[f64; 2]>, bool)> = None;
+        let mut own_moved: Option<multicol::OwnLines> = None;
         self.columns_depth += u32::from(columns.is_some());
         let available_width = inner_width;
         let inner_width = columns.map_or(inner_width, |columns| columns.width);
@@ -5908,6 +5914,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // (multicol step 2b; none kept when there is no room for them, and the box stays whole).
                 if self.columns_depth > 0 && index == 0 && end == child_count && lines.count > 1 {
                     self.keep_lines(run_top);
+                }
+                if own_run {
+                    let content_top = style.border.top + padding.top;
+                    let mut kept: Vec<[f64; 2]> = Vec::new();
+                    kept.try_reserve(self.ws.run_lines.len()).map_err(|_| allocation_failed())?;
+                    kept.extend(self.ws.run_lines.iter().map(|&[top, height, _]| [run_top + top - content_top, height]));
+                    let breaks =
+                        self.run_breaks_between_lines(&self.ws.results[result_base + index..result_base + end]);
+                    own_lines = Some((kept, breaks));
                 }
                 // The run's lines count against a line clamp: the last one it lets in ends this box there.
                 if let Some(left) = self.clamp
@@ -6370,16 +6385,39 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let content_top = style.border.top + padding.top;
             let maximum = dimension(style.max_height, cb_height, extra_height, &style)
                 .map(|maximum| (maximum - extra_height - gutter_height).max(0.0));
-            let (columns_height, filled, entry) = self.share_columns(
-                node,
-                &style,
-                multicol,
-                columns,
-                (child_base, child_count, result_base),
-                (content_top, content_left, available_width),
-                inner_height,
-                maximum,
-            )?;
+            let (columns_height, filled, entry) = if own_run {
+                let (lines, breaks) = own_lines.take().unwrap_or_default();
+                let (height, filled, own) = self.share_own_lines(
+                    node,
+                    &style,
+                    multicol,
+                    columns,
+                    &lines,
+                    breaks,
+                    available_width,
+                    inner_height,
+                    maximum,
+                )?;
+                self.move_run_boxes(result_base..result_base + child_count, &lines, &own, content_top);
+                // Its baselines follow its lines to their columns (the lines' tops are from the content box's top).
+                let from_content = |baseline: Option<f64>| baseline.map(|baseline| baseline - content_top);
+                let (first, last) = own.baselines(&lines, from_content(first_baseline), from_content(last_baseline));
+                (first_baseline, last_baseline) =
+                    (first.map(|first| first + content_top), last.map(|last| last + content_top));
+                own_moved = Some(own);
+                (height, filled, None)
+            } else {
+                self.share_columns(
+                    node,
+                    &style,
+                    multicol,
+                    columns,
+                    (child_base, child_count, result_base),
+                    (content_top, content_left, available_width),
+                    inner_height,
+                    maximum,
+                )?
+            };
             committed = content_top + columns_height;
             active = MarginSet::ZERO;
             columns_filled = filled;
@@ -6527,6 +6565,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 None,
             )?;
         }
+        if own_moved.is_some() {
+            // Its lines are found by its record's children (its layout identity), which start where the list of
+            // children ends; so does an empty record's made before, with nothing in it: one entry first, that no record
+            // counts, so that none of them is the same (as `multicol::place_pieces`; audit of step 2c, C2).
+            if self.ws.record_children.len() >= NONE as usize {
+                return Err(allocation_failed());
+            }
+            push(&mut self.ws.record_children, NONE)?;
+        }
         let record = self.new_box(
             node,
             Size { width, height },
@@ -6535,6 +6582,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             result_base,
             child_count,
         )?;
+        if let Some(own) = own_moved.take() {
+            // Its own lines in its columns, for the painter: its children start past every identity given so far, so
+            // the list stays in their order.
+            let children = self.ws.records[record as usize].children;
+            let ws = &mut *self.ws;
+            let start = ws.column_shifts.len();
+            if start + own.shifts.len() >= NONE as usize
+                || ws.column_shifts.try_reserve(own.shifts.len()).is_err()
+                || ws.column_lines.try_reserve(1).is_err()
+            {
+                return Err(allocation_failed());
+            }
+            ws.column_shifts.extend_from_slice(&own.shifts);
+            ws.column_lines.push(multicol::ColumnLines {
+                children,
+                frame: own.frame,
+                start: start as u32,
+                count: own.shifts.len() as u32,
+            });
+        }
         if style.overflow != Overflow::Visible {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
             first_baseline = first_baseline.map(|baseline| f64::min(baseline, height));
