@@ -914,17 +914,13 @@ fn navigate(url: &str, site_root: Option<&str>) {
         return;
     };
     let (address, rest) = url.find(['?', '#']).map_or((url, ""), |i| url.split_at(i));
-    let path = lilyframe_host::files::path_of(address).to_string_lossy().replace('\\', "/");
-    let root = root.replace('\\', "/");
-    let root = root.trim_end_matches('/');
-    let inside = path.len() > root.len()
-        && path.as_bytes()[..root.len()].eq_ignore_ascii_case(root.as_bytes())
-        && path.as_bytes()[root.len()] == b'/';
-    if !inside {
+    // A page of the site by the one rule of confinement (`files::site_page`): a prefix of text let `..%2f` and a
+    // junction of the site's lead out of it (the audit of 2026-11-25).
+    let Some(page) = lilyframe_host::files::site_page(root, address) else {
         eprintln!("navigate: {url} is not a page of the site {root}");
         return;
-    }
-    let page = format!("{}{rest}", path[root.len() + 1..].trim_start_matches('/'));
+    };
+    let page = format!("{page}{rest}");
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().position(|a| a == "--page") {
         Some(i) if i + 1 < args.len() => args[i + 1] = page.clone(),

@@ -788,7 +788,7 @@ fn install_wasm(scope: &mut v8::PinScope) {
     }
     put_functions!(tc, native, "now" => wasm_now, "prepare" => wasm_prepare, "room" => wasm_room, "clampPages" => wasm_clamp_pages,
         "reserveOf" => wasm_reserve_of, "fit" => wasm_fit, "count" => wasm_count, "uncount" => wasm_uncount, "park" => wasm_park,
-        "claim" => wasm_claim, "handOver" => wasm_hand_over);
+        "claim" => wasm_claim, "release" => wasm_release, "handOver" => wasm_hand_over);
     let undefined = v8::undefined(tc);
     setup.call(tc, undefined.into(), &[native.into()]);
 }
@@ -957,11 +957,32 @@ fn wasm_uncount(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
 /// claims its own).
 const MAX_PARKED: usize = 4096;
 
-/// A module in transit: its compiled code, what it counts for in the world that parked it, and that world's id.
+/// How long a parked module waits for the realm its message goes to (the check of lily/wasm-canvas, N3). A message is
+/// taken at the receiving realm's next turn, milliseconds later; one that waits longer goes to a realm that no longer
+/// runs (a worker gone wrong), and its modules are forgotten (it is a `messageerror` if it is taken after all).
+const PARK_LIFETIME: Duration = Duration::from_secs(120);
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own lifetime of parked modules (looked at on the thread of the world that forgets them: the test's).
+    pub(crate) static PARK_LIFETIME_FOR_TESTS: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+fn park_lifetime() -> Duration {
+    #[cfg(test)]
+    if let Some(d) = PARK_LIFETIME_FOR_TESTS.with(|c| c.get()) {
+        return d;
+    }
+    PARK_LIFETIME
+}
+
+/// A module in transit: its compiled code, what it counts for in the world that parked it, that world's id, and when it
+/// was parked.
 struct Parked {
     compiled: v8::CompiledWasmModule,
     cost: usize,
     parker: u64,
+    at: Instant,
 }
 
 // SAFETY: V8's CompiledWasmModule is a shared handle to compiled code made to be shared between the isolates of a process
@@ -970,29 +991,91 @@ unsafe impl Send for Parked {}
 
 /// Modules in transit between the realms of a page's worlds (a structured clone: postMessage to a worker, which runs in a
 /// world of its own on its own thread, workers.rs; structuredClone): by the page's hub (ports.rs) and the random token the
-/// message carries. Their cost counts in the world that parked them until a realm claims them; a claim in another world
-/// gives it back to that world (`TRANSIT_RELEASED`, settled at its next park, claim or prepare).
+/// message carries. Their cost counts in the world that parked them until a realm claims them or they are forgotten
+/// (`forget_parked`); when that happens in another world, it is given back to the parker by `TRANSIT_RELEASED` (by hub
+/// and world), settled at its next entry, park or claim.
 static TRANSIT: std::sync::LazyLock<Mutex<HashMap<(u64, String), Parked>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-static TRANSIT_RELEASED: std::sync::LazyLock<Mutex<HashMap<u64, usize>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static TRANSIT_RELEASED: std::sync::LazyLock<Mutex<HashMap<(u64, u64), usize>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The bridge's ids of this V8 world: its own (World::id) and its page's hub's (ports.rs).
 fn transit_ids(w: &mut World) -> (u64, u64) {
     crate::world::World::of(w as *mut World as *mut Lfjs).map_or((0, 0), |b| (b.id, b.slot::<crate::ports::Ports>().hub.id))
 }
 
-/// What claims in other worlds gave back to this one.
-fn settle_released(w: &mut World, id: u64) {
-    if let Some(back) = TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+/// What claims and forgettings in other worlds gave back to this one.
+fn settle_released(w: &mut World, id: u64, hub: u64) {
+    if let Some(back) = TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).remove(&(hub, id)) {
         w.wasm_reserved = w.wasm_reserved.saturating_sub(back);
     }
 }
 
-/// A world freed: what was owed to it forgotten; a page's (`hub`), the modules still in transit between its worlds too.
-pub fn release_wasm_transit(hub: Option<u64>, world: u64) {
-    if let Some(hub) = hub {
-        TRANSIT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(h, _), _| *h != hub);
+/// A module in transit taken out of it, and what it was counted for given back to the world that parked it (this one:
+/// now; another: when it next settles).
+fn unpark(w: &mut World, id: u64, hub: u64, token: &str) -> Option<(v8::CompiledWasmModule, usize)> {
+    let Parked { compiled, cost, parker, .. } = TRANSIT.lock().unwrap_or_else(|e| e.into_inner()).remove(&(hub, token.to_string()))?;
+    if parker == id {
+        w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
+    } else {
+        *TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).entry((hub, parker)).or_default() += cost;
     }
-    TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).remove(&world);
+    Some((compiled, cost))
+}
+
+/// The parked modules no realm will claim forgotten (N3): those of the messages ports.rs dropped (posted to a port whose
+/// peer was closed, or waiting for a port that was closed: a worker's world that ends closes its own, a Worker
+/// terminated has its page's end closed), and those of the page's worlds that waited past their lifetime. At each entry
+/// of the host's in any world of the page, and before a module is parked. (The security audit of 2026-11-25, W2: the
+/// modules a terminated worker had posted stayed in transit, counted nowhere, until the page was freed.)
+fn forget_parked(w: &mut World) {
+    let (id, hub) = transit_ids(w);
+    if hub == 0 {
+        return;
+    }
+    settle_released(w, id, hub);
+    let js = w as *mut World as *mut Lfjs;
+    if let Some(bridge) = crate::world::World::of(js) {
+        for token in crate::ports::take_released(bridge.slot::<crate::ports::Ports>()) {
+            unpark(w, id, hub, &token);
+        }
+    }
+    let (now, lifetime) = (Instant::now(), park_lifetime());
+    let expired: Vec<String> = {
+        let transit = TRANSIT.lock().unwrap_or_else(|e| e.into_inner());
+        if transit.is_empty() {
+            return;
+        }
+        transit.iter().filter(|((h, _), p)| *h == hub && now.duration_since(p.at) >= lifetime).map(|((_, t), _)| t.clone()).collect()
+    };
+    for token in expired {
+        unpark(w, id, hub, &token);
+    }
+}
+
+/// A world freed: what was owed to it forgotten; a page's (`page`), the modules still in transit between its worlds
+/// and what was owed to any of them too.
+pub fn release_wasm_transit(hub: u64, world: u64, page: bool) {
+    if page {
+        TRANSIT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(h, _), _| *h != hub);
+        TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(h, _), _| *h != hub);
+    } else {
+        TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).remove(&(hub, world));
+    }
+}
+
+/// How many modules wait to be claimed between the worlds of this world's page, and what they are counted for (tests).
+#[cfg(test)]
+pub(crate) fn parked_modules(js: *mut Lfjs) -> (usize, usize) {
+    let (_, hub) = transit_ids(unsafe { &mut *(js as *mut World) });
+    let transit = TRANSIT.lock().unwrap();
+    let mine = transit.iter().filter(|((h, _), _)| *h == hub);
+    (mine.clone().count(), mine.map(|(_, p)| p.cost).sum())
+}
+
+/// The tokens of the modules waiting to be claimed (tests).
+#[cfg(test)]
+pub(crate) fn parked_tokens(js: *mut Lfjs) -> Vec<String> {
+    let (_, hub) = transit_ids(unsafe { &mut *(js as *mut World) });
+    TRANSIT.lock().unwrap().keys().filter(|(h, _)| *h == hub).map(|(_, t)| t.clone()).collect()
 }
 
 /// A token no realm can guess: 128 bits of the system's randomness, in hex (the process's random hasher keys and the
@@ -1018,8 +1101,8 @@ fn wasm_park(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     let Ok(module) = v8::Local::<v8::WasmModuleObject>::try_from(args.get(0)) else { return };
     let compiled = module.get_compiled_module();
     let w = world(scope);
+    forget_parked(w);
     let (id, hub) = transit_ids(w);
-    settle_released(w, id);
     let cost = if w.memory_limit > 0 { compiled.get_wire_bytes_ref().len().saturating_mul(MODULE_WEIGHT) } else { 0 };
     let mut transit = TRANSIT.lock().unwrap_or_else(|e| e.into_inner());
     if transit.keys().filter(|(h, _)| *h == hub).count() >= MAX_PARKED || room_of(scope, w).is_some_and(|room| cost > room) {
@@ -1033,7 +1116,7 @@ fn wasm_park(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
         }
     };
     w.wasm_reserved = w.wasm_reserved.saturating_add(cost);
-    transit.insert((hub, token.clone()), Parked { compiled, cost, parker: id });
+    transit.insert((hub, token.clone()), Parked { compiled, cost, parker: id, at: Instant::now() });
     drop(transit);
     rv.set(utf8(scope, token.as_bytes()).into());
 }
@@ -1049,16 +1132,23 @@ fn wasm_claim(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut
     let token = token.to_rust_string_lossy(scope);
     let w = world(scope);
     let (id, hub) = transit_ids(w);
-    settle_released(w, id);
-    let Some(Parked { compiled, cost, parker }) = TRANSIT.lock().unwrap_or_else(|e| e.into_inner()).remove(&(hub, token)) else { return };
-    if parker == id {
-        w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
-    } else {
-        *TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).entry(parker).or_default() += cost;
-    }
+    settle_released(w, id, hub);
+    let Some((compiled, cost)) = unpark(w, id, hub, &token) else { return };
     let Some(copy) = v8::WasmModuleObject::from_compiled_module(scope, &compiled) else { return };
     let c = v8::Number::new(scope, cost as f64);
     rv.set(v8::Array::new_with_elements(scope, &[copy.into(), c.into()]).into());
+}
+
+/// release(token): the module parked under the token forgotten (a message that was not sent, or that its realm dropped
+/// without reading it).
+fn wasm_release(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let token = args.get(0);
+    if token.is_string() {
+        let token = token.to_rust_string_lossy(scope);
+        let w = world(scope);
+        let (id, hub) = transit_ids(w);
+        unpark(w, id, hub, &token);
+    }
 }
 
 /// handOver(cloner): what src/wasm.js gives the current realm's DOM to clone modules with (its park and claim), kept the
@@ -2098,6 +2188,9 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
             let text = out_of_memory_text(w.memory_limit);
             set_text(&mut w.error, text.as_bytes());
             break 'run LFJS_INTERRUPTED;
+        }
+        if w.depth == 1 {
+            forget_parked(w);
         }
         let isolate = isolate_of(w);
         if w.depth == 1 && over_limit(isolate, w) {

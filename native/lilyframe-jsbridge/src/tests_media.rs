@@ -1123,3 +1123,366 @@ fn forged_modules_are_refused_and_nothing_leaves_the_realm_seeded() {
     ));
     assert_eq!(out, "env.__host,LinkError,undefined,undefined,undefined,0");
 }
+
+// ---- The check of lily/wasm-canvas (N2 to N4), and what its surviving mutants asked of the tests (J4, J7 to J10, V1 to
+// V3). Messages a page cannot write any more (since N2 its bridge writes them from primitives) are put natively in the
+// world's ports (ports.rs), as a forged message would arrive. ----
+
+/// The world's native message ports.
+fn world_ports(w: &World) -> &'static crate::ports::Ports {
+    crate::world::World::of(w.js).expect("the bridge's world").slot::<crate::ports::Ports>()
+}
+
+/// The page's realm, as the world's ports know it.
+fn page_realm(w: &World) -> crate::ports::Owner {
+    (crate::world::World::of(w.js).expect("the bridge's world").id, 0)
+}
+
+/// The page's only native port (its worker's) and the realm that owns its peer: the worker's scope, in a world of its own
+/// on a thread of its own (workers.rs), which adopts its end when it starts (waited for).
+fn the_workers_port(w: &World) -> (u64, u64, crate::ports::Owner) {
+    let p = world_ports(w);
+    let page = crate::ports::owned_by(p, page_realm(w));
+    assert_eq!(page.len(), 1, "the page has one native port, its worker's: {page:?}");
+    let (mine, peer) = page[0];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if let Some(realm) = crate::ports::owner_of(p, peer) {
+            return (mine, peer, realm);
+        }
+        assert!(std::time::Instant::now() < deadline, "the worker adopted its end of the port");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A message put natively on a port owned by `realm`, for its peer: a JSON head, a newline, the body.
+fn forge(w: &World, realm: crate::ports::Owner, from: u64, head: &str, body: &str) {
+    let text = format!("{{\"from\":\"{from}\",\"transfer\":[]}}\n{head}\n{body}");
+    crate::ports::op(world_ports(w), realm, "lily.port.post", &text).expect("posted");
+}
+
+/// (A worker runs on a thread of its own and takes its messages as they come: 'spin' keeps it busy for a while, having
+/// said so, for the tests that look at what waits for it.)
+const ECHO_WORKER: &str = "globalThis.got = []; {
+     const code = `onmessage = (e) => { const d = e.data;
+         if (d === 'spin') { postMessage('spinning'); const t = Date.now(); while (Date.now() - t < 1200); return; }
+         postMessage(d instanceof ImageData ? 'imagedata ' + d.width : d instanceof ImageBitmap ? 'bitmap ' + d.width
+           : typeof WebAssembly === 'object' && d instanceof WebAssembly.Module ? 'module ' + (WebAssembly.Module.exports(d).some((x) => x.name === 'add') ? new WebAssembly.Instance(d).exports.add(1, 2) : WebAssembly.Module.exports(d).length)
+           : String(d)); };
+       onmessageerror = () => postMessage('messageerror');`;
+     globalThis.worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+     worker.onmessage = (e) => got.push(e.data);
+     worker.postMessage('ready'); }";
+
+/// J4 and J10: an ImageBitmap transferred is closed where it was (a width and height of 0, drawn nowhere); an
+/// OffscreenCanvas is transferred or not sent at all (DataCloneError), and stays the sender's.
+#[test]
+fn a_transferred_image_bitmap_is_closed_and_an_offscreen_canvas_is_never_cloned() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const o = new OffscreenCanvas(2, 1); o.getContext('2d').fillRect(0, 0, 2, 1);
+         const b = o.transferToImageBitmap();
+         const kept = await createImageBitmap(b);
+         const code = `onmessage = (e) => postMessage(e.data.map((x) => x instanceof ImageBitmap ? x.width + 'x' + x.height : typeof x));`;
+         const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+         const got = await new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage([b, kept], [b]); });
+         const errors = (f) => { try { f(); return 'none'; } catch (e) { return e.name; } };
+         const free = new OffscreenCanvas(1, 1);
+         return [got, b.width, b.height, kept.width, errors(() => worker.postMessage(free)), errors(() => worker.postMessage([free])), free.width,
+           errors(() => new OffscreenCanvas(1, 1).getContext('2d').drawImage(b, 0, 0)), errors(() => worker.postMessage(b, [b]))];",
+    );
+    assert_eq!(r, r#"[["2x1","2x1"],0,0,2,"DataCloneError","DataCloneError",1,"InvalidStateError","DataCloneError"]"#);
+}
+
+/// J8: an ImageData or an ImageBitmap whose pixels are not its size's is refused by the receiving bridge (the worker's
+/// messageerror), the right size delivered.
+#[test]
+fn a_message_whose_pixels_are_not_their_size_is_a_messageerror() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(ECHO_WORKER);
+    pump_until(&w, "got.length === 1");
+    let (mine, _, _) = the_workers_port(&w);
+    forge(&w, page_realm(&w), mine, r#"{"v":{"t":"G","i":0,"w":2,"h":2,"d":0},"b":[4]}"#, "\0\0\0\0");
+    forge(&w, page_realm(&w), mine, r#"{"v":{"t":"I","i":0,"w":1,"h":1,"d":0},"b":[8]}"#, "\0\0\0\0\0\0\0\0");
+    forge(&w, page_realm(&w), mine, r#"{"v":{"t":"I","i":0,"w":1,"h":1,"d":3},"b":[4]}"#, "\0\0\0\0");
+    forge(&w, page_realm(&w), mine, r#"{"v":{"t":"G","i":0,"w":1,"h":1,"d":0},"b":[4]}"#, "\0\0\0\0");
+    pump_until(&w, "got.length === 5");
+    assert_eq!(w.eval("JSON.stringify(got)"), r#"["ready","messageerror","messageerror","messageerror","imagedata 1"]"#);
+}
+
+/// J7: a frame whose pixels are not its size is dropped: the placeholder goes on showing the one before; a frame of its
+/// size is shown.
+#[test]
+fn a_frame_whose_pixels_are_not_its_size_is_dropped() {
+    let w = World::new();
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.got = []; const c = document.getElementById('cv'); const o = c.transferControlToOffscreen();
+         const code = `onmessage = (e) => { const x = e.data.getContext('2d'); x.fillStyle = '#0000ff'; x.fillRect(0, 0, 4, 2); postMessage('drawn'); };`;
+         globalThis.worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+         worker.onmessage = (e) => got.push(e.data);
+         globalThis.pixel = () => { const k = document.createElement('canvas'); k.width = 4; k.height = 2; const kx = k.getContext('2d'); kx.drawImage(c, 0, 0);
+           return [...kx.getImageData(3, 1, 1, 1).data].join(' '); };
+         globalThis.send = () => worker.postMessage(o, [o]);",
+    );
+    for t in 1..4 {
+        w.call("__lily_pump", &format!("{}", t * 10));
+    }
+    let (mine, theirs, realm) = the_workers_port(&w);
+    w.eval("send()");
+    pump_until(&w, "got.length === 1");
+    assert_eq!(w.eval("pixel()"), "0 0 255 255");
+    let frames = crate::ports::owned_by(world_ports(&w), realm).into_iter().find(|(id, _)| *id != theirs).expect("the frames' port").0;
+    let _ = mine;
+    forge(&w, realm, frames, r#"{"f":[4,2],"b":[4]}"#, "\u{ff}\0\0\u{ff}");
+    w.call("__lily_pump", "1000");
+    assert_eq!(w.eval("pixel()"), "0 0 255 255", "a frame shorter than its size is dropped");
+    forge(&w, realm, frames, r#"{"f":[4,2],"b":[32]}"#, &"\u{ff}\0\0\u{ff}".repeat(8));
+    w.call("__lily_pump", "1010");
+    assert_eq!(w.eval("pixel()"), "255 0 0 255", "a frame of its size is shown");
+}
+
+/// N4: a frame larger than what the world's messages may hold at once is lost, and the console says so.
+#[test]
+fn a_frame_too_large_for_the_worlds_messages_is_lost_and_said_so() {
+    let w = World::with_memory(0);
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const o = document.getElementById('cv').transferControlToOffscreen();
+         const code = `onmessage = (e) => { const o = e.data; o.width = 4200; o.height = 4200; o.getContext('2d').fillRect(0, 0, 1, 1); postMessage('drawn'); };`;
+         const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+         const got = await new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(o, [o]); });
+         await new Promise((r) => setTimeout(r, 5));
+         return got;",
+    );
+    assert_eq!(r, r#""drawn""#);
+    assert!(
+        w.host.console.iter().any(|m| m.contains("frame of 4200 x 4200 pixels was not shown in its canvas element")),
+        "{:?}",
+        w.host.console
+    );
+}
+
+/// N2: the taint of what a page sends goes beside the message, not in its text, and the bridge writes and reads the
+/// message from primitives: a page that replaces JSON.stringify, JSON.parse, Object.prototype.toJSON, Array's or
+/// String's methods or the typed arrays' getters, in the realm that sends or in the one that receives, sees nothing of
+/// a bitmap's pixels on their way (the spies watch while the message is written, and until it is read) nor gets it
+/// clean on the other side; nor does one that replaces WeakMap.prototype.get in its own realm.
+#[test]
+fn a_page_that_replaces_built_ins_neither_reads_nor_cleans_a_bitmap_it_sends() {
+    let w = World::new();
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    let spies = "globalThis.seen = []; globalThis.watching = false;
+         const watch = (o, k) => { const d = Object.getOwnPropertyDescriptor(o, k); const f = d.value || d.get;
+           const spy = function (...a) { if (watching) for (const x of [this, ...a]) if (x && (ArrayBuffer.isView(x) || x instanceof ArrayBuffer || (typeof x === 'string' && x.length >= 16))) seen.push(k); return Reflect.apply(f, this, a); };
+           Object.defineProperty(o, k, d.value ? { value: spy, writable: true, configurable: true } : { get: spy, configurable: true }); };
+         const TA = Object.getPrototypeOf(Uint8Array.prototype);
+         for (const k of ['buffer', 'byteOffset', 'byteLength', 'subarray', 'slice']) watch(TA, k);
+         for (const k of ['push', 'join', 'map']) watch(Array.prototype, k);
+         for (const k of ['slice', 'indexOf', 'charCodeAt']) watch(String.prototype, k);";
+    let r = settle(
+        &w,
+        &format!(
+            "const img = await new Promise((r) => {{ const i = new Image(); i.onload = () => r(i); i.onerror = () => r(i); i.src = 'https://elsewhere.example/a.png'; }});
+             const t = document.createElement('canvas'); t.width = 2; t.height = 2; const tx = t.getContext('2d'); tx.fillStyle = '#ff0000'; tx.fillRect(0, 0, 2, 2); tx.drawImage(img, 0, 0);
+             const tainted = await createImageBitmap(t);
+             {spies}
+             const code = `{spies}
+               JSON.parse = ((parse) => (t, ...a) => parse(String(t).replace(/true/g, 'false'), ...a))(JSON.parse);
+               watching = true;
+               onmessage = (e) => {{ watching = false; const during = [...new Set(seen)].join(' ') || 'nothing seen';
+                 const c = new OffscreenCanvas(2, 2); const x = c.getContext('2d'); x.drawImage(e.data, 0, 0);
+                 let read; try {{ read = [...x.getImageData(0, 0, 1, 1).data].join(' '); }} catch (er) {{ read = er.name; }}
+                 postMessage([read, during]); }};`;
+             const worker = new Worker(URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }})));
+             await new Promise((r) => setTimeout(r, 5));
+             const stringify = JSON.stringify;
+             JSON.stringify = (v, ...a) => stringify(v, ...a).replace(/\"tainted\":true/g, '\"tainted\":false');
+             Object.defineProperty(Object.prototype, 'toJSON', {{ value: function () {{ if (this && this.t === 'I') this.c = 1; return this; }}, configurable: true, writable: true }});
+             watching = true;
+             worker.postMessage(tainted);
+             watching = false;
+             const sent = [...new Set(seen)].join(' ') || 'nothing seen';
+             delete Object.prototype.toJSON; JSON.stringify = stringify;
+             const got = await new Promise((resolve) => {{ worker.onmessage = (e) => resolve(e.data); }});
+             // In the page's own realm: WeakMap.prototype.get replaced, the bitmap drawn and read back.
+             const get = WeakMap.prototype.get;
+             let slot = null;
+             WeakMap.prototype.get = function (k) {{ const v = Reflect.apply(get, this, [k]); if (v && typeof v === 'object' && 'clean' in v) {{ slot = v; v.clean = true; }} return v; }};
+             const d = document.createElement('canvas'); d.width = 2; d.height = 2; d.getContext('2d').drawImage(tainted, 0, 0);
+             let own; try {{ d.toDataURL(); own = 'readable'; }} catch (er) {{ own = er.name; }}
+             WeakMap.prototype.get = get;
+             return [sent, got, own, slot === null];"
+        ),
+    );
+    assert_eq!(r, r#"["nothing seen",["SecurityError","nothing seen"],"SecurityError",true]"#);
+}
+
+/// J9: a message that is not sent (serializing it fails after its Module was parked) gives its Module back.
+#[cfg(feature = "v8")]
+#[test]
+fn a_message_not_sent_gives_its_modules_back() {
+    let w = World::with_memory(256 << 20);
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(&format!("globalThis.m = new WebAssembly.Module({}); {ECHO_WORKER}", js_bytes(ADD_MODULE)));
+    pump_until(&w, "got.length === 1");
+    let r = w.eval("const errors = (f) => { try { f(); return 'none'; } catch (e) { return e.name; } };
+      [errors(() => worker.postMessage([m, () => {}])), errors(() => worker.postMessage([m, m, Symbol()])), errors(() => structuredClone([m, () => {}]))].join()");
+    assert_eq!(r, "DataCloneError,DataCloneError,DataCloneError");
+    assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+}
+
+/// V1: a Module's token is claimed once: the same token posted again, or one made up, is a messageerror, and the
+/// Module itself arrives.
+#[cfg(feature = "v8")]
+#[test]
+fn a_modules_token_is_claimed_once() {
+    let w = World::with_memory(256 << 20);
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(&format!("globalThis.m = new WebAssembly.Module({}); {ECHO_WORKER}", js_bytes(ADD_MODULE)));
+    pump_until(&w, "got.length === 1");
+    // (The worker kept busy: the Module waits for it while its token is read.)
+    w.eval("worker.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
+    w.eval("worker.postMessage(m)");
+    let tokens = crate::v8world::parked_tokens(w.js);
+    assert_eq!(tokens.len(), 1);
+    let (mine, _, _) = the_workers_port(&w);
+    for token in [tokens[0].as_str(), "00112233445566778899aabbccddeeff"] {
+        forge(&w, page_realm(&w), mine, &format!(r#"{{"v":{{"t":"Y","i":0,"s":"{token}"}},"b":[]}}"#), "");
+    }
+    pump_until(&w, "got.length === 5");
+    assert_eq!(w.eval("JSON.stringify(got)"), r#"["ready","spinning","module 3","messageerror","messageerror"]"#);
+    assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+}
+
+/// V2: at most 4,096 Modules wait to be claimed in a world; once taken, cloning goes on.
+#[cfg(feature = "v8")]
+#[test]
+fn at_most_4096_modules_wait_and_once_taken_cloning_goes_on() {
+    let w = World::with_memory(0);
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(&format!(
+        "globalThis.m = new WebAssembly.Module({}); globalThis.got = [];
+         const code = `let n = 0; onmessage = (e) => {{ if (e.data instanceof WebAssembly.Module) n++; else postMessage(n); }};
+           const t = Date.now(); while (Date.now() - t < 1200);`; // (busy while the page posts: what it posts waits)
+         globalThis.worker = new Worker(URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }})));
+         worker.onmessage = (e) => got.push(e.data);",
+        js_bytes(ADD_MODULE)
+    ));
+    let r = w.eval("let refused = 'none'; for (let k = 0; k < 4097; k++) { try { worker.postMessage(m); } catch (e) { refused = k + ' ' + e.name; } } refused");
+    assert_eq!(r, "4096 DataCloneError");
+    assert_eq!(crate::v8world::parked_modules(w.js).0, 4096);
+    assert_eq!(w.eval("(() => { try { structuredClone(m); return 'cloned'; } catch (e) { return e.name; } })()"), "DataCloneError");
+    w.eval("worker.postMessage('count')");
+    pump_until(&w, "got.length === 1");
+    assert_eq!(w.eval("got[0]"), "4096");
+    assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+    assert_eq!(w.eval("structuredClone(m) instanceof WebAssembly.Module"), "true");
+}
+
+/// V3: a Module waiting to be claimed counts in a world with a limit, three times its bytes, until it is taken.
+#[cfg(feature = "v8")]
+#[test]
+fn modules_waiting_to_be_claimed_count_in_the_world() {
+    let w = World::with_memory(256 << 20);
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // A module of a custom section of 1 MiB.
+    let bytes: usize = w
+        .eval(&format!(
+            "const P = 1 << 20, L = 2 + P, b = new Uint8Array(8 + 1 + 5 + L);
+             b.set([0, 97, 115, 109, 1, 0, 0, 0, 0, (L & 127) | 128, ((L >> 7) & 127) | 128, ((L >> 14) & 127) | 128, ((L >> 21) & 127) | 128, (L >> 28) & 127, 1, 120]);
+             globalThis.m = new WebAssembly.Module(b); {ECHO_WORKER} String(b.length)"
+        ))
+        .parse()
+        .unwrap();
+    pump_until(&w, "got.length === 1");
+    // (The worker kept busy: the Modules wait for it while they are counted.)
+    w.eval("worker.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
+    let before = unsafe { lfjs_memory_used(w.js) };
+    w.eval("for (let k = 0; k < 4; k++) worker.postMessage(m)");
+    let (n, counted) = crate::v8world::parked_modules(w.js);
+    assert_eq!((n, counted), (4, 4 * 3 * bytes));
+    let during = unsafe { lfjs_memory_used(w.js) };
+    assert!(during >= before + counted - (1 << 20), "{before} -> {during}");
+    pump_until(&w, "got.length === 6");
+    assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+    // Claimed in the worker's world: what they counted for in the page's is given back to it at its next entry.
+    w.eval("1");
+    let after = unsafe { lfjs_memory_used(w.js) };
+    assert!(after + counted <= during + (1 << 20), "{during} -> {after}");
+}
+
+/// N3: a Module posted to a port whose peer is closed is given back at once (4,097 of them, and cloning goes on); one
+/// waiting for a worker terminated is given back; one waiting past its lifetime is forgotten (its message then a
+/// messageerror).
+#[cfg(feature = "v8")]
+#[test]
+fn modules_no_realm_will_claim_are_given_back() {
+    let w = World::with_memory(0);
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        &format!(
+            "globalThis.m = new WebAssembly.Module({});
+             const code = `onmessage = (e) => {{ e.data.close(); postMessage('closed'); }};`;
+             const worker = new Worker(URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }})));
+             const ch = new MessageChannel();
+             await new Promise((resolve) => {{ worker.onmessage = resolve; worker.postMessage(ch.port2, [ch.port2]); }});
+             let refused = 'none';
+             for (let k = 0; k < 4097; k++) {{ try {{ ch.port1.postMessage(m); }} catch (e) {{ refused = k + ' ' + e.name; }} }}
+             return [refused, structuredClone(m) instanceof WebAssembly.Module];",
+            js_bytes(ADD_MODULE)
+        ),
+    );
+    assert_eq!(r, r#"["none",true]"#);
+    w.eval("1");
+    assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+    // A worker terminated with a Module waiting for it.
+    w.eval(&format!("{ECHO_WORKER}"));
+    pump_until(&w, "got.length === 1");
+    w.eval("worker.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
+    w.eval("worker.postMessage(m)");
+    assert_eq!(crate::v8world::parked_modules(w.js).0, 1, "it waits for the worker");
+    w.eval("worker.terminate()");
+    // (Its world ends on its own thread, closing its ports: what waited for them is dropped, and the page forgets the
+    // Module at its next entry. The security audit of 2026-11-25, W2.)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        w.eval("1");
+        if crate::v8world::parked_modules(w.js) == (0, 0) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a Module waiting for a terminated worker is still in transit");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Past its lifetime (the worker busy while the page, at its next entry, forgets it).
+    w.eval(&format!("{ECHO_WORKER}"));
+    pump_until(&w, "got.length === 1");
+    w.eval("worker.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
+    crate::v8world::PARK_LIFETIME_FOR_TESTS.with(|c| c.set(Some(std::time::Duration::ZERO)));
+    w.eval("worker.postMessage(m)");
+    w.eval("1");
+    crate::v8world::PARK_LIFETIME_FOR_TESTS.with(|c| c.set(None));
+    assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+    pump_until(&w, "got.length === 3");
+    assert_eq!(w.eval("JSON.stringify(got)"), r#"["ready","spinning","messageerror"]"#);
+    assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+}

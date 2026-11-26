@@ -276,9 +276,13 @@ pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
         if let Some(hub) = page_hub {
             crypto::release_world(hub as usize);
         }
-        // (V8: the Modules in transit between its worlds.)
+        // (V8: a page's Modules in transit between its worlds, and what was owed to this world for those it parked. A
+        // worker's own ports were closed just above: the Modules of the messages dropped with them are forgotten at
+        // the next entry of a world of its page, v8world.rs's forget_parked.)
         #[cfg(feature = "v8")]
-        v8world::release_wasm_transit(page_hub, w.id);
+        if let Some(hub) = w.slot_if_made::<ports::Ports>().map(|p| p.hub.id) {
+            v8world::release_wasm_transit(hub, w.id, !w.is_worker());
+        }
     }
     unsafe { lilyjs_free(js) };
     world::World::release(world);
