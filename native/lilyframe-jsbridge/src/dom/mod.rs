@@ -6,6 +6,89 @@ pub mod entities;
 pub mod ffi;
 mod html5lib;
 pub mod selectors;
+
+/// How many elements deep one insert record nests (two levels of JSON an element): a subtree a script made deeper comes
+/// in several records, each within what both hosts read. Rust's JSON reads 512 levels (lilyframe-host json::MAX_DEPTH),
+/// some 254 elements, the C# host's 2,048: a subtree of 300 to 1,000 levels inserted at once was capped at 514 by the C#
+/// host and refused whole by FrogLight (the audit's counter-check of 2026-11-25, M-4). Both now cap it alike.
+pub const RECORD_DEPTH: usize = 200;
+
+thread_local! {
+    /// When the script being run on this thread runs out of its budget (`lfdom_set_native_budget`), None for never.
+    static NATIVE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// The selector matcher's steps, all its nested calls together (`:is()`, `:not()`, `:has()`, `:nth-child(… of
+    /// S)`), and the deadline it found spent: it stops while that deadline holds (`match_step`), and not past another
+    /// one (a world set its own budget, or none).
+    static MATCH_STEPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static MATCH_STOPPED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// One step of the selector matcher; true once the scripts' budget is spent. Every call counts in one tally per thread,
+/// the nested ones too, looked at every 4,096 steps, and the stop holds until the budget is set again: each nested
+/// match counted its steps from zero and never reached a check, `div:has(div:has(div:has(div:has(span))))` on 200 levels
+/// ran past 270 s against a budget of 5 (the audit of 2026-11-25, E-3).
+pub(crate) fn match_step() -> bool {
+    let deadline = NATIVE_DEADLINE.with(|d| d.get());
+    if let Some(stopped) = MATCH_STOPPED.with(|s| s.get()) {
+        if deadline == Some(stopped) {
+            return true;
+        }
+        MATCH_STOPPED.with(|s| s.set(None));
+    }
+    let n = MATCH_STEPS.with(|s| {
+        let n = s.get().wrapping_add(1);
+        s.set(n);
+        n
+    });
+    if n % 4096 == 0 && past_budget() {
+        MATCH_STOPPED.with(|s| s.set(deadline));
+        return true;
+    }
+    false
+}
+
+/// Whether the script being run on this thread is past its budget: a long native operation stops (the script is
+/// stopped as it goes on). The audit's counter-check of 2026-11-25, C-2-bis.
+pub(crate) fn past_budget() -> bool {
+    NATIVE_DEADLINE.with(|d| d.get().is_some_and(|at| std::time::Instant::now() > at))
+}
+
+/// Every 4,096 steps of a long native walk (a serialisation, a deep copy, a parse, a tree's text or its elements),
+/// whether the scripts' budget has run out: the walk then stops, and dombind.c throws instead of answering (the audit's
+/// counter-check of 2026-11-25: only the selector queries looked at the budget).
+pub(crate) fn out_of_budget(steps: &mut u32) -> bool {
+    *steps = steps.wrapping_add(1);
+    *steps % 4096 == 0 && past_budget()
+}
+
+/// The scripts' budget from now, in milliseconds (0: none), as the engine set it at its entry point.
+pub fn set_native_budget(ms: u64) {
+    set_native_deadline((ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms)));
+}
+
+/// The deadline the native operations stop at on this thread (None: never).
+pub fn native_deadline() -> Option<std::time::Instant> {
+    NATIVE_DEADLINE.with(|d| d.get())
+}
+
+/// The deadline the native operations stop at on this thread, as an engine sets it when its world is entered and puts
+/// the one before back when it is left (v8world.rs, Watchdog).
+pub fn set_native_deadline(at: Option<std::time::Instant>) {
+    NATIVE_DEADLINE.with(|d| d.set(at));
+    MATCH_STEPS.with(|s| s.set(0));
+    MATCH_STOPPED.with(|s| s.set(None));
+}
+
+/// The earlier of two deadlines, None being never: a world entered from inside another one's host call runs no longer
+/// than the one around it may (the audit's counter-check of 2026-11-26, a weak point: the innermost world's budget
+/// replaced the outer one's, an outer world of 3 s waited 60 s for an inner one, and without an inner budget a query
+/// went to its end).
+pub fn earliest(a: Option<std::time::Instant>, b: Option<std::time::Instant>) -> Option<std::time::Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
 pub mod serialize;
 pub mod tokenizer;
 pub mod treebuilder;
@@ -384,7 +467,11 @@ impl Dom {
             TEXT | CDATA | COMMENT | PROCESSING_INSTRUCTION => self.data(id).to_string(),
             ELEMENT | FRAGMENT => {
                 let mut text = String::new();
+                let mut steps = 0;
                 for d in self.descendants(id) {
+                    if out_of_budget(&mut steps) {
+                        break;
+                    }
                     if matches!(self.kind(d), TEXT | CDATA) {
                         text.push_str(self.data(d));
                     }
@@ -663,8 +750,46 @@ impl Dom {
         }
     }
 
-    /// A copy of `id` (and its subtree when `deep`), owned by `owner` (`cloneNode`, `importNode`).
+    /// A copy of `id` (and its subtree when `deep`), owned by `owner` (`cloneNode`, `importNode`). From a stack, each
+    /// node made in the recursion's order (a template's content, then the children): `cloneNode(true)` of a subtree a
+    /// script nested 3,000 deep overflowed a thread of 1 MiB (audit of 2026-11-25, N4).
     pub fn clone_node(&mut self, id: Id, deep: bool, owner: Id) -> Id {
+        let copy = self.clone_one(id, owner);
+        if !deep {
+            return copy;
+        }
+        // What is left to copy: a node, the copy it goes in, the owner of its copy.
+        let mut work: Vec<(Id, Id, Id)> = Vec::new();
+        self.push_clone_children(id, copy, owner, &mut work);
+        let mut steps = 0;
+        while let Some((source, parent, doc)) = work.pop() {
+            if out_of_budget(&mut steps) {
+                break;
+            }
+            let c = self.clone_one(source, doc);
+            self.insert(parent, c, NONE);
+            self.push_clone_children(source, c, doc, &mut work);
+        }
+        copy
+    }
+
+    /// What a deep copy of `source` (made as `copy`) still copies, last first (a stack): its template's content into the
+    /// copy's, then its children into the copy (a document's owned by its copy).
+    fn push_clone_children(&self, source: Id, copy: Id, owner: Id, work: &mut Vec<(Id, Id, Id)>) {
+        let kind = self.nodes[source as usize].kind;
+        let mut items: Vec<(Id, Id, Id)> = Vec::new();
+        if kind == ELEMENT {
+            if let (Some(&from), Some(&to)) = (self.templates.get(&source), self.templates.get(&copy)) {
+                items.extend(self.children(from).map(|k| (k, to, owner)));
+            }
+        }
+        let doc = if kind == DOCUMENT { copy } else { owner };
+        items.extend(self.children(source).map(|k| (k, copy, doc)));
+        work.extend(items.into_iter().rev());
+    }
+
+    /// A copy of `id` alone, owned by `owner`.
+    fn clone_one(&mut self, id: Id, owner: Id) -> Id {
         let n = self.nodes[id as usize];
         let copy = match n.kind {
             ELEMENT => {
@@ -676,15 +801,6 @@ impl Dom {
                 }
                 let attrs = self.attrs(id).to_vec();
                 *self.attrs_mut(c) = attrs;
-                if let (Some(&from), Some(&to)) = (self.templates.get(&id), self.templates.get(&c)) {
-                    if deep {
-                        let kids: Vec<Id> = self.children(from).collect();
-                        for k in kids {
-                            let kc = self.clone_node(k, true, owner);
-                            self.insert(to, kc, NONE);
-                        }
-                    }
-                }
                 c
             }
             TEXT | CDATA | COMMENT => {
@@ -703,14 +819,6 @@ impl Dom {
             FRAGMENT => self.create_fragment(owner),
             _ => self.create_document(),
         };
-        if deep {
-            let kids: Vec<Id> = self.children(id).collect();
-            for k in kids {
-                let doc = if n.kind == DOCUMENT { copy } else { owner };
-                let kc = self.clone_node(k, true, doc);
-                self.insert(copy, kc, NONE);
-            }
-        }
         copy
     }
 
@@ -807,48 +915,73 @@ impl Dom {
         h
     }
 
-    /// The host's view of a node: an element, a script or style with its raw text, a text node; None for what the host
-    /// does not show (comments, processing instructions, doctypes).
-    fn host_node(&mut self, id: Id, out: &mut String) -> bool {
+    /// The host's view of a node: an element, a script or style with its raw text, a text node; false for what the host
+    /// does not show (comments, processing instructions, doctypes). From a stack, in the recursion's order (each node's
+    /// host id given in pre-order): a subtree a script nests thousands deep overflowed the stack (audit of 2026-11-25, N4).
+    /// `id` as the hosts read a node (JSON), its elements no deeper than `RECORD_DEPTH`: one at that depth is written
+    /// without what it holds, and put in `deferred` for that to come in records of its own.
+    fn host_node(&mut self, id: Id, out: &mut String, deferred: &mut Vec<Id>) -> bool {
         use std::fmt::Write;
-        let n = self.nodes[id as usize];
-        match n.kind {
-            TEXT | CDATA => {
-                let h = self.host_id(id);
-                let _ = write!(out, "{{\"i\":{h},\"x\":{}}}", json(self.data(id)));
-                true
-            }
-            ELEMENT => {
-                let h = self.host_id(id);
-                let tag = self.local_name(id).to_string();
-                let _ = write!(out, "{{\"i\":{h},\"t\":{},\"a\":{{", json(&tag));
-                let attrs: Vec<(String, String)> = self.attrs(id).iter().map(|a| (self.qualified(a).into_owned(), a.value.clone())).collect();
-                for (k, (name, value)) in attrs.iter().enumerate() {
-                    let _ = write!(out, "{}{}:{}", if k > 0 { "," } else { "" }, json(name), json(value));
-                }
-                out.push('}');
-                if n.ns == NS_HTML && (tag == "script" || tag == "style") {
-                    let _ = write!(out, ",\"r\":{}}}", json(&self.text_content(id)));
-                } else {
-                    out.push_str(",\"c\":[");
-                    let kids: Vec<Id> = self.shown_children(id);
-                    let mut first = true;
-                    for k in kids {
-                        let mut child = String::new();
-                        if self.host_node(k, &mut child) {
-                            if !first {
-                                out.push(',');
-                            }
-                            out.push_str(&child);
-                            first = false;
-                        }
-                    }
-                    out.push_str("]}");
-                }
-                true
-            }
-            _ => false,
+        /// A node to write, or the end of an element's children.
+        enum Step {
+            Node(Id),
+            Close,
         }
+        let shown = |kind| matches!(kind, TEXT | CDATA | ELEMENT);
+        if !shown(self.nodes[id as usize].kind) {
+            return false;
+        }
+        let mut steps = vec![Step::Node(id)];
+        // Whether the next child of each open element is its first (no comma before it).
+        let mut firsts: Vec<bool> = Vec::new();
+        while let Some(step) = steps.pop() {
+            let id = match step {
+                Step::Close => {
+                    out.push_str("]}");
+                    firsts.pop();
+                    continue;
+                }
+                Step::Node(id) => id,
+            };
+            let n = self.nodes[id as usize];
+            if !shown(n.kind) {
+                continue;
+            }
+            if let Some(first) = firsts.last_mut() {
+                if !*first {
+                    out.push(',');
+                }
+                *first = false;
+            }
+            let h = self.host_id(id);
+            if n.kind != ELEMENT {
+                let _ = write!(out, "{{\"i\":{h},\"x\":{}}}", json(self.data(id)));
+                continue;
+            }
+            let tag = self.local_name(id).to_string();
+            let _ = write!(out, "{{\"i\":{h},\"t\":{},\"a\":{{", json(&tag));
+            let attrs: Vec<(String, String)> = self.attrs(id).iter().map(|a| (self.qualified(a).into_owned(), a.value.clone())).collect();
+            for (k, (name, value)) in attrs.iter().enumerate() {
+                let _ = write!(out, "{}{}:{}", if k > 0 { "," } else { "" }, json(name), json(value));
+            }
+            out.push('}');
+            if n.ns == NS_HTML && (tag == "script" || tag == "style") {
+                let _ = write!(out, ",\"r\":{}}}", json(&self.text_content(id)));
+                continue;
+            }
+            out.push_str(",\"c\":[");
+            if firsts.len() + 1 >= RECORD_DEPTH {
+                out.push_str("]}");
+                if !self.shown_children(id).is_empty() {
+                    deferred.push(id);
+                }
+                continue;
+            }
+            firsts.push(true);
+            steps.push(Step::Close);
+            steps.extend(self.shown_children(id).into_iter().rev().map(Step::Node));
+        }
+        true
     }
 
     fn raw_parent(&self, id: Id) -> Option<Id> {
@@ -871,7 +1004,8 @@ impl Dom {
         }
         let Some(shown) = self.shown_parent(parent) else { return };
         let mut n = String::new();
-        if !self.host_node(node, &mut n) {
+        let mut deferred = Vec::new();
+        if !self.host_node(node, &mut n, &mut deferred) {
             return;
         }
         // The next sibling the host knows (it does not see comments and the like).
@@ -882,6 +1016,19 @@ impl Dom {
         let p = self.host_id(shown);
         let b = if before == NONE { "null".to_string() } else { self.host_id(before).to_string() };
         self.records.json.push(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":{b},\"n\":{n}}}"));
+        // What is under the elements at RECORD_DEPTH: each of their children appended in a record of its own, the
+        // parents' before what is under them.
+        let mut waiting = std::collections::VecDeque::from(deferred);
+        while let Some(parent) = waiting.pop_front() {
+            let p = self.host_id(parent);
+            for child in self.shown_children(parent) {
+                let (mut n, mut deeper) = (String::new(), Vec::new());
+                if self.host_node(child, &mut n, &mut deeper) {
+                    self.records.json.push(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":null,\"n\":{n}}}"));
+                    waiting.extend(deeper);
+                }
+            }
+        }
     }
 
     fn changed_remove(&mut self, parent: Id, node: Id) {

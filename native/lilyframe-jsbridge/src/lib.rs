@@ -160,6 +160,10 @@ pub extern "C" fn lfjs_engine_version() -> *const c_char {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize, flags: u32) -> *mut Lfjs {
     let memory_limit = env_number("LFJS_MEMORY_MB").map_or(memory_limit, |mb| mb << 20);
+    // Too little stack left to make a world (V8 overflowed a thread of 64 KiB doing it): none.
+    if too_little_stack() {
+        return std::ptr::null_mut();
+    }
     // SAFETY: as the caller promises.
     unsafe { new_world(host, user, memory_limit, stack_size, flags, &|_| {}, None) }
 }
@@ -318,6 +322,66 @@ pub unsafe extern "C" fn lfjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
 /// A heavy site (VS Code's workbench: 160 MB and 5 s to start) runs with them until a site can say what it needs.
 pub(crate) fn env_number(name: &str) -> Option<usize> {
     std::env::var(name).ok()?.trim().parse().ok()
+}
+
+/// The least stack a thread must have left to make a world or enter one from the host: under it a world is not made
+/// (`lfjs_new` gives null) and V8 refuses the entry. On a thread of 64 or 48 KiB V8 overflowed the thread making the
+/// world (its own C++ takes more than the half the host keeps); 128 KiB threads ran (the audit's counter-check of
+/// 2026-11-26, a weak point, which suggested 128 KiB left: a thread of 128 KiB has some 120 left here).
+pub(crate) const MIN_STACK: usize = 96 << 10;
+
+/// How much of this thread's stack is left below here (0: not known), as lilyjs.c's stack_left.
+#[inline(never)]
+pub(crate) fn stack_left() -> usize {
+    let here = 0u8;
+    let at = std::hint::black_box(&here) as *const u8 as usize;
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+        }
+        let (mut low, mut high) = (0usize, 0usize);
+        // SAFETY: two out-parameters.
+        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+        if low != 0 && at > low { at - low } else { 0 }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the attributes are initialised by pthread_getattr_np and destroyed after.
+        unsafe {
+            let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+            if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 {
+                return 0;
+            }
+            let (mut low, mut size) = (std::ptr::null_mut(), 0usize);
+            libc::pthread_attr_getstack(&attr, &mut low, &mut size);
+            libc::pthread_attr_destroy(&mut attr);
+            let low = low as usize;
+            if low != 0 && at > low { at - low } else { 0 }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: the calling thread's own attributes.
+        unsafe {
+            let top = libc::pthread_get_stackaddr_np(libc::pthread_self()) as usize;
+            let size = libc::pthread_get_stacksize_np(libc::pthread_self());
+            let low = top.saturating_sub(size);
+            if top != 0 && at > low { at - low } else { 0 }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = at;
+        0
+    }
+}
+
+/// Whether this thread has too little stack left to make or enter a world (`MIN_STACK`; a stack not known is not refused).
+pub(crate) fn too_little_stack() -> bool {
+    let left = stack_left();
+    left != 0 && left < MIN_STACK
 }
 
 /// # Safety

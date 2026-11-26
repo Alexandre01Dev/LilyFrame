@@ -66,3 +66,33 @@ fn the_c_abi_cannot_raise_the_state_sections_budget() {
     lower_state_budget_for_tests(None);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_width_the_core_cannot_show_past_its_depth_leaves_the_page_not_compiled() {
+    // The audit of 2026-11-25, M-1-bis: a width reaching @media { opacity: 0 } on an element 150 deep came as empty
+    // sections, the page then shown as at rest at every width (what flattening put beside it drawn). Not compiled now,
+    // and why, as a tree refused at rest; display: none there is shown, hidden.
+    for (effect, compiled) in [("opacity: 0", false), ("display: none", true)] {
+        let dir = std::env::temp_dir().join(format!("lfc-abi-m1bis-{}-{}", std::process::id(), compiled));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut html = format!("<!doctype html><style>@media (max-width: 500px) {{ #x {{ {effect} }} }}</style><body>");
+        for k in 1..=200 {
+            html.push_str(if k == 150 { "<div id=x>" } else { "<div>" });
+        }
+        html.push_str("SECRET");
+        html.push_str(&"</div>".repeat(200));
+        std::fs::write(dir.join("index.html"), html).unwrap();
+        let folder = CString::new(dir.to_string_lossy().as_bytes()).unwrap();
+        unsafe {
+            let page = lfc_compile_site(folder.as_ptr(), std::ptr::null(), 800.0, 600.0);
+            assert!(!page.is_null());
+            assert_eq!(lfc_page_compiled(page), compiled, "{effect}");
+            let mut length = 0usize;
+            let report = lfc_page_bytes(page, LFC_UNSUPPORTED, &mut length);
+            let report = String::from_utf8_lossy(std::slice::from_raw_parts(report, length)).into_owned();
+            assert_eq!(report.contains("opacity"), !compiled, "{report}");
+            lfc_page_free(page);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

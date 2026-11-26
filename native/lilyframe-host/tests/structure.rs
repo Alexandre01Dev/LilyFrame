@@ -86,7 +86,7 @@ fn js_id(tree: &Json, id: &str) -> i32 {
 
 fn draw(view: &mut lilyframe_host::view::View) -> Vec<lilyframe_host::draw::Item> {
     let mut list = DrawList::new();
-    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap_or_else(|e| panic!("a frame: {e:?}"));
     list.items.clone()
 }
 
@@ -353,4 +353,138 @@ fn a_page_written_as_a_bundle_reads_back_and_draws_the_same() {
     let mut snapshot = lilyframe_host::open_bundle(read, Some(options)).unwrap();
     assert_eq!(draw(&mut snapshot.view), shown, "drawn as the page");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An insert record of `n` divs nested in one another under the element `parent`, their JS ids from `first`, the deepest
+/// holding `text`.
+/// 200 nested divs, the 150th `#x`, SECRET inside the deepest, with `css`.
+fn deep_page(css: &str) -> String {
+    let mut html = format!("<!doctype html><html><head><style>body {{ font: 16px Arial }} {css}</style></head><body>");
+    for k in 1..=200 {
+        html.push_str(if k == 150 { "<div id=x>" } else { "<div>" });
+    }
+    html.push_str("SECRET");
+    html.push_str(&"</div>".repeat(200));
+    html.push_str("</body></html>");
+    html
+}
+
+/// The audit of 2026-11-25, M-1's surviving mutants. X2: a :hover giving display: none to an element 150 deep must send
+/// what flattening put beside it hidden too (only #x's record was checked to go). X6: a script giving it a class of
+/// opacity: 0 must leave the page shown no more (no test made a script's change refused).
+#[test]
+fn past_the_cores_depth_a_hidden_element_hides_what_flattening_put_beside_and_a_script_is_refused() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    use lilyframe_host::live::{LiveStates, Restyled};
+    // X2: SECRET's text, past the core's depth, re-sent with display: none (its record's style starts with it: 2).
+    let page = lilyframe_compiler::compiler::compile(
+        &deep_page("#x:hover { display: none }"),
+        lilyframe_compiler::compiler::CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, states: true, ..Default::default() },
+    );
+    let root = page.root.unwrap();
+    let order = page.tree.descendants_and_self(root);
+    let x = order.iter().position(|&n| page.tree[n].name.as_deref() == Some("x")).unwrap();
+    let secret = order.iter().position(|&n| page.tree[n].text.as_deref() == Some("SECRET")).unwrap();
+    let index = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+    let mut live = LiveStates::new(page, order, index);
+    let display = |record: &[u8]| {
+        // The record's first property is its style (tag 1), whose first member is the display.
+        assert_eq!(u16::from_le_bytes([record[2], record[3]]), 1);
+        u32::from_le_bytes(record[8..12].try_into().unwrap())
+    };
+    let sent: Option<u32> = match live.apply(Some(x), None, None) {
+        Restyled::Records(records) => records.iter().find(|r| r.0 == secret).map(|r| display(&r.1)),
+        Restyled::Tree(change) => change.was.iter().position(|w| *w == Some(secret)).and_then(|now| change.records.get(&now)).map(|r| display(r)),
+        Restyled::Refused(why) => panic!("refused: {why}"),
+    };
+    assert_eq!(sent, Some(2), "SECRET not re-sent hidden");
+    // X6: a script's class giving #x opacity: 0: the page shown no more.
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-deep-refused-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), deep_page(".o { opacity: 0 }")).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    assert!(!draw(&mut opened.view).is_empty());
+    let dom = opened.dom.take().unwrap();
+    let tree = json::parse(&dom.document).unwrap();
+    let x = js_id(&tree, "x");
+    let batch = format!(r#"[{{"o":"attr","i":{x},"n":"class","v":"o"}}]"#);
+    let mut world = FakeWorld { batches: vec![batch, "[]".into()] };
+    let _scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    assert!(opened.view.page.refusal().is_some_and(|why| why.contains("opacity") || why.contains("deeper")), "{:?}", opened.view.page.refusal());
+    assert!(draw(&mut opened.view).is_empty(), "drawn after a refusal");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn nested_insert(parent: i32, n: usize, first: i32, text: &str) -> String {
+    let mut s = format!(r#"[{{"o":"insert","p":{parent},"b":null,"n":"#);
+    for k in 0..n {
+        s.push_str(&format!(r#"{{"i":{},"t":"div","a":{{}},"c":["#, first + k as i32));
+    }
+    s.push_str(&format!(r#"{{"i":{},"x":"{text}"}}"#, first + n as i32));
+    s.push_str(&"]}".repeat(n));
+    s.push_str("}]");
+    s
+}
+
+#[test]
+fn a_script_nesting_thousands_deep_is_capped_and_never_overflows() {
+    // The audit of 2026-11-25, N4: the DOM's methods are not bounded by the parser's 512, and a subtree a script nested
+    // thousands deep reached the host as one record of as many levels of JSON, read in a recursion (6,000 overflowed a
+    // thread of 1 MiB). Now: the reader refuses past json::MAX_DEPTH (512 levels: a subtree of some 250 elements), and
+    // subtrees inserted one under another are put no deeper than the parser nests, beside the deepest
+    // (html::insert_capped), and drawn.
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    assert_eq!(json::MAX_DEPTH, 512);
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let dir = std::env::temp_dir().join(format!("lilyframe-host-deep-script-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), PAGE).unwrap();
+            let folder = dir.to_string_lossy().into_owned();
+            let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+            draw(&mut opened.view);
+            let dom = opened.dom.take().unwrap();
+            let p = js_id(&json::parse(&dom.document).unwrap(), "p");
+            // Three subtrees of 240 (some 500 levels of JSON each), each under the last one's deepest: 723 deep, capped to 514;
+            // 3,000 and 100,000 nested in one record: refused, at once.
+            let t = std::time::Instant::now();
+            let batches = vec![
+                nested_insert(p, 100_000, 300_000, "deep"),
+                nested_insert(p, 3_000, 200_000, "deep"),
+                nested_insert(100_479, 240, 100_480, "c"),
+                nested_insert(100_239, 240, 100_240, "b"),
+                nested_insert(p, 240, 100_000, "a"),
+                "[]".into(),
+            ];
+            let mut world = FakeWorld { batches };
+            let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+            for _ in 0..4 {
+                scripts.frame(&mut world, &mut opened.view);
+            }
+            assert!(t.elapsed() < std::time::Duration::from_secs(30), "{:?}", t.elapsed());
+            let live = scripts.live.as_ref().unwrap().dom();
+            let mut deepest = 0;
+            let mut texts = 0;
+            let mut stack = vec![(lilyframe_compiler::html::DOCUMENT, 0usize)];
+            while let Some((e, depth)) = stack.pop() {
+                deepest = deepest.max(depth);
+                texts += usize::from(matches!(live[e].text.as_deref(), Some("a" | "b" | "c")));
+                assert_ne!(live[e].text.as_deref(), Some("deep"), "a record past the reader's depth was applied");
+                stack.extend(live[e].children.iter().map(|&c| (c, depth + 1)));
+            }
+            assert!(world.batches.is_empty(), "every batch was given: {} left", world.batches.len());
+            assert_eq!(texts, 3, "the three subtrees of 240 were applied");
+            assert!(deepest <= lilyframe_compiler::html::MAX_DEPTH + 2, "{deepest}");
+            draw(&mut opened.view);
+            std::fs::remove_dir_all(&dir).ok();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

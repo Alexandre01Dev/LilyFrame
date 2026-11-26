@@ -2201,24 +2201,105 @@
     ];
     return ranges.some(([a, b]) => cp >= a && cp <= b);
   }
+  // A length of a media query in pixels, as the compiler reads one (cascade.rs media_length, the C# MediaLength): px, em
+  // and rem the initial font's 16 px, vw and vh the viewport's, the absolute units; math (calc(), min(), max(), clamp(),
+  // parentheses) reduced, 99 levels deep at most as the compiler's (Blink's kMaxExpressionDepth); a percentage, or a bare
+  // number but 0, is none. null for none. matchMedia read no calc() (the audit's counter-check of 2026-11-25).
+  function mediaLength(text, w, h) {
+    const units = { px: 1, em: 16, rem: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pt: 96 / 72, pc: 16, vw: w / 100, vh: h / 100 };
+    const s = String(text).trim().toLowerCase();
+    if (s === '0') return 0;
+    let i = 0;
+    const none = {};
+    const fail = () => { throw none; };
+    const ws = () => { while (i < s.length && ' \t\n\r\f'.includes(s[i])) i++; };
+    // Each value as [amount, whether it is a length].
+    const same = (a, b) => { if (a[1] !== b[1]) fail(); };
+    function term(depth) {
+      ws();
+      const f = /^(calc|min|max|clamp)\(/.exec(s.slice(i));
+      if (f || s[i] === '(') {
+        if (depth + 1 >= 100) fail();
+        i += f ? f[0].length : 1;
+        const args = [sum(depth + 1)];
+        for (ws(); s[i] === ','; ws()) { i++; args.push(sum(depth + 1)); }
+        if (s[i++] !== ')') fail();
+        const name = f ? f[1] : 'calc';
+        args.forEach((a) => same(a, args[0]));
+        const amounts = args.map((a) => a[0]);
+        if (name === 'calc') { if (args.length !== 1) fail(); return args[0]; }
+        if (name === 'min') return [Math.min(...amounts), args[0][1]];
+        if (name === 'max') return [Math.max(...amounts), args[0][1]];
+        if (args.length !== 3) fail();
+        return [Math.max(amounts[0], Math.min(amounts[1], amounts[2])), args[0][1]];
+      }
+      const m = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/.exec(s.slice(i));
+      if (!m) fail();
+      i += m[0].length;
+      const unit = /^[a-z]+/.exec(s.slice(i));
+      if (s[i] === '%') fail();
+      if (!unit) return [parseFloat(m[0]), false];
+      i += unit[0].length;
+      if (!(unit[0] in units)) fail();
+      return [parseFloat(m[0]) * units[unit[0]], true];
+    }
+    function product(depth) {
+      let v = term(depth);
+      for (ws(); s[i] === '*' || s[i] === '/'; ws()) {
+        const op = s[i++];
+        const b = term(depth);
+        if (op === '*') { if (v[1] && b[1]) fail(); v = [v[0] * b[0], v[1] || b[1]]; } else { if (b[1] || b[0] === 0) fail(); v = [v[0] / b[0], v[1]]; }
+      }
+      return v;
+    }
+    function sum(depth) {
+      let v = product(depth);
+      for (ws(); s[i] === '+' || s[i] === '-'; ws()) {
+        const op = s[i++];
+        const b = product(depth);
+        same(v, b);
+        v = [op === '+' ? v[0] + b[0] : v[0] - b[0], v[1]];
+      }
+      return v;
+    }
+    try {
+      const v = sum(0);
+      ws();
+      return i === s.length && v[1] && Number.isFinite(v[0]) ? v[0] : null;
+    } catch (e) {
+      if (e === none) return null;
+      throw e;
+    }
+  }
   function evaluateMedia(text) {
     if (text === '' || text === 'all') return true;
-    return text.split(',').some((q) => {
+    // The queries of the list: split at its commas outside parentheses (min(10px, 2em) is one value).
+    const queries = [];
+    let depth = 0, from = 0;
+    for (let k = 0; k < text.length; k++) {
+      if (text[k] === '(') depth++;
+      else if (text[k] === ')') depth = Math.max(0, depth - 1);
+      else if (text[k] === ',' && depth === 0) { queries.push(text.slice(from, k)); from = k + 1; }
+    }
+    queries.push(text.slice(from));
+    return queries.some((q) => {
       q = q.trim().toLowerCase();
       let negate = false;
       if (q.startsWith('not ')) { negate = true; q = q.slice(4); }
       q = q.replace(/^only /, '');
       const parts = q.split(/\s+and\s+/);
+      // A feature whose length is none: the query matches nothing, `not` or not (Media Queries 4 §3.2).
+      let invalid = false;
       const result = parts.every((p) => {
         p = p.trim();
         if (p === 'all' || p === 'screen') return true;
         if (p === 'print' || p === 'speech') return false;
-        const m = /^\(\s*([a-z-]+)\s*(?::\s*([^)]+))?\)$/.exec(p);
+        const m = /^\(\s*([a-z-]+)\s*(?::\s*(.+))?\)$/.exec(p);
         if (!m) return false;
         const [, feature, raw] = m;
         const value = raw && raw.trim();
-        const px = (v) => { const n = parseFloat(v); return /em$/.test(v) ? n * 16 : n; };
         const [w, h, dpr] = viewport;
+        const px = (v) => { const n = mediaLength(v, w, h); if (n === null) invalid = true; return n === null ? NaN : n; };
         switch (feature) {
           case 'min-width': return w >= px(value);
           case 'max-width': return w <= px(value);
@@ -2244,6 +2325,7 @@
         }
         return false;
       });
+      if (invalid) return false;
       return negate ? !result : result;
     });
   }

@@ -67,8 +67,11 @@ pub struct SheetInput {
 #[derive(Clone)]
 struct SheetState {
     entries: usize,
-    layers: HashMap<String, Rc<[i32]>>,
-    child_count: HashMap<String, i32>,
+    /// Each layer's id by its parent's (0: the top) and its own segment of the name: the names' prefixes kept whole as
+    /// keys cost 50 to 70 times a name (audit of 2026-11-25, N1-bis).
+    layer_ids: HashMap<(u32, String), u32>,
+    /// Each layer's path and how many layers it holds, by its id (0: the top, an empty path).
+    layer_paths: Vec<(Rc<[i32]>, i32)>,
     anonymous: i32,
     order: i32,
     unsupported: HashSet<String>,
@@ -133,8 +136,11 @@ pub struct Cascade {
     viewport: Media,
     load: Option<Loader>,
     entries: Vec<Rc<Entry>>,
-    layers: HashMap<String, Rc<[i32]>>,
-    child_count: HashMap<String, i32>,
+    /// Each layer's id by its parent's (0: the top) and its own segment of the name: the names' prefixes kept whole as
+    /// keys cost 50 to 70 times a name (audit of 2026-11-25, N1-bis).
+    layer_ids: HashMap<(u32, String), u32>,
+    /// Each layer's path and how many layers it holds, by its id (0: the top, an empty path).
+    layer_paths: Vec<(Rc<[i32]>, i32)>,
     anonymous: i32,
     order: i32,
     stateful: Option<Rc<RuleIndex>>,
@@ -565,8 +571,8 @@ impl Cascade {
             viewport: media,
             load,
             entries: Vec::new(),
-            layers: HashMap::new(),
-            child_count: HashMap::new(),
+            layer_ids: HashMap::new(),
+            layer_paths: vec![(Rc::from(Vec::new()), 0)],
             anonymous: 0,
             order: 0,
             stateful: None,
@@ -601,8 +607,8 @@ impl Cascade {
         if common > 0 {
             let at = &seed.states[common - 1];
             self.entries = seed.entries[..at.entries].to_vec();
-            self.layers = at.layers.clone();
-            self.child_count = at.child_count.clone();
+            self.layer_ids = at.layer_ids.clone();
+            self.layer_paths = at.layer_paths.clone();
             self.anonymous = at.anonymous;
             self.order = at.order;
             self.unsupported = at.unsupported.clone();
@@ -619,8 +625,8 @@ impl Cascade {
             self.add(&i.css, i.origin, &i.source, i.media.as_deref(), None);
             states.push(SheetState {
                 entries: self.entries.len(),
-                layers: self.layers.clone(),
-                child_count: self.child_count.clone(),
+                layer_ids: self.layer_ids.clone(),
+                layer_paths: self.layer_paths.clone(),
                 anonymous: self.anonymous,
                 order: self.order,
                 unsupported: self.unsupported.clone(),
@@ -1016,31 +1022,31 @@ impl Cascade {
     // own rules come after its sublayers; rules outside any layer come last.
 
     /// A layer's path, each layer it is in (each prefix of `a.b.c`) registered before it, from the outermost; None for a
-    /// name of more than `MAX_LAYER_SEGMENTS` segments, whose rule is then dropped.
+    /// name of more than `MAX_LAYER_SEGMENTS` segments, with an empty one (`a..b`: no layer name, as Edge drops its rule)
+    /// or with white space in it (`a. b`, `a .b`: Blink's ConsumeCascadeLayerName wants an identifier right after each dot;
+    /// the audit's counter-check of 2026-11-25), whose rule is then dropped. Each layer is found by its parent's id and its
+    /// segment (`layer_ids`).
     fn register(&mut self, name: &str) -> Option<Rc<[i32]>> {
-        if let Some(existing) = self.layers.get(name) {
-            return Some(existing.clone());
-        }
-        if name.split('.').count() > MAX_LAYER_SEGMENTS {
+        if name.split('.').count() > MAX_LAYER_SEGMENTS || name.split('.').any(str::is_empty) || name.chars().any(char::is_whitespace) {
             return None;
         }
-        let mut path: Vec<i32> = Vec::new();
-        let (mut parent, mut from) = ("", 0);
-        loop {
-            let dot = name[from..].find('.').map(|d| from + d);
-            let prefix = &name[..dot.unwrap_or(name.len())];
-            if let Some(existing) = self.layers.get(prefix) {
-                path = existing.to_vec();
-            } else {
-                let index = *self.child_count.get(parent).unwrap_or(&0);
-                self.child_count.insert(parent.to_string(), index + 1);
-                path.push(index);
-                self.layers.insert(prefix.to_string(), Rc::from(path.as_slice()));
-            }
-            let Some(dot) = dot else { break };
-            (parent, from) = (prefix, dot + 1);
+        let mut id = 0u32;
+        for segment in name.split('.') {
+            id = match self.layer_ids.get(&(id, segment.to_string())) {
+                Some(&known) => known,
+                None => {
+                    let parent = &mut self.layer_paths[id as usize];
+                    let index = parent.1;
+                    parent.1 += 1;
+                    let path: Rc<[i32]> = parent.0.iter().copied().chain(std::iter::once(index)).collect();
+                    let new = self.layer_paths.len() as u32;
+                    self.layer_paths.push((path, 0));
+                    self.layer_ids.insert((id, segment.to_string()), new);
+                    new
+                }
+            };
         }
-        Some(Rc::from(path))
+        Some(self.layer_paths[id as usize].0.clone())
     }
 
     // Media queries (Media Queries level 4, the parts a static screen answers): true, false, or None when unknown.
@@ -1277,31 +1283,21 @@ impl Cascade {
     /// lengths are pixels (MDN: `@media (width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))`, 1072 px: taken for
     /// unknown, the query was false and a window of 1000 px got the layout of a wider one).
     fn media_length(&self, value: &str) -> Option<f64> {
-        if ["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
-            // Its lengths in pixels (a number with a unit: the same units as below), then the functions themselves.
-            let b = value.as_bytes();
-            let mut pixels = String::with_capacity(value.len());
-            let mut i = 0;
-            while i < b.len() {
-                let number = (b[i].is_ascii_digit() || b[i] == b'.') && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
-                let end = if number { validity::scan_number(b, i, false) } else { None };
-                let Some(end) = end else {
-                    pixels.push(b[i] as char);
-                    i += 1;
-                    continue;
-                };
-                let unit_end = end + b[end..].iter().take_while(|c| c.is_ascii_lowercase()).count();
-                if unit_end == end {
-                    pixels.push_str(&value[i..end]);
-                } else {
-                    let length = self.media_length(&value[i..unit_end])?;
-                    pixels.push_str(&format!("{length}px"));
-                }
-                i = unit_end;
+        // A length of math (calc(), min(), max(), clamp()), as Edge reads `(max-width: calc(1120px - 1px))` (Wikipedia's
+        // Vector 2022 skin; never matched before): its lengths in pixels as a query has them, then reduced to one length
+        // (values::resolve_math, no deeper than MAX_MATH_DEPTH). The C# MediaLength.
+        if value.contains('(') {
+            // A percentage is no length of a query (Edge: `calc(1119px + 0%)` matches nothing), nor is a number.
+            if value.contains('%') {
+                return None;
             }
-            let resolved = crate::values::resolve_math(&pixels);
-            let number = resolved.strip_suffix("px")?;
-            return parse_double(number).filter(|v| v.is_finite());
+            let pixels = crate::values::replace_unit_numbers(value, &mut |number, unit| {
+                let px = self.media_unit(parse_double(number)?, unit)?;
+                Some(format!("{}px", crate::values::format(px)))
+            });
+            let reduced = crate::values::resolve_math(&pixels);
+            let reduced = reduced.trim();
+            return if reduced.ends_with("px") && !reduced.contains('(') { self.media_length(reduced) } else { None };
         }
         let b = value.as_bytes();
         let end = validity::scan_number(b, 0, true);
@@ -1310,10 +1306,14 @@ impl Cascade {
             return if value == "0" { Some(0.0) } else { None };
         }
         let e = end.unwrap();
-        let number = parse_double(&value[..e])?;
+        self.media_unit(parse_double(&value[..e])?, &value[e..])
+    }
+
+    /// `number` of `unit` in pixels as a media query has it: em and rem the initial font's 16 px, the viewport's units.
+    fn media_unit(&self, number: f64, unit: &str) -> Option<f64> {
         let vw = self.viewport.width;
         let vh = self.viewport.height;
-        match &value[e..] {
+        match unit {
             "px" => Some(number),
             "em" | "rem" => Some(number * 16.0),
             "vw" => Some(number * vw / 100.0),

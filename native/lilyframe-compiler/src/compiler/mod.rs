@@ -2,6 +2,7 @@
 //! core's node tree. Each C# partial is a module here, each adding to `Compilation`'s `impl`.
 
 mod apply;
+pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod compute;
 mod counter_styles;
@@ -348,8 +349,10 @@ pub struct Compilation {
     pub(crate) restructured: u32,
     /// The counters where the page's build met each element (true: its ::after), once it uses counters (the C#
     /// countersAt): a change builds an element again from its own.
-    pub(crate) counters_at: HashMap<(ElementId, bool), Rc<[pseudo::Counter]>>,
-    pub(crate) last_counters: Rc<[pseudo::Counter]>,
+    pub(crate) counters_at: HashMap<(ElementId, bool), Rc<pseudo::CountersNoted>>,
+    /// The counters last noted, and as they were (`pseudo::CountersNoted::after` compares with them).
+    pub(crate) last_note: Rc<pseudo::CountersNoted>,
+    pub(crate) last_counters: Vec<pseudo::Counter>,
     pub(crate) counters_used: bool,
     /// Whether the page's picture shows a counter's value: a `counter()` or `counters()` in a `content`, a marker that
     /// writes its item's number (`pseudo.rs`: `counter_read`). Until one does, where an element is among the others
@@ -370,6 +373,11 @@ pub struct Compilation {
     pub(crate) custom_layers: HashMap<u64, Vec<Rc<crate::computed::CustomProperties>>>,
     /// What each MathML element built: its node, its computed values, its display and layout (for its parent's).
     pub(crate) math_built: HashMap<ElementId, mathml::MathBuilt>,
+    /// What `mathml`'s core_operator found for each MathML element it was asked of, once its subtree was built (the
+    /// audit's counter-check of 2026-11-25, N5); an element built again forgets its own and its ancestors' (`math_forget`).
+    pub(crate) math_core: RefCell<HashMap<ElementId, Option<ElementId>>>,
+    /// Likewise what `mathml`'s space_like found.
+    pub(crate) math_space_like: RefCell<HashMap<ElementId, bool>>,
     /// The vertical extent each MathML element's box takes (its ascent and descent), for its parent's stretchy operators.
     pub(crate) math_metrics: HashMap<ElementId, (f64, f64)>,
     /// The width each MathML element's box takes (its border box, when known here), for its under or over operators that
@@ -412,6 +420,7 @@ pub(crate) const KEPT_CASCADES: usize = 4;
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
+        apply::start_substitutions();
         let mut options = options;
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
@@ -455,7 +464,8 @@ impl Compilation {
             restructures: false,
             restructured: 0,
             counters_at: HashMap::new(),
-            last_counters: Rc::from(Vec::new()),
+            last_note: Rc::new(pseudo::CountersNoted::empty()),
+            last_counters: Vec::new(),
             counters_used: false,
             counters_read: false,
             viewport_elements: HashSet::new(),
@@ -466,6 +476,8 @@ impl Compilation {
             built: HashMap::new(),
             custom_layers: HashMap::new(),
             math_built: HashMap::new(),
+            math_core: RefCell::new(HashMap::new()),
+            math_space_like: RefCell::new(HashMap::new()),
             math_metrics: HashMap::new(),
             math_widths: HashMap::new(),
             math_budget_limit: start,

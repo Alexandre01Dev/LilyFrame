@@ -26,7 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use crate::dom::ffi::{self as dom, DomWorld};
-use crate::{LFJS_BAD_BYTECODE, LFJS_EXCEPTION, LFJS_INTERRUPTED, LFJS_NO_FUNCTION, LFJS_OK, Lfjs, LfjsHost};
+use crate::{LFJS_BAD_BYTECODE, LFJS_EXCEPTION, LFJS_INTERRUPTED, LFJS_NO_FUNCTION, LFJS_OK, Lfjs, LfjsHost, stack_left, too_little_stack};
 
 /// A world (returned to the host as its `Lfjs`).
 pub struct World {
@@ -56,6 +56,8 @@ pub struct World {
     in_host: u32,
     depth: u32,
     budget: u32,
+    /// The stack the host asked its scripts to have (0: DEFAULT_STACK), within what it keeps (`limit_stack`).
+    stack_size: usize,
     /// The world's memory limit in bytes (0: none), what a WebAssembly module may weigh, and whether the running script
     /// was stopped for passing the limit.
     memory_limit: usize,
@@ -152,6 +154,9 @@ struct WatchState {
     deadline: Option<Instant>,
     fired: bool,
     quit: bool,
+    /// The native operations' deadline when the world was entered (another world's around it on this thread), put back
+    /// when it is left.
+    outer_native: Option<Instant>,
     /// The world whose memory is checked while a script runs (a world with a limit), and when next.
     memory: Option<usize>,
     next_check: Instant,
@@ -162,7 +167,7 @@ const MEMORY_CHECK: Duration = Duration::from_millis(20);
 
 impl Watchdog {
     fn start(handle: v8::IsolateHandle) -> Arc<Watchdog> {
-        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, memory: None, next_check: Instant::now() };
+        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, outer_native: None, memory: None, next_check: Instant::now() };
         let dog = Arc::new(Watchdog {
             state: Mutex::new(state),
             wake: Condvar::new(),
@@ -212,8 +217,13 @@ impl Watchdog {
         let mut s = self.state.lock().unwrap();
         s.armed = true;
         s.fired = false;
-        s.deadline = (budget > 0).then(|| Instant::now() + Duration::from_millis(budget as u64));
+        // No later than a world entered around this one on this thread (lilyjs.c's enter does the same; the audit's
+        // counter-check of 2026-11-26, a weak point: the innermost world's budget replaced the outer one's).
+        let outer = crate::dom::native_deadline();
+        s.deadline = crate::dom::earliest((budget > 0).then(|| Instant::now() + Duration::from_millis(budget as u64)), outer);
+        s.outer_native = outer;
         s.next_check = Instant::now() + MEMORY_CHECK;
+        crate::dom::set_native_deadline(s.deadline);
         self.wake.notify_one();
     }
 
@@ -227,6 +237,7 @@ impl Watchdog {
         let mut s = self.state.lock().unwrap();
         s.armed = false;
         s.deadline = None;
+        crate::dom::set_native_deadline(s.outer_native.take());
         std::mem::take(&mut s.fired)
     }
 
@@ -445,6 +456,8 @@ fn enter(w: &mut World) {
         if let Some(p) = &w.profile {
             p.running(true);
         }
+        let stack_size = w.stack_size;
+        limit_stack(isolate_of(w), stack_size);
     }
     w.depth += 1;
 }
@@ -500,6 +513,19 @@ fn throw_error(scope: &v8::PinScope, message: &str) {
     let m = utf8(scope, message.as_bytes());
     let e = v8::Exception::error(scope, m);
     scope.throw_exception(e);
+}
+
+/// After a long native operation (a query, a match, a serialisation, a copy, a parse, a tree's elements): past the
+/// scripts' budget it stopped there, and the script is stopped with it, an exception thrown, as dombind.c's
+/// STOPPED_AT_BUDGET does under QuickJS. Without it a native walk that stopped at the deadline came back before the
+/// watchdog's thread stopped the isolate, and the script went on as if it had finished (the audit of 2026-11-25, E-3:
+/// the matcher now stops at once).
+fn stopped_at_budget(scope: &v8::PinScope) -> bool {
+    if crate::dom::past_budget() {
+        throw_error(scope, "interrupted: the script ran past its time budget");
+        return true;
+    }
+    false
 }
 
 /// A host entry of the current realm (`__lily_…`) from what its DOM registered (`__lily_entries`); any other name, or a
@@ -1641,6 +1667,10 @@ fn string(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     let (id, which) = (u(scope, &args, 0), u(scope, &args, 1));
     let mut n = 0usize;
     let p = unsafe { dom::lfdom_string(dom_of(scope), id, which, &mut n) };
+    // A tree's text and serialisations walk it.
+    if (4..=6).contains(&which) && stopped_at_budget(scope) {
+        return;
+    }
     rv.set(string_of(scope, p, n).into());
 }
 
@@ -1771,7 +1801,11 @@ fn remove(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::
 
 fn clone(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let (id, deep, owner) = (u(scope, &args, 0), u(scope, &args, 1), u(scope, &args, 2));
-    rv.set_uint32(unsafe { dom::lfdom_clone(dom_of(scope), id, deep, owner) });
+    let copy = unsafe { dom::lfdom_clone(dom_of(scope), id, deep, owner) };
+    if stopped_at_budget(scope) {
+        return;
+    }
+    rv.set_uint32(copy);
 }
 
 fn adopt(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
@@ -1783,7 +1817,11 @@ fn parse_fragment(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     let Ok(html) = s(scope, &args, 2) else { return };
     let (context, owner, no_scripting) = (u(scope, &args, 0), u(scope, &args, 1), u(scope, &args, 3));
     let (h, hn) = pn(&html);
-    rv.set_uint32(unsafe { dom::lfdom_parse_fragment(dom_of(scope), context, owner, h, hn, no_scripting) });
+    let id = unsafe { dom::lfdom_parse_fragment(dom_of(scope), context, owner, h, hn, no_scripting) };
+    if stopped_at_budget(scope) {
+        return;
+    }
+    rv.set_uint32(id);
 }
 
 fn stream_open(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
@@ -1798,6 +1836,10 @@ fn stream_write(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, m
     let (c, cn) = pn(&chunk);
     let mut n = 0usize;
     let out = unsafe { dom::lfdom_stream_write(dom_of(scope), handle, c, cn, last, &mut n) };
+    // A parse the budget stopped (status 4) is not answered as wanting more input: the script is stopped.
+    if stopped_at_budget(scope) {
+        return;
+    }
     rv.set(array_of(scope, out, n).into());
 }
 
@@ -1822,7 +1864,11 @@ fn parse_document(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     let Ok(html) = s(scope, &args, 1) else { return };
     let (doc, no_scripting) = (u(scope, &args, 0), u(scope, &args, 2));
     let (h, hn) = pn(&html);
-    rv.set_uint32(unsafe { dom::lfdom_parse_document(dom_of(scope), doc, h, hn, no_scripting) });
+    let id = unsafe { dom::lfdom_parse_document(dom_of(scope), doc, h, hn, no_scripting) };
+    if stopped_at_budget(scope) {
+        return;
+    }
+    rv.set_uint32(id);
 }
 
 fn set_quirks(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
@@ -1866,6 +1912,9 @@ fn elements(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut r
     let (a, an) = pn(&arg);
     let mut n = 0usize;
     let ids = unsafe { dom::lfdom_elements(dom_of(scope), root, how, a, an, &mut n) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     rv.set(array_of(scope, ids, n).into());
 }
 
@@ -1876,6 +1925,9 @@ fn query(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     let (p, n0) = pn(&sel);
     let (mut error, mut n) = (0u32, 0usize);
     let ids = unsafe { dom::lfdom_query(dom_of(scope), root, p, n0, all as u32, &mut error, &mut n) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     if error != 0 { rv.set_null() } else { rv.set(array_of(scope, ids, n).into()) }
 }
 
@@ -1884,6 +1936,9 @@ fn matches(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv
     let id = u(scope, &args, 0);
     let (p, n) = pn(&sel);
     let r = unsafe { dom::lfdom_matches(dom_of(scope), id, p, n) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     if r == 2 { rv.set_null() } else { rv.set_bool(r != 0) }
 }
 
@@ -1893,6 +1948,9 @@ fn closest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv
     let (p, n) = pn(&sel);
     let mut error = 0u32;
     let r = unsafe { dom::lfdom_closest(dom_of(scope), id, p, n, &mut error) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     if error != 0 { rv.set_null() } else { rv.set_uint32(r) }
 }
 
@@ -2072,7 +2130,47 @@ pub unsafe fn lilyjs_engine_version() -> *const c_char {
     VERSION.get_or_init(|| std::ffi::CString::new(format!("v8 {}", v8::V8::get_version())).unwrap()).as_ptr()
 }
 
-pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, _stack_size: usize) -> *mut Lfjs {
+/// What the host keeps of the stack left when scripts are entered, under their frames, and what they may use when the host
+/// gives no size: lilyjs.c's HOST_RESERVE and DEFAULT_STACK (half of what is left, 4 MiB once that is more than 8; 1 MiB),
+/// set at each outermost entry (`enter`). V8 left the host 79 KiB at the scripts' deepest on a thread of 1 MiB, and
+/// ignored the size asked (the audit's counter-check of 2026-11-25).
+const HOST_RESERVE: usize = 4 << 20;
+const DEFAULT_STACK: usize = 1 << 20;
+
+// v8::Isolate::SetStackLimit, which the crate does not bind (its CreateParams' limit, given when the isolate is made, is
+// overwritten when V8 sets up the thread's stack guard): a member function, `this` first (the x64 conventions).
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
+unsafe extern "C" {
+    #[link_name = "?SetStackLimit@Isolate@v8@@QEAAX_K@Z"]
+    fn v8_isolate_set_stack_limit(isolate: *mut c_void, limit: usize);
+}
+#[cfg(not(all(windows, target_env = "msvc", target_arch = "x86_64")))]
+unsafe extern "C" {
+    #[link_name = "_ZN2v87Isolate13SetStackLimitEm"]
+    fn v8_isolate_set_stack_limit(isolate: *mut c_void, limit: usize);
+}
+
+/// The scripts' stack limit from here: what the host asked (`stack_size`, DEFAULT_STACK for 0), no more than the thread
+/// has left less what the host keeps (HOST_RESERVE). Nothing when what is left is not known.
+#[inline(never)]
+fn limit_stack(isolate: &mut v8::Isolate, stack_size: usize) {
+    let left = stack_left();
+    if left == 0 {
+        return;
+    }
+    let here = 0u8;
+    let at = std::hint::black_box(&here) as *const u8 as usize;
+    let reserve = (left / 2).min(HOST_RESERVE);
+    let room = (if stack_size == 0 { DEFAULT_STACK } else { stack_size }).min(left - reserve);
+    // SAFETY: a live isolate, locked and run on this thread (its C++ object: the crate's Isolate holds a pointer to it,
+    // UnsafeRawIsolatePtr is that pointer, transparent); an address on this thread's stack, below here.
+    unsafe {
+        let real = std::mem::transmute::<v8::UnsafeRawIsolatePtr, *mut c_void>(isolate.as_raw_isolate_ptr());
+        v8_isolate_set_stack_limit(real, at - room);
+    }
+}
+
+pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize) -> *mut Lfjs {
     if host.is_none() {
         return std::ptr::null_mut();
     }
@@ -2111,6 +2209,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         in_host: 0,
         depth: 0,
         budget: 0,
+        stack_size,
         memory_limit,
         wasm_module_bound: wasm_module_bound(memory_limit),
         out_of_memory: false,
@@ -2182,6 +2281,12 @@ pub unsafe fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
 /// Runs `f` in the world's main context under a TryCatch, as an entry point from the host.
 fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> c_int) -> c_int {
     let w = unsafe { &mut *(js as *mut World) };
+    // An outermost entry from a thread with too little stack left for V8's own C++ under the scripts (lib.rs,
+    // MIN_STACK): refused, where it overflowed the thread (the audit's counter-check of 2026-11-26).
+    if w.depth == 0 && too_little_stack() {
+        set_text(&mut w.error, b"too little stack left on this thread to run scripts");
+        return LFJS_EXCEPTION;
+    }
     enter(w);
     let status = 'run: {
         if w.dead {

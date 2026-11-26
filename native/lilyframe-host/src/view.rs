@@ -277,6 +277,8 @@ pub struct View {
     /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
     /// compiled again for the window's size.
     pub recompile_wanted: bool,
+    /// Whether the page's refusal was said (`Page::refusal`: it is then drawn no more).
+    refusal_said: bool,
     /// The window of a site shown as an installed app (`open_app`): its display mode, and with a Window Controls
     /// Overlay the buttons drawn over the page and the title bar regions the host gives the window.
     pub app_window: Option<crate::app_window::AppWindow>,
@@ -694,6 +696,7 @@ impl View {
             states_width: -1.0,
             states_height: -1.0,
             recompile_wanted: false,
+            refusal_said: false,
             app_window: None,
             document_title: None,
             screen: None,
@@ -2097,6 +2100,15 @@ impl View {
         if self.options.states && self.page.has_states && self.apply_states() {
             self.refused(list)?;
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        }
+        // A page shown no more (a restyle or its scripts' changes gave an element past the core's depth what flattening
+        // would lose): nothing drawn, not the image before (the audit's counter-check of 2026-11-25, M-1).
+        if let Some(why) = self.page.refusal() {
+            if !self.refusal_said {
+                eprintln!("the page is shown no more: {why}");
+                self.refusal_said = true;
+            }
+            return Ok(());
         }
         // The first frame of a page compiled again, its states applied: what the previous page had running carried on.
         if let Some(adoption) = self.adoption.take() {

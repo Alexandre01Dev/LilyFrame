@@ -221,6 +221,9 @@ fn main() {
         println!("states: refused: {why}");
     }
     let states_time = clock.elapsed();
+    if let Some(why) = &states.refusal {
+        println!("states refused: {why}");
+    }
     println!(
         "states: {} deltas, {} media ranges in {:.1} ms ({} unapplied)",
         states.deltas.len(),

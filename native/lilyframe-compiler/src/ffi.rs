@@ -52,7 +52,28 @@ pub unsafe extern "C" fn lfc_compile_site(folder: *const c_char, page: *const c_
     let page = if page.is_null() { "index.html".to_string() } else { unsafe { CStr::from_ptr(page) }.to_string_lossy().into_owned() };
     let result = std::panic::catch_unwind(|| {
         let mut compiled = compile_site(&folder, &page, desktop_options(width, height)).ok()?;
-        let root = viewport_root(&mut compiled);
+        let mut root = viewport_root(&mut compiled);
+        // A tree the core could not be handed flattened (audit of 2026-11-25, N6): not compiled, and why.
+        if let Some(why) = root.and_then(|r| crate::record::core_refusal(&compiled.tree, r)) {
+            compiled.unsupported.push(why);
+            root = None;
+        }
+        // A state or a width giving an element past the core's depth what flattening would lose: not compiled either,
+        // and why. It failed open before (M-1-bis): the sections came empty, the page shown as at rest at every width
+        // (@media { opacity: 0 } reached by a resize drew what flattening put beside). So the sections are made here.
+        let states = OnceCell::new();
+        if let Some(r) = root {
+            let s = state_sections(&mut compiled, r, width, height);
+            match s.refusal {
+                Some(why) => {
+                    compiled.unsupported.push(why);
+                    root = None;
+                }
+                None => {
+                    let _ = states.set((s.stat(), s.mdia()));
+                }
+            }
+        }
         Some(LfcPage {
             nodes: root.map(|r| node_section(&compiled.tree, r)).unwrap_or_default(),
             unsupported: joined(&compiled.unsupported),
@@ -62,7 +83,7 @@ pub unsafe extern "C" fn lfc_compile_site(folder: *const c_char, page: *const c_
             page: RefCell::new(compiled),
             root,
             size: (width, height),
-            states: OnceCell::new(),
+            states,
         })
     });
     match result {
@@ -90,7 +111,8 @@ pub const LFC_STATES: u32 = 4;
 pub const LFC_MEDIA: u32 = 5;
 
 /// One of the page's byte strings (`LFC_NODES`: the NODE section body; `LFC_STATES`, `LFC_MEDIA`: the STAT and MDIA
-/// section bodies, made when one of them is first read, which may take seconds on a large page with media queries;
+/// section bodies, made with the page, which may take seconds on a large page with media queries (a state or a width
+/// refused makes the page not compiled: M-1-bis);
 /// the reports: UTF-8 lines joined by `\n`), valid until the page is freed; its length in `length`. NULL for an
 /// unknown kind.
 ///
@@ -113,6 +135,11 @@ pub unsafe extern "C" fn lfc_page_bytes(page: *const LfcPage, kind: u32, length:
                 let Some(root) = page.root else { return (Vec::new(), Vec::new()) };
                 let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let s = state_sections(&mut page.page.borrow_mut(), root, page.size.0, page.size.1);
+                    // A state or a width giving an element past the core's depth what flattening would lose: none of
+                    // them (the page stays as it was accepted at rest; the C# bundle is refused).
+                    if s.refusal.is_some() {
+                        return (crate::states::StateSections::default().stat(), crate::states::StateSections::default().mdia());
+                    }
                     (s.stat(), s.mdia())
                 }));
                 made.unwrap_or_default()

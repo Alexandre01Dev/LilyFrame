@@ -1231,7 +1231,11 @@ impl Scripts {
                 }
                 self.remap_canvases(view);
             }
-            Err(e) => eprintln!("scripts: {e}"),
+            // Not shown as the image before it (the audit's counter-check of 2026-11-25, M-1): shown no more, and why.
+            Err(e) => {
+                eprintln!("scripts: {e}");
+                view.page.refuse(e);
+            }
         }
     }
 
@@ -1304,7 +1308,12 @@ impl Scripts {
     /// The records of a batch applied (`apply_records`), then what the page's scripts did to its text controls shown in
     /// the view's fields: a value set (typed in the page's DOM, or set by a script), a selection moved.
     fn apply(&mut self, view: &mut View, records: &str) {
-        let Some(list) = json::parse(records) else { return };
+        // Records the reader refuses (nested past json::MAX_DEPTH: a subtree a script nested over a thousand deep) are not
+        // applied, and said so as a script error (audit of 2026-11-25, N4).
+        let Some(list) = json::parse(records) else {
+            eprintln!("console.error: the page's changes were not applied: nested deeper than {} levels, or not JSON.", json::MAX_DEPTH);
+            return;
+        };
         let mut fields: Vec<(i32, Option<String>, Option<(usize, usize)>)> = Vec::new();
         for m in list.array() {
             let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);

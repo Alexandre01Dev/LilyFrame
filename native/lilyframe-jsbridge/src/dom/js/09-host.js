@@ -681,8 +681,14 @@
     return N.ns(e) === 2 ? SVG_NS : N.ns(e) === 3 ? MATHML_NS : HTML_NS;
   };
   // Puts the model's children into parent one by one, running each classic script as it is put in.
-  function buildChildren(model, parent, ns, later) {
-    for (const c of model.c || []) {
+  // In tree order from a stack of the lists being built, not a call a level: a page 500 levels deep took 500 frames of
+  // the scripts' stack before any of them ran (the audit's counter-check of 2026-11-25, C-1).
+  function buildChildren(model, root, rootNs, later) {
+    const lists = [[model.c || [], 0, root, rootNs]];
+    while (lists.length) {
+      const top = lists[lists.length - 1];
+      if (top[1] >= top[0].length) { lists.pop(); continue; }
+      const c = top[0][top[1]++], parent = top[2], ns = top[3];
       if (c.t === '#comment') continue;
       const id = buildNode(c, ns);
       N.setRecording(false);
@@ -712,13 +718,10 @@
         continue;
       }
       if (N.ns(id) === 1 && N.string(id, 0) === 'template') {
-        const content = N.templateContent(id);
-        buildChildren(c, content, HTML_NS, later);
+        lists.push([c.c || [], 0, N.templateContent(id), HTML_NS]);
         continue;
       }
-      buildChildren(c, id, childNs(id, N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS), later);
-      const s = ceStates.get(id);
-      if (s && s.state === 'custom' && s.definition.callbacks.connectedCallback) { /* connected when it was put in */ }
+      lists.push([c.c || [], 0, id, childNs(id, N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS)]);
     }
   }
   // The page as HTML source: the native parser builds it apart, then each node moves in as a parser would put it in

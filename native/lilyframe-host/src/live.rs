@@ -47,6 +47,9 @@ impl std::fmt::Debug for LiveStates {
 pub enum Restyled {
     Records(Vec<(usize, Vec<u8>)>),
     Tree(TreeChange),
+    /// Not shown: it gives an element past the core's depth what flattening would lose (the audit's counter-check of
+    /// 2026-11-25, M-1); the page is then shown no more (`Page::refusal`).
+    Refused(String),
 }
 
 impl LiveStates {
@@ -60,10 +63,18 @@ impl LiveStates {
     /// What a restyle did (`restructured`: the compilation's count of restructurings before it): the records of the
     /// nodes it patched, or the tree it made when it added or took out boxes.
     fn restyled(&mut self, restructured: u32, patched: HashSet<NodeId>) -> Restyled {
+        // With what flattening puts beside a patched node past the core's depth (a state hiding it hides them).
+        let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, &patched);
+        if let Some(why) = refused {
+            return Restyled::Refused(why);
+        }
         if self.page.restructured() == restructured {
             return Restyled::Records(self.records(patched));
         }
-        Restyled::Tree(self.retree(None, &patched).unwrap_or_else(|_| TreeChange::default()))
+        match self.retree(None, &patched) {
+            Ok(change) => Restyled::Tree(change),
+            Err(why) => Restyled::Refused(why.to_string()),
+        }
     }
 
     /// The records of the nodes a change patched, by their place.
@@ -174,10 +185,25 @@ impl LiveStates {
             ),
         };
         let order = self.page.tree.descendants_and_self(top);
+        // With what flattening puts beside a patched node past the core's depth (a script's class hiding it hides them).
+        let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, patched);
+        if refused.is_some() {
+            return Err("the page nests deeper than the core lays out under an element whose effect flattening would lose");
+        }
+        let patched = &patched;
         let index: HashMap<NodeId, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
         let was: Vec<Option<usize>> = order.iter().map(|n| old_index.get(n).map(|&p| p as usize)).collect();
-        let parents: Vec<Option<usize>> =
-            order.iter().map(|&n| self.page.tree[n].parent.and_then(|p| index.get(&p)).map(|&i| i as usize)).collect();
+        // No deeper than the core lays out: the places the bundle's NODE section gives (record::core_parents), not the
+        // compiled tree's, past the core's depth (audit of 2026-11-25, D2 and N4: a script's subtree 723 deep was refused).
+        let (parents, refused) = lilyframe_compiler::record::core_tree(&self.page.tree, &order, &index);
+        // One it could not (N6): compiled again, which says why.
+        if refused.is_some() {
+            return Err("the page nests deeper than the core lays out under an element whose effect flattening would lose");
+        }
+        let parents: Vec<Option<usize>> = parents
+            .into_iter()
+            .map(|p| usize::try_from(p).ok())
+            .collect();
         // The records of the new nodes, of the kept ones whose content changed, and of those naming other nodes by their
         // place (a field's text leaf, a counter's label), which may have moved.
         let mut records = HashMap::new();
@@ -520,6 +546,10 @@ impl LiveSite {
         let Some(root) = viewport_root_in(&mut page, canvas, no_scrolling) else {
             return Err(format!("the page is not compiled: {}", page.unsupported.join("; ")));
         };
+        // A tree the core could not be handed flattened (audit of 2026-11-25, N6): the page is not shown, and why.
+        if let Some(why) = lilyframe_compiler::record::core_refusal(&page.tree, root) {
+            return Err(why);
+        }
         let section = node_section(&page.tree, root);
         let nodes = read_nodes(&section);
         let order = page.tree.descendants_and_self(root);
@@ -726,8 +756,12 @@ impl LiveSite {
                 if let Some(from) = self.dom[node].parent {
                     self.changes.parents.insert(from);
                 }
-                self.dom.insert_before(parent, node, before);
+                // No deeper than the parser nests: past it, beside the deepest (audit of 2026-11-25, N4).
+                lilyframe_compiler::html::insert_capped(&mut self.dom, parent, node, before);
                 self.changes.parents.insert(parent);
+                if let Some(placed) = self.dom[node].parent {
+                    self.changes.parents.insert(placed);
+                }
                 self.changes.sheets |= self.holds_sheet(node);
                 true
             }
