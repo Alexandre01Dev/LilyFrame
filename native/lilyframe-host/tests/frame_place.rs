@@ -53,7 +53,13 @@ const PAGE: &str = r#"<!doctype html><html><head><style>
 <div style="position: absolute; left: 600px; top: 0; transform: translate(10px, 20px) scale(0.5)"><iframe id="moved" src="child.html" style="display: block; width: 100px; height: 100px; border: 0"></iframe></div>
 <div style="position: absolute; left: 600px; top: 100px; transform: translate(10px, 20px) rotate(90deg)"><iframe id="turned" src="child.html" style="display: block; width: 100px; height: 50px; border: 0"></iframe></div>
 <div style="position: absolute; left: 600px; top: 200px; width: 150px; height: 50px; overflow: hidden"><div style="margin-top: 100px; height: 100px; overflow: hidden"><iframe id="hidden" src="child.html" style="display: block; width: 100px; height: 100px; border: 0"></iframe></div></div>
+<iframe id="boxed" sandbox="allow-scripts" src="outer.html" style="position: absolute; left: 600px; top: 300px; width: 150px; height: 120px; border: 0"></iframe>
+<iframe id="farboxed" sandbox src="child.html" style="position: absolute; left: 0; top: 2400px; width: 300px; height: 150px; border: 0"></iframe>
+<iframe id="open" src="outer.html" style="position: absolute; left: 0; top: 100px; width: 150px; height: 120px; border: 0"></iframe>
 </body></html>"#;
+
+/// A page with an iframe of its own (in a frame, its page is opened from a bundle, whose attributes the host cannot read).
+const OUTER: &str = r#"<!doctype html><html><body style="margin: 0"><iframe id="inner" src="child.html" style="display: block; width: 100px; height: 80px; border: 0"></iframe></body></html>"#;
 
 const CHILD: &str = r#"<!doctype html><html><body style="margin: 0"><div style="height: 1200px; background: #9cf"></div></body></html>"#;
 
@@ -69,6 +75,7 @@ fn node(view: &View, id: &str) -> usize {
 /// The frame's place, as [origin x, y, visible left, top, right, bottom] (None: out of sight).
 fn place(view: &View, f: usize) -> (f32, f32, Option<(f32, f32, f32, f32)>) {
     let frame = view.iframe_view(f).unwrap_or_else(|| panic!("no view for the frame: {:?}", view.iframe_error(f)));
+    assert!(!frame.frame_withheld, "a frame without sandbox is told its place");
     let p: FramePlace = frame.frame_place.expect("the frame placed");
     assert_eq!(p.top, Rect::new(0.0, 0.0, 800.0, 450.0), "the top page's viewport");
     (p.origin.0, p.origin.1, p.visible.map(|v| (v.x, v.y, v.right(), v.bottom())))
@@ -83,6 +90,7 @@ fn an_iframes_page_is_placed_where_the_top_page_shows_it() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("index.html"), PAGE).unwrap();
     std::fs::write(dir.join("child.html"), CHILD).unwrap();
+    std::fs::write(dir.join("outer.html"), OUTER).unwrap();
     let folder = dir.to_string_lossy().into_owned();
     let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 450.0, None).unwrap();
     let view = &mut opened.view;
@@ -93,6 +101,23 @@ fn an_iframes_page_is_placed_where_the_top_page_shows_it() {
     // its scripts first run, nothing of it showing; its own viewport never taken for the top one.
     assert_eq!(place(view, node(view, "far")), (0.0, 2000.0, None));
     draw(view);
+    // A `sandbox` iframe (with allow-scripts, without allow-same-origin: an opaque origin), drawn or far below: told
+    // nothing of the page around it, no place, nor the top viewport. Nor are the frames within it (here its page's own
+    // iframe, which has no sandbox).
+    for id in ["boxed", "farboxed"] {
+        let frame = view.iframe_view(node(view, id)).unwrap_or_else(|| panic!("no view for #{id}"));
+        assert!(frame.frame_withheld && frame.frame_place.is_none(), "#{id}: {:?}", frame.frame_place);
+    }
+    let inner_of = |view: &View, outer: &str| {
+        let outer = view.iframe_view(node(view, outer)).unwrap_or_else(|| panic!("no view for #{outer}"));
+        let inner = outer.page.nodes.iter().position(|n| n.name.as_deref() == Some("inner")).expect("#inner");
+        let inner = outer.iframe_view(inner).unwrap_or_else(|| panic!("no view for #inner: {:?}", outer.iframe_error(inner)));
+        (inner.frame_withheld, inner.frame_place.is_none())
+    };
+    assert_eq!(inner_of(view, "boxed"), (true, true));
+    // The same page in a frame without sandbox: placed, and its own iframe too.
+    assert_eq!(place(view, node(view, "open")), (0.0, 100.0, Some((0.0, 100.0, 150.0, 220.0))));
+    assert_eq!(inner_of(view, "open"), (false, false));
     let (b, f) = (node(view, "box"), node(view, "f"));
     assert!(view.frame_place.is_none(), "the top page is no frame's");
     // One in a box translated and scaled about its centre: where they put it (its page drawn at half its size there).
@@ -136,7 +161,27 @@ fn an_iframes_page_is_placed_where_the_top_page_shows_it() {
     scripts.call_function(&mut world, frame_view, "host.frame", "");
     frame_view.frame_place = None;
     scripts.call_function(&mut world, frame_view, "host.frame", "");
-    assert_eq!(world.answers, ["[55,135,55,150,455,350,800,450]", "[55,900,0,0,-1,-1,800,450]", ""]);
+    // Told nothing (a `sandbox` iframe's page): `[]`, whatever place it would have.
+    frame_view.frame_withheld = true;
+    frame_view.frame_place = Some(FramePlace { origin: (55.0, 135.0), visible: None, top: Rect::new(0.0, 0.0, 800.0, 450.0) });
+    scripts.call_function(&mut world, frame_view, "host.frame", "");
+    assert_eq!(world.answers, ["[55,135,55,150,455,350,800,450]", "[55,900,0,0,-1,-1,800,450]", "", "[]"]);
+
+    // The same page from a bundle file, whose iframe records do not say `sandbox` yet: every frame told nothing (closed
+    // until the record says it).
+    let mut site = lilyframe_host::live::LiveSite::open(&folder, "index.html", 800.0, 450.0).unwrap();
+    let mut bundle = site.compile().unwrap();
+    assert!(bundle.sandboxed.as_ref().is_some_and(|s| s.len() == 2), "compiled here: #boxed and #farboxed");
+    bundle.sandboxed = None;
+    let mut from_file = lilyframe_host::open_bundle(bundle, None).unwrap();
+    let view = &mut from_file.view;
+    view.frame_site = Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder.clone() });
+    draw(view);
+    draw(view);
+    for id in ["f", "open", "boxed"] {
+        let frame = view.iframe_view(node(view, id)).unwrap_or_else(|| panic!("no view for #{id}"));
+        assert!(frame.frame_withheld && frame.frame_place.is_none(), "#{id} from a bundle file");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

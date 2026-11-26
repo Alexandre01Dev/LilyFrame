@@ -1426,6 +1426,23 @@ fn an_iframes_implicit_root_is_the_top_pages_viewport_seen_through_the_frame() {
         w.call("__lily_pump", &(180 + 40 * k).to_string());
         w.eval("log.length = 0");
     }
+    // A frame told nothing of the page around it (`[]`: a `sandbox` iframe, an opaque origin): its own viewport, no root
+    // bounds, and its observers' margins not applied, root or scroll (Chromium honours no margin where it reports no root
+    // bounds). Nothing of the top page's geometry reaches it. #in (220 to 270) is 20 px below #box's scrollport (100 to
+    // 200): a scroll margin of 30 px would show 10 px of it.
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 100.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: None });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 220.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: None });
+    w.host.raw_frame = Some("[]".to_string());
+    w.call("__lily_relaid", "");
+    w.call("__lily_pump", "300");
+    assert_eq!(
+        w.eval("log.splice(0).join('\\n')"),
+        "io s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root null\n\
+         margin s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root null"
+    );
+    w.eval("var inSeen = []; new IntersectionObserver((es) => { for (const e of es) inSeen.push([e.isIntersecting, e.intersectionRatio, String(e.rootBounds)].join(' ')); }, { scrollMargin: '30px' }).observe(document.getElementById('in'));");
+    w.call("__lily_pump", "320");
+    assert_eq!(w.eval("inSeen.join('|')"), "false 0 null");
 }
 
 #[test]

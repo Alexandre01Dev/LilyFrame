@@ -52,6 +52,9 @@ pub(crate) struct Frame {
     pub content: Rect,
     /// Where it was last placed in the top page (its view's, given to a view made later too).
     pub place: Option<crate::view::FramePlace>,
+    /// Whether its iframe has a `sandbox` attribute (read when it is first seen, as a browser takes its sandbox at
+    /// navigation); None when the host cannot tell: told nothing of the page around, as a sandboxed one.
+    pub sandboxed: Option<bool>,
     scripts: Option<FrameScripts>,
     /// Its page's share of the MathML assembly glyphs of the page around (security audit R1): its key, given back
     /// when the frame goes.
@@ -67,8 +70,8 @@ impl Drop for Frame {
 }
 
 impl Frame {
-    pub(crate) fn new(iframe: Iframe) -> Frame {
-        Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), place: None, scripts: None, budget: None }
+    pub(crate) fn new(iframe: Iframe, sandboxed: Option<bool>) -> Frame {
+        Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), place: None, sandboxed, scripts: None, budget: None }
     }
 
     /// Its scripts' turn: the timers due by now, what they changed applied (the page compiled again when it must be).
@@ -126,7 +129,7 @@ impl View {
         let mut f = match self.iframes.remove(&n) {
             Some(f) => f,
             None => match self.page.nodes[n].iframe.as_deref() {
-                Some(iframe) => Frame::new(iframe.clone()),
+                Some(iframe) => Frame::new(iframe.clone(), self.page.iframe_sandboxed(n)),
                 None => return,
             },
         };
@@ -151,10 +154,12 @@ impl View {
             visible: clip.and_then(|clip| meet(shown, clip)).filter(|_| content.w > 0.0 && content.h > 0.0),
             top,
         };
+        // (None for one told nothing of the page around it: `withholds`.)
+        let place = (!self.withholds(&f)).then_some(place);
         if let Some(v) = f.view.as_mut() {
-            v.frame_place = Some(place);
+            v.frame_place = place;
         }
-        f.place = Some(place);
+        f.place = place;
         // Out of the view (scrolled away), or empty: not drawn.
         let seen = content.intersect(&self.bounds);
         if content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0 {
@@ -218,6 +223,13 @@ impl View {
 
     /// The frame's page compiled for its content box and a view made for it (laid out when it is drawn), its scripts
     /// run when it has any and may run them.
+    /// Whether frame `f` of this page is told nothing of the page around it (no place; its scripts' `frame` is `[]`): it
+    /// has a `sandbox` attribute, or the host cannot tell (a page from a bundle: closed until the iframe's record says
+    /// it), or this page is itself told nothing. An opaque origin learns nothing of the page that embeds it.
+    pub(crate) fn withholds(&self, f: &Frame) -> bool {
+        self.frame_withheld || f.sandboxed != Some(false)
+    }
+
     pub(crate) fn start_frame(&self, f: &mut Frame) {
         f.started = true;
         f.view = None;
@@ -255,6 +267,7 @@ impl View {
                 let mut view = opened.view;
                 view.nested = true;
                 view.frame_place = f.place;
+                view.frame_withheld = self.withholds(f);
                 // Its shadows' textures are given back by this page's frame, never in the middle of one.
                 view.shadow_textures.share_returns(&self.shadow_textures);
                 view.doc.fonts.share_loaded(&self.doc.fonts);
@@ -314,17 +327,18 @@ impl View {
                     if iframe.lazy && distance > LAZY_DISTANCE {
                         continue;
                     }
-                    Frame::new(iframe.clone())
+                    Frame::new(iframe.clone(), self.page.iframe_sandboxed(n))
                 }
             };
             f.content = content;
             // Not drawn: nothing of it shows in the top page (its observers with the implicit root see nothing), its own
-            // viewport not taken for the top one's.
+            // viewport not taken for the top one's; none for one told nothing (`withholds`).
             let place = crate::view::FramePlace { origin: (content.x, content.y), visible: None, top: self.frame_place.map_or(self.screen_bounds, |p| p.top) };
+            let place = (!self.withholds(&f)).then_some(place);
             if let Some(v) = f.view.as_mut() {
-                v.frame_place = Some(place);
+                v.frame_place = place;
             }
-            f.place = Some(place);
+            f.place = place;
             if !f.started {
                 self.start_frame(&mut f);
             }

@@ -291,7 +291,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // Where this page is shown when it is an iframe's (its view's `frame_place`, which the view around it sets):
             // [its viewport's origin x, y, the part of it left visible: left, top, right, bottom (right before left:
             // none), the top viewport's width, height], all in the top page's viewport; nothing for the top page. Its
-            // observers with the implicit root see the top page's viewport through it, as Edge 158's do.
+            // observers with the implicit root see the top page's viewport through it, as Edge 158's do. `[]` for a page
+            // told nothing of the page around it (`View::frame_withheld`: a `sandbox` iframe's): no place, no size.
+            if view.frame_withheld {
+                return Some("[]".into());
+            }
             let p = view.frame_place?;
             let (tx, ty) = (p.top.x, p.top.y);
             let (l, t, r, b) = p.visible.map_or((0.0, 0.0, -1.0, -1.0), |v| (v.x - tx, v.y - ty, v.right() - tx, v.bottom() - ty));

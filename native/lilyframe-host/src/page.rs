@@ -1207,6 +1207,8 @@ pub struct Page {
     live: Option<crate::live::LiveStates>,
     /// A live page's new tree, when its last restyle added or took out boxes (`take_tree_change`, `View::rebase`).
     tree_change: Option<crate::live::TreeChange>,
+    /// Its iframes with a `sandbox` attribute, by node (the bundle's `sandboxed`); None when that is not known.
+    sandboxed: Option<std::collections::HashSet<usize>>,
 }
 
 /// What a change of states did to one node.
@@ -1311,6 +1313,7 @@ impl Page {
             has_states: bundle.meta.get("states").is_some_and(|v| v == "1"),
             live: None,
             tree_change: None,
+            sandboxed: bundle.sandboxed.clone(),
         })
     }
 
@@ -1322,6 +1325,12 @@ impl Page {
         }
         self.live = live;
         self
+    }
+
+    /// Whether node `n` (an iframe) has a `sandbox` attribute, as its compilation in the process found it; None for a
+    /// page from a bundle file, which does not say it (until the iframe's record does).
+    pub fn iframe_sandboxed(&self, n: usize) -> Option<bool> {
+        Some(self.sandboxed.as_ref()?.contains(&n))
     }
 
     /// Whether the page's states come from its compilation (it then follows the window's size itself).

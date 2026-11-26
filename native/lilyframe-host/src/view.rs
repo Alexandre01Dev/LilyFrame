@@ -382,6 +382,10 @@ pub struct View {
     /// observers with the implicit root see the top page's viewport through it (`Scripts`' `frame`); None for the top
     /// page.
     pub frame_place: Option<FramePlace>,
+    /// An iframe's page told nothing of the page around it (its scripts' `frame` is `[]`, no place): an iframe with a
+    /// `sandbox` attribute, one whose host cannot read its attributes (a page opened from a bundle), and every iframe
+    /// within such a one. An opaque origin learns nothing of the page that embeds it.
+    pub frame_withheld: bool,
     /// `bounds` on screen, where the draw list puts them as this frame starts (through the transformations around this
     /// view, not its elements' own): what its iframes' places are measured in.
     pub(crate) screen_bounds: Rect,
@@ -758,6 +762,7 @@ impl View {
             ctrl: false,
             cursor: CursorShape::Default,
             frame_place: None,
+            frame_withheld: false,
             screen_bounds: Rect::default(),
             frames: 0,
             wake: None,

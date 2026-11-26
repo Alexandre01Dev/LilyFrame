@@ -163,6 +163,9 @@ pub struct Bundle {
     pub dom: Option<crate::scripts::Dom>,
     /// A page compiled in the process: its compilation, for its states (it has no STAT or MDIA section).
     pub live: Option<crate::live::LiveStates>,
+    /// A page compiled in the process: its iframes with a `sandbox` attribute, by their node's place. None for a bundle
+    /// read from a file, whose iframe records do not say it yet (its frames are then told nothing of the page around).
+    pub sandboxed: Option<std::collections::HashSet<usize>>,
 }
 
 impl Bundle {
