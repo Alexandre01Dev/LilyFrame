@@ -1757,6 +1757,14 @@ impl View {
         self.states_hover = self.states_hover.and_then(place);
         self.editing = self.editing.and_then(place);
         self.refocus = self.refocus.and_then(|(n, v)| place(n).map(|p| (p, v)));
+        // A page compiled again that has not drawn a frame yet (`adopt`): what it still has to carry on from the page it
+        // replaced (`adopted`, with its next frame) is by its nodes, which move here too. A node taken out carries
+        // nothing on. (Left by its old places, it was read past the end of the new nodes: a page compiled again, then
+        // changed in place by its scripts before its first frame, VS Code opening an extension's page.)
+        if let Some(adoption) = self.adoption.as_mut() {
+            adoption.before = std::mem::take(&mut adoption.before).into_iter().filter_map(|(n, o)| place(n).map(|p| (p, o))).collect();
+            adoption.was = std::mem::take(&mut adoption.was).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        }
         // The page's iframes still showing the same page go on in their new places.
         let frames = self.take_frames();
         if !frames.is_empty() {
@@ -1788,6 +1796,10 @@ impl View {
         nodes.sort_unstable();
         for n in nodes {
             let Some((values, opacity)) = drawn.get(&n) else { continue };
+            // (A node the page no longer has moves over nothing.)
+            if n >= self.page.nodes.len() {
+                continue;
+            }
             if self.page.nodes[n].text.is_some() {
                 self.intercept_text(now, n, values);
                 continue;
