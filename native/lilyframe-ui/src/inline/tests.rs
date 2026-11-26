@@ -376,6 +376,38 @@ fn a_line_past_the_character_limit_is_resolved_word_by_word() {
     }
 }
 
+/// An inline box closed at the very start of a reordered line keeps its end edge, and so does a box around it closed
+/// right after (the place before a line's first piece exists: the audit's `<span>…<br></span>…`, where the span's end
+/// edge opens the second line). Empty boxes one in the other are given outer first, then closed inner first.
+#[test]
+fn a_box_closed_at_a_reordered_lines_start_keeps_its_end_edge() {
+    assert_eq!(CHARACTER_UNITS, 16_384);
+    // <outer><span>אb<br></span></outer>cאd
+    let mut tree = Tree::new();
+    let outer = tree.add(0, Node::Boxed(0.0, 3.0));
+    let span = tree.add(outer, Node::Boxed(0.0, 2.0));
+    tree.add(span, Node::Text("אb", STYLE));
+    tree.add(span, Node::Break);
+    tree.add(0, Node::Text("cאd", STYLE));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.lines.len(), 2);
+    let second = collect.lines[1].2;
+    let closes: Vec<(u32, f64)> =
+        collect.edges.iter().filter(|edge| !edge.1 && edge.3 == second).map(|edge| (edge.0, edge.2)).collect();
+    // The span's end edge (2 wide) at the line's start, then the outer box's (3 wide); the text after both.
+    assert_eq!(closes, [(span, 0.0), (outer, 2.0)]);
+    let after: Vec<f64> = collect.words.iter().filter(|word| word.3 == second).map(|word| word.2).collect();
+    assert_eq!(after.iter().copied().fold(f64::INFINITY, f64::min), 5.0);
+    // <a><b></b></a> then a Hebrew word: one opening and one closing edge each, a outside b.
+    let mut tree = Tree::new();
+    let a = tree.add(0, Node::Boxed(1.0, 1.0));
+    let b = tree.add(a, Node::Boxed(1.0, 1.0));
+    tree.add(0, Node::Text("אb c", STYLE));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    let edges: Vec<(u32, bool)> = collect.edges.iter().map(|edge| (edge.0, edge.1)).collect();
+    assert_eq!(edges, [(a, true), (b, true), (b, false), (a, false)]);
+}
+
 /// The least and greatest of a range of values, as the walk of the range gives them.
 #[test]
 fn extremes_over_ranges_are_the_ranges_least_and_greatest() {

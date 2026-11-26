@@ -380,8 +380,8 @@ fn mirrored(c: char) -> char {
 #[derive(Clone, Copy, Debug)]
 struct Unit {
     piece: Option<usize>,
-    /// Where it is in the line's logical order: `2 i` for the held piece `i`, `2 i - 1` between the pieces `i - 1` and
-    /// `i`, `2 n` at the end of a line of `n` pieces.
+    /// Where it is in the line's logical order: `2 i + 1` for the held piece `i`, `2 i` before it (between the pieces
+    /// `i - 1` and `i`; 0 before the first), `2 n` at the end of a line of `n` pieces.
     at: usize,
     /// How far the line breaker advanced over it.
     width: f64,
@@ -422,6 +422,8 @@ struct BidiSink<'a> {
     embedding: &'a dyn Fn(u32) -> Option<(crate::text::UnicodeBidi, bool)>,
     /// How wide a part of a text node's word is set alone (a run of one level of a word the bidi algorithm cuts).
     measure: &'a dyn Fn(u32, &str) -> f64,
+    /// The line's pieces could not be held (no memory): they are given as they come until the line ends.
+    passing: bool,
 }
 
 /// The most characters of a line's words resolved one by one (`BidiSink`): past it the line's words are units again,
@@ -486,6 +488,25 @@ impl Extremes {
 }
 
 impl BidiSink<'_> {
+    /// Holds a piece of the line. Without the memory for it, what is held is given as it was laid out, and the rest of
+    /// the line as it comes (`passing`).
+    fn hold(&mut self, piece: Held) {
+        if self.passing || self.held.try_reserve(1).is_err() {
+            return self.pass(|inner| give_to(inner, &piece));
+        }
+        self.held.push(piece);
+    }
+
+    /// Gives what is held as it was laid out, then what `give` gives, and the rest of the line unreordered.
+    fn pass(&mut self, give: impl FnOnce(&mut dyn Sink)) {
+        let held = std::mem::take(&mut self.held);
+        for piece in &held {
+            self.give(piece);
+        }
+        self.passing = true;
+        give(&mut *self.inner);
+    }
+
     /// Gives the line held, reordered; as it was laid out when the memory to reorder it is not there.
     fn flush(&mut self) {
         let held = std::mem::take(&mut self.held);
@@ -551,7 +572,7 @@ impl BidiSink<'_> {
                     let class = over.unwrap_or(Class::N);
                     units.push(Unit {
                         piece: None,
-                        at: 2 * index - 1,
+                        at: 2 * index,
                         width: gap,
                         class,
                         level,
@@ -589,7 +610,7 @@ impl BidiSink<'_> {
                     for (at, c) in text.char_indices() {
                         units.push(Unit {
                             piece: Some(index),
-                            at: 2 * index,
+                            at: 2 * index + 1,
                             width: if at == last { width } else { 0.0 },
                             class: over.unwrap_or_else(|| bidi::char_class(c)),
                             level,
@@ -612,26 +633,20 @@ impl BidiSink<'_> {
                 _ => continue,
             };
             let isolates = self.embeddings.isolates();
-            units.push(Unit { piece: Some(index), at: 2 * index, width, class, level, empty: false, range: None, isolates });
+            units.push(Unit { piece: Some(index), at: 2 * index + 1, width, class, level, empty: false, range: None, isolates });
         }
         // Each box with nothing on the line holds an empty unit, before its end edge (or at the line's end); inner
         // boxes first, as an outer box holds what they hold.
-        // A box holds nothing when no unit is between its edges and no other box's edge is either (a box inside it
-        // has units, or an empty unit of its own, which the outer one holds too): the units are in the order of their
-        // places and the edges counted along the line, so no box walks the units.
-        let mut edges_before: Vec<usize> = with_room(held.len() + 1)?;
-        edges_before.push(0);
-        for piece in held {
-            let edge = usize::from(matches!(piece, Held::Open { .. } | Held::Close { .. }));
-            edges_before.push(edges_before[edges_before.len() - 1] + edge);
-        }
+        // A box holds nothing when no unit is between its edges (the units are in the order of their places: a range
+        // found by bisection, no box walks them). An empty box around another empty one gets its own empty unit too,
+        // next to the inner one's: the edges come out in the same order at the same places.
         let placed = units.len();
         for line_box in &boxes {
-            let from = line_box.open.map_or(0, |open| units[..placed].partition_point(|unit| unit.at <= 2 * open));
-            let to = line_box.close.map_or(placed, |close| units[..placed].partition_point(|unit| unit.at < 2 * close));
-            let inside = edges_before[line_box.close.unwrap_or(held.len())] - edges_before[line_box.open.map_or(0, |open| open + 1)];
-            if from >= to && inside == 0 {
-                let at = line_box.close.map_or(2 * held.len(), |close| 2 * close - 1);
+            let from = line_box.open.map_or(0, |open| units[..placed].partition_point(|unit| unit.at <= 2 * open + 1));
+            let to = line_box.close.map_or(placed, |close| units[..placed].partition_point(|unit| unit.at < 2 * close + 1));
+            if from >= to {
+                // Before its end edge, which may be the line's first piece (a box closed at a line's start: place 0).
+                let at = line_box.close.map_or(2 * held.len(), |close| 2 * close);
                 units.push(Unit {
                     piece: None,
                     at,
@@ -780,8 +795,8 @@ impl BidiSink<'_> {
         let mut first: Vec<usize> = with_room(boxes.len())?;
         let mut last: Vec<usize> = with_room(boxes.len())?;
         for line_box in &boxes {
-            let from = line_box.open.map_or(0, |open| units.partition_point(|unit| unit.at <= 2 * open));
-            let to = line_box.close.map_or(units.len(), |close| units.partition_point(|unit| unit.at < 2 * close));
+            let from = line_box.open.map_or(0, |open| units.partition_point(|unit| unit.at <= 2 * open + 1));
+            let to = line_box.close.map_or(units.len(), |close| units.partition_point(|unit| unit.at < 2 * close + 1));
             let (low, high) = if from < to { extremes.over(from, to) } else { (usize::MAX, 0) };
             first.push(low);
             last.push(high);
@@ -863,19 +878,31 @@ impl BidiSink<'_> {
 
     /// Gives a piece to `inner` where the line breaker put it.
     fn give(&mut self, piece: &Held) {
+        give_to(self.inner, piece);
+    }
+}
+
+/// Gives a piece to `inner` where the line breaker put it.
+fn give_to(inner: &mut dyn Sink, piece: &Held) {
+    {
         match *piece {
-            Held::Word { node, ref text, x, width, baseline } => self.inner.word(node, text, x, width, baseline),
-            Held::Atomic { node, x, top, width } => self.inner.atomic_sized(node, x, top, width),
-            Held::Open { node, x, baseline, width } => self.inner.open_sized(node, x, baseline, width),
-            Held::Close { node, x, baseline, width } => self.inner.close_sized(node, x, baseline, width),
-            Held::Break { node, x, baseline } => self.inner.line_break(node, x, baseline),
+            Held::Word { node, ref text, x, width, baseline } => inner.word(node, text, x, width, baseline),
+            Held::Atomic { node, x, top, width } => inner.atomic_sized(node, x, top, width),
+            Held::Open { node, x, baseline, width } => inner.open_sized(node, x, baseline, width),
+            Held::Close { node, x, baseline, width } => inner.close_sized(node, x, baseline, width),
+            Held::Break { node, x, baseline } => inner.line_break(node, x, baseline),
         }
     }
 }
 
 impl Sink for BidiSink<'_> {
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
-        self.held.push(Held::Word { node, text: text.to_owned(), x, width, baseline });
+        let mut held = String::new();
+        if held.try_reserve_exact(text.len()).is_err() {
+            return self.pass(|inner| inner.word(node, text, x, width, baseline));
+        }
+        held.push_str(text);
+        self.hold(Held::Word { node, text: held, x, width, baseline });
     }
 
     fn atomic(&mut self, node: u32, x: f64, top: f64) {
@@ -883,7 +910,7 @@ impl Sink for BidiSink<'_> {
     }
 
     fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
-        self.held.push(Held::Atomic { node, x, top, width });
+        self.hold(Held::Atomic { node, x, top, width });
     }
 
     fn block(&mut self, node: u32, x: f64, top: f64) {
@@ -898,7 +925,7 @@ impl Sink for BidiSink<'_> {
     }
 
     fn open_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
-        self.held.push(Held::Open { node, x, baseline, width });
+        self.hold(Held::Open { node, x, baseline, width });
     }
 
     fn close(&mut self, node: u32, x: f64, baseline: f64) {
@@ -906,15 +933,16 @@ impl Sink for BidiSink<'_> {
     }
 
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
-        self.held.push(Held::Close { node, x, baseline, width });
+        self.hold(Held::Close { node, x, baseline, width });
     }
 
     fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
-        self.held.push(Held::Break { node, x, baseline });
+        self.hold(Held::Break { node, x, baseline });
     }
 
     fn line(&mut self, top: f64, height: f64, baseline: f64) {
         self.flush();
+        self.passing = false;
         self.inner.line(top, height, baseline);
     }
 }
@@ -2255,6 +2283,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 held: Vec::new(),
                 embeddings: crate::bidi::Embeddings::default(),
                 embedding: &|node| self.source.embedding(node),
+                passing: false,
                 measure: &|node, part| match self.source.item(node) {
                     Item::Text { font, style, .. } => text::word_width(font, style, part),
                     _ => 0.0,
