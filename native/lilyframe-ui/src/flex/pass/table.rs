@@ -2328,7 +2328,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let (first, last) = (self.ws.table_rows[first], self.ws.table_rows[last]);
                 (first.y, last.y + last.height)
             }
-            _ => (0.0, 0.0),
+            // A group without rows is where the next rows would start, without the spacing before them (as Blink,
+            // table_layout_algorithm.cc @158.0.8127.100: "There were no children inside. Omit the border-spacing"):
+            // below the rows before it, else at the grid's top.
+            _ => {
+                let before = entry.first_row as usize;
+                let top = if before > grid.rows {
+                    let above = self.ws.table_rows[before - 1];
+                    above.y + above.height
+                } else if grid.row_count > 0 {
+                    let spacing = match (grid.collapsed, self.source.parent(entry.node)) {
+                        (None, Some(table)) => self.style(table).table.spacing_y,
+                        _ => 0.0,
+                    };
+                    self.ws.table_rows[grid.rows].y - spacing
+                } else {
+                    0.0
+                };
+                (top, top)
+            }
         };
         let (child_base, child_count) = self.push_children(entry.node)?;
         let base = self.ws.results.len();

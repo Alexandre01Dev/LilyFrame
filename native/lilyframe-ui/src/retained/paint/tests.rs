@@ -3044,6 +3044,26 @@ fn a_collapsing_table_is_sized_without_its_padding() {
     assert_eq!((at(cells[0]).0, at(cells[0]).1), (3.0, 3.0));
 }
 
+/// A row group without rows is where the next rows would start, without the spacing before them (Edge 158, WPT CSS2
+/// `border-collapse-005`): at the grid's top before the first rows, below the rows before it after them.
+#[test]
+fn an_empty_row_group_is_where_the_next_would_start() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let before = tables.part(table, Display::TableRowGroup);
+    let body = tables.part(table, Display::TableRowGroup);
+    let row = tables.part(body, Display::TableRow);
+    tables.cell(row, "ab", 0, 0);
+    let after = tables.part(table, Display::TableRowGroup);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 20.0, 22.0));
+    assert_eq!(at(body), (2.0, 2.0, 16.0, 18.0));
+    assert_eq!(at(before), (2.0, 0.0, 16.0, 0.0));
+    assert_eq!(at(after), (2.0, 20.0, 16.0, 0.0));
+}
+
 /// A box's x, y, width and height.
 type Rect4 = (f64, f64, f64, f64);
 
