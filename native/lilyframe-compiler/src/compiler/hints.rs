@@ -34,7 +34,10 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
     if matches!(e.tag.as_str(), "img" | "video" | "embed" | "object" | "svg") {
         let mut dimensions = Vec::new();
         for name in ["width", "height"] {
-            if let Some(size) = dimension(attribute(element, name).as_deref()) {
+            // An svg's are lengths with their units (SVG 2 §8.1: Bootstrap's icons, width="1em": read as an HTML
+            // dimension, a number of pixels, they were 1 px wide); the others' are HTML dimensions.
+            let size = if e.tag == "svg" { svg_dimension(attribute(element, name).as_deref()) } else { dimension(attribute(element, name).as_deref()) };
+            if let Some(size) = size {
                 add(&mut dimensions, name, size);
             }
         }
@@ -149,6 +152,21 @@ pub fn pixels(value: Option<&str>) -> Option<i32> {
 }
 
 /// A dimension attribute (width, height): pixels, or a percentage; None when it is neither (or zero).
+/// An svg's width or height attribute as the CSS length it maps to: a positive number with one of CSS's absolute or
+/// font-relative units or a percentage, kept as written (`1em` is the element's font size); a bare number is pixels.
+/// None for anything else (a negative or zero size, another unit, text after the unit): no hint, as for a bad value.
+pub fn svg_dimension(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
+    let end = trimmed.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
+    if end == 0 {
+        return None;
+    }
+    let n = parse_double(&trimmed[..end]).filter(|&n| n > 0.0 && n.is_finite())?;
+    let unit = trimmed[end..].to_ascii_lowercase();
+    let known = matches!(unit.as_str(), "" | "px" | "em" | "rem" | "ex" | "ch" | "pt" | "pc" | "in" | "cm" | "mm" | "q" | "vw" | "vh" | "vmin" | "vmax" | "%");
+    known.then(|| format!("{}{}", format_double(n), if unit.is_empty() { "px" } else { unit.as_str() }))
+}
+
 pub fn dimension(value: Option<&str>) -> Option<String> {
     let trimmed = value?.trim();
     let end = trimmed.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
@@ -158,4 +176,23 @@ pub fn dimension(value: Option<&str>) -> Option<String> {
     let n = parse_double(&trimmed[..end]).filter(|&n| n > 0.0)?;
     let number = format_double(n);
     Some(if trimmed.as_bytes().get(end) == Some(&b'%') { format!("{number}%") } else { format!("{number}px") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::svg_dimension;
+
+    /// What an svg's width or height attribute gives the sheet of hints: a number and a unit CSS knows, nothing else
+    /// (the text goes into a declaration: `1em;color:red` must not).
+    #[test]
+    fn an_svg_dimension_is_a_number_and_a_known_unit() {
+        assert_eq!(svg_dimension(Some(" 1em ")).as_deref(), Some("1em"));
+        assert_eq!(svg_dimension(Some("24")).as_deref(), Some("24px"));
+        assert_eq!(svg_dimension(Some("2.5REM")).as_deref(), Some("2.5rem"));
+        assert_eq!(svg_dimension(Some("50%")).as_deref(), Some("50%"));
+        for refused in ["1em;color:red", "1furlong", "1px1px", "1 em", "em", "0", "-3", "1e400", "", "1px}body{display:none"] {
+            assert_eq!(svg_dimension(Some(refused)), None, "{refused:?}");
+        }
+        assert_eq!(svg_dimension(None), None);
+    }
 }

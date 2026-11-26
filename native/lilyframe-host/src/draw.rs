@@ -325,9 +325,11 @@ impl DrawList {
         self.shapes.clear();
     }
 
-    /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function):
-    /// Edge draws the text of such a layer in grayscale, where group opacity alone keeps its subpixel text (FrogUI's
-    /// DrawList.InFilteredLayer, e7a4bfaa).
+    /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function),
+    /// or at an alpha below 1 (CSS's group opacity): Edge draws the text of such a layer in grayscale (FrogUI's
+    /// DrawList.InFilteredLayer, e7a4bfaa, for the filter). Group opacity too: Edge 158 drawn by the GPU, a paragraph, a
+    /// div around one, a span, with a background or not, on one line or two, at opacity .75: grayscale each time, where
+    /// text of a translucent colour keeps its subpixel fringes (Bootstrap's .opacity-75 under its list groups' titles).
     pub fn in_filtered_layer(&self) -> bool {
         self.filtered_layers > 0
     }
@@ -432,8 +434,9 @@ impl DrawList {
             self.filters.push(f.clone());
             filter_index = self.filters.len() as u32;
         }
-        self.layer_filtered.push(filter.is_some());
-        if filter.is_some() {
+        let grayscale = filter.is_some() || alpha < 1.0;
+        self.layer_filtered.push(grayscale);
+        if grayscale {
             self.filtered_layers += 1;
         }
         self.has_layers = true;
@@ -1045,6 +1048,33 @@ pub fn multiply(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Edge 158 draws in grayscale the text of a group of opacity below 1, as that of a filtered layer (bs5-list-groups:
+    // Bootstrap's .opacity-75 paragraphs had subpixel fringes here): a layer at an alpha below 1 says so to the text
+    // drawn in it, nested layers too, until it is closed; a layer at 1 with no filter does not.
+    #[test]
+    fn text_in_a_translucent_layer_is_drawn_in_grayscale() {
+        let mut list = DrawList::new();
+        assert!(!list.in_filtered_layer());
+        list.push_layer(1.0);
+        assert!(!list.in_filtered_layer(), "an opaque group keeps its subpixel text");
+        list.push_layer(0.75);
+        assert!(list.in_filtered_layer(), "group opacity");
+        list.push_layer(1.0);
+        assert!(list.in_filtered_layer(), "inside it still");
+        list.pop_layer();
+        list.pop_layer();
+        assert!(!list.in_filtered_layer(), "closed");
+        list.pop_layer();
+        list.push_layer_filtered(1.0, Some(&NodeFilter { ops: vec![FilterOp::colors(ColorMatrix::IDENTITY)] }));
+        assert!(list.in_filtered_layer(), "a filter, an empty one included");
+        list.pop_layer();
+        assert!(!list.in_filtered_layer());
+        list.clear();
+        list.push_layer(0.5);
+        list.clear();
+        assert!(!list.in_filtered_layer(), "a list cleared forgets its layers");
+    }
 
     // FrogUI's DrawListFilterTests (5e096178): a layer's matrix kept beside the list, its LayerBegin naming it.
     #[test]

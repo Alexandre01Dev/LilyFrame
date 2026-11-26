@@ -173,9 +173,24 @@ impl Compilation {
                 if v.ends_with('%') {
                     return None;
                 }
-                let d = this.dimension(&v)?;
-                let n = d.strip_suffix("px")?;
-                parse_double(n)
+                // A length with its unit (`svg_dimension`), in pixels: em and rem by the fonts' sizes, the absolute units
+                // by CSS's ratios; another relative one (ex, ch, the viewport's) is not a natural size known here.
+                let d = super::hints::svg_dimension(Some(&v))?;
+                let end = d.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
+                let n = parse_double(&d[..end])?;
+                let px = match &d[end..] {
+                    "px" => n,
+                    "em" => n * c.font_size,
+                    "rem" => n * this.root_font_size,
+                    "pt" => n * 96.0 / 72.0,
+                    "pc" => n * 16.0,
+                    "in" => n * 96.0,
+                    "cm" => n * 96.0 / 2.54,
+                    "mm" => n * 96.0 / 25.4,
+                    "q" => n * 96.0 / 101.6,
+                    _ => return None,
+                };
+                Some(px)
             };
             let width = absolute(self, "width");
             let height = absolute(self, "height");

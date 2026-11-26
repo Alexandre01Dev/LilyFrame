@@ -1273,8 +1273,36 @@ impl Cascade {
         }
     }
 
-    /// A length in a media query: em and rem are the initial font size, 16 px.
+    /// A length in a media query: em and rem are the initial font size, 16 px. A math function is evaluated once its
+    /// lengths are pixels (MDN: `@media (width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))`, 1072 px: taken for
+    /// unknown, the query was false and a window of 1000 px got the layout of a wider one).
     fn media_length(&self, value: &str) -> Option<f64> {
+        if ["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
+            // Its lengths in pixels (a number with a unit: the same units as below), then the functions themselves.
+            let b = value.as_bytes();
+            let mut pixels = String::with_capacity(value.len());
+            let mut i = 0;
+            while i < b.len() {
+                let number = (b[i].is_ascii_digit() || b[i] == b'.') && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
+                let end = if number { validity::scan_number(b, i, false) } else { None };
+                let Some(end) = end else {
+                    pixels.push(b[i] as char);
+                    i += 1;
+                    continue;
+                };
+                let unit_end = end + b[end..].iter().take_while(|c| c.is_ascii_lowercase()).count();
+                if unit_end == end {
+                    pixels.push_str(&value[i..end]);
+                } else {
+                    let length = self.media_length(&value[i..unit_end])?;
+                    pixels.push_str(&format!("{length}px"));
+                }
+                i = unit_end;
+            }
+            let resolved = crate::values::resolve_math(&pixels);
+            let number = resolved.strip_suffix("px")?;
+            return parse_double(number).filter(|v| v.is_finite());
+        }
         let b = value.as_bytes();
         let end = validity::scan_number(b, 0, true);
         let unit_ok = end.is_some_and(|e| e < b.len() && b[e..].iter().all(|c| c.is_ascii_lowercase()));
@@ -2230,6 +2258,42 @@ mod tests {
         assert_eq!(c.evaluate("not all and (monochrome)"), Some(true));
         assert!(supports("(display: grid) and (not (display: inline-grid))") == false);
         assert!(supports("selector(:is(a))"));
+    }
+
+    /// A media length may be a math function (MDN's layout: `(width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))`,
+    /// 1072 px): evaluated with a media query's units (em and rem 16 px, vw and vh the window's), in a range, in
+    /// min-/max- forms and in `or`; one that cannot be evaluated makes its feature false, as any length this does not
+    /// read, and a nesting past the math parser's bound does not overflow.
+    #[test]
+    fn a_media_length_may_be_a_math_function() {
+        let at = |width: f64| Cascade::new(Media { width, height: 600.0, dark: false, scripting: true }, None);
+        let mdn = "(width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))";
+        assert_eq!(at(1000.0).evaluate(mdn), Some(true), "1000 px is under 1072 px");
+        assert_eq!(at(1071.0).evaluate(mdn), Some(true));
+        assert_eq!(at(1072.0).evaluate(mdn), Some(false));
+        assert_eq!(at(1200.0).evaluate(mdn), Some(false));
+        assert_eq!(at(1200.0).evaluate("(width >= calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))"), Some(true));
+        assert_eq!(at(1000.0).evaluate("(width <= 769px) or (width < calc(1rem * 2 + 15rem + 2rem + 31rem))"), Some(false), "800 px");
+        assert_eq!(at(790.0).evaluate("(width <= 769px) or (width < calc(1rem * 2 + 15rem + 2rem + 31rem))"), Some(true));
+        assert_eq!(at(500.0).evaluate("(min-width: calc(20em + 10vw))"), Some(true), "320 + 50 px");
+        assert_eq!(at(350.0).evaluate("(min-width: calc(20em + 10vw))"), Some(false), "320 + 35 px");
+        assert_eq!(at(500.0).evaluate("(max-width: min(600px, 40rem))"), Some(true));
+        assert_eq!(at(700.0).evaluate("(width <= max(600px, 50em))"), Some(true), "up to 800 px");
+        assert_eq!(at(900.0).evaluate("(width <= max(600px, 50em))"), Some(false));
+        assert_eq!(at(700.0).evaluate("(300px <= width <= calc(50em))"), Some(true), "300 to 800 px");
+        assert_eq!(at(900.0).evaluate("(300px <= width <= calc(50em))"), Some(false));
+        // (Not read: a function as the first thing of a feature, `(calc(10px * 30) <= width)`: its parenthesis is taken
+        // for a nested condition's. False, as before.)
+        assert_eq!(at(700.0).evaluate("(calc(10px * 30) <= width)"), Some(false));
+        // Not a length: false, as before.
+        for bad in ["(width < calc(1rem * ))", "(width < calc(10px + 5%))", "(width < calc(3))", "(width < calc(1furlong * 2))", "(width < calc(1px / 0))"] {
+            assert_eq!(at(1000.0).evaluate(bad), Some(false), "{bad}");
+        }
+        // (A unit that is none is not a pixel: the query that would be true with it taken for one is false.)
+        assert_eq!(at(1000.0).evaluate("(width > calc(1furlong * 2))"), Some(false));
+        assert_eq!(at(1000.0).evaluate("(min-width: calc(1furlong * 2))"), Some(false));
+        let deep = format!("(width < calc({}1px{}))", "(".repeat(100_000), ")".repeat(100_000));
+        assert_eq!(at(1000.0).evaluate(&deep), Some(false), "nested past any bound: false, no overflow");
     }
 
     #[test]

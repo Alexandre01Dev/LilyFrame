@@ -2703,7 +2703,8 @@ impl View {
             });
         }
         match owner {
-            Some(n) if self.page.nodes[n].is_toggle() => self.paint_toggle(host, list, rect, n, scale),
+            // (One with appearance: none is the page's box: its background, drawn as any element's below.)
+            Some(n) if self.page.nodes[n].is_toggle() && !self.page.nodes[n].page_look => self.paint_toggle(host, list, rect, n, scale),
             Some(n)
                 if matches!(self.page.nodes[n].control, Control::Range | Control::ColorWell | Control::Progress | Control::Meter)
                     && self.page.nodes[n].gauge.is_some() =>
@@ -2713,7 +2714,7 @@ impl View {
                 }
                 self.paint_gauge(list, rect, n);
             }
-            Some(n) if self.page.nodes[n].control != Control::None => {
+            Some(n) if self.page.nodes[n].control != Control::None && !(self.page.nodes[n].is_toggle() && self.page.nodes[n].page_look) => {
                 let rgba = self.doc.fill_rgba(c);
                 self.paint_control_face(list, rect, n, rgba)
             }
