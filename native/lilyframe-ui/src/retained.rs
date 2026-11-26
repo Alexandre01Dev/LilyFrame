@@ -1471,6 +1471,9 @@ pub struct UiDocument {
     /// The painter's list of the stacking contexts it gathers (`paint::Painter::gathered`), kept between paints so that
     /// a paint allocates nothing once it has grown.
     pub(crate) paint_layers: std::cell::RefCell<Vec<paint::Gathered>>,
+    /// Hit-testing's list of the stacking contexts it gathers (`pointer::Hit::layers_of`), kept between hit tests as
+    /// the painter's.
+    pub(crate) hit_layers: std::cell::RefCell<Vec<pointer::GatheredHit>>,
     /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
     /// starts or stops painting an outline or a transformation needs no layout (`paints_itself`).
     pub(crate) multicols: usize,
@@ -1593,6 +1596,7 @@ impl UiDocument {
             z_indexed: 0,
             outlined: 0,
             paint_layers: std::cell::RefCell::new(Vec::new()),
+            hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
