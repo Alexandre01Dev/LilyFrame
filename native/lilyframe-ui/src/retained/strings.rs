@@ -54,6 +54,11 @@ impl SlotStrings {
         &self.committed
     }
 
+    /// The bytes of every committed string (a display list's command budget counts them).
+    pub(super) fn committed_bytes(&self) -> usize {
+        self.committed.iter().map(String::len).fold(0, usize::saturating_add)
+    }
+
     /// Every staged string, by slot.
     pub(super) fn staged_all(&self) -> &[String] {
         &self.staged

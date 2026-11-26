@@ -577,7 +577,7 @@ impl UiDocument {
     /// 240 commands for one box). Past the budget the list is refused whole (`PaintCounts::over_budget`), never cut
     /// short: rule 6b, as the budgets of rules and fragments, which are counted in it.
     pub fn command_budget(&self) -> usize {
-        let text: usize = self.texts.committed_all().iter().map(String::len).fold(0, usize::saturating_add);
+        let text = self.texts.committed_bytes();
         self.live_count
             .saturating_mul(COMMANDS_PER_NODE)
             .saturating_add(text)
