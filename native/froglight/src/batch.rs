@@ -185,7 +185,15 @@ fn capture(
     scratch: &str,
 ) -> Result<(diff::Picture, u64), String> {
     let started = Instant::now();
-    let mut opened = lilyframe_host::open(std::path::Path::new(&shot.bundle), Some(options.clone()))?;
+    // `site:<folder>|<page>` in place of a bundle: the page compiled in the process by the Rust compiler, as `--site`
+    // compiles it (the WPT bench's reftests: no C# writer, no bundle file).
+    let mut opened = match shot.bundle.strip_prefix("site:").and_then(|s| s.split_once('|')) {
+        Some((folder, page)) => {
+            let (w, h) = args.size.unwrap_or((1000, 1000));
+            lilyframe_host::open_site(folder, page, w as f64, h as f64, Some(options.clone()))?
+        }
+        None => lilyframe_host::open(std::path::Path::new(&shot.bundle), Some(options.clone()))?,
+    };
     host.images = ImageStore::new(std::mem::take(&mut opened.images));
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
