@@ -19082,12 +19082,66 @@ fn an_absolute_box_in_an_inline_box_is_laid_out_in_its_containing_block() {
         let rect = absolute_in_a_span(false, absolute(inline, [auto, auto, at(0.0), at(1.0)]));
         assert_eq!(rect, (340.0, 43.0, 10.0, 10.0), "inline: {inline}");
     }
-    // Without insets, its static position either way: after "gh" on the third line when it is inline-level, below
-    // that line at the block's start when it is block-level.
+    // Without insets, its static position either way: after "gh" and the space of " ij" on the third line when it is
+    // inline-level (as an absolute box after a text's end), below that line at the block's start when it is
+    // block-level.
     for relative_span in [false, true] {
         let rect = absolute_in_a_span(relative_span, absolute(true, [auto; 4]));
-        assert_eq!(rect, (66.0, 36.0, 10.0, 10.0), "relative span: {relative_span}");
+        assert_eq!(rect, (70.0, 36.0, 10.0, 10.0), "relative span: {relative_span}");
         let rect = absolute_in_a_span(relative_span, absolute(false, [auto; 4]));
         assert_eq!(rect, (50.0, 54.0, 10.0, 10.0), "relative span: {relative_span}");
+    }
+}
+
+/// A positioned inline box that is on no line (alone in its block, empty: the run has no line box, css-inline-3
+/// "invisible line boxes") gives no box to an absolute box in it: that one stays at its static position whatever its
+/// insets, the block's corner here (Edge 158, WPT css-position `nested-inline-abspos-child`: `top: 0; left: 0` in an
+/// empty relative span nested in empty spans, at the block's place; css-inline `empty-span-scroll`), not at the
+/// initial containing block's. An empty box on a line with text has a fragment there, and is a containing block.
+#[test]
+fn an_absolute_box_in_an_empty_positioned_inline_box_stays_at_its_static_position() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for with_text in [false, true] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.layout.margin.left = Length::Points(50.0);
+        block.strut = Some(Strut { font, style: SET });
+        let mut first = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+        first.layout.display = Display::Block;
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        span.layout.position = Position::Relative;
+        span.strut = Some(Strut { font, style: SET });
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset = EdgeLengths {
+            left: Length::Points(0.0),
+            top: Length::Points(0.0),
+            right: Length::Auto,
+            bottom: Length::Auto,
+        };
+        let mut mutations = vec![insert(None, root), insert(Some(0), block)];
+        if with_text {
+            mutations.push(insert(Some(1), first));
+        }
+        mutations.push(insert(Some(1), span));
+        mutations.push(insert(Some(mutations.len() - 1), absolute));
+        let ids = apply(&mut document, &mutations, &text);
+        let rects = rects_of(&document, &ids);
+        let (absolute, span) = (rects[rects.len() - 1], rects[rects.len() - 2]);
+        if with_text {
+            // At the span's fragment after "ab", its corner.
+            assert_eq!((absolute.0, absolute.1), (span.0, span.1));
+            assert!(absolute.0 > 50.0);
+        } else {
+            assert_eq!((absolute.0, absolute.1), (50.0, rects[1].1));
+        }
     }
 }

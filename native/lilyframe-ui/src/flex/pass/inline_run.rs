@@ -1442,7 +1442,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 InlineKind::Other
                     if entry.parent != NONE
                         && self.own_style(entry.node).position.out_of_flow()
-                        && self.own_style(entry.node).display != Display::None =>
+                        && self.own_style(entry.node).display != Display::None
+                        && self.inline_containing_block(index).is_none_or(|at| self.inline_box_bounds(at).is_some()) =>
                 {
                     self.absolute_in_inline_box(index, depth, (left, top), (x, y), rect)?
                 }
@@ -1714,40 +1715,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         rect: Rect4,
     ) -> Result<u32, PassError> {
         let entry = self.ws.inline_entries[index];
-        let mut containing = None;
-        if self.own_style(entry.node).position != crate::flex::Position::Fixed {
-            // Up the inline boxes it is in: each step is an earlier entry, so the walk ends.
-            let mut at = entry.parent as usize;
-            let mut below = index;
-            while at < below
-                && let Some(&outer) = self.ws.inline_entries.get(at)
-            {
-                if self.own_style(outer.node).position != crate::flex::Position::Static {
-                    containing = Some(at);
-                    break;
-                }
-                below = at;
-                at = outer.parent as usize;
-            }
-        }
-        let geometry = containing.and_then(|at| {
-            let outer = self.ws.inline_entries[at];
-            let extent = self.ws.inline_extents[at];
-            let style = self.own_style(outer.node);
-            let ltr = style.text_direction == crate::flex::Direction::Ltr;
-            (extent.placed && !extent.open.is_nan() && ltr && !outer.split).then(|| {
-                let (ascent, descent) = outer.area;
-                let border = style.border;
-                let start = (
-                    left + extent.open + border.left,
-                    top + extent.low - ascent - outer.inset.top + border.top,
-                );
-                let end = (
-                    left + extent.line_end - border.right,
-                    top + extent.high + descent + outer.inset.bottom - border.bottom,
-                );
-                (outer.node, start, end)
-            })
+        let geometry = self.inline_containing_block(index).and_then(|at| {
+            let (start, end) = self.inline_box_bounds(at)?;
+            Some((
+                self.ws.inline_entries[at].node,
+                (left + start.0, top + start.1),
+                (left + end.0, top + end.1),
+            ))
         });
         let Some((outer, start, end)) = geometry else {
             let children = self.ws.record_children.len() as u32;
@@ -1792,6 +1766,53 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             margins,
             ..laid
         })
+    }
+
+    /// The positioned inline box (an entry) that is the containing block of the absolute box at entry `index`, if one
+    /// is between it and the container (CSS 2.1 §10.1); never for a fixed box.
+    fn inline_containing_block(&self, index: usize) -> Option<usize> {
+        let entry = self.ws.inline_entries[index];
+        if self.own_style(entry.node).position == crate::flex::Position::Fixed {
+            return None;
+        }
+        // Up the inline boxes it is in: each step is an earlier entry, so the walk ends.
+        let mut at = entry.parent as usize;
+        let mut below = index;
+        while at < below
+            && let Some(&outer) = self.ws.inline_entries.get(at)
+        {
+            if self.own_style(outer.node).position != crate::flex::Position::Static {
+                return Some(at);
+            }
+            below = at;
+            at = outer.parent as usize;
+        }
+        None
+    }
+
+    /// The padding box of the inline box at entry `at` as a containing block, from the run's corner: from its first
+    /// fragment's start padding edge to its last one's end padding edge. None when it is on no line (an empty box
+    /// among collapsed white space: the absolute box stays at its static position, Edge 158, WPT css-position
+    /// `nested-inline-abspos-child`, css-inline `empty-span-scroll`), right to left or split around a block.
+    fn inline_box_bounds(&self, at: usize) -> Option<((f64, f64), (f64, f64))> {
+        let outer = self.ws.inline_entries[at];
+        let extent = self.ws.inline_extents[at];
+        let style = self.own_style(outer.node);
+        let ltr = style.text_direction == crate::flex::Direction::Ltr;
+        if !(extent.placed && !extent.open.is_nan() && extent.low <= extent.high && ltr && !outer.split) {
+            return None;
+        }
+        let (ascent, descent) = outer.area;
+        let border = style.border;
+        let start = (
+            extent.open + border.left,
+            extent.low - ascent - outer.inset.top + border.top,
+        );
+        let end = (
+            extent.line_end - border.right,
+            extent.high + descent + outer.inset.bottom - border.bottom,
+        );
+        Some((start, end))
     }
 
     /// A block's margins in an inline box with what collapses through its top and bottom from its children (Edge 158:
