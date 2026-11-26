@@ -3070,9 +3070,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     self.ws.results.len(),
                     0,
                 )?;
-                let inner_top = if shrunk(self, column, inner_span) { -top } else { 0.0 };
+                // A collapsed column inside a group that keeps its room stays at the group's top (Edge 158, WPT
+                // css-tables `visibility-collapse-colspan-003`: bare `<col>`s sit in an anonymous group).
                 self.ws.results[base + index] =
-                    self.place(record, inner_left - left, inner_top, Edges::default(), None, None)?;
+                    self.place(record, inner_left - left, 0.0, Edges::default(), None, None)?;
                 column += inner_span;
             }
         }
