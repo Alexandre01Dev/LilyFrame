@@ -2684,6 +2684,72 @@ fn an_absolute_box_in_a_block_takes_its_static_position_from_the_flow() {
     assert_eq!(bounds(&layout, NodeId::ROOT).height, 30.0);
 }
 
+/// In a block container an absolute box without insets is aligned on its static position rectangle, a line with no
+/// thickness across the content box (CSS Position 3 §4.1; Chromium `BlockLayoutAlgorithm::HandleOutOfFlowPositioned`,
+/// `BlockStaticPositionEdge`; Edge 158, WPT css-grid `grid-lanes/alignment/column-grid-lanes-alignment-positioned-
+/// items-001`, `-003` and `-004`, a `grid-lanes` container being a block there): `align-self: end` ends its margin box
+/// at the static position, `center` centers it on it; `justify-self: end` ends it at the content box's end, `center`
+/// centers it in the content box. The parent's `align-items` does not apply; its `justify-items` does.
+#[test]
+fn an_absolute_box_in_a_block_is_aligned_on_its_static_position() {
+    let aligned = |align_self: Align, justify_self: Justify, justify_items: Justify| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            width: p(50.0),
+            align_items: Align::FlexEnd,
+            justify_items: JustifyAlign {
+                value: justify_items,
+                safe: false,
+            },
+            ..Style::default()
+        });
+        tree.add(
+            NodeId::ROOT,
+            block(Style {
+                height: p(10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                Style {
+                    position: Position::Absolute,
+                    width: p(20.0),
+                    height: p(6.0),
+                    margin: EdgeLengths {
+                        top: p(1.0),
+                        bottom: p(3.0),
+                        left: p(2.0),
+                        right: p(4.0),
+                    },
+                    align_self,
+                    justify_self: JustifyAlign {
+                        value: justify_self,
+                        safe: false,
+                    },
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        (bounds(&layout, absolute).x, bounds(&layout, absolute).y)
+    };
+    // The static position: 10 down (after the first box), at the content box's start.
+    assert_eq!(aligned(Align::Auto, Justify::Auto, Justify::Auto), (2.0, 11.0));
+    assert_eq!(aligned(Align::FlexStart, Justify::Start, Justify::Auto), (2.0, 11.0));
+    // Its margin box (26 × 10) ends at the static position, or is centered on it.
+    assert_eq!(aligned(Align::FlexEnd, Justify::Auto, Justify::Auto).1, 1.0);
+    assert_eq!(aligned(Align::LastBaseline, Justify::Auto, Justify::Auto).1, 1.0);
+    assert_eq!(aligned(Align::Center, Justify::Auto, Justify::Auto).1, 6.0);
+    // Across, at the end of the 50 wide content box, or centered in it.
+    assert_eq!(aligned(Align::Auto, Justify::End, Justify::Auto).0, 26.0);
+    assert_eq!(aligned(Align::Auto, Justify::Center, Justify::Auto).0, 14.0);
+    assert_eq!(aligned(Align::Auto, Justify::Auto, Justify::End).0, 26.0);
+    assert_eq!(aligned(Align::Auto, Justify::Start, Justify::End).0, 2.0);
+}
+
 /// An absolute box shares no baseline: at its static position in a flex row, `align-self: baseline` falls back to its
 /// own start and `last baseline` to its own end, which `wrap-reverse` does not flip (CSS Box Alignment 3 §9.3, as Edge
 /// 158 places WPT css-flexbox `abspos/flex-abspos-staticpos-align-self-001` and `-002`: 6 tall in a 10 tall row, at 0

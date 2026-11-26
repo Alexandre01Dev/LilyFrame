@@ -6050,7 +6050,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (None, Some(bottom), _) => cb_height - bottom - laid_out.height - margins.bottom,
             // In a block container: where the box would have been in the flow, after the in-flow boxes before
             // it and the margins they leave pending.
-            (None, None, Some(block_y)) => block_y + margins.top,
+            (None, None, Some(block_y)) => {
+                block_y + margins.top + block_static_shift(style, laid_out.height, margins)
+            }
             (None, None, None) => {
                 frame.y
                     + static_position(
@@ -6528,7 +6530,17 @@ fn static_position(
     let free = available - size - sum(margins, horizontal);
     let main_axis = is_row(parent) == horizontal;
     if parent.display.is_block() {
-        return start_edge(margins, horizontal, false);
+        // A block container's static position rectangle is a line with no thickness across its content box: the
+        // box's `justify-self` (its parent's `justify-items`) puts its margin box at that line's start, center or
+        // end (CSS Position 3 §4.1; Chromium `BlockLayoutAlgorithm::HandleOutOfFlowPositioned` moves the static
+        // offset by half or all of the available inline size, and `ComputeUnclampedIMCBInOneAxis` grows the box
+        // from that point by `InlineStaticPositionEdge`'s edge). An inline-level box stays where its line puts it.
+        let offset = match justification(parent, child).value {
+            Justify::End | Justify::LastBaseline if horizontal && !child.inline => free,
+            Justify::Center if horizontal && !child.inline => unit_div(free, 2),
+            _ => 0.0,
+        };
+        return offset + start_edge(margins, horizontal, false);
     }
     // In a grid, the box's own alignment in its area.
     if parent.display == Display::Grid {
@@ -6578,6 +6590,25 @@ fn static_position(
     }
 }
 
+/// How far a block-level absolute box moves in the block axis from its static position in a block container, by its
+/// own `align-self` (`align-items` does not apply in block layout): the static position rectangle has no thickness
+/// there, so `end` (and `last baseline`) ends the margin box at the static position and `center` centers it on it
+/// (CSS Position 3 §4.1, CSS Box Alignment 3 §6.2; Chromium `BlockStaticPositionEdge` in
+/// `block_layout_algorithm_utils.cc` and `ComputeUnclampedIMCBInOneAxis` in `absolute_utils.cc`; Edge 158, WPT
+/// css-grid `grid-lanes/alignment/column-grid-lanes-alignment-positioned-items-001`: a 40 high `align-self: end`
+/// box whose static position is 10 down is at -30).
+fn block_static_shift(child: &Style, height: f64, margins: Edges) -> f64 {
+    if child.inline {
+        return 0.0;
+    }
+    let outer = height + margins.vertical();
+    match child.align_self {
+        Align::FlexEnd | Align::LastBaseline => -outer,
+        Align::Center => -unit_div(outer, 2),
+        _ => 0.0,
+    }
+}
+
 /// Where the border box of a box that avoids floats goes in the opening `from` to `to` they leave in the containing
 /// block's `edges`: its start, the end of an automatic width, and the end it must not pass (CSS 2.1 §9.5, as Edge 158
 /// lays out WPT CSS2 `float-avoids-float-with-margin-012`, `zero-width-floats`, `floats-wrap-bfc-with-margin-009` and
@@ -6603,7 +6634,7 @@ fn avoiding_span(from: f64, to: f64, (left, right): (f64, f64), margins: Edges) 
 /// rectangle by its parent, as `static_position` places it.
 fn static_centered(parent: &Style, child: &Style, horizontal: bool) -> bool {
     if parent.display.is_block() {
-        return false;
+        return horizontal && !child.inline && justification(parent, child).value == Justify::Center;
     }
     if parent.display == Display::Grid {
         return if horizontal {
