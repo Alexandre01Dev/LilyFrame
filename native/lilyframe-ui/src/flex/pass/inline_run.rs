@@ -974,10 +974,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .as_deref()
             .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
             .map_or(TextAlign::Start, |strut| strut.align);
-        let empty_line = match align {
-            TextAlign::Start | TextAlign::Justify => 0.0,
-            TextAlign::End => inner_width.unwrap_or(0.0),
-            TextAlign::Center => inner_width.unwrap_or(0.0) / 2.0,
+        // Beside floats, in the room they leave at the run's top (Chromium 158 gives a line, an empty one too, its
+        // layout opportunity's offset, `inline/inline_layout_algorithm.cc`; Edge 158, WPT CSS2
+        // `new-fc-separates-from-float-4`: an empty `<span>` beside a 200 wide left float is 200 in).
+        let empty_line = match (floats, inner_width) {
+            (Some(at), Some(width)) => self.empty_line_start(at, width, align),
+            _ => match align {
+                TextAlign::Start | TextAlign::Justify => 0.0,
+                TextAlign::End => inner_width.unwrap_or(0.0),
+                TextAlign::Center => inner_width.unwrap_or(0.0) / 2.0,
+            },
         };
         // Each node's box in the container's coordinates, from the last entry up (an inline box after what is
         // inside it): x, y, width, height and its first baseline from its top.

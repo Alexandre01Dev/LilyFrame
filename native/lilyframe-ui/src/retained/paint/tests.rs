@@ -6387,6 +6387,34 @@ fn a_float_with_a_negative_margin_box_is_placed_with_it() {
     assert_eq!(rects[2], (170.0, 0.0, 30.0, 100.0));
 }
 
+/// An empty inline box on no line is where an empty line would start beside the floats (Chromium 158 gives a line
+/// its layout opportunity's offset; Edge 158, WPT CSS2 `new-fc-separates-from-float-4` and
+/// `float-in-inline-anonymous-block-with-overflow-hidden`): after a 100 wide left float in a 300 wide block, 100 in.
+#[test]
+fn an_empty_inline_box_is_beside_the_floats() {
+    use crate::flex::Float;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = float_block(Some(300.0), None, [0.0; 4]);
+    block.strut = Some(Strut { font, style: SET });
+    let mut float = float_block(Some(100.0), Some(50.0), [0.0; 4]);
+    float.layout.float = Float::Left;
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.position = crate::flex::Position::Static;
+    span.strut = Some(Strut { font, style: SET });
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), block), insert(Some(1), float), insert(Some(1), span)],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2], rects[3]), ((0.0, 0.0, 100.0, 50.0), (100.0, 0.0, 0.0, 0.0)));
+}
+
 /// A column-wrap flex container's max-content width is its columns side by side (Edge 158, WPT css-flexbox
 /// `intrinsic-size/col-wrap-001`): 100 tall, `width: max-content`, two 50 wide items of 100 base size make two columns:
 /// 100 wide, the items at 0 and 50.
