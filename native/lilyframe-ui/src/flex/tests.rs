@@ -4356,3 +4356,32 @@ fn an_absolute_box_s_stretch_limits_start_at_its_static_position() {
     }
 }
 
+/// A `stretch` height in a definite one is definite: a ratio gives the width from it (CSS Sizing 4 §5.1; Edge 158,
+/// WPT css-sizing `stretch/aspect-ratio-1`: `height: stretch; aspect-ratio: 2 / 1` in a 100 high block is 200 wide,
+/// not the 984 of its line), and its intrinsic widths are that width (`stretch/aspect-ratio-2`: with `width: 1px;
+/// min-width: fit-content`, a 30 x 60 canvas with `height: stretch` in a 20 high block is 10 wide).
+#[test]
+fn a_stretch_height_goes_through_the_ratio() {
+    for (width, min_width) in [(Length::Auto, Length::Auto), (p(1.0), Length::FitContent)] {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            ..container(500.0, 100.0)
+        });
+        let child = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    width,
+                    min_width,
+                    height: Length::Stretch,
+                    aspect_ratio: Some(2.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let laid = bounds(&layout, child);
+        assert_eq!((laid.width, laid.height), (200.0, 100.0));
+    }
+}
+

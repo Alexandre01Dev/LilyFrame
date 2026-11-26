@@ -3101,6 +3101,32 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.push_record(held)
     }
 
+    /// The border-box height a box's `height` gives it before its limits, when it is definite: a length, or `stretch`
+    /// in a containing block of definite height, as `compute_core` resolves it. What its ratio transfers to its
+    /// intrinsic widths (CSS Sizing 4 §5.1; Chromium `length_utils.cc`, `ComputeMinAndMaxContentContributionInternal`
+    /// and `ComputeReplacedSizeInternal`; Edge 158, WPT css-sizing `stretch/aspect-ratio-2`: a 30 x 60 canvas with
+    /// `height: stretch; width: 1px; min-width: fit-content` in a 20 high block is 10 wide).
+    fn definite_height(
+        &self,
+        node: u32,
+        style: &Style,
+        cb_width: Option<f64>,
+        cb_height: Option<f64>,
+    ) -> Option<f64> {
+        let basis = self.edge_basis(node, cb_width);
+        let extra = extra_of(style, false, basis);
+        if style.height != Length::Stretch {
+            return dimension(style.height, cb_height, extra, style);
+        }
+        let insets = if style.position.out_of_flow() {
+            style.inset.resolve_insets(cb_height).vertical()
+        } else {
+            0.0
+        };
+        let (top, bottom) = self.stretch_margins(node, style.margin.resolve(basis));
+        cb_height.map(|cb| (cb - insets - top - bottom).max(extra))
+    }
+
     fn stretch_margins(&self, node: u32, margin: Edges) -> (f64, f64) {
         let source = self.source;
         let own = self.style(self.source_of(node));
@@ -3162,7 +3188,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             )
         {
             let extra_height = extra_of(&style, false, cb_width);
-            if let Some(height) = dimension(style.height, cb_height, extra_height, &style) {
+            if let Some(height) = self.definite_height(node, &style, cb_width, cb_height) {
                 // From the used height, within its minimum and maximum (Chromium `BlockNode::ComputeMinMaxSizes`,
                 // `layout/block_node.cc`: the initial fragment geometry's block size; Edge 158, WPT css-sizing
                 // `aspect-ratio/block-aspect-ratio-032`: `aspect-ratio: 4/1; width: min-content; height: 300px;
@@ -3511,12 +3537,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let transferred = match (specified, style.aspect_ratio) {
             (None, Some(ratio)) => {
                 let other_extra = extra_of(&style, !row, self.edge_basis(node, cb_width));
-                let other = dimension(
-                    if row { style.height } else { style.width },
-                    if row { cb_height } else { cb_width },
-                    other_extra,
-                    &style,
-                );
+                let other = if row {
+                    self.definite_height(node, &style, cb_width, cb_height)
+                } else {
+                    dimension(style.width, cb_width, other_extra, &style)
+                };
                 // A replaced box's height within its content keyword limits first (WPT css-sizing
                 // `keyword-sizes-for-intrinsic-contributions-002`).
                 let other = match other {
@@ -6259,13 +6284,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut child_margin = child_style.margin.resolve(Some(inner_width));
             // An auto width fills the line, unless a ratio and a definite height give it.
             let ratio_width = child_style.aspect_ratio.is_some()
-                && dimension(
+                && (dimension(
                     child_style.height,
                     inner_height,
                     extra_of(child_style, false, Some(inner_width)),
                     child_style,
                 )
-                .is_some();
+                .is_some()
+                    // A `stretch` height in a definite one is definite too.
+                    || child_style.height == Length::Stretch && inner_height.is_some());
             // justify-self (or the container's justify-items): start, end and center give an auto width its content's
             // width, within the line (CSS Box Alignment 3 §6.1).
             let justify = justification(&style, child_style);
