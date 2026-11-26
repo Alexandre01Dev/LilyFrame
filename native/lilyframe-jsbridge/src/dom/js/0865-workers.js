@@ -487,7 +487,7 @@
       const name = options && options.name !== undefined ? String(options.name) : '';
       const [mine, theirs] = hostJson('lily.port.pair');
       hostCall('lily.port.give', theirs);
-      const state = { port: mine, closed: false, href };
+      const state = { port: mine, theirs, closed: false, href };
       workerState.set(this, state);
       nativePorts.set(mine, this);
       const worker = this;
@@ -507,7 +507,8 @@
       queueTask(() => {
         if (state.closed) return;
         const source = workerScriptText(href);
-        if (source === undefined) { failed(new Error(`${href} could not be loaded`)); return; }
+        // (No world is asked for: the end handed to it is taken back, with what was posted to it. ports.rs, W4.)
+        if (source === undefined) { closeNative(theirs); failed(new Error(`${href} could not be loaded`)); return; }
         try {
           // Its secure context the page's, as Web Crypto decided it (076-crypto.js). The options written here, of
           // primitives: no toJSON of the page's is asked of anything.
@@ -539,6 +540,10 @@
       if (s.handle) {
         liveWorkers.delete(s);
         try { hostCall('lily.worker.terminate', s.handle); } catch { /* ended */ }
+      } else {
+        // Terminated before its world was asked for (in the turn that made it): the end handed to it is taken back,
+        // with what was posted to it, which no realm will ever take (ports.rs, W4).
+        closeNative(s.theirs);
       }
       closeNative(s.port);
     }

@@ -45,6 +45,9 @@ struct Port {
     owner: Option<Owner>,
     peer: u64,
     handed: bool,
+    /// The realm that handed it over, while no realm has adopted it: it may still close it (a Worker terminated before
+    /// its world was asked for; the security audit of 2026-11-25, W4).
+    giver: Option<Owner>,
 }
 
 struct Message {
@@ -118,6 +121,24 @@ impl Hub {
     pub fn pending_for(&self, world: u64) -> usize {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.queue.iter().filter(|m| inner.ports.get(&m.to).and_then(|p| p.owner).is_some_and(|o| o.0 == world)).count()
+    }
+
+    /// A port handed to a realm that never adopted it closed, with what was posted to it (a worker ended before its
+    /// scope started, or refused: nobody would ever take what its page posted there, 1 MiB a worker made and
+    /// terminated at once until the hub was full; the security audit of 2026-11-25, W4). One adopted meanwhile is its
+    /// owner's: left alone.
+    pub fn close_unadopted(&self, id: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.ports.get(&id).is_some_and(|p| p.handed && p.owner.is_none()) {
+            close_port(&mut inner, id);
+        }
+    }
+
+    /// How many ports realms of other worlds than `world` own or wait to adopt, and the bytes waiting in the hub (tests).
+    #[cfg(test)]
+    pub fn others_and_bytes(&self, world: u64) -> (usize, usize) {
+        let inner = self.inner.lock().unwrap();
+        (inner.ports.values().filter(|p| p.owner.is_none_or(|o| o.0 != world)).count(), inner.bytes)
     }
 
     /// Every port a world's realms own closed, and what waits for them dropped (the world is gone).
@@ -201,9 +222,9 @@ pub fn op(ports: &Ports, realm: Owner, op: &str, arg: &str) -> Result<String, St
     match op {
         "lily.port.pair" => {
             let a = fresh_id(&inner);
-            inner.ports.insert(a, Port { owner: Some(realm), peer: 0, handed: false });
+            inner.ports.insert(a, Port { owner: Some(realm), peer: 0, handed: false, giver: None });
             let b = fresh_id(&inner);
-            inner.ports.insert(b, Port { owner: Some(realm), peer: a, handed: false });
+            inner.ports.insert(b, Port { owner: Some(realm), peer: a, handed: false, giver: None });
             inner.ports.get_mut(&a).unwrap().peer = b;
             Ok(format!("[\"{a}\",\"{b}\"]"))
         }
@@ -287,6 +308,7 @@ pub fn op(ports: &Ports, realm: Owner, op: &str, arg: &str) -> Result<String, St
             let p = inner.ports.get_mut(&id).unwrap();
             p.owner = None;
             p.handed = true;
+            p.giver = Some(realm);
             Ok(String::new())
         }
         "lily.port.adopt" => {
@@ -295,6 +317,7 @@ pub fn op(ports: &Ports, realm: Owner, op: &str, arg: &str) -> Result<String, St
                 Some(p) if p.handed && p.owner.is_none() => {
                     p.owner = Some(realm);
                     p.handed = false;
+                    p.giver = None;
                     // What was posted to it before (the page's first messages to its worker) wakes its new owner.
                     let waiting = inner.queue.iter().any(|m| m.to == id);
                     drop(inner);
@@ -308,7 +331,9 @@ pub fn op(ports: &Ports, realm: Owner, op: &str, arg: &str) -> Result<String, St
         }
         "lily.port.close" => {
             let id = parse_id(arg).ok_or("InvalidStateError: no port")?;
-            if owned(&inner, id) {
+            // (Its owner's to close; or, handed over and adopted by no realm yet, the realm's that handed it.)
+            let handed_back = inner.ports.get(&id).is_some_and(|p| p.handed && p.owner.is_none() && p.giver == Some(realm));
+            if owned(&inner, id) || handed_back {
                 close_port(&mut inner, id);
             }
             Ok(String::new())
@@ -365,6 +390,43 @@ mod tests {
         op(&ports, worker, "lily.port.close", &b).unwrap();
         op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nlost")).unwrap();
         assert_eq!(op(&ports, worker, "lily.port.take", "").unwrap(), "");
+    }
+
+    /// A port handed over that no realm has adopted yet is still the realm's that handed it, to close (a Worker
+    /// terminated before its world was asked for; the security audit of 2026-11-25, W4): not another realm's, though it
+    /// names it; closed, it cannot be adopted, and what was posted to it is dropped. One adopted is its owner's alone.
+    #[test]
+    fn a_port_handed_over_and_not_adopted_is_closed_by_the_realm_that_handed_it_only() {
+        let ports = Ports::default();
+        let (page, frame, worker) = ((1, 0), (1, 4), (2, 0));
+        let (a, b) = ids(&op(&ports, page, "lily.port.pair", "").unwrap());
+        op(&ports, page, "lily.port.give", &b).unwrap();
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\",\"modules\":[\"t1\"]}}\nwaits")).unwrap();
+        // Another realm, of the same world or not, closes nothing.
+        op(&ports, frame, "lily.port.close", &b).unwrap();
+        op(&ports, worker, "lily.port.close", &b).unwrap();
+        assert_eq!(ports.hub.others_and_bytes(0).1, 5, "the message still waits");
+        // The realm that handed it does: the message dropped (its Modules given back), no adoption after.
+        op(&ports, page, "lily.port.close", &b).unwrap();
+        assert_eq!(ports.hub.others_and_bytes(0).1, 0);
+        assert_eq!(take_released(&ports), ["t1"]);
+        assert!(op(&ports, worker, "lily.port.adopt", &b).is_err(), "a port closed by the realm that handed it, adopted");
+        // Adopted: the realm that handed it closes it no more.
+        let (c, d) = ids(&op(&ports, page, "lily.port.pair", "").unwrap());
+        op(&ports, page, "lily.port.give", &d).unwrap();
+        op(&ports, worker, "lily.port.adopt", &d).unwrap();
+        op(&ports, page, "lily.port.close", &d).unwrap();
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{c}\"}}\nhi")).unwrap();
+        assert_eq!(op(&ports, worker, "lily.port.pending", "").unwrap(), "1", "a port adopted, closed by the realm that had handed it");
+        // close_unadopted (a worker's thread ended without adopting): the same, and nothing of an adopted one.
+        let (e, g) = ids(&op(&ports, page, "lily.port.pair", "").unwrap());
+        op(&ports, page, "lily.port.give", &g).unwrap();
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{e}\"}}\nwaits")).unwrap();
+        ports.hub.close_unadopted(d.parse().unwrap());
+        assert_eq!(op(&ports, worker, "lily.port.pending", "").unwrap(), "1");
+        ports.hub.close_unadopted(g.parse().unwrap());
+        assert!(op(&ports, worker, "lily.port.adopt", &g).is_err());
+        assert_eq!(ports.hub.others_and_bytes(0).1, 2, "only the adopted port's message waits");
     }
 
     #[test]

@@ -29,7 +29,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -47,7 +47,20 @@ const THREAD_STACK: usize = 16 << 20;
 /// end on its own.
 const JOIN_WAIT: Duration = Duration::from_secs(2);
 
-static NEXT_WORKER: AtomicU64 = AtomicU64::new(1);
+/// A worker's id no realm can guess, nor count the process's workers by (what the realm that made it names it by; the
+/// security audit of 2026-11-25, W6): the process's random hasher keys and the clock, as ports.rs's ids.
+fn fresh_worker_id(taken: &[Child]) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    loop {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_usize(taken.len());
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        let id = h.finish() & 0x001F_FFFF_FFFF_FFFF; // (exact in a JavaScript number, though it is passed as text)
+        if id != 0 && !taken.iter().any(|c| c.id == id) {
+            return id;
+        }
+    }
+}
 
 /// `LFJS_TRACE_WORKERS`: each worker started and ended, and each batch of their requests the thread that made them
 /// served (how many, how long), on the error stream.
@@ -184,6 +197,9 @@ pub struct Workers {
 struct Child {
     id: u64,
     link: Arc<Link>,
+    /// The realm of the world that made it: only that one names it (terminate, lower), not an iframe's realm of the
+    /// same world that guessed its id (W6).
+    realm: i32,
 }
 
 /// One worker, shared by its thread and the world that made it.
@@ -260,20 +276,20 @@ impl Link {
 }
 
 /// A `lily.worker.*` operation from realm `realm` of `world`.
-pub fn op(world: &World, op: &str, arg: &str) -> Result<String, String> {
+pub fn op(world: &World, realm: i32, op: &str, arg: &str) -> Result<String, String> {
     match op {
-        "lily.worker.new" => spawn(world, arg),
+        "lily.worker.new" => spawn(world, realm, arg),
         // Whether something wakes this world's thread when a worker has news for it (a host's lfjs_set_wake, a worker's
         // own thread): else the host is told to come back soon while workers live (0865-workers.js).
         "lily.worker.woken" => Ok(if world.slot::<Workers>().requests.has_waker() { "1" } else { "0" }.into()),
         "lily.worker.terminate" => {
-            if let Some(child) = find(world, arg) {
+            if let Some(child) = find(world, realm, arg) {
                 child.stop();
             }
             Ok(String::new())
         }
         "lily.worker.lower" => {
-            if let Some(child) = find(world, arg) {
+            if let Some(child) = find(world, realm, arg) {
                 child.lowered.store(true, Ordering::SeqCst);
                 child.wake();
             }
@@ -290,9 +306,15 @@ pub fn op(world: &World, op: &str, arg: &str) -> Result<String, String> {
     }
 }
 
-fn find(world: &World, id: &str) -> Option<Arc<Link>> {
+fn find(world: &World, realm: i32, id: &str) -> Option<Arc<Link>> {
     let id: u64 = id.trim().trim_matches('"').parse().ok()?;
-    world.slot::<Workers>().children.borrow().iter().find(|c| c.id == id).map(|c| c.link.clone())
+    world.slot::<Workers>().children.borrow().iter().find(|c| c.id == id && c.realm == realm).map(|c| c.link.clone())
+}
+
+/// The workers of a world: each one's id and the realm that made it (tests).
+#[cfg(test)]
+pub(crate) fn children_of(world: &World) -> Vec<(u64, i32)> {
+    world.slot::<Workers>().children.borrow().iter().map(|c| (c.id, c.realm)).collect()
 }
 
 /// A JavaScript string literal of `text` (JSON's escapes; U+2028 and U+2029 too, which older engines took as line
@@ -318,39 +340,52 @@ fn js_string(text: &str) -> String {
 }
 
 /// A worker made on a thread of its own; its id (what the realm that made it names it by).
-fn spawn(world: &World, options: &str) -> Result<String, String> {
+fn spawn(world: &World, realm: i32, options: &str) -> Result<String, String> {
     let hub = world.slot::<Ports>().hub.clone();
     let workers = world.slot::<Workers>();
+    let parsed = crate::json::Json::parse(options).ok();
+    // The worker's end of its port, handed to it by the realm that makes it: closed if the worker never adopts it
+    // (refused here, or ended before its scope started: `run`), with what was posted to it (W4).
+    let port: Option<u64> = parsed.as_ref().and_then(|o| o.get("port").and_then(|p| p.str()).and_then(|p| p.trim().parse().ok()));
+    let refused = |why: String| {
+        if let Some(port) = port {
+            hub.close_unadopted(port);
+        }
+        Err(why)
+    };
     // Those already ended let go.
     workers.children.borrow_mut().retain(|c| !*c.link.done.lock().unwrap_or_else(|e| e.into_inner()));
     if hub.live_workers.fetch_add(1, Ordering::SeqCst) >= MAX_WORKERS {
         hub.live_workers.fetch_sub(1, Ordering::SeqCst);
-        return Err(format!("NotSupportedError: at most {MAX_WORKERS} workers run at once."));
+        return refused(format!("NotSupportedError: at most {MAX_WORKERS} workers run at once."));
     }
     // The page's clock when the worker starts: its own goes on from there.
-    let clock = crate::json::Json::parse(options).ok().and_then(|o| o.get("clock").and_then(|c| c.num())).unwrap_or(0.0);
-    let prelude = CString::new(format!("globalThis.__lily_worker = {};", js_string(options))).map_err(|_| "DataCloneError: a NUL in the worker's options".to_string())?;
+    let clock = parsed.as_ref().and_then(|o| o.get("clock").and_then(|c| c.num())).unwrap_or(0.0);
+    let Ok(prelude) = CString::new(format!("globalThis.__lily_worker = {};", js_string(options))) else {
+        hub.live_workers.fetch_sub(1, Ordering::SeqCst);
+        return refused("DataCloneError: a NUL in the worker's options".to_string());
+    };
     let (memory_limit, stack_size) = world.limits.get();
     let link = Arc::new(Link::new(workers.requests.clone()));
-    let id = NEXT_WORKER.fetch_add(1, Ordering::Relaxed);
+    let id = fresh_worker_id(&workers.children.borrow());
     let thread_link = link.clone();
     let thread_hub = hub.clone();
     let spawned = std::thread::Builder::new()
-        .name(format!("lily-worker-{id}"))
+        .name("lily-worker".to_string())
         .stack_size(THREAD_STACK)
-        .spawn(move || run(thread_link, thread_hub, prelude, clock, memory_limit, stack_size));
+        .spawn(move || run(thread_link, thread_hub, prelude, clock, memory_limit, stack_size, port));
     match spawned {
         Ok(_) => {
             if tracing() {
                 let href = crate::json::Json::parse(options).ok().and_then(|o| o.get("href").and_then(|h| h.str()).map(str::to_string)).unwrap_or_default();
                 eprintln!("lfjs worker {id}: started on its thread ({} alive), {}", hub.live_workers.load(Ordering::SeqCst), href.chars().take(120).collect::<String>());
             }
-            workers.children.borrow_mut().push(Child { id, link });
+            workers.children.borrow_mut().push(Child { id, link, realm });
             Ok(id.to_string())
         }
         Err(e) => {
             hub.live_workers.fetch_sub(1, Ordering::SeqCst);
-            Err(format!("NotSupportedError: the worker's thread could not start ({e})"))
+            refused(format!("NotSupportedError: the worker's thread could not start ({e})"))
         }
     }
 }
@@ -372,7 +407,7 @@ fn call(js: *mut Lfjs, name: &std::ffi::CStr, arg: &str) -> Option<String> {
 }
 
 /// The worker's thread: its world made, its scope started, its event loop run until it is stopped or closes itself.
-fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limit: usize, stack_size: usize) {
+fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limit: usize, stack_size: usize, port: Option<u64>) {
     let user = Arc::into_raw(link.clone()) as *mut c_void;
     let waker: Waker = {
         let l = link.clone();
@@ -415,6 +450,11 @@ fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limi
         // SAFETY: made above on this thread, not used again (its own workers are stopped by it).
         unsafe { crate::lfjs_free(js) };
         hub.forget_world(world_id);
+    }
+    // Its end of its port, if it never adopted it (stopped before its scope started, or its world not made): closed,
+    // with what its page posted there (W4). Adopted, it was closed with the world's ports just above.
+    if let Some(port) = port {
+        hub.close_unadopted(port);
     }
     hub.live_workers.fetch_sub(1, Ordering::SeqCst);
     // SAFETY: the reference given to the world as its host's user, which is gone.

@@ -131,7 +131,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             Some(format!("[{x},{y}]"))
         }
         "script.load" => match arg {
-            "lib.js" => Some("var fromFile = 'loaded';".to_string()),
+            // (By its whole address: as a worker made from a blob names a script of its page's site.)
+            "lib.js" | "file:///site/lib.js" => Some("var fromFile = 'loaded';".to_string()),
             "countUp.umd.js" => Some(include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js").to_string()),
             // A host that gave the world this script's envelope answers its marker instead of its source.
             "marked.js" => Some(format!("\0lfjsbc:{:016x}", unsafe { lfjs_source_hash(MARKED.as_ptr().cast(), MARKED.len()) })),
@@ -1964,6 +1965,242 @@ fn a_page_runs_at_most_so_many_workers_and_the_next_one_is_refused() {
     assert_eq!(live_workers(&w), crate::workers::MAX_WORKERS);
     w.eval("for (const k of keep) k.terminate()");
     wait_for(5, "the workers ended", || live_workers(&w) == 0);
+}
+
+// ---- The security audit of 2026-11-25 of the workers on threads: W4, W6, and what its surviving mutants asked of the
+// tests (X2, X4, X6, X10, X13, X19). ----
+
+/// The world's page as the bridge knows it, and the hub of its ports.
+fn bridge_world(w: &World) -> (&'static crate::world::World, std::sync::Arc<crate::ports::Hub>) {
+    let world = crate::world::World::of(w.js).expect("the bridge's world");
+    (world, world.slot::<crate::ports::Ports>().hub.clone())
+}
+
+/// W4: a worker terminated before its scope started never adopts its end of its port: that end is closed, with what
+/// its page posted there (1 MiB a round stayed in the hub: DataCloneError at the 64th): by the realm that handed it
+/// when the Worker is terminated in the turn that makes it (no world was asked for), when its thread ends otherwise.
+/// One refused past the bound leaves nothing either.
+#[test]
+fn a_worker_terminated_before_it_starts_leaves_nothing_waiting_for_it() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let (world, hub) = bridge_world(&w);
+    w.eval("globalThis.big = 'x'.repeat(1 << 20); globalThis.url = URL.createObjectURL(new Blob(['onmessage = () => {}']));");
+    // Terminated in the turn that makes it.
+    for round in 0..80 {
+        let r = w.eval("(() => { const k = new Worker(url); try { k.postMessage(big); } catch (e) { return e.name + ' ' + e.message; } k.terminate(); return 'posted'; })()");
+        assert_eq!(r, "posted", "round {round}");
+    }
+    w.call("__lily_pump", "1010");
+    assert_eq!(hub.others_and_bytes(world.id), (0, 0));
+    // Terminated a turn later: its world asked for, its thread started, its scope perhaps not.
+    for round in 0..80 {
+        let r = w.eval("(() => { globalThis.k = new Worker(url); try { k.postMessage(big); } catch (e) { return e.name + ' ' + e.message; } return 'posted'; })()");
+        assert_eq!(r, "posted", "round {round}");
+        w.call("__lily_pump", &format!("{}", 1020 + round * 10));
+        w.eval("k.terminate()");
+        wait_for(10, "the worker ended", || live_workers(&w) == 0);
+    }
+    wait_for(5, "nothing waits in the hub", || hub.others_and_bytes(world.id) == (0, 0));
+    // Refused past the bound: its end closed at once, what is posted to it dropped.
+    let n = crate::workers::MAX_WORKERS + 4;
+    w.eval(&format!(
+        "globalThis.keep = []; globalThis.errs = 0;
+         for (let i = 0; i < {n}; i++) {{ const k = new Worker(url); k.onerror = () => errs++; k.postMessage(big); keep.push(k); }}"
+    ));
+    pump_until(&w, "errs === 4");
+    w.eval("for (const k of keep) k.terminate()");
+    wait_for(10, "the workers ended", || live_workers(&w) == 0);
+    wait_for(5, "nothing waits in the hub", || hub.others_and_bytes(world.id) == (0, 0));
+}
+
+/// W6: a worker is named by the realm that made it only, by an id no one guesses: another realm of the same world
+/// (an iframe's) naming it stops and lowers nothing.
+#[test]
+fn a_worker_is_named_only_by_the_realm_that_made_it() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        globalThis.k = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(String(isSecureContext))'])));
+        k.onmessage = (e) => got.push(e.data);
+        k.postMessage('?');"#,
+    );
+    pump_until(&w, "got.length === 1");
+    let secure = w.eval("got[0]");
+    assert_eq!(secure, w.eval("String(isSecureContext)"));
+    let (world, _) = bridge_world(&w);
+    let kids = crate::workers::children_of(world);
+    assert_eq!(kids.len(), 1);
+    let (id, realm) = kids[0];
+    assert_eq!(realm, 0, "made by the page's realm");
+    assert!(id > 1 << 16, "an id that counts the process's workers: {id}");
+    for op in ["lily.worker.lower", "lily.worker.terminate"] {
+        crate::workers::op(world, 5, op, &id.to_string()).unwrap();
+        crate::workers::op(world, 0, op, &(id + 1).to_string()).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(live_workers(&w), 1, "another realm stopped the page's worker");
+    w.eval("k.postMessage('?')");
+    pump_until(&w, "got.length === 2");
+    assert_eq!(w.eval("got[1]"), secure, "another realm lowered the page's worker");
+    crate::workers::op(world, 0, "lily.worker.terminate", &id.to_string()).unwrap();
+    wait_for(5, "the worker ended, named by its own realm", || live_workers(&w) == 0);
+}
+
+/// X2: what the host answers a worker's request reaches the worker (kept for it while the world that made it serves the
+/// request): a script it imports runs in it.
+#[test]
+fn a_worker_receives_what_the_host_answers_its_request() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        // (A blob's address is no base for a relative one: the page's.)
+        const lib = JSON.stringify(new URL('lib.js', location.href).href);
+        const code = "try { importScripts(" + lib + "); postMessage(typeof fromFile === 'string' ? fromFile : 'nothing'); } catch (e) { postMessage('error ' + e.name + ' ' + e.message); }";
+        const k = new Worker(URL.createObjectURL(new Blob([code])));
+        k.onmessage = (e) => got.push(e.data);"#,
+    );
+    pump_until(&w, "got.length === 1");
+    assert_eq!(w.eval("got[0]"), "loaded", "host operations: {:?}", w.host.ops);
+}
+
+/// X4: a worker waiting for the world that made it to answer (that world's thread is not entered: nothing serves its
+/// request) looks at its stop while it waits: terminated, its thread ends.
+#[test]
+fn a_worker_waiting_for_an_answer_ends_when_it_is_terminated() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"const lib = JSON.stringify(new URL('lib.js', location.href).href);
+        globalThis.k = new Worker(URL.createObjectURL(new Blob(["importScripts(" + lib + "); postMessage('answered');"])));"#,
+    );
+    // (One turn of the page: its task asks for the worker's world. Its thread is not entered from there on.)
+    w.call("__lily_pump", "1010");
+    let (world, _) = bridge_world(&w);
+    let requests = world.slot::<crate::workers::Workers>().requests.clone();
+    wait_for(10, "the worker's request waits for the page", || requests.pending() >= 1);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(live_workers(&w), 1);
+    let (id, realm) = crate::workers::children_of(world)[0];
+    crate::workers::op(world, realm, "lily.worker.terminate", &id.to_string()).unwrap();
+    wait_for(5, "the worker that waited for an answer ended", || live_workers(&w) == 0);
+}
+
+/// X6: a worker's ports are forgotten when its world ends: its own end, the one it was given, those it made; nothing
+/// waits for a world that is gone.
+#[test]
+fn a_workers_ports_are_forgotten_when_its_world_ends() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        const code = "const own = new MessageChannel(); onmessage = (e) => { globalThis.kept = e.data; postMessage('has it'); };";
+        globalThis.k = new Worker(URL.createObjectURL(new Blob([code])));
+        globalThis.ch = new MessageChannel();
+        k.onmessage = (e) => got.push(e.data);
+        k.postMessage(ch.port2, [ch.port2]);"#,
+    );
+    pump_until(&w, "got.length === 1");
+    let (world, hub) = bridge_world(&w);
+    assert!(hub.others_and_bytes(world.id).0 >= 2, "the worker's end and the port it was given: {:?}", hub.others_and_bytes(world.id));
+    w.eval("k.terminate()");
+    wait_for(5, "the worker ended", || live_workers(&w) == 0);
+    wait_for(5, "its ports forgotten", || hub.others_and_bytes(world.id).0 == 0);
+    w.eval("ch.port1.postMessage('to no one')");
+    assert_eq!(hub.others_and_bytes(world.id), (0, 0));
+}
+
+/// X10: a worker is a secure context when the page that makes it is one, and only then.
+#[test]
+fn a_worker_is_a_secure_context_only_if_its_page_is() {
+    for (href, expected) in [("http://example.com/", "false,undefined"), ("https://example.com/", "true,object")] {
+        let w = World::granted("");
+        w.call("__lily_load", &format!(r#"{{"href":"{href}"}}"#));
+        w.call("__lily_run", "");
+        w.eval(
+            r#"globalThis.got = [];
+            const k = new Worker(URL.createObjectURL(new Blob(["postMessage([isSecureContext, typeof crypto.subtle].join())"])));
+            k.onmessage = (e) => got.push(e.data);"#,
+        );
+        pump_until(&w, "got.length === 1");
+        assert_eq!(w.eval("got[0]"), expected, "{href}");
+    }
+}
+
+/// X13: a worker that closes itself (close()) ends its thread and its world, as one terminated does.
+#[test]
+fn a_worker_that_closes_itself_ends_its_thread() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        const k = new Worker(URL.createObjectURL(new Blob(["onmessage = () => { postMessage('closing'); close(); };"])));
+        k.onmessage = (e) => got.push(e.data);
+        k.postMessage('go');"#,
+    );
+    pump_until(&w, "got.length === 1");
+    wait_for(5, "the worker that closed itself ended", || live_workers(&w) == 0);
+}
+
+/// X19: the bound on a page's workers counts those its workers make: a worker making more than the bound is refused
+/// the rest, and so is the page's own next one.
+#[test]
+fn the_workers_a_worker_makes_count_in_its_pages_bound() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let n = crate::workers::MAX_WORKERS + 3;
+    w.eval(&format!(
+        r#"globalThis.got = []; globalThis.errs = 0;
+        const outer = "let refused = 0; const keep = []; const u = URL.createObjectURL(new Blob(['onmessage = () => {{}}']));" +
+          "for (let i = 0; i < {n}; i++) {{ const k = new Worker(u); k.onerror = () => {{ refused++; }}; keep.push(k); }}" +
+          "setTimeout(() => postMessage(refused), 1200);";
+        globalThis.k = new Worker(URL.createObjectURL(new Blob([outer])));
+        k.onmessage = (e) => got.push(e.data);"#
+    ));
+    pump_until(&w, "got.length === 1");
+    // The outer worker and those it could make: the bound, no more; the others refused.
+    assert_eq!(live_workers(&w), crate::workers::MAX_WORKERS);
+    assert_eq!(w.eval("got[0]"), format!("{}", n + 1 - crate::workers::MAX_WORKERS));
+    w.eval("const more = new Worker(URL.createObjectURL(new Blob(['1']))); more.onerror = () => errs++;");
+    pump_until(&w, "errs === 1");
+    w.eval("k.terminate()");
+    wait_for(10, "the workers ended", || live_workers(&w) == 0);
+}
+
+/// X11b: a key in transit to a worker (posted, not yet taken: the worker is busy) waits in the store of the page's
+/// hub; the page freed, it is wiped with the page's own keys.
+#[test]
+fn a_key_in_transit_to_a_worker_is_wiped_when_its_page_is_freed() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = []; globalThis.key = null;
+        const code = "onmessage = (e) => { if (e.data === 'spin') { postMessage('spinning'); const t = Date.now(); while (Date.now() - t < 1500); } };";
+        globalThis.k = new Worker(URL.createObjectURL(new Blob([code])));
+        k.onmessage = (e) => got.push(e.data);
+        crypto.subtle.importKey('raw', new Uint8Array(16), 'AES-GCM', false, ['encrypt']).then((x) => { key = x; });
+        k.postMessage('spin');"#,
+    );
+    pump_until(&w, "key !== null && got.length === 1");
+    let (world, hub) = bridge_world(&w);
+    let (page, transit) = (world.id as usize, hub.id as usize);
+    assert_eq!(crate::crypto::stored_keys(transit), 0);
+    w.eval("k.postMessage(key)");
+    assert_eq!(crate::crypto::stored_keys(transit), 1, "the key waits in the hub's store");
+    assert!(crate::crypto::stored_keys(page) >= 1);
+    drop(w);
+    assert_eq!(crate::crypto::stored_keys(transit), 0, "a key in transit outlived its page");
+    assert_eq!(crate::crypto::stored_keys(page), 0);
 }
 
 /// C2 (security audit of 2026-11-25): a worker made from a blob, as VS Code's extension host is, holds nothing of the

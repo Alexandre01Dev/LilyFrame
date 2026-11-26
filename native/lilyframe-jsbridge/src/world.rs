@@ -207,7 +207,7 @@ impl World {
                 }
                 op if op.starts_with("lily.port.") => crate::ports::op(self.slot::<crate::ports::Ports>(), (self.id, realm), op, arg),
                 // Workers on threads of their own (workers.rs).
-                op if op.starts_with("lily.worker.") => crate::workers::op(self, op, arg),
+                op if op.starts_with("lily.worker.") => crate::workers::op(self, realm, op, arg),
                 _ => Err(format!("NotSupportedError: no bridge operation {op}")),
             }),
             // The network is the page's capability: a worker's or an iframe's realm is refused it, naming it.
