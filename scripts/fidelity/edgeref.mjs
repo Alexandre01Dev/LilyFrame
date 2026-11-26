@@ -86,10 +86,18 @@ for (const name of pages) {
       await cdp.send('Browser.setWindowBounds', { windowId, bounds: { width: bounds.width + 1000 - iw, height: bounds.height + 1000 - ih } });
       await sleep(100);
     }
+    // Always the light scheme, whatever Windows' theme: the hosts are benched with --color-scheme light, and a page that
+    // follows prefers-color-scheme shot dark scores about 1 % and measures nothing (big-mdn-grid, pico-html, found
+    // 2026-11-26). Emulated before the page loads; Edge's own forced dark mode off too.
+    await s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    try { await s('Emulation.setAutoDarkModeOverride', { enabled: false }); } catch { }
     const loaded = cdp.once('Page.loadEventFired', sessionId);
     await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/__frame.html` });
     await loaded;
     await s('Runtime.evaluate', { expression: `${FRAME}.document.fonts.ready.then(() => new Promise(r => setTimeout(r, 400)))`, awaitPromise: true });
+    // Checked in the page's own frame, and written with the reference.
+    const light = (await s('Runtime.evaluate', { expression: `${FRAME}.matchMedia('(prefers-color-scheme: light)').matches`, returnByValue: true })).result.value;
+    if (light !== true) throw new Error('the page is not in the light colour scheme');
     const groups = (await s('Runtime.evaluate', { expression: GROUPS, returnByValue: true })).result.value;
     const lines = [];
     for (let i = 0; i < scrolls.length; i++) {
@@ -98,7 +106,7 @@ for (const name of pages) {
       fs.writeFileSync(path.join(dir, `edgegpu-${i}.png`), Buffer.from(shot.data, 'base64'));
       lines.push((await s('Runtime.evaluate', { expression: LINES, returnByValue: true })).result.value);
     }
-    fs.writeFileSync(path.join(dir, 'edgegpu.json'), JSON.stringify({ edge: version, scrolls, groupOpacity: groups, lines }));
+    fs.writeFileSync(path.join(dir, 'edgegpu.json'), JSON.stringify({ edge: version, colorScheme: 'light', scrolls, groupOpacity: groups, lines }));
   } catch (e) { fs.writeFileSync(path.join(dir, 'edgegpu.json'), JSON.stringify({ edge: version, error: e.message })); }
   await cdp.send('Target.closeTarget', { targetId });
   server.close();
