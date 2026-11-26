@@ -757,7 +757,7 @@ impl LiveSite {
                     self.changes.parents.insert(from);
                 }
                 // No deeper than the parser nests: past it, beside the deepest (audit of 2026-11-25, N4).
-                lilyframe_compiler::html::insert_capped(&mut self.dom, parent, node, before);
+                self.dom.insert_capped(parent, node, before);
                 self.changes.parents.insert(parent);
                 if let Some(placed) = self.dom[node].parent {
                     self.changes.parents.insert(placed);
@@ -998,6 +998,31 @@ impl TrackedDom {
         self.note(parent);
         self.note(child);
         self.dom.insert_before(parent, child, before);
+    }
+
+    /// `insert_before` no deeper than the parser nests (`html::insert_capped`): past it, beside the deepest. Every
+    /// element it may have moved is noted: the parents, the child, and what the child holds (the capping moves
+    /// descendants under the deepest's parent).
+    fn insert_capped(&mut self, parent: ElementId, child: ElementId, before: Option<ElementId>) {
+        if self.would_loop(parent, child) {
+            return;
+        }
+        if let Some(from) = self.dom[child].parent {
+            self.note(from);
+        }
+        self.note(parent);
+        if let Some(grand) = self.dom[parent].parent {
+            self.note(grand);
+        }
+        lilyframe_compiler::html::insert_capped(&mut self.dom, parent, child, before);
+        let mut stack = vec![child];
+        while let Some(e) = stack.pop() {
+            self.note(e);
+            if let Some(p) = self.dom[e].parent {
+                self.note(p);
+            }
+            stack.extend(self.dom[e].children.iter().copied());
+        }
     }
 
     fn detach(&mut self, child: ElementId) {
