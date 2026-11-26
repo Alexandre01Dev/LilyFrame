@@ -36,8 +36,10 @@ fn compiles_a_site_through_the_c_abi() {
 }
 
 /// The C ABI gives a page's state sections the budget a host has (`selector::MAX_MATCH_STEPS_A_BUNDLE`): it takes no
-/// argument for it, and past it the sections are empty (the audit's decision of 2026-11-26: only an offline tool's
-/// explicit option gives more). Shown with the budget lowered for this thread, which is all that can be done to it.
+/// argument for it, and past it the page is not compiled, and says why (the audit's decision of 2026-11-26: only an
+/// offline tool's explicit option gives more; the sections are made with the page since depth-bounds' M-1-bis, a
+/// refused one leaving the page not compiled). Shown with the budget lowered for this thread, which is all that can be
+/// done to it.
 #[test]
 fn the_c_abi_cannot_raise_the_state_sections_budget() {
     use lilyframe_compiler::states::lower_state_budget_for_tests;
@@ -45,24 +47,30 @@ fn the_c_abi_cannot_raise_the_state_sections_budget() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("index.html"), "<!doctype html><style>.x:hover { color: blue } @media (max-width: 500px) { .x { margin: 4px } }</style><p class=x>Hello</p>").unwrap();
     let folder = CString::new(dir.to_string_lossy().as_bytes()).unwrap();
+    // Whether the page is compiled, its state sections' counts, and its unsupported report.
     let counts = || unsafe {
         let page = lfc_compile_site(folder.as_ptr(), std::ptr::null(), 800.0, 600.0);
-        assert!(!page.is_null() && lfc_page_compiled(page));
+        assert!(!page.is_null());
+        let compiled = lfc_page_compiled(page);
         let mut length = 0usize;
         let stat = lfc_page_bytes(page, LFC_STATES, &mut length);
-        let deltas = i32::from_le_bytes(std::slice::from_raw_parts(stat, length)[0..4].try_into().unwrap());
+        let deltas = if length >= 4 { i32::from_le_bytes(std::slice::from_raw_parts(stat, length)[0..4].try_into().unwrap()) } else { -1 };
         let media = lfc_page_bytes(page, LFC_MEDIA, &mut length);
-        let ranges = i32::from_le_bytes(std::slice::from_raw_parts(media, length)[0..4].try_into().unwrap());
+        let ranges = if length >= 4 { i32::from_le_bytes(std::slice::from_raw_parts(media, length)[0..4].try_into().unwrap()) } else { -1 };
+        let report = lfc_page_bytes(page, LFC_UNSUPPORTED, &mut length);
+        let report = String::from_utf8_lossy(std::slice::from_raw_parts(report, length)).into_owned();
         lfc_page_free(page);
-        (deltas, ranges)
+        (compiled, deltas, ranges, report)
     };
-    assert_eq!(counts(), (1, 1));
-    // Five steps for all the sections' passes: none of them.
+    assert_eq!(counts(), (true, 1, 1, String::new()));
+    // Five steps for all the sections' passes: refused, not compiled, no sections, and why.
     lower_state_budget_for_tests(Some(5));
-    assert_eq!(counts(), (0, 0));
+    let (compiled, deltas, ranges, report) = counts();
+    assert_eq!((compiled, deltas.max(0), ranges.max(0)), (false, 0, 0));
+    assert!(report.contains(&lilyframe_compiler::selector::past_bundle_budget(5)), "{report}");
     // "Lowered" to more than a bundle's budget: the bundle's budget, as before.
     lower_state_budget_for_tests(Some(u64::MAX));
-    assert_eq!(counts(), (1, 1));
+    assert_eq!(counts(), (true, 1, 1, String::new()));
     lower_state_budget_for_tests(None);
     std::fs::remove_dir_all(&dir).ok();
 }
