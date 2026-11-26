@@ -6326,6 +6326,67 @@ fn a_float_wider_than_its_block_stays_when_no_float_narrows_it() {
     assert_eq!(rects_of(&document, &ids)[4], (0.0, 0.0, 425.0, 10.0));
 }
 
+/// The boxes of a tree of blocks under a 1000 × 600 root: each entry its parent's index (the root is 0) and its style.
+#[cfg(test)]
+fn float_tree(children: &[(usize, Style)]) -> Vec<(f64, f64, f64, f64)> {
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut operations = vec![insert(None, root)];
+    for &(parent, child) in children {
+        operations.push(insert(Some(parent), child));
+    }
+    let ids = apply(&mut document, &operations, "");
+    rects_of(&document, &ids)
+}
+
+/// A block (`None`: automatic) for the float tests: static, with margins (top, right, bottom, left).
+#[cfg(test)]
+fn float_block(width: Option<f64>, height: Option<f64>, margins: [f64; 4]) -> Style {
+    let mut style = sized(width.unwrap_or(0.0), height.unwrap_or(0.0));
+    style.layout.display = Display::Block;
+    style.layout.position = crate::flex::Position::Static;
+    if width.is_none() {
+        style.layout.width = Length::Auto;
+    }
+    if height.is_none() {
+        style.layout.height = Length::Auto;
+    }
+    style.layout.margin = EdgeLengths {
+        top: Length::Points(margins[0]),
+        right: Length::Points(margins[1]),
+        bottom: Length::Points(margins[2]),
+        left: Length::Points(margins[3]),
+    };
+    style
+}
+
+/// A float whose margin box is narrower than nothing (a negative margin wider than the box) is placed with that
+/// width, as Chromium 158 places it (`floats_utils.cc`, `PositionFloat`; Edge 158, WPT CSS2
+/// `negative-margin-float-positioning` and `floats-152`): in a 100 wide block, after a left float whose margin box
+/// is 150 wide, a 50 wide left float with a -150 left margin stays on its line, back at 0; a 30 wide right float
+/// with a -100 left margin ends at its block's right edge.
+#[test]
+fn a_float_with_a_negative_margin_box_is_placed_with_it() {
+    use crate::flex::Float;
+    let float = |side: Float, width: f64, margins: [f64; 4]| {
+        let mut style = float_block(Some(width), Some(100.0), margins);
+        style.layout.float = side;
+        style
+    };
+    let rects = float_tree(&[
+        (0, float_block(Some(100.0), None, [0.0; 4])),
+        (1, float(Float::Left, 50.0, [0.0, 50.0, 0.0, 50.0])),
+        (1, float(Float::Left, 50.0, [0.0, 0.0, 0.0, -150.0])),
+    ]);
+    assert_eq!((rects[2], rects[3]), ((50.0, 0.0, 50.0, 100.0), (0.0, 0.0, 50.0, 100.0)));
+    let rects = float_tree(&[
+        (0, float_block(Some(200.0), None, [0.0; 4])),
+        (1, float(Float::Right, 30.0, [0.0, 0.0, 0.0, -100.0])),
+    ]);
+    assert_eq!(rects[2], (170.0, 0.0, 30.0, 100.0));
+}
+
 /// A column-wrap flex container's max-content width is its columns side by side (Edge 158, WPT css-flexbox
 /// `intrinsic-size/col-wrap-001`): 100 tall, `width: max-content`, two 50 wide items of 100 base size make two columns:
 /// 100 wide, the items at 0 and 50.

@@ -296,7 +296,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Place a float's margin box (`width` × `height`) at `top` or lower, within `left..right` (context
-    /// coordinates), and add it to the context: where its margin box goes.
+    /// coordinates), and add it to the context: where its margin box goes. A negative margin can make the margin box
+    /// narrower than nothing: it then fits wherever it comes, a right float ends that margin box (not a box of no
+    /// width) at the room's end, and only the exclusion is never narrower than nothing (Chromium 158
+    /// `floats_utils.cc`: `FindLayoutOpportunityForFloat` asks for the fragment's width plus its margins,
+    /// `PositionFloat` takes that same sum from the opportunity's end, `CreateExclusionArea` clamps the area; WPT
+    /// CSS2 `floats-150` to `-153`, `negative-margin-float-positioning`).
     fn place_float(
         &mut self,
         right_side: bool,
@@ -325,7 +330,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             &mut self.ws.exclusions,
             Exclusion {
                 left: x,
-                right: x + width,
+                right: x + width.max(0.0),
                 top,
                 bottom: top + height,
                 right_side,
@@ -376,7 +381,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         let laid = self.ws.records[record as usize];
         let space = self.floats;
-        let width = (laid.width + margins.horizontal()).max(0.0);
+        let width = laid.width + margins.horizontal();
         let (left, right) = (space.x + content_left, space.x + content_left + inner_width);
         // The line it goes on beside content before it, which keeps its place (`Exclusion::pinned`).
         let mut beside = None;
@@ -389,7 +394,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     left,
                     right,
                 );
-                if used + width <= to - from + EPSILON {
+                if used + width.max(0.0) <= to - from + EPSILON {
                     if used > EPSILON {
                         beside = Some(space.y + top + line_top);
                     }
