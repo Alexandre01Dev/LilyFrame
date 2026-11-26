@@ -955,7 +955,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.size_axis(&frame, 0, space, gaps, None, depth)?;
         // Items whose widths follow their rows' height: the rows, then the columns again (CSS Grid 2 §12.1).
         if self.width_follows_rows(&frame) {
-            self.size_axis(&frame, 1, Space::MaxContent, gaps, None, depth)?;
+            // The rows are sized as in a layout, in the grid's height when it has one (Chromium's
+            // `GridTrackSizingAlgorithm::DetermineFreeSpace`: the sizing constraint is the columns' only).
+            let own = dimension(style.height, cb_height, extra_height, &style).map(|height| {
+                let height = clamp_dimension(height, &style, false, cb_height, extra_height);
+                (height - extra_height - scroll_gutter(&style)).max(0.0)
+            });
+            let rows = own.map_or(Space::MaxContent, Space::Definite);
+            self.size_axis(&frame, 1, rows, gaps, own, depth)?;
             if self.rows_known(&frame, gaps) {
                 self.size_axis(&frame, 0, space, gaps, None, depth)?;
             }
@@ -3504,6 +3511,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else if axis == 0 {
             let margins = style.margin.resolve(None);
             let height = (!entry.row_height.is_nan()).then_some(entry.row_height);
+            // An orthogonal item: its block size at the inline size its rows give it, the rows as sized or, before,
+            // when each is one length; else at its max-content inline size, below (Chromium's
+            // `ContributionSizeForGridItem`: `BlockContributionSize` for every kind of contribution, the measure's
+            // space from `CreateConstraintSpaceForMeasure`; Edge 158, WPT css-grid
+            // `layout-algorithm/grid-item-sizing-orthogonal-flows-001`: six words 10 high down an 80 high row make
+            // their column 20 wide).
+            if self.orthogonal_item(&entry)
+                && let Some(rows) = height.or_else(|| self.definite_rows(frame, &entry, gaps[1]))
+            {
+                let outer = (rows - margins.vertical()).max(0.0);
+                let stretched = self.stretched_height(frame, &entry) && style.aspect_ratio.is_none();
+                let record = self.compute(
+                    entry.node,
+                    depth + 1,
+                    None,
+                    Some(rows),
+                    None,
+                    stretched.then_some(outer),
+                    None,
+                    Some(outer),
+                    false,
+                    false,
+                )?;
+                let value = self.ws.records[record as usize].width + margins.horizontal();
+                self.ws.grid_items[item].contributions[axis][kind] = value;
+                return Ok(value);
+            }
             // A ratio stretched to its rows: the width its stretched height gives.
             if let (Some(height), Some(ratio)) = (height, style.aspect_ratio)
                 && !percent_of_height(&style)
@@ -3547,6 +3581,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let width = self.intrinsic(entry.node, depth + 1, true, kind == 1, None, height);
             self.leave_subgrid(mark);
             width? + margins.horizontal()
+        } else if self.orthogonal_item(&entry) {
+            // An orthogonal item's inline size is along the rows: its own min-content and max-content inline sizes
+            // (Chromium's `ContributionSizeForGridItem`: `MinContentSize` and `MaxContentSize` when the item is
+            // parallel with the track direction).
+            let width = self.item_width(frame, item, gaps, depth)?;
+            let margins = style.margin.resolve(Some(width));
+            self.intrinsic(entry.node, depth + 1, false, kind == 1, Some(width), None)? + margins.vertical()
         } else {
             let width = self.item_width(frame, item, gaps, depth)?;
             let record = self.item_record(frame, item, width, None, depth)?;
@@ -3723,6 +3764,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// Whether an item's width follows its rows' height: a ratio and a percentage height, or a ratio stretched to its
     /// rows, its width and height automatic (Edge 158 transfers its rows' size to its columns).
     fn width_follows(&self, frame: &GridFrame<'s>, entry: &GridItem) -> bool {
+        // An orthogonal item's block size (along the columns) follows the inline size its rows give it (Chromium's
+        // `is_sizing_dependent_on_block_size`, set by `ContributionSizeForGridItem`).
+        if self.orthogonal_item(entry) {
+            return true;
+        }
         let style = self.style(entry.node);
         if style.aspect_ratio.is_some() {
             return percent_of_height(&style) || self.stretched_ratio(frame, entry);
@@ -3745,6 +3791,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         style.height.is_auto()
             && auto_count(&style.margin, false) == 0
             && matches!(alignment(&self.style(frame.node), &style), Align::Stretch | Align::Normal)
+    }
+
+    /// An item of this grid's own whose writing mode is across the grid's: its block size is along the columns, so
+    /// its column contribution is the block size it has at the inline size its rows give it (Chromium's
+    /// `GridLayoutAlgorithm::ContributionSizeForGridItem`, `BlockContributionSize`).
+    fn orthogonal_item(&self, entry: &GridItem) -> bool {
+        !self.uniform
+            && entry.subgrid == 0
+            && entry.carried == NONE
+            && !entry.empty
+            && self.orthogonal(entry.node)
+    }
+
+    /// The size of the rows an item spans before they are sized, when each is one length (Chromium's
+    /// `GridLayoutTrackCollection::CalculateSetSpanSize`: indefinite when it spans an indefinite set).
+    fn definite_rows(&self, frame: &GridFrame<'s>, entry: &GridItem, gap: f64) -> Option<f64> {
+        let runs = self.runs_of(frame, 1, entry);
+        let mut size = 0.0;
+        for track in &self.ws.grid_tracks[runs.0..runs.1] {
+            match (track.template.min, track.template.max) {
+                (Breadth::Length(min), Breadth::Length(max)) if min == max && !track.collapsed => {
+                    size += max * track.tracks();
+                }
+                _ => return None,
+            }
+        }
+        Some(size + self.gutters(runs, gap))
     }
 
     /// Whether a box's in-flow content has a width that follows the box's height: a child with a percentage height
