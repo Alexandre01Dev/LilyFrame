@@ -6,9 +6,22 @@
 //! with the main one's security token (their objects pass between them). Script reaches its host through
 //! `__lily_host(op, arg)`, the native DOM through `__dom`, as with QuickJS. What V8 has not: QuickJS's bytecode
 //! envelopes (`lilyjs_compile` refuses, an envelope is not taken: the host gives sources, and V8 compiles them lazily).
+//!
+//! A world's memory limit (`lilyjs_new`'s, LFJS_MEMORY_MB) covers what its scripts can make V8 hold, never ending the
+//! process:
+//! - its JS heap: V8's heap limit; reaching it stops the script (the near-heap-limit callback always gives V8 room to
+//!   unwind, even for a single allocation bigger than the heap) instead of V8's fatal out-of-memory;
+//! - ArrayBuffers: an allocator of the world's refuses one past the limit (V8 throws a RangeError); a resizable or
+//!   growable buffer, which V8 reserves outside the allocator, is not made in a world with a limit (src/wasm.js);
+//! - WebAssembly: every memory is reserved at its maximum (src/wasm.js and src/wasm.rs bring each maximum within half
+//!   the room left, and refuse what does not fit), every module counted at three times its bytes; JSPI is not there.
+//! All of it is counted together (`lfjs_memory_used`: heap, ArrayBuffers, reservations). Over the limit (checked every
+//! 20 ms while a script runs, and before each entry after a full collection), the script is stopped and the world is
+//! finished: every later entry says so, and the host frees the world (its memory comes back then).
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -41,6 +54,29 @@ pub struct World {
     in_host: u32,
     depth: u32,
     budget: u32,
+    /// The world's memory limit in bytes (0: none), what a WebAssembly module may weigh, and whether the running script
+    /// was stopped for passing the limit.
+    memory_limit: usize,
+    wasm_module_bound: usize,
+    out_of_memory: bool,
+    /// Finished for passing its memory limit: nothing runs any more; the host frees it.
+    dead: bool,
+    /// The heap limit raised for a last-resort collection that was not the heap's (given back when the entry ends).
+    heap_raised: bool,
+    /// The ArrayBuffers' allocator (a world with a limit).
+    buffers: Option<Arc<Budget>>,
+    /// What the world reserved for WebAssembly by the id src/wasm.js gave each (a memory at its maximum, an instance's
+    /// memories, a module at three times its bytes), dropped when src/wasm.js says the object was collected; their sum.
+    wasm_tracked: HashMap<u64, usize>,
+    wasm_reserved: usize,
+    wasm_next: u64,
+    /// Modules in transit between two realms (a structured clone: postMessage to a worker, structuredClone): their
+    /// compiled code by the random token the message carries, what each is counted for in `wasm_reserved` until a realm
+    /// claims it (src/wasm.js's park and claim), and when it was parked (forget_parked).
+    wasm_parked: HashMap<String, (v8::CompiledWasmModule, usize, Instant)>,
+    /// What src/wasm.js gives each realm's DOM to clone modules with (`__dom.wasm()`), by realm id (0 the main one).
+    wasm_clone: Vec<Option<v8::Global<v8::Object>>>,
+    watchdog_handle: v8::IsolateHandle,
     watchdog: Arc<Watchdog>,
     text: Vec<u8>,
     error: Vec<u8>,
@@ -109,14 +145,22 @@ struct Watchdog {
 }
 
 struct WatchState {
+    armed: bool,
     deadline: Option<Instant>,
     fired: bool,
     quit: bool,
+    /// The world whose memory is checked while a script runs (a world with a limit), and when next.
+    memory: Option<usize>,
+    next_check: Instant,
 }
+
+/// How often a running script's world has its memory checked.
+const MEMORY_CHECK: Duration = Duration::from_millis(20);
 
 impl Watchdog {
     fn start(handle: v8::IsolateHandle) -> Arc<Watchdog> {
-        let dog = Arc::new(Watchdog { state: Mutex::new(WatchState { deadline: None, fired: false, quit: false }), wake: Condvar::new() });
+        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, memory: None, next_check: Instant::now() };
+        let dog = Arc::new(Watchdog { state: Mutex::new(state), wake: Condvar::new() });
         let d = dog.clone();
         std::thread::spawn(move || {
             let mut s = d.state.lock().unwrap();
@@ -124,19 +168,33 @@ impl Watchdog {
                 if s.quit {
                     return;
                 }
-                match s.deadline {
-                    None => s = d.wake.wait(s).unwrap(),
-                    Some(at) => {
-                        let now = Instant::now();
-                        if now >= at {
-                            s.deadline = None;
-                            s.fired = true;
-                            handle.terminate_execution();
-                        } else {
-                            s = d.wake.wait_timeout(s, at - now).unwrap().0;
-                        }
-                    }
+                if !s.armed {
+                    s = d.wake.wait(s).unwrap();
+                    continue;
                 }
+                let now = Instant::now();
+                if let Some(at) = s.deadline
+                    && now >= at
+                {
+                    s.deadline = None;
+                    s.fired = true;
+                    handle.terminate_execution();
+                    continue;
+                }
+                let mut wait = s.deadline.map(|at| at - now);
+                if let Some(world) = s.memory {
+                    if now >= s.next_check {
+                        // The check runs on the world's thread, between two steps of its script.
+                        handle.request_interrupt(memory_interrupt, world as *mut c_void);
+                        s.next_check = now + MEMORY_CHECK;
+                    }
+                    let until = s.next_check.saturating_duration_since(now);
+                    wait = Some(wait.map_or(until, |w| w.min(until)));
+                }
+                s = match wait {
+                    None => d.wake.wait(s).unwrap(),
+                    Some(t) => d.wake.wait_timeout(s, t).unwrap().0,
+                };
             }
         });
         dog
@@ -144,14 +202,22 @@ impl Watchdog {
 
     fn arm(&self, budget: u32) {
         let mut s = self.state.lock().unwrap();
+        s.armed = true;
         s.fired = false;
         s.deadline = (budget > 0).then(|| Instant::now() + Duration::from_millis(budget as u64));
+        s.next_check = Instant::now() + MEMORY_CHECK;
         self.wake.notify_one();
+    }
+
+    /// The world to check the memory of while it runs.
+    fn watch_memory(&self, world: *mut World) {
+        self.state.lock().unwrap().memory = Some(world as usize);
     }
 
     /// Disarmed; whether it fired.
     fn disarm(&self) -> bool {
         let mut s = self.state.lock().unwrap();
+        s.armed = false;
         s.deadline = None;
         std::mem::take(&mut s.fired)
     }
@@ -160,6 +226,148 @@ impl Watchdog {
         self.state.lock().unwrap().fired
     }
 }
+
+/// What the world holds: its JS heap in use, what lies outside it that V8 counts (ArrayBuffers) and what it reserved for
+/// WebAssembly (V8 counts none of that).
+fn memory_in_use(isolate: &mut v8::Isolate, reserved: usize) -> usize {
+    let s = isolate.get_heap_statistics();
+    s.used_heap_size().saturating_add(s.external_memory()).saturating_add(reserved)
+}
+
+/// Whether the world is over its limit, after a full collection and the tasks it posted (the collected objects'
+/// reservations given back by src/wasm.js's FinalizationRegistry) if it seemed so.
+fn over_limit(isolate: &mut v8::Isolate, w: &World) -> bool {
+    let limit = w.memory_limit;
+    if limit == 0 || memory_in_use(isolate, w.wasm_reserved) <= limit {
+        return false;
+    }
+    isolate.low_memory_notification();
+    if let Some(platform) = PLATFORM.get() {
+        while v8::Platform::pump_message_loop(platform, isolate, false) {}
+    }
+    memory_in_use(isolate, w.wasm_reserved) > limit
+}
+
+fn out_of_memory_text(limit: usize) -> String {
+    format!(
+        "out of memory: the world passed its memory limit of {} MB (LFJS_MEMORY_MB); its scripts are stopped for good (the host frees the world)",
+        limit >> 20
+    )
+}
+
+/// The watchdog's memory check, on the world's thread while a script runs: over the limit, the script is stopped.
+unsafe extern "C" fn memory_interrupt(_isolate: v8::UnsafeRawIsolatePtr, data: *mut c_void) {
+    // SAFETY: the world outlives its isolate, which runs this only while it executes the world's script.
+    let w = unsafe { &mut *(data as *mut World) };
+    if w.depth == 0 || w.locker.is_none() {
+        return;
+    }
+    let (limit, reserved) = (w.memory_limit, w.wasm_reserved);
+    if limit == 0 {
+        return;
+    }
+    let isolate = isolate_of(w);
+    if memory_in_use(isolate, reserved) <= limit {
+        return;
+    }
+    // (garbage first: a script that let go of what it made is not stopped for it)
+    isolate.low_memory_notification();
+    if memory_in_use(isolate, w.wasm_reserved) > limit {
+        w.out_of_memory = true;
+        isolate.terminate_execution();
+    }
+}
+
+/// V8's heap is near the world's limit. V8 ends the process unless the limit goes up, so it always does, by more than
+/// any one object can take (an array or a string of 1 GB at most), and the script is stopped: the world is finished.
+/// The one exception is V8's last-resort collection for an ArrayBuffer the world's allocator just refused: the heap is
+/// not what ran out, the script goes on and gets its RangeError (the limit is given back when the entry ends).
+unsafe extern "C" fn near_heap_limit(data: *mut c_void, current: usize, _initial: usize) -> usize {
+    // SAFETY: as above; V8 calls this on the world's thread.
+    let w = unsafe { &mut *(data as *mut World) };
+    let for_a_buffer = w.buffers.as_ref().is_some_and(|b| b.refused.swap(false, Ordering::Relaxed));
+    if for_a_buffer {
+        w.heap_raised = true;
+    } else {
+        w.out_of_memory = true;
+        w.watchdog_handle.terminate_execution();
+    }
+    current.saturating_add(current.max(1 << 30))
+}
+
+/// The ArrayBuffers of a world with a memory limit: an allocation that would pass it is refused (V8 collects garbage and
+/// tries again, then throws a RangeError).
+struct Budget {
+    limit: usize,
+    used: AtomicUsize,
+    /// An allocation was refused since the near-heap-limit callback last looked (the collection V8 makes then is not
+    /// the heap's running out).
+    refused: std::sync::atomic::AtomicBool,
+}
+
+impl Budget {
+    fn take(&self, n: usize) -> bool {
+        let mut current = self.used.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = current.checked_add(n).filter(|&x| x <= self.limit) else {
+                self.refused.store(true, Ordering::Relaxed);
+                return false;
+            };
+            match self.used.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return true,
+                Err(c) => current = c,
+            }
+        }
+    }
+
+    fn give(&self, n: usize) {
+        self.used.fetch_sub(n, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "C" {
+    fn calloc(count: usize, size: usize) -> *mut c_void;
+    fn malloc(size: usize) -> *mut c_void;
+    fn free(p: *mut c_void);
+}
+
+unsafe extern "C" fn budget_allocate(b: &Budget, n: usize) -> *mut c_void {
+    if !b.take(n) {
+        return std::ptr::null_mut();
+    }
+    let p = unsafe { calloc(n.max(1), 1) };
+    if p.is_null() {
+        b.give(n);
+    }
+    p
+}
+
+unsafe extern "C" fn budget_allocate_uninitialized(b: &Budget, n: usize) -> *mut c_void {
+    if !b.take(n) {
+        return std::ptr::null_mut();
+    }
+    let p = unsafe { malloc(n.max(1)) };
+    if p.is_null() {
+        b.give(n);
+    }
+    p
+}
+
+unsafe extern "C" fn budget_free(b: &Budget, p: *mut c_void, n: usize) {
+    unsafe { free(p) };
+    b.give(n);
+}
+
+unsafe extern "C" fn budget_drop(b: *const Budget) {
+    drop(unsafe { Arc::from_raw(b) });
+}
+
+static BUDGET_ALLOCATOR: v8::RustAllocatorVtable<Budget> = v8::RustAllocatorVtable {
+    allocate: budget_allocate,
+    allocate_uninitialized: budget_allocate_uninitialized,
+    free: budget_free,
+    drop: budget_drop,
+};
 
 impl Drop for World {
     fn drop(&mut self) {
@@ -170,6 +378,9 @@ impl Drop for World {
         }
         // Handles go under the lock, then the lock, then the isolate.
         let locker = self.locker.take().unwrap_or_else(|| unsafe { std::mem::transmute(self.isolate.lock()) });
+        self.wasm_tracked.clear();
+        self.wasm_parked.clear();
+        self.wasm_clone.clear();
         self.modules.clear();
         self.entries.clear();
         self.realms.clear();
@@ -215,20 +426,37 @@ fn enter(w: &mut World) {
     w.depth += 1;
 }
 
-/// Leaves an entry; true when the budget stopped it.
-fn leave(w: &mut World) -> bool {
+/// Leaves an entry: (whether the budget or the memory limit stopped it, whether the memory limit did: the entry is
+/// then reported stopped even if its script got to its end before the stop took).
+fn leave(w: &mut World) -> (bool, bool) {
     w.depth -= 1;
     if w.depth > 0 {
-        return w.watchdog.fired();
+        return (w.watchdog.fired(), false);
     }
     let fired = w.watchdog.disarm();
+    let out_of_memory = std::mem::take(&mut w.out_of_memory);
+    let heap_raised = std::mem::take(&mut w.heap_raised);
+    if out_of_memory {
+        // Finished: nothing of the page runs again (its memory comes back when the host frees the world).
+        w.dead = true;
+    }
+    if let Some(b) = &w.buffers {
+        b.refused.store(false, Ordering::Relaxed);
+    }
+    let data = w as *mut World as *mut c_void;
+    let limit = w.memory_limit;
     if let Some(locker) = w.locker.as_mut() {
-        if fired {
+        if fired || out_of_memory {
             locker.cancel_terminate_execution();
+        }
+        if heap_raised && !out_of_memory {
+            // The heap limit back to the world's (V8's lowest above what is alive).
+            locker.remove_near_heap_limit_callback(near_heap_limit, limit);
+            locker.add_near_heap_limit_callback(near_heap_limit, data);
         }
     }
     w.locker = None;
-    fired
+    (fired || out_of_memory, out_of_memory)
 }
 
 fn set_text(buffer: &mut Vec<u8>, text: &[u8]) {
@@ -262,7 +490,12 @@ fn global_function<'s>(scope: &v8::PinScope<'s, '_>, name: &str) -> Option<v8::L
 
 /// The caught exception as the world's error text: its message, and an Error's stack.
 fn take_exception(w: &mut World, scope: &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> c_int {
-    let terminated = scope.has_terminated() || w.watchdog.fired();
+    let terminated = scope.has_terminated() || w.watchdog.fired() || w.out_of_memory;
+    if w.out_of_memory {
+        let text = out_of_memory_text(w.memory_limit);
+        set_text(&mut w.error, text.as_bytes());
+        return LFJS_INTERRUPTED;
+    }
     let mut text = String::new();
     if let Some(exception) = scope.exception() {
         text = exception.to_rust_string_lossy(scope);
@@ -520,6 +753,7 @@ fn install_globals(scope: &mut v8::PinScope, worker: bool) {
     if !worker {
         put_functions!(scope, global, "__lily_new_realm" => new_realm_call);
     }
+    install_wasm(scope);
 }
 
 /// The realm whose script is in the host call in progress (lilyjs.c's lilyjs_calling_realm).
@@ -530,6 +764,401 @@ pub unsafe fn lilyjs_calling_realm(js: *mut Lfjs, kind: *mut c_int) -> c_int {
         unsafe { *kind = k };
     }
     id
+}
+
+// ---- WebAssembly (src/wasm.js over V8's own): its natives, given to that script alone. ----
+
+/// What a module may weigh in a world: LFJS_WASM_MODULE_MB (64 MB by default), and at most a quarter of a world's
+/// memory limit (its compiled code takes several times its size).
+fn wasm_module_bound(memory_limit: usize) -> usize {
+    let bound = crate::env_number("LFJS_WASM_MODULE_MB").map_or(64 << 20, |mb| mb.saturating_mul(1 << 20));
+    if memory_limit > 0 { bound.min(memory_limit / 4) } else { bound }
+}
+
+/// What a module counts for while it lives: its bytes, which V8 keeps, and its code and metadata (three times its bytes).
+const MODULE_WEIGHT: usize = 3;
+
+/// How far a new memory may reserve in a world with `room` bytes left: half of it, and no more than its initial size
+/// doubled or a sixteenth of the world's limit more than it, whichever is more (so that a few memories share a world
+/// rather than the first taking half of all there is). Each memory taking at most half of the room left, the
+/// reservations together never pass the limit, no module without a maximum starves the JS heap, and a module that wants
+/// to grow further gets a RangeError, as in a browser out of memory. A world without a limit (VsCompiled's,
+/// LFJS_MEMORY_MB=0) never comes here: its modules keep their own maximum.
+fn clamp_for(w: &World, room: usize) -> crate::wasm::Clamp {
+    crate::wasm::Clamp { room: ((room / 2) as u64).max(crate::wasm::PAGE), growth: (w.memory_limit / 16) as u64 }
+}
+
+/// src/wasm.js run in the current context, with its natives.
+fn install_wasm(scope: &mut v8::PinScope) {
+    let code = utf8(scope, include_str!("wasm.js").as_bytes());
+    let origin = origin(scope, "lily-wasm.js", false);
+    v8::tc_scope!(let tc, scope);
+    let Some(script) = v8::Script::compile(tc, code, Some(&origin)) else { return };
+    let Some(setup) = script.run(tc) else { return };
+    let Ok(setup) = v8::Local::<v8::Function>::try_from(setup) else { return };
+    let native = v8::Object::new(tc);
+    // LFJS_TRACE_WASM=1: each module's compilation and instantiation on the console, with its time.
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let trace = *TRACE.get_or_init(|| std::env::var_os("LFJS_TRACE_WASM").is_some());
+    let limited = world(tc).memory_limit > 0;
+    for (name, value) in [(&b"trace"[..], trace), (&b"limited"[..], limited)] {
+        let (k, v) = (utf8(tc, name), v8::Boolean::new(tc, value));
+        native.set(tc, k.into(), v.into());
+    }
+    put_functions!(tc, native, "now" => wasm_now, "prepare" => wasm_prepare, "room" => wasm_room, "clampPages" => wasm_clamp_pages,
+        "reserveOf" => wasm_reserve_of, "fit" => wasm_fit, "count" => wasm_count, "uncount" => wasm_uncount, "park" => wasm_park,
+        "claim" => wasm_claim, "release" => wasm_release, "handOver" => wasm_hand_over);
+    let undefined = v8::undefined(tc);
+    setup.call(tc, undefined.into(), &[native.into()]);
+}
+
+/// The bytes the world may still take (none past its limit); None for a world without a limit.
+fn room_of(isolate: &mut v8::Isolate, w: &World) -> Option<usize> {
+    (w.memory_limit > 0).then(|| w.memory_limit.saturating_sub(memory_in_use(isolate, w.wasm_reserved)))
+}
+
+/// prepare(bytes, validateOnly): a copy of the BufferSource's bytes made ready under the world's bounds (src/wasm.rs):
+/// [ArrayBuffer, what the module counts for (0 without a limit)], or "Name:message". Its memories' maximum is brought
+/// within half of the room left once the module is counted; validateOnly: only the bound on its size.
+fn wasm_prepare(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let v = args.get(0);
+    let validate_only = args.get(1).is_true();
+    let bytes: Option<Vec<u8>> = if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) {
+        let mut b = vec![0u8; view.byte_length()];
+        let n = view.copy_contents(&mut b);
+        b.truncate(n);
+        Some(b)
+    } else if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(v) {
+        let n = buffer.byte_length();
+        Some(match buffer.data() {
+            // SAFETY: the buffer's own bytes, alive during the call; nothing runs meanwhile.
+            Some(p) if n > 0 => unsafe { std::slice::from_raw_parts(p.as_ptr() as *const u8, n) }.to_vec(),
+            _ => Vec::new(),
+        })
+    } else {
+        None
+    };
+    let Some(bytes) = bytes else {
+        rv.set(utf8(scope, b"TypeError:Argument 0 must be a buffer source").into());
+        return;
+    };
+    let w = world(scope);
+    let (mut cost, mut clamp) = (0usize, crate::wasm::Clamp::NONE);
+    if !validate_only && let Some(room) = room_of(scope, w) {
+        cost = bytes.len().saturating_mul(MODULE_WEIGHT);
+        if bytes.len() <= w.wasm_module_bound && cost > room {
+            let text = format!(
+                "RangeError:Out of memory: the module ({} bytes, counted three times for its code) would pass the world's memory limit ({} bytes left).",
+                bytes.len(),
+                room
+            );
+            rv.set(utf8(scope, text.as_bytes()).into());
+            return;
+        }
+        clamp = clamp_for(w, room - cost.min(room));
+    }
+    match crate::wasm::prepare(&bytes, w.wasm_module_bound, clamp) {
+        Ok(p) => {
+            let store = v8::ArrayBuffer::new_backing_store_from_vec(p.bytes).make_shared();
+            let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
+            let c = v8::Number::new(scope, cost as f64);
+            rv.set(v8::Array::new_with_elements(scope, &[buffer.into(), c.into()]).into());
+        }
+        Err(e) => rv.set(utf8(scope, format!("CompileError:{e}").as_bytes()).into()),
+    }
+}
+
+/// now(): milliseconds of the machine's clock (the page's clock is the host's, and stands still within a task).
+fn wasm_now(_: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    rv.set_double(START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0);
+}
+
+/// room(): the bytes the world may still take (-1: no limit).
+fn wasm_room(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let w = world(scope);
+    rv.set_double(room_of(scope, w).map_or(-1.0, |r| r as f64));
+}
+
+/// clampPages(initial): the most pages a new memory of `initial` pages may reserve (clamp_for; -1: no limit).
+fn wasm_clamp_pages(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let initial = args.get(0).number_value(scope).unwrap_or(0.0);
+    let initial = if initial.is_finite() && initial > 0.0 { initial.min(u64::MAX as f64) as u64 } else { 0 };
+    let w = world(scope);
+    rv.set_double(room_of(scope, w).map_or(-1.0, |r| clamp_for(w, r).pages(initial) as f64));
+}
+
+/// reserveOf(module): what an instance of the module reserves (its memories at their maximum); -1 when the argument is
+/// not a WebAssembly.Module (a check of its internal slots, not of what the page can change).
+fn wasm_reserve_of(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Ok(module) = v8::Local::<v8::WasmModuleObject>::try_from(args.get(0)) else {
+        rv.set_double(-1.0);
+        return;
+    };
+    if world(scope).memory_limit == 0 {
+        rv.set_double(0.0);
+        return;
+    }
+    let compiled = module.get_compiled_module();
+    rv.set_double(crate::wasm::weight(compiled.get_wire_bytes_ref()) as f64);
+}
+
+/// fit(module): the module as an instance of it can reserve now: [module, what the instance reserves, what a module
+/// made again counts for (0: the same module)]; "Name:message" when nothing fits; undefined for what is not a module
+/// (V8 refuses it with its own TypeError). A module whose memories' maximum was brought within half of what the world had
+/// when it was compiled may not fit any more (another instance took that room): it is made again from its bytes, its
+/// memories' maximum within half of the room left now.
+fn wasm_fit(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Ok(module) = v8::Local::<v8::WasmModuleObject>::try_from(args.get(0)) else { return };
+    let w = world(scope);
+    let compiled = module.get_compiled_module();
+    let wire = compiled.get_wire_bytes_ref();
+    let reserve = crate::wasm::weight(wire) as usize;
+    let room = room_of(scope, w);
+    let fits = room.is_none_or(|room| reserve <= room);
+    if fits {
+        let r = v8::Number::new(scope, if room.is_some() { reserve as f64 } else { 0.0 });
+        let zero = v8::Number::new(scope, 0.0);
+        rv.set(v8::Array::new_with_elements(scope, &[module.into(), r.into(), zero.into()]).into());
+        return;
+    }
+    let room = room.unwrap_or(0);
+    let cost = wire.len().saturating_mul(MODULE_WEIGHT);
+    let again = match crate::wasm::prepare(wire, usize::MAX, clamp_for(w, room.saturating_sub(cost))) {
+        Ok(p) if (p.reserve as usize).saturating_add(cost) <= room => p,
+        Ok(p) => {
+            let text = format!(
+                "RangeError:Out of memory: an instance would reserve {} bytes of WebAssembly memory, more than the world has left ({} bytes).",
+                p.reserve, room
+            );
+            rv.set(utf8(scope, text.as_bytes()).into());
+            return;
+        }
+        Err(e) => {
+            rv.set(utf8(scope, format!("CompileError:{e}").as_bytes()).into());
+            return;
+        }
+    };
+    let Some(copy) = v8::WasmModuleObject::compile(scope, &again.bytes) else { return };
+    let (r, c) = (v8::Number::new(scope, again.reserve as f64), v8::Number::new(scope, cost as f64));
+    rv.set(v8::Array::new_with_elements(scope, &[copy.into(), r.into(), c.into()]).into());
+}
+
+/// count(bytes): these bytes reserved in the world's memory until uncount(id), the id returned (src/wasm.js registers
+/// the object with a FinalizationRegistry that calls uncount when it is collected).
+fn wasm_count(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let bytes = args.get(0).number_value(scope).unwrap_or(0.0);
+    if !(bytes.is_finite() && bytes > 0.0) {
+        return;
+    }
+    let bytes = bytes.min(usize::MAX as f64) as usize;
+    let w = world(scope);
+    let id = w.wasm_next;
+    w.wasm_next += 1;
+    w.wasm_tracked.insert(id, bytes);
+    w.wasm_reserved = w.wasm_reserved.saturating_add(bytes);
+    rv.set_double(id as f64);
+}
+
+fn wasm_uncount(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = args.get(0).number_value(scope).unwrap_or(0.0) as u64;
+    let w = world(scope);
+    if let Some(bytes) = w.wasm_tracked.remove(&id) {
+        w.wasm_reserved = w.wasm_reserved.saturating_sub(bytes);
+    }
+}
+
+// ---- A Module's structured clone (audit of lily/wasm-canvas, E7): its compiled code parked natively under a random
+// token, which is all the message between two realms carries, and claimed once by the realm that receives it. The two
+// realms share no object: the receiving one makes a Module of its own of the same code (V8 shares the compiled code). ----
+
+/// How many modules may wait in a world to be claimed at once.
+const MAX_PARKED: usize = 4096;
+
+/// How long a parked module waits for the realm its message goes to (the check of lily/wasm-canvas, N3). A message is
+/// taken at the receiving realm's next turn, milliseconds later; one that waits longer goes to a realm that no longer
+/// runs (a worker gone wrong), and its modules are forgotten (it is a `messageerror` if it is taken after all).
+const PARK_LIFETIME: Duration = Duration::from_secs(120);
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own lifetime of parked modules (the world runs on the test's thread).
+    pub(crate) static PARK_LIFETIME_FOR_TESTS: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+fn park_lifetime() -> Duration {
+    #[cfg(test)]
+    if let Some(d) = PARK_LIFETIME_FOR_TESTS.with(|c| c.get()) {
+        return d;
+    }
+    PARK_LIFETIME
+}
+
+/// A parked module forgotten, and what it was counted for given back.
+fn unpark(w: &mut World, token: &str) -> Option<(v8::CompiledWasmModule, usize)> {
+    let (compiled, cost, _) = w.wasm_parked.remove(token)?;
+    w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
+    Some((compiled, cost))
+}
+
+/// The parked modules no realm will claim forgotten (N3): those of the messages ports.rs dropped (posted to a port whose
+/// peer was closed, or waiting for a port that was closed: a worker terminated closes its own), and those that waited
+/// past their lifetime. At each entry of the host's, and before a module is parked.
+fn forget_parked(w: &mut World) {
+    let js = w as *mut World as *mut Lfjs;
+    if let Some(bridge) = crate::world::World::of(js) {
+        for token in crate::ports::take_released(bridge.slot::<crate::ports::Ports>()) {
+            unpark(w, &token);
+        }
+    }
+    if w.wasm_parked.is_empty() {
+        return;
+    }
+    let (now, lifetime) = (Instant::now(), park_lifetime());
+    let expired: Vec<String> = w.wasm_parked.iter().filter(|(_, (_, _, at))| now.duration_since(*at) >= lifetime).map(|(t, _)| t.clone()).collect();
+    for token in expired {
+        unpark(w, &token);
+    }
+}
+
+/// How many modules wait to be claimed in a world, and what they are counted for (tests).
+#[cfg(test)]
+pub(crate) fn parked_modules(js: *mut Lfjs) -> (usize, usize) {
+    let w = unsafe { &*(js as *mut World) };
+    (w.wasm_parked.len(), w.wasm_parked.values().map(|(_, cost, _)| *cost).sum())
+}
+
+/// The tokens of the modules waiting to be claimed (tests).
+#[cfg(test)]
+pub(crate) fn parked_tokens(js: *mut Lfjs) -> Vec<String> {
+    let w = unsafe { &*(js as *mut World) };
+    w.wasm_parked.keys().cloned().collect()
+}
+
+/// A token no realm can guess: 128 bits of the system's randomness, in hex (the process's random hasher keys and the
+/// clock, as ports.rs's ids, should the system refuse).
+fn fresh_token() -> String {
+    let mut b = [0u8; 16];
+    if crate::crypto::fill(&mut b).is_err() {
+        use std::hash::{BuildHasher, Hasher};
+        for (i, chunk) in b.chunks_mut(8).enumerate() {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+            chunk.copy_from_slice(&h.finish().to_le_bytes());
+        }
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// park(module): the module's compiled code kept for the realm a message goes to: its token; undefined for what is not
+/// a WebAssembly.Module (by its internal slots); null when the world refuses (MAX_PARKED waiting, or, in a world with a
+/// limit, no room left for it). While it waits it counts in the world as a module does (three times its bytes).
+fn wasm_park(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Ok(module) = v8::Local::<v8::WasmModuleObject>::try_from(args.get(0)) else { return };
+    let compiled = module.get_compiled_module();
+    let w = world(scope);
+    forget_parked(w);
+    let cost = if w.memory_limit > 0 { compiled.get_wire_bytes_ref().len().saturating_mul(MODULE_WEIGHT) } else { 0 };
+    if w.wasm_parked.len() >= MAX_PARKED || room_of(scope, w).is_some_and(|room| cost > room) {
+        rv.set_null();
+        return;
+    }
+    let token = loop {
+        let t = fresh_token();
+        if !w.wasm_parked.contains_key(&t) {
+            break t;
+        }
+    };
+    w.wasm_reserved = w.wasm_reserved.saturating_add(cost);
+    w.wasm_parked.insert(token.clone(), (compiled, cost, Instant::now()));
+    rv.set(utf8(scope, token.as_bytes()).into());
+}
+
+/// claim(token): the module parked under the token as a Module of the current context (the one this function belongs
+/// to), forgotten from the world's transit: [module, what it counts for]; undefined for a token that names none (made up,
+/// or claimed already).
+fn wasm_claim(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let token = args.get(0);
+    if !token.is_string() {
+        return;
+    }
+    let token = token.to_rust_string_lossy(scope);
+    let w = world(scope);
+    let Some((compiled, cost)) = unpark(w, &token) else { return };
+    let Some(copy) = v8::WasmModuleObject::from_compiled_module(scope, &compiled) else { return };
+    let c = v8::Number::new(scope, cost as f64);
+    rv.set(v8::Array::new_with_elements(scope, &[copy.into(), c.into()]).into());
+}
+
+/// release(token): the module parked under the token forgotten (a message that was not sent, or that its realm dropped
+/// without reading it).
+fn wasm_release(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let token = args.get(0);
+    if token.is_string() {
+        let token = token.to_rust_string_lossy(scope);
+        unpark(world(scope), &token);
+    }
+}
+
+/// handOver(cloner): what src/wasm.js gives the current realm's DOM to clone modules with (its park and claim), kept the
+/// first time; the DOM's script takes it with `__dom.wasm()`, so that it is never on a global a page reads.
+fn wasm_hand_over(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(0)) else { return };
+    let (id, _, _) = current_realm(scope);
+    let global = v8::Global::new(scope, object);
+    let w = world(scope);
+    let i = id as usize;
+    if w.wasm_clone.len() <= i {
+        w.wasm_clone.resize_with(i + 1, || None);
+    }
+    if w.wasm_clone[i].is_none() {
+        w.wasm_clone[i] = Some(global);
+    }
+}
+
+/// __dom.wasm(): what src/wasm.js handed over to the current realm (wasm_hand_over); undefined before.
+fn dom_wasm(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let (id, _, _) = current_realm(scope);
+    if let Some(Some(o)) = world(scope).wasm_clone.get(id as usize) {
+        let o = v8::Local::new(scope, o);
+        rv.set(o.into());
+    }
+}
+
+/// __dom.image(kind, pixels, width, height, quality, base64), as dombind.c's: a canvas's bitmap as PNG or JPEG
+/// (src/image), the pixels read in place; [the file as an ArrayBuffer, or its base64], or "Name:message".
+fn image_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let kind = u(scope, &args, 0);
+    let (width, height) = (u(scope, &args, 2), u(scope, &args, 3));
+    let quality = f64_arg(scope, &args, 4);
+    let in_base64 = b(scope, &args, 5);
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(1)) else {
+        rv.set(utf8(scope, b"TypeError:The pixels are not a typed array.").into());
+        return;
+    };
+    let n = view.byte_length();
+    let p = view.data() as *const u8;
+    // SAFETY: the view's own bytes, alive while it is (an argument of this call); nothing runs meanwhile.
+    let pixels = if n == 0 || p.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n) } };
+    match crate::image::run(kind, pixels, width, height, quality, in_base64) {
+        Ok(out) => {
+            let item: v8::Local<v8::Value> = if in_base64 {
+                match v8::String::new_from_utf8(scope, &out, v8::NewStringType::Normal) {
+                    Some(text) => text.into(),
+                    None => {
+                        rv.set(utf8(scope, b"IndexSizeError:The image is too large for a string.").into());
+                        return;
+                    }
+                }
+            } else {
+                let store = v8::ArrayBuffer::new_backing_store_from_vec(out).make_shared();
+                v8::ArrayBuffer::with_backing_store(scope, &store).into()
+            };
+            rv.set(v8::Array::new_with_elements(scope, &[item]).into());
+        }
+        Err(e) => rv.set(utf8(scope, e.as_bytes()).into()),
+    }
 }
 
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).
@@ -1232,6 +1861,35 @@ fn set_shadow(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: 
     unsafe { dom::lfdom_set_shadow(dom_of(scope), host, root) };
 }
 
+/// IndexedDB (src/idb): idb(op, ArrayBuffer) -> ArrayBuffer, the request's and the response's bytes.
+fn idb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let op = u(scope, &args, 0);
+    let request: Vec<u8> = match v8::Local::<v8::ArrayBuffer>::try_from(args.get(1)) {
+        Ok(buffer) => match buffer.data() {
+            // SAFETY: the buffer's bytes, alive through the call; copied before anything runs.
+            Some(p) if buffer.byte_length() > 0 => unsafe { std::slice::from_raw_parts(p.as_ptr() as *const u8, buffer.byte_length()) }.to_vec(),
+            _ => Vec::new(),
+        },
+        Err(_) => {
+            throw_error(scope, "idb(op, ArrayBuffer): not an ArrayBuffer");
+            return;
+        }
+    };
+    // (the realm the call comes from, by its context: an iframe's or a worker's gets no storage, src/idb)
+    let (_, kind, _) = current_realm(scope);
+    let w = dom_of(scope);
+    // SAFETY: the world's live DOM.
+    let out = unsafe { (*w).idb.call_out(kind, op, &request) }.to_vec();
+    let buffer = v8::ArrayBuffer::new(scope, out.len());
+    if let Some(p) = buffer.data()
+        && !out.is_empty()
+    {
+        // SAFETY: a new buffer of exactly that length.
+        unsafe { std::ptr::copy_nonoverlapping(out.as_ptr(), p.as_ptr() as *mut u8, out.len()) };
+    }
+    rv.set(buffer.into());
+}
+
 /// __dom.crypto(op, ...args), as dombind.c's: Web Crypto's native side for this world (src/crypto). A string argument
 /// gives its UTF-8, a typed array its bytes (copied, then wiped); the result is an array of the outputs (an ArrayBuffer
 /// each, or a string for a text), or the "Name:message" string of the DOMException to throw. Nothing of the page runs meanwhile: only
@@ -1342,7 +2000,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "elements" => elements, "crypto" => crypto_call);
+        "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());
@@ -1370,8 +2028,13 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     }
     initialize();
     let mut params = v8::CreateParams::default();
+    let mut buffers = None;
     if memory_limit > 0 {
         params = params.heap_limits(0, memory_limit);
+        let budget = Arc::new(Budget { limit: memory_limit, used: AtomicUsize::new(0), refused: Default::default() });
+        buffers = Some(budget.clone());
+        // SAFETY: the vtable's functions take the Budget the handle points to; its drop gives the Arc back.
+        params = params.array_buffer_allocator(unsafe { v8::new_rust_allocator(Arc::into_raw(budget), &BUDGET_ALLOCATOR) });
     }
     let mut isolate = v8::Isolate::new(params);
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
@@ -1379,6 +2042,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     isolate.set_host_import_module_dynamically_callback(dynamic_import);
     let Ok(shared) = isolate.try_into_shared() else { return std::ptr::null_mut() };
     let watchdog = Watchdog::start(shared.thread_safe_handle());
+    let watchdog_handle = shared.thread_safe_handle();
     let w = Box::into_raw(Box::new(World {
         host,
         user,
@@ -1395,6 +2059,18 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         in_host: 0,
         depth: 0,
         budget: 0,
+        memory_limit,
+        wasm_module_bound: wasm_module_bound(memory_limit),
+        out_of_memory: false,
+        dead: false,
+        heap_raised: false,
+        buffers,
+        wasm_tracked: HashMap::new(),
+        wasm_reserved: 0,
+        wasm_next: 1,
+        wasm_parked: HashMap::new(),
+        wasm_clone: Vec::new(),
+        watchdog_handle,
         watchdog,
         text: vec![0],
         error: vec![0],
@@ -1407,6 +2083,10 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     {
         let isolate = isolate_of(world);
         isolate.set_slot(WorldSlot(w));
+        if memory_limit > 0 {
+            isolate.add_near_heap_limit_callback(near_heap_limit, w as *mut c_void);
+            world.watchdog.watch_memory(w);
+        }
         v8::scope!(let hs, isolate);
         let context = v8::Context::new(hs, Default::default());
         world.context = Some(v8::Global::new(hs, context));
@@ -1451,8 +2131,22 @@ pub unsafe fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
 fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> c_int) -> c_int {
     let w = unsafe { &mut *(js as *mut World) };
     enter(w);
-    let status = {
+    let status = 'run: {
+        if w.dead {
+            let text = out_of_memory_text(w.memory_limit);
+            set_text(&mut w.error, text.as_bytes());
+            break 'run LFJS_INTERRUPTED;
+        }
+        if w.depth == 1 {
+            forget_parked(w);
+        }
         let isolate = isolate_of(w);
+        if w.depth == 1 && over_limit(isolate, w) {
+            w.dead = true;
+            let text = out_of_memory_text(w.memory_limit);
+            set_text(&mut w.error, text.as_bytes());
+            break 'run LFJS_INTERRUPTED;
+        }
         v8::scope!(let hs, isolate);
         let context = v8::Local::new(hs, w.context.as_ref().unwrap());
         let scope = &mut v8::ContextScope::new(hs, context);
@@ -1466,7 +2160,13 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
         status
     };
     let w = unsafe { &mut *(js as *mut World) };
-    if leave(w) && status != LFJS_OK {
+    let (stopped, out_of_memory) = leave(w);
+    if out_of_memory {
+        let text = out_of_memory_text(w.memory_limit);
+        set_text(&mut w.error, text.as_bytes());
+        return LFJS_INTERRUPTED;
+    }
+    if stopped && status != LFJS_OK {
         return LFJS_INTERRUPTED;
     }
     status
@@ -1560,8 +2260,9 @@ pub unsafe fn lilyjs_result(js: *mut Lfjs, text: *const c_char, length: usize) {
 pub unsafe fn lilyjs_memory_used(js: *mut Lfjs) -> usize {
     let w = unsafe { &mut *(js as *mut World) };
     let outer = w.depth == 0;
+    let reserved = w.wasm_reserved;
     let isolate = isolate_of(w);
-    let used = isolate.get_heap_statistics().used_heap_size();
+    let used = memory_in_use(isolate, reserved);
     if outer {
         w.locker = None;
     }
@@ -1597,6 +2298,11 @@ pub unsafe fn lilyjs_user(js: *mut Lfjs) -> *mut c_void {
 }
 
 pub unsafe fn lilyjs_set_dom_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usize) {}
+
+/// The world's native DOM (null for a world without it).
+pub unsafe fn lilyjs_dom(js: *mut Lfjs) -> *mut c_void {
+    unsafe { (*(js as *mut World)).dom as *mut c_void }
+}
 
 pub unsafe fn lilyjs_install_dom(js: *mut Lfjs, dom_world: *mut c_void) {
     let w = unsafe { &mut *(js as *mut World) };

@@ -47,6 +47,80 @@ fn z(page: &Page, n: usize) -> i32 {
     page.nodes[n].z_index.unwrap_or(0)
 }
 
+/// Whether a box painted as positioned is a stacking context of its own (CSS 2 §9.9.1): fixed, transformed, faded as a
+/// whole, or positioned with an integer z-index. A positioned box with z-index auto is painted as if it were one, but
+/// the contexts inside it belong to the context it is in (Appendix E, step 8): one of z-index 1 in it goes above a
+/// later sibling of z-index 0 (the diagnosis of VsCompiled's borders, cause 4a: the line under the active editor tab
+/// drawn over the tab's fill).
+fn real_context(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
+    let node = &page.nodes[n];
+    let transformed = core_transformed.get(&n).copied().unwrap_or_else(|| node.style.transformed());
+    node.fixed || transformed || node.is_layer() || node.z_index.is_some()
+}
+
+/// The outermost stacking context below `ctx` that command `owner`'s node is in (itself included), when it is in `ctx`.
+fn outer_real(page: &Page, owner: Option<usize>, ctx: usize, core_transformed: &HashMap<usize, bool>) -> Option<usize> {
+    let mut outer = None;
+    let mut at = owner;
+    while let Some(n) = at {
+        if n == ctx {
+            return outer;
+        }
+        if positioned_as(page, n, core_transformed) && real_context(page, n, core_transformed) {
+            outer = Some(n);
+        }
+        at = page.nodes[n].parent;
+    }
+    None
+}
+
+/// The contexts of a positive z-index in `p`, a positioned box with z-index auto in `ctx`'s context, through such
+/// boxes only: they are `ctx`'s (`real_context`), deferred there with the clips open around them, `ctx`'s at `p`
+/// (`outer`) and those of `p`'s run before them. Not yet those of a negative z-index (to go under `p`'s own background):
+/// the pages do not say which positioned boxes `isolation: isolate` (or `mix-blend-mode`, `contain: paint`) makes
+/// contexts, and a negative one lifted out of such a box went under its background (fx-filters-shadows and
+/// fx-transforms: a hero's darkening layer, `z-index: -1` in an isolated hero, drawn under the hero's photo).
+#[allow(clippy::too_many_arguments)]
+fn lift_from(
+    page: &Page,
+    ctx: usize,
+    p: usize,
+    outer: &[usize],
+    owners: &[Option<usize>],
+    kinds: &[u32],
+    spans: &HashMap<usize, Span>,
+    core_transformed: &HashMap<usize, bool>,
+    hoisted: &HashSet<usize>,
+    waiting: &mut HashSet<usize>,
+    deferred: &mut Vec<(usize, Vec<usize>)>,
+) {
+    let Some(&Span { first, last, .. }) = spans.get(&p) else { return };
+    let mut open: Vec<usize> = Vec::new();
+    let mut j = first;
+    while j <= last {
+        if let Some(r) = outer_real(page, owners[j], ctx, core_transformed)
+            && r != p
+            && z(page, r) > 0
+            && !hoisted.contains(&r)
+            && let Some(span) = spans.get(&r)
+        {
+            if waiting.insert(r) {
+                let mut clips = outer.to_vec();
+                clips.extend_from_slice(&open);
+                deferred.push((r, clips));
+            }
+            j = if span.whole() { span.last + 1 } else { j + 1 };
+            continue;
+        }
+        if kinds[j] == core::PAINT_PUSH_CLIP {
+            open.push(j);
+        } else if kinds[j] == core::PAINT_POP_CLIP {
+            open.pop();
+        }
+        j += 1;
+    }
+}
+
 /// The steps that paint the commands under the page's root in CSS's order.
 /// A box's run: its first and last commands, and how many of those between are its own (the core's list is not always
 /// in tree order: a fixed bar's commands early and late; a run holding others' commands is walked command by command
@@ -128,6 +202,9 @@ fn context(
     }
     let mut in_flow = Vec::new();
     let mut open: Vec<usize> = Vec::new();
+    // A positioned box with z-index auto: the contexts of a positive z-index in it are painted by the context it is in
+    // (`lift_from`), not here.
+    let pseudo = ctx != page.root() && !real_context(page, ctx, core_transformed);
     let mut i = first;
     while i <= last {
         // A command in the context's run whose node is not inside it (the list is not always in tree order there) is
@@ -167,6 +244,17 @@ fn context(
             i = if span.whole() { span.last + 1 } else { i + 1 };
             continue;
         }
+        // In a context lifted out of this positioned box with z-index auto: painted by the context it is in.
+        if pseudo
+            && inside
+            && let Some(r) = outer_real(page, owners[i], ctx, core_transformed)
+            && z(page, r) > 0
+            && let Some(span) = spans.get(&r)
+            && span.last >= i
+        {
+            i = if span.whole() { span.last + 1 } else { i + 1 };
+            continue;
+        }
         if let Some(l) = layer
             && let Some(span) = spans.get(&l)
             && span.last >= i
@@ -174,6 +262,22 @@ fn context(
             // The clips open around it here (its own are pushed and popped inside its run).
             if waiting.insert(l) {
                 deferred.push((l, open.clone()));
+                // Positioned with z-index auto: the contexts in it that are this context's, deferred here too.
+                if !real_context(page, l, core_transformed) && !pseudo {
+                    lift_from(
+                        page,
+                        ctx,
+                        l,
+                        &open,
+                        owners,
+                        kinds,
+                        spans,
+                        core_transformed,
+                        hoisted,
+                        &mut waiting,
+                        &mut deferred,
+                    );
+                }
             }
             // Its run skipped at once when it holds only its own commands; walked on otherwise, the others' drawn here.
             i = if span.whole() { span.last + 1 } else { i + 1 };

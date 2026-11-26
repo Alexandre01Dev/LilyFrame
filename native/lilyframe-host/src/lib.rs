@@ -47,6 +47,7 @@ pub mod svg;
 pub mod text_lines;
 pub mod trace;
 pub mod truetype;
+pub mod video;
 pub mod view;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.

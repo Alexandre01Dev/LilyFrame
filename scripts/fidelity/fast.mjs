@@ -1,6 +1,7 @@
 // The fidelity bench's fast mode: FrogLight against Edge 158 and the C# host, page by page, in well under a minute.
 // node fast.mjs <config.json> [--before results.json] [--out results.json] [--only page,page] [--keep] [--keep-pages page,page]
 //   [--rust-host <LilyFrameDesktop folder>]
+//   [--overlay folder [n]]
 //
 // What makes the slow way slow is starting processes: a .NET LilyFrameDesktop per page to write its bundle (2-10 s) and
 // a FrogLight per shot (3 s before its first frame). Here:
@@ -35,6 +36,8 @@ const env = {
   FROG_ENGINE: path.join(config.desktop, 'Engine.dll'),
   LILYFRAME_RUST_UI_LIBRARY: path.join(config.desktop, 'lilyframe_ui.dll'),
   FROG_WINDOW_HIDDEN_ON_CREATE: '1',
+  // A video's first picture waited for up to 20 s (5 s otherwise): sixteen FrogLights at once slow its decoder down.
+  LILYFRAME_VIDEO_WAIT: process.env.LILYFRAME_VIDEO_WAIT || '20',
 };
 fs.mkdirSync(config.cache, { recursive: true });
 
@@ -205,5 +208,57 @@ if (before && fs.existsSync(before)) {
   for (const k of moved) console.log(`  ${k.padEnd(40)} ${b[k].fl.toFixed(2).padStart(6)} -> ${table[k].fl.toFixed(2).padStart(6)} (${(table[k].fl - b[k].fl >= 0 ? '+' : '') + (table[k].fl - b[k].fl).toFixed(2)})`);
 }
 if (errors.length) console.log(`${errors.length} shots not taken:\n  ${errors.slice(0, 20).join('\n  ')}`);
+
+// --overlay <folder> [n]: the pictures looked at, not only counted. For the n worst pages against Edge (5 by default)
+// and every page that moved by more than 0.05 point since --before, FrogLight's shots are taken again and kept in
+// <folder>, each superposed on Edge's and on the C# host's: overlay.mjs's page for a person, diffreport.mjs's JSON,
+// mask.png and region-<n>.png for an agent to open; index.html lists them. A percentage alone is no proof.
+const overlayAt = argv.indexOf('--overlay');
+if (overlayAt >= 0 && argv[overlayAt + 1]) {
+  const folder = path.resolve(argv[overlayAt + 1]);
+  const worst = /^\d+$/.test(argv[overlayAt + 2] ?? '') ? +argv[overlayAt + 2] : 5;
+  const old = before && fs.existsSync(before) ? JSON.parse(fs.readFileSync(before, 'utf8')) : {};
+  const delta = (k) => (old[k] ? table[k].fl - old[k].fl : 0);
+  const names = Object.keys(table);
+  const chosen = [...new Set([...names.slice().sort((x, y) => table[x].fl - table[y].fl).slice(0, worst), ...names.filter((k) => Math.abs(delta(k)) > 0.05)])];
+  fs.mkdirSync(folder, { recursive: true });
+  const byKey = new Map(pages.map((p) => [`${p.suite}/${p.name}`, p]));
+  const found = (dir, prefix, i) => [`${prefix}-${i}.bmp`, `${prefix}-${i}.png`].map((f) => path.join(dir, f)).find((f) => fs.existsSync(f)) ?? '-';
+  const kept = [];
+  for (const k of chosen) {
+    const p = byKey.get(k);
+    p.scrolls.forEach((y, i) => {
+      const stem = `${p.suite}-${p.name}-${i}`;
+      kept.push({ k, i, stem, fl: path.join(folder, `${stem}.bmp`), edge: found(p.edge, 'edgegpu', i), cs: found(p.cs, 'native', i), line: [k, i, p.bundle, y, found(p.edge, 'edgegpu', i), found(p.cs, 'native', i), path.join(folder, `${stem}.bmp`), p.site].join('\t') });
+    });
+  }
+  const plan = path.join(config.cache, `plan-${process.pid}-overlay.txt`);
+  fs.writeFileSync(plan, kept.map((s) => s.line).join('\n'));
+  await run(config.froglight, ['--batch', plan, '--size', '1000x1000', '--color-scheme', 'light', '--scripts', 'off'], null, path.join(config.cache, 'froglight-overlay.log'));
+  fs.rmSync(plan, { force: true });
+  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+  const rows = [];
+  await pool(kept.filter((s) => fs.existsSync(s.fl)), workers, async (s) => {
+    const links = [];
+    for (const [other, name] of [[s.edge, 'Edge'], [s.cs, 'C#']]) {
+      if (other === '-') continue;
+      const tag = name === 'Edge' ? 'edge' : 'cs';
+      const page = path.join(folder, `${s.stem}-vs-${tag}.html`);
+      const report = path.join(folder, `${s.stem}-vs-${tag}`);
+      await run(process.execPath, [path.join(here, 'overlay.mjs'), other, s.fl, page, '--a', name, '--b', 'FrogLight']);
+      let json = '';
+      await run(process.execPath, [path.join(here, 'diffreport.mjs'), other, s.fl, report], (l) => { json += l + '\n'; });
+      fs.mkdirSync(report, { recursive: true });
+      fs.writeFileSync(path.join(report, 'report.json'), json);
+      links.push(`<a href="${path.basename(page)}">${name}</a> (<a href="${path.basename(report)}/mask.png">mask</a>, <a href="${path.basename(report)}/report.json">report</a>)`);
+    }
+    rows.push({ k: s.k, i: s.i, html: `<tr><td>${s.k}</td><td>${s.i}</td><td>${table[s.k].fl.toFixed(2)}</td><td>${old[s.k] ? (delta(s.k) >= 0 ? '+' : '') + delta(s.k).toFixed(2) : ''}</td><td>${links.join(' · ')}</td></tr>` });
+  });
+  rows.sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : a.i - b.i));
+  fs.writeFileSync(path.join(folder, 'index.html'), `<!doctype html><meta charset="utf-8"><title>overlays</title><style>body{font:14px system-ui;margin:20px}td,th{padding:3px 10px;text-align:left}</style>`
+    + `<h1>FrogLight superposed on Edge and on the C# host</h1><p>The ${worst} worst pages against Edge and every page that moved by more than 0.05 point${before ? ' since ' + path.basename(before) : ''}.</p>`
+    + `<table><tr><th>page</th><th>shot</th><th>FrogLight %</th><th>moved</th><th>superposed on</th></tr>${rows.map((r) => r.html).join('')}</table>`);
+  console.log(`overlays: ${rows.length} shots of ${chosen.length} pages in ${folder} (index.html; each <shot>-vs-edge/ and -vs-cs/ has report.json, mask.png, region-<n>.png)`);
+}
 const slow = keys.sort((a, b) => table[b].ms - table[a].ms).slice(0, 3).map((k) => `${k} ${table[k].ms} ms`).join(', ');
 console.log(`${shots.length} shots compared on ${plans.length} FrogLights: bundles ${((t1 - t0) / 1000).toFixed(1)} s (${stale.length} written), shots ${((t2 - t1) / 1000).toFixed(1)} s; slowest shots: ${slow}`);

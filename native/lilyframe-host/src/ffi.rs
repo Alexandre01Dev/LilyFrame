@@ -746,6 +746,7 @@ impl Call {
     /// The view's contents, for this call only (no other call is in it: `enter`).
     #[allow(clippy::mut_from_ref)]
     fn inner(&self) -> &mut Inner {
+        fault::point();
         // SAFETY: the state is IN_CALL, set by this call alone: no other reference to the contents exists.
         unsafe { &mut *self.handle().inner.get() }
     }
@@ -771,7 +772,9 @@ impl Drop for Call {
     fn drop(&mut self) {
         let v = self.handle();
         if v.state.get() == IN_CALL {
-            v.state.set(IDLE);
+            // Left by a panic outside `run` (the export's `guard` catches it): the view may be half changed, and takes no
+            // more calls but lfh_view_destroy, as after a panic caught in `run`.
+            v.state.set(if std::thread::panicking() { POISONED } else { IDLE });
         }
         if v.doomed.get() {
             // SAFETY: destroyed during this call, which was the last use; the box is the one `lfh_view_open*` made.
@@ -1168,9 +1171,47 @@ fn boxed(inner: Inner) -> *mut LfhView {
     view
 }
 
+/// What every export runs its work in: a panic is caught there and `fallback` returned (LFH_PANIC for a status, the
+/// empty value otherwise), never unwound into the host, which an `extern "C"` function cannot do: the process aborted
+/// (0xC0000409 on Windows). The security audit of 2026-11-25, H1: `lfh_view_animating`, outside any, aborted the host
+/// on a page's `setTimeout(f, 1e300)`. `tests/ffi_guard.rs` checks that each export of this file goes through it, and
+/// `tests/ffi_panic.rs` that a panic in each one's work is caught (`fault`).
+fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+/// A panic a test asks for where an export does its work (`tests/ffi_panic.rs`): armed on the calling thread, the next
+/// `point` reached panics. Its points are where a view's contents are reached (`Call::inner`: every export on a view) and
+/// at the start of the other exports' work; an export that did part of its work outside `guard` would take the panic
+/// across the ABI and abort the test. Not in the C ABI: a host cannot arm it.
+#[doc(hidden)]
+pub mod fault {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The next point reached on this thread panics.
+    pub fn arm() {
+        ARMED.with(|a| a.set(true));
+    }
+
+    /// Whether a panic asked for is still waiting (no point was reached).
+    pub fn armed() -> bool {
+        ARMED.with(|a| a.get())
+    }
+
+    pub(super) fn point() {
+        if ARMED.with(|a| a.replace(false)) {
+            panic!("a fault a test asked for");
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn lfh_abi_version() -> u32 {
-    HOST_ABI_VERSION
+    guard(HOST_ABI_VERSION, || HOST_ABI_VERSION)
 }
 
 /// ABI 3: installs the engine's text functions for the process, before the first view opens. The first call counts:
@@ -1180,39 +1221,45 @@ pub extern "C" fn lfh_abi_version() -> u32 {
 /// `engine` is null or a table at least as large as its `size` says, its functions the engine's.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_install_engine(abi: u32, engine: *const LfhEngine) -> u32 {
-    if abi != HOST_ABI_VERSION {
-        return LFH_ABI_MISMATCH;
-    }
-    if engine.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented; the size first.
-    let size = unsafe { std::ptr::addr_of!((*engine).size).read_unaligned() };
-    if (size as usize) < size_of::<LfhEngine>() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let e = unsafe { &*engine };
-    if !e.reserved.iter().all(|p| p.is_null()) {
-        return LFH_INVALID_ARGUMENT;
-    }
-    let fallback = crate::font_fallback::install(e.font_fallback_runs);
-    let clusters = crate::clusters::install(e.font_shape_clusters, e.font_cluster_advance);
-    if fallback && clusters { LFH_OK } else { LFH_ALREADY_SET }
+    guard(LFH_PANIC, || {
+        fault::point();
+        if abi != HOST_ABI_VERSION {
+            return LFH_ABI_MISMATCH;
+        }
+        if engine.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented; the size first.
+        let size = unsafe { std::ptr::addr_of!((*engine).size).read_unaligned() };
+        if (size as usize) < size_of::<LfhEngine>() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let e = unsafe { &*engine };
+        if !e.reserved.iter().all(|p| p.is_null()) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        let fallback = crate::font_fallback::install(e.font_fallback_runs);
+        let clusters = crate::clusters::install(e.font_shape_clusters, e.font_cluster_advance);
+        if fallback && clusters { LFH_OK } else { LFH_ALREADY_SET }
+    })
 }
 
 /// ABI 3: prefers-color-scheme for every page the process compiles or restyles from now on: 0 the system's, 1 light, 2
 /// dark (FrogLight's --color-scheme).
 #[unsafe(no_mangle)]
 pub extern "C" fn lfh_set_color_scheme(scheme: u32) -> u32 {
-    let dark = match scheme {
-        0 => None,
-        1 => Some(false),
-        2 => Some(true),
-        _ => return LFH_INVALID_ARGUMENT,
-    };
-    crate::set_color_scheme(dark);
-    LFH_OK
+    guard(LFH_PANIC, || {
+        fault::point();
+        let dark = match scheme {
+            0 => None,
+            1 => Some(false),
+            2 => Some(true),
+            _ => return LFH_INVALID_ARGUMENT,
+        };
+        crate::set_color_scheme(dark);
+        LFH_OK
+    })
 }
 
 /// Opens a bundle (`path`, NUL-terminated UTF-8). On success writes a view owned by the caller.
@@ -1221,27 +1268,35 @@ pub extern "C" fn lfh_set_color_scheme(scheme: u32) -> u32 {
 /// `path` must be a valid C string and `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_open(abi: u32, path: *const c_char, out: *mut *mut LfhView) -> u32 {
-    if abi != HOST_ABI_VERSION {
-        return LFH_ABI_MISMATCH;
-    }
-    if path.is_null() || out.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: checked non-null; the caller promised a C string.
-    let Some(path) = (unsafe { text(path) }) else { return LFH_INVALID_ARGUMENT };
-    catch_unwind(AssertUnwindSafe(|| match crate::open(std::path::Path::new(path), None) {
-        Ok(opened) => {
-            let inner = Inner::new(opened.view, ImageStore::new(opened.images), opened.viewport);
-            // SAFETY: checked non-null.
-            unsafe { out.write(boxed(inner)) };
-            LFH_OK
+    guard(LFH_PANIC, || {
+        fault::point();
+        if abi != HOST_ABI_VERSION {
+            return LFH_ABI_MISMATCH;
         }
-        Err(e) => {
-            eprintln!("lfh_view_open: {e}");
-            LFH_OPEN_FAILED
+        if path.is_null() || out.is_null() {
+            return LFH_INVALID_ARGUMENT;
         }
-    }))
-    .unwrap_or(LFH_PANIC)
+        // SAFETY: checked non-null; the caller promised a C string.
+        let Some(path) = (unsafe { text(path) }) else { return LFH_INVALID_ARGUMENT };
+        catch_unwind(AssertUnwindSafe(|| match crate::open(std::path::Path::new(path), None) {
+            Ok(opened) => {
+                // An SVG its bundle names by its address is read from the bundle's own folder only, until its host names its
+                // site (lfh_view_set_site).
+                let mut images = ImageStore::new(opened.images);
+                let folder = std::path::absolute(path).ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()));
+                images.set_root(folder.as_deref());
+                let inner = Inner::new(opened.view, images, opened.viewport);
+                // SAFETY: checked non-null.
+                unsafe { out.write(boxed(inner)) };
+                LFH_OK
+            }
+            Err(e) => {
+                eprintln!("lfh_view_open: {e}");
+                LFH_OPEN_FAILED
+            }
+        }))
+        .unwrap_or(LFH_PANIC)
+    })
 }
 
 /// ABI 3: compiles the page `options.page` of the site in `options.folder` in the process for a window of
@@ -1252,109 +1307,118 @@ pub unsafe extern "C" fn lfh_view_open(abi: u32, path: *const c_char, out: *mut 
 /// `options` is null or a table at least as large as its `size` says, its strings valid; `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOptions, out: *mut *mut LfhView) -> u32 {
-    if abi != HOST_ABI_VERSION {
-        return LFH_ABI_MISMATCH;
-    }
-    if options.is_null() || out.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented; the size first.
-    let size = unsafe { std::ptr::addr_of!((*options).size).read_unaligned() };
-    if (size as usize) < size_of::<LfhSiteOptions>() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let o = unsafe { &*options };
-    if o.flags & !LFH_SITE_FLAGS != 0 || o.reserved0 != 0 || !o.reserved.iter().all(|p| p.is_null()) {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: the strings are the caller's, valid for the call.
-    let (Some(folder), Some(page)) = (unsafe { text(o.folder) }, unsafe { text(o.page) }) else { return LFH_INVALID_ARGUMENT };
-    let folder_path = std::path::Path::new(folder);
-    if !folder_path.is_absolute() || page.is_empty() || page.contains('\0') {
-        return LFH_INVALID_ARGUMENT;
-    }
-    if !(o.width.is_finite() && o.height.is_finite() && o.width >= 1.0 && o.height >= 1.0 && o.width <= 16384.0 && o.height <= 16384.0) {
-        return LFH_INVALID_ARGUMENT;
-    }
-    let jsbridge = if o.jsbridge.is_null() {
-        None
-    } else {
-        // SAFETY: as above.
-        match unsafe { text(o.jsbridge) } {
-            Some(p) if std::path::Path::new(p).is_absolute() => Some(std::path::PathBuf::from(p)),
-            _ => return LFH_INVALID_ARGUMENT,
+    guard(LFH_PANIC, || {
+        fault::point();
+        if abi != HOST_ABI_VERSION {
+            return LFH_ABI_MISMATCH;
         }
-    };
-    let declared = if o.capabilities.is_null() || o.capabilities_length == 0 {
-        ""
-    } else {
-        // SAFETY: the caller gives `capabilities_length` bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(o.capabilities.cast::<u8>(), o.capabilities_length as usize) };
-        match std::str::from_utf8(bytes) {
-            Ok(t) => t,
-            Err(_) => return LFH_CAPABILITIES_REFUSED,
+        if options.is_null() || out.is_null() {
+            return LFH_INVALID_ARGUMENT;
         }
-    };
-    let (grants, bridge_text) = match crate::grants::declared(declared) {
-        Ok(g) => g,
-        Err(why) => {
-            eprintln!("lfh_view_open_site: {why}: nothing opened");
-            return LFH_CAPABILITIES_REFUSED;
+        // SAFETY: as documented; the size first.
+        let size = unsafe { std::ptr::addr_of!((*options).size).read_unaligned() };
+        if (size as usize) < size_of::<LfhSiteOptions>() {
+            return LFH_INVALID_ARGUMENT;
         }
-    };
-    let (app, overlay) = (o.flags & LFH_SITE_APP != 0, o.flags & LFH_SITE_OVERLAY != 0);
-    let (width, height) = (o.width as f64, o.height as f64);
-    catch_unwind(AssertUnwindSafe(|| {
-        let opened = if app {
-            crate::open_app(folder, page, width, height, None, overlay)
+        // SAFETY: as documented.
+        let o = unsafe { &*options };
+        if o.flags & !LFH_SITE_FLAGS != 0 || o.reserved0 != 0 || !o.reserved.iter().all(|p| p.is_null()) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: the strings are the caller's, valid for the call.
+        let (Some(folder), Some(page)) = (unsafe { text(o.folder) }, unsafe { text(o.page) }) else { return LFH_INVALID_ARGUMENT };
+        let folder_path = std::path::Path::new(folder);
+        if !folder_path.is_absolute() || page.is_empty() || page.contains('\0') {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // A page of the folder's only: relative, no `..`, no colon, inside it once its links are resolved (`page_of_site`).
+        if !crate::files::page_of_site(folder, page) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        if !(o.width.is_finite() && o.height.is_finite() && o.width >= 1.0 && o.height >= 1.0 && o.width <= 16384.0 && o.height <= 16384.0) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        let jsbridge = if o.jsbridge.is_null() {
+            None
         } else {
-            crate::open_site(folder, page, width, height, None)
-        };
-        let mut opened = match opened {
-            Ok(o) => o,
-            Err(e) => {
-                eprintln!("lfh_view_open_site: {e}");
-                return LFH_OPEN_FAILED;
+            // SAFETY: as above.
+            match unsafe { text(o.jsbridge) } {
+                Some(p) if std::path::Path::new(p).is_absolute() => Some(std::path::PathBuf::from(p)),
+                _ => return LFH_INVALID_ARGUMENT,
             }
         };
-        let mut view = opened.view;
-        // Where the page's iframes find their pages: the site's folder and the page's.
-        let page_file = page.split(['?', '#']).next().unwrap_or(page);
-        let directory = folder_path.join(page_file).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| folder.to_owned());
-        view.frame_site = Some(crate::frames::FrameSite { root: folder.to_owned(), directory });
-        let dom = opened.dom.take();
-        let has_scripts = !opened.scripts.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
-        let mut refused = false;
-        let world: Option<Box<dyn crate::scripts::JsWorld>> = match (&jsbridge, has_scripts) {
-            (Some(path), true) => match crate::jsbridge::load(path) {
-                Ok(api) => {
-                    // The page's iframes: each in a world of the same bridge, granted nothing (C3).
-                    view.worlds = Some(std::rc::Rc::new(move || {
-                        crate::jsbridge::World::open(api, "", Some(clipboard_op)).map(|w| Box::new(w) as Box<dyn crate::scripts::JsWorld>)
-                    }));
-                    crate::jsbridge::World::open(api, &bridge_text, Some(clipboard_op)).map(|w| {
-                        refused = w.capabilities_refused;
-                        Box::new(w) as Box<dyn crate::scripts::JsWorld>
-                    })
-                }
-                Err(why) => {
-                    eprintln!("lfh_view_open_site: {why}: the page's scripts do not run");
-                    None
-                }
-            },
-            _ => None,
+        let declared = if o.capabilities.is_null() || o.capabilities_length == 0 {
+            ""
+        } else {
+            // SAFETY: the caller gives `capabilities_length` bytes.
+            let bytes = unsafe { std::slice::from_raw_parts(o.capabilities.cast::<u8>(), o.capabilities_length as usize) };
+            match std::str::from_utf8(bytes) {
+                Ok(t) => t,
+                Err(_) => return LFH_CAPABILITIES_REFUSED,
+            }
         };
-        let live = LiveScripts::new(world, dom, std::mem::take(&mut opened.scripts), opened.live.take(), grants);
-        let mut inner = Inner::new(view, ImageStore::new(std::mem::take(&mut opened.images)), (width, height));
-        inner.live = Some(live);
-        inner.root = Some(folder.to_owned());
-        inner.capabilities_refused = refused;
-        // SAFETY: checked non-null.
-        unsafe { out.write(boxed(inner)) };
-        LFH_OK
-    }))
-    .unwrap_or(LFH_PANIC)
+        let (grants, bridge_text) = match crate::grants::declared(declared) {
+            Ok(g) => g,
+            Err(why) => {
+                eprintln!("lfh_view_open_site: {why}: nothing opened");
+                return LFH_CAPABILITIES_REFUSED;
+            }
+        };
+        let (app, overlay) = (o.flags & LFH_SITE_APP != 0, o.flags & LFH_SITE_OVERLAY != 0);
+        let (width, height) = (o.width as f64, o.height as f64);
+        catch_unwind(AssertUnwindSafe(|| {
+            let opened = if app {
+                crate::open_app(folder, page, width, height, None, overlay)
+            } else {
+                crate::open_site(folder, page, width, height, None)
+            };
+            let mut opened = match opened {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("lfh_view_open_site: {e}");
+                    return LFH_OPEN_FAILED;
+                }
+            };
+            let mut view = opened.view;
+            // Where the page's iframes find their pages: the site's folder and the page's.
+            let page_file = page.split(['?', '#']).next().unwrap_or(page);
+            let directory = folder_path.join(page_file).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| folder.to_owned());
+            view.frame_site = Some(crate::frames::FrameSite { root: folder.to_owned(), directory });
+            let dom = opened.dom.take();
+            let has_scripts = !opened.scripts.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
+            let mut refused = false;
+            let world: Option<Box<dyn crate::scripts::JsWorld>> = match (&jsbridge, has_scripts) {
+                (Some(path), true) => match crate::jsbridge::load(path) {
+                    Ok(api) => {
+                        // The page's iframes: each in a world of the same bridge, granted nothing (C3).
+                        view.worlds = Some(std::rc::Rc::new(move || {
+                            crate::jsbridge::World::open(api, "", Some(clipboard_op)).map(|w| Box::new(w) as Box<dyn crate::scripts::JsWorld>)
+                        }));
+                        crate::jsbridge::World::open(api, &bridge_text, Some(clipboard_op)).map(|w| {
+                            refused = w.capabilities_refused;
+                            Box::new(w) as Box<dyn crate::scripts::JsWorld>
+                        })
+                    }
+                    Err(why) => {
+                        eprintln!("lfh_view_open_site: {why}: the page's scripts do not run");
+                        None
+                    }
+                },
+                _ => None,
+            };
+            let live = LiveScripts::new(world, dom, std::mem::take(&mut opened.scripts), opened.live.take(), grants);
+            let mut images = ImageStore::new(std::mem::take(&mut opened.images));
+            images.set_root(Some(folder));
+            let mut inner = Inner::new(view, images, (width, height));
+            inner.live = Some(live);
+            inner.root = Some(folder.to_owned());
+            inner.capabilities_refused = refused;
+            // SAFETY: checked non-null.
+            unsafe { out.write(boxed(inner)) };
+            LFH_OK
+        }))
+        .unwrap_or(LFH_PANIC)
+    })
 }
 
 /// Frees a view: `LFH_OK`; `LFH_BUSY` when called from inside a call on it (a host's callback), freed when that call
@@ -1366,20 +1430,23 @@ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOpt
 /// `view` must come from `lfh_view_open*` and not be used afterwards.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_destroy(view: *mut LfhView) -> u32 {
-    if view.is_null() || !registered(view) {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let v = unsafe { &*view };
-    if v.thread != std::thread::current().id() {
-        return LFH_WRONG_THREAD;
-    }
-    if v.state.get() == IN_CALL {
-        v.doomed.set(true);
-        return LFH_BUSY;
-    }
-    free(view);
-    LFH_OK
+    guard(LFH_PANIC, || {
+        fault::point();
+        if view.is_null() || !registered(view) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let v = unsafe { &*view };
+        if v.thread != std::thread::current().id() {
+            return LFH_WRONG_THREAD;
+        }
+        if v.state.get() == IN_CALL {
+            v.doomed.set(true);
+            return LFH_BUSY;
+        }
+        free(view);
+        LFH_OK
+    })
 }
 
 /// ABI 3: what the view is (`lfh_info`).
@@ -1388,56 +1455,58 @@ pub unsafe extern "C" fn lfh_view_destroy(view: *mut LfhView) -> u32 {
 /// `view` must be valid and `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_info(view: *const LfhView, out: *mut LfhViewInfo) -> u32 {
-    if out.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(std::ptr::null(), LFH_PANIC, |v| {
-        let mut flags = 0;
-        let mut granted = 0;
-        if let Some(live) = &v.live {
-            flags |= LFH_VIEW_SITE;
-            if live.has_world() {
-                flags |= LFH_VIEW_SCRIPTS;
-            }
-            if live.started() {
-                flags |= LFH_VIEW_STARTED;
-            }
-            let g = live.grants();
-            for (on, bit) in [
-                (g.fs.is_some(), LFH_GRANT_FS),
-                (g.pty, LFH_GRANT_PTY),
-                (g.clipboard_read, LFH_GRANT_CLIPBOARD_READ),
-                (g.clipboard_write, LFH_GRANT_CLIPBOARD_WRITE),
-                (g.trusted_bytecode, LFH_GRANT_TRUSTED_BYTECODE),
-                (g.open_external, LFH_GRANT_OPEN_EXTERNAL),
-            ] {
-                if on {
-                    granted |= bit;
+    guard(LFH_PANIC, || {
+        if out.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(std::ptr::null(), LFH_PANIC, |v| {
+            let mut flags = 0;
+            let mut granted = 0;
+            if let Some(live) = &v.live {
+                flags |= LFH_VIEW_SITE;
+                if live.has_world() {
+                    flags |= LFH_VIEW_SCRIPTS;
+                }
+                if live.started() {
+                    flags |= LFH_VIEW_STARTED;
+                }
+                let g = live.grants();
+                for (on, bit) in [
+                    (g.fs.is_some(), LFH_GRANT_FS),
+                    (g.pty, LFH_GRANT_PTY),
+                    (g.clipboard_read, LFH_GRANT_CLIPBOARD_READ),
+                    (g.clipboard_write, LFH_GRANT_CLIPBOARD_WRITE),
+                    (g.trusted_bytecode, LFH_GRANT_TRUSTED_BYTECODE),
+                    (g.open_external, LFH_GRANT_OPEN_EXTERNAL),
+                ] {
+                    if on {
+                        granted |= bit;
+                    }
                 }
             }
-        }
-        if v.view.app_window.is_some() {
-            flags |= LFH_VIEW_APP;
-        }
-        if v.capabilities_refused {
-            flags |= LFH_VIEW_CAPABILITIES_REFUSED;
-        }
-        let info = LfhViewInfo {
-            flags,
-            granted,
-            node_count: v.view.page.nodes.len() as u32,
-            frames: v.view.frames.min(u32::MAX as u64) as u32,
-            viewport_width: v.viewport.0 as f32,
-            viewport_height: v.viewport.1 as f32,
-        };
-        // SAFETY: as documented.
-        unsafe { out.write(info) };
-        LFH_OK
+            if v.view.app_window.is_some() {
+                flags |= LFH_VIEW_APP;
+            }
+            if v.capabilities_refused {
+                flags |= LFH_VIEW_CAPABILITIES_REFUSED;
+            }
+            let info = LfhViewInfo {
+                flags,
+                granted,
+                node_count: v.view.page.nodes.len() as u32,
+                frames: v.view.frames.min(u32::MAX as u64) as u32,
+                viewport_width: v.viewport.0 as f32,
+                viewport_height: v.viewport.1 as f32,
+            };
+            // SAFETY: as documented.
+            unsafe { out.write(info) };
+            LFH_OK
+        })
     })
 }
 
@@ -1458,27 +1527,29 @@ pub unsafe extern "C" fn lfh_view_frame(
     item_count: *mut u32,
     clip_count: *mut u32,
 ) -> u32 {
-    if item_count.is_null() || clip_count.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
-    if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || w < 0.0 || h < 0.0 || scale <= 0.0 {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(host, LFH_PANIC, |v| {
-        let status = v.draw(table, Rect::new(x, y, w, h), scale);
-        // SAFETY: as documented.
-        unsafe {
-            item_count.write(v.list.items.len() as u32);
-            clip_count.write(v.list.clips.len() as u32);
+    guard(LFH_PANIC, || {
+        if item_count.is_null() || clip_count.is_null() {
+            return LFH_INVALID_ARGUMENT;
         }
-        status
+        // SAFETY: as documented.
+        let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+        if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || w < 0.0 || h < 0.0 || scale <= 0.0 {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            let status = v.draw(table, Rect::new(x, y, w, h), scale);
+            // SAFETY: as documented.
+            unsafe {
+                item_count.write(v.list.items.len() as u32);
+                clip_count.write(v.list.clips.len() as u32);
+            }
+            status
+        })
     })
 }
 
@@ -1490,29 +1561,31 @@ pub unsafe extern "C" fn lfh_view_frame(
 /// `view` and `host` must be valid; `out` writable, at least as large as its `size` says.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_render(view: *mut LfhView, host: *const LfhHost, x: f32, y: f32, w: f32, h: f32, scale: f32, out: *mut LfhFrame) -> u32 {
-    if out.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented; the size first.
-    let size = unsafe { std::ptr::addr_of!((*out).size).read_unaligned() };
-    if (size as usize) < size_of::<LfhFrame>() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
-    if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || w < 0.0 || h < 0.0 || scale <= 0.0 {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(host, LFH_PANIC, |v| {
-        let status = v.draw(table, Rect::new(x, y, w, h), scale);
+    guard(LFH_PANIC, || {
+        if out.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented; the size first.
+        let size = unsafe { std::ptr::addr_of!((*out).size).read_unaligned() };
+        if (size as usize) < size_of::<LfhFrame>() {
+            return LFH_INVALID_ARGUMENT;
+        }
         // SAFETY: as documented.
-        unsafe { out.write(v.frame_out(status)) };
-        LFH_OK
+        let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+        if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || w < 0.0 || h < 0.0 || scale <= 0.0 {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            let status = v.draw(table, Rect::new(x, y, w, h), scale);
+            // SAFETY: as documented.
+            unsafe { out.write(v.frame_out(status)) };
+            LFH_OK
+        })
     })
 }
 
@@ -1523,14 +1596,16 @@ pub unsafe extern "C" fn lfh_view_render(view: *mut LfhView, host: *const LfhHos
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_forget_glyphs(view: *mut LfhView) -> u32 {
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(std::ptr::null(), LFH_PANIC, |v| {
-        v.glyphs = GlyphCache::default();
-        LFH_OK
+    guard(LFH_PANIC, || {
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(std::ptr::null(), LFH_PANIC, |v| {
+            v.glyphs = GlyphCache::default();
+            LFH_OK
+        })
     })
 }
 
@@ -1557,26 +1632,35 @@ fn local_folder(a: &str) -> bool {
 /// `view` must be valid; `folder` and `page` NUL-terminated UTF-8.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_set_site(view: *mut LfhView, folder: *const c_char, page: *const c_char) -> u32 {
-    // SAFETY: the caller's strings, valid for the call.
-    let (Some(folder), Some(page)) = (unsafe { text(folder) }, unsafe { text(page) }) else { return LFH_INVALID_ARGUMENT };
-    let page = page.split(['?', '#']).next().unwrap_or("");
-    let relative = !page.is_empty() && !std::path::Path::new(page).has_root() && !page.contains(':') && !page.split(['/', '\\']).any(|p| p == "..");
-    if !local_folder(folder) || !relative {
-        return LFH_INVALID_ARGUMENT;
-    }
-    let root = std::path::Path::new(folder);
-    if !root.is_dir() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    let directory = root.join(page).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| folder.to_owned());
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(std::ptr::null(), LFH_PANIC, |v| {
-        v.view.frame_site = Some(crate::frames::FrameSite { root: folder.to_owned(), directory: directory.clone() });
-        LFH_OK
+    guard(LFH_PANIC, || {
+        // SAFETY: the caller's strings, valid for the call.
+        let (Some(folder), Some(page)) = (unsafe { text(folder) }, unsafe { text(page) }) else { return LFH_INVALID_ARGUMENT };
+        let page = page.split(['?', '#']).next().unwrap_or("");
+        let relative = !page.is_empty() && !std::path::Path::new(page).has_root() && !page.contains(':') && !page.split(['/', '\\']).any(|p| p == "..");
+        if !local_folder(folder) || !relative {
+            return LFH_INVALID_ARGUMENT;
+        }
+        let root = std::path::Path::new(folder);
+        if !root.is_dir() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // A page of the folder's, as lfh_view_open_site's is (`page_of_site`): inside it once its links and junctions are
+        // resolved, a page not there yet judged by its deepest folder that is.
+        if !crate::files::page_of_site(folder, page) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        let directory = root.join(page).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| folder.to_owned());
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(std::ptr::null(), LFH_PANIC, |v| {
+            v.view.frame_site = Some(crate::frames::FrameSite { root: folder.to_owned(), directory: directory.clone() });
+            // (And where the bundle's SVG images named by their address are read from.)
+            v.images.set_root(Some(folder));
+            LFH_OK
+        })
     })
 }
 
@@ -1588,17 +1672,19 @@ pub unsafe extern "C" fn lfh_view_set_site(view: *mut LfhView, folder: *const c_
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_set_virtual_clock(view: *mut LfhView, on: u32) -> u32 {
-    if on > 1 {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(std::ptr::null(), LFH_PANIC, |v| {
-        v.view.motion_virtual_clock = on == 1;
-        LFH_OK
+    guard(LFH_PANIC, || {
+        if on > 1 {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(std::ptr::null(), LFH_PANIC, |v| {
+            v.view.motion_virtual_clock = on == 1;
+            LFH_OK
+        })
     })
 }
 
@@ -1610,31 +1696,33 @@ pub unsafe extern "C" fn lfh_view_set_virtual_clock(view: *mut LfhView, on: u32)
 /// `view` and `host` must be valid; `events` has `count` entries; `taken` null or `count` writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_events(view: *mut LfhView, host: *const LfhHost, events: *const LfhEvent, count: u32, taken: *mut u8) -> u32 {
-    if count > LFH_MAX_EVENTS || (count > 0 && events.is_null()) {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
-    // SAFETY: `count` entries, as documented (none when 0).
-    let batch = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(events, count as usize) } };
-    if !batch.iter().all(|e| checked(e).is_some()) {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(host, LFH_PANIC, |v| {
-        for (i, e) in batch.iter().enumerate() {
-            let Some(input) = checked(e) else { continue };
-            let took = v.input(table, input);
-            if !taken.is_null() {
-                // SAFETY: `count` writable bytes, as documented.
-                unsafe { taken.add(i).write(took as u8) };
-            }
+    guard(LFH_PANIC, || {
+        if count > LFH_MAX_EVENTS || (count > 0 && events.is_null()) {
+            return LFH_INVALID_ARGUMENT;
         }
-        LFH_OK
+        // SAFETY: as documented.
+        let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+        // SAFETY: `count` entries, as documented (none when 0).
+        let batch = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(events, count as usize) } };
+        if !batch.iter().all(|e| checked(e).is_some()) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            for (i, e) in batch.iter().enumerate() {
+                let Some(input) = checked(e) else { continue };
+                let took = v.input(table, input);
+                if !taken.is_null() {
+                    // SAFETY: `count` writable bytes, as documented.
+                    unsafe { taken.add(i).write(took as u8) };
+                }
+            }
+            LFH_OK
+        })
     })
 }
 
@@ -1645,18 +1733,20 @@ pub unsafe extern "C" fn lfh_view_events(view: *mut LfhView, host: *const LfhHos
 /// `view` must be valid and `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_frame_info(view: *const LfhView, out: *mut LfhFrameInfo) -> u32 {
-    if out.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    let info = call.inner().frame_info();
-    // SAFETY: as documented.
-    unsafe { out.write(info) };
-    LFH_OK
+    guard(LFH_PANIC, || {
+        if out.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        let info = call.inner().frame_info();
+        // SAFETY: as documented.
+        unsafe { out.write(info) };
+        LFH_OK
+    })
 }
 
 /// A pointer into the last frame's tables, valid until the next frame; null when the view cannot be read now.
@@ -1678,8 +1768,10 @@ unsafe fn table<T>(view: *const LfhView, of: impl FnOnce(&Inner) -> *const T) ->
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_matrices(view: *const LfhView) -> *const [f32; 6] {
-    // SAFETY: as documented.
-    unsafe { table(view, |v| v.list.matrices.as_ptr()) }
+    guard(std::ptr::null(), || {
+        // SAFETY: as documented.
+        unsafe { table(view, |v| v.list.matrices.as_ptr()) }
+    })
 }
 
 /// ABI 2: the last frame's filters (`lfh_filter`), valid until the next frame; a LAYER_BEGIN's or a BACKDROP's
@@ -1689,8 +1781,10 @@ pub unsafe extern "C" fn lfh_view_matrices(view: *const LfhView) -> *const [f32;
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_filters(view: *const LfhView) -> *const LfhFilter {
-    // SAFETY: as documented.
-    unsafe { table(view, |v| v.filters.as_ptr()) }
+    guard(std::ptr::null(), || {
+        // SAFETY: as documented.
+        unsafe { table(view, |v| v.filters.as_ptr()) }
+    })
 }
 
 /// ABI 2: the steps of the last frame's filters (`lfh_filter_op`), one filter's after another, valid until the next
@@ -1700,8 +1794,10 @@ pub unsafe extern "C" fn lfh_view_filters(view: *const LfhView) -> *const LfhFil
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_filter_ops(view: *const LfhView) -> *const LfhFilterOp {
-    // SAFETY: as documented.
-    unsafe { table(view, |v| v.filter_ops.as_ptr()) }
+    guard(std::ptr::null(), || {
+        // SAFETY: as documented.
+        unsafe { table(view, |v| v.filter_ops.as_ptr()) }
+    })
 }
 
 /// The last frame's items (`lfh_draw_item`, 64 bytes each), valid until the next frame.
@@ -1710,8 +1806,10 @@ pub unsafe extern "C" fn lfh_view_filter_ops(view: *const LfhView) -> *const Lfh
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_items(view: *const LfhView) -> *const Item {
-    // SAFETY: as documented.
-    unsafe { table(view, |v| v.list.items.as_ptr()) }
+    guard(std::ptr::null(), || {
+        // SAFETY: as documented.
+        unsafe { table(view, |v| v.list.items.as_ptr()) }
+    })
 }
 
 /// The last frame's resolved clips (`lfh_rect`), valid until the next frame.
@@ -1720,8 +1818,10 @@ pub unsafe extern "C" fn lfh_view_items(view: *const LfhView) -> *const Item {
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_clips(view: *const LfhView) -> *const Rect {
-    // SAFETY: as documented.
-    unsafe { table(view, |v| v.list.clips.as_ptr()) }
+    guard(std::ptr::null(), || {
+        // SAFETY: as documented.
+        unsafe { table(view, |v| v.list.clips.as_ptr()) }
+    })
 }
 
 /// A pointer event: kind 1 move, 2 down, 3 up, 4 wheel (`notches` positive: down), 5 pixels; window coordinates in CSS
@@ -1741,21 +1841,23 @@ pub unsafe extern "C" fn lfh_view_pointer(
     notches: f32,
     mods: u32,
 ) -> u32 {
-    // SAFETY: as documented.
-    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
-    let Some(kind) = pointer_kind(kind) else { return LFH_INVALID_ARGUMENT };
-    if !(x.is_finite() && y.is_finite() && notches.is_finite()) || button > 7 {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(host, LFH_PANIC, |v| {
-        let mods = (mods & 0x3F) as i32;
-        v.input(table, Input::Pointer(Pointer { kind, x, y, button, notches, shift: mods & crate::keys::MOD_SHIFT != 0 }, mods));
-        LFH_OK
+    guard(LFH_PANIC, || {
+        // SAFETY: as documented.
+        let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+        let Some(kind) = pointer_kind(kind) else { return LFH_INVALID_ARGUMENT };
+        if !(x.is_finite() && y.is_finite() && notches.is_finite()) || button > 7 {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            let mods = (mods & 0x3F) as i32;
+            v.input(table, Input::Pointer(Pointer { kind, x, y, button, notches, shift: mods & crate::keys::MOD_SHIFT != 0 }, mods));
+            LFH_OK
+        })
     })
 }
 
@@ -1775,24 +1877,26 @@ pub unsafe extern "C" fn lfh_view_key(
     typed: u32,
     taken: *mut u32,
 ) -> u32 {
-    // SAFETY: as documented.
-    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
-    if !(0..=2).contains(&action) {
-        return LFH_INVALID_ARGUMENT;
-    }
-    let typed = if typed == 0 { None } else { char::from_u32(typed).filter(|c| !c.is_control()) };
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(host, LFH_PANIC, |v| {
-        let took = v.input(table, Input::Key(key, action, mods & 0x3F, typed));
-        if !taken.is_null() {
-            // SAFETY: as documented.
-            unsafe { taken.write(took as u32) };
+    guard(LFH_PANIC, || {
+        // SAFETY: as documented.
+        let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+        if !(0..=2).contains(&action) {
+            return LFH_INVALID_ARGUMENT;
         }
-        LFH_OK
+        let typed = if typed == 0 { None } else { char::from_u32(typed).filter(|c| !c.is_control()) };
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            let took = v.input(table, Input::Key(key, action, mods & 0x3F, typed));
+            if !taken.is_null() {
+                // SAFETY: as documented.
+                unsafe { taken.write(took as u32) };
+            }
+            LFH_OK
+        })
     })
 }
 
@@ -1802,19 +1906,21 @@ pub unsafe extern "C" fn lfh_view_key(
 /// `view` and `host` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_text(view: *mut LfhView, host: *const LfhHost, codepoint: u32) -> u32 {
-    // SAFETY: as documented.
-    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
-    if char::from_u32(codepoint).is_none() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(host, LFH_PANIC, |v| {
-        v.input(table, Input::Text(codepoint));
-        LFH_OK
+    guard(LFH_PANIC, || {
+        // SAFETY: as documented.
+        let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+        if char::from_u32(codepoint).is_none() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            v.input(table, Input::Text(codepoint));
+            LFH_OK
+        })
     })
 }
 
@@ -1824,21 +1930,23 @@ pub unsafe extern "C" fn lfh_view_text(view: *mut LfhView, host: *const LfhHost,
 /// `view` and `host` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_set_color_scheme(view: *mut LfhView, host: *const LfhHost, dark: u32) -> u32 {
-    // SAFETY: as documented.
-    if unsafe { host_table(host) }.is_none() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(host, LFH_PANIC, |v| {
-        match v.live.as_mut() {
-            Some(live) => live.color_scheme(&mut v.view, dark != 0),
-            None => v.view.set_color_scheme(dark != 0),
+    guard(LFH_PANIC, || {
+        // SAFETY: as documented.
+        if unsafe { host_table(host) }.is_none() {
+            return LFH_INVALID_ARGUMENT;
         }
-        LFH_OK
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            match v.live.as_mut() {
+                Some(live) => live.color_scheme(&mut v.view, dark != 0),
+                None => v.view.set_color_scheme(dark != 0),
+            }
+            LFH_OK
+        })
     })
 }
 
@@ -1848,12 +1956,14 @@ pub unsafe extern "C" fn lfh_view_set_color_scheme(view: *mut LfhView, host: *co
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_cursor(view: *const LfhView) -> u32 {
-    // SAFETY: as documented.
-    let Ok(call) = (unsafe { Call::enter(view) }) else { return 0 };
-    match call.inner().view.cursor {
-        CursorShape::Default => 0,
-        CursorShape::Keyword(k) => k as u32 + 1,
-    }
+    guard(0, || {
+        // SAFETY: as documented.
+        let Ok(call) = (unsafe { Call::enter(view) }) else { return 0 };
+        match call.inner().view.cursor {
+            CursorShape::Default => 0,
+            CursorShape::Keyword(k) => k as u32 + 1,
+        }
+    })
 }
 
 /// Whether the view must be drawn again although nothing happened (1), and in how many seconds it wants its next
@@ -1863,42 +1973,50 @@ pub unsafe extern "C" fn lfh_view_cursor(view: *const LfhView) -> u32 {
 /// `view` must be valid; `wake` writable or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_animating(view: *const LfhView, wake: *mut f64) -> u32 {
-    // SAFETY: as documented.
-    let Ok(call) = (unsafe { Call::enter(view) }) else { return 0 };
-    let v = call.inner();
-    let scripts = v.live.as_ref().and_then(LiveScripts::next_wake);
-    let at = match (v.view.wake_at(), scripts) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
-    if !wake.is_null() {
+    // (After a panic, or for a view that is none: not animating, no frame wanted.)
+    let (animating, seconds) = guard((0, -1.0), || {
+        // SAFETY: as documented.
+        let Ok(call) = (unsafe { Call::enter(view) }) else { return (0, -1.0) };
+        let v = call.inner();
+        let scripts = v.live.as_ref().and_then(LiveScripts::next_wake);
+        let at = match (v.view.wake_at(), scripts) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let seconds = at.map(|t| t.saturating_duration_since(std::time::Instant::now()).as_secs_f64()).unwrap_or(-1.0);
+        ((v.view.animating() || v.live.as_ref().is_some_and(LiveScripts::io_pending)) as u32, seconds)
+    });
+    if !wake.is_null() {
         // SAFETY: as documented.
         unsafe { wake.write(seconds) };
     }
-    (v.view.animating() || v.live.as_ref().is_some_and(LiveScripts::io_pending)) as u32
+    animating
 }
 
 /// # Safety
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_scroll_y(view: *const LfhView) -> f32 {
-    // SAFETY: as documented.
-    let Ok(call) = (unsafe { Call::enter(view) }) else { return 0.0 };
-    call.inner().view.scroll_y()
+    guard(0.0, || {
+        // SAFETY: as documented.
+        let Ok(call) = (unsafe { Call::enter(view) }) else { return 0.0 };
+        call.inner().view.scroll_y()
+    })
 }
 
 /// # Safety
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_set_scroll_y(view: *mut LfhView, y: f32) {
-    if !y.is_finite() {
-        return;
-    }
-    // SAFETY: as documented.
-    if let Ok(call) = unsafe { Call::enter(view) } {
-        call.run(std::ptr::null(), (), |v| v.view.set_scroll_y(y));
-    }
+    guard((), || {
+        if !y.is_finite() {
+            return;
+        }
+        // SAFETY: as documented.
+        if let Ok(call) = unsafe { Call::enter(view) } {
+            call.run(std::ptr::null(), (), |v| v.view.set_scroll_y(y));
+        }
+    })
 }
 
 /// ABI 3: the page of its site the page asked to go to (`location`), its path in the site's folder with its query or
@@ -1909,27 +2027,29 @@ pub unsafe extern "C" fn lfh_view_set_scroll_y(view: *mut LfhView, y: f32) {
 /// `view` must be valid; `buffer` has `capacity` bytes (or is null with 0); `length` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_take_navigation(view: *mut LfhView, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
-    if length.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    let v = call.inner();
-    let Some(page) = v.navigation.as_deref() else {
+    guard(LFH_PANIC, || {
+        if length.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
         // SAFETY: as documented.
-        unsafe { length.write(0) };
-        return LFH_OK;
-    };
-    // SAFETY: as documented.
-    if unsafe { give(page, buffer, capacity, length) } {
-        v.navigation = None;
-        LFH_OK
-    } else {
-        LFH_BUFFER_TOO_SMALL
-    }
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        let v = call.inner();
+        let Some(page) = v.navigation.as_deref() else {
+            // SAFETY: as documented.
+            unsafe { length.write(0) };
+            return LFH_OK;
+        };
+        // SAFETY: as documented.
+        if unsafe { give(page, buffer, capacity, length) } {
+            v.navigation = None;
+            LFH_OK
+        } else {
+            LFH_BUFFER_TOO_SMALL
+        }
+    })
 }
 
 /// ABI 3: the next address the page asked to open outside the app (a web or mail address, on the user's gesture or with
@@ -1939,27 +2059,29 @@ pub unsafe extern "C" fn lfh_view_take_navigation(view: *mut LfhView, buffer: *m
 /// As `lfh_view_take_navigation`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_take_opened(view: *mut LfhView, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
-    if length.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    let v = call.inner();
-    let Some(url) = v.opened.front() else {
+    guard(LFH_PANIC, || {
+        if length.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
         // SAFETY: as documented.
-        unsafe { length.write(0) };
-        return LFH_OK;
-    };
-    // SAFETY: as documented.
-    if unsafe { give(url, buffer, capacity, length) } {
-        v.opened.pop_front();
-        LFH_OK
-    } else {
-        LFH_BUFFER_TOO_SMALL
-    }
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        let v = call.inner();
+        let Some(url) = v.opened.front() else {
+            // SAFETY: as documented.
+            unsafe { length.write(0) };
+            return LFH_OK;
+        };
+        // SAFETY: as documented.
+        if unsafe { give(url, buffer, capacity, length) } {
+            v.opened.pop_front();
+            LFH_OK
+        } else {
+            LFH_BUFFER_TOO_SMALL
+        }
+    })
 }
 
 /// ABI 3: the window's title: the page's (`document.title`, as a title bar may show it), else an app's name; `length` 0
@@ -1969,23 +2091,25 @@ pub unsafe extern "C" fn lfh_view_take_opened(view: *mut LfhView, buffer: *mut c
 /// As `lfh_view_take_navigation`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_title(view: *const LfhView, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
-    if length.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    let v = &call.inner().view;
-    let title = v
-        .document_title
-        .clone()
-        .filter(|t| !t.trim().is_empty())
-        .or_else(|| v.app_window.as_ref().and_then(|a| a.manifest.name.as_deref().map(crate::app_window::window_title)))
-        .unwrap_or_default();
-    // SAFETY: as documented.
-    if unsafe { give(&title, buffer, capacity, length) } || title.is_empty() { LFH_OK } else { LFH_BUFFER_TOO_SMALL }
+    guard(LFH_PANIC, || {
+        if length.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        let v = &call.inner().view;
+        let title = v
+            .document_title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| v.app_window.as_ref().and_then(|a| a.manifest.name.as_deref().map(crate::app_window::window_title)))
+            .unwrap_or_default();
+        // SAFETY: as documented.
+        if unsafe { give(&title, buffer, capacity, length) } || title.is_empty() { LFH_OK } else { LFH_BUFFER_TOO_SMALL }
+    })
 }
 
 /// ABI 3: an app's window (`lfh_app_info`): flags 0 for a page not shown as an app.
@@ -1994,28 +2118,30 @@ pub unsafe extern "C" fn lfh_view_title(view: *const LfhView, buffer: *mut c_cha
 /// `view` must be valid and `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_app(view: *const LfhView, out: *mut LfhAppInfo) -> u32 {
-    if out.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    let v = &call.inner().view;
-    let mut info = LfhAppInfo::default();
-    if let Some(app) = &v.app_window {
-        info.flags = LFH_APP_WINDOW;
-        info.frame_rgba = app.frame_rgba();
-        if let Some(c) = app.controls {
-            info.flags |= LFH_APP_OVERLAY | if c.drawn { LFH_APP_BUTTONS_DRAWN } else { 0 };
-            info.titlebar = app.titlebar_rect(v.bounds.w).unwrap_or_default();
-            (info.button_width, info.button_height, info.controls_left, info.controls_right) = (c.button_width, c.height, c.left, c.right);
+    guard(LFH_PANIC, || {
+        if out.is_null() {
+            return LFH_INVALID_ARGUMENT;
         }
-    }
-    // SAFETY: as documented.
-    unsafe { out.write(info) };
-    LFH_OK
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        let v = &call.inner().view;
+        let mut info = LfhAppInfo::default();
+        if let Some(app) = &v.app_window {
+            info.flags = LFH_APP_WINDOW;
+            info.frame_rgba = app.frame_rgba();
+            if let Some(c) = app.controls {
+                info.flags |= LFH_APP_OVERLAY | if c.drawn { LFH_APP_BUTTONS_DRAWN } else { 0 };
+                info.titlebar = app.titlebar_rect(v.bounds.w).unwrap_or_default();
+                (info.button_width, info.button_height, info.controls_left, info.controls_right) = (c.button_width, c.height, c.left, c.right);
+            }
+        }
+        // SAFETY: as documented.
+        unsafe { out.write(info) };
+        LFH_OK
+    })
 }
 
 /// ABI 3: an app's title bar regions (`lfh_title_region`), the page's then the buttons', at the last frame's width:
@@ -2025,29 +2151,31 @@ pub unsafe extern "C" fn lfh_view_app(view: *const LfhView, out: *mut LfhAppInfo
 /// `view` must be valid; `regions` has `capacity` entries (or is null with 0); `count` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_title_regions(view: *const LfhView, regions: *mut LfhTitleRegion, capacity: u32, count: *mut u32) -> u32 {
-    if count.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(std::ptr::null(), LFH_PANIC, |v| {
-        let list = v.view.app_window.as_ref().map(|a| a.title_regions(&v.view)).unwrap_or_default();
+    guard(LFH_PANIC, || {
+        if count.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
         // SAFETY: as documented.
-        unsafe { count.write(list.len() as u32) };
-        if list.is_empty() {
-            return LFH_OK;
-        }
-        if regions.is_null() || (capacity as usize) < list.len() {
-            return LFH_BUFFER_TOO_SMALL;
-        }
-        for (i, r) in list.iter().enumerate() {
-            // SAFETY: `capacity` entries, checked.
-            unsafe { regions.add(i).write(LfhTitleRegion { rect: r.rect, kind: r.kind as u32 }) };
-        }
-        LFH_OK
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(std::ptr::null(), LFH_PANIC, |v| {
+            let list = v.view.app_window.as_ref().map(|a| a.title_regions(&v.view)).unwrap_or_default();
+            // SAFETY: as documented.
+            unsafe { count.write(list.len() as u32) };
+            if list.is_empty() {
+                return LFH_OK;
+            }
+            if regions.is_null() || (capacity as usize) < list.len() {
+                return LFH_BUFFER_TOO_SMALL;
+            }
+            for (i, r) in list.iter().enumerate() {
+                // SAFETY: `capacity` entries, checked.
+                unsafe { regions.add(i).write(LfhTitleRegion { rect: r.rect, kind: r.kind as u32 }) };
+            }
+            LFH_OK
+        })
     })
 }
 
@@ -2058,41 +2186,43 @@ pub unsafe extern "C" fn lfh_view_title_regions(view: *const LfhView, regions: *
 /// `view` and `host` must be valid; `state` a table at least as large as its `size` says.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_set_window(view: *mut LfhView, host: *const LfhHost, state: *const LfhWindowState) -> u32 {
-    // SAFETY: as documented.
-    if unsafe { host_table(host) }.is_none() || state.is_null() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented; the size first.
-    let size = unsafe { std::ptr::addr_of!((*state).size).read_unaligned() };
-    if (size as usize) < size_of::<LfhWindowState>() {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let s = unsafe { *state };
-    let screen_given = s.flags & LFH_WINDOW_SCREEN != 0;
-    if screen_given && !s.screen.iter().all(|v| v.is_finite() && (0.0..=1.0e6).contains(&v.abs())) {
-        return LFH_INVALID_ARGUMENT;
-    }
-    // SAFETY: as documented.
-    let call = match unsafe { Call::enter(view) } {
-        Ok(c) => c,
-        Err(status) => return status,
-    };
-    call.run(host, LFH_PANIC, |v| {
-        let button = |b: u32| if (2..=4).contains(&b) { b as u8 } else { 0 };
-        if let Some(app) = v.view.app_window.as_mut() {
-            (app.hovered, app.pressed) = (button(s.hovered), button(s.pressed));
-            app.maximized = s.flags & LFH_WINDOW_MAXIMIZED != 0;
-            app.active = s.flags & LFH_WINDOW_ACTIVE != 0;
+    guard(LFH_PANIC, || {
+        // SAFETY: as documented.
+        if unsafe { host_table(host) }.is_none() || state.is_null() {
+            return LFH_INVALID_ARGUMENT;
         }
-        let screen = screen_given.then_some(s.screen);
-        if screen.is_some() && screen != v.view.screen {
-            v.view.screen = screen;
-            if let Some(live) = v.live.as_mut() {
-                live.window_changed(&mut v.view);
+        // SAFETY: as documented; the size first.
+        let size = unsafe { std::ptr::addr_of!((*state).size).read_unaligned() };
+        if (size as usize) < size_of::<LfhWindowState>() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let s = unsafe { *state };
+        let screen_given = s.flags & LFH_WINDOW_SCREEN != 0;
+        if screen_given && !s.screen.iter().all(|v| v.is_finite() && (0.0..=1.0e6).contains(&v.abs())) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            let button = |b: u32| if (2..=4).contains(&b) { b as u8 } else { 0 };
+            if let Some(app) = v.view.app_window.as_mut() {
+                (app.hovered, app.pressed) = (button(s.hovered), button(s.pressed));
+                app.maximized = s.flags & LFH_WINDOW_MAXIMIZED != 0;
+                app.active = s.flags & LFH_WINDOW_ACTIVE != 0;
             }
-        }
-        LFH_OK
+            let screen = screen_given.then_some(s.screen);
+            if screen.is_some() && screen != v.view.screen {
+                v.view.screen = screen;
+                if let Some(live) = v.live.as_mut() {
+                    live.window_changed(&mut v.view);
+                }
+            }
+            LFH_OK
+        })
     })
 }
 

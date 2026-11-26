@@ -435,6 +435,24 @@ fn a_bundles_site_is_the_hosts_explicit_folder() {
         }
         assert_eq!(lfh_view_set_site(view, std::ptr::null(), c("index.html").as_ptr()), LFH_INVALID_ARGUMENT);
         assert_ne!(lfh_view_set_site(std::ptr::null_mut(), c(&folder).as_ptr(), c("index.html").as_ptr()), LFH_OK);
+        // A page not there yet is one of the folder's; one reached through a junction leading out of it is not (the rule
+        // of lfh_view_open_site's page, the host-live audit's M1).
+        assert_eq!(lfh_view_set_site(view, c(&folder).as_ptr(), c("later/page.html").as_ptr()), LFH_OK);
+        #[cfg(windows)]
+        {
+            let outside = dir.with_extension("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("page.html"), "<!doctype html><p>out</p>").unwrap();
+            let link = dir.join("link");
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J", &plain(&link), &plain(&outside)]).output().is_ok_and(|o| o.status.success());
+            if made {
+                assert_eq!(lfh_view_set_site(view, c(&folder).as_ptr(), c("link/page.html").as_ptr()), LFH_INVALID_ARGUMENT);
+                std::fs::remove_dir(&link).unwrap();
+            } else {
+                eprintln!("(no junction made: that case not run)");
+            }
+            let _ = std::fs::remove_dir_all(&outside);
+        }
     }
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);

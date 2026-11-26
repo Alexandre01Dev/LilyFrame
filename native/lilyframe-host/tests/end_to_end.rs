@@ -857,6 +857,52 @@ fn frames_share_their_page_s_mathml_assembly_glyphs() {
     assert_eq!(taken[2], 16384, "{taken:?}");
 }
 
+/// A bundle's MULTICOL record (document ABI 44) is the box's columns as the core takes them; one out of the core's
+/// domain (a count past 65535, a NaN or huge width, an unknown flag or rule style) is left out, the box laid out without
+/// columns, never a refused batch nor a panic.
+#[test]
+fn a_bundles_multicol_record_is_taken_and_one_out_of_the_cores_domain_left_out() {
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let record = |count: u32, flags: u32, width: f64, rule: f64, style: u32| {
+        let mut v = count.to_le_bytes().to_vec();
+        v.extend_from_slice(&flags.to_le_bytes());
+        v.extend_from_slice(&width.to_le_bytes());
+        v.extend_from_slice(&rule.to_le_bytes());
+        v.extend_from_slice(&0xFF0000FFu32.to_le_bytes());
+        v.extend_from_slice(&style.to_le_bytes());
+        v
+    };
+    let open = |multicol: Vec<u8>| {
+        let mut card = block(0xEEEEEEFF);
+        card.set_length(88, Length::Points(300.0));
+        let mut child = block(0x00FF00FF);
+        child.set_length(104, Length::Points(40.0));
+        let nodes = vec![
+            box_node(-1, block(0xFFFFFFFF), Some("#viewport"), vec![]),
+            box_node(0, card, Some("card"), vec![(51, multicol)]),
+            box_node(1, child.clone(), None, vec![]),
+            box_node(1, child, None, vec![]),
+        ];
+        let path = write("multicol", &bundle(&nodes, &[], &[]));
+        let mut opened = lilyframe_host::open(&path, Some(options())).expect("opened");
+        let mut list = DrawList::new();
+        opened.view.frame(&mut FakeHost::default(), &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("laid out");
+        std::fs::remove_file(path).ok();
+        opened.view
+    };
+    // Two columns of 150: the second child beside the first.
+    let view = open(record(2, 0, 0.0, 2.0, 4));
+    assert_eq!(view.page.nodes[1].multicol.map(|m| m.column_count), Some(2));
+    assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((150.0, 0.0)));
+    for bad in [record(70_000, 0, 0.0, 0.0, 0), record(2, 1 << 5, 0.0, 0.0, 0), record(0, 0, f64::NAN, 0.0, 0), record(0, 0, 2e9, 0.0, 0), record(2, 0, 0.0, f64::INFINITY, 4), record(2, 0, 0.0, 1.0, 10)] {
+        let view = open(bad);
+        assert_eq!(view.page.nodes[1].multicol, None);
+        assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((0.0, 40.0)));
+    }
+}
+
 #[test]
 fn a_page_nested_deeper_than_the_core_lays_out_is_flattened_and_drawn() {
     // The audit of 2026-11-25, D2: the compiler nests as deep as Chromium's parser (512), the core lays out no deeper

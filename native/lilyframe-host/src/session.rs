@@ -363,8 +363,9 @@ pub fn page_in_site(url: &str, root: &str) -> Option<String> {
         return None;
     }
     let page = path[root.len() + 1..].trim_start_matches('/');
-    // No way out of the folder by its parents.
-    if page.split('/').any(|part| part == "..") || page.is_empty() {
+    // No way out of the folder by its parents, nor by a link or a junction of the site leading out of it (the host-live
+    // audit's M1: `location.href = 'link/secret.html'` had the host open a page outside the site as the site's).
+    if page.split('/').any(|part| part == "..") || page.is_empty() || !crate::files::page_of_site(root, page) {
         return None;
     }
     Some(format!("{page}{rest}"))

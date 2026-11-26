@@ -232,3 +232,48 @@ fn the_color_scheme_reaches_the_page_and_its_scripts() {
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_page_outside_its_sites_folder_is_not_opened() {
+    // The host-live audit's M1: `../`, an absolute page, a stream, a junction of the site leading out of it each opened
+    // what they named (LFH_OK, the outside page's scripts run as the site's); now refused before anything is read.
+    let dir = site("page-outside", &[("index.html", PAGE)]);
+    let outside = dir.parent().unwrap().join(format!("lfh-live-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.html"), "<title>OUTSIDE-PAGE-RAN</title>").unwrap();
+    let name = outside.file_name().unwrap().to_string_lossy().into_owned();
+    let mut pages = vec![
+        format!("../{name}/secret.html"),
+        format!("x/../../{name}/secret.html"),
+        plain(&outside.join("secret.html")),
+        "/secret.html".to_string(),
+        "index.html:hidden".to_string(),
+        "C:secret.html".to_string(),
+    ];
+    #[cfg(windows)]
+    let junction = {
+        let junction = dir.join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J", &plain(&junction), &plain(&outside)])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if made {
+            pages.push("link/secret.html".to_string());
+        } else {
+            eprintln!("(no junction made: that case not run)");
+        }
+        junction
+    };
+    for page in &pages {
+        let (status, view) = Options::new(&plain(&dir), page, None, "").open();
+        assert_eq!((status, view.is_null()), (LFH_INVALID_ARGUMENT, true), "{page}");
+    }
+    // The site's own page opens, a query of any kind with it.
+    if fonts() {
+        destroy(open(&dir, "index.html?from=../../x", None, ""));
+    }
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir(&junction);
+    let _ = std::fs::remove_dir_all(&outside);
+    let _ = std::fs::remove_dir_all(&dir);
+}

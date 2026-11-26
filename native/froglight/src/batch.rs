@@ -202,6 +202,7 @@ fn capture(
         view.set_scroll_y(shot.scroll);
     }
     view.frame_site = crate::frame_site(shot.site.as_deref(), "index.html", &shot.bundle, &opened.meta);
+    host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
     view.motion_virtual_clock = true;
     let soon = Duration::from_secs(1);
     loop {
@@ -218,7 +219,7 @@ fn capture(
         renderer.draw(e, list, fb_w, fb_h, s * view.pinch_scale().0, 0xFFFFFFFF);
         let frames = view.frames;
         let idle = !view.frame_timers_due_within(soon) || started.elapsed().as_secs() >= 10;
-        if frames >= args.frames && (!view.settling() || frames >= args.frames + 600) && idle {
+        if frames >= args.frames && (!view.settling() || frames >= args.frames + 600) && !view.media_loading() && idle {
             let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(scratch).as_ptr(), fb_w, fb_h) } == 0;
             unsafe { (e.render_swap_buffers)(window) };
             if !ok {

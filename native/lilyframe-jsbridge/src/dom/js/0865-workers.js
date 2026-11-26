@@ -9,98 +9,257 @@
   // natively the host's files, programs, clipboard and opener (trust.rs). ----
 
   // ---- Serialization (HTML's structured serialization, to a string): a JSON head of tagged nodes, then the bytes of the
-  // ArrayBuffers and Blobs one after the other as binary strings. ----
+  // ArrayBuffers, Blobs, ImageData and ImageBitmaps one after the other as binary strings. ----
+  // What the canvas's and WebAssembly's objects become (audit of lily/wasm-canvas, E7: a worker given the page's own
+  // OffscreenCanvas, ImageBitmap or Module reached the page's global through their constructors): their contents copied
+  // by the bridge, natively, and objects of the receiving realm's own made of them there. An ImageData or ImageBitmap
+  // passes as its size and its pixels. A Module passes as a random token for its compiled code, parked natively
+  // (src/wasm.js, V8's bridge only) and claimed once by the receiving realm. An OffscreenCanvas (transferred only) passes
+  // as its size and, when it shows in a canvas element (transferControlToOffscreen), the id of a native port to the realm
+  // that holds the element: the realm that draws sends its frames there (0864-canvas.js), and never holds the element.
+  //
+  // The message is written as text by the bridge itself, from primitives, with built-ins taken as the DOM starts (the
+  // check of lily/wasm-canvas, N2: a page that replaced JSON.stringify, Array.prototype.push or a typed array's getters
+  // read what the bridge wrote of a message, an ImageBitmap's pixels among it, and changed it, its taint among it). The
+  // page's own values are read as a structured clone reads them (their properties, their getters, their iterators of
+  // Maps and Sets), and nothing of the bridge's is handed to a function the page may have replaced. Two facts go to
+  // ports.rs beside the text, never in it: whether a bitmap of the message may not be read back (`tainted`: the receiving
+  // bridge then taints every bitmap of the message, whatever its text says), and the tokens of its Modules (`modules`:
+  // given back when ports.rs drops the message, N3).
+  const S = Object.freeze({
+    __proto__: null,
+    apply: Reflect.apply, keys: Object.keys, isArray: Array.isArray, isView: ArrayBuffer.isView, isInteger: Number.isInteger,
+    tagOf: Object.prototype.toString, mapGet: Map.prototype.get, mapSet: Map.prototype.set, mapHas: Map.prototype.has,
+    mapForEach: Map.prototype.forEach, setHas: Set.prototype.has, setAdd: Set.prototype.add, setForEach: Set.prototype.forEach,
+    wmGet: WeakMap.prototype.get, wmSet: WeakMap.prototype.set, getTime: Date.prototype.getTime,
+    boolValue: Boolean.prototype.valueOf, numValue: Number.prototype.valueOf, strValue: String.prototype.valueOf,
+    bigValue: typeof BigInt === 'function' ? BigInt.prototype.valueOf : null, bigString: typeof BigInt === 'function' ? BigInt.prototype.toString : null,
+    slice: String.prototype.slice, indexOf: String.prototype.indexOf, charCodeAt: String.prototype.charCodeAt, fromCharCode: String.fromCharCode,
+    U8: Uint8Array, U8C: Uint8ClampedArray, AB: ArrayBuffer,
+    byteLength: Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength').get,
+  });
+  // A byte array's (a typed array of bytes) binary string, read natively (no getter of the page's on the way).
+  function binaryOfView(view) {
+    if (nativeBinary) return nativeBinary(view);
+    const n = S.apply(S.byteLength, view, []);
+    let s = '';
+    for (let i = 0; i < n; i++) s += S.fromCharCode(view[i]);
+    return s;
+  }
+  // A binary string's bytes as a new ArrayBuffer.
+  function bufferOfBinary(s) {
+    if (nativeBytes) return nativeBytes(s);
+    const buffer = new S.AB(s.length);
+    const u8 = new S.U8(buffer);
+    for (let i = 0; i < s.length; i++) u8[i] = S.apply(S.charCodeAt, s, [i]);
+    return buffer;
+  }
+  const quote = (s) => hostStringify('' + s);
   const SERIAL_DEPTH = 512;
-  function serializeMessage(message, transferList) {
-    const list = transferList && typeof transferList === 'object' && !Array.isArray(transferList) && 'transfer' in transferList ? transferList.transfer : transferList;
-    const transferPorts = new Set();
+  // The message's text and what goes beside it to ports.rs: { head, body, header (the native header after its "from"),
+  // commit (once it is posted: the canvases and bitmaps transferred leave this realm), abort (it was not: the ports made
+  // for it closed, its Modules given back) }. `error`: the head of a worker's uncaught error instead of a message's kind.
+  function serializeMessage(message, transferList, error) {
+    const list = transferList && typeof transferList === 'object' && !S.isArray(transferList) && 'transfer' in transferList ? transferList.transfer : transferList;
+    const transferPorts = new Set(), transferBitmaps = new Set(), transferOffscreens = new Set();
     for (const t of list || []) {
       if (t instanceof MessagePort) {
-        if (transferPorts.has(t)) throw fail('DataCloneError', 'A MessagePort is transferred twice.');
-        transferPorts.add(t);
-      } else if (!(t instanceof ArrayBuffer)) throw fail('DataCloneError', 'Only MessagePorts and ArrayBuffers are transferred.');
+        if (S.apply(S.setHas, transferPorts, [t])) throw fail('DataCloneError', 'A MessagePort is transferred twice.');
+        S.apply(S.setAdd, transferPorts, [t]);
+      } else if (bitmapSlots.has(t)) {
+        if (S.apply(S.setHas, transferBitmaps, [t])) throw fail('DataCloneError', 'An ImageBitmap is transferred twice.');
+        if (!bitmapSlots.get(t).px) throw fail('DataCloneError', 'An ImageBitmap could not be transferred because it was detached.');
+        S.apply(S.setAdd, transferBitmaps, [t]);
+      } else if (offscreenSlots.has(t)) {
+        if (S.apply(S.setHas, transferOffscreens, [t])) throw fail('DataCloneError', 'An OffscreenCanvas is transferred twice.');
+        const r = offscreenSlots.get(t);
+        if (r.detached) throw fail('DataCloneError', 'An OffscreenCanvas could not be transferred because it was detached.');
+        if (r.context) throw fail('InvalidStateError', 'An OffscreenCanvas could not be transferred because it had a rendering context.');
+        S.apply(S.setAdd, transferOffscreens, [t]);
+      } else if (!(t instanceof ArrayBuffer)) throw fail('DataCloneError', 'Only MessagePorts, ArrayBuffers, ImageBitmaps and OffscreenCanvases are transferred.');
     }
-    const memory = new Map();
-    const bytes = [];
-    const portIds = new Map(); // port -> its native id, made once
-    let next = 0;
-    const binaryOf = (u8) => (nativeBinary ? nativeBinary(u8) : (() => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return s; })());
+    const memory = new Map(); // a value of the page's -> its index in the message
+    const portIds = new Map(); // a port -> its native id, made once
+    const madePorts = new Set(); // the frames' ports made for this message (closed if it is not sent)
+    const parked = new Set(); // its Modules' tokens (given back if it is not sent)
+    let next = 0, body = '', lengths = '', chunks = 0, transfers = '', modules = '', tainted = false;
+    const chunk = (s) => { body += s; lengths += (chunks ? ',' : '') + s.length; return chunks++; };
+    const transfer = (id) => { transfers += (transfers ? ',' : '') + quote(id); };
+    const pairs = (v, d) => {
+      const ks = S.keys(v);
+      let p = '';
+      for (let k = 0; k < ks.length; k++) p += (k ? ',' : '') + '[' + quote(ks[k]) + ',' + node(v[ks[k]], d) + ']';
+      return p;
+    };
     const node = (v, depth) => {
-      if (v === undefined) return { u: 1 };
-      if (v === null || typeof v === 'boolean' || typeof v === 'string') return v;
-      if (typeof v === 'number') {
-        if (Number.isNaN(v)) return { n: 'NaN' };
-        if (v === Infinity) return { n: 'Infinity' };
-        if (v === -Infinity) return { n: '-Infinity' };
-        if (Object.is(v, -0)) return { n: '-0' };
-        return v;
+      if (v === undefined) return '{"u":1}';
+      if (v === null) return 'null';
+      const type = typeof v;
+      if (type === 'boolean') return v ? 'true' : 'false';
+      if (type === 'string') return hostStringify(v);
+      if (type === 'number') {
+        if (v !== v) return '{"n":"NaN"}';
+        if (v === Infinity) return '{"n":"Infinity"}';
+        if (v === -Infinity) return '{"n":"-Infinity"}';
+        if (v === 0 && 1 / v < 0) return '{"n":"-0"}';
+        return hostStringify(v);
       }
-      if (typeof v === 'bigint') return { g: v.toString() };
-      if (typeof v === 'symbol') throw fail('DataCloneError', 'A symbol could not be cloned.');
-      if (memory.has(v)) return { r: memory.get(v) };
-      if (typeof v === 'function') throw fail('DataCloneError', `${v.name || 'A function'} could not be cloned.`);
+      if (type === 'bigint') return '{"g":' + quote(S.apply(S.bigString, v, [])) + '}';
+      if (type === 'symbol') throw fail('DataCloneError', 'A symbol could not be cloned.');
+      if (S.apply(S.mapHas, memory, [v])) return '{"r":' + S.apply(S.mapGet, memory, [v]) + '}';
+      if (type === 'function') throw fail('DataCloneError', `${v.name || 'A function'} could not be cloned.`);
       if (depth > SERIAL_DEPTH) throw fail('DataCloneError', 'The message is nested too deeply.');
       if (idOf(v) !== undefined || v === G) throw fail('DataCloneError', 'A DOM node could not be cloned.');
       const i = next++;
-      memory.set(v, i);
+      S.apply(S.mapSet, memory, [v, i]);
       const d = depth + 1;
-      const tag = Object.prototype.toString.call(v);
+      const tag = S.apply(S.tagOf, v, []);
       if (v instanceof MessagePort) {
-        if (!transferPorts.has(v)) throw fail('DataCloneError', 'A MessagePort could not be cloned without being transferred.');
-        if (!portIds.has(v)) portIds.set(v, exportPort(v));
-        return { t: 'P', i, id: portIds.get(v) };
+        if (!S.apply(S.setHas, transferPorts, [v])) throw fail('DataCloneError', 'A MessagePort could not be cloned without being transferred.');
+        const id = exportPort(v);
+        S.apply(S.mapSet, portIds, [v, id]);
+        transfer(id);
+        return '{"t":"P","i":' + i + ',"id":' + quote(id) + '}';
       }
       switch (tag) {
-        case '[object ArrayBuffer]': bytes.push(binaryOf(new Uint8Array(v))); return { t: 'B', i, d: bytes.length - 1 };
-        case '[object Array]': return { t: 'A', i, l: v.length, p: Object.keys(v).map((k) => [k, node(v[k], d)]) };
-        case '[object Map]': return { t: 'M', i, e: [...v].map(([k, x]) => [node(k, d), node(x, d)]) };
-        case '[object Set]': return { t: 'S', i, e: [...v].map((x) => node(x, d)) };
-        case '[object Date]': return { t: 'D', i, v: v.getTime() };
-        case '[object RegExp]': return { t: 'R', i, s: v.source, f: v.flags };
-        case '[object Boolean]': return { t: 'W', i, k: 'b', v: Boolean.prototype.valueOf.call(v) };
-        case '[object Number]': return { t: 'W', i, k: 'n', v: node(Number.prototype.valueOf.call(v), d) };
-        case '[object String]': return { t: 'W', i, k: 's', v: String.prototype.valueOf.call(v) };
-        case '[object BigInt]': return { t: 'W', i, k: 'g', v: BigInt.prototype.valueOf.call(v).toString() };
-        case '[object Error]': return { t: 'E', i, n: String(v.name), m: String(v.message), s: v.stack ? String(v.stack) : '' };
+        case '[object ArrayBuffer]': return '{"t":"B","i":' + i + ',"d":' + chunk(binaryOfView(new S.U8(v))) + '}';
+        case '[object Array]': {
+          const l = v.length;
+          return '{"t":"A","i":' + i + ',"l":' + (typeof l === 'number' && l >= 0 && l <= 4294967295 ? hostStringify(l) : '0') + ',"p":[' + pairs(v, d) + ']}';
+        }
+        case '[object Map]': {
+          let e = '', n = 0;
+          S.apply(S.mapForEach, v, [(x, k) => { e += (n++ ? ',' : '') + '[' + node(k, d) + ',' + node(x, d) + ']'; }]);
+          return '{"t":"M","i":' + i + ',"e":[' + e + ']}';
+        }
+        case '[object Set]': {
+          let e = '', n = 0;
+          S.apply(S.setForEach, v, [(x) => { e += (n++ ? ',' : '') + node(x, d); }]);
+          return '{"t":"S","i":' + i + ',"e":[' + e + ']}';
+        }
+        case '[object Date]': return '{"t":"D","i":' + i + ',"v":' + hostStringify(S.apply(S.getTime, v, [])) + '}';
+        case '[object RegExp]': return '{"t":"R","i":' + i + ',"s":' + quote(hostStringOf(v.source)) + ',"f":' + quote(hostStringOf(v.flags)) + '}';
+        case '[object Boolean]': return '{"t":"W","i":' + i + ',"k":"b","v":' + (S.apply(S.boolValue, v, []) ? 'true' : 'false') + '}';
+        case '[object Number]': return '{"t":"W","i":' + i + ',"k":"n","v":' + node(S.apply(S.numValue, v, []), d) + '}';
+        case '[object String]': return '{"t":"W","i":' + i + ',"k":"s","v":' + quote(S.apply(S.strValue, v, [])) + '}';
+        case '[object BigInt]': return '{"t":"W","i":' + i + ',"k":"g","v":' + quote(S.apply(S.bigString, S.apply(S.bigValue, v, []), [])) + '}';
+        case '[object Error]':
+          return '{"t":"E","i":' + i + ',"n":' + quote(hostStringOf(v.name)) + ',"m":' + quote(hostStringOf(v.message)) + ',"s":' + quote(v.stack ? hostStringOf(v.stack) : '') + '}';
         default: break;
       }
-      if (ArrayBuffer.isView(v)) {
+      if (S.isView(v)) {
         const c = v instanceof DataView ? 'DataView' : v.constructor && v.constructor.name;
-        return { t: 'V', i, c, b: node(v.buffer, d), o: v.byteOffset, l: c === 'DataView' ? v.byteLength : v.length };
+        const l = c === 'DataView' ? v.byteLength : v.length;
+        return '{"t":"V","i":' + i + ',"c":' + quote(hostStringOf(c)) + ',"b":' + node(v.buffer, d) + ',"o":' + hostStringify(+v.byteOffset || 0) + ',"l":' + hostStringify(+l || 0) + '}';
       }
-      if (v instanceof DOMException) return { t: 'X', i, n: v.name, m: v.message };
+      if (v instanceof DOMException) return '{"t":"X","i":' + i + ',"n":' + quote(hostStringOf(v.name)) + ',"m":' + quote(hostStringOf(v.message)) + '}';
       // A CryptoKey: a copy parked natively for the receiving realm, named by a random token (076-crypto.js).
-      if (isCryptoKey(v)) { const k = parkCryptoKey(v); return { t: 'K', i, s: k.s, h: k.h }; }
+      if (isCryptoKey(v)) { const k = parkCryptoKey(v); return '{"t":"K","i":' + i + ',"s":' + quote(k.s) + ',"h":' + quote(k.h) + '}'; }
+      if (imageDataSlots.has(v)) {
+        const s = imageDataSlots.get(v);
+        if (S.apply(S.byteLength, s.data, []) !== s.width * s.height * 4) throw fail('DataCloneError', 'An ImageData could not be cloned because its data was detached.');
+        return '{"t":"G","i":' + i + ',"w":' + s.width + ',"h":' + s.height + ',"d":' + chunk(binaryOfView(s.data)) + '}';
+      }
+      if (bitmapSlots.has(v)) {
+        const s = bitmapSlots.get(v);
+        if (!s.px) throw fail('DataCloneError', 'An ImageBitmap could not be cloned because it was detached.');
+        if (s.clean !== true) tainted = true;
+        return '{"t":"I","i":' + i + ',"w":' + s.w + ',"h":' + s.h + ',"d":' + chunk(binaryOfView(s.px)) + '}';
+      }
+      if (offscreenSlots.has(v)) {
+        if (!S.apply(S.setHas, transferOffscreens, [v])) throw fail('DataCloneError', 'An OffscreenCanvas could not be cloned because it was not transferred.');
+        const r = offscreenSlots.get(v);
+        // Its frames' port, transferred with it: made now for one whose placeholder element is this realm's.
+        let port = r.placeholderPort || '';
+        if (!port && r.placeholder) {
+          const pair = showFramesOf(r);
+          S.apply(S.setAdd, madePorts, [pair.mine]);
+          S.apply(S.setAdd, madePorts, [pair.theirs]);
+          port = pair.theirs;
+        }
+        if (port) transfer(port);
+        return '{"t":"C","i":' + i + ',"w":' + hostStringify(r.width) + ',"h":' + hostStringify(r.height) + ',"p":' + quote(port) + '}';
+      }
+      if (tag === '[object WebAssembly.Module]' && wasmClone) {
+        const s = wasmClone.park(v);
+        if (s === null) throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned: too many wait to be received, or the world has no room left for it.');
+        if (s !== undefined) {
+          S.apply(S.setAdd, parked, [s]);
+          modules += (modules ? ',' : '') + quote(s);
+          return '{"t":"Y","i":' + i + ',"s":' + quote(s) + '}';
+        }
+      }
       if (v instanceof Blob) {
         const b = blobData.get(v);
-        bytes.push(binaryOf(b.bytes));
-        return v instanceof File ? { t: 'F', i, d: bytes.length - 1, y: b.type, f: v.name, lm: v.lastModified } : { t: 'F', i, d: bytes.length - 1, y: b.type };
+        const at = chunk(binaryOfView(b.bytes));
+        const type = ',"y":' + quote(hostStringOf(b.type));
+        return v instanceof File
+          ? '{"t":"F","i":' + i + ',"d":' + at + type + ',"f":' + quote(hostStringOf(v.name)) + ',"lm":' + hostStringify(+v.lastModified || 0) + '}'
+          : '{"t":"F","i":' + i + ',"d":' + at + type + '}';
       }
       if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
-      return { t: 'O', i, p: Object.keys(v).map((k) => [k, node(v[k], d)]) };
+      return '{"t":"O","i":' + i + ',"p":[' + pairs(v, d) + ']}';
     };
-    const tree = node(message, 0);
+    const abort = () => {
+      S.apply(S.setForEach, madePorts, [(id) => closeNative(id)]);
+      if (wasmClone) S.apply(S.setForEach, parked, [(t) => wasmClone.release(t)]);
+    };
+    let tree;
+    try {
+      tree = node(message, 0);
+    } catch (e) {
+      abort();
+      throw e;
+    }
     // The ports transferred though not in the message are transferred all the same.
-    for (const p of transferPorts) if (!portIds.has(p)) portIds.set(p, exportPort(p));
-    return { head: JSON.stringify({ v: tree, b: bytes.map((s) => s.length) }), body: bytes.join(''), ports: [...portIds.values()] };
-  }
-  // A message serialized by any realm of the world, as this realm's own values; its ports this realm's.
-  function deserializeMessage(text) {
-    const nl = text.indexOf('\n');
-    const head = JSON.parse(nl < 0 ? text : text.slice(0, nl));
-    const body = nl < 0 ? '' : text.slice(nl + 1);
-    const chunks = [];
-    let at = 0;
-    for (const n of head.b || []) { chunks.push(body.slice(at, at + n)); at += n; }
-    const bytesOf = (k) => {
-      const s = chunks[k] || '';
-      if (nativeBytes) return new Uint8Array(nativeBytes(s));
-      const u8 = new Uint8Array(s.length);
-      for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
-      return u8;
+    S.apply(S.setForEach, transferPorts, [(p) => {
+      if (S.apply(S.mapHas, portIds, [p])) return;
+      const id = exportPort(p);
+      S.apply(S.mapSet, portIds, [p, id]);
+      transfer(id);
+    }]);
+    let kind = '';
+    if (error) {
+      kind = ',"k":"error","e":{"message":' + quote(error.message === undefined ? '' : hostStringOf(error.message)) + ',"filename":' +
+        quote(error.filename === undefined ? '' : hostStringOf(error.filename)) + ',"lineno":' + hostStringify(+error.lineno || 0) +
+        ',"colno":' + hostStringify(+error.colno || 0) + '}';
+    }
+    const commit = () => {
+      S.apply(S.setForEach, transferOffscreens, [(o) => detachOffscreen(o)]);
+      S.apply(S.setForEach, transferBitmaps, [(b) => { const s = bitmapSlots.get(b); s.px = null; s.w = 0; s.h = 0; }]);
     };
+    return {
+      head: '{"v":' + tree + ',"b":[' + lengths + ']' + kind + '}',
+      body,
+      header: ',"transfer":[' + transfers + '],"tainted":' + (tainted ? 'true' : 'false') + ',"modules":[' + modules + ']}',
+      commit,
+      abort,
+    };
+  }
+  // A message serialized by any realm of the world, as this realm's own values; its ports this realm's. `tainted`:
+  // ports.rs says a bitmap of it may not be read back (every bitmap of it is then tainted).
+  function deserializeMessage(text, tainted) {
+    const nl = S.apply(S.indexOf, text, ['\n']);
+    const head = hostParse(nl < 0 ? text : S.apply(S.slice, text, [0, nl]));
+    const body = nl < 0 ? '' : S.apply(S.slice, text, [nl + 1]);
+    const lengths = head.b;
+    const count = S.isArray(lengths) ? lengths.length : 0;
+    const starts = { __proto__: null };
+    let at = 0;
+    for (let k = 0; k < count; k++) {
+      starts[k] = at;
+      at += +lengths[k] || 0;
+    }
+    const bufferOf = (k) => (S.isInteger(k) && k >= 0 && k < count ? bufferOfBinary(S.apply(S.slice, body, [starts[k], starts[k] + (+lengths[k] || 0)])) : new S.AB(0));
     const made = new Map();
     const ports = [];
+    // An ImageData's or an ImageBitmap's pixels: its size's, or the message is malformed.
+    const pixelsOf = (n) => {
+      const w = n.w, h = n.h;
+      const px = new S.U8C(bufferOf(n.d));
+      if (!S.isInteger(w) || !S.isInteger(h) || w <= 0 || h <= 0 || px.length !== w * h * 4) throw fail('DataCloneError', 'A malformed message.');
+      return px;
+    };
     const value = (n, depth) => {
       if (n === null || typeof n !== 'object') return n;
       if (depth > SERIAL_DEPTH + 2) throw fail('DataCloneError', 'The message is nested too deeply.');
@@ -111,7 +270,7 @@
       const d = depth + 1;
       let out;
       switch (n.t) {
-        case 'B': out = bytesOf(n.d).buffer; break;
+        case 'B': out = bufferOf(n.d); break;
         case 'A': out = new Array(n.l); made.set(n.i, out); for (const [k, x] of n.p) out[k] = value(x, d); return out;
         case 'O': out = {}; made.set(n.i, out); for (const [k, x] of n.p) out[k] = value(x, d); return out;
         case 'M': out = new Map(); made.set(n.i, out); for (const [k, x] of n.e) out.set(value(k, d), value(x, d)); return out;
@@ -133,12 +292,22 @@
           break;
         }
         case 'F': {
-          const b = new Blob([bytesOf(n.d)], { type: n.y });
+          const b = new Blob([new S.U8(bufferOf(n.d))], { type: n.y });
           out = n.f !== undefined ? new File([b], n.f, { type: n.y, lastModified: n.lm }) : b;
           break;
         }
         case 'P': out = importPort(String(n.id)); ports.push(out); break;
         case 'K': out = claimCryptoKey(String(n.s), String(n.h)); break;
+        // The canvas's objects and a Module, made here of what the sending realm's bridge wrote (0864-canvas.js's); a
+        // bitmap's taint from ports.rs.
+        case 'G': out = newImageData(n.w, n.h, 'postMessage', pixelsOf(n)); break;
+        case 'I': out = makeImageBitmap(pixelsOf(n), n.w, n.h, tainted !== true); break;
+        case 'C': out = adoptOffscreen(n.w, n.h, n.p ? String(n.p) : null); break;
+        case 'Y':
+          if (!wasmClone) throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned: this engine has no WebAssembly.');
+          out = wasmClone.claim(String(n.s));
+          if (out === undefined) throw fail('DataCloneError', 'A malformed message.');
+          break;
         default: throw fail('DataCloneError', 'A malformed message.');
       }
       made.set(n.i, out);
@@ -179,29 +348,53 @@
     nativePorts.set(id, p);
     return p;
   }
-  // A message to the peer of native port `from`.
-  function postNative(from, message, transfer, extra) {
-    const { head, body, ports } = serializeMessage(message, transfer);
-    const h = extra ? JSON.stringify(Object.assign(JSON.parse(head), extra)) : head;
-    hostCall('lily.port.post', JSON.stringify({ from, transfer: ports }) + '\n' + h + '\n' + body);
+  // A message to the peer of native port `from` (`error`: a worker's uncaught error, for its Worker).
+  function postNative(from, message, transfer, error) {
+    const { head, body, header, commit, abort } = serializeMessage(message, transfer, error);
+    try {
+      hostCall('lily.port.post', '{"from":' + quote(from) + header + '\n' + head + '\n' + body);
+    } catch (e) {
+      abort();
+      throw e;
+    }
+    commit();
   }
   sendNative = postNative;
   closeNative = (id) => { nativePorts.delete(id); try { hostCall('lily.port.close', id); } catch { /* gone */ } };
+  // A frame for the canvas element of another realm (0864-canvas.js's takeCanvases): its size in the text, its pixels
+  // copied natively, its taint beside the text (ports.rs). Throws what ports.rs refuses (a DataCloneError past 64 MiB).
+  function postFrame(port, w, h, clean, px) {
+    const pixels = binaryOfView(px);
+    hostCall('lily.port.post', '{"from":' + quote(port) + ',"transfer":[],"tainted":' + (clean === true ? 'false' : 'true') + '}\n{"f":[' + w + ',' + h +
+      '],"b":[' + pixels.length + ']}\n' + pixels);
+  }
+  // The Modules of a message this realm drops unread given back (ports.rs listed their tokens beside it).
+  const releaseModules = (tokens) => {
+    if (!wasmClone || !S.isArray(tokens)) return;
+    for (let k = 0; k < tokens.length; k++) wasmClone.release('' + tokens[k]);
+  };
   // What waits for this realm's native ports, as tasks (at each pump: 07-window.js).
   portPoll = () => {
     if (!nativePorts.size) return;
     const r = hostCall('lily.port.take');
     if (!r) return;
-    const nl = r.indexOf('\n');
-    const list = JSON.parse(r.slice(0, nl));
+    const nl = S.apply(S.indexOf, r, ['\n']);
+    const list = hostParse(S.apply(S.slice, r, [0, nl]));
     let at = nl + 1;
-    for (const [to, , length] of list) {
-      const text = r.slice(at, at + length);
+    for (let k = 0; k < list.length; k++) {
+      const entry = list[k];
+      const to = entry[0], length = entry[2], tainted = entry[3] === true, tokens = entry[4];
+      const text = S.apply(S.slice, r, [at, at + length]);
       at += length;
       const target = nativePorts.get(to);
-      if (!target) continue;
+      if (!target) { releaseModules(tokens); continue; }
+      // An OffscreenCanvas's frame, shown at once (no script of the page runs for it): a message the drawing realm
+      // posted after drawing finds the placeholder showing what it drew.
+      const record = S.apply(S.wmGet, frameRecords, [target]);
+      if (record) { takeFrame(record, text, tainted); continue; }
       let m;
-      try { m = deserializeMessage(text); } catch {
+      try { m = deserializeMessage(text, tainted); } catch {
+        releaseModules(tokens);
         queueTask(() => fireEvent(target, new MessageEvent('messageerror', { data: null })));
         continue;
       }
@@ -217,6 +410,30 @@
   function receive(target, m) {
     const r = receivers.get(target);
     if (r) r(m);
+  }
+  // The frames of an OffscreenCanvas transferred to another realm, for the canvas element of this realm it shows in
+  // (its placeholder): a native port pair, `theirs` going with the OffscreenCanvas. What arrives on `mine` is a frame
+  // (postFrame) that becomes the placeholder's bitmap as it is taken (portPoll): its size, its pixels of that size (else
+  // it is dropped), tainted when ports.rs says so.
+  const frameRecords = new WeakMap(); // the port's receiver -> the placeholder's record
+  function showFramesOf(record) {
+    const [mine, theirs] = hostJson('lily.port.pair');
+    const sink = { __proto__: null };
+    S.apply(S.wmSet, frameRecords, [sink, record]);
+    nativePorts.set(mine, sink);
+    return { mine, theirs };
+  }
+  function takeFrame(record, text, tainted) {
+    const nl = S.apply(S.indexOf, text, ['\n']);
+    if (nl < 0) return;
+    let head;
+    try { head = hostParse(S.apply(S.slice, text, [0, nl])); } catch { return; }
+    const f = head && head.f;
+    if (!S.isArray(f)) return;
+    const w = f[0], h = f[1];
+    const pixels = S.apply(S.slice, text, [nl + 1]);
+    if (!S.isInteger(w) || !S.isInteger(h) || w <= 0 || h <= 0 || pixels.length !== w * h * 4) return;
+    showFrame(record, w, h, tainted !== true, new S.U8C(bufferOfBinary(pixels)));
   }
 
   // A script's text by its address: a blob: URL's own bytes, a data: URL, a file of the site through the host.
@@ -300,8 +517,11 @@
       const s = workerState.get(this);
       if (s.closed) return;
       s.closed = true;
+      const entries = childRealms.get(s);
       childRealms.delete(s);
       closeNative(s.port);
+      // Its own ports closed too: what still waited for them is dropped, its Modules given back (ports.rs, N3).
+      if (entries) try { entries.__lily_close(); } catch { /* a worker gone wrong */ }
     }
     get onmessage() { return handlerOf(this, 'message'); }
     set onmessage(v) { setHandler(this, 'message', v); }
@@ -319,7 +539,8 @@
     'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
     'ReadableStream', 'WritableStream', 'TransformStream', 'BroadcastChannel', 'navigator', 'indexedDB', 'caches',
     'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream', 'FormData', 'ImageData',
-    'OffscreenCanvas', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame', 'console', 'Worker', 'reportError',
+    'OffscreenCanvas', 'OffscreenCanvasRenderingContext2D', 'ImageBitmap', 'createImageBitmap', 'CanvasGradient', 'CanvasPattern',
+    'Path2D', 'TextMetrics', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame', 'console', 'Worker', 'reportError',
     'PromiseRejectionEvent', 'ProgressEvent', 'CloseEvent', 'DOMParser', 'origin', 'isSecureContext',
     'addEventListener', 'removeEventListener', 'dispatchEvent']);
   function workerEntries() {
@@ -372,11 +593,11 @@
         // Its uncaught errors are told to its Worker too (an error event there), unless its own handler took them.
         G.addEventListener('error', (e) => {
           if (e.defaultPrevented || closed) return;
-          try { postNative(o.port, null, undefined, { k: 'error', e: { message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno } }); } catch { /* the page is gone */ }
+          try { postNative(o.port, null, undefined, { message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno }); } catch { /* the page is gone */ }
         });
         const failed = (e) => {
           hostCall('console', ['error', `Worker ${o.href}: ${e && (e.stack || e.message) || e}`]);
-          try { postNative(o.port, null, undefined, { k: 'error', e: { message: String(e && e.message || e), filename: o.href } }); } catch { /* gone */ }
+          try { postNative(o.port, null, undefined, { message: String(e && e.message || e), filename: o.href }); } catch { /* gone */ }
         };
         try {
           const r = evalScript(o.source, o.href, o.type === 'module');
@@ -384,6 +605,23 @@
         } catch (e) {
           failed(e);
         }
+        takeCanvases();
+        return '';
+      },
+      // A turn of its event loop, then the frames of the OffscreenCanvases it drew into sent to the canvas elements they
+      // show in (0864-canvas.js): a worker has no host of its own to give them to.
+      __lily_pump(text) {
+        const next = pump(+text || 0);
+        takeCanvases();
+        return next;
+      },
+      // Its Worker terminated: its native ports closed (what waits for them dropped, their Modules given back), and
+      // its own workers terminated with it.
+      __lily_close() {
+        const ids = [];
+        nativePorts.forEach((target, id) => { ids[ids.length] = id; });
+        for (let k = 0; k < ids.length; k++) closeNative(ids[k]);
+        childRealms.each((entries) => { try { entries.__lily_close(); } catch { /* gone */ } }, true);
         return '';
       },
       // Its page lowered to an untrustworthy address (076-crypto.js): so is this realm, and its own workers.

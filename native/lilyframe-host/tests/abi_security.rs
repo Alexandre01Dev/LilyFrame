@@ -479,3 +479,52 @@ fn a_view_belongs_to_the_thread_that_opened_it() {
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_pages_workers_are_never_served_what_the_page_was_granted() {
+    // The host-live audit's M2 (its mutant MB): an operation a worker's script asks of the host goes through the real
+    // bridge's callback (jsbridge::host) as that worker's realm's, never as the page's: with fs granted for a folder, the
+    // page reads it by fetch, a worker of a file or of a blob gets 404 and cannot import a script from it.
+    let (Some(bridge), true) = (bridge(), fonts()) else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    let granted = site("m2-granted", &[("secret.txt", "GRANTED-CANARY-4410"), ("lib.js", "self.imported = 'IMPORTED-CANARY';")]);
+    let folder = plain(&granted).replace('\\', "/");
+    let worker = format!(
+        r#"fetch('file:///{folder}/secret.txt').then((r) => r.status === 200 ? r.text() : 'status ' + r.status, () => 'failed').then((t) => {{
+    let i = 'no import';
+    try {{ importScripts('file:///{folder}/lib.js'); i = self.imported; }} catch (e) {{ }}
+    postMessage(t + ' ' + i);
+}});"#
+    );
+    let page = format!(
+        r#"<!doctype html><html><body><p>p</p><script>
+const r = [];
+const done = (t) => {{ r.push(t); if (r.length === 3) document.title = r.sort().join('|'); }};
+fetch('file:///{folder}/secret.txt').then((x) => x.status === 200 ? x.text() : 'status ' + x.status, () => 'failed').then((t) => done('page ' + t));
+const fromFile = new Worker('w.js');
+fromFile.onmessage = (e) => done('file ' + e.data);
+const fromBlob = new Worker(URL.createObjectURL(new Blob([{source}])));
+fromBlob.onmessage = (e) => done('blob ' + e.data);
+</script></body></html>"#,
+        source = lilyframe_host::json::quote(&worker)
+    );
+    let dir = site("m2-workers", &[("index.html", page.as_str()), ("w.js", worker.as_str())]);
+    let host = LfhHost::new();
+    let view = open(&dir, "index.html", Some(&bridge), &format!("capability fs {}\n", plain(&granted)));
+    assert_eq!(info(view).granted, LFH_GRANT_FS);
+    let mut t = String::new();
+    for _ in 0..400 {
+        frames(view, &host, 1);
+        t = title(view);
+        if t.matches('|').count() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(t, "blob status 404 no import|file status 404 no import|page GRANTED-CANARY-4410");
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&granted);
+}

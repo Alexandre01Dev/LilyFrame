@@ -22,6 +22,7 @@ mod engine;
 mod heapprof;
 mod host;
 mod js;
+mod media;
 mod webview;
 mod renderer;
 mod resident;
@@ -912,17 +913,13 @@ fn navigate(url: &str, site_root: Option<&str>) {
         return;
     };
     let (address, rest) = url.find(['?', '#']).map_or((url, ""), |i| url.split_at(i));
-    let path = lilyframe_host::files::path_of(address).to_string_lossy().replace('\\', "/");
-    let root = root.replace('\\', "/");
-    let root = root.trim_end_matches('/');
-    let inside = path.len() > root.len()
-        && path.as_bytes()[..root.len()].eq_ignore_ascii_case(root.as_bytes())
-        && path.as_bytes()[root.len()] == b'/';
-    if !inside {
+    // A page of the site by the one rule of confinement (`files::site_page`): a prefix of text let `..%2f` and a
+    // junction of the site's lead out of it (the audit of 2026-11-25).
+    let Some(page) = lilyframe_host::files::site_page(root, address) else {
         eprintln!("navigate: {url} is not a page of the site {root}");
         return;
-    }
-    let page = format!("{}{rest}", path[root.len() + 1..].trim_start_matches('/'));
+    };
+    let page = format!("{page}{rest}");
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().position(|a| a == "--page") {
         Some(i) if i + 1 < args.len() => args[i + 1] = page.clone(),
@@ -1132,7 +1129,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if !grants.is_empty() {
         eprintln!("froglight: the page is granted {}", grants.names().join(", "));
     }
-    js::set_capabilities(capabilities(&grants, args.net.as_deref()));
+    let mut granted = capabilities(&grants, args.net.as_deref());
+    // The scripts' storage (IndexedDB), the host's alone and so its line last (a later line for a capability replaces an
+    // earlier one): the application data folder of the project the user named and approved (--project), memory only
+    // for a capture; without such a project, the world's own memory. Never the site's folder nor its manifest's word.
+    let app = if approved { modules.project.as_ref().map(|p| p.to_string_lossy().into_owned()) } else { None };
+    granted.push_str(&js::storage_line(app.as_deref(), capture.is_some()));
+    js::set_capabilities(granted);
     // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes). Made before the
     // window: the bridge loaded and its world started while the engine still makes the graphics device
     // (engine_prepare_context).
@@ -1194,6 +1197,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
     view.frame_site = frame_site(args.site.as_deref(), &page_file, bundle, &opened.meta);
+    // (An SVG the bundle names by its address: read from that folder only.)
+    host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
     view.motion_virtual_clock = capture.is_some();
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own), with
@@ -2135,7 +2140,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
             let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending());
-            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && scripts_idle {
+            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && !view.media_loading() && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {
@@ -2261,19 +2266,23 @@ fn frame_site(
     bundle: &str,
     meta: &std::collections::HashMap<String, String>,
 ) -> Option<lilyframe_host::frames::FrameSite> {
-    let of = |root: &str, page: &str| {
-        let file = std::path::Path::new(root).join(page);
-        let directory = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string());
-        lilyframe_host::frames::FrameSite { root: root.to_string(), directory }
+    // A whole folder, never a relative one: `.` is the drive's root to the host's paths, and a bundle opened by its file
+    // name alone had the whole drive as its site (the host-live audit's R1). Made absolute without following links (a site
+    // reached through a junction keeps the name its pages were compiled under); a drive's root is no site.
+    let whole = |folder: &std::path::Path| -> Option<String> {
+        let folder = if folder.as_os_str().is_empty() { std::path::Path::new(".") } else { folder };
+        lilyframe_host::files::site_root(&std::path::absolute(folder).ok()?.to_string_lossy())
     };
     if let Some(site) = site {
-        return Some(of(site, page));
+        let root = whole(std::path::Path::new(site))?;
+        let file = std::path::Path::new(&root).join(page);
+        let directory = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.clone());
+        return Some(lilyframe_host::frames::FrameSite { root, directory });
     }
     if let Some(root) = meta.get("site") {
         eprintln!("froglight: the bundle names its site {root}: not taken (its iframes read from the bundle's folder; --site <folder> shows the site)");
     }
-    let folder = std::path::Path::new(bundle).parent()?.to_string_lossy().into_owned();
-    let folder = if folder.is_empty() { ".".to_string() } else { folder };
+    let folder = whole(std::path::Path::new(bundle).parent()?)?;
     Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder })
 }
 
@@ -2281,6 +2290,34 @@ fn beside_froglight_webview() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));
     path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod frame_site_tests {
+    /// N1 and N1-bis: a bundle's own `site` is never its root (its videos' and its iframes' pages are its own folder's,
+    /// as trust's frame_site has it): neither a drive's root in any form (`D:\\`, `C:/\`, `C://`, `C:\/`), nor a share, a
+    /// device path, a folder beside it, nor an ancestor; only --site names another.
+    #[test]
+    fn a_bundles_own_site_is_never_taken() {
+        let dir = std::env::temp_dir().join(format!("froglight-frame-site-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("site")).unwrap();
+        let bundle = dir.join("site").join("page.lfb");
+        std::fs::write(&bundle, b"").unwrap();
+        let bundle = bundle.to_string_lossy().into_owned();
+        let site = dir.join("site").to_string_lossy().into_owned();
+        let meta = |s: &str| std::collections::HashMap::from([("site".to_string(), s.to_string())]);
+        let root_of = |s: &str| super::frame_site(None, "index.html", &bundle, &meta(s)).unwrap().root;
+        assert_eq!(root_of(&site), site, "its own folder");
+        let ancestor = dir.to_string_lossy().into_owned();
+        for refused in [
+            "D:\\", "C:\\", "D:\\\\", "C:/\\", "C://", "C:\\/", "D:\\\\\\", r"\\127.0.0.1\D$\lf-audit", "//127.0.0.1/D$", r"\\?\C:\Users", r"\\.\C:", "relative",
+            &dir.join("other").to_string_lossy(), &ancestor, &format!("{site}x"),
+        ] {
+            assert_eq!(root_of(refused), site, "{refused}: the bundle's own folder");
+        }
+        assert_eq!(super::frame_site(Some(&ancestor), "index.html", &bundle, &meta("D:\\\\")).unwrap().root, ancestor, "--site names it");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(test)]
@@ -2302,7 +2339,33 @@ mod tests {
         }
         // --site, the host's word, is the site.
         let meta = std::collections::HashMap::from([("site".to_string(), r"\\attacker.example\share".to_string())]);
-        assert_eq!(super::frame_site(Some("C:/sites/app"), "index.html", &bundle.to_string_lossy(), &meta).unwrap().root, "C:/sites/app");
+        // (Whole, in the form the host's paths take.)
+        assert_eq!(super::frame_site(Some("C:/sites/app"), "index.html", &bundle.to_string_lossy(), &meta).unwrap().root, r"C:\sites\app");
+    }
+
+    /// R1 (the host-live audit's check, 2026-11-25): a bundle named by its file name alone has the folder the program
+    /// runs in as its site, whole (`.` was the drive's root to the host's paths: its iframes read any file of the
+    /// drive); a relative --site likewise; a drive's root is no site.
+    #[test]
+    fn a_site_is_a_whole_folder_never_a_relative_one() {
+        const SEP: char = '\\';
+        let none = std::collections::HashMap::new();
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let here = here.strip_prefix(r"\\?\").unwrap_or(&here).trim_end_matches(SEP).to_string();
+        for bundle in ["page.lfb", "./page.lfb", r".\page.lfb"] {
+            let site = super::frame_site(None, "index.html", bundle, &none).expect(bundle);
+            assert_eq!((site.root.trim_end_matches(SEP), site.directory.trim_end_matches(SEP)), (here.as_str(), here.as_str()), "{bundle}");
+            assert!(lilyframe_host::files::site_root(&site.root).is_some());
+        }
+        let below = super::frame_site(Some("pages"), "docs/a.html", "page.lfb", &none).unwrap();
+        assert_eq!(below.root, format!("{here}{SEP}pages"));
+        assert_eq!(below.directory.replace('/', r"\"), format!("{here}{SEP}pages{SEP}docs"));
+        // A drive's root, as a bundle's folder or as --site: no site at all (nothing is read for its iframes).
+        let drive = &here[..2];
+        assert!(super::frame_site(None, "index.html", &format!("{drive}{SEP}page.lfb"), &none).is_none());
+        for site in [format!("{drive}{SEP}"), format!("{drive}/"), SEP.to_string(), "/".to_string()] {
+            assert!(super::frame_site(Some(&site), "index.html", "page.lfb", &none).is_none(), "{site}");
+        }
     }
 
     #[test]
