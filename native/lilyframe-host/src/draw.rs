@@ -136,11 +136,37 @@ pub struct Item {
     pub matrix: u32,
 }
 
+/// A clip's rounded corners, where the renderer cuts them itself (`DrawList::round_clips`): the rectangle they round,
+/// on screen, and their radii, circular (top-left, top-right, bottom-right, bottom-left), fitted to its sides. Radii of
+/// zero: none, a clip the scissor alone makes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct ClipRound {
+    pub rect: Rect,
+    pub radii: Corners,
+}
+
+impl ClipRound {
+    /// Whether it rounds anything.
+    pub fn is_round(&self) -> bool {
+        self.radii.iter().any(|&r| r > 0.0)
+    }
+
+    /// Whether `b`, cut to its rectangle, lies wholly inside its curves, a device pixel clear of them (`Rounded::holds`):
+    /// it cuts nothing of `b`.
+    fn holds(&self, b: &Rect, scale: f32) -> bool {
+        inside_curves(self.rect, self.radii, self.radii, scale, b)
+    }
+}
+
 /// The draw list of one frame.
 #[derive(Debug, Default, Clone)]
 pub struct DrawList {
     pub items: Vec<Item>,
     pub clips: Vec<Rect>,
+    /// Each clip's rounded corners (by the same index as `clips`), where the renderer cuts them (`round_clips`): those of
+    /// the rounded clip it is, or of the one it was pushed in. None (all zero) elsewhere.
+    pub clip_rounds: Vec<ClipRound>,
     stack: Vec<i32>,
     current: i32,
     /// Matrices pushed with `push_matrix`, each composed with those around it: `[m11, m12, m21, m22, m31, m32]`, a point
@@ -194,6 +220,12 @@ pub struct DrawList {
     /// Whether the renderer draws cut shapes too (`Shape::is_cut`, the engine's UI shader mode 12): a translucent box's
     /// shadow is then left out of the box's curve with no mask. Kept when the list is cleared, as `round_shapes`.
     pub cut_shapes: bool,
+    /// Whether the renderer cuts a clip's rounded corners off every run drawn through it (`clip_rounds`; the engine's
+    /// engine_ui_shader_rounded_clip): `overflow: hidden` on a box with rounded corners then needs no mask layer, whatever
+    /// it holds, and a rounded clip inside another costs nothing when one of the two holds the other. What is drawn
+    /// through a matrix still goes through a mask (the renderer cuts on screen, and a matrix's run is placed through its
+    /// projection). Kept when the list is cleared, as `round_shapes`.
+    pub round_clips: bool,
     /// Device pixels a pixel of the list's (the view's frame gives it; 1 otherwise): a dashed or dotted shape's centre
     /// line is found on whole device pixels (`rounded::centre_line_corners`). Kept when the list is cleared.
     pub pixel_scale: f32,
@@ -218,6 +250,8 @@ struct Rounded {
     clip: i32,
     matrix: i32,
     open: bool,
+    /// Its corners cut by the renderer (`DrawList::round_clips`): masked only for what is drawn through a matrix.
+    shader: bool,
 }
 
 impl Rounded {
@@ -227,12 +261,6 @@ impl Rounded {
     /// and `overflow: hidden`: it is in every corner's square, and inside the circle. Through a mask its subpixel
     /// text came out with the fringes of a transparent target.)
     fn holds(&self, b: &Rect) -> bool {
-        let (left, top, right, bottom) = (self.rect.x, self.rect.y, self.rect.right(), self.rect.bottom());
-        let (x0, y0, x1, y1) = (b.x.max(left), b.y.max(top), b.right().min(right), b.bottom().min(bottom));
-        if !(x1 > x0 && y1 > y0) {
-            // (Nothing of it in the clip, or no rectangle at all: the corners' squares decide, as they did.)
-            return false;
-        }
         let (rx, ry) = match self.radii_y {
             Some(ry) => (self.radii, ry),
             None => {
@@ -240,26 +268,39 @@ impl Rounded {
                 (r, r)
             }
         };
-        let margin = 1.0 / if self.scale.is_finite() { self.scale.max(1.0) } else { 1.0 };
-        for (px, py) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
-            for corner in 0..4 {
-                let (a, c) = (rx[corner], ry[corner]);
-                if !(a > 0.0 && c > 0.0) {
-                    continue;
-                }
-                // How far the point is past the ellipse's centre towards this corner, each way.
-                let dx = if corner == 0 || corner == 3 { left + a - px } else { px - (right - a) };
-                let dy = if corner < 2 { top + c - py } else { py - (bottom - c) };
-                if dx > 0.0 && dy > 0.0 {
-                    let (ex, ey) = ((dx + margin) / a, (dy + margin) / c);
-                    if ex * ex + ey * ey > 1.0 {
-                        return false;
-                    }
+        inside_curves(self.rect, rx, ry, self.scale, b)
+    }
+}
+
+/// Whether `b`, cut to `rect`, lies wholly inside the curves of `rect`'s corners (`rx` and `ry` their radii, fitted to
+/// its sides), a device pixel clear of them (`scale` device pixels a pixel). A rectangle is inside a convex shape when
+/// its four corners are.
+fn inside_curves(rect: Rect, rx: Corners, ry: Corners, scale: f32, b: &Rect) -> bool {
+    let (left, top, right, bottom) = (rect.x, rect.y, rect.right(), rect.bottom());
+    let (x0, y0, x1, y1) = (b.x.max(left), b.y.max(top), b.right().min(right), b.bottom().min(bottom));
+    if !(x1 > x0 && y1 > y0) {
+        // (Nothing of it in the clip, or no rectangle at all: the corners' squares decide, as they did.)
+        return false;
+    }
+    let margin = 1.0 / if scale.is_finite() { scale.max(1.0) } else { 1.0 };
+    for (px, py) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+        for corner in 0..4 {
+            let (a, c) = (rx[corner], ry[corner]);
+            if !(a > 0.0 && c > 0.0) {
+                continue;
+            }
+            // How far the point is past the ellipse's centre towards this corner, each way.
+            let dx = if corner == 0 || corner == 3 { left + a - px } else { px - (right - a) };
+            let dy = if corner < 2 { top + c - py } else { py - (bottom - c) };
+            if dx > 0.0 && dy > 0.0 {
+                let (ex, ey) = ((dx + margin) / a, (dy + margin) / c);
+                if ex * ex + ey * ey > 1.0 {
+                    return false;
                 }
             }
         }
-        true
     }
+    true
 }
 
 impl DrawList {
@@ -267,6 +308,7 @@ impl DrawList {
         Self {
             items: Vec::new(),
             clips: Vec::new(),
+            clip_rounds: Vec::new(),
             stack: Vec::new(),
             current: -1,
             matrices: Vec::new(),
@@ -293,6 +335,7 @@ impl DrawList {
             shapes: Vec::new(),
             round_shapes: false,
             cut_shapes: false,
+            round_clips: false,
             pixel_scale: 1.0,
         }
     }
@@ -300,6 +343,7 @@ impl DrawList {
     pub fn clear(&mut self) {
         self.items.clear();
         self.clips.clear();
+        self.clip_rounds.clear();
         self.stack.clear();
         self.current = -1;
         self.matrices.clear();
@@ -556,8 +600,11 @@ impl DrawList {
     pub fn push_clip(&mut self, rect: Rect) {
         let rect = self.on_screen(rect);
         let resolved = if self.current >= 0 { rect.intersect(&self.clips[self.current as usize]) } else { rect };
+        // Within the rounded corners of the clip it is pushed in, which still cut what it holds.
+        let round = if self.current >= 0 { self.clip_rounds[self.current as usize] } else { ClipRound::default() };
         self.stack.push(self.current);
         self.clips.push(resolved);
+        self.clip_rounds.push(round);
         self.current = self.clips.len() as i32 - 1;
     }
 
@@ -579,6 +626,10 @@ impl DrawList {
         }
         for clip in &mut self.clips {
             scale(clip);
+        }
+        for round in &mut self.clip_rounds {
+            scale(&mut round.rect);
+            round.radii = round.radii.map(|r| r * s);
         }
     }
 
@@ -804,8 +855,26 @@ impl DrawList {
         let b = r.map(|v| if v > 0.0 { (v * s).ceil() / s + 1.0 / s } else { 0.0 });
         let squares = corner_squares(rect, b).map(|(square, _)| self.on_screen(square));
         let (clip, matrix) = (self.current, self.current_matrix);
+        // Where the renderer cuts rounded clips and nothing turns this one: its corners go with its clip, unless the clip
+        // it is pushed in has corners of its own and neither of the two holds the other (one clip carries one shape:
+        // that one is then masked, as before).
+        let mut shader = false;
+        if self.round_clips && matrix < 0 {
+            let at = clip as usize;
+            let (outer, inner) = (self.clip_rounds[at], ClipRound { rect, radii: r });
+            if !outer.is_round() || outer.holds(&rect, s) {
+                // None around it, or what it lets through lies inside the curves of the one around it: its own corners
+                // are all there is to cut.
+                self.clip_rounds[at] = inner;
+                shader = true;
+            } else if outer == inner || inner.holds(&outer.rect, s) {
+                // The one around it cuts all this one would (the same box, as panels nested in panels are): nothing
+                // more to do, and nothing to close.
+                return false;
+            }
+        }
         self.next_rounded += 1;
-        self.rounded.push(Rounded { id: self.next_rounded, rect, radii, radii_y: None, scale, squares, clip, matrix, open: false });
+        self.rounded.push(Rounded { id: self.next_rounded, rect, radii, radii_y: None, scale, squares, clip, matrix, open: false, shader });
         true
     }
 
@@ -832,7 +901,7 @@ impl DrawList {
         .map(|zone| self.on_screen(zone));
         let (clip, matrix) = (self.current, self.current_matrix);
         self.next_rounded += 1;
-        self.rounded.push(Rounded { id: self.next_rounded, rect, radii: rx, radii_y: Some(ry), scale, squares, clip, matrix, open: false });
+        self.rounded.push(Rounded { id: self.next_rounded, rect, radii: rx, radii_y: Some(ry), scale, squares, clip, matrix, open: false, shader: false });
         true
     }
 
@@ -885,14 +954,16 @@ impl DrawList {
     /// squares it meets opened, and those on top it does not need closed (a mask of a clip popped already among them).
     /// Masks close only from the top: one under a layer still open stays open (it only masks more than needed).
     /// What lies wholly inside a clip's curves needs no mask of it though it is in a corner's square (`Rounded::holds`),
-    /// where no matrix turns the clip or what is drawn (the screen is then the clip's own space).
+    /// where no matrix turns the clip or what is drawn (the screen is then the clip's own space). A clip whose corners the
+    /// renderer cuts (`round_clips`) needs a mask only for what a matrix turns.
     fn reach(&mut self, bounds: Option<Rect>) {
         if self.masking {
             return;
         }
         let straight = self.current_matrix < 0;
         let needs = |l: &Rounded| {
-            bounds.is_none_or(|b| l.squares.iter().any(|s| s.w > 0.0 && s.h > 0.0 && overlaps(s, &b)) && !(straight && l.matrix < 0 && l.holds(&b)))
+            !(l.shader && straight)
+                && bounds.is_none_or(|b| l.squares.iter().any(|s| s.w > 0.0 && s.h > 0.0 && overlaps(s, &b)) && !(straight && l.matrix < 0 && l.holds(&b)))
         };
         while let Some(&Some(id)) = self.open.last() {
             if self.rounded.iter().find(|l| l.id == id).is_some_and(|l| needs(l)) {
@@ -1268,6 +1339,101 @@ mod tests {
                 _ => 'd',
             })
             .collect()
+    }
+
+    #[test]
+    fn a_rounded_clip_the_renderer_cuts_needs_no_mask() {
+        let card = Rect::new(10.0, 20.0, 200.0, 120.0);
+        let round = |list: &DrawList, item: usize| list.clip_rounds[list.items[item].clip as usize];
+        let cutting = || DrawList { round_clips: true, ..DrawList::new() };
+        // A band across a corner, a layer, text: drawn as they are, each with the clip's corners to cut.
+        let mut list = cutting();
+        assert!(list.push_rounded_clip(card, [12.0; 4], 1.0));
+        list.rect(Rect::new(10.0, 20.0, 200.0, 32.0), 0x3B82_F6FF, 0.0, None);
+        list.push_layer(0.5);
+        list.rect(card, 0xFF, 0.0, None);
+        list.pop_layer();
+        list.pop_rounded_clip(true);
+        assert_eq!(marks(&list), "dBdE");
+        assert_eq!(round(&list, 0), ClipRound { rect: card, radii: [12.0; 4] });
+        assert_eq!(round(&list, 2), round(&list, 0));
+        assert_eq!(list.current_clip_index(), -1);
+        // Radii too large for the box are fitted to it first, as the masks' were.
+        let mut list = cutting();
+        list.push_rounded_clip(Rect::new(0.0, 0.0, 40.0, 20.0), [30.0; 4], 1.0);
+        list.rect(Rect::new(0.0, 0.0, 40.0, 20.0), 0xFF, 0.0, None);
+        assert_eq!(round(&list, 0).radii, [10.0; 4]);
+        // A plain clip inside keeps the corners of the one it is in; one pushed outside any has none.
+        let mut list = cutting();
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.push_clip(Rect::new(0.0, 0.0, 50.0, 50.0));
+        list.rect(Rect::new(10.0, 20.0, 40.0, 30.0), 0xFF, 0.0, None);
+        list.pop_clip();
+        list.pop_rounded_clip(true);
+        list.push_clip(card);
+        list.rect(card, 0xFF, 0.0, None);
+        assert_eq!(marks(&list), "dd");
+        assert_eq!(round(&list, 0).radii, [12.0; 4]);
+        assert!(!round(&list, 1).is_round());
+        // Panels nested in the same box (VsCompiled's editor group, four deep): one shape, nothing to close.
+        let mut list = cutting();
+        assert!(list.push_rounded_clip(card, [12.0; 4], 1.0));
+        for _ in 0..3 {
+            assert!(!list.push_rounded_clip(card, [12.0; 4], 1.0));
+        }
+        list.rect(card, 0xFF, 0.0, None);
+        assert_eq!((marks(&list).as_str(), round(&list, 0)), ("d", ClipRound { rect: card, radii: [12.0; 4] }));
+        // A box inside another's curves takes over its clip; a larger one around nothing it would cut gives way.
+        let mut list = cutting();
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        let inner = Rect::new(40.0, 50.0, 60.0, 40.0);
+        assert!(list.push_rounded_clip(inner, [6.0; 4], 1.0));
+        list.rect(inner, 0xFF, 0.0, None);
+        assert_eq!((marks(&list).as_str(), round(&list, 0)), ("d", ClipRound { rect: inner, radii: [6.0; 4] }));
+        let mut list = cutting();
+        list.push_rounded_clip(inner, [6.0; 4], 1.0);
+        assert!(!list.push_rounded_clip(Rect::new(0.0, 0.0, 400.0, 400.0), [12.0; 4], 1.0));
+        list.rect(inner, 0xFF, 0.0, None);
+        assert_eq!((marks(&list).as_str(), round(&list, 0).rect), ("d", inner));
+        // Two that cross (the inner one's corner on the outer's curve): the outer is cut, the inner masked as before.
+        let mut list = cutting();
+        list.push_rounded_clip(card, [40.0; 4], 1.0);
+        assert!(list.push_rounded_clip(Rect::new(10.0, 20.0, 100.0, 60.0), [4.0; 4], 1.0));
+        list.rect(Rect::new(10.0, 20.0, 100.0, 60.0), 0xFF, 0.0, None);
+        assert!(marks(&list).contains('B'), "{}", marks(&list));
+        assert_eq!(list.clip_rounds[list.current_clip_index() as usize].radii, [40.0; 4]);
+        // Elliptical corners are masked as before.
+        let mut list = cutting();
+        list.round_shapes = true;
+        list.push_rounded_clip_xy(Rect::new(0.0, 0.0, 130.0, 80.0), [65.0; 4], [40.0; 4], 1.0);
+        list.rect(Rect::new(0.0, 0.0, 130.0, 20.0), 0xFF, 0.0, None);
+        assert!(marks(&list).contains('B'));
+        // What a matrix turns inside it is masked (the renderer cuts on screen); what follows it is not.
+        let mut list = cutting();
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.push_matrix([0.8, 0.6, -0.6, 0.8, 0.0, 0.0]);
+        list.rect(Rect::new(10.0, 20.0, 30.0, 30.0), 0xFF, 0.0, None);
+        list.pop_matrix();
+        list.rect(Rect::new(10.0, 20.0, 30.0, 30.0), 0xFF, 0.0, None);
+        assert_eq!(marks(&list), "BdMIdEEd");
+        // A clip pushed under a matrix keeps its mask, and its corners go to no clip.
+        let mut list = cutting();
+        list.push_matrix([1.0, 0.0, 0.0, 1.0, 20.0, 20.0]);
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.rect(card, 0xFF, 0.0, None);
+        assert!(marks(&list).contains('B'));
+        assert!(list.clip_rounds.iter().all(|r| !r.is_round()));
+        // Pinched: the corners scale with their clip.
+        let mut list = cutting();
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.rect(card, 0xFF, 0.0, None);
+        list.scale_about(0.0, 0.0, 2.0);
+        assert_eq!(list.clip_rounds[0], ClipRound { rect: Rect::new(20.0, 40.0, 400.0, 240.0), radii: [24.0; 4] });
+        // Without the renderer's cut: masked, and no clip has corners.
+        let mut list = DrawList::new();
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.rect(card, 0xFF, 0.0, None);
+        assert!(marks(&list).contains('B') && list.clip_rounds.iter().all(|r| !r.is_round()));
     }
 
     #[test]
