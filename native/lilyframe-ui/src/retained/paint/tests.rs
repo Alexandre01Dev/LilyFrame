@@ -295,6 +295,23 @@ fn overlapping_radii_scale_down_together() {
             y: Corners { top_left: 2.0, top_right: 2.0, bottom_right: 0.0, bottom_left: 0.0 },
         }
     );
+    // The vertical radii of the left side alone past the height (the right side's fit): scaled by the left's 40 / 80
+    // (the audit of document ABI 45, M31: the tests' radii were the same left and right).
+    let left = Radii {
+        x: Corners { top_left: 10.0, bottom_left: 10.0, ..Corners::default() },
+        y: Corners { top_left: 50.0, bottom_left: 30.0, ..Corners::default() },
+    };
+    let scaled = clamped(left, area);
+    assert_eq!((scaled.y.top_left, scaled.y.bottom_left, scaled.x.top_left), (25.0, 15.0, 5.0));
+    // And the right side's alone.
+    let right = Radii {
+        x: Corners { top_right: 10.0, bottom_right: 10.0, ..Corners::default() },
+        y: Corners { top_right: 50.0, bottom_right: 30.0, ..Corners::default() },
+    };
+    assert_eq!(clamped(right, area).y.top_right, 25.0);
+    // A flipped axis scales radii by its size: never negative (F4).
+    let flipped = Map { sx: -1.0, sy: 2.0, ..Map::IDENTITY }.corners(Radii { x: corners(3.0), y: corners(4.0) });
+    assert_eq!(flipped, Radii { x: corners(3.0), y: corners(8.0) });
     // A side border wider than the top one takes nothing from the vertical radii (it did when each radius lost the
     // wider of its two borders).
     let wide_sides = Edges { left: 5.0, top: 1.0, right: 5.0, bottom: 1.0 };
@@ -352,6 +369,40 @@ fn elliptical_corners_reach_the_display_list_and_hit_testing() {
         assert_eq!(radii_of(&document), [("fill", drawn), ("border", drawn), ("clip", clip)], "{x} / {y}");
     }
     assert_eq!(drawn(&document.display_list()), reference(&document));
+}
+
+/// The audit of document ABI 45, M23 to M25: a patch of the vertical radii alone, or of the stacking context's marker
+/// alone, is a change of paint (the scene revision advances, and not when the patch changes nothing); and a vertical
+/// radius of -0 is committed as +0, as every double of a style (a style read back with -0 would be refused: the
+/// decoder compares bits).
+#[test]
+fn vertical_radii_and_the_marker_are_paint() {
+    let (mut document, _) = document();
+    let mut root = sized(100.0, 60.0);
+    root.rgba = 0x1111_11ff;
+    root.radii = corners(10.0);
+    let ids = apply(&mut document, &[insert(None, root)], "");
+    let mut scene = document.scene_revision();
+    let mut changed = |document: &mut UiDocument, fields: u32, style: Style| {
+        apply(document, &[patch(ids[0], fields, style)], "");
+        let now = document.scene_revision();
+        let moved = now != scene;
+        scene = now;
+        moved
+    };
+    assert!(!changed(&mut document, fields::RADII, root), "the same radii");
+    root.radii_y = corners(5.0);
+    assert!(changed(&mut document, fields::RADII, root), "radii_y alone");
+    assert!(!changed(&mut document, fields::RADII, root), "the same radii_y");
+    root.stacking_context = true;
+    assert!(changed(&mut document, fields::RGBA, root), "the marker alone");
+    assert!(!changed(&mut document, fields::RGBA, root), "the same marker");
+    root.radii_y = Corners { top_left: -0.0, top_right: 0.0, bottom_right: -0.0, bottom_left: 5.0 };
+    apply(&mut document, &[patch(ids[0], fields::RADII, root)], "");
+    let committed = document.style_of(ids[0]).unwrap().radii_y;
+    for radius in [committed.top_left, committed.top_right, committed.bottom_right] {
+        assert_eq!(radius.to_bits(), 0, "a vertical radius of -0 committed as it came");
+    }
 }
 
 /// Document ABI 45: hit-testing an elliptical corner (`elliptical_corners_reach_the_display_list_and_hit_testing`).

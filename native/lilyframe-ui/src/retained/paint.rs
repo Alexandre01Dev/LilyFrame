@@ -261,15 +261,17 @@ impl Map {
         }
     }
 
-    /// Corners scaled with the box: each axis's radii by that axis's scale (elliptical corners, document ABI 45).
-    fn corners(self, radii: Radii) -> Radii {
+    /// Corners scaled with the box: each axis's radii by that axis's scale (elliptical corners, document ABI 45), by
+    /// its size when the axis is flipped: a radius is never negative (the audit of document ABI 45, F4: `scale(-1, 1)`
+    /// gave negative horizontal radii).
+    pub(super) fn corners(self, radii: Radii) -> Radii {
         let scale = |corners: Corners, s: f64| Corners {
             top_left: corners.top_left * s,
             top_right: corners.top_right * s,
             bottom_right: corners.bottom_right * s,
             bottom_left: corners.bottom_left * s,
         };
-        Radii { x: scale(radii.x, self.sx), y: scale(radii.y, self.sy) }
+        Radii { x: scale(radii.x, self.sx.abs()), y: scale(radii.y, self.sy.abs()) }
     }
 
     fn edges(self, edges: Edges) -> Edges {
