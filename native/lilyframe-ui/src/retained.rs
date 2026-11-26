@@ -1018,6 +1018,8 @@ pub(crate) struct BatchSummary {
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     arena_changed: bool,
+    /// The batch's layout ran: committing it commits that layout (`Workspace::note_committed`).
+    laid_out: bool,
     scene_changed: bool,
     document_revision: u64,
     scene_revision: u64,
@@ -1468,6 +1470,12 @@ pub struct UiDocument {
     /// Committed styles with an outline (document ABI 43; removed nodes' included): none, and the painter skips its
     /// outline walks.
     pub(crate) outlined: usize,
+    /// The painter's list of the stacking contexts it gathers (`paint::Painter::gathered`), kept between paints so that
+    /// a paint allocates nothing once it has grown.
+    pub(crate) paint_layers: std::cell::RefCell<Vec<paint::Gathered>>,
+    /// Hit-testing's list of the stacking contexts it gathers (`pointer::Hit::layers_of`), kept between hit tests as
+    /// the painter's.
+    pub(crate) hit_layers: std::cell::RefCell<Vec<pointer::GatheredHit>>,
     /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
     /// starts or stops painting an outline or a transformation needs no layout (`paints_itself`).
     pub(crate) multicols: usize,
@@ -1589,6 +1597,8 @@ impl UiDocument {
             live_count: 0,
             z_indexed: 0,
             outlined: 0,
+            paint_layers: std::cell::RefCell::new(Vec::new()),
+            hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
@@ -1922,6 +1932,7 @@ impl UiDocument {
         if operations.is_empty() {
             self.pending = Some(Pending {
                 arena_changed: false,
+                laid_out: false,
                 scene_changed: false,
                 document_revision: self.document_revision,
                 scene_revision: self.scene_revision,
@@ -2029,6 +2040,7 @@ impl UiDocument {
         self.grids.prepare_commit(committed_len).map_err(failed)?;
         self.pending = Some(Pending {
             arena_changed: true,
+            laid_out: model_changed && self.layout_needed,
             scene_changed,
             document_revision: next_document_revision,
             scene_revision: next_scene_revision,
@@ -2972,6 +2984,9 @@ impl UiDocument {
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
         if let Some(pending) = self.pending.take() {
+            if pending.laid_out {
+                self.engine.note_committed();
+            }
             if pending.arena_changed {
                 let committed_len = self.committed_len;
                 // The arena holds the batch already: only the count of z-indexed styles follows.

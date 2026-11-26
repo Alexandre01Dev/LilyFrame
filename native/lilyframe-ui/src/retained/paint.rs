@@ -525,6 +525,11 @@ impl UiDocument {
             pending_floor: 0,
             layers: self.z_indexed > 0,
             outlines: self.outlined > 0,
+            // A paint inside a paint (a sink that paints) finds the list taken and starts an empty one.
+            gathered: self.paint_layers.try_borrow_mut().map(|mut kept| std::mem::take(&mut *kept)).unwrap_or_default(),
+            chain: [(0, 0); DEPTH],
+            #[cfg(test)]
+            visits: 0,
         };
         if let Some(root) = self.root {
             painter.context(root, 0, None);
@@ -534,6 +539,12 @@ impl UiDocument {
                     node: self.id_of(root),
                 });
             }
+        }
+        #[cfg(test)]
+        LAYER_VISITS.with(|visits| visits.set(painter.visits));
+        painter.gathered.clear();
+        if let Ok(mut kept) = self.paint_layers.try_borrow_mut() {
+            *kept = std::mem::take(&mut painter.gathered);
         }
         painter.out.counts
     }
@@ -706,12 +717,12 @@ impl UiDocument {
             .node
             .and_then(|node| node.layout)
             .and_then(|identity| self.engine.box_fragments(identity.era, identity.children))
-            .filter(|fragments| fragments.count as usize <= out.fragments);
+            .filter(|runs| runs.iter().fold(0usize, |all, run| all.saturating_add(run.count as usize)) <= out.fragments);
         if let Some(fragments) = fragments {
             let fills = visible(style.rgba);
             let borders = bordered && visible(style.border_rgba);
             if fills || borders {
-                self.paint_fragments(slot, &fragments, border_box, radii, (fills, borders), out);
+                self.paint_fragments(slot, fragments, border_box, radii, (fills, borders), out);
             }
         } else if visible(style.rgba) && !border_box.is_empty() {
             out.command(PaintCommand::Fill {
@@ -805,14 +816,14 @@ impl UiDocument {
     }
 
     /// The background and border of a box the columns placed over several columns (multicol step 2c), drawn in each
-    /// of its `fragments` from its border box `border_box` (the union of them), as Blink paints a fragmented box
-    /// with `box-decoration-break: slice` (`paint/box_fragment_painter.cc`, `NGPhysicalBoxFragment::SidesToInclude`
+    /// of its `fragments` (a run for each row of columns) from its border box `border_box` (the union of them), as
+    /// Blink paints a fragmented box with `box-decoration-break: slice` (`paint/box_fragment_painter.cc`, `NGPhysicalBoxFragment::SidesToInclude`
     /// @158.0.8127.100, BSD): its block-start border and corners in its first fragment only, its block-end ones in its
     /// last. Within the list's budget (`Counting::fragments`): past it, `paint_node` draws the box once, over the union.
     fn paint_fragments<S: PaintSink>(
         &self,
         slot: u32,
-        fragments: &crate::flex::pass::multicol::BoxFragments,
+        fragments: &[crate::flex::pass::multicol::FragmentRun],
         border_box: PaintRect,
         radii: Corners,
         (fills, borders): (bool, bool),
@@ -820,12 +831,35 @@ impl UiDocument {
     ) {
         let style = &self.styles[slot as usize];
         let node = self.id_of(slot);
-        out.fragments = out.fragments.saturating_sub(fragments.count as usize);
-        for index in 0..fragments.count {
-            let ([x, y, width, height], first, last) = fragments.fragment(index);
+        let last_run = fragments.len().saturating_sub(1);
+        for (at, run) in fragments.iter().enumerate() {
+            out.fragments = out.fragments.saturating_sub(run.count as usize);
+            for index in 0..run.count {
+                let [x, y, width, height] = run.fragment(index);
+                let first = at == 0 && index == 0;
+                let last = at == last_run && index + 1 == run.count;
+                self.paint_fragment(node, style, [x, y, width, height], (first, last), border_box, radii, (fills, borders), out);
+            }
+        }
+    }
+
+    /// One fragment of `paint_fragments`: its border box from the box's, whether it is the box's first and last.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_fragment<S: PaintSink>(
+        &self,
+        node: NodeId,
+        style: &Style,
+        [x, y, width, height]: [f64; 4],
+        (first, last): (bool, bool),
+        border_box: PaintRect,
+        radii: Corners,
+        (fills, borders): (bool, bool),
+        out: &mut Counting<'_, S>,
+    ) {
+        {
             let rect = PaintRect { x: border_box.x + x, y: border_box.y + y, width, height };
             if rect.is_empty() {
-                continue;
+                return;
             }
             let radii = Corners {
                 top_left: if first { radii.top_left } else { 0.0 },
@@ -1877,6 +1911,19 @@ impl UiDocument {
     }
 }
 
+/// A stacking context gathered for its layer: its `z-index`, its place among those gathered with it (tree order),
+/// and its slot.
+pub(crate) type Gathered = (i32, u32, u32);
+
+#[cfg(test)]
+thread_local! {
+    /// The nodes the last paint's layer walks visited (`Painter::gather` and the chains of `layers_of`): the audit of
+    /// document ABI 45, H1, held to a count instead of a clock.
+    pub(crate) static LAYER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Paints take `layers_by_walks`, the walk of a context for each of its layers: what `layers_of` is checked against.
+    pub(crate) static LAYERS_BY_WALKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Which stacking contexts a layer walk looks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sign {
@@ -1909,6 +1956,14 @@ struct Painter<'d, 'a, S: PaintSink> {
     layers: bool,
     /// The document holds an outline (document ABI 43): the outline walks run.
     outlines: bool,
+    /// The contexts gathered for the layers being painted, a stack: each `layers_of` adds its own at the end and
+    /// takes them off (the document keeps the list between paints, `UiDocument::paint_layers`).
+    gathered: Vec<Gathered>,
+    /// By depth: the box entered without being painted on the way to the context `layers_of` is painting, and the
+    /// pending mark to leave it with.
+    chain: [(u32, usize); DEPTH],
+    #[cfg(test)]
+    visits: usize,
 }
 
 impl<S: PaintSink> Painter<'_, '_, S> {
@@ -2120,8 +2175,121 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
     }
 
-    /// The contexts of one sign inside `slot`'s stacking context, layer by layer from the lowest (steps 2 and 5).
+    /// The contexts of one sign inside `slot`'s stacking context, layer by layer from the lowest (steps 2 and 5), in
+    /// tree order within a layer. They are gathered in one walk and sorted, then each is painted inside the boxes
+    /// between `slot` and it, entered without being painted and shared with the context before it in its layer: the
+    /// commands are those of a walk of the whole context for each layer (`layers_by_walks`, which a list that cannot
+    /// grow falls back to), which cost the contexts times the layers (the audit of document ABI 45, H1: 10 000
+    /// positioned boxes of different z-indices took 3.5 s a paint, 40 000 took 54 s).
     fn layers_of(&mut self, slot: u32, depth: usize, sign: Sign) {
+        let base = self.gathered.len();
+        #[cfg(test)]
+        if LAYERS_BY_WALKS.with(|walks| walks.get()) {
+            return self.layers_by_walks(slot, depth, sign);
+        }
+        if !self.gather(slot, depth, sign, base) {
+            self.gathered.truncate(base);
+            self.layers_by_walks(slot, depth, sign);
+            return;
+        }
+        // By layer, then in tree order (the order they were gathered in): no allocation, unlike a stable sort.
+        self.gathered[base..].sort_unstable();
+        // The boxes entered on the way to the last context painted: `chain[depth..depth + open]`.
+        let mut open = 0;
+        let mut layer = None;
+        for index in base..self.gathered.len() {
+            let (z, _, context) = self.gathered[index];
+            // The boxes between `slot` and the context, the nearest to `slot` first: found from the context up.
+            let mut between = 0;
+            let mut at = self.document.slots[context as usize].node.and_then(|node| node.parent);
+            while let Some(ancestor) = at.filter(|&ancestor| ancestor != slot) {
+                between += 1;
+                at = self.document.slots[ancestor as usize].node.and_then(|node| node.parent);
+            }
+            #[cfg(test)]
+            {
+                self.visits += between + 1;
+            }
+            // Gathered through them, so within the depth; a corrupted arena's would not be.
+            if at != Some(slot) || depth + between + 2 >= DEPTH {
+                continue;
+            }
+            // How many of the open boxes this context is in too: none of another layer's (each layer's walk left them).
+            let mut shared = 0;
+            let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
+            for level in (0..between).rev() {
+                let Some(current) = ancestor else { break };
+                if level < open && layer == Some(z) && self.chain[depth + level].0 == current {
+                    shared = level + 1;
+                    break;
+                }
+                ancestor = self.document.slots[current as usize].node.and_then(|node| node.parent);
+            }
+            if open > shared {
+                self.leave(self.chain[depth + shared].1);
+                open = shared;
+            }
+            layer = Some(z);
+            // Enter the others from the nearest to `slot`: their slots first, from the context up.
+            let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
+            for level in (shared..between).rev() {
+                let Some(current) = ancestor else { break };
+                self.chain[depth + level].0 = current;
+                ancestor = self.document.slots[current as usize].node.and_then(|node| node.parent);
+            }
+            let mut entered = true;
+            for level in shared..between {
+                let Some(mark) = self.enter_unpainted(self.chain[depth + level].0, depth + level) else {
+                    entered = false;
+                    break;
+                };
+                self.chain[depth + level].1 = mark;
+                open = level + 1;
+            }
+            if entered {
+                self.flush_unless_fixed(context);
+                self.context(context, depth + between + 1, Some(depth + between));
+            }
+        }
+        if open > 0 {
+            self.leave(self.chain[depth].1);
+        }
+        self.gathered.truncate(base);
+    }
+
+    /// Adds to `gathered` the contexts of `sign` inside `slot` that are its stacking context's own, in tree order
+    /// (numbered from `base`); false when the list cannot grow.
+    fn gather(&mut self, slot: u32, depth: usize, sign: Sign, base: usize) -> bool {
+        let mut child = self.first_child(slot);
+        let mut steps = self.document.live_count;
+        while let Some(current) = child {
+            #[cfg(test)]
+            {
+                self.visits += 1;
+            }
+            match self.document.layer(current) {
+                Layer::Context(z) => {
+                    if sign.holds(z) {
+                        if self.gathered.try_reserve(1).is_err() {
+                            return false;
+                        }
+                        let order = (self.gathered.len() - base) as u32;
+                        self.gathered.push((z, order, current));
+                    }
+                }
+                _ => {
+                    if depth + 2 < DEPTH && self.visible_inside(current) && !self.gather(current, depth + 1, sign, base) {
+                        return false;
+                    }
+                }
+            }
+            child = self.next_sibling(current, &mut steps);
+        }
+        true
+    }
+
+    /// `layers_of` by a walk of the context for each layer: what it falls back to.
+    fn layers_by_walks(&mut self, slot: u32, depth: usize, sign: Sign) {
         let mut above = None;
         while let Some(z) = self.next_layer(slot, depth, sign, above) {
             self.layer(slot, depth, z);
@@ -2142,6 +2310,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
         while let Some(current) = child {
+            #[cfg(test)]
+            {
+                self.visits += 1;
+            }
             match self.document.layer(current) {
                 Layer::Context(z) => {
                     if sign.holds(z) && above.is_none_or(|above| z > above) {
@@ -2167,6 +2339,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
         while let Some(current) = child {
+            #[cfg(test)]
+            {
+                self.visits += 1;
+            }
             match self.document.layer(current) {
                 Layer::Context(layer) => {
                     if layer == z {

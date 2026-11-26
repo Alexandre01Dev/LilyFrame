@@ -1,32 +1,15 @@
 //! The JS bridge (`lilyframe_jsbridge.dll`, ABI `lfjs_*`), loaded at run time like Engine.dll when a page has scripts:
-//! an optional module, `frog add lilyframe_jsbridge`, as for the C# host (a project's package, `choose`). No .NET, no crate.
+//! an optional module, `frog add lilyframe_jsbridge`, as for the C# host (a project's package, `choose`). No .NET, no
+//! crate. The loader and the worlds are lilyframe-host's (`jsbridge`, the same the C ABI's live pages use); FrogLight
+//! decides where the library comes from, what the page's world is granted and gives the window's clipboard.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_char;
 use std::sync::OnceLock;
 
+use lilyframe_host::jsbridge::{Api, World};
 use lilyframe_host::scripts::JsWorld;
 
-type HostFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char, usize, *const c_char, usize) -> i32;
-
-struct Api {
-    abi_version: unsafe extern "C" fn() -> u32,
-    new: unsafe extern "C" fn(Option<HostFn>, *mut c_void, usize, usize, u32) -> *mut c_void,
-    free: unsafe extern "C" fn(*mut c_void),
-    set_budget: unsafe extern "C" fn(*mut c_void, u32),
-    call: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, usize) -> i32,
-    run_jobs: unsafe extern "C" fn(*mut c_void) -> i32,
-    text: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
-    error: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
-    result: unsafe extern "C" fn(*mut c_void, *const c_char, usize),
-    load_bytecode: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32,
-    /// `lfjs_load_bytecode_file`, in bridges since the lazy function bodies (optional).
-    load_bytecode_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
-    /// `lfjs_set_capabilities`, in bridges since the capabilities (optional: an older bridge grants nothing anyway).
-    set_capabilities: Option<unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>,
-    /// `lfjs_calling_realm`, in bridges since the realms of their own (optional: an older bridge runs its workers in the
-    /// page's realm).
-    calling_realm: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
-}
+static API: OnceLock<Option<&'static Api>> = OnceLock::new();
 
 /// The application's storage (IndexedDB) as one more capability line, the host's own: its data folder, which the
 /// bridge makes from `app` (the folder of the project the user named and approved, as a file URL: a line's words have
@@ -48,8 +31,6 @@ pub fn storage_line(app: Option<&str>, memory_only: bool) -> String {
     if memory_only { format!("\ncapability storage memory=true app={url}\n") } else { format!("\ncapability storage app={url}\n") }
 }
 
-static API: OnceLock<Option<Api>> = OnceLock::new();
-
 /// What the page's world is granted beyond the DOM (the bridge's capabilities: JSON or manifest lines), set once by
 /// main. An iframe's world is declared nothing (`JsBridge::with_capabilities("")`).
 static CAPABILITIES: OnceLock<String> = OnceLock::new();
@@ -58,8 +39,6 @@ static CAPABILITIES: OnceLock<String> = OnceLock::new();
 pub fn set_capabilities(text: String) {
     let _ = CAPABILITIES.set(text);
 }
-
-const LFJS_DOM: u32 = 1;
 
 /// Where the bridge comes from when a project says (`choose`): its package's library, or none.
 enum Source {
@@ -78,15 +57,12 @@ pub fn set_clipboard(get: unsafe extern "C" fn(i32) -> *const c_char, set: unsaf
     let _ = CLIPBOARD.set((get, set, window));
 }
 
-/// The scripts' clipboard operations: `clipboard.write` (its text) answers nothing, `clipboard.read` the text. Each
-/// only when lilyframe-host says the world being called may (`clipboard_permitted`: the user's own paste or copy, or
-/// the `clipboard-read` / `clipboard-write` capability during the user's gesture), whatever the page's scripts made of
-/// the bridge's own check (E2, audit 2026-11-25).
+/// The scripts' clipboard operations: `clipboard.write` (its text) answers nothing, `clipboard.read` the text. Asked by
+/// lilyframe-host's bridge only when the world being called may (`scripts::clipboard_permitted`: the user's own paste
+/// or copy, or the `clipboard-read` / `clipboard-write` capability during the user's gesture), whatever the page's
+/// scripts made of the bridge's own check (E2, audit 2026-11-25).
 fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
     let &(get, set, window) = CLIPBOARD.get()?;
-    if (op == "clipboard.read" || op == "clipboard.write") && !lilyframe_host::scripts::clipboard_permitted(op) {
-        return Some(None);
-    }
     match op {
         "clipboard.write" => {
             let text = std::ffi::CString::new(arg.replace('\0', "")).ok()?;
@@ -170,149 +146,21 @@ fn search() -> Option<std::path::PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-fn load() -> Option<Api> {
-    #[cfg(windows)]
-    unsafe {
-        use std::os::windows::ffi::OsStrExt;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn LoadLibraryW(name: *const u16) -> *mut c_void;
-            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-        }
+fn api() -> Option<&'static Api> {
+    *API.get_or_init(|| {
         let path = find()?;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let module = LoadLibraryW(wide.as_ptr());
-        if module.is_null() {
-            return None;
-        }
-        let sym = |name: &[u8]| {
-            let p = GetProcAddress(module, name.as_ptr());
-            (!p.is_null()).then_some(p)
-        };
-        macro_rules! f {
-            ($name:literal) => {
-                std::mem::transmute(sym(concat!($name, "\0").as_bytes())?)
-            };
-        }
-        let api = Api {
-            abi_version: f!("lfjs_abi_version"),
-            new: f!("lfjs_new"),
-            free: f!("lfjs_free"),
-            set_budget: f!("lfjs_set_budget"),
-            call: f!("lfjs_call"),
-            run_jobs: f!("lfjs_run_jobs"),
-            text: f!("lfjs_text"),
-            error: f!("lfjs_error"),
-            result: f!("lfjs_result"),
-            load_bytecode: f!("lfjs_load_bytecode"),
-            // optional: the bridges before the lazy function bodies do not have it
-            load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
-                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
-            set_capabilities: sym(b"lfjs_set_capabilities\0")
-                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
-            calling_realm: sym(b"lfjs_calling_realm\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
-        };
-        eprintln!("scripts: the JS bridge from {}", path.display());
-        if api.calling_realm.is_none() {
-            eprintln!("scripts: this JS bridge does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted");
-        }
-        (((api.abi_version)()) == 1).then_some(api)
-    }
-    // macOS and Linux: dlopen, as the engine's library (engine.rs), kept for the process.
-    #[cfg(unix)]
-    unsafe {
-        let path = find()?;
-        let library = match crate::engine::os::Library::open(&path) {
-            Ok(library) => library,
+        match lilyframe_host::jsbridge::load(&path) {
+            Ok(api) => Some(api),
             Err(why) => {
                 eprintln!("scripts: {why}");
-                return None;
-            }
-        };
-        let sym = |name: &[u8]| library.symbol(name);
-        macro_rules! f {
-            ($name:literal) => {
-                std::mem::transmute(sym(concat!($name, "\0").as_bytes())?)
-            };
-        }
-        let api = Api {
-            abi_version: f!("lfjs_abi_version"),
-            new: f!("lfjs_new"),
-            free: f!("lfjs_free"),
-            set_budget: f!("lfjs_set_budget"),
-            call: f!("lfjs_call"),
-            run_jobs: f!("lfjs_run_jobs"),
-            text: f!("lfjs_text"),
-            error: f!("lfjs_error"),
-            result: f!("lfjs_result"),
-            load_bytecode: f!("lfjs_load_bytecode"),
-            load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
-                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
-            set_capabilities: sym(b"lfjs_set_capabilities\0")
-                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
-            calling_realm: sym(b"lfjs_calling_realm\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
-        };
-        eprintln!("scripts: the JS bridge from {}", path.display());
-        if api.calling_realm.is_none() {
-            eprintln!("scripts: this JS bridge does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted");
-        }
-        (((api.abi_version)()) == 1).then_some(api)
-    }
-    #[cfg(not(any(windows, unix)))]
-    None
-}
-
-fn api() -> Option<&'static Api> {
-    API.get_or_init(load).as_ref()
-}
-
-unsafe extern "C" fn host(
-    _: *mut c_void,
-    js: *mut c_void,
-    op: *const c_char,
-    op_len: usize,
-    arg: *const c_char,
-    arg_len: usize,
-) -> i32 {
-    // SAFETY: the bridge passes valid (pointer, length) pairs for the call.
-    let text = |p: *const c_char, n: usize| unsafe {
-        String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned()
-    };
-    let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
-    // The realm that asks (the page's, an iframe's, a worker's): what the page was granted is served to the page only.
-    // A bridge that cannot say (an older one, FROG_JSBRIDGE's) is served no grant at all (the counter-check 2 of
-    // 2026-11-25): its workers may run in the page's realm.
-    // SAFETY: a live world, inside its host call.
-    let realm = api().and_then(|a| a.calling_realm).map_or(lilyframe_host::scripts::REALM_UNKNOWN, |f| unsafe { f(js) });
-    let answer = lilyframe_host::scripts::with_calling_realm(realm, || match clipboard_op(&op, &arg) {
-        Some(answer) => answer,
-        None => std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten(),
-    });
-    // The envelopes the answer's markers name, given by file before the bridge reads the answer.
-    if let Some(load_file) = api().and_then(|a| a.load_bytecode_file) {
-        for path in lilyframe_host::scripts::take_bytecode_files() {
-            if let Ok(c) = std::ffi::CString::new(path) {
-                // SAFETY: a live world, a NUL-terminated path.
-                unsafe { load_file(js, c.as_ptr()) };
+                None
             }
         }
-    }
-    if let (Some(answer), Some(api)) = (answer, api()) {
-        // SAFETY: as above; the bridge copies the result.
-        unsafe { (api.result)(js, answer.as_ptr().cast(), answer.len()) };
-    }
-    0
+    })
 }
 
-/// One isolated world with the emulated DOM.
-pub struct JsBridge {
-    /// Null once the world was freed for passing its memory limit.
-    js: *mut c_void,
-}
-
-/// What a bridge's world says when it passed its memory limit: it is finished, and freed at once (its memory back).
-const OUT_OF_MEMORY: &str = "out of memory";
-const LFJS_INTERRUPTED: i32 = 2;
+/// One isolated world with the emulated DOM (lilyframe-host's), the window's clipboard given to it.
+pub struct JsBridge(World);
 
 impl JsBridge {
     /// The page's world, when the bridge can be found and loaded: declared what main granted it (`set_capabilities`).
@@ -322,171 +170,32 @@ impl JsBridge {
 
     /// A world declared these capabilities (an iframe's: none).
     pub fn with_capabilities(text: &str) -> Option<JsBridge> {
-        let api = api()?;
-        // SAFETY: the callback lives for the program; 64 MB of script memory at most.
-        let js = unsafe { (api.new)(Some(host), std::ptr::null_mut(), 64 << 20, 0, LFJS_DOM) };
-        if js.is_null() {
-            return None;
-        }
-        // Declared before the page loads (the bridge seals them once the page reads them).
-        if let Some(set) = api.set_capabilities
-            && !text.trim().is_empty()
-            // SAFETY: a live world; the text lives through the call.
-            && unsafe { set(js, text.as_ptr().cast(), text.len()) } != 0
-        {
-            eprintln!("scripts: the JS bridge refused the capabilities (the project's capability lines, --net)");
-        }
-        unsafe { (api.set_budget)(js, 5000) };
-        Some(JsBridge { js })
+        World::open(api()?, text, Some(clipboard_op)).map(JsBridge)
     }
 
     pub fn set_budget(&mut self, ms: u32) {
-        if self.js.is_null() {
-            return;
-        }
-        if let Some(api) = api() {
-            unsafe { (api.set_budget)(self.js, ms) };
-        }
-    }
-
-    fn string(&self, f: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char) -> String {
-        let mut n = 0usize;
-        // SAFETY: the bridge's buffer is valid until the next call.
-        let p = unsafe { f(self.js, &mut n) };
-        if p.is_null() {
-            String::new()
-        } else {
-            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned() }
-        }
-    }
-}
-
-impl JsBridge {
-    /// After an entry: a world that passed its memory limit runs nothing more, so it is freed now rather than when the
-    /// page goes (its scripts stop; the page stays as it is).
-    fn finished(&mut self, status: i32, error: &str) {
-        if status == LFJS_INTERRUPTED && error.starts_with(OUT_OF_MEMORY) && !self.js.is_null() {
-            eprintln!("froglight: the page's scripts were stopped and their world freed: {error}");
-            if let Some(api) = api() {
-                // SAFETY: a live world, not used again.
-                unsafe { (api.free)(self.js) };
-            }
-            self.js = std::ptr::null_mut();
-        }
-    }
-
-    fn gone() -> String {
-        format!("{OUT_OF_MEMORY}: the page's scripts were stopped (their world passed its memory limit)")
-    }
-}
-
-impl Drop for JsBridge {
-    fn drop(&mut self) {
-        if self.js.is_null() {
-            return;
-        }
-        if let Some(api) = api() {
-            unsafe { (api.free)(self.js) };
-        }
+        self.0.set_budget(ms);
     }
 }
 
 impl JsWorld for JsBridge {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
-        let api = api().ok_or("no JS bridge")?;
-        if self.js.is_null() {
-            return Err(Self::gone());
-        }
-        let name = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
-        // NUL-terminated: QuickJS reads one byte past what it is given.
-        let mut buffer = Vec::with_capacity(arg.len() + 1);
-        buffer.extend_from_slice(arg.as_bytes());
-        buffer.push(0);
-        // SAFETY: both strings live through the call.
-        let status = unsafe { (api.call)(self.js, name.as_ptr(), buffer.as_ptr().cast(), arg.len()) };
-        if status == 0 {
-            return Ok(self.string(api.text));
-        }
-        let error = self.string(api.error);
-        self.finished(status, &error);
-        Err(error)
+        self.0.call(name, arg)
     }
 
     fn run_jobs(&mut self) -> Result<(), String> {
-        let api = api().ok_or("no JS bridge")?;
-        if self.js.is_null() {
-            return Err(Self::gone());
-        }
-        // SAFETY: a live world.
-        let status = unsafe { (api.run_jobs)(self.js) };
-        if status == LFJS_INTERRUPTED {
-            let error = self.string(api.error);
-            self.finished(status, &error);
-            return if self.js.is_null() { Err(error) } else { Ok(()) };
-        }
-        if status < 0 { Err(self.string(api.error)) } else { Ok(()) }
+        self.0.run_jobs()
     }
 
     fn load_bytecode(&mut self, envelope: &[u8]) -> bool {
-        let Some(api) = api() else { return false };
-        if self.js.is_null() {
-            return false;
-        }
-        // SAFETY: the envelope lives through the call; it came from our own bundle, checked.
-        unsafe { (api.load_bytecode)(self.js, envelope.as_ptr(), envelope.len()) == 0 }
+        self.0.load_bytecode(envelope)
     }
 
     fn loads_bytecode_files(&self) -> bool {
-        api().is_some_and(|a| a.load_bytecode_file.is_some())
+        self.0.loads_bytecode_files()
     }
-}
 
-/// A GLFW key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
-/// A printable key on the user's keyboard layout: its virtual key (KeyboardEvent.keyCode, as browsers give it on
-/// Windows) and the character it types without Shift (KeyboardEvent.key for Ctrl+A on an AZERTY keyboard is "a",
-/// though GLFW names the key by its US place, Q). GLFW's keys are places: their scan codes (set 1) on the layout.
-pub fn layout_key(key: i32) -> Option<(u32, Option<char>)> {
-    #[cfg(windows)]
-    {
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn MapVirtualKeyW(code: u32, map: u32) -> u32;
-        }
-        const LETTERS: [u32; 26] = [
-            0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F,
-            0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
-        ];
-        let scan = match key {
-            k @ 65..=90 => LETTERS[(k - 65) as usize],
-            48 => 0x0B,
-            k @ 49..=57 => (k - 49 + 2) as u32,
-            39 => 0x28,
-            44 => 0x33,
-            45 => 0x0C,
-            46 => 0x34,
-            47 => 0x35,
-            59 => 0x27,
-            61 => 0x0D,
-            91 => 0x1A,
-            92 => 0x2B,
-            93 => 0x1B,
-            96 => 0x29,
-            161 | 162 => 0x56,
-            _ => return None,
-        };
-        // SAFETY: plain lookups in the current keyboard layout.
-        let vk = unsafe { MapVirtualKeyW(scan, 1) };
-        if vk == 0 {
-            return None;
-        }
-        let ch = unsafe { MapVirtualKeyW(vk, 2) };
-        // (A dead key has its top bit set: it types nothing by itself.)
-        let typed = (ch & 0x8000_0000 == 0).then(|| char::from_u32(ch & 0xFFFF)).flatten().filter(|c| !c.is_control());
-        Some((vk, typed))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = key;
-        None
+    fn set_budget(&mut self, ms: u32) {
+        self.0.set_budget(ms);
     }
 }

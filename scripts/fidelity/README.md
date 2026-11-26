@@ -17,8 +17,9 @@ this repository, in `conformance-data` (`sites/<page>/` and `report/<run>/`).
 ## Running it
 
 `<scratch>` holds the builds: `bin-u\conformance` and `bin-u\desktop` (FrogEngine-Csharp `LilyFrameConformance` and
-`LilyFrameDesktop`, with [`hidden-capture.patch`](hidden-capture.patch) applied for hidden captures, built against this
-repository's `lilyframe_ui.dll`), and FrogLight's `froglight.exe`.
+`LilyFrameDesktop`, whose `--hidden` keeps a capture's window hidden (in `master` since 2026-11-26; `fast.mjs --cs`
+stops with an error when a picture is not written), built against this repository's `lilyframe_ui.dll`), and
+FrogLight's `froglight.exe`.
 
 ```powershell
 # 1. The C# site bench: boxes, the C# host's captures at each section (report/<run>/site-<page>/).
@@ -63,6 +64,16 @@ node fast.mjs config.json --out after.json --before before.json   # pages under 
 node fast.mjs config.json --only video,bs5-blog --keep-pages video
 node fast.mjs config.json --before before.json --overlay overlays 5  # the 5 worst pages and every page moved by > 0.05, superposed
 ```
+
+**Take the `--before` in the same sitting as the after**, with the same config but the other `froglight.exe`: a
+`before.json` from another day measures other things than the change. On 2026-11-25 the Edge references of the pages
+with a dark scheme were taken again in the light one, and those pages went from about 1 % to about 85 % between two
+runs of the same build. Three more things move a page without any change of the code, to rule out before reading a
+difference: `desktop` must be the folder the current compilers are built in (`lf-wt\lilyframe-run`; with an old one the
+bundles in `cache` are old too: Foundation's grid cells stacked, 55 % instead of 89 %, until the cache was written
+again); two runs of one build differ by up to 0.05 point on pages with a video or an animation (its first frame), and
+by a few antialiasing pixels in about one picture in seven (53 of 363), so a byte comparison of the pictures proves
+nothing: run the baseline twice to know the noise, and look at the moved pages with `diffreport.mjs`.
 
 **Every comparison of pictures is looked at superposed; a percentage alone is no proof.** `--overlay <folder> [n]` takes
 FrogLight's shots of the n worst pages and of the moved ones again, keeps them in the folder and superposes each on

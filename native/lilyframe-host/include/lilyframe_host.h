@@ -1,15 +1,39 @@
 /*
- * lilyframe_host.h: what a LilyFrame host does around the core, for a host in another language (host ABI 2).
+ * lilyframe_host.h: what a LilyFrame host does around the core, for a host in another language (host ABI 3).
  *
  * The same Rust FrogLight runs (native/lilyframe-host): a page opened from its bundle (.lfb, written by
- * `LilyFrameDesktop --site <folder> --bundle page.lfb`), laid out by the core, restyled by its precomputed CSS states,
- * scrolled as Chromium scrolls, its text selected and its fields edited, and drawn as a list of quads in CSS's painting
- * order. The host draws the quads (FrogEngine's `ui` shader: modes 2 rect, 3 ring, 0 image, 1 glyph) and hands its
- * engine calls in an `lfh_host` table. Everything is called on one thread. Statuses: LFH_OK and the others below.
+ * `LilyFrameDesktop --site <folder> --bundle page.lfb`), or (ABI 3) a site's page compiled in the process with its
+ * scripts running; laid out by the core, restyled by its CSS states, scrolled as Chromium scrolls, its text selected
+ * and its fields edited, and drawn as a list of quads in CSS's painting order. The host draws the quads (FrogEngine's
+ * `ui` shader: modes 2 rect, 3 ring, 0 image, 1 glyph) and hands its engine calls in an `lfh_host` table.
+ * Statuses: LFH_OK and the others below.
+ * No panic of the Rust side crosses this ABI: a function that returns a status returns LFH_PANIC, the others what they
+ * return for a NULL view (0, NULL, *wake < 0), and the process goes on.
  *
  * ABI 2 (LILYFRAME_PLAN.md §2.3b, H4.1): the whole draw list, as FrogLight's renderer reads it: the layer marks below
  * (a layer's filter, blend mode and isolation in its LAYER_BEGIN's fields), the frame's matrices and filters, what the
  * list holds (lfh_frame_info), and the host's colour glyph pages (lfh_host.texture_is_color).
+ *
+ * ABI 3 (H4.3): a live page. lfh_view_open_site compiles a site's page here; the JS bridge the host names runs its
+ * scripts (the user's input reaches them first; what they cancel does not reach the view); its iframes run in worlds
+ * of their own. The page's world gets what the host grants in lfh_site_options.capabilities and nothing else: no
+ * capability is inferred from the site's path or from a manifest beside it, and none is inherited by an iframe.
+ * Tables the host fills carry their size (and reserved slots: NULL). The engine's font fallback and emoji shaping are
+ * installed once for the process (lfh_install_engine). An app's window (the second part below): its title bar.
+ *
+ * Calls. A view is called from the thread that opened it (else LFH_WRONG_THREAD), never from inside another call on it
+ * (a callback of the host's that calls it gets LFH_BUSY, and lfh_view_destroy then frees it when that call ends), and
+ * after a panic caught in it only lfh_view_destroy is taken (LFH_POISONED). Pointers the library returns (items,
+ * clips, matrices, filters) are valid until the view's next frame.
+ * A site's page is compiled on the calling thread (lfh_view_open_site, and again as its scripts change it, in
+ * lfh_view_frame and the input calls): call from a thread with a large stack, 64 MB as FrogLight's main thread (the
+ * compiler bounds its recursion; this is the safety net). The core refuses a tree deeper than 128 levels: the page
+ * then fails to open (LFH_OPEN_FAILED) or to lay out (LFH_CORE_FAILED), nothing panics.
+ *
+ * The parts. 1. The page (open, frame, draw list, input, scroll, scripts' requests): the shared host's.
+ *            2. An app's window (lfh_view_app, lfh_view_title_regions, lfh_view_set_window): the window controls
+ *               overlay and title bar of an installed app (lily/window-controls), FrogLight's --app.
+ *            3. Reserved: lfh_host.reserved (media: the video branch, then what comes next), NULL until an ABI names it.
  */
 #ifndef LILYFRAME_HOST_H
 #define LILYFRAME_HOST_H
@@ -20,14 +44,20 @@
 extern "C" {
 #endif
 
-#define LFH_ABI_VERSION 2u
+#define LFH_ABI_VERSION 3u
 
 #define LFH_OK 0u
 #define LFH_INVALID_ARGUMENT 1u
+#define LFH_BUFFER_TOO_SMALL 2u      /* ABI 3: the length needed is written; nothing is taken */
 #define LFH_PANIC 8u
+#define LFH_POISONED 9u              /* ABI 3: a panic was caught in an earlier call: only lfh_view_destroy is taken */
 #define LFH_ABI_MISMATCH 10u
-#define LFH_OPEN_FAILED 40u   /* the bundle could not be read, or the core refused its page */
-#define LFH_CORE_FAILED 41u   /* the core refused a batch while laying the page out */
+#define LFH_BUSY 11u                 /* ABI 3: the view is in a call already (a callback of the host's called it) */
+#define LFH_WRONG_THREAD 12u         /* ABI 3: the view belongs to the thread that opened it */
+#define LFH_ALREADY_SET 13u          /* ABI 3: set once for the process, and set already */
+#define LFH_OPEN_FAILED 40u          /* the bundle or the site could not be read, or the core refused its page */
+#define LFH_CORE_FAILED 41u          /* the core refused a batch while laying the page out */
+#define LFH_CAPABILITIES_REFUSED 42u /* ABI 3: the capabilities are malformed or name what cannot be granted */
 
 typedef struct lfh_view lfh_view;
 
@@ -111,9 +141,29 @@ typedef struct lfh_glyph {
     lfh_rect uv;                  /* offset 20 */
 } lfh_glyph;                      /* size 36 */
 
-/* The host's engine calls. Strings are NUL-terminated UTF-8, valid for the call only. */
+/* ABI 3: a picture the host made (an iframe it shows itself). */
+typedef struct lfh_image {
+    uint32_t texture, width, height;
+} lfh_image;                      /* size 12 */
+
+/* ABI 3: the pointer over an iframe the host shows itself: kind as lfh_view_pointer's, window coordinates in CSS
+ * pixels, GLFW's button and modifier bits. */
+typedef struct lfh_pointer {
+    uint32_t kind;
+    float x, y;
+    uint32_t button;
+    float notches;
+    uint32_t mods;
+} lfh_pointer;                    /* size 24 */
+
+#define LFH_HOST_RESERVED 8
+
+/* The host's engine calls. Strings are NUL-terminated UTF-8, valid for the call only. A callback may call this library
+ * for another view; for the view being called it gets LFH_BUSY. */
 typedef struct lfh_host {
-    void *context;
+    uint32_t size;                /* offset 0: ABI 3: sizeof(lfh_host) */
+    uint32_t reserved0;           /* 0 */
+    void *context;                /* offset 8 */
     /* A glyph of a font file at a pixel size: 1 with *out written, 0 when the font has none. */
     int32_t (*glyph)(void *context, const char *font_file, int32_t size, uint32_t codepoint, lfh_glyph *out);
     /* Uploads straight RGBA, top row first, and returns its texture (0 on failure). key names it (an image's address). */
@@ -124,16 +174,106 @@ typedef struct lfh_host {
     /* ABI 2: 1 when a glyph's texture is a colour page (an emoji's layers composed by the engine): drawn as an image at
      * the text's alpha, not as coverage in its colour. NULL: none is. */
     int32_t (*texture_is_color)(void *context, uint32_t texture);
-} lfh_host;
+    /* ABI 3: an iframe the host shows itself (data-lily-webview, a web address without a page of ours): 1 with its
+     * picture for its content box (window coordinates, CSS pixels; scale the device's) written, 0 for none. NULL: none. */
+    int32_t (*frame_texture)(void *context, uint32_t node, const lfh_rect *content, float scale, lfh_image *out);
+    /* ABI 3: the pointer over such an iframe: 1 when the host's iframe took it. */
+    int32_t (*frame_pointer)(void *context, uint32_t node, const lfh_pointer *pointer);
+    /* Part 3, reserved (media, then what comes next): NULL. */
+    void *reserved[LFH_HOST_RESERVED];
+} lfh_host;                       /* size 136 on 64-bit */
+
+/* ABI 3: FrogEngine's text functions of the same names (engine_font.h), for every view of the process. */
+typedef struct lfh_engine {
+    uint32_t size;                /* sizeof(lfh_engine) */
+    uint32_t reserved0;
+    /* Font fallback by character for the pages compiled here (FrogEngine-CPP lf-font-fallback). */
+    int32_t (*font_fallback_runs)(const uint16_t *text, int32_t length, const char *primary_file, const char *families,
+                                  const char *first_family, int32_t weight, int32_t italic, int32_t monospace,
+                                  const char *locale, int32_t *run_lengths, uint8_t *run_families,
+                                  int32_t run_families_capacity, int32_t max_runs);
+    /* Emoji sequences as their face shapes them (FrogEngine-CPP lf-emoji-sequences). */
+    int32_t (*font_shape_clusters)(const char *face_file, const uint16_t *text, int32_t length, uint16_t *out);
+    int32_t (*font_cluster_advance)(const char *face_file, uint32_t codepoint, float *em);
+    void *reserved[4];            /* NULL */
+} lfh_engine;                     /* size 64 on 64-bit */
+
+/* lfh_site_options.flags */
+#define LFH_SITE_APP 1u           /* shown as an installed app: its manifest's display mode; with a Window Controls
+                                     Overlay, compiled for the title bar area the window's buttons leave (part 2) */
+#define LFH_SITE_OVERLAY 2u       /* with LFH_SITE_APP: the host gives the window a title bar the page draws (it takes
+                                     the decorations away and hit-tests lfh_view_title_regions); without, an app asking
+                                     for the overlay is shown standalone, the system's title bar kept */
+
+/* ABI 3: a site's page to open. Strings NUL-terminated UTF-8. */
+typedef struct lfh_site_options {
+    uint32_t size;                /* offset 0: sizeof(lfh_site_options) */
+    uint32_t flags;               /* offset 4: LFH_SITE_* */
+    const char *folder;           /* offset 8: the site's folder, absolute */
+    const char *page;             /* offset 16: the page in it ("index.html", "docs/a.html?x=1#y") */
+    float width, height;          /* offset 24: the window in CSS pixels, which the page is compiled for */
+    const char *jsbridge;         /* offset 32: the JS bridge's library, an absolute path the host trusts; NULL: the
+                                     page's scripts do not run */
+    /* offset 40: what the page's world is granted beyond the DOM, the JS bridge's manifest lines, exactly
+     * capabilities_length bytes; NULL or 0 bytes: nothing.
+     *   capability fs <absolute folder>...   files in those folders only (each must exist; no share, no device path)
+     *   capability pty                       programs on pseudo-terminals, the process's environment
+     *   capability clipboard-read            a script reads the clipboard during the user's gesture
+     *   capability clipboard-write           a script writes it during the user's gesture
+     *   capability trusted-bytecode          the content's precompiled bytecode is run (else its sources)
+     *   capability open-external             web and mail addresses opened without the user's gesture
+     *   capability net <origins>...          the bridge's own (fetch, WebSocket to other origins), as are storage and
+     *   capability storage                   the next ones: given to it as written
+     * A later line for a capability replaces an earlier one; "capability <name> off" takes it away; other lines are
+     * ignored. JSON is refused here. */
+    const char *capabilities;
+    uint32_t capabilities_length; /* offset 48 */
+    uint32_t reserved0;           /* 0 */
+    void *reserved[4];            /* offset 56: NULL */
+} lfh_site_options;               /* size 88 on 64-bit */
+
+/* lfh_info.flags */
+#define LFH_VIEW_SITE 1u          /* a site's page compiled here (not a bundle) */
+#define LFH_VIEW_SCRIPTS 2u       /* a world of the JS bridge runs its scripts */
+#define LFH_VIEW_STARTED 4u       /* they started (after the view's first frame) */
+#define LFH_VIEW_APP 8u           /* shown as an installed app */
+#define LFH_VIEW_CAPABILITIES_REFUSED 16u /* the bridge refused the capabilities: the world has none */
+
+/* lfh_info.granted */
+#define LFH_GRANT_FS 1u
+#define LFH_GRANT_PTY 2u
+#define LFH_GRANT_CLIPBOARD_READ 4u
+#define LFH_GRANT_CLIPBOARD_WRITE 8u
+#define LFH_GRANT_TRUSTED_BYTECODE 16u
+#define LFH_GRANT_OPEN_EXTERNAL 32u
+
+/* ABI 3: what a view is. */
+typedef struct lfh_info {
+    uint32_t flags;               /* LFH_VIEW_* */
+    uint32_t granted;             /* LFH_GRANT_*: what its page's world was granted */
+    uint32_t node_count;
+    uint32_t frames;              /* frames drawn */
+    float viewport_width, viewport_height; /* the size it was made for, CSS pixels */
+} lfh_info;                       /* size 24 (lfh_view_info is the function) */
 
 uint32_t lfh_abi_version(void);
+/* ABI 3: installs the engine's text functions before the first view opens; the first call counts (LFH_ALREADY_SET). */
+uint32_t lfh_install_engine(uint32_t abi, const lfh_engine *engine);
+/* ABI 3: prefers-color-scheme for every page the process compiles or restyles from now on: 0 the system's, 1 light,
+ * 2 dark (FrogLight's --color-scheme). */
+uint32_t lfh_set_color_scheme(uint32_t scheme);
 
 /* Opens a bundle; on LFH_OK writes a view the caller destroys. abi must be LFH_ABI_VERSION. */
 uint32_t lfh_view_open(uint32_t abi, const char *bundle_path, lfh_view **out);
-void lfh_view_destroy(lfh_view *view);
+/* ABI 3: compiles a site's page here, its scripts run with what the options grant; on LFH_OK writes a view. */
+uint32_t lfh_view_open_site(uint32_t abi, const lfh_site_options *options, lfh_view **out);
+/* LFH_OK freed; LFH_BUSY from inside a call on it: freed when that call ends; LFH_WRONG_THREAD: not freed. */
+uint32_t lfh_view_destroy(lfh_view *view);
+uint32_t lfh_view_info(const lfh_view *view, lfh_info *out);
 
 /* Lays the page out in (x, y, w, h) at `scale` physical pixels per logical one and draws a frame: then
- * lfh_view_items and lfh_view_clips hold item_count items and clip_count clips until the next frame. */
+ * lfh_view_items and lfh_view_clips hold item_count items and clip_count clips until the next frame. A site's page has
+ * its scripts' turn first: their timers, the new size, their start after the first frame. */
 uint32_t lfh_view_frame(lfh_view *view, const lfh_host *host, float x, float y, float w, float h, float scale,
                         uint32_t *item_count, uint32_t *clip_count);
 const lfh_draw_item *lfh_view_items(const lfh_view *view);
@@ -145,19 +285,78 @@ const lfh_matrix *lfh_view_matrices(const lfh_view *view);
 const lfh_filter *lfh_view_filters(const lfh_view *view);
 const lfh_filter_op *lfh_view_filter_ops(const lfh_view *view);
 
-/* Pointer: kind 1 move, 2 down, 3 up, 4 wheel (notches positive scroll down); button 0 left, 1 right, 2 middle. */
+/* Pointer: kind 1 move, 2 down, 3 up, 4 wheel (notches positive scroll down), 5 pixels; button 0 left, 1 right,
+ * 2 middle; ABI 3: mods GLFW's modifier bits (1 shift, 2 control, 4 alt, 8 super). The page's scripts have it first. */
 uint32_t lfh_view_pointer(lfh_view *view, const lfh_host *host, uint32_t kind, float x, float y, uint32_t button,
-                          float notches, uint32_t shift);
-/* A key as GLFW reports it (key code, action 0 release / 1 press / 2 repeat, modifier bits), then the characters it typed. */
-uint32_t lfh_view_key(lfh_view *view, const lfh_host *host, int32_t key, int32_t action, int32_t mods);
+                          float notches, uint32_t mods);
+/* A key as GLFW reports it (key code, action 0 release / 1 press / 2 repeat, modifier bits); ABI 3: the character it
+ * types when the host knows it (GLFW gives it right after the key; 0 none) and *taken (may be NULL) = 1 when the
+ * page's scripts took it: its character, given next by lfh_view_text, is then not typed. */
+uint32_t lfh_view_key(lfh_view *view, const lfh_host *host, int32_t key, int32_t action, int32_t mods, uint32_t typed,
+                      uint32_t *taken);
 uint32_t lfh_view_text(lfh_view *view, const lfh_host *host, uint32_t codepoint);
+/* ABI 3: the system's theme changed (dark 1): the page restyled, its scripts told (matchMedia's change events). */
+uint32_t lfh_view_set_color_scheme(lfh_view *view, const lfh_host *host, uint32_t dark);
 
 /* The pointer's look: 0 the arrow, else LF_UI_CURSOR_* (FrogEngine's frog_cursor_css keyword). */
 uint32_t lfh_view_cursor(const lfh_view *view);
-/* 1 while something moves on its own (draw again); *wake (when not NULL): seconds until the next frame wanted, < 0 none. */
+/* 1 while something moves on its own (draw again); *wake (when not NULL): seconds until the next frame wanted (its
+ * animations', iframes' and, ABI 3, scripts' timers), < 0 none. */
 uint32_t lfh_view_animating(const lfh_view *view, double *wake);
 float lfh_view_scroll_y(const lfh_view *view);
 void lfh_view_set_scroll_y(lfh_view *view, float y);
+
+/* ABI 3: what the page's scripts asked of the host, taken once: *length 0 when nothing; LFH_BUFFER_TOO_SMALL with the
+ * length needed (the request kept). A page of its own site to go to (location), its path in the site's folder with
+ * its query or fragment, for the host to open with lfh_view_open_site in its place; an address to open outside the
+ * app (on the user's gesture or with open-external; only http, https and mailto ever), for the host to hand the system. */
+uint32_t lfh_view_take_navigation(lfh_view *view, char *buffer, uint32_t capacity, uint32_t *length);
+uint32_t lfh_view_take_opened(lfh_view *view, char *buffer, uint32_t capacity, uint32_t *length);
+/* ABI 3: the window's title: the page's document.title as a title bar may show it, else an app's name; *length 0 when none. */
+uint32_t lfh_view_title(const lfh_view *view, char *buffer, uint32_t capacity, uint32_t *length);
+
+/* ---- Part 2: an app's window (lfh_site_options.flags LFH_SITE_APP) ---- */
+
+/* lfh_app_info.flags */
+#define LFH_APP_WINDOW 1u         /* the page is shown as an installed app */
+#define LFH_APP_OVERLAY 2u        /* a Window Controls Overlay: the host takes its window's decorations away and gives
+                                     it the title bar regions (lfh_view_title_regions) */
+#define LFH_APP_BUTTONS_DRAWN 4u  /* the view draws the window's buttons at the end of its list (not on macOS) */
+
+/* An app's window, CSS pixels at the last frame's width. */
+typedef struct lfh_app_info {
+    uint32_t flags;               /* offset 0: LFH_APP_* */
+    uint32_t frame_rgba;          /* offset 4: the title bar's colour, straight 0xRRGGBBAA */
+    lfh_rect titlebar;            /* offset 8: the title bar area the page draws in (env(titlebar-area-*)); 0 without */
+    float button_width, button_height;     /* offset 24 */
+    float controls_left, controls_right;   /* offset 32: the room the buttons take on the left (macOS), the right */
+} lfh_app_info;                   /* size 40 */
+
+/* A region of an app's title bar, window coordinates in CSS pixels: kind 0 a part the page keeps inside a drag
+ * region, 1 a drag region, 2 minimise, 3 maximise, 4 close (FrogEngine's window_set_title_regions kinds). */
+typedef struct lfh_title_region {
+    lfh_rect rect;
+    uint32_t kind;
+} lfh_title_region;               /* size 20 */
+
+/* lfh_window_state.flags */
+#define LFH_WINDOW_MAXIMIZED 1u
+#define LFH_WINDOW_ACTIVE 2u
+#define LFH_WINDOW_SCREEN 4u      /* screen is given */
+
+/* The window as the host sees it. */
+typedef struct lfh_window_state {
+    uint32_t size;                /* sizeof(lfh_window_state) */
+    uint32_t flags;               /* LFH_WINDOW_* */
+    uint32_t hovered, pressed;    /* the title bar button hovered, pressed (2, 3, 4; 0 none: window_title_button_state) */
+    float screen[6];              /* the screen it is on, CSS pixels: width, height, then the work area's x, y, w, h */
+} lfh_window_state;               /* size 40 */
+
+uint32_t lfh_view_app(const lfh_view *view, lfh_app_info *out);
+/* The page's regions then the buttons'; *count written; LFH_BUFFER_TOO_SMALL (none written) when over capacity. */
+uint32_t lfh_view_title_regions(const lfh_view *view, lfh_title_region *regions, uint32_t capacity, uint32_t *count);
+/* The buttons' states, maximised, focused, the screen: drawn so at the next frame, the page's scripts told of the screen. */
+uint32_t lfh_view_set_window(lfh_view *view, const lfh_host *host, const lfh_window_state *state);
 
 #ifdef __cplusplus
 }

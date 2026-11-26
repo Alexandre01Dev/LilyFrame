@@ -75,6 +75,8 @@ pub trait JsWorld {
     fn loads_bytecode_files(&self) -> bool {
         false
     }
+    /// `lfjs_set_budget`: how long a call may run, in milliseconds (a world that cannot say ignores it).
+    fn set_budget(&mut self, _ms: u32) {}
 }
 
 /// The page's DOM as the bundle carries it (`DOMS`).
@@ -129,6 +131,29 @@ struct HostData {
     /// Ctrl+Insert, Shift+Delete): during that call only, the clipboard is the user's to give or take.
     paste_gesture: bool,
     copy_gesture: bool,
+    /// When the user last gave this world's page a gesture (process milliseconds; 0 never): HTML's transient
+    /// activation is the page's own, not the process's (another view's gesture does not count).
+    activated: u64,
+}
+
+impl HostData {
+    /// Whether the user gave this page a gesture in the last 5 s.
+    fn activation_fresh(&self) -> bool {
+        self.activated != 0 && process_ms() - self.activated <= 5000
+    }
+
+    fn activate(&mut self) {
+        self.activated = process_ms();
+        note_user_activation();
+    }
+
+    /// This page's gesture, taken (fresh or not, it is spent): a page opens one window a gesture.
+    fn take_activation(&mut self) -> bool {
+        let fresh = self.activation_fresh();
+        self.activated = 0;
+        let _ = take_user_activation();
+        fresh
+    }
 }
 
 /// Whether the world being called may use the clipboard now (`clipboard.read` or `clipboard.write`), as the host that
@@ -145,9 +170,10 @@ pub fn clipboard_permitted(op: &str) -> bool {
         let Some((data, _, _)) = h.as_ref() else { return false };
         let d = data.borrow();
         match op {
-            // (The paste keys once: the gesture taken by the read, as lily/window-controls has it.)
-            "clipboard.read" => (d.paste_gesture && take_paste_gesture()) || (d.grants.clipboard_read && user_activation_fresh()),
-            "clipboard.write" => d.copy_gesture || (d.grants.clipboard_write && user_activation_fresh()),
+            // (The paste keys once: the gesture taken by the read, as lily/window-controls has it; another gesture only
+            // with the capability, and this page's own.)
+            "clipboard.read" => (d.paste_gesture && take_paste_gesture()) || (d.grants.clipboard_read && d.activation_fresh()),
+            "clipboard.write" => d.copy_gesture || (d.grants.clipboard_write && d.activation_fresh()),
             _ => false,
         }
     })
@@ -310,13 +336,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         "script.load" => {
             let src = arg.trim_matches('"');
-            let known = data
-                .sources
-                .get(src)
-                .or_else(|| data.sources.iter().find(|(k, _)| src.ends_with(k.as_str())).map(|(_, v)| v))
-                .cloned();
-            if known.is_some() {
-                return known;
+            // A `<script src>` of the page by its `src` as written: read when the page was compiled, the site's own
+            // files only (`live::read_site_file`), or the bundle's text. Nothing for another name that only ends like it
+            // (the audit of 2026-11-25, H2): any other file is found as the site's, by the same rule.
+            if let Some(known) = data.sources.get(src) {
+                return Some(known.clone());
             }
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
@@ -411,7 +435,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
             let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
             if matches!(scheme.as_str(), "http" | "https" | "mailto") {
-                if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || take_user_activation()) {
+                if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
                     data.opened.push(url);
                 } else {
                     eprintln!("navigate: {url} not opened: the user's gesture or the 'open-external' capability is needed");
@@ -447,8 +471,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // Another window: outside the app, a web or mail address only, on the user's gesture or with the
             // `open-external` capability (the bridge asks for the same); the host hands it to the system.
             let url = json::parse(arg)?.get("url")?.str()?.to_owned();
-            // (One window a gesture, the gesture taken, as lily/window-controls has it; open-external opens without one.)
-            if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || take_user_activation()) {
+            // (One window a gesture, this page's gesture taken, as lily/window-controls has it; open-external opens
+            // without one; only the page's realm opens one.)
+            if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
                 data.opened.push(url);
             }
             None
@@ -711,6 +736,7 @@ impl Scripts {
                 grants,
                 paste_gesture: false,
                 copy_gesture: false,
+                activated: 0,
             })),
             text_parent,
             styles,
@@ -766,7 +792,7 @@ impl Scripts {
         if name != "__lily_pump"
             && let Ok(next) = world.call("__lily_next", "")
         {
-            let due: Option<f64> = next.trim().parse().ok();
+            let due = due_time(&next, self.clock(view));
             self.next_due = match (self.next_due, due) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
@@ -816,12 +842,18 @@ impl Scripts {
         }
         self.report_scroll(world, view);
         self.report_layout(world, view);
-        let now = view.script_clock().unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0);
+        let now = self.clock(view);
         if self.next_due.is_some_and(|due| due > now) {
             return;
         }
         let next = self.call(world, view, "__lily_pump", &format!("{now:.3}"));
-        self.next_due = next.trim().parse().ok();
+        self.next_due = due_time(&next, now);
+    }
+
+    /// The page's clock now, in milliseconds: the view's virtual one (a capture's), else the time since the scripts
+    /// started.
+    fn clock(&self, view: &View) -> f64 {
+        view.script_clock().unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0)
     }
 
     /// What the user scrolled since the bridge last heard (the window by the wheel, the keys, the bar, a restored or
@@ -872,7 +904,7 @@ impl Scripts {
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         self.call(world, view, "__lily_pump", &format!("{now:.3}"));
         let next = self.call(world, view, "__lily_pump", &format!("{:.3}", now + 17.0));
-        self.next_due = next.trim().parse().ok();
+        self.next_due = due_time(&next, now + 17.0);
     }
 
     /// Where the page asked to go since the last call (a `file:` address, a web address), for the host to open: None
@@ -894,7 +926,7 @@ impl Scripts {
 
     /// When the next timer is due, for the host to wake then.
     pub fn next_wake(&self) -> Option<Instant> {
-        self.next_due.map(|ms| self.started + std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0))
+        self.next_due.and_then(|ms| instant_after(self.started, ms))
     }
 
     /// Whether a timer is due within `within` from now. A capture waits for those only, as the C# host's
@@ -921,7 +953,7 @@ impl Scripts {
         };
         let Some(target) = target else { return false };
         if kind == "mousedown" || kind == "pointerdown" {
-            note_user_activation();
+            self.data.borrow_mut().activate();
         }
         let buttons = if kind == "mousedown" { 1 << button } else { 0 };
         let event = format!(
@@ -987,7 +1019,7 @@ impl Scripts {
     /// default action (typing in a text control, Tab…) took it: the host does nothing more with it.
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         if k.kind == "keydown" && k.key != "Escape" {
-            note_user_activation();
+            self.data.borrow_mut().activate();
             // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert; V by its place too (KeyV), for a layout whose key
             // there types no Latin letter (Cyrillic, Greek...), as the system's paste shortcut follows it.
             let (shift, ctrl, meta) = (k.mods & 1 != 0, k.mods & 2 != 0, k.mods & 8 != 0);
@@ -1060,6 +1092,11 @@ impl Scripts {
         if kind != "move" && std::env::var_os("FROG_TRACE_POINTER").is_some() {
             let core = view.doc.hit_test((at.0 - view.bounds.x) as f64, (at.1 - view.bounds.y + view.scroll_y()) as f64);
             eprintln!("pointer {kind} at {at:?}: node {node:?} -> element {target:?}; core hit {core:?}; bounds {:?}", (view.bounds.x, view.bounds.y));
+        }
+        // A press is the user's gesture (HTML's activation-triggering input: a mouse or pen down), whatever the page does
+        // with it.
+        if kind == "down" {
+            self.data.borrow_mut().activate();
         }
         let target = target.map(|t| t.to_string()).unwrap_or_else(|| "\"none\"".into());
         let event = format!(
@@ -1383,6 +1420,29 @@ mod tests {
         assert!(!super::simple("two  spaces"));
         assert!(!super::simple("line\nbreak"));
     }
+}
+
+/// The longest a page's timer waits, as HTML's: a delay is a WebIDL `long`, 2^31−1 ms at most (24.8 days).
+pub const MAX_TIMER_DELAY_MS: f64 = 2_147_483_647.0;
+
+/// The time on the page's clock (ms) the page asks to be woken at (`__lily_next`, `__lily_pump`: its timers,
+/// animation frames, idle callbacks, scrollend, its iframes' and workers'), as the host keeps it, `now` being its clock:
+/// None for nothing asked (or no number); NaN as now; never before 0 nor further than `MAX_TIMER_DELAY_MS` after `now`
+/// (+∞, 1e300, `Number.MAX_VALUE` included). The security audit of 2026-11-25, H1: `setTimeout(f, 1e300)` in a page
+/// or one of its iframes was a due time no `Duration` holds, and `next_wake` panicked: through `lfh_view_animating`
+/// the host's whole process aborted, and FrogLight died too.
+pub fn due_time(text: &str, now: f64) -> Option<f64> {
+    let due: f64 = text.trim().parse().ok()?;
+    let now = if now.is_finite() { now.max(0.0) } else { 0.0 };
+    Some(if due.is_nan() { now } else { due.clamp(0.0, now + MAX_TIMER_DELAY_MS) })
+}
+
+/// The instant `ms` milliseconds after `origin` (a time of the page's clock on the system's): a negative or NaN time
+/// is `origin`; a time no `Duration` or `Instant` holds is None. Never a panic (`Duration::try_from_secs_f64`,
+/// `Instant::checked_add`), whatever a page asked (H1).
+pub fn instant_after(origin: Instant, ms: f64) -> Option<Instant> {
+    let ms = if ms.is_nan() { 0.0 } else { ms.max(0.0) };
+    origin.checked_add(std::time::Duration::try_from_secs_f64(ms / 1000.0).ok()?)
 }
 
 /// The marker a script file's script.load answers ("\0lfjsbc:" and its source's hash, lilyframe_jsbridge.h) and its

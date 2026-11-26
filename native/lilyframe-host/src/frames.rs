@@ -220,6 +220,8 @@ impl View {
             Ok(opened) => {
                 let mut view = opened.view;
                 view.nested = true;
+                // Its shadows' textures are given back by this page's frame, never in the middle of one.
+                view.shadow_textures.share_returns(&self.shadow_textures);
                 view.doc.fonts.share_loaded(&self.doc.fonts);
                 view.frame_site = Some(FrameSite { root: live.root().to_string(), directory: live.directory().to_string() });
                 view.worlds = self.worlds.clone();
@@ -462,6 +464,9 @@ impl View {
                 continue;
             }
             f.iframe = iframe.clone();
+            if let Some(v) = f.view.as_mut() {
+                v.shadow_textures.share_returns(&self.shadow_textures);
+            }
             self.iframes.insert(now, f);
         }
     }

@@ -1302,6 +1302,25 @@ below it; `column-fill: auto` fills only the last row, in the height left. Each 
 the row. Six blocks 20 high, a spanner 30 high with margins of 10, three blocks, in three columns: rows 40 and 20 high,
 the spanner at 50, the container 110 high.
 
+A spanner deeper in the container, in blocks the columns split, spans too: it is laid out across the content box, as
+wide whatever the padding of the blocks it is in, and each of them is split around it, in the row before and the row
+after (its fragments in both, its block-start border and padding in the first, its block-end ones in the last). Its
+margins collapse with no other. A box with `overflow: hidden`, a `flow-root` or any other box that is not such a block
+lets no spanner through, as Edge 158 (probed on 2026-11-25, three columns 92 wide 12 apart, empty blocks 20 high):
+- a block of three blocks, a spanner and three blocks, then a block: rows 20 and 26.67 high, the spanner at 20;
+- the same block with a border of 2 and padding of 3: six fragments, 21.67 high, its last before the spanner ending with
+  its content (21.66), not at the row's end;
+- two levels deep, the spanner's margins of 10 its own: rows 13.34 high, the spanner at 23.34;
+- a spanner first in a block 5 down, its own top margin 4: at 9;
+- a block with a top border of 4 and a bottom padding of 6, a spanner last in it: the padding alone in the second row,
+  6 high, before what follows.
+
+The layout keeps every piece of a container in one list, cut into rows at its spanners (`share_columns`): each row is
+balanced on its own, then every box is placed once (`place_pieces`), as the union of its fragments over all the rows it
+is in. A box's fragments are a run for each row (`Workspace::fragment_runs`), at most 64: a box in more rows is
+drawn once over the union of its fragments (120 nested blocks across 19 600 spanners would otherwise keep 2.35 million
+runs). The width spanners take is part of the layout cache's key.
+
 **Step 2b: lines split between columns.** A block whose content is one run of text and inline boxes is split between
 its lines, `orphans` and `widows` at their initial 2, as Edge 158 (probed with 20 px line boxes):
 - seven lines in three columns are 3 + 2 + 2, 60 high (not 3 + 3 + 1: the last column would keep one line);
@@ -1347,8 +1366,10 @@ Kept whole for now, though Edge splits them:
 
 Not yet either: `orphans` and `widows` other than 2, a split line's or fragment's hit-testing (text in a later column
 hits its block, the union), the empty space a box with a definite height keeps after its content (never cut: it goes
-with the box's end border and padding, or the columns leave it out), a spanner deeper than the container's own
-children, floats and absolute boxes inside the columns (left where
+with the box's end border and padding, or the columns leave it out), a spanner in a block the columns keep whole
+for other reasons than its style (one with both inline and block children, or a float among them: laid out across the
+content box all the same, inside that block), a block's empty fragments before or after a spanner (Edge counts them in
+the block's rectangle), floats and absolute boxes inside the columns (left where
 the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
 
 The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background

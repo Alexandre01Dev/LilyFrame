@@ -32,7 +32,8 @@
         idbCleanup();
         return;
       }
-      reportException(r.error);
+      // (true: another realm's job threw, and that realm was given its exception: nothing of it is this realm's.)
+      if (r !== true) reportException(r.error);
     }
   }
   // (A definition, not push: a page's setter on Array.prototype[0] would take the task of an empty queue.)
@@ -47,17 +48,30 @@
       const code = String(handler);
       handler = () => evalScript(code, 'timer');
     }
+    const ms = timerDelay(delay);
     const id = nextTimer++;
-    let ms = Number(delay);
-    ms = Number.isFinite(ms) && ms > 0 ? ms : 0;
     timers.set(id, { handler, args, due: clock + ms, interval: repeat ? Math.max(ms, 1) : 0, nesting: 0 });
     return id;
   }
+  // A timer's delay as HTML takes it (setTimeout's and setInterval's `long timeout`): WebIDL's long, so NaN and the
+  // infinities are 0 and the rest is wrapped modulo 2^32 into -2^31..2^31-1 (ToInt32), then a negative delay is 0. As in
+  // Edge, a delay of 2^31 ms or more is no longer one: 1e300, Number.MAX_VALUE, 2^53 and 2^31 are due at once, 2^32 + 5
+  // in 5 ms. (A BigInt or a Symbol throws, as WebIDL's conversion does.) The security audit of 2026-11-25, H1: a delay
+  // of 1e300 was kept as it was, and the host it was handed to could not make a time of it.
+  function timerDelay(delay) {
+    const ms = +delay | 0;
+    return ms > 0 ? ms : 0;
+  }
+  // The longest the engine's own delayed work waits (an XMLHttpRequest's timeout, AbortSignal.timeout): what the host
+  // wakes for at most, 2^31-1 ms ahead, however long the page asked.
+  const MAX_INTERNAL_DELAY = 2147483647;
   // The engine's own delayed work (an iframe's page arriving): timers numbered below zero, so that the page's timer ids
   // stay as a browser gives them and the page cannot clear these.
   let nextInternalTimer = 0;
   function addInternalTimer(handler, ms) {
     const id = --nextInternalTimer;
+    ms = +ms;
+    ms = ms > 0 ? Math.min(ms, MAX_INTERNAL_DELAY) : 0;
     timers.set(id, { handler, args: [], due: clock + ms, interval: 0, nesting: 0 });
     return id;
   }
@@ -127,7 +141,9 @@
     if (frameDue !== null && frameDue < due) due = frameDue;
     // The network under way (076-net.js): the host comes back soon to bring its events in.
     if (netActive() && clock + NET_POLL_MS < due) due = clock + NET_POLL_MS;
-    return due === Infinity ? '' : String(due);
+    if (due === Infinity) return '';
+    // Never further than the longest delay (a realm's answer included): a time the host can make a wake of.
+    return String(due > clock + MAX_INTERNAL_DELAY ? clock + MAX_INTERNAL_DELAY : due);
   }
   // The host's turn: once a pump has run the page's tasks for this many milliseconds of real time, it stops and says it
   // is due again at once, so that the host draws a frame and takes input between them, as a browser renders between

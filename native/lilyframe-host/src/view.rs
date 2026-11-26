@@ -325,7 +325,7 @@ pub struct View {
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
     /// The box-shadow textures asked of the host, by what they hold (found again without a string).
-    shadow_textures: crate::shadow::Cache,
+    pub(crate) shadow_textures: crate::shadow::Cache,
     /// The page's `<video>` nodes, and what the view keeps of each (its player, its picture).
     media_nodes: Vec<usize>,
     videos: HashMap<usize, crate::video::Video>,
@@ -484,6 +484,9 @@ impl View {
         let mut old = std::mem::replace(self, View::new(page, doc, options));
         (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
+        // The shadows' textures go on with the page compiled again (they are found by size and blur, not by node; their
+        // names are this cache's own, which a new one would make again and never give back).
+        std::mem::swap(&mut self.shadow_textures, &mut old.shadow_textures);
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
             (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
@@ -945,8 +948,13 @@ impl View {
         self.scroll_y = scroll;
     }
 
+    /// How far the page scrolls down: its content's height, snapped to whole pixels as Blink snaps a scroller's contents
+    /// (`PaintLayerScrollableArea::ContentsSize`, `PixelSnappedContentsSize`: Chromium 158, BSD), past the window's. A
+    /// page 1241.984375 px high in a window of 1000 scrolls to 242 in Edge 158, not to 241.984375: stopped 1/64 px short,
+    /// a line whose baseline is at 830.484375 was drawn from 588.5 and rounded a pixel lower than Edge's (corpus
+    /// materialize-starter, its second screen: six pieces of lines).
     pub fn max_scroll_y(&self) -> f32 {
-        (self.content_height - (self.bounds.h - self.bottom_gutter())).max(0.0)
+        ((self.content_height + 0.5).floor() - (self.bounds.h - self.bottom_gutter())).max(0.0)
     }
 
     /// The room a classic sideways bar takes at the bottom of the window, so that what is under it can still be
@@ -1343,7 +1351,8 @@ impl View {
 
     /// How far it can scroll sideways: its content's width past the window's (0 when it fits).
     pub fn max_scroll_x(&self) -> f32 {
-        let room = self.content_width - (self.bounds.w - self.vertical_gutter());
+        // Snapped to whole pixels, as the height (`max_scroll_y`).
+        let room = (self.content_width + 0.5).floor() - (self.bounds.w - self.vertical_gutter());
         if self.scrolls() && room >= 1.0 { room } else { 0.0 }
     }
 
@@ -1940,8 +1949,24 @@ impl View {
         }
     }
 
+    /// The view is going for good: the textures it had the host make (its shadows', and its iframes' pages' that
+    /// went before it) are given back. A host that keeps its window after a view (another page opened in it) calls this
+    /// before dropping the view; an iframe's view needs no call (its page's next frame gives its textures back).
+    pub fn release(&mut self, host: &mut dyn Host) {
+        self.iframes.clear();
+        self.shadow_textures.release(host);
+    }
+
+    /// The shadows' textures kept and their pixels, and the names waiting to be given back to the host.
+    pub fn shadow_textures_held(&self) -> (usize, u64, usize) {
+        let (count, pixels) = self.shadow_textures.held();
+        (count, pixels, self.shadow_textures.waiting())
+    }
+
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
+        // The shadow textures no frame drew for long, or past their pixels, given back.
+        self.shadow_textures.begin_frame(host);
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
@@ -3180,7 +3205,14 @@ impl View {
         // it: at twice its size when the engine draws text corrected, three times otherwise.
         let turned = list.has_matrix();
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
-        let baseline = if turned { self.bounds.y + c.baseline + dy + field_dy } else { round(self.bounds.y + c.baseline + dy) + field_dy };
+        // On a whole pixel, a half rounded up as Chromium rounds it: a label centred in a box of an odd height has its
+        // baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
+        // Edge's (seen by superposing: 12.5 was 12, Edge's 13; 30.5 was 30, Edge's 31).
+        let baseline = if turned {
+            self.bounds.y + c.baseline + dy + field_dy
+        } else {
+            crate::draw::round_half_up(self.bounds.y + c.baseline + dy) + field_dy
+        };
         let rgba = if mask { 0xFFFF_FFFF } else { self.doc.text_rgba(c) };
         if !mask && rgba & 0xFF == 1 && self.clip_text_only(owner) {
             return;

@@ -3,9 +3,9 @@ using System.Runtime.CompilerServices;
 namespace LilyFrame.UI.Interop.Tests;
 
 /// <summary>
-/// The shared host's C ABI 2 (native/lilyframe-host, plan §2.3b H4.1) through the C# binding: the struct layouts the
-/// header gives, and the whole draw list of a filtered, faded box read back exactly as the Rust side's test reads it
-/// (the bundle is the one tests/end_to_end.rs writes: scripts/test-host-abi.sh runs both).
+/// The shared host's C ABI 3 (native/lilyframe-host, plan §2.3b H4.1, H4.3) through the C# binding: the struct layouts the
+/// header gives, the whole draw list of a filtered, faded box read back exactly as the Rust side's test reads it (the
+/// bundle is the one tests/end_to_end.rs writes: scripts/test-host-abi.sh runs both), and a site's live page.
 /// </summary>
 public sealed class RustHostViewTests
 {
@@ -21,6 +21,46 @@ public sealed class RustHostViewTests
         Assert.Equal(24, Unsafe.SizeOf<LfhMatrix>());
         Assert.Equal(8, Unsafe.SizeOf<LfhFilter>());
         Assert.Equal(68, Unsafe.SizeOf<LfhFilterOp>());
+        // ABI 3
+        Assert.Equal(8 + 16 * IntPtr.Size, Unsafe.SizeOf<RustHostView.HostTable>());
+        Assert.Equal(24 + 8 * IntPtr.Size, Unsafe.SizeOf<LfhSiteOptions>());
+        Assert.Equal(24, Unsafe.SizeOf<LfhViewInfo>());
+        Assert.Equal(40, Unsafe.SizeOf<LfhAppInfo>());
+        Assert.Equal(20, Unsafe.SizeOf<LfhTitleRegion>());
+        Assert.Equal(40, Unsafe.SizeOf<LfhWindowState>());
+    }
+
+    [Fact]
+    public void ASitesPageRunsItsScriptsWithNothingGrantedButWhatTheHostSays()
+    {
+        string? bridge = Environment.GetEnvironmentVariable("LFH_JSBRIDGE");
+        if (Library is null || bridge is null || !File.Exists(bridge))
+        {
+            return; // scripts/test-host-abi.sh sets LILYFRAME_HOST_LIBRARY and LFH_JSBRIDGE
+        }
+        string site = Directory.CreateTempSubdirectory("lfh-cs-site-").FullName;
+        File.WriteAllText(Path.Combine(site, "index.html"),
+            "<!doctype html><html><body><p>p</p><script>document.title = 'ready ' + typeof lilyframe;</script></body></html>");
+        File.WriteAllText(Path.Combine(site, "froglet.fletproj"), "capability fs .\ncapability pty\n");
+        using (RustHostView view = RustHostView.OpenSite(Library, site, "index.html", 400, 300, bridge))
+        {
+            Assert.Equal(LfhViewFlags.Site | LfhViewFlags.Scripts, view.Info.Flags);
+            Assert.Equal(LfhGrants.None, view.Info.Granted);
+            for (int i = 0; i < 50 && view.Title != "ready undefined"; i++)
+            {
+                Assert.Equal(LfhStatus.Ok, view.Frame(0, 0, 400, 300, 1));
+            }
+            Assert.Equal("ready undefined", view.Title);
+            Assert.Null(view.TakeNavigation());
+        }
+        using (RustHostView granted = RustHostView.OpenSite(Library, site, "index.html", 400, 300, bridge, $"capability fs {site}\n"))
+        {
+            Assert.Equal(LfhGrants.Fs, granted.Info.Granted);
+        }
+        InvalidOperationException refused = Assert.Throws<InvalidOperationException>(
+            () => RustHostView.OpenSite(Library, site, "index.html", 400, 300, bridge, "capability fs"));
+        Assert.Contains(nameof(LfhStatus.CapabilitiesRefused), refused.Message);
+        Directory.Delete(site, true);
     }
 
     [Fact]
@@ -31,7 +71,7 @@ public sealed class RustHostViewTests
             return; // scripts/test-host-abi.sh sets both
         }
         using RustHostView view = new(Library, Path.Combine(Fixtures, "abi2.lfb"));
-        Assert.Equal(2u, view.AbiVersion);
+        Assert.Equal(3u, view.AbiVersion);
         Assert.Equal(LfhStatus.Ok, view.Frame(0, 0, 400, 300, 1));
         LfhFrameInfo info = view.FrameInfo;
         Assert.True(info.Flags.HasFlag(LfhFrameFlags.Layers));
