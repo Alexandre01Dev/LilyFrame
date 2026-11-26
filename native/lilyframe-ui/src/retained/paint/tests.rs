@@ -14512,9 +14512,10 @@ fn columns_share_widths_as_blink_deals_them() {
 /// wpt-tableaux, widths (Blink's `is_mergeable`, `ComputeUndistributableTableSpace`, `ComputeLocationsFromColumns`;
 /// Edge 158, probed): a column that only spanning cells cross is 0 wide and takes no spacing: with a spacing of 10, a
 /// cell of 100 px across three columns over a cell in the first makes a table 120 wide and that cell 100 wide; a cell
-/// in the third column too leaves the second column open between two spacings (40, 0 and 40 wide).
+/// in the third column too leaves the second column open between two spacings (40, 0 and 40 wide). `border-spacing`
+/// is whole pixels (Blink keeps a `short`; WPT CSS2 `border-spacing-036`: `1cm` is 37 px).
 #[test]
-fn mergeable_columns_take_no_room() {
+fn mergeable_columns_take_no_room_and_spacing_is_whole_pixels() {
     let (_, font) = document();
     let px = Length::Points;
     let mut tables = Tables::new(font, 900.0);
@@ -14544,4 +14545,12 @@ fn mergeable_columns_take_no_room() {
     assert_eq!((at(middle).0, at(middle).2), (60.0, 0.0));
     assert_eq!((at(right).0, at(right).2), (70.0, 40.0));
 
+    let mut tables = Tables::new(font, 900.0);
+    let table = tables.table(0, 37.795);
+    let row = tables.part(table, Display::TableRow);
+    let cells = [tables.cell(row, "ab", 0, 0), tables.cell(row, "cd", 0, 0)];
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(table).2, at(table).3), (3.0 * 37.0 + 32.0, 2.0 * 37.0 + 18.0));
+    assert_eq!((at(cells[0]).0, at(cells[0]).1, at(cells[1]).0), (37.0, 37.0, 37.0 + 16.0 + 37.0));
 }

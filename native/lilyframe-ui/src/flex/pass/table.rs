@@ -180,7 +180,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let spacing = if style.table.collapse {
             0.0
         } else {
-            style.table.spacing_x
+            whole_spacing(style.table.spacing_x)
         };
         let mut grid = Grid {
             groups: self.ws.table_groups.len(),
@@ -1535,7 +1535,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (spacing_x, spacing_y) = if grid.collapsed.is_some() {
             (0.0, 0.0)
         } else {
-            (style.table.spacing_x, style.table.spacing_y)
+            (whole_spacing(style.table.spacing_x), whole_spacing(style.table.spacing_y))
         };
         let (border, padding, extra_width, extra_height) = match grid.collapsed {
             Some(border) => (
@@ -2312,6 +2312,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.ws.children.truncate(child_base);
         self.place(record, left, top, Edges::default(), None, None)
     }
+}
+
+/// A table's `border-spacing` as Blink keeps it: whole pixels, the fraction dropped (`css_properties.json5`
+/// @158.0.8127.100, BSD: `HorizontalBorderSpacing` and `VerticalBorderSpacing` are `short`, converted by
+/// `ConvertComputedLength<short>`; Edge 158, WPT CSS2 `border-spacing-036`: `1cm` spaces cells 37 px apart).
+fn whole_spacing(spacing: f64) -> f64 {
+    spacing.trunc().clamp(0.0, f64::from(i16::MAX))
 }
 
 /// The spacing a table's columns take from its width: one before each column that is not mergeable and one after the
