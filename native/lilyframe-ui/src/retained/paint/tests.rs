@@ -13409,13 +13409,16 @@ fn an_absolute_box_in_an_inline_box_has_its_static_position_after_its_line_conte
 
 /// The space that ends the text before an inline-level absolute box is before its static position when content
 /// follows on the line (Edge 158, WPT CSS2 `positioning/abspos-inline-001`: "PASSED" starts where "FAILED" does, a
-/// space after "The test has"): after "abc" and "de " the box is 48 in, where a nested span's "fg" starts; when that
-/// span opens with padding the gap is not a space, and the box stays where "de" ends.
+/// space after "The test has"): after "abc" and "de " the box is 44 in (the space is 4 wide), where a nested span's
+/// "fg" starts. When that span opens with padding, the padding comes after the space and the box stays at 44, where
+/// the text item before it ends (Chromium `inline/inline_layout_algorithm.cc`,
+/// `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`: the out-of-flow item's own inline offset); after "de" with no space
+/// it is where "de" ends, 40, whatever the padding after it.
 #[test]
 fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
     use crate::flex::Position;
     use crate::retained::Strut;
-    for (padding, x) in [(0.0, 48.0), (6.0, 40.0)] {
+    for (before, padding, x) in [("de ", 0.0, 44.0), ("de ", 6.0, 44.0), ("de", 6.0, 40.0)] {
         let (mut document, font) = document();
         let mut text = String::new();
         let mut block = sized(400.0, 0.0);
@@ -13438,7 +13441,7 @@ fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
                 insert(None, block),
                 insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "abc"))),
                 insert(Some(0), span),
-                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "de "))),
+                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, before))),
                 insert(Some(2), absolute),
                 insert(Some(2), nested),
                 insert(Some(5), inline_level(text_leaf(Style::default(), font, &mut text, "fg"))),
@@ -13446,7 +13449,7 @@ fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
             &text,
         );
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[4].0, x, "padding: {padding}");
+        assert_eq!(rects[4].0, x, "{before:?}, padding: {padding}");
     }
 }
 
@@ -14980,6 +14983,15 @@ fn a_container_of_lines_after_an_empty_block_keeps_its_own_identity() {
     assert_eq!(fills, [(0.0, 0.0, 1000.0, 10.0)]);
     let columns: Vec<f64> = drawn_lines(&document, ids[3]).iter().map(|line| line.0).collect();
     assert_eq!(columns, [0.0, 0.0, 0.0, 104.0, 104.0, 208.0, 208.0]);
+    // The painter finds moved lines by a record's identity: the container's only. Without the entry, the empty
+    // block's and the text leaf's (laid out between the two, with no children) are the container's too.
+    let finding = document
+        .slots
+        .iter()
+        .filter_map(|slot| slot.node.and_then(|node| node.layout))
+        .filter(|identity| document.engine.column_lines(identity.era, identity.children).is_some())
+        .count();
+    assert_eq!(finding, 1);
 }
 
 /// Step 2b with incremental layout: a paragraph split between its lines and laid out again (the column count patched
@@ -17652,8 +17664,14 @@ fn vertical_lines_align_about_the_central_baseline() {
         block.layout.display = Display::Block;
         block.layout.width = Length::Auto;
         block.strut = Some(Strut { font, style: SET });
+        // Inline-blocks: an empty `display: inline` box takes no width or height (CSS 2.1 §10.2, §10.5).
+        let atomic = |width: f64, height: f64| {
+            let mut style = within(inline_level(sized(width, height)));
+            style.layout.display = Display::FlowRoot;
+            style
+        };
         let aligned = |align: VerticalAlign| {
-            let mut style = within(inline_level(sized(20.0, 10.0)));
+            let mut style = atomic(20.0, 10.0);
             style.layout.vertical_align = align;
             style
         };
@@ -17662,7 +17680,7 @@ fn vertical_lines_align_about_the_central_baseline() {
             &[
                 insert(None, root),
                 insert(Some(0), block),
-                insert(Some(1), within(inline_level(sized(50.0, 40.0)))),
+                insert(Some(1), atomic(50.0, 40.0)),
                 insert(Some(1), aligned(VerticalAlign::Top)),
                 insert(Some(1), aligned(VerticalAlign::Bottom)),
                 insert(Some(1), aligned(VerticalAlign::Length(5.0))),

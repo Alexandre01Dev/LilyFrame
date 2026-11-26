@@ -409,18 +409,17 @@ fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, a
     };
     let mut glyph = own;
     let mut reached = extent(own) >= target;
-    if !reached {
-        for (variant, _) in font.construction(own, inline).0 {
-            glyph = variant;
-            if extent(variant) >= target {
-                reached = true;
-                break;
-            }
+    // The variants and the assembly read once per glyph and axis, the first reaching variant bisected (security audit F1).
+    let stretchy = (!reached).then(|| font.stretchy(own, inline));
+    if let Some(stretchy) = &stretchy {
+        match stretchy.first_reaching(k, target) {
+            Some(at) => (glyph, reached) = (stretchy.variants[at].glyph, true),
+            None => glyph = stretchy.variants.last().map_or(own, |v| v.glyph),
         }
     }
     if !reached
-        && let Some(assembly) = font.assembly(own, inline)
-        && let Some(stretched) = assemble(font, k, &assembly, target, center, axis, kind, inline, budget)
+        && let Some(assembly) = stretchy.as_ref().and_then(|s| s.assembly.as_ref())
+        && let Some(stretched) = assemble(font, k, assembly, target, center, axis, kind, inline, budget)
     {
         return stretched;
     }
@@ -713,6 +712,15 @@ impl Compilation {
         found
     }
 
+    /// Whether an operator's text (white space collapsed and trimmed, as its stretching reads it) is one character whose
+    /// glyph has an assembly in either axis: what its stretching may turn into parts.
+    fn may_assemble(&self, mo: ElementId, font: Option<&MathFont>) -> bool {
+        let Some(font) = font else { return false };
+        let Some(codepoint) = ops::single_code_point(collapse(&text_content(&self.dom, mo)).trim()) else { return false };
+        let glyph = font.glyph(codepoint);
+        font.stretchy(glyph, false).assembly.is_some() || font.stretchy(glyph, true).assembly.is_some()
+    }
+
     /// The vertical extent a MathML element's box takes, (0, 0) for one not built as a MathML box.
     fn metrics_of_element(&self, element: ElementId) -> (f64, f64) {
         self.math_metrics.get(&element).copied().unwrap_or((0.0, 0.0))
@@ -753,7 +761,9 @@ impl Compilation {
         let tag = self.dom[element].tag.clone();
         let font = self.math_font_of(c);
         let display = self.tree[node].style.display;
-        let computed = (tag == "mo").then(|| Arc::new(c.clone()));
+        // The computed values kept only for an operator that can stretch to an assembly, whose parts are text leaves in
+        // them (security audit F6: each mo copied them).
+        let computed = (tag == "mo" && self.may_assemble(element, font.as_deref())).then(|| Arc::new(c.clone()));
         self.math_built.insert(element, MathBuilt { node, font_size: c.font_size, font: font.clone(), display, math: None, computed });
         self.math_forget(element);
         let k = font.as_ref().map_or(0.0, |f| c.font_size / f.units_per_em as f64);

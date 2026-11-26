@@ -576,19 +576,30 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// same line, so after the space that separates them, which belongs to the text before the box (Chromium's line
     /// breaker keeps a space that content follows on the line and `InlineLayoutAlgorithm` places the box at the
     /// inline offset it reaches; Edge 158, WPT CSS2 `positioning/abspos-inline-001`: after "The test has " where
-    /// "FAILED" starts, one space past "has"). Only the next few entries are looked at.
+    /// "FAILED" starts, one space past "has"). An inline box that opens between them has its start edges after that
+    /// space, not before it: the box is where its margin edge starts (`InlineLayoutAlgorithm::PlaceOutOfFlowObjects`
+    /// takes the out-of-flow item's own offset, `child.rect.offset.inline_offset`, which is the end of the text item
+    /// before it, trailing space included; the open tag after it adds its margin, border and padding further on).
+    /// Only the next few entries are looked at.
     fn static_after_space(&self, index: usize, len: usize, line: u32, reach: f64) -> f64 {
         const LOOKAHEAD: usize = 16;
+        // The start edges of the inline boxes that open between the box and the next text.
+        let mut edges = 0.0;
         for next in index + 1..len.min(index + 1 + LOOKAHEAD) {
             let entry = self.ws.inline_entries[next];
             let extent = self.ws.inline_extents[next];
             if entry.kind == InlineKind::Box {
-                // An inline box that opens between them with a margin, a border or padding: the gap is not a space.
+                // `auto` is 0 on an inline box; a percentage or a `calc()`: where the edges end is not known here.
                 let style = self.own_style(entry.node);
-                let zero = |length: Length| matches!(length, Length::Points(value) if value == 0.0);
-                if style.border.left != 0.0 || !zero(style.padding.left) || !zero(style.margin.left) {
+                let points = |length: Length| match length {
+                    Length::Auto => Some(0.0),
+                    Length::Points(value) => Some(value),
+                    _ => None,
+                };
+                let (Some(margin), Some(padding)) = (points(style.margin.left), points(style.padding.left)) else {
                     return reach;
-                }
+                };
+                edges += margin + style.border.left + padding;
                 continue;
             }
             if entry.kind != InlineKind::Text && extent.placed {
@@ -598,9 +609,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 && extent.placed
                 && extent.line != NONE
             {
-                // On that line only, and after the content before: its left edge is where it starts there.
-                return if extent.first_line == line && extent.line == line && extent.left > reach {
-                    extent.left
+                // On that line only, and after the content before: its left edge less the edges opened before it is
+                // where the space before them ends (where the content before ends when there is none).
+                let start = extent.left - edges;
+                return if extent.first_line == line && extent.line == line && start > reach {
+                    start
                 } else {
                     reach
                 };
