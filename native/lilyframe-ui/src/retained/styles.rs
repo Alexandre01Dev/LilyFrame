@@ -49,16 +49,7 @@ thread_local! {
     static CHAIN_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-// TEMPORARY: mutants by LF_MUTANT.
-fn mutant(name: &str) -> bool {
-    static M: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    M.get_or_init(|| std::env::var("LF_MUTANT").unwrap_or_default()) == name
-}
-
 fn stepped() {
-    if mutant("counter") {
-        return;
-    }
     CHAIN_STEPS.with(|steps| steps.set(steps.get().wrapping_add(1)));
 }
 
@@ -125,9 +116,7 @@ impl Fingerprint {
 
     fn word(&mut self, value: u64) {
         if self.used == Self::ROOM {
-            if !mutant("flush") {
-                self.hasher.write(&self.words);
-            }
+            self.hasher.write(&self.words);
             self.used = 0;
         }
         self.words[self.used..self.used + 8].copy_from_slice(&value.to_ne_bytes());
@@ -136,21 +125,11 @@ impl Fingerprint {
 
     /// A number as `==` takes it: the two zeros are one.
     fn number(&mut self, value: f64) {
-        if mutant("numbers") {
-            return;
-        }
-        if mutant("zero") {
-            self.word(value.to_bits());
-            return;
-        }
         self.word((value + 0.0).to_bits());
     }
 
     /// Which variant of its enum a value is.
     fn variant<T>(&mut self, value: &T) {
-        if mutant("tags") {
-            return;
-        }
         let mut tag = Tag(0);
         std::mem::discriminant(value).hash(&mut tag);
         self.word(tag.0);
@@ -202,14 +181,12 @@ impl Fingerprint {
     fn text(&mut self, style: &TextStyle) {
         let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, indent, kerning, wrap, bidi } = style;
         self.number(*font_size);
-        if !mutant("spacing") {
         self.variant(line_height);
         match *line_height {
             LineHeight::Normal => {}
             LineHeight::Number(value) | LineHeight::Length(value) => self.number(value),
         }
         self.number(*letter_spacing);
-        }
         self.number(*word_spacing);
         self.variant(white_space);
         self.variant(align);
@@ -284,32 +261,22 @@ impl Fingerprint {
         for length in [basis, width, height, min_width, max_width] {
             self.length(length);
         }
-        if !mutant("heights") {
-            self.length(min_height);
-            self.length(max_height);
-        }
-        if !mutant("gaps") {
-            self.length(row_gap);
-            self.length(column_gap);
-        }
+        self.length(min_height);
+        self.length(max_height);
+        self.length(row_gap);
+        self.length(column_gap);
         self.edges(padding);
         let flex::Edges { left, top, right, bottom } = *border;
         for width in [left, top, right, bottom] {
-            if !mutant("border") {
-                self.number(width);
-            }
+            self.number(width);
         }
         self.edges(margin);
         self.variant(box_sizing);
-        if !mutant("ratio") {
-            self.optional(aspect_ratio, |print, ratio| print.number(*ratio));
-        }
+        self.optional(aspect_ratio, |print, ratio| print.number(*ratio));
         self.variant(position);
         self.variant(float);
         self.variant(clear);
-        if !mutant("inset") {
-            self.edges(inset);
-        }
+        self.edges(inset);
         self.variant(overflow);
         self.number(*scrollbar_width);
         self.word(i64::from(*order) as u64);
@@ -334,9 +301,7 @@ impl Fingerprint {
         let flex::GridStyle { flow_column, dense, row_start, row_end, column_start, column_end } = grid;
         self.word(u64::from(*flow_column) | u64::from(*dense) << 1);
         for line in [row_start, row_end, column_start, column_end] {
-            if !mutant("grid") {
-                self.grid_line(line);
-            }
+            self.grid_line(line);
         }
         self.variant(writing_mode);
         self.variant(text_direction);
@@ -377,9 +342,7 @@ impl Fingerprint {
         self.optional(content, |print, content| print.word(*content));
         let Corners { top_left, top_right, bottom_right, bottom_left } = *radii;
         for radius in [top_left, top_right, bottom_right, bottom_left] {
-            if !mutant("radii") {
-                self.number(radius);
-            }
+            self.number(radius);
         }
         self.optional(z_index, |print, z| print.word(i64::from(*z) as u64));
         self.optional(text, |print, text| {
@@ -391,13 +354,11 @@ impl Fingerprint {
         self.optional(focus, |print, index| print.word(i64::from(*index) as u64));
         self.variant(role);
         self.optional(label, Self::label);
-        if !mutant("strut") {
         self.optional(strut, |print, strut| {
-            let Strut { font, style } = strut;
-            print.word((*font).into());
-            print.text(style);
+        let Strut { font, style } = strut;
+        print.word((*font).into());
+        print.text(style);
         });
-        }
         self.word(u64::from(*line_break) | u64::from(*outline) << 1 | u64::from(*cursor) << 8 | u64::from(*user_select) << 16);
         self.optional(grid, |print, grid| {
             let GridText { parts } = grid;
@@ -409,9 +370,7 @@ impl Fingerprint {
         self.optional(transform, |print, transform| {
             let Transform { a, b, c, d, e, f, ew, fw, eh, fh } = *transform;
             for number in [a, b, c, d, e, f, ew, fw, eh, fh] {
-                if !mutant("transform") {
-                    print.number(number);
-                }
+                print.number(number);
             }
         });
         self.optional(math, |print, math| {
