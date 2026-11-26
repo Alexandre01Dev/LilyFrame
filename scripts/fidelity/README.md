@@ -17,8 +17,9 @@ this repository, in `conformance-data` (`sites/<page>/` and `report/<run>/`).
 ## Running it
 
 `<scratch>` holds the builds: `bin-u\conformance` and `bin-u\desktop` (FrogEngine-Csharp `LilyFrameConformance` and
-`LilyFrameDesktop`, with [`hidden-capture.patch`](hidden-capture.patch) applied for hidden captures, built against this
-repository's `lilyframe_ui.dll`), and FrogLight's `froglight.exe`.
+`LilyFrameDesktop`, whose `--hidden` keeps a capture's window hidden (in `master` since 2026-11-26; `fast.mjs --cs`
+stops with an error when a picture is not written), built against this repository's `lilyframe_ui.dll`), and
+FrogLight's `froglight.exe`.
 
 ```powershell
 # 1. The C# site bench: boxes, the C# host's captures at each section (report/<run>/site-<page>/).

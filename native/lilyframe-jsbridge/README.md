@@ -77,6 +77,17 @@ in the page's name). `src/tests_frames.rs` holds the audit's probe and its varia
 What a realm still reads, under quickjs-ng and V8 alike: the names, files and positions of the frames under it, the
 other realm's among them (text and numbers, no object).
 
+**Microtasks.** The engine keeps one queue of jobs for all a world's realms, and a realm's checkpoint (after each of
+its tasks) runs them all, the other realms' among them. An exception thrown by a job is its own realm's: under
+quickjs-ng, `__lily_microtasks` (`src/lilyjs.c`) gives it to the realm whose job threw it, by that realm's
+`__lily_report_exception` entry (its error event), and hands the realm that ran the checkpoint nothing of it (`true`:
+another realm's job threw). Before, it was given to the checkpoint's realm: a page's object reached a worker's error
+event, and from it the worker reached the page's global and its powers (the C2-ter audit's "Non vérifié",
+2026-11-25). Under V8 `queueMicrotask` is the bridge's (`01-core.js`): its callback's exception is caught in its own
+realm and reported there. Neither engine has a rejection tracker set: no realm fires `unhandledrejection`. A worker
+hands its page no function (`postMessage` refuses one), so no timer, observer or promise of the page runs a worker's
+code. `src/tests_microtask_realms.rs` holds these cases, run under each engine.
+
 ## The network
 
 With the `net` capability, `fetch`, `XMLHttpRequest` and `WebSocket` reach other origins than the page's site over the

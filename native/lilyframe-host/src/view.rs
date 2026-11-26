@@ -325,7 +325,7 @@ pub struct View {
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
     /// The box-shadow textures asked of the host, by what they hold (found again without a string).
-    shadow_textures: crate::shadow::Cache,
+    pub(crate) shadow_textures: crate::shadow::Cache,
     /// The page's `<video>` nodes, and what the view keeps of each (its player, its picture).
     media_nodes: Vec<usize>,
     videos: HashMap<usize, crate::video::Video>,
@@ -484,6 +484,9 @@ impl View {
         let mut old = std::mem::replace(self, View::new(page, doc, options));
         (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
+        // The shadows' textures go on with the page compiled again (they are found by size and blur, not by node; their
+        // names are this cache's own, which a new one would make again and never give back).
+        std::mem::swap(&mut self.shadow_textures, &mut old.shadow_textures);
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
             (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
@@ -1940,8 +1943,24 @@ impl View {
         }
     }
 
+    /// The view is going for good: the textures it had the host make (its shadows', and its iframes' pages' that
+    /// went before it) are given back. A host that keeps its window after a view (another page opened in it) calls this
+    /// before dropping the view; an iframe's view needs no call (its page's next frame gives its textures back).
+    pub fn release(&mut self, host: &mut dyn Host) {
+        self.iframes.clear();
+        self.shadow_textures.release(host);
+    }
+
+    /// The shadows' textures kept and their pixels, and the names waiting to be given back to the host.
+    pub fn shadow_textures_held(&self) -> (usize, u64, usize) {
+        let (count, pixels) = self.shadow_textures.held();
+        (count, pixels, self.shadow_textures.waiting())
+    }
+
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
+        // The shadow textures no frame drew for long, or past their pixels, given back.
+        self.shadow_textures.begin_frame(host);
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;

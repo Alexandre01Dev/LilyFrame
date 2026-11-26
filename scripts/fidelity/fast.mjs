@@ -123,8 +123,17 @@ if (argv.includes('--cs')) {
     fs.mkdirSync(p.cs, { recursive: true });
     const args = ['--site', p.site, '--size', '1000x1000', '--color-scheme', 'light', '--hidden', '--capture', path.join(p.cs, `native-${i}.bmp`)];
     if (y > 0) args.push('--scroll', String(y));
+    // The old picture goes first: a capture that fails must not leave yesterday's standing for today's.
+    fs.rmSync(path.join(p.cs, `native-${i}.bmp`), { force: true });
     await run(desktopExe, args);
   });
+  // A picture that was not written is an error, said loudly: a LilyFrameDesktop without --hidden (FrogEngine-Csharp
+  // before 2026-11-26) wrote none, and the C# column came out as NaN without a word.
+  const missing = jobs.filter(({ p, i }) => !fs.existsSync(path.join(p.cs, `native-${i}.bmp`)));
+  if (missing.length) {
+    console.error(`--cs: ${missing.length} of ${jobs.length} pictures of the C# host were not written (${missing.slice(0, 5).map(({ p, i }) => `${p.name}#${i}`).join(', ')}${missing.length > 5 ? ', …' : ''}); is ${desktopExe} a LilyFrameDesktop that knows --hidden?`);
+    process.exit(2);
+  }
   console.log(`the C# host's pictures taken again: ${jobs.length} in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 }
 const t1 = Date.now();

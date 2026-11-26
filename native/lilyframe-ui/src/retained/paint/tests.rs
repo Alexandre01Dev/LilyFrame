@@ -1567,6 +1567,105 @@ fn boxes_are_painted_in_stacking_order() {
     assert_eq!(drawn(&document.display_list()), reference(&document));
 }
 
+/// The audit of document ABI 45, H1: a paint's layer walks visit each context a bounded number of times, whatever the
+/// number of layers. n positioned boxes of n different z-indices under the root (half negative): at most 8 visits a
+/// box at 10 000 and at 40 000 (a walk of the context for each layer visited each n times: 3.5 s and 54 s a paint), the
+/// boxes painted from the lowest z-index to the highest, and a second paint allocates nothing.
+#[test]
+fn a_paint_visits_each_stacking_context_a_bounded_number_of_times() {
+    use crate::flex::Position;
+    for count in [10_000usize, 40_000] {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let ids = apply(&mut document, &[insert(None, root)], "");
+        // A batch holds 10 000 operations at most.
+        for batch in 0..count / 5_000 {
+            let operations: Vec<Mutation> = (batch * 5_000..(batch + 1) * 5_000)
+                .map(|index| {
+                    let mut boxed = sized(3.0, 1.0);
+                    boxed.layout.position = Position::Relative;
+                    boxed.rgba = 0x2222_22ff;
+                    // Different z-indices, not in tree order.
+                    boxed.z_index = Some(((index * 7_919) % count) as i32 - (count / 2) as i32);
+                    Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: boxed }
+                })
+                .collect();
+            apply(&mut document, &operations, "");
+        }
+        let list = document.display_list();
+        let visits = LAYER_VISITS.with(|visits| visits.get());
+        assert!(visits <= 8 * count, "{count} contexts: {visits} visits");
+        let painted: Vec<i32> = list
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, .. } if node != ids[0] => document.style_of(node).and_then(|style| style.z_index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(painted.len(), count);
+        assert!(painted.windows(2).all(|pair| pair[0] < pair[1]), "{count}: layers out of order");
+        let mut again = DisplayList::default();
+        document.paint(&mut again);
+        again.commands.clear();
+        again.glyphs.clear();
+        let before = allocations();
+        document.paint(&mut again);
+        assert_eq!(allocations(), before, "{count}");
+        assert_eq!(again.commands, list.commands);
+    }
+}
+
+/// `layers_of` (the contexts gathered once and sorted) gives the commands of a walk of the context for each layer
+/// (`layers_by_walks`), clips pushed and popped at the same places: seeded trees of clipping and plain wrappers three
+/// deep, positioned or not, holding contexts of z-indices from -3 to 3 (several a layer, under the same wrapper and
+/// under different ones), fixed boxes and nested contexts.
+#[test]
+fn gathered_layers_paint_as_a_walk_for_each_layer() {
+    use crate::flex::Position;
+    let mut random = Seeded(0x1a_7e25);
+    let (mut contexts, mut clips) = (0, 0);
+    for _ in 0..300 {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let mut operations = vec![insert(None, root)];
+        // (operation, depth) of the boxes that may take children.
+        let mut parents = vec![(0usize, 0u32)];
+        for _ in 0..random.next(4, 40) {
+            let (parent, depth) = parents[random.next(0, parents.len() as u64) as usize];
+            let mut boxed = sized(random.next(5, 60) as f64, random.next(5, 40) as f64);
+            boxed.rgba = 0x1000_00ff + (operations.len() as u32) * 0x100;
+            boxed.layout.position = match random.next(0, 6) {
+                0 => Position::Relative,
+                1 => Position::Absolute,
+                2 => Position::Fixed,
+                _ => Position::Static,
+            };
+            if random.next(0, 3) == 0 {
+                boxed.layout.overflow = Overflow::Hidden;
+                clips += 1;
+            }
+            if random.next(0, 2) == 0 {
+                boxed.z_index = Some(random.next(0, 7) as i32 - 3);
+                contexts += 1;
+            }
+            operations.push(insert(Some(parent), boxed));
+            if depth < 4 {
+                parents.push((operations.len() - 1, depth + 1));
+            }
+        }
+        apply(&mut document, &operations, "");
+        let gathered = document.display_list();
+        LAYERS_BY_WALKS.with(|walks| walks.set(true));
+        let walked = document.display_list();
+        LAYERS_BY_WALKS.with(|walks| walks.set(false));
+        assert_eq!(gathered.commands, walked.commands);
+    }
+    assert!(contexts > 1_000 && clips > 500, "{contexts} contexts, {clips} clips");
+}
+
 /// Documents that never say static, or always do, and set no z-index paint in tree order, as before.
 #[test]
 fn documents_without_mixed_positions_paint_in_tree_order() {
@@ -14066,7 +14165,7 @@ fn spanners_are_in_flow_block_children_only() {
 /// The layout's era and the rows: the painter reads a container's rows from the era its layout identity is of. The
 /// probed rows in a container 300 then 240 wide, 200 times, each followed by a batch refused at placement after its
 /// layout ran (a box past the coordinate limit; eras end as the workspace's pools outgrow their base, also in a
-/// refused batch's layout, which leaves the committed identities of the era before: `PreviousEra`, tested on its own
+/// refused batch's layout, which leaves the committed identities of an ended era: `CommittedEra`, tested on its own
 /// by `the_era_before_s_painter_tables_are_read_by_its_identities`): every paint draws the committed layout's rules.
 #[test]
 fn column_rows_are_read_from_the_committed_layouts_era_only() {
@@ -14104,6 +14203,98 @@ fn column_rows_are_read_from_the_committed_layouts_era_only() {
         assert_eq!(rules_of(&page, ids[1]), rules, "round {round}, refused");
     }
     assert!(page.engine.era() > first_era);
+}
+
+/// The verification after 2f9d32d, P1: batches refused after their layout ended eras, many in a row, leave the
+/// committed rows drawn (`CommittedEra`; kept for the era before only, they were lost from the second: rules across
+/// the spanner). The probed rows, then 40 refused batches of 2 000 blocks each (their pools end eras), each followed by
+/// a paint: the committed rules every time; then a committed change, its own rules.
+#[test]
+fn committed_rows_outlast_refused_eras() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+    operations.extend(probed_rows(1));
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES);
+    let era = page.engine.era();
+    for round in 0..40 {
+        let mut refused: Vec<Mutation> = (0..2_000)
+            .map(|_| Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: flow_block(1.0, false) })
+            .collect();
+        let mut far = flow_block(20.0, false);
+        far.layout.position = crate::flex::Position::Relative;
+        far.layout.inset.left = Length::Points(2e9);
+        refused.push(Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: far });
+        let revision = page.document_revision();
+        assert!(page.apply_batch_text(revision, &refused, "", Some(&mut Host)).is_err(), "round {round}");
+        assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "round {round}");
+    }
+    assert!(page.engine.era() > era + 1, "eras ended: {}", page.engine.era() - era);
+    let mut wider = ruled_columns(3);
+    wider.layout.width = Length::Points(240.0);
+    apply(&mut page, &[patch(ids[1], fields::WIDTH, wider)], "");
+    let rules: Vec<_> = rules_of(&page, ids[1]).iter().map(|rule| (rule.1, rule.3)).collect();
+    assert_eq!(rules.len(), 4);
+    assert_ne!(rules_of(&page, ids[1]), PROBED_RULES);
+}
+
+/// The verification after 2f9d32d, P2: a failed pass drops the entries of rows it left open, which would else stay in
+/// the middle of the ordered list. Containers S and T with spanners; a batch refused at `DepthLimit` in S (an absolute
+/// chain too deep) after S's rows were noted; then a batch that lays T out again: T's rows are found, its rules cut at
+/// its spanner, and S's committed ones too.
+#[test]
+fn rows_left_open_by_a_failed_pass_are_dropped() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (mut page, _) = document();
+    let mut outer = ruled_columns(3);
+    outer.layout.position = crate::flex::Position::Relative;
+    let mut operations = vec![insert(None, root), insert(Some(0), outer)];
+    operations.extend(probed_rows(1));
+    let other = operations.len();
+    operations.push(insert(Some(0), ruled_columns(3)));
+    operations.extend(probed_rows(other));
+    // Enough boxes besides, in a block of their own (laid out once), that the failed batch's records end no era
+    // (which would empty the list anyway).
+    let filler = operations.len();
+    let mut wrapper = static_block(0.0, 0.0);
+    (wrapper.layout.width, wrapper.layout.height) = (Length::Auto, Length::Auto);
+    operations.push(insert(Some(0), wrapper));
+    for _ in 0..3_000 {
+        operations.push(insert(Some(filler), flow_block(1.0, false)));
+    }
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES);
+    let (s, t) = (ids[1], ids[other]);
+    let mut deep = vec![Mutation::Insert {
+        parent: Some(NodeRef::Existing(s)),
+        before: None,
+        style: {
+            let mut first = sized(10.0, 10.0);
+            first.layout.position = crate::flex::Position::Absolute;
+            first
+        },
+    }];
+    for level in 0..200 {
+        deep.push(insert(Some(level), sized(10.0, 10.0)));
+    }
+    // Rounds of a failed batch, which leaves no entry open, then T laid out again (an era may end in between, which
+    // empties the list of rows anyway: the entries are checked right after the failure).
+    for round in 0..20 {
+        let revision = page.document_revision();
+        let refused = page.apply_batch_text(revision, &deep, "", Some(&mut Host));
+        assert_eq!(refused.err(), Some(RetainedError::DepthLimit), "round {round}");
+        assert_eq!(page.engine.open_row_entries(), 0, "round {round}");
+        let mut wider = ruled_columns(3);
+        wider.layout.width = Length::Points(if round % 2 == 0 { 240.0 } else { 300.0 });
+        apply(&mut page, &[patch(t, fields::WIDTH, wider)], "");
+        let rows: Vec<_> = rules_of(&page, t).iter().map(|rule| (rule.1, rule.3)).collect();
+        assert_eq!(rows.len(), 4, "round {round}: {rows:?}");
+        assert!(rows[0].1 < rows[2].0, "round {round}: T's rules cut at its spanner: {rows:?}");
+        assert_eq!(rules_of(&page, s), PROBED_RULES, "round {round}");
+    }
 }
 
 /// The verification of e7b8b37, R1: content past the core's coordinates in one column but not in its columns is laid

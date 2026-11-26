@@ -137,18 +137,34 @@ fn a_shadow_is_left_out_of_a_transparent_box() {
     assert_eq!(area, (100.0 + 18.0) * (60.0 + 18.0) - 100.0 * 60.0, "all of the blurred box but the box (sigma 3, margin 9)");
 }
 
+/// A view makes each of its shadows' textures once, however many frames draw it. Another view of the same page makes
+/// its own (shadow-cache-evict's short check, E1: a texture shared by name between two views was given back by one
+/// while the other drew it).
 #[test]
 fn the_same_shadow_twice_makes_one_texture() {
     if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
         return;
     }
     let mut host = FakeHost::default();
-    let first = frame(&mut host);
+    let dir = site_folder("box-shadow-twice");
+    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    let mut draw = |host: &mut FakeHost| {
+        let mut list = DrawList::new();
+        opened.view.frame(host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+        list.items.clone()
+    };
+    let first = draw(&mut host);
     let made = host.textures.len();
-    let second = frame(&mut host);
+    assert!(made > 0);
+    let second = draw(&mut host);
     assert_eq!(host.textures.len(), made, "no new texture for the same shadows");
     let images = |items: &[lilyframe_host::draw::Item]| items.iter().filter(|i| i.kind == ItemKind::Image).count();
     assert_eq!(images(&first), images(&second));
+    std::fs::remove_dir_all(&dir).ok();
+    // Another view of the same page, the same host: textures of its own.
+    let other = frame(&mut host);
+    assert_eq!(host.textures.len(), 2 * made, "a view shares no shadow texture with another");
+    assert_eq!(images(&first), images(&other));
 }
 
 /// A view finds its shadow textures again without asking the host (no key string made, nothing allocated for them at
