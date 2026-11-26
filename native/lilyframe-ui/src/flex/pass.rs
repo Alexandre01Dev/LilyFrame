@@ -1432,6 +1432,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 last = end;
             } else if !self.in_flow(child) {
                 end += 1;
+                // An inline-level absolute box after the run's last content is still on its last line: its static
+                // position is the end of that line's content, not the start of a line after it (Chromium:
+                // `inline/inline_layout_algorithm.cc`, `PlaceOutOfFlowObjects`, an inline-level one stays at its
+                // inline offset on the line; Edge 158, WPT css-writing-modes `abs-pos-non-replaced-vlr-003`).
+                let style = self.own_style(child);
+                if style.inline && style.position.out_of_flow() && style.display != Display::None {
+                    last = end;
+                }
             } else {
                 break;
             }

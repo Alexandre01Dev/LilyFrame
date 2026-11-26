@@ -14415,3 +14415,50 @@ fn a_table_s_sums_of_64ths_saturate() {
         }
     }
 }
+
+/// An inline-level absolute box after the last content of its lines has its static position where that content ends,
+/// on its line, not at the start of a line after it (Chromium `inline_layout_algorithm.cc`, `PlaceOutOfFlowObjects`;
+/// Edge 158, WPT css-writing-modes `abs-pos-non-replaced-vlr-003`, `-vrl-002`): "abcd ef" then the box, in a block
+/// 60 wide and 40 high. Horizontally one line, the box after its 52; vertically two lines of 18, the box after "ef"
+/// (16) on the second.
+#[test]
+fn an_inline_level_absolute_box_after_the_last_content_stays_on_its_line() {
+    use crate::flex::{Direction, WritingMode};
+    use crate::retained::Strut;
+    let lay_out = |mode: WritingMode, rtl: bool| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let flow = |mut style: Style| {
+            style.layout.writing_mode = mode;
+            if rtl {
+                style.layout.text_direction = Direction::Rtl;
+            }
+            style
+        };
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut cb = sized(60.0, 40.0);
+        cb.layout.display = Display::Block;
+        cb.layout.position = Position::Relative;
+        cb.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::FlowRoot;
+        span.layout.inline = true;
+        span.layout.position = Position::Absolute;
+        span.layout.inset = EdgeLengths::AUTO;
+        span.strut = Some(Strut { font, style: SET });
+        let operations = [
+            insert(None, root),
+            insert(Some(0), flow(cb)),
+            insert(Some(1), flow(inline_level(text_leaf(Style::default(), font, &mut text, "abcd ef")))),
+            insert(Some(1), flow(span)),
+            insert(Some(3), flow(inline_level(text_leaf(Style::default(), font, &mut text, "x")))),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        let rect = rects_of(&document, &ids)[3];
+        [rect.0, rect.1, rect.2, rect.3]
+    };
+    assert_eq!(lay_out(WritingMode::HorizontalTb, false), [52.0, 0.0, 8.0, 18.0]);
+    assert_eq!(lay_out(WritingMode::VerticalLr, false), [18.0, 16.0, 18.0, 8.0]);
+    assert_eq!(lay_out(WritingMode::VerticalRl, false), [24.0, 16.0, 18.0, 8.0]);
+}
