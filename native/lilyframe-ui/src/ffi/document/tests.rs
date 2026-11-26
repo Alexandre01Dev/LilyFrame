@@ -2504,6 +2504,7 @@ fn text_align_carries_text_align_last_above_its_low_byte() {
 fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
     let axes = [Overflow::Visible, Overflow::Hidden, Overflow::Scroll, Overflow::Auto, Overflow::Clip];
+    let mut accepted_pairs = 0;
     for x in 0..5u32 {
         let same = decode_style(&RawStyle { overflow: x, ..base }, FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!((same.layout.overflow, same.layout.overflow_y), (axes[x as usize], None));
@@ -2511,13 +2512,16 @@ fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
         for y in 0..5u32 {
             let word = x | (y + 1) << 8;
             let decoded = decode_style(&RawStyle { overflow: word, ..base }, FIELD_ALL, semantic_fields::ALL);
-            // `visible` (0) and `clip` (4) go only with each other.
-            let scrolls = |axis: u32| !matches!(axis, 0 | 4);
+            // `visible` (0) never goes beside `hidden`, `scroll` or `auto` (1 to 3): it computes to `auto` there.
+            // `clip` (4) does (a container scrolling along one axis, Blink 158's `SingleAxisScrollContainers`).
+            let scrolls = |axis: u32| matches!(axis, 1..=3);
+            let refused = (x == 0 && scrolls(y)) || (y == 0 && scrolls(x));
             let Some(style) = decoded else {
-                assert_ne!(scrolls(x), scrolls(y), "{word:#x}");
+                assert!(refused, "{word:#x}");
                 continue;
             };
-            assert_eq!(scrolls(x), scrolls(y), "{word:#x}");
+            assert!(!refused, "{word:#x}");
+            accepted_pairs += 1;
             assert_eq!(style.layout.overflow, axes[x as usize]);
             assert_eq!(style.layout.overflow_y(), axes[y as usize]);
             assert_eq!(style.layout.overflow_y.is_none(), x == y);
@@ -2525,6 +2529,8 @@ fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
             assert_eq!(raw_style(&style).overflow, if x == y { x } else { word });
         }
     }
+    // 25 pairs less visible beside the three scrolling values, either way round.
+    assert_eq!(accepted_pairs, 19);
     for malformed in [6 << 8, 1 | 7 << 8, 1 << 12, 5, 1 | 1 << 16] {
         assert!(
             decode_style(&RawStyle { overflow: malformed, ..base }, FIELD_ALL, semantic_fields::ALL).is_none(),

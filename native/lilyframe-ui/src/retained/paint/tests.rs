@@ -4934,6 +4934,13 @@ fn overflow_patches_carry_the_scrollbar_width() {
         "",
     );
     assert_eq!(rects_of(&document, &ids[1..])[0].2, 85.0);
+    // The patch carries the second axis too (lot 48): set, then given back to `overflow-x`'s value.
+    scrolling.layout.overflow_y = Some(Overflow::Hidden);
+    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    assert_eq!(document.style_of(ids[0]).unwrap().layout.overflow_y, Some(Overflow::Hidden));
+    scrolling.layout.overflow_y = None;
+    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    assert_eq!(document.style_of(ids[0]).unwrap().layout.overflow_y(), Overflow::Scroll);
 }
 
 /// `position: fixed` (document ABI 19), the root as the viewport, with the boxes Edge 158 gives (a 756 × 488 page):

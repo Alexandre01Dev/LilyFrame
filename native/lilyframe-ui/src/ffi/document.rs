@@ -2672,9 +2672,10 @@ fn position(value: u32) -> Option<Position> {
 }
 
 /// `overflow`: its low byte is `overflow-x`; its bits 8 to 11 are `overflow-y` plus one, 0 for the same value. The
-/// pair is the computed one (Blink: `StyleAdjuster::AdjustOverflow`, core/css/resolver/style_adjuster.cc): `visible`
-/// and `clip` go only with each other, so one of them beside `hidden`, `scroll` or `auto` is malformed, as is a
-/// bit above bit 11.
+/// pair is the computed one (Blink 158: `StyleAdjuster::AdjustOverflow`, core/css/resolver/style_adjuster.cc, with
+/// `SingleAxisScrollContainers` stable): `visible` beside `hidden`, `scroll` or `auto` computes to `auto`, so that
+/// pair is malformed; `clip` beside them stays `clip` (a container that scrolls along one axis only). A bit above
+/// bit 11 is malformed.
 fn overflow_axes(word: u32) -> Option<(Overflow, Option<Overflow>)> {
     let x = overflow(word & 0xff)?;
     let y = match word >> 8 {
@@ -2682,7 +2683,9 @@ fn overflow_axes(word: u32) -> Option<(Overflow, Option<Overflow>)> {
         above => overflow(above - 1)?,
     };
     let scrolls = |axis: Overflow| !matches!(axis, Overflow::Visible | Overflow::Clip);
-    (scrolls(x) == scrolls(y)).then_some((x, (y != x).then_some(y)))
+    let visible_beside_scrolling =
+        (x == Overflow::Visible && scrolls(y)) || (y == Overflow::Visible && scrolls(x));
+    (!visible_beside_scrolling).then_some((x, (y != x).then_some(y)))
 }
 
 fn overflow(value: u32) -> Option<Overflow> {
