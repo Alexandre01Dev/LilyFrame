@@ -65,3 +65,51 @@ fn flexible_rows_are_sized_again_in_a_maximum_height() {
         [(0.0, 0.0, 100.0, 200.0), (0.0, 150.0, 100.0, 100.0)]
     );
 }
+
+fn line(number: i32) -> GridLine {
+    GridLine::Line { number, named: false }
+}
+
+fn span(count: u32) -> GridLine {
+    GridLine::Span { count, named: false }
+}
+
+/// A minimum size above the maximum one wins when automatic repeats are counted (CSS 2.1 §10.7; Chromium's
+/// `CalculateAutomaticRepetitions` gets a maximum already floored by the minimum): `repeat(auto-fill, 30px)` rows
+/// with gaps of 20 under `max-height: 90px; min-height: 130px` repeat three times, so a third item is 30 high in an
+/// explicit row and not 157 in an implicit one (WPT `grid-definition/grid-auto-fill-rows-001`).
+#[test]
+fn automatic_repeats_count_in_a_minimum_above_the_maximum() {
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        25.0,
+        (0.0, 20.0),
+        &[
+            (grid_part::TEMPLATE_ROWS, "repeat(auto-fill, 30px)"),
+            (grid_part::AUTO_ROWS, "157px"),
+        ],
+    );
+    grid.layout.max_height = Length::Points(90.0);
+    grid.layout.min_height = Length::Points(130.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), stretched()),
+            insert(Some(0), stretched()),
+            insert(Some(0), stretched()),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 25.0, 130.0),
+            (0.0, 0.0, 25.0, 30.0),
+            (0.0, 50.0, 25.0, 30.0),
+            (0.0, 100.0, 25.0, 30.0)
+        ]
+    );
+}

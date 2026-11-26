@@ -1063,7 +1063,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut template_tracks = [0u32; 2];
         for axis in 0..2 {
             let list = parts[axis];
-            let available = inner[axis].or(limits[axis].1);
+            // A minimum size above the maximum one wins (CSS 2.1 §10.4, §10.7; Edge 158, WPT css-grid
+            // `grid-definition/grid-auto-fill-rows-001`: `max-height: 90px; min-height: 130px` repeats 30 px rows
+            // with gaps of 20 three times).
+            let available = inner[axis]
+                .or(limits[axis].1.map(|max| max.max(limits[axis].0.unwrap_or(0.0))));
             let repetitions = if subgrid[axis] > 0 {
                 subgrid_repetitions(list, subgrid[axis])
             } else {
