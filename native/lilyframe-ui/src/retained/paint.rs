@@ -2154,9 +2154,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
     /// The contexts of one sign inside `slot`'s stacking context, layer by layer from the lowest (steps 2 and 5), in
     /// tree order within a layer. They are gathered in one walk and sorted, then each is painted inside the boxes
-    /// between `slot` and it, entered without being painted and shared with the context before it in its layer: the
-    /// commands are those of a walk of the whole context for each layer (`layers_by_walks`, which a list that cannot
-    /// grow falls back to), which cost the contexts times the layers (the audit of document ABI 45, H1: 10 000
+    /// between `slot` and it, entered without being painted and shared with the context before it: the commands are
+    /// those of a walk of the whole context for each layer (`layers_by_walks`, which a list that cannot grow falls
+    /// back to) less each clip popped and pushed again at once between two layers, which cost the contexts times the layers (the audit of document ABI 45, H1: 10 000
     /// positioned boxes of different z-indices took 3.5 s a paint, 40 000 took 54 s).
     fn layers_of(&mut self, slot: u32, depth: usize, sign: Sign) {
         let base = self.gathered.len();
@@ -2173,9 +2173,8 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         self.gathered[base..].sort_unstable();
         // The boxes entered on the way to the last context painted: `chain[depth..depth + open]`.
         let mut open = 0;
-        let mut layer = None;
         for index in base..self.gathered.len() {
-            let (z, _, context) = self.gathered[index];
+            let (_, _, context) = self.gathered[index];
             // The boxes between `slot` and the context, the nearest to `slot` first: found from the context up.
             let mut between = 0;
             let mut at = self.document.slots[context as usize].node.and_then(|node| node.parent);
@@ -2191,12 +2190,15 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             if at != Some(slot) || depth + between + 2 >= DEPTH {
                 continue;
             }
-            // How many of the open boxes this context is in too: none of another layer's (each layer's walk left them).
+            // How many of the open boxes this context is in too, whatever the layer of the context before it: a walk
+            // for each layer leaves them and enters them again with nothing painted between, clips popped and pushed
+            // back for each context (120 clipping ancestors over 10 000 contexts of as many z-indices: 2 400 000
+            // commands for 10 000 boxes; the audit of the layers, H1's display list).
             let mut shared = 0;
             let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
             for level in (0..between).rev() {
                 let Some(current) = ancestor else { break };
-                if level < open && layer == Some(z) && self.chain[depth + level].0 == current {
+                if level < open && self.chain[depth + level].0 == current {
                     shared = level + 1;
                     break;
                 }
@@ -2206,7 +2208,6 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 self.leave(self.chain[depth + shared].1);
                 open = shared;
             }
-            layer = Some(z);
             // Enter the others from the nearest to `slot`: their slots first, from the context up.
             let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
             for level in (shared..between).rev() {
