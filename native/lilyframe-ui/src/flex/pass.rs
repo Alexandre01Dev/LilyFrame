@@ -7121,6 +7121,12 @@ impl<T> Pool<T> {
 }
 
 impl Workspace {
+    /// The layout cache's entries (`compute`, `lookup_layout`): what a lot that must not change the cache counts.
+    #[cfg(test)]
+    pub(crate) fn layout_entry_count(&self) -> usize {
+        self.layout_entries.len()
+    }
+
     /// Bytes each of its stores holds (a memory audit).
     #[cfg(test)]
     pub(crate) fn heap_report(&self) -> Vec<(&'static str, usize)> {
