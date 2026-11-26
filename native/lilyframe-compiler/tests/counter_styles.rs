@@ -41,7 +41,7 @@ fn markers(page: &CompiledPage) -> Vec<String> {
 
 #[test]
 fn a_lists_markers_are_its_counter_styles_representations() {
-    let cases: [(&str, i32, usize, &str); 10] = [
+    let cases: [(&str, i32, usize, &str); 25] = [
         ("etoiles", 1, 4, "*  |+  |#  |*  "),
         // Out of its symbols: the fallback's representation, inside this style's suffix (Edge 158: "4 d").
         ("etapes", 1, 4, "A |B |C |4 "),
@@ -53,6 +53,24 @@ fn a_lists_markers_are_its_counter_styles_representations() {
         ("sym", 1, 3, "*. |**. |***. "),
         ("chapitre", 3, 1, "Chap. III - "),
         ("cjk-decimal", 9, 2, "九、|一〇、"),
+        // The predefined styles of CSS Counter Styles 3 §6 (the browser's sheet, `ua.rs`), as Edge 158 writes them.
+        ("arabic-indic", 9, 3, "٩. |١٠. |١١. "),
+        ("arabic-indic", -3, 4, "-٣. |-٢. |-١. |٠. "),
+        ("persian", 10, 1, "۱۰. "),
+        ("devanagari", 12, 1, "१२. "),
+        ("thai", 7, 1, "๗. "),
+        // 15 and 16 are tet-vav and tet-zayin; past its range, decimal.
+        ("hebrew", 14, 3, "יד. |טו. |טז. "),
+        ("hebrew", 11000, 1, "11000. "),
+        ("georgian", 1, 2, "ა. |ბ. "),
+        ("armenian", 12, 1, "ԺԲ. "),
+        ("upper-armenian", 1, 1, "Ա. "),
+        ("lower-armenian", 12, 1, "ժբ. "),
+        ("hiragana", 1, 2, "あ、|い、"),
+        ("katakana-iroha", 3, 1, "ハ、"),
+        // Past its twelve symbols: its fallback, cjk-decimal, inside its own suffix.
+        ("cjk-earthly-branch", 12, 2, "亥、|一三、"),
+        ("cjk-heavenly-stem", 1, 1, "甲、"),
     ];
     for (style, start, count, expected) in cases {
         let items = "<li>x</li>".repeat(count);

@@ -52,6 +52,7 @@ function newest(dir) {
 
 // The shots: every page of every suite with Edge's references, at each of its scrolls.
 const pages = [];
+const wrongScheme = [], unknownScheme = [];
 for (const suite of config.suites) {
   for (const d of fs.readdirSync(suite.edge).filter((d) => d.startsWith('site-')).sort()) {
     const name = d.slice(5);
@@ -60,10 +61,26 @@ for (const suite of config.suites) {
     const refFile = path.join(suite.edge, d, 'edgegpu.json');
     if (!fs.existsSync(path.join(site, 'index.html')) || !fs.existsSync(refFile)) continue;
     const ref = JSON.parse(fs.readFileSync(refFile, 'utf8'));
+    // The hosts are captured in the light scheme: a reference shot in another one measures nothing (twelve pages of
+    // the corpus scored about 1 % against dark references, 2026-11-26). edgeref.mjs writes the scheme it shot in.
+    if (ref.colorScheme && ref.colorScheme !== 'light') wrongScheme.push(`${suite.name}/${name} (${ref.colorScheme})`);
+    else if (!ref.colorScheme) unknownScheme.push(`${suite.name}/${name}`);
     const scrolls = ref.scrolls || [0];
     const bundle = path.join(config.cache, `${suite.name}-${name}.lfb`);
     pages.push({ suite: suite.name, name, site, bundle, scrolls, edge: path.join(suite.edge, d), cs: path.join(suite.cs, d) });
   }
+}
+
+if (wrongScheme.length) {
+  console.error(`fast.mjs: ${wrongScheme.length} Edge reference(s) not shot in the light colour scheme: ${wrongScheme.join(', ')}.`);
+  console.error('Retake them with edgeref.mjs (it forces the light scheme); nothing measured.');
+  process.exit(2);
+}
+if (unknownScheme.length) {
+  const shown = unknownScheme.slice(0, 12).join(', ') + (unknownScheme.length > 12 ? `, … (${unknownScheme.length})` : '');
+  console.error(`WARNING: ${unknownScheme.length} Edge reference(s) do not say their colour scheme (taken before edgeref.mjs wrote it): ${shown}.`);
+  console.error('WARNING: their scores are not to be trusted until they are retaken; FIDELITY_STRICT_SCHEME=1 makes this an error.');
+  if (process.env.FIDELITY_STRICT_SCHEME === '1') process.exit(2);
 }
 
 // Bundles written again where the page or the writer changed, on every core at once.

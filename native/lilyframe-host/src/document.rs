@@ -1051,11 +1051,16 @@ impl Document {
             if !missing {
                 continue;
             }
-            if !key.0.is_empty()
-                && !self.fonts.faces.contains_key(&key.0)
-                && let Some(file) = lilyframe_compiler::site::face_file(&key.0)
+            // The face the glyphs are drawn in: a fallback run's leaf of an explicit line height is keyed "faceelement
+            // face" (`text_key`), whose file is its first part's. (Looked up whole, a fallback face first needed by a script's
+            // text with a line height of its own, VS Code's U+FF4D in its editor's font at 19 px, had no file: measured in
+            // the page's font, 0 px wide, and VS Code took its font reading for a failed one and made it again and again.)
+            let glyph_face = key.0.split_once('').map_or(key.0.as_str(), |(glyph, _)| glyph);
+            if !glyph_face.is_empty()
+                && !self.fonts.faces.contains_key(glyph_face)
+                && let Some(file) = lilyframe_compiler::site::face_file(glyph_face)
             {
-                self.fonts.faces.insert(key.0.clone(), file);
+                self.fonts.faces.insert(glyph_face.to_owned(), file);
             }
             let existed = self.by_size.contains_key(&key);
             if self.create_font(&key.0, f64::from_bits(key.1), chars.into_iter()).is_ok() && existed {

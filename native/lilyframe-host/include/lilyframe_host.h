@@ -6,6 +6,8 @@
  * scrolled as Chromium scrolls, its text selected and its fields edited, and drawn as a list of quads in CSS's painting
  * order. The host draws the quads (FrogEngine's `ui` shader: modes 2 rect, 3 ring, 0 image, 1 glyph) and hands its
  * engine calls in an `lfh_host` table. Everything is called on one thread. Statuses: LFH_OK and the others below.
+ * No panic of the Rust side crosses this ABI: a function that returns a status returns LFH_PANIC, the others what they
+ * return for a NULL view (0, NULL, *wake < 0), and the process goes on.
  *
  * ABI 2 (LILYFRAME_PLAN.md §2.3b, H4.1): the whole draw list, as FrogLight's renderer reads it: the layer marks below
  * (a layer's filter, blend mode and isolation in its LAYER_BEGIN's fields), the frame's matrices and filters, what the
