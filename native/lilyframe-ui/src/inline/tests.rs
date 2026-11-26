@@ -1302,6 +1302,21 @@ fn a_last_word_kerns_with_the_next_text_s_leading_space() {
     tree.add(0, Node::Text(" b", STYLE));
     let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     assert_eq!(collect.edges[1], (span, false, 8.0, 13.0));
+    // A space that ends the run, or comes before a forced break: it is not in the text that is shaped (Chromium's
+    // `RemoveTrailingCollapsibleSpaceIfExists`; Edge 158, WPT css-contain `contain-layout-018`), and the word keeps
+    // its whole advance.
+    for broken in [false, true] {
+        let mut tree = Tree::new();
+        let span = tree.add(0, Node::Inline);
+        tree.add(span, Node::Kerned("a"));
+        tree.add(0, Node::Kerned(" "));
+        if broken {
+            tree.add(0, Node::Break);
+            tree.add(0, Node::Kerned("A"));
+        }
+        let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!(collect.edges[1], (span, false, 8.0, 13.0), "before a break: {broken}");
+    }
 }
 
 /// The collapsible space at a text's end kerns with the next text's first character too, when that text goes on right
