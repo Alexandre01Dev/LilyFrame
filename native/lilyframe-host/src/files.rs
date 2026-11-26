@@ -71,6 +71,31 @@ pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Optio
     resolved_inside.then_some(full)
 }
 
+/// A site's folder as the root its files are confined to, whole (`full_path`): an absolute folder below a drive
+/// (`C:\\site`; elsewhere, below `/`). None for anything else: a relative folder (`.`, which `full_path` makes the
+/// drive's root: a bundle opened by its file name alone had the whole drive as its site, the host-live audit's R1), a
+/// folder without its drive (`\\site`), a drive alone or its root (`C:`, `C:\\`), a share or a device path.
+pub fn site_root(root: &str) -> Option<String> {
+    let r = root.trim();
+    if r.is_empty() || r.contains('\0') || r.starts_with("\\\\") || r.starts_with("//") {
+        return None;
+    }
+    let b = r.as_bytes();
+    let rooted = if cfg!(windows) {
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    } else {
+        b[0] == b'/' || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+    };
+    if !rooted {
+        return None;
+    }
+    let full = lilyframe_compiler::site::full_path(r);
+    // (A drive's root, or the root itself: no site.)
+    let below = full.trim_end_matches('\\');
+    let folder = below.rsplit_once('\\').map_or(below, |p| p.1);
+    (!folder.is_empty() && !folder.ends_with(':')).then_some(full)
+}
+
 /// Whether `page`, as a host names a site's page to open (`index.html`, `docs/a.html?x#y`), is a file of the site in
 /// `folder`: relative, without `..`, without a colon in a name (a drive, an alternate data stream), and inside the
 /// folder once links and junctions are resolved (`inside_site`). What `lfh_view_open_site` opens (the host-live audit's

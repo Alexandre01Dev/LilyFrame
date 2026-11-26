@@ -854,7 +854,11 @@ pub unsafe extern "C" fn lfh_view_open(abi: u32, path: *const c_char, out: *mut 
         let Some(path) = (unsafe { text(path) }) else { return LFH_INVALID_ARGUMENT };
         catch_unwind(AssertUnwindSafe(|| match crate::open(std::path::Path::new(path), None) {
             Ok(opened) => {
-                let inner = Inner::new(opened.view, ImageStore::new(opened.images), opened.viewport);
+                // An SVG its bundle names by its address is read from the bundle's own folder only (no site is named).
+                let mut images = ImageStore::new(opened.images);
+                let folder = std::path::absolute(path).ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()));
+                images.set_root(folder.as_deref());
+                let inner = Inner::new(opened.view, images, opened.viewport);
                 // SAFETY: checked non-null.
                 unsafe { out.write(boxed(inner)) };
                 LFH_OK
@@ -976,7 +980,9 @@ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOpt
                 _ => None,
             };
             let live = LiveScripts::new(world, dom, std::mem::take(&mut opened.scripts), opened.live.take(), grants);
-            let mut inner = Inner::new(view, ImageStore::new(std::mem::take(&mut opened.images)), (width, height));
+            let mut images = ImageStore::new(std::mem::take(&mut opened.images));
+            images.set_root(Some(folder));
+            let mut inner = Inner::new(view, images, (width, height));
             inner.live = Some(live);
             inner.root = Some(folder.to_owned());
             inner.capabilities_refused = refused;

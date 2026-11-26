@@ -1197,6 +1197,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
     view.frame_site = frame_site(args.site.as_deref(), &page_file, bundle, &opened.meta);
+    // (An SVG the bundle names by its address: read from that folder only.)
+    host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
     view.motion_virtual_clock = capture.is_some();
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own), with
@@ -2264,19 +2266,23 @@ fn frame_site(
     bundle: &str,
     meta: &std::collections::HashMap<String, String>,
 ) -> Option<lilyframe_host::frames::FrameSite> {
-    let of = |root: &str, page: &str| {
-        let file = std::path::Path::new(root).join(page);
-        let directory = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string());
-        lilyframe_host::frames::FrameSite { root: root.to_string(), directory }
+    // A whole folder, never a relative one: `.` is the drive's root to the host's paths, and a bundle opened by its file
+    // name alone had the whole drive as its site (the host-live audit's R1). Made absolute without following links (a site
+    // reached through a junction keeps the name its pages were compiled under); a drive's root is no site.
+    let whole = |folder: &std::path::Path| -> Option<String> {
+        let folder = if folder.as_os_str().is_empty() { std::path::Path::new(".") } else { folder };
+        lilyframe_host::files::site_root(&std::path::absolute(folder).ok()?.to_string_lossy())
     };
     if let Some(site) = site {
-        return Some(of(site, page));
+        let root = whole(std::path::Path::new(site))?;
+        let file = std::path::Path::new(&root).join(page);
+        let directory = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.clone());
+        return Some(lilyframe_host::frames::FrameSite { root, directory });
     }
     if let Some(root) = meta.get("site") {
         eprintln!("froglight: the bundle names its site {root}: not taken (its iframes read from the bundle's folder; --site <folder> shows the site)");
     }
-    let folder = std::path::Path::new(bundle).parent()?.to_string_lossy().into_owned();
-    let folder = if folder.is_empty() { ".".to_string() } else { folder };
+    let folder = whole(std::path::Path::new(bundle).parent()?)?;
     Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder })
 }
 
@@ -2333,7 +2339,33 @@ mod tests {
         }
         // --site, the host's word, is the site.
         let meta = std::collections::HashMap::from([("site".to_string(), r"\\attacker.example\share".to_string())]);
-        assert_eq!(super::frame_site(Some("C:/sites/app"), "index.html", &bundle.to_string_lossy(), &meta).unwrap().root, "C:/sites/app");
+        // (Whole, in the form the host's paths take.)
+        assert_eq!(super::frame_site(Some("C:/sites/app"), "index.html", &bundle.to_string_lossy(), &meta).unwrap().root, r"C:\sites\app");
+    }
+
+    /// R1 (the host-live audit's check, 2026-11-25): a bundle named by its file name alone has the folder the program
+    /// runs in as its site, whole (`.` was the drive's root to the host's paths: its iframes read any file of the
+    /// drive); a relative --site likewise; a drive's root is no site.
+    #[test]
+    fn a_site_is_a_whole_folder_never_a_relative_one() {
+        const SEP: char = '\\';
+        let none = std::collections::HashMap::new();
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let here = here.strip_prefix(r"\\?\").unwrap_or(&here).trim_end_matches(SEP).to_string();
+        for bundle in ["page.lfb", "./page.lfb", r".\page.lfb"] {
+            let site = super::frame_site(None, "index.html", bundle, &none).expect(bundle);
+            assert_eq!((site.root.trim_end_matches(SEP), site.directory.trim_end_matches(SEP)), (here.as_str(), here.as_str()), "{bundle}");
+            assert!(lilyframe_host::files::site_root(&site.root).is_some());
+        }
+        let below = super::frame_site(Some("pages"), "docs/a.html", "page.lfb", &none).unwrap();
+        assert_eq!(below.root, format!("{here}{SEP}pages"));
+        assert_eq!(below.directory.replace('/', r"\"), format!("{here}{SEP}pages{SEP}docs"));
+        // A drive's root, as a bundle's folder or as --site: no site at all (nothing is read for its iframes).
+        let drive = &here[..2];
+        assert!(super::frame_site(None, "index.html", &format!("{drive}{SEP}page.lfb"), &none).is_none());
+        for site in [format!("{drive}{SEP}"), format!("{drive}/"), SEP.to_string(), "/".to_string()] {
+            assert!(super::frame_site(Some(&site), "index.html", "page.lfb", &none).is_none(), "{site}");
+        }
     }
 
     #[test]
