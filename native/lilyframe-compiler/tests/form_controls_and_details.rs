@@ -119,3 +119,32 @@ fn a_toggle_with_appearance_none_is_the_pages_box() {
     let nr = node(&p, "nativeradio");
     assert!(!nr.page_look && nr.control == Control::Radio && nr.checked);
 }
+
+/// An svg's width and height attributes are lengths with their units (SVG 2, presentation attributes): Bootstrap's
+/// icons, `<svg width="1em" height="1em">`, were 1 px wide (read as an HTML dimension, the unit dropped).
+#[test]
+fn an_svgs_size_attributes_keep_their_units() {
+    let p = page(
+        "small { font-size: 20px }",
+        "<small><svg id=em width=1em height=1em viewBox='0 0 16 16'><rect width=16 height=16 /></svg></small>\
+         <svg id=px width=24 height=12 viewBox='0 0 16 16'><rect width=16 height=16 /></svg>\
+         <svg id=pt width=12pt height=1.5em viewBox='0 0 16 16'><rect width=16 height=16 /></svg>\
+         <svg id=bad width=1furlong height=-3 viewBox='0 0 16 16'><rect width=16 height=16 /></svg>",
+    );
+    let size = |id: &str| (node(&p, id).style.width.value, node(&p, id).style.height.value);
+    assert_eq!(size("em"), (20.0, 20.0), "1em of a 20 px font");
+    assert_eq!(size("px"), (24.0, 12.0), "bare numbers are pixels");
+    assert_eq!(size("pt"), (16.0, 24.0), "12pt, and 1.5em of the page's 16 px");
+    // A unit that is none, a negative size: no hint, the svg sized by its view box as one with no attribute.
+    let none = page("", "<svg id=none viewBox='0 0 16 16'><rect width=16 height=16 /></svg>");
+    assert_eq!(node(&p, "bad").style.width, node(&none, "none").style.width);
+    assert_eq!(node(&p, "bad").style.height, node(&none, "none").style.height);
+    // Text after the unit, a number no double holds, a unit alone, zero: no hint either.
+    for value in ["1em;color:red", "1e400", "em", "0", "1px1px"] {
+        let q = page("", &format!("<svg id=q width='{value}' viewBox='0 0 16 16'><rect width=16 height=16 /></svg>"));
+        assert_eq!(node(&q, "q").style.width, node(&none, "none").style.width, "{value:?}");
+    }
+    // Upper case, a percentage.
+    let r = page("", "<div style='width: 200px'><svg id=r width=2.5REM height=50% viewBox='0 0 16 16'><rect width=16 height=16 /></svg></div>");
+    assert_eq!(node(&r, "r").style.width.value, 40.0);
+}
