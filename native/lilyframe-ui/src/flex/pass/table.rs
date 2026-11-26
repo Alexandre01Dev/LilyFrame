@@ -2293,21 +2293,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (top, bottom): (f64, f64),
     ) -> Result<u32, PassError> {
         self.note_computed(child);
-        // A column past the table's (one an automatic table dropped) is empty, at its first column's left (Edge 158,
-        // WPT css-tables `col-definite-size-001`: no geometry, as Blink gives none, `ColumnGeometriesBuilder`).
+        // A column past the table's (one an automatic table dropped) is empty, where its parent starts: its column
+        // group, or the table when the whole group is past it (Edge 158, WPT css-tables `col-definite-size-001` and
+        // CSS2 `separated-border-model-006`: no geometry, as Blink gives none, `ColumnGeometriesBuilder`).
         let bounds = |pass: &Self, first: usize, span: usize| {
             let end = (first + span).min(grid.columns + grid.column_count);
             if first >= end {
-                let left = pass.ws.table_columns.get(grid.columns).filter(|_| grid.column_count > 0).map_or(0.0, |column| column.x);
-                return (left, 0.0);
+                return None;
             }
             let left = pass.ws.table_columns[first].x;
             let last = &pass.ws.table_columns[end - 1];
-            (left, last.x + last.width - left)
+            Some((left, last.x + last.width - left))
         };
         // A column box as wide as nothing is as high as nothing (Edge 158: columns 0 wide over no cell).
         let tall = |width: f64| if width > 0.0 { (bottom - top).max(0.0) } else { 0.0 };
-        let (left, width) = bounds(self, first, span);
+        let own = bounds(self, first, span);
+        let (left, width) = own.unwrap_or((0.0, 0.0));
         let (child_base, child_count) = self.push_children(child)?;
         let base = self.ws.results.len();
         for _ in 0..child_count {
@@ -2322,7 +2323,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     continue;
                 }
                 let inner_span = inner_style.table.column_span.max(1) as usize;
-                let (inner_left, inner_width) = bounds(self, column, inner_span);
+                let (inner_left, inner_width) = bounds(self, column, inner_span).unwrap_or((left, 0.0));
                 self.note_computed(inner);
                 let record = self.new_box(
                     inner,
@@ -2354,6 +2355,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
+        let top = if own.is_some() { top } else { 0.0 };
         self.place(record, left, top, Edges::default(), None, None)
     }
 }

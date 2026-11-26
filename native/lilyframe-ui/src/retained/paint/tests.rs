@@ -14661,3 +14661,28 @@ fn a_collapsing_table_s_content_box_sizes_count_its_collapsed_border() {
         assert_eq!((at(table).2, at(table).3), (side, side), "{sizing:?}");
     }
 }
+
+/// wpt-tableaux, widths (WPT CSS2 `separated-border-model-006`; Blink gives a column past the table's no geometry):
+/// a column group whose columns are all past an automatic table's cells is empty at the table's corner, its columns
+/// with it, not at the first column's.
+#[test]
+fn a_column_group_past_the_cells_is_at_the_table_s_corner() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 900.0);
+    let block = tables.part(0, Display::Block);
+    let table = tables.table(block, 25.0);
+    let first = tables.part(table, Display::TableColumnGroup);
+    tables.part(first, Display::TableColumn);
+    tables.part(first, Display::TableColumn);
+    let second = tables.part(table, Display::TableColumnGroup);
+    let dropped = [tables.part(second, Display::TableColumn), tables.part(second, Display::TableColumn)];
+    let row = tables.part(table, Display::TableRow);
+    tables.cell(row, "a", 0, 0);
+    tables.cell(row, "b", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(first), (25.0, 25.0, 8.0 + 25.0 + 8.0, 18.0));
+    for part in [second, dropped[0], dropped[1]] {
+        assert_eq!(at(part), (0.0, 0.0, 0.0, 0.0));
+    }
+}
