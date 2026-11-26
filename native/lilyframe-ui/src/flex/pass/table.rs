@@ -852,6 +852,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let parent = self.source_of(parent);
         let style = Style {
             display: Display::TableCell,
+            // An anonymous box is not positioned: no containing block of the absolute boxes it holds (Edge 158, WPT
+            // CSS2 `tables-001`: an absolute box in a row of no cell is placed in the table that is positioned).
+            position: Position::Static,
             border: border.unwrap_or_default(),
             writing_mode: original.writing_mode,
             text_direction: original.text_direction,
@@ -967,6 +970,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let original = self.style(node);
         let style = Style {
             display: Display::Table,
+            position: Position::Static,
             writing_mode: original.writing_mode,
             text_direction: original.text_direction,
             table: TableStyle {
@@ -1587,6 +1591,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // Its captions are outside both: its border box is at least as wide as they are.
             let style = self.style(node);
             let style_extra = extra_of(&style, true, cb_width);
+            // A table without columns is measured with its spacing on both sides, though it is laid out without (as
+            // Blink: `ComputeUndistributableTableSpace` counts two spaces for no column and `ComputeMinMaxSizes` takes
+            // them, `table_layout_algorithm.cc` @158.0.8127.100, BSD; Edge 158, WPT CSS2 `table-anonymous-objects-021`:
+            // an empty `display: table` box with a spacing of 2 makes its cell's column 4 wide and is itself 0 wide).
+            let value = if grid.column_count == 0 && grid.collapsed.is_none() {
+                value + 2.0 * style.table.spacing_x
+            } else {
+                value
+            };
             let value = match grid.collapsed {
                 Some(border) => value + border.horizontal() - style_extra,
                 None => value,
@@ -1820,6 +1833,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             let extra = cell_style.border.vertical() + cell_padding.vertical();
             let own = dimension(own_height, None, extra, &cell_style).unwrap_or(0.0);
+            // A cell that holds no box takes no part in its row's baseline (as Blink:
+            // `RowBaselineTabulator::ProcessCell`, `table_layout_utils.cc` @158.0.8127.100, BSD; Edge 158, WPT CSS2
+            // `empty-cells-applies-to-014`: an empty cell 26 high beside a line of text makes a row 26 high, not 35).
+            let aligned = entry.align == CellAlign::Baseline && self.cell_boxes(entry.node)?.0;
             let entry = &mut self.ws.table_cells[cell];
             entry.height = laid.height.max(own);
             entry.content = laid.height;
@@ -1831,7 +1848,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // @158.0.8127.100; Edge 158, WPT CSS2 `table-valign-001`: a cell 100 high beside a taller glyph keeps
             // its row 100 high).
             let (height, rows) = (entry.height, entry.rows);
-            let aligned = entry.align == CellAlign::Baseline && laid.child_count > 0;
             let row = &mut self.ws.table_rows[entry.row as usize];
             if aligned {
                 row.ascent = row.ascent.max(baseline);
@@ -1924,7 +1940,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         // The table's own height (its border box's, and its limits) is its grid's, without the captions.
-        let content = rows_height + spacing_rows;
+        // In a table without rows, a row group is as high as its own height, with no spacing around it (as Blink:
+        // `ComputeSectionMinimumRowBlockSizes`, `table_layout_utils.cc` @158.0.8127.100, BSD; Edge 158, WPT CSS2
+        // `empty-cells-applies-to-008`: a `display: table-row-group` box 1em high and nothing else is a table 16 high).
+        let mut empty_groups = 0.0;
+        if row_count == 0 {
+            for group in grid.groups..grid.groups + grid.group_count {
+                empty_groups += self.empty_group_height(self.ws.table_groups[group].node);
+            }
+        }
+        let content = rows_height + spacing_rows + empty_groups;
         // A table taller than its content gives its row groups the rest, and they their rows (`distribute_groups`).
         // A height is a minimum: the grid box is never shorter than its content (CSS 2.1 §17.5.3). One the parent
         // gave (a flex item's, stretched or flexed) is the wrapper's: the grid box has it less the captions.
@@ -1955,13 +1980,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         let used_height = top_captions + box_height + bottom_captions;
         let grid_top = top_captions + border.top + padding.top;
-        let mut y = grid_top + spacing_y;
+        // A grid without columns places its rows without spacing, across the table's content box; their heights were
+        // dealt with it (as Blink: `TableLayoutAlgorithm::Layout`, `table_layout_algorithm.cc` @158.0.8127.100, BSD,
+        // generates the fragment of an empty grid with no border spacing; Edge 158, WPT css-tables
+        // `tentative/table-rows-with-zero-columns`).
+        let no_columns = column_count == 0;
+        let (place_x, place_y) = if no_columns { (0.0, 0.0) } else { (spacing_x, spacing_y) };
+        let mut y = grid_top + place_y;
         for row in grid.rows..grid.rows + row_count {
             self.ws.table_rows[row].y = y;
-            y += self.ws.table_rows[row].height + spacing_y;
+            y += self.ws.table_rows[row].height + place_y;
         }
         let rows_bottom = if row_count > 0 {
-            y - spacing_y
+            y - place_y
         } else {
             grid_top
         };
@@ -1970,13 +2001,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for _ in 0..child_count {
             push(&mut self.ws.results, NONE)?;
         }
-        let row_left = content_left + spacing_x;
-        let row_width = (grid_width - 2.0 * spacing_x).max(0.0);
+        let row_left = content_left + place_x;
+        let row_width = if no_columns {
+            inner_width
+        } else {
+            (grid_width - 2.0 * spacing_x).max(0.0)
+        };
         let rows_top = if row_count > 0 {
-            grid_top + spacing_y
+            grid_top + place_y
         } else {
             grid_top
         };
+        let mut empty_top = grid_top;
         let (mut caption_top, mut caption_bottom) = (0.0, top_captions + box_height);
         let mut column_cursor = grid.columns;
         let mut first_baseline: Option<f64> = None;
@@ -2038,14 +2074,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     match (grid.groups..grid.groups + grid.group_count)
                         .find(|&group| self.ws.table_groups[group].node == child)
                     {
-                        Some(group) => self.group_record(
-                            group,
-                            depth,
-                            grid,
-                            (row_left, row_width),
-                            (inner_width, spacing_x),
-                            specified_height(&style),
-                        )?,
+                        Some(group) => {
+                            let record = self.group_record(
+                                group,
+                                depth,
+                                grid,
+                                (row_left, row_width),
+                                (inner_width, spacing_x),
+                                specified_height(&style),
+                            )?;
+                            // In a table without rows, at its own height under the groups before it.
+                            if row_count == 0 {
+                                let own = self.empty_group_height(child);
+                                let placed = &mut self.ws.records[record as usize];
+                                placed.y += empty_top;
+                                placed.height = own;
+                                empty_top += own;
+                            }
+                            record
+                        }
                         None => NONE,
                     }
                 }
@@ -2087,7 +2134,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             self.ws.results[result_base + index] = placed;
         }
-        // The table's baseline is its first row's.
+        // The table's baseline is its first row's: its cells' common baseline; without one, the content edge's bottom
+        // of the cell that ends lowest; the top of a row without cells (as Blink:
+        // `RowBaselineTabulator::ComputeBaseline`, `table_layout_utils.cc` @158.0.8127.100, BSD; Edge 158, WPT CSS2
+        // `border-collapse-applies-to-007`: an inline table of two empty cells 100 high sits on its line's baseline).
         if row_count > 0 {
             let first = self.ws.table_rows[grid.rows];
             first_baseline = Some(first.y + first.baseline());
@@ -2533,6 +2583,36 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
         Ok(record)
+    }
+
+    /// The height of a row group without rows: its own (a length), 0 without one or for no group (`NONE`).
+    fn empty_group_height(&self, group: u32) -> f64 {
+        if group == NONE {
+            return 0.0;
+        }
+        let style = self.style(group);
+        dimension(style.height, None, 0.0, &style).unwrap_or(0.0).max(0.0)
+    }
+
+    /// Whether the cell `cell` holds a box, and one in flow: a child that is shown and is no collapsible white space
+    /// (Blink's `HasDescendantsForTablePart`, `physical_box_fragment.h` @158.0.8127.100, BSD), and one of those that is
+    /// not absolutely positioned.
+    fn cell_boxes(&mut self, cell: u32) -> Result<(bool, bool), PassError> {
+        let (child_base, child_count) = self.push_children(cell)?;
+        let (mut any, mut in_flow) = (false, false);
+        for &child in &self.ws.children[child_base..child_base + child_count] {
+            let style = self.own_style(child);
+            if style.display == Display::None || (child & VARIANT == 0 && self.blank(child)) {
+                continue;
+            }
+            any = true;
+            if !style.position.out_of_flow() {
+                in_flow = true;
+                break;
+            }
+        }
+        self.ws.children.truncate(child_base);
+        Ok((any, in_flow))
     }
 
     /// The cell that is its parent's `index`-th child in an anonymous row among `rows` (a table's or a group's cells

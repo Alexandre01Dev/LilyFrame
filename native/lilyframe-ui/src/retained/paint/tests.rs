@@ -2538,6 +2538,134 @@ fn rect_in(document: &UiDocument, ids: &[NodeId], index: usize) -> (f64, f64, f6
     (rect.x, rect.y, rect.width, rect.height)
 }
 
+/// The style of the node inserted at `index`.
+fn table_style(tables: &mut Tables, index: usize) -> &mut flex::Style {
+    match &mut tables.operations[index] {
+        Mutation::Insert { style, .. } => &mut style.layout,
+        _ => unreachable!(),
+    }
+}
+
+/// A cell that holds no box takes no part in its row's baseline: an empty cell 26 high beside a line of text makes a
+/// row 26 high (not the text's ascent above the empty cell's 26).
+#[test]
+fn an_empty_cell_does_not_set_its_rows_baseline() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let empty = tables.part(row, Display::TableCell);
+    table_style(&mut tables, empty).height = Length::Points(26.0);
+    let ab = tables.cell(row, "ab", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(row), (0.0, 0.0, 16.0, 26.0));
+    assert_eq!(at(empty), (0.0, 0.0, 0.0, 26.0));
+    assert_eq!(at(ab), (0.0, 0.0, 16.0, 26.0));
+}
+
+/// A table's baseline is its first row's, the top of a row without cells: in a cell beside a line of text, a table of
+/// one empty row 16 high hangs from the text's baseline.
+#[test]
+fn a_table_of_an_empty_row_has_its_top_as_baseline() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let holder = tables.part(row, Display::TableCell);
+    let inner = tables.table(holder, 0.0);
+    let empty = tables.part(inner, Display::TableRow);
+    table_style(&mut tables, empty).height = Length::Points(16.0);
+    let ab = tables.cell(row, "ab", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // The text's line at the row's top; the inner table from its baseline down to the row's bottom.
+    assert_eq!(at(ab + 1).1, 0.0);
+    assert!(at(inner).1 > 0.0 && at(inner).1 < 18.0);
+    assert_eq!(at(inner).3, 16.0);
+    assert_eq!(at(inner).1 + 16.0, at(row).3);
+}
+
+/// A grid without columns places its rows without spacing, across the table's content box, at the heights the spacing
+/// left them; a row group without rows is as high as its own height.
+#[test]
+fn rows_and_groups_of_a_grid_without_columns() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 10.0);
+    table_style(&mut tables, table).width = Length::Points(60.0);
+    table_style(&mut tables, table).height = Length::Points(60.0);
+    let first = tables.part(table, Display::TableRow);
+    let second = tables.part(table, Display::TableRow);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 60.0, 60.0));
+    assert_eq!(at(first), (0.0, 0.0, 60.0, 15.0));
+    assert_eq!(at(second), (0.0, 15.0, 60.0, 15.0));
+
+    let mut groups = Tables::new(font, 400.0);
+    let table = groups.table(0, 2.0);
+    let group = groups.part(table, Display::TableRowGroup);
+    table_style(&mut groups, group).height = Length::Points(16.0);
+    let (document, ids) = table_rects(&groups);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 0.0, 16.0));
+    assert_eq!(at(group), (0.0, 0.0, 0.0, 16.0));
+}
+
+/// A table without columns is measured with its spacing on both sides and laid out without: an empty table with a
+/// spacing of 2 makes its cell 4 wide and is 0 wide itself.
+#[test]
+fn an_empty_table_is_measured_with_its_spacing() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let cell = tables.part(row, Display::TableCell);
+    let inner = tables.table(cell, 2.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(cell), (0.0, 0.0, 4.0, 0.0));
+    assert_eq!(at(inner), (0.0, 0.0, 0.0, 0.0));
+}
+
+/// An absolute box directly in a row is in an anonymous cell, which is no containing block: its insets are from the
+/// positioned table's padding box, and without insets it stays at its anonymous cell's place, whatever the row's
+/// baseline.
+#[test]
+fn an_absolute_box_in_a_row_is_placed_in_the_positioned_table() {
+    use crate::flex::Position;
+    let (_, font) = document();
+    let absolute = |tables: &mut Tables, row: usize| {
+        let mut style = sized(10.0, 10.0);
+        style.layout.position = Position::Absolute;
+        tables.add(row, style)
+    };
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 16.0);
+    let row = tables.part(table, Display::TableRow);
+    table_style(&mut tables, row).position = Position::Static;
+    let boxed = absolute(&mut tables, row);
+    table_style(&mut tables, boxed).inset.left = Length::Points(32.0);
+    table_style(&mut tables, boxed).inset.top = Length::Points(64.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(boxed), (32.0, 64.0, 10.0, 10.0));
+
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    table_style(&mut tables, row).position = Position::Static;
+    let ab = tables.cell(row, "ab", 0, 0);
+    let boxed = absolute(&mut tables, row);
+    let cd = tables.cell(row, "cd", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(ab), (0.0, 0.0, 16.0, 18.0));
+    assert_eq!(at(boxed), (16.0, 0.0, 10.0, 10.0));
+    assert_eq!(at(cd), (16.0, 0.0, 16.0, 18.0));
+}
+
 /// A 2 x 2 table with a spacing of 2: as wide as its content (its columns' max-content, 16 and 32, and three
 /// spacings), its rows as tall as their text, the row group and rows over the columns, the cells in their slots.
 #[test]
