@@ -59,7 +59,11 @@ impl FontFiles {
         let file = self.file_of(face).to_owned();
         let font = self.loaded.entry(file.clone()).or_insert_with(|| TrueType::load(&file).map(std::rc::Rc::new)).clone();
         if font.is_none() && !face.is_empty() && file != self.default_file {
-            eprintln!("froglight: the font file of '{face}' ({file}) cannot be read; its texts are set in the page's font");
+            eprintln!(
+                "froglight: the font file of '{}' ({}) cannot be read; its texts are set in the page's font",
+                crate::files::printable(face),
+                crate::files::printable(&file)
+            );
             self.faces.insert(face.to_string(), String::new());
             return self.metrics(face);
         }

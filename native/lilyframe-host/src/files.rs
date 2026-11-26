@@ -71,6 +71,59 @@ pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Optio
     resolved_inside.then_some(full)
 }
 
+/// Whether a font file a bundle names (`C:\Windows\Fonts\cambria.ttc#0`; elsewhere `/System/Library/Fonts/x.ttc#0`) may
+/// be read on this machine: an absolute path on a local disk, closed by default. On Windows only a drive letter, a
+/// colon and a separator, then no other colon (an alternate stream), on a drive the system says is a fixed, removable,
+/// optical or RAM disk (a network drive mapped to a letter is a share: `GetDriveTypeW`, which reads the local table of
+/// drives and contacts no server). Elsewhere one `/` first, not two. Refused: a share (`\\server\share`, `//server`),
+/// the NT and device prefixes in every spelling (`\??\`, `\\?\`, `\\.\`, `\??\UNC\`, with `/` or `\`), a relative or
+/// drive-relative path (`fonts\x.ttf`, `C:x.ttf`), a NUL, a `..` part, an empty name. The audit of cambria-collection's
+/// B4: the filter refused only what began with `//`, and `\??\C:\Windows\win.ini` was read by `std::fs::read`; a
+/// `\??\UNC\server\share\x.ttf` from a bundle reached the network, as N1 of the video's counter-check meant to prevent.
+pub fn local_font_file(name: &str) -> bool {
+    // (Its face's index, "#0", is no part of the file.)
+    let path = name.rsplit_once('#').filter(|(_, i)| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())).map_or(name, |(p, _)| p);
+    if path.is_empty() || path.contains('\0') || path.split(['\\', '/']).any(|part| part == "..") {
+        return false;
+    }
+    let b = path.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') && !path[2..].contains(':');
+    if cfg!(windows) {
+        drive && local_drive(b[0])
+    } else {
+        b[0] == b'/' && b.get(1) != Some(&b'/') && !path.contains('\\')
+    }
+}
+
+/// Whether a drive letter is a local disk (fixed, removable, optical, RAM), as the system's table of drives says.
+#[cfg(windows)]
+fn local_drive(letter: u8) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let root = [u16::from(letter.to_ascii_uppercase()), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: a NUL-terminated root name, read for the call only.
+    // (2 removable, 3 fixed, 5 optical, 6 RAM; 0 unknown, 1 no such root, 4 remote: refused.)
+    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6)
+}
+
+#[cfg(not(windows))]
+fn local_drive(_: u8) -> bool {
+    false
+}
+
+/// A name a page or a bundle gave, as said on the host's stderr: its control characters (a line break that would forge
+/// a line, a terminal's escape sequence) escaped, and no longer than 300 characters. The audit of cambria-collection's
+/// B2: a face named `a.ttc#1`, a line break, `ESC[2J` and a forged line came out as they were.
+pub fn printable(name: &str) -> String {
+    let mut out: String = name.chars().take(300).flat_map(|c| if c.is_control() { c.escape_debug().collect::<Vec<_>>() } else { vec![c] }).collect();
+    if name.chars().nth(300).is_some() {
+        out.push('…');
+    }
+    out
+}
+
 /// A site's folder as the root its files are confined to, whole (`full_path`): an absolute folder below a drive
 /// (`C:\\site`; elsewhere, below `/`). None for anything else: a relative folder (`.`, which `full_path` makes the
 /// drive's root: a bundle opened by its file name alone had the whole drive as its site, the host-live audit's R1), a
