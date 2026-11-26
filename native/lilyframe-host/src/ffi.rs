@@ -1331,6 +1331,13 @@ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOpt
         if !folder_path.is_absolute() || page.is_empty() || page.contains('\0') {
             return LFH_INVALID_ARGUMENT;
         }
+        // A share or a device path, by its text alone, before anything asks the file system (the check of main after the
+        // merge of 26/11, S-1: `is_dir` of `\\192.0.2.1\share` contacted the server, SMB and maybe NTLM, and answered
+        // after 21 s). `local_folder` is the rule lfh_view_set_site has: a drive letter's folder, no other colon.
+        // (And a drive mapped to a share: the system's table of drives says so without contacting it.)
+        if !local_folder(folder) || cfg!(windows) && !crate::files::local_drive(folder.as_bytes()[0]) {
+            return LFH_INVALID_ARGUMENT;
+        }
         // A folder that is not there: the site cannot be opened (LFH_OPEN_FAILED, as the header says), asked before the
         // page's rule, which judges no page of a folder it cannot resolve (within_root since within-root-unc's R5: a
         // root that cannot be resolved holds nothing) and would call it a bad argument.
