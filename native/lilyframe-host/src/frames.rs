@@ -158,11 +158,21 @@ impl View {
         list.push_clip(content);
         // Its dashes come out of this page's frame budget, half of what is left at most: a frame cannot make all of its
         // page's dashed and dotted sides solid (the short check of N2), and its own frames have half of its half.
+        // Its masks (rounded clips, a translucent box's shadow's corners) likewise: a frame of a thousand rounded cards
+        // leaves its page's own rounded boxes masks of their own.
         let left = list.dash_budget;
         let lent = left / 2;
         list.dash_budget = lent;
+        let masks_left = list.mask_budget;
+        let masks_lent = masks_left / 2;
+        list.mask_budget = masks_lent;
+        // And what it may measure of dashed corners.
+        let corners_left = list.corner_budget;
+        list.corner_budget = corners_left / 2;
         let drawn = view.frame(host, list, content, scale);
         list.dash_budget = left - (lent - list.dash_budget.min(lent));
+        list.mask_budget = masks_left - (masks_lent - list.mask_budget.min(masks_lent));
+        list.corner_budget = corners_left - (corners_left / 2 - list.corner_budget.min(corners_left / 2));
         list.pop_clip();
         match drawn {
             Err(e) => {

@@ -9,7 +9,7 @@
 //! premultiplied at its alpha (blend mode 4); when none overlaps another its alpha is folded into its items (the same
 //! picture); an empty or invisible one is not drawn. Without render targets every layer folds.
 
-use lilyframe_host::draw::{ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect};
+use lilyframe_host::draw::{ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
 
 use crate::engine::{Engine, VertexAttribute, c};
 
@@ -414,6 +414,15 @@ impl Renderer {
                     }
                 }
             }
+            // A mask layer whose masked part draws nothing (what it holds skipped or out of the surface): nothing at all, its
+            // mask included. Its mask's coverage, never multiplied, would be drawn as white over what lies under it (a
+            // rounded clip's mask opened for a layer whose content is out of the window).
+            if let Some(m) = layers[l].mask_at
+                && !masked_part_draws(items, &bounds, &layers, &layer_at, m + 1, end)
+            {
+                layers[l].mode = LayerMode::Skip;
+                continue;
+            }
             if drawn == 0 {
                 layers[l].mode = LayerMode::Skip;
                 continue;
@@ -694,11 +703,14 @@ impl Renderer {
         // items, or not at all).
         let (layers, layer_at, root) =
             if list.has_layers { self.plan_layers(e, list, count, scale, fb_w, fb_h) } else { (Vec::new(), Vec::new(), None) };
-        // The instances: a turned image is nine quads, a layer drawn into a target one (its composite), its marks none.
-        let mut instances = count;
+        // The instances: a turned image is nine quads, a layer drawn into a target one (its composite), its marks none; a
+        // large ring (a shape's border) four bands.
+        let banded: usize = items.iter().filter(|i| i.kind == ItemKind::Shape).map(|i| shape_bands(i, list, scale).len() - 1).sum();
+        let mut instances = count + banded;
         if !layers.is_empty() || !list.matrices.is_empty() {
             // The root's composite.
             instances = usize::from(root.is_some())
+                + banded
                 + items
                     .iter()
                     .enumerate()
@@ -894,8 +906,15 @@ impl Renderer {
             } else {
                 item
             };
-            let needs_texture = item.texture != 0;
-            let texture_break = needs_texture && texture != 0 && item.texture != texture;
+            // (A shape's `texture` names its corners in the list's shapes, not a texture: a cut shape's texture is its
+            // shape's `image`.)
+            let item_texture = if item.kind == ItemKind::Shape {
+                (item.texture as usize).checked_sub(1).and_then(|s| list.shapes.get(s)).map_or(0, |s| s.image)
+            } else {
+                item.texture
+            };
+            let needs_texture = item_texture != 0;
+            let texture_break = needs_texture && texture != 0 && item_texture != texture;
             let clip_break = item.clip != clip && clip != i32::MIN;
             // Drawn through another matrix: another projection, another run.
             let matrix_break = item.matrix != matrix;
@@ -908,9 +927,21 @@ impl Renderer {
                 clip = item.clip;
             }
             if needs_texture {
-                texture = item.texture;
+                texture = item_texture;
             }
             matrix = item.matrix;
+            if item.kind == ItemKind::Shape {
+                // A rectangle with corners of its own (UI shader mode 11): one instance, its radii and widths from the
+                // list's shapes.
+                if let Some(shape) = (item.texture as usize).checked_sub(1).and_then(|s| list.shapes.get(s)) {
+                    for band in shape_bands(item, list, scale).as_slice() {
+                        write_shape(&mut self.vertices, item, shape, scale, *band);
+                        cursor += 1;
+                        run += 1;
+                    }
+                }
+                continue;
+            }
             if feathers(item) {
                 // Its edges cross pixels at an angle: the outer ring fades over one device pixel (half a pixel each side of
                 // the edge, in the quad's own space: the matrix's scale taken out), as a browser antialiases them.
@@ -1184,6 +1215,27 @@ const COMPOSITE_MODE: f32 = 6.0;
 /// (red's, green's), then blue's weights in the shape (its mode last), blue's offset and the alpha in misc (FrogUI's
 /// UIRenderer.WriteComposite).
 const FILTERED_COMPOSITE_MODE: f32 = 7.0;
+
+/// Whether items `from`..`to` (a mask layer's masked part) draw anything: an item with bounds on the surface, not inside a
+/// layer that is skipped (the layers inside are planned already).
+fn masked_part_draws(items: &[Item], bounds: &[Rect], layers: &[Layer], layer_at: &[i32], from: usize, to: usize) -> bool {
+    let mut i = from;
+    while i < to {
+        let item = &items[i];
+        if item.kind == ItemKind::LayerBegin
+            && let Some(layer) = usize::try_from(layer_at[i]).ok().and_then(|l| layers.get(l))
+            && layer.mode == LayerMode::Skip
+        {
+            i = layer.end.map_or(to, |end| end + 1);
+            continue;
+        }
+        if !item.kind.is_layer_mark() && item.kind != ItemKind::Backdrop && bounds[i].w > 0.0 && bounds[i].h > 0.0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 
 /// A layer's picture as one textured quad at its bounds: its target's top-left part (the target is written bottom-up, so
 /// V goes down from 1), its colour the alpha on all four channels (premultiplied), in shader mode 6; a filtered one's in
@@ -1563,6 +1615,7 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32, table: u32) {
         ItemKind::Glyph => 1.0,
         ItemKind::Rect => 2.0,
         ItemKind::Ring => 3.0,
+        ItemKind::Shape => 11.0,
         ItemKind::LayerBegin | ItemKind::LayerEnd | ItemKind::LayerMask | ItemKind::Backdrop => 0.0,
     };
     let sdf = mode >= 2.0;
@@ -1591,6 +1644,112 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32, table: u32) {
         x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, lo, hi, lo, hi, lo, hi, half_w, half_h, radius, mode, thickness, misc_y,
         -cx, -cy, tl, th, tl, th, tl, th, tl, th,
     ]);
+}
+
+/// A shape (UI shader mode 11, ui_instanced.vert): one instance, its coordinates from its centre as a rectangle's (mode
+/// 2), its one colour in the first colour slot and a dashed border's corners' lengths after it, its sides' widths in misc
+/// (top, right, bottom, left), its corners' horizontal radii in the first halo slots and their vertical ones in the
+/// second (top-left, top-right, bottom-right, bottom-left; raw floats), the sides it draws and their lines in the radius
+/// slot. All in device pixels.
+fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: Option<[f32; 4]>) {
+    let (mut x0, mut y0) = (item.rect.x * scale, item.rect.y * scale);
+    let (mut x1, mut y1) = ((item.rect.x + item.rect.w) * scale, (item.rect.y + item.rect.h) * scale);
+    let (half_w, half_h) = ((x1 - x0) * 0.5, (y1 - y0) * 0.5);
+    let (mut u0, mut v0, mut u1, mut v1) = (-half_w, -half_h, half_w, half_h);
+    // One of a ring's bands: that part of the quad, its coordinates the shape's there (device pixels from its centre).
+    if let Some([bx0, by0, bx1, by1]) = band {
+        let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        (x0, y0, x1, y1) = (bx0, by0, bx1, by1);
+        (u0, v0, u1, v1) = (bx0 - cx, by0 - cy, bx1 - cx, by1 - cy);
+    }
+    // Turned by a matrix: its edges' antialiasing reaches past the quad, which grows by a margin (as write_quad's).
+    if item.matrix != 0 {
+        let m = 1.5 * scale;
+        (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
+        (u0, v0, u1, v1) = (u0 - m, v0 - m, u1 + m, v1 + m);
+    }
+    let (lo, hi) = packed(item.rgba);
+    let s = |a: [f32; 4]| a.map(|r| r * scale);
+    let (rx, ry) = (s(shape.rx), s(shape.ry));
+    if shape.is_cut() {
+        // Mode 12: the fill less an ellipse, its centre from the shape's and its radii where the widths go (device
+        // pixels); a texture's coordinates, `(u, v) = local · scale + offset`, where the lengths go, the radius slot 1.
+        let (cx, cy) = ((item.rect.x + item.rect.w * 0.5) * scale, (item.rect.y + item.rect.h * 0.5) * scale);
+        let c = [shape.cut[0] * scale - cx, shape.cut[1] * scale - cy, shape.cut[2] * scale, shape.cut[3] * scale];
+        let mut map = [0.0f32; 4];
+        if shape.image != 0 && shape.image_rect.w > 0.0 && shape.image_rect.h > 0.0 {
+            let (r, uv) = (&shape.image_rect, &shape.image_uv);
+            let (su, sv) = (uv.w / (r.w * scale), uv.h / (r.h * scale));
+            map = [su, sv, uv.x + (cx - r.x * scale) * su, uv.y + (cy - r.y * scale) * sv];
+        }
+        let textured = if shape.image != 0 { 1.0 } else { 0.0 };
+        v.extend_from_slice(&[
+            x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, map[0], map[1], map[2], map[3], 0.0, 0.0, half_w, half_h, textured, 12.0,
+            c[0], c[1], c[2], c[3], rx[0], rx[1], rx[2], rx[3], ry[0], ry[1], ry[2], ry[3],
+        ]);
+        return;
+    }
+    let (w, a) = (s(shape.widths), s(shape.arcs));
+    // Its one colour, then a dashed border's corners' lengths (raw floats) where the other corners' colours go.
+    v.extend_from_slice(&[
+        x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, a[0], a[1], a[2], a[3], 0.0, 0.0, half_w, half_h, item.thickness, 11.0, w[0], w[1],
+        w[2], w[3], rx[0], rx[1], rx[2], rx[3], ry[0], ry[1], ry[2], ry[3],
+    ]);
+}
+
+/// The quads a shape is drawn in (device pixels): itself (None) or, for a ring whose inside is large and not turned, four
+/// bands round that inside (top, bottom, then left and right between them), each as deep as the side's width or the
+/// corners' radii beside it and a pixel of antialiasing, sharing their edges (no pixel drawn twice): the inside, which
+/// the ring does not cover, is never shaded (a thousand rings of 2,000 px filled their insides for nothing).
+fn shape_bands(item: &Item, list: &DrawList, scale: f32) -> Few4 {
+    let whole = Few4 { items: [None; 4], count: 1 };
+    let Some(shape) = (item.texture as usize).checked_sub(1).and_then(|s| list.shapes.get(s)) else { return whole };
+    // Drawn only within its part (a shadow's shape in a box's corner's square): that quad, not turned (the list draws
+    // parts only outside matrices).
+    if !shape.part.is_empty() && item.matrix == 0 {
+        let p = &shape.part;
+        let (x0, y0) = ((p.x.max(item.rect.x)) * scale, (p.y.max(item.rect.y)) * scale);
+        let (x1, y1) = ((p.right().min(item.rect.right())) * scale, (p.bottom().min(item.rect.bottom())) * scale);
+        // (Outside the shape: a quad of no size, one instance still, as the count before the writing expects.)
+        let (x1, y1) = (x1.max(x0), y1.max(y0));
+        return Few4 { items: [Some([x0, y0, x1, y1]), None, None, None], count: 1 };
+    }
+    if item.matrix != 0 || shape.widths.iter().all(|&w| w <= 0.0) {
+        return whole;
+    }
+    let (x0, y0) = (item.rect.x * scale, item.rect.y * scale);
+    let (x1, y1) = ((item.rect.x + item.rect.w) * scale, (item.rect.y + item.rect.h) * scale);
+    let [wt, wr, wb, wl] = shape.widths;
+    // The inside left out lies within the ring's inner shape: the box less the widths, inset further by each inner
+    // corner's radius times 1 - 1/√2 (its curve's point at 45 degrees), and a pixel of antialiasing.
+    let k = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+    let irx = [(shape.rx[0] - wl).max(0.0), (shape.rx[1] - wr).max(0.0), (shape.rx[2] - wr).max(0.0), (shape.rx[3] - wl).max(0.0)];
+    let iry = [(shape.ry[0] - wt).max(0.0), (shape.ry[1] - wt).max(0.0), (shape.ry[2] - wb).max(0.0), (shape.ry[3] - wb).max(0.0)];
+    let top = (wt + k * iry[0].max(iry[1])) * scale + 1.0;
+    let bottom = (wb + k * iry[3].max(iry[2])) * scale + 1.0;
+    let left = (wl + k * irx[0].max(irx[3])) * scale + 1.0;
+    let right = (wr + k * irx[1].max(irx[2])) * scale + 1.0;
+    let (yt, yb, xl, xr) = (y0 + top, y1 - bottom, x0 + left, x1 - right);
+    // Worth it only where the inside left out is large.
+    if !(yb > yt && xr > xl && (yb - yt) * (xr - xl) > 4096.0) {
+        return whole;
+    }
+    Few4 { items: [Some([x0, y0, x1, yt]), Some([x0, yb, x1, y1]), Some([x0, yt, xl, yb]), Some([xr, yt, x1, yb])], count: 4 }
+}
+
+/// Up to four bands of a shape (None: the whole quad).
+struct Few4 {
+    items: [Option<[f32; 4]>; 4],
+    count: usize,
+}
+
+impl Few4 {
+    fn as_slice(&self) -> &[Option<[f32; 4]>] {
+        &self.items[..self.count]
+    }
+    fn len(&self) -> usize {
+        self.count
+    }
 }
 
 /// `a · b` of two 4×4 matrices in System.Numerics' layout (row vectors, M11 first).

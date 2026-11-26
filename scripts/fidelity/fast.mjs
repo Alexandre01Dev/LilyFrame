@@ -13,6 +13,7 @@
 //
 // The config (JSON): { "desktop": LilyFrameDesktop's folder (its Engine.dll and lilyframe_ui.dll are used too),
 //   "froglight": froglight.exe, "cache": a folder for the bundles, "workers": 16,
+//   "engine" (optional): the Engine.dll FrogLight draws with, else the one beside the C# writer,
 //   "suites": [ { "name": "corpus", "sites": <folder of sites>, "edge": <folder of site-<page>/edgegpu-<i>.png and
 //   edgegpu.json>, "cs": <folder of site-<page>/native-<i>.png> }, … ] }
 // Prints the pages where FrogLight is more than 0.1 point under the C# host and, with --before, every page that moved.
@@ -88,9 +89,9 @@ if (unknownScheme.length) {
 }
 
 // Bundles written again where the page or the writer changed, on every core at once.
-function run(exe, args, onLine, log) {
+function run(exe, args, onLine, log, environment = env) {
   return new Promise((resolve) => {
-    const p = spawn(exe, args, { env, windowsHide: true, cwd: config.cache });
+    const p = spawn(exe, args, { env: environment, windowsHide: true, cwd: config.cache });
     const errors = log ? fs.createWriteStream(log) : null;
     let rest = '';
     p.stdout.on('data', (b) => {
@@ -183,6 +184,8 @@ for (const s of shots) {
   lightest.lines.push(s.line);
   lightest.cost += s.cost;
 }
+// FrogLight draws with the config's "engine" when it names one (an engine it needs ahead of the C# writer's).
+const flEnv = config.engine ? { ...env, FROG_ENGINE: config.engine } : env;
 const results = {};
 // --boxes out.json: the boxes of the nodes with a box-shadow (FROGLIGHT_BATCH_BOXES=1 is set for the FrogLights).
 const boxes = {};
@@ -202,7 +205,7 @@ await Promise.all(plans.map(async (plan, k) => {
       shotDone.add(`${f[1]}#${f[2]}`);
     }
     else if (f[0] === 'ERROR') errors.push(`${f[1]} shot ${f[2]}: ${f[3]}`);
-  }, path.join(config.cache, `froglight-${k}.log`));
+  }, path.join(config.cache, `froglight-${k}.log`), flEnv);
   fs.rmSync(file, { force: true });
 }));
 const t2 = Date.now();
