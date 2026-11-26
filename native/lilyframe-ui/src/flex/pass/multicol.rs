@@ -731,8 +731,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         placement.try_reserve(items.len()).map_err(|_| failed(self))?;
         placement.resize(items.len(), (0u32, 0u32));
         let mut tops: Vec<Tops> = Vec::new();
-        let sequential = definite.filter(|_| multicol.fills_sequentially()).map(|definite| definite.max(0.0));
         let limit = definite.or(maximum).map(|limit| limit.max(0.0));
+        // `column-fill: auto` fills the columns one after the other: in a definite height, that high; in an automatic
+        // one, as high as the lines (within the maximum), all of them in the first column, as Blink's `LayoutLine`
+        // gives without `balance_columns` (column_layout_algorithm.cc @158.0.8127.100). Before 4aab748 such a
+        // container was one column, so this is what it gave (WPT css-break `widows-orphans-017`, lost while its lines
+        // were balanced). Only for the container's own lines: blocks in such a container are still balanced, until
+        // `column-height` comes (abi-champs-demandes.md, batch 48; `column-height-001` passes by that balancing).
+        let content = lines.last().map_or(0.0, |last| (last[0] + last[1]).max(0.0));
+        let sequential = multicol.fills_sequentially().then(|| match definite {
+            Some(definite) => definite.max(0.0),
+            None => maximum.map_or(content, |maximum| content.min(maximum.max(0.0))),
+        });
         let end = items.len();
         let lists = (&mut items[..], &mut placement[..], &mut tops);
         let (plan, filled) = self.share_row(node, lists, 0..end, columns.count, (0.0, 0.0, limit), sequential)?;
@@ -772,9 +782,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Moves the boxes of a container's own run (`placed`, its children's records, where the single column put them)
     /// to the columns their lines went to (`own.shifts`; `lines` as given to `share_own_lines`, `content_top` the
     /// content box's top): a box on one line moves with it; a box on several is the union of what each column holds of
-    /// it, as Edge's `getBoundingClientRect` (its width on every line taken as its whole width). The run's children
-    /// follow each other on the lines, so the shifts are walked once for all of them. The boxes inside a box on
-    /// several lines stay where that box's origin puts them (not yet: each on its own line).
+    /// it, as Edge's `getBoundingClientRect` (its width on every line taken as its whole width). The boxes inside a box
+    /// on several lines stay where that box's origin puts them (not yet: each on its own line).
+    ///
+    /// Cost: the lines of a box are those of its content area (its border box less its block-start and block-end
+    /// borders and padding, which do not make its lines taller); the run's children follow each other on them, so the
+    /// columns walked add up to the columns and the children. Past that budget a box's union is computed from its
+    /// first and last columns and the tallest column, without walking (audit of 9c75922, W1: spans with `padding:
+    /// 1e6px 0` covered every line, every column, 32 000 of them in 5.9 s, and their boxes were all the columns).
     pub(super) fn move_run_boxes(&mut self, placed: std::ops::Range<usize>, lines: &[[f64; 2]], own: &OwnLines, content_top: f64) {
         // The first column is `base` from the content box's left (a right-to-left container's is its last on the left).
         let base = own.frame[0];
@@ -785,6 +800,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let shift_at = |line: usize| own.shifts.partition_point(|shift| shift.from as usize <= line);
         let moved =
             |at: usize| at.checked_sub(1).map_or((base, 0.0), |at| (base + own.shifts[at].dx, own.shifts[at].dy));
+        // The tallest column's lines, from its top: what a column between a box's first and last holds of it at most.
+        let mut tallest = 0.0f64;
+        let mut start = 0usize;
+        for at in 0..=own.shifts.len() {
+            let end = own.shifts.get(at).map_or(lines.len(), |shift| (shift.from as usize).min(lines.len()));
+            if end > start {
+                tallest = tallest.max(lines[end - 1][0] + lines[end - 1][1] - lines[start][0]);
+            }
+            start = end.max(start);
+        }
+        let mut walk_left = 2 * (own.shifts.len() + placed.len()) + 2;
         for index in placed {
             let record = self.ws.results[index];
             if record == NONE {
@@ -795,15 +821,29 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             let (top, bottom) = (laid.y - content_top, laid.y - content_top + laid.height.max(0.0));
-            // The lines it is on: the one its middle is on when it is no taller than a line and a half, else from a
-            // quarter of a line inside its top to a quarter of a line inside its bottom (its content area may pass its
-            // line's edges).
-            let middle = line_at((top + bottom) / 2.0);
-            let (first, last) = if bottom - top <= lines[middle][1] * 1.5 {
+            // Its content area: an inline box's block-start and block-end borders and padding are around it on every
+            // line, outside the lines' heights.
+            let (inner_top, inner_bottom) = {
+                let style = self.own_style(laid.node);
+                let padding = style.padding.resolve(Some(own.frame[2]));
+                let above = (style.border.top + padding.top).max(0.0);
+                let below = (style.border.bottom + padding.bottom).max(0.0);
+                if top + above <= bottom - below {
+                    (top + above, bottom - below)
+                } else {
+                    let middle = (top + bottom) / 2.0;
+                    (middle, middle)
+                }
+            };
+            // The lines it is on: the one its middle is on when its content area is no taller than a line and a half,
+            // else from a quarter of a line inside its top to a quarter of a line inside its bottom (its content area
+            // may pass its line's edges).
+            let middle = line_at((inner_top + inner_bottom) / 2.0);
+            let (first, last) = if inner_bottom - inner_top <= lines[middle][1] * 1.5 {
                 (middle, middle)
             } else {
-                let first = line_at(top + lines[line_at(top)][1] / 4.0);
-                let last = line_at(bottom - lines[line_at(bottom)][1] / 4.0);
+                let first = line_at(inner_top + lines[line_at(inner_top)][1] / 4.0);
+                let last = line_at(inner_bottom - lines[line_at(inner_bottom)][1] / 4.0);
                 (first, last.max(first))
             };
             let (from, to) = (shift_at(first), shift_at(last));
@@ -818,20 +858,43 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // inside its lines there as it is inside its first and its last (its content area in the line box; the
             // painter sets the run from its first text's box, which stays where its first line is).
             let (inset_top, inset_bottom) = (top - lines[first][0], lines[last][0] + lines[last][1] - bottom);
-            let (mut left, mut right, mut high, mut low) = (INFINITY, -INFINITY, INFINITY, -INFINITY);
-            for at in from..=to {
+            // What column `at` holds of it: its left and top, its right and bottom (from the content box).
+            let part = |at: usize| -> Option<[f64; 4]> {
                 let (dx, dy) = moved(at);
                 let start = at.checked_sub(1).map_or(0, |at| own.shifts[at].from as usize).max(first);
                 let end = own.shifts.get(at).map_or(lines.len(), |next| next.from as usize).min(last + 1);
-                if start >= end {
-                    continue;
+                (start < end).then(|| {
+                    [
+                        laid.x + dx,
+                        lines[start][0] + inset_top + dy,
+                        laid.x + laid.width + dx,
+                        lines[end - 1][0] + lines[end - 1][1] - inset_bottom + dy,
+                    ]
+                })
+            };
+            let (mut left, mut right, mut high, mut low) = (INFINITY, -INFINITY, INFINITY, -INFINITY);
+            let mut unite = |[x0, y0, x1, y1]: [f64; 4]| {
+                (left, high, right, low) = (left.min(x0), high.min(y0), right.max(x1), low.max(y1));
+            };
+            if to - from < walk_left {
+                walk_left -= to - from + 1;
+                for at in from..=to {
+                    if let Some(rect) = part(at) {
+                        unite(rect);
+                    }
                 }
-                let part_top = lines[start][0] + inset_top;
-                let part_bottom = lines[end - 1][0] + lines[end - 1][1] - inset_bottom;
-                left = left.min(laid.x + dx);
-                right = right.max(laid.x + laid.width + dx);
-                high = high.min(part_top + dy);
-                low = low.max(part_bottom + dy);
+            } else {
+                // Past the budget: its first and last columns as they are, and the ones between whole, each from its
+                // top (where its first line is, `inset_top` above or below it) to the tallest column's end at most. The
+                // columns move one way, so the first and last are the extreme ones.
+                for rect in [part(from), part(to)].into_iter().flatten() {
+                    unite(rect);
+                }
+                if to > from + 1 {
+                    let (dx, _) = moved(from + 1);
+                    let (far, _) = moved(to - 1);
+                    unite([laid.x + dx.min(far), inset_top, laid.x + laid.width + dx.max(far), tallest - inset_bottom]);
+                }
             }
             if left <= right && high <= low {
                 target.x = layout_unit(left);

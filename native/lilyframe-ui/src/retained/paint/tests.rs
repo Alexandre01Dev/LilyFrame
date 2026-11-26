@@ -13082,6 +13082,179 @@ fn a_container_s_own_lines_give_it_its_columns_baselines() {
     assert_eq!(rects[2].1, 0.0, "{rects:?}");
 }
 
+/// A multi-column container of lines (three columns 92 wide, 12 apart, lines 20 high) with its children, for the
+/// tests of the lines a container shares out: `children(font, text)` gives its children, each with its own children
+/// (index into the list, or `None` for the container), and `tune` its style. Returns the document and the ids (root,
+/// container, then the children in order).
+fn lines_container(
+    tune: impl FnOnce(&mut Style),
+    children: impl FnOnce(u32, &mut String) -> Vec<(Option<usize>, Style)>,
+) -> (UiDocument, Vec<NodeId>) {
+    use crate::flex::Multicol;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (block, _) = column_paragraph(font, &mut String::new(), 1);
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    container.strut = block.strut;
+    tune(&mut container);
+    let mut operations = vec![insert(None, root), insert(Some(0), container)];
+    for (parent, style) in children(font, &mut text) {
+        operations.push(insert(Some(parent.map_or(1, |parent| parent + 2)), style));
+    }
+    let ids = apply(&mut document, &operations, &text);
+    (document, ids)
+}
+
+/// A span of `words` words of 10 letters (one a line in a column 92 wide) in the lines' style, with `padding` above
+/// and below: the span and its text.
+fn column_span(font: u32, text: &mut String, words: usize, padding: f64) -> (Style, Style) {
+    let (block, mut leaf) = column_paragraph(font, text, words);
+    if let Some(leaf_text) = leaf.text.as_mut() {
+        leaf_text.length += 1;
+        text.push(' ');
+    }
+    let mut span = Style { rgba: 0xff00_00ff, strut: block.strut, ..Style::default() };
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    span.layout.padding.top = Length::Points(padding);
+    span.layout.padding.bottom = Length::Points(padding);
+    (span, leaf)
+}
+
+/// The audit of 9c75922, W1: the lines of a container's inline box are those of its content area, not of its border
+/// box, whose block-start and block-end padding make no line taller. Six spans of one word with 100 000 px of padding
+/// above and below, in a container 20 high with `column-fill: auto` (a line a column, six columns): each span is in
+/// its own column, as wide as itself. They each covered every line, so every column: a walk of boxes × columns (32 000
+/// spans took 5.9 s) and boxes as wide as all the columns.
+#[test]
+fn a_container_s_inline_boxes_are_on_their_content_s_lines() {
+    use crate::flex::{Multicol, multicol_flags};
+    let (document, ids) = lines_container(
+        |container| {
+            container.layout.height = Length::Points(20.0);
+            container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        },
+        |font, text| {
+            let mut children = Vec::new();
+            for index in 0..6 {
+                let (span, leaf) = column_span(font, text, 1, 100_000.0);
+                children.push((None, span));
+                children.push((Some(2 * index), leaf));
+            }
+            children
+        },
+    );
+    let rects = rects_of(&document, &ids);
+    for index in 0..6 {
+        let span = rects[2 + 2 * index];
+        assert_eq!(span.0, 104.0 * index as f64, "span {index}: {rects:?}");
+        assert!(span.2 < 92.0, "span {index} is as wide as itself: {span:?}");
+    }
+}
+
+/// The audit of 9c75922's mutants: a container's lines are shared out only when its in-flow content is lines alone and
+/// the lines may be cut. Lines with a block among them stay one column, at the container's width (mixed content, not
+/// yet: Blink holds each run in an anonymous block); a run with an atomic inline (painted from its own box, which would
+/// have to move with its line) stays one piece, in the first column.
+#[test]
+fn a_container_s_lines_stay_whole_beside_a_block_or_an_atomic_inline() {
+    // Mixed: six words, then a block.
+    let (document, ids) = lines_container(
+        |_| {},
+        |font, text| {
+            let (_, leaf) = column_paragraph(font, text, 6);
+            let mut block = static_block(0.0, 20.0);
+            block.layout.width = Length::Auto;
+            vec![(None, leaf), (None, block)]
+        },
+    );
+    let lines = drawn_lines(&document, ids[2]);
+    assert!(lines.iter().all(|line| line.0 == 0.0), "{lines:?}");
+    assert!(lines.len() < 6, "laid out at the container's width, not a column's: {lines:?}");
+    assert_eq!(rects_of(&document, &ids)[3].2, 300.0);
+
+    // An inline-block among the words: one piece in the first column.
+    let (document, ids) = lines_container(
+        |_| {},
+        |font, text| {
+            let (_, leaf) = column_paragraph(font, text, 6);
+            let mut atomic = sized(10.0, 10.0);
+            atomic.layout.display = Display::FlowRoot;
+            atomic.layout.inline = true;
+            vec![(None, leaf), (None, atomic)]
+        },
+    );
+    let lines = drawn_lines(&document, ids[2]);
+    assert!(lines.len() >= 6 && lines.iter().all(|line| line.0 == 0.0), "{lines:?}");
+    assert!(rects_of(&document, &ids)[1].3 >= 120.0);
+}
+
+/// `column-fill: auto` in an automatic height fills a container's own lines in the first column, as Blink does without
+/// `balance_columns` and as the container did before its lines were shared out (WPT css-break `widows-orphans-017`):
+/// seven lines in three columns are one column 140 high; within a maximum height of 40, two lines a column.
+#[test]
+fn column_fill_auto_keeps_a_container_s_own_lines_in_turn() {
+    use crate::flex::{Multicol, multicol_flags};
+    for (maximum, height, columns) in [(None, 140.0, [0.0; 7]), (Some(40.0), 40.0, [0.0, 0.0, 104.0, 104.0, 208.0, 208.0, 312.0])] {
+        let (document, ids) = lines_container(
+            |container| {
+                container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+                if let Some(maximum) = maximum {
+                    container.layout.max_height = Length::Points(maximum);
+                }
+            },
+            |font, text| vec![(None, column_paragraph(font, text, 7).1)],
+        );
+        assert_eq!(rects_of(&document, &ids)[1].3, height, "maximum {maximum:?}");
+        let lines: Vec<f64> = drawn_lines(&document, ids[2]).iter().map(|line| line.0).collect();
+        assert_eq!(lines, columns, "maximum {maximum:?}");
+    }
+}
+
+/// A container of lines after an empty decorated block in the same parent: the block is painted once, over its own
+/// box, and the container's lines in their columns (their identity is taken past an entry no record counts, so that it
+/// is never the empty block's: the audit of step 2c, C2, for lines).
+#[test]
+fn a_container_of_lines_after_an_empty_block_keeps_its_own_identity() {
+    use crate::flex::Multicol;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut empty = static_block(0.0, 10.0);
+    empty.layout.width = Length::Auto;
+    empty.rgba = 0x00ff_00ff;
+    let (block, leaf) = column_paragraph(font, &mut text, 7);
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    container.strut = block.strut;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), empty), insert(Some(0), container), insert(Some(2), leaf)],
+        &text,
+    );
+    let fills: Vec<(f64, f64, f64, f64)> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node, rect, .. } if node == ids[1] => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, [(0.0, 0.0, 1000.0, 10.0)]);
+    let columns: Vec<f64> = drawn_lines(&document, ids[3]).iter().map(|line| line.0).collect();
+    assert_eq!(columns, [0.0, 0.0, 0.0, 104.0, 104.0, 208.0, 208.0]);
+}
+
 /// Step 2b with incremental layout: a paragraph split between its lines and laid out again (the column count patched
 /// from three to two and back, the container narrowed) gives what a document laid out from scratch gives, display
 /// list and boxes alike.
