@@ -10356,6 +10356,286 @@ fn subgrids_lay_out_as_edge_does() {
     }
 }
 
+/// A subgrid in the other direction than its parent's (CSS Grid 2 §9; Edge 158, WPT css-grid
+/// `subgrid/line-names-005`, `subgrid/writing-directions-001`): an `rtl` column subgrid across the three columns of an
+/// `ltr` grid `[a] 50px [b] 50px [a] 50px [b]` takes them from the right, its first track is its parent's last, and the
+/// names it inherits are counted from its own start: its line 1 is its parent's line 4 (`b`), its line 2 its parent's
+/// line 3 (`a`). Its items `1`, `a` and `b` are at 100, 50 and 100.
+#[test]
+fn a_subgrid_in_the_other_direction_maps_its_lines() {
+    use crate::flex::{Direction, GridLine};
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        300.0,
+        (0.0, 0.0),
+        &[(
+            grid_part::TEMPLATE_COLUMNS,
+            "[a] 50px [b] 50px [a] 50px [b]",
+        )],
+    );
+    let mut subgrid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "subgrid")],
+    );
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    subgrid.layout.text_direction = Direction::Rtl;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(1), line(4));
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let item = |text: &mut String, start: GridLine, name: &str| {
+        let mut item = grid_item(10.0, (start, GridLine::Auto), auto);
+        item.layout.text_direction = Direction::Rtl;
+        item.grid = grid_text(text, &[(grid_part::COLUMN_START, name)]);
+        item
+    };
+    let named = GridLine::Line {
+        number: 0,
+        named: true,
+    };
+    let first = item(&mut text, line(1), "");
+    let a = item(&mut text, named, "a");
+    let b = item(&mut text, named, "b");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), first),
+            insert(Some(1), a),
+            insert(Some(1), b),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 300.0, 20.0),
+            (0.0, 0.0, 150.0, 20.0),
+            (100.0, 0.0, 50.0, 10.0),
+            (50.0, 0.0, 50.0, 10.0),
+            (100.0, 10.0, 50.0, 10.0),
+        ]
+    );
+}
+
+/// An area only partly over a subgrid is cut to it (CSS Grid 2 §9.2; Edge 158, WPT css-grid `subgrid/line-names-005`):
+/// `a a a .` over four columns of 50 and a subgrid on lines 2 to 5, `grid-column: a` there is its first two tracks
+/// (its `a-start` on its first line), at 50, 100 wide.
+#[test]
+fn a_subgrid_cuts_the_areas_it_is_partly_over() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        200.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "50px 50px 50px 50px"),
+            (grid_part::TEMPLATE_AREAS, "\"a a a .\""),
+        ],
+    );
+    let mut subgrid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "subgrid")],
+    );
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(2), line(5));
+    let named = GridLine::Line {
+        number: 0,
+        named: true,
+    };
+    let mut item = grid_item(10.0, (named, named), (GridLine::Auto, GridLine::Auto));
+    item.grid = grid_text(
+        &mut text,
+        &[(grid_part::COLUMN_START, "a"), (grid_part::COLUMN_END, "a")],
+    );
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), item),
+        ],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[2], (50.0, 0.0, 100.0, 10.0));
+
+    // Its own areas end at its last line (`subgrid/line-names-006`): `. a a a` in a subgrid of two tracks puts its
+    // last `a-end` on its line 2, an item from there in its last track (at 100).
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        200.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "50px 50px 50px 50px")],
+    );
+    let mut subgrid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "subgrid"),
+            (grid_part::TEMPLATE_AREAS, "\". a a a\""),
+        ],
+    );
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(2), line(4));
+    let mut item = grid_item(
+        10.0,
+        (
+            GridLine::Line {
+                number: -1,
+                named: true,
+            },
+            GridLine::Auto,
+        ),
+        (GridLine::Auto, GridLine::Auto),
+    );
+    item.grid = grid_text(&mut text, &[(grid_part::COLUMN_START, "a-end")]);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), item),
+        ],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[2], (100.0, 0.0, 50.0, 10.0));
+}
+
+/// A subgrid nested in one of the other direction is turned back (Edge 158, WPT css-grid `subgrid/line-names-012`): in
+/// ten columns of 30, a right-to-left subgrid `[][][a]` on lines 2 to 7 and in it a left-to-right one `[a][][]` on its
+/// lines 2 to 4 (from 90 to 150), its `a` is its first line (at 90) and its last `a` its parent's (at 120).
+#[test]
+fn a_subgrid_in_a_subgrid_of_the_other_direction_keeps_its_own() {
+    use crate::flex::{Direction, GridLine};
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        300.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "repeat(10, 30px)")],
+    );
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let subgrid = |text: &mut String, list: &str, rtl: bool, (start, end): (i32, i32)| {
+        let mut subgrid = grid_container(text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, list)]);
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::Auto;
+        subgrid.layout.text_direction = if rtl { Direction::Rtl } else { Direction::Ltr };
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(start), line(end));
+        subgrid
+    };
+    let outer = subgrid(&mut text, "subgrid [] [] [a]", true, (2, 7));
+    let inner = subgrid(&mut text, "subgrid [a] [] []", false, (2, 4));
+    let item = |text: &mut String, number: i32| {
+        let mut item = grid_item(
+            10.0,
+            (GridLine::Line { number, named: true }, GridLine::Auto),
+            (line(1), GridLine::Auto),
+        );
+        item.grid = grid_text(text, &[(grid_part::COLUMN_START, "a")]);
+        item
+    };
+    let first = item(&mut text, 1);
+    let last = item(&mut text, -1);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), outer),
+            insert(Some(1), inner),
+            insert(Some(2), first),
+            insert(Some(2), last),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (30.0, 0.0, 150.0, 10.0));
+    assert_eq!(rects[2], (90.0, 0.0, 60.0, 10.0));
+    assert_eq!(rects[3], (90.0, 0.0, 30.0, 10.0));
+    assert_eq!(rects[4], (120.0, 0.0, 30.0, 10.0));
+}
+
+/// A vertical-rl subgrid in both axes of a horizontal grid lies across it (CSS Grid 2 §9; Edge 158, WPT css-grid
+/// `subgrid/orthogonal-writing-mode-003`): its columns are its parent's rows, its rows its parent's columns from the
+/// right. In columns `10px 40px` and rows `10px 20px`, its item on its row 1 and column 2 fills the second column and
+/// row; with `auto` tracks there, a 30 × 15 item makes them 30 and 15.
+#[test]
+fn an_orthogonal_subgrid_lies_across_its_parent() {
+    use crate::flex::{GridLine, WritingMode};
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let lay_out = |columns: &str, rows: &str, width: f64, size: Option<(f64, f64)>| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            width,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, rows)],
+        );
+        let mut subgrid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "subgrid"), (grid_part::TEMPLATE_ROWS, "subgrid")],
+        );
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::Auto;
+        subgrid.layout.writing_mode = WritingMode::VerticalRl;
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(1), line(3));
+        (subgrid.layout.grid.row_start, subgrid.layout.grid.row_end) = (line(1), line(3));
+        let mut item = grid_item(0.0, (line(2), GridLine::Auto), (line(1), GridLine::Auto));
+        (item.layout.width, item.layout.height) = size.map_or((Length::Auto, Length::Auto), |(width, height)| {
+            (Length::Points(width), Length::Points(height))
+        });
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), subgrid), insert(Some(1), item)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        (rects[1], rects[2])
+    };
+    assert_eq!(
+        lay_out("10px 40px", "10px 20px", 50.0, None),
+        ((0.0, 0.0, 50.0, 30.0), (10.0, 10.0, 40.0, 20.0))
+    );
+    assert_eq!(
+        lay_out("10px auto", "10px auto", 40.0, Some((30.0, 15.0))),
+        ((0.0, 0.0, 40.0, 25.0), (10.0, 10.0, 30.0, 15.0))
+    );
+}
+
 /// A box with a ratio stretched to its row sizes its automatic column from the row's height (as Edge 158): an empty
 /// 1/1 box beside a 10 × 100 one makes its column 100 wide; in a subgrid in both axes (WPT
 /// `subgrid-item-aspect-ratio-001`), it makes its subgrid and its parent's column 100 wide in a row of 100.

@@ -51,7 +51,7 @@ impl Frame {
     }
 
     /// Lines run right to left, or bottom to top.
-    fn inline_reversed(self) -> bool {
+    pub(crate) fn inline_reversed(self) -> bool {
         (self.mode == WritingMode::SidewaysLr) != self.rtl
     }
 }
