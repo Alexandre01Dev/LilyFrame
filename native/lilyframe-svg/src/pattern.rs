@@ -200,8 +200,8 @@ impl Context<'_> {
         let mut raster = Raster::new(width, height);
         raster.msaa = self.msaa;
         let pixels = &layer.rgba;
-        raster.rows(&region, false, |row, coverage| {
-            for (x, &covered) in coverage.iter().enumerate() {
+        raster.rows(&region, false, |row, left, coverage| {
+            for (x, &covered) in (left..).zip(coverage.iter()) {
                 let c = covered.min(1.0);
                 if c <= 0.0 {
                     continue;

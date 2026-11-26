@@ -227,6 +227,14 @@ pub const MAX_INSTANCED: u32 = 100_000;
 /// of 2048 px a side, nested three deep four times (1 KB), took 14 s; each now takes 65,536 of the budget.
 pub const PIXELS_PER_INSTANCED: usize = 64;
 
+/// How many pixels one drawing's instances may rasterize (each fill, stroke and clip: its box on the canvas, at most the
+/// canvas, plus its edges on each row it crosses; a text's box): past it the instances stop there, `MAX_INSTANCED` spent
+/// too. The audit of 2026-11-26, E-1-ter: the budget counted elements and viewports, not what they paint, and 10^5 uses
+/// of a rect over a canvas of 512 px (1.1 KB) painted 10^5 times 262,144 pixels in 290 s; 1,000 such uses still took
+/// 2.9 s. This is 128 canvases of 512 px or 8 of 2048 (0.3 to 0.8 s spent whole, beside other tests), far past a page of
+/// icons (a few hundred pixels an instance). Ours: Blink's SVGUseElement is not in D:\ref.
+pub const MAX_PAINTED: u64 = 1 << 25;
+
 struct Reader<'a> {
     xml: &'a str,
     at: usize,
@@ -598,6 +606,13 @@ fn view_box(root: &Element) -> Option<[f64; 4]> {
     (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
 }
 
+/// A view box of no width or no height, which disables rendering of its viewport (SVG 2 §8.6: zero disables rendering, a
+/// negative size is an error that invalidates the attribute; Blink's SVGContainerPainter::Paint returns on
+/// HasEmptyViewBox, whose file, core/svg, is not in D:\ref).
+fn empty_view_box(b: [f64; 4]) -> bool {
+    b[2] >= 0.0 && b[3] >= 0.0 && (b[2] == 0.0 || b[3] == 0.0)
+}
+
 // ---- Styles. ----
 
 struct Rule {
@@ -932,6 +947,17 @@ pub fn render(svg: &str, width: u32, height: u32) -> Option<Vec<u8>> {
 /// pixels of the box it fills: an inline svg sized by CSS, a user unit to a CSS pixel), else from the pixels (the C#
 /// LilySvg.Render, 0e5a24f9).
 pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewport_height: f64) -> Option<Vec<u8>> {
+    render_counted(svg, width, height, viewport_width, viewport_height).map(|(rgba, _)| rgba)
+}
+
+/// As `render`, with how much of `MAX_INSTANCED` and of `MAX_PAINTED` the drawing took (`MAX_INSTANCED` when its
+/// instances stopped there): for the tests of the budgets.
+#[doc(hidden)]
+pub fn render_with_budgets(svg: &str, width: u32, height: u32) -> Option<(Vec<u8>, (u32, u64))> {
+    render_counted(svg, width, height, 0.0, 0.0)
+}
+
+fn render_counted(svg: &str, width: u32, height: u32, viewport_width: f64, viewport_height: f64) -> Option<(Vec<u8>, (u32, u64))> {
     if width == 0 || height == 0 || width > 8192 || height > 8192 {
         return None;
     }
@@ -981,14 +1007,16 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         drawn_depth: std::cell::Cell::new(0),
         in_instance: std::cell::Cell::new(0),
         instanced: std::cell::Cell::new(0),
+        painted: std::cell::Cell::new(0),
         root: &root,
         msaa,
         auto_msaa,
     };
     context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
+    let spent = (context.instanced.get(), context.painted.get());
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
-    Some(rgba)
+    Some((rgba, spent))
 }
 
 struct Context<'a> {
@@ -1007,6 +1035,8 @@ struct Context<'a> {
     in_instance: std::cell::Cell<u32>,
     /// How much instances took so far (`MAX_INSTANCED`).
     instanced: std::cell::Cell<u32>,
+    /// How many pixels instances painted so far (`MAX_PAINTED`).
+    painted: std::cell::Cell<u64>,
     /// data-lily-msaa="4" on the root: every layer drawn with Direct3D's four samples, as the canvas.
     msaa: bool,
     /// Paths that are not convex drawn with four samples (`Canvas::auto_msaa`).
@@ -1076,6 +1106,47 @@ impl Context<'_> {
             return false;
         }
         self.instanced.set(taken + cost);
+        true
+    }
+
+    /// `pixels` of work in an instance taken from `MAX_INSTANCED` at `PIXELS_PER_INSTANCED` an element, over the element
+    /// that does it (already counted: less than an element's worth costs nothing more); false past it, when the work is
+    /// not done. None counted outside an instance.
+    pub(crate) fn spend(&self, pixels: usize) -> bool {
+        if self.in_instance.get() == 0 {
+            return true;
+        }
+        let cost = u32::try_from(pixels / PIXELS_PER_INSTANCED).unwrap_or(u32::MAX);
+        if cost == 0 {
+            return true;
+        }
+        let taken = self.instanced.get();
+        if taken.saturating_add(cost) > MAX_INSTANCED {
+            self.instanced.set(MAX_INSTANCED);
+            return false;
+        }
+        self.instanced.set(taken + cost);
+        true
+    }
+
+    /// A fill, a stroke or a clip of `contours` (pixel space) rasterized on a canvas of `width`×`height`, in an instance:
+    /// what the raster walks (their box on the canvas, at most the canvas, and their edges on each row it crosses) taken
+    /// from `MAX_PAINTED`; false past it, when nothing is painted and the instances stop (`MAX_INSTANCED` spent too: fail
+    /// closed). None counted outside an instance.
+    pub(crate) fn paint_charge(&self, contours: &[Vec<V2>], width: usize, height: usize) -> bool {
+        if self.in_instance.get() == 0 {
+            return true;
+        }
+        let Some(reach) = Reach::of(contours, width, height) else { return true };
+        let edges = contours.iter().map(Vec::len).sum::<usize>() as u64;
+        let cost = (reach.pixels() as u64).saturating_add(edges.saturating_mul((reach.bottom - reach.top) as u64));
+        let painted = self.painted.get();
+        if painted.saturating_add(cost) > MAX_PAINTED {
+            self.painted.set(MAX_PAINTED);
+            self.instanced.set(MAX_INSTANCED);
+            return false;
+        }
+        self.painted.set(painted + cost);
         true
     }
 
@@ -1206,7 +1277,8 @@ impl Context<'_> {
                 }
             };
             let (x, y, w, h) = (size("x", vw, 0.0), size("y", vh, 0.0), size("width", vw, vw), size("height", vh, vh));
-            if !(w > 0.0 && h > 0.0) {
+            // An empty view box disables rendering (Blink's SVGContainerPainter::Paint, svg_container_painter.cc).
+            if !(w > 0.0 && h > 0.0) || view_box(e).is_some_and(empty_view_box) {
                 return;
             }
             let corner = M::translation(x as f32, y as f32).then(&local);
@@ -1221,10 +1293,14 @@ impl Context<'_> {
             } else {
                 let rect = [v2(x as f32, y as f32), v2((x + w) as f32, y as f32), v2((x + w) as f32, (y + h) as f32), v2(x as f32, (y + h) as f32)];
                 let contour: Vec<Vec<V2>> = vec![rect.iter().map(|&c| local.apply(c)).collect()];
+                // The clip rasterized, taken from MAX_PAINTED as a fill (the audit of 2026-11-26, E-1-ter: an svg in each
+                // instance of a fan, 215 s at 512 px).
+                if !self.paint_charge(&contour, canvas.width, canvas.height()) {
+                    return;
+                }
                 let mut mask = Mask::around(contour.iter().flatten(), canvas.width, canvas.height());
-                let width = canvas.width;
-                canvas.raster.rows(&contour, false, |row, coverage| {
-                    for (x, &covered) in coverage.iter().enumerate().take(width) {
+                canvas.raster.rows(&contour, false, |row, left, coverage| {
+                    for (x, &covered) in (left..).zip(coverage.iter()) {
                         if let Some(v) = mask.get_mut(x, row) {
                             *v = covered.min(1.0);
                         }
@@ -1276,6 +1352,9 @@ impl Context<'_> {
         {
             let contours: Vec<Vec<V2>> =
                 shape.iter().map(|(points, _)| points.iter().map(|&p| local.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
+            if !self.paint_charge(&contours, canvas.width, canvas.height()) {
+                return;
+            }
             canvas.analytic = analytic;
             canvas.paint(&contours, paint.even_odd, &fill, paint.fill_opacity * paint.opacity, clip);
             canvas.analytic = false;
@@ -1314,6 +1393,9 @@ impl Context<'_> {
                 };
                 stroke::outline(&shape, &style).into_iter().map(|c| c.into_iter().map(|p| local.apply(p)).collect()).collect()
             };
+            if !self.paint_charge(&outline, canvas.width, canvas.height()) {
+                return;
+            }
             canvas.analytic = analytic && !dashed;
             canvas.paint(&outline, false, &stroke, paint.stroke_opacity * paint.opacity, clip);
             canvas.analytic = false;
@@ -1400,8 +1482,11 @@ impl Context<'_> {
         }
         let mut mask = Mask::around(pieces.iter().flat_map(|p| p.0.iter().flatten()), raster.width, raster.height);
         for (contours, even_odd, child_clip) in &pieces {
-            raster.rows(contours, *even_odd, |row, coverage| {
-                for (x, &covered) in coverage.iter().enumerate().take(mask.x1).skip(mask.x0) {
+            raster.rows(contours, *even_odd, |row, left, coverage| {
+                for (x, &covered) in (left..).zip(coverage.iter()) {
+                    if x < mask.x0 || x >= mask.x1 {
+                        continue;
+                    }
                     let mut c = covered.min(1.0);
                     if let Some(m) = child_clip {
                         c *= m.at(x, row);
@@ -1566,6 +1651,22 @@ impl Context<'_> {
         }
         let width = length(e.attr("width")).or_else(|| length(target.attr("width"))).unwrap_or(viewport.x as f64);
         let height = length(e.attr("height")).or_else(|| length(target.attr("height"))).unwrap_or(viewport.y as f64);
+        // Drawn as Blink draws the svg its shadow tree makes of it: an empty view box disables rendering
+        // (SVGContainerPainter::Paint, svg_container_painter.cc), and a viewport of no width or height shows nothing of
+        // what it holds when its overflow is hidden, the default (svg.css: `svg:not(:root), symbol { overflow: hidden }`),
+        // nor when a view box scales its content to nothing. The audit of 2026-11-26, E-1-ter: symbols of 0×0 fanned
+        // out drew their content over the canvas (220 s).
+        let view = view_box(target);
+        if view.is_some_and(empty_view_box) {
+            return;
+        }
+        if !(width > 0.0 && height > 0.0) {
+            let p = properties(target, self.rules);
+            let visible = matches!(get(&p, "overflow").or_else(|| target.attr("overflow")).map(str::trim), Some("visible") | Some("auto"));
+            if !visible || view.is_some() {
+                return;
+            }
+        }
         // Its viewport's area on the canvas taken from the budget, as a layer's (the audit of 2026-11-25, E-1-bis): fanned
         // out, each symbol drew its children over a full viewport and counted one element (9 levels: 6.8 s). At most the
         // canvas's.
@@ -1575,7 +1676,7 @@ impl Context<'_> {
         if !self.allocate(if area.is_finite() { area as usize } else { canvas_area as usize }) {
             return;
         }
-        if let Some(b) = view_box(target)
+        if let Some(b) = view
             && b[2] > 0.0
             && b[3] > 0.0
             && width > 0.0
@@ -1829,9 +1930,10 @@ impl Canvas {
         if self.auto_msaa && !sampled && !self.analytic {
             self.raster.msaa = true;
         }
-        self.raster.rows(contours, even_odd, |row, coverage| {
+        self.raster.rows(contours, even_odd, |row, left, coverage| {
             let row_start = row * width;
-            for (x, &covered) in coverage.iter().enumerate() {
+            for (i, &covered) in coverage.iter().enumerate() {
+                let x = left + i;
                 let mut coverage = covered.min(1.0);
                 if coverage <= 0.0 {
                     continue;
@@ -1988,6 +2090,55 @@ impl Mask {
     }
 }
 
+/// The pixels of a canvas some contours (pixel space) reach: the rows from `top` to `bottom` and the columns from `left`
+/// to `right` (each end excluded), with a pixel's margin across for the spans' partial ends; every column when a point is
+/// not finite (where its spans fall cannot be told).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Reach {
+    top: usize,
+    bottom: usize,
+    left: usize,
+    right: usize,
+}
+
+impl Reach {
+    /// None when they reach no row of a canvas of `width`×`height`.
+    fn of(contours: &[Vec<V2>], width: usize, height: usize) -> Option<Reach> {
+        let (mut top, mut bottom, mut x0, mut x1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        let mut every_column = false;
+        for p in contours.iter().flatten() {
+            top = top.min(p.y);
+            bottom = bottom.max(p.y);
+            if p.x.is_finite() {
+                x0 = x0.min(p.x);
+                x1 = x1.max(p.x);
+            } else {
+                every_column = true;
+            }
+        }
+        if top > bottom {
+            return None;
+        }
+        // The rows as Raster::rows has always taken them: from the floor of the top to the ceiling of the bottom.
+        let first = (top.floor() as i64).max(0);
+        let last = (bottom.ceil() as i64).min(height as i64 - 1);
+        if first > last {
+            return None;
+        }
+        let (left, right) = if every_column || x0 > x1 {
+            (0, width)
+        } else {
+            let clamp = |v: f32| (v.max(0.0) as usize).min(width);
+            (clamp(x0.floor() - 1.0), clamp(x1.ceil() + 2.0))
+        };
+        Some(Reach { top: first as usize, bottom: last as usize + 1, left, right })
+    }
+
+    fn pixels(&self) -> usize {
+        (self.bottom - self.top).saturating_mul(self.right - self.left)
+    }
+}
+
 /// Shapes' coverage of the pixels, a row at a time: five samples down each row, exact spans across.
 struct Raster {
     width: usize,
@@ -2004,22 +2155,16 @@ impl Raster {
         Raster { width, height, msaa: false, coverage: vec![0.0; width], crossings: Vec::with_capacity(64) }
     }
 
-    /// Calls `each` with every pixel row `contours` (pixel space) reach and the coverage of its pixels (summed over the
-    /// sub-rows, not clamped).
-    fn rows(&mut self, contours: &[Vec<V2>], even_odd: bool, mut each: impl FnMut(usize, &[f32])) {
-        let (mut top, mut bottom) = (f32::MAX, f32::MIN);
-        for p in contours.iter().flatten() {
-            top = top.min(p.y);
-            bottom = bottom.max(p.y);
-        }
-        if top > bottom {
-            return;
-        }
-        let first = (top.floor() as i64).max(0);
-        let last = (bottom.ceil() as i64).min(self.height as i64 - 1);
+    /// Calls `each` with every pixel row `contours` (pixel space) reach, the first pixel they reach across, and the
+    /// coverage of the pixels from it to the last they reach (summed over the sub-rows, not clamped): the work is the
+    /// shape's box on the canvas, not its rows times the canvas's width (`Context::paint_charge`).
+    fn rows(&mut self, contours: &[Vec<V2>], even_odd: bool, mut each: impl FnMut(usize, usize, &[f32])) {
+        let Some(reach) = Reach::of(contours, self.width, self.height) else { return };
+        let (left, right) = (reach.left, reach.right);
+        let (first, last) = (reach.top as i64, reach.bottom as i64 - 1);
         let mut row = first;
         while row <= last {
-            self.coverage.iter_mut().for_each(|c| *c = 0.0);
+            self.coverage[left..right].iter_mut().for_each(|c| *c = 0.0);
             for sub in 0..(if self.msaa { SAMPLES.len() } else { SUB_ROWS }) {
                 let y = if self.msaa { row as f32 + 0.5 + SAMPLES[sub].1 } else { row as f32 + (sub as f32 + 0.5) / SUB_ROWS as f32 };
                 self.crossings.clear();
@@ -2057,9 +2202,11 @@ impl Raster {
                     }
                 }
             }
-            each(row as usize, &self.coverage);
+            each(row as usize, left, &self.coverage[left..right]);
             row += 1;
         }
+        // Only these pixels were written: the next shape finds them clear.
+        self.coverage[left..right].iter_mut().for_each(|c| *c = 0.0);
     }
 
     /// A sample row's span: a quarter for each pixel whose sample (at `offset` in it) is inside.
