@@ -149,7 +149,16 @@ pub struct PaintCounts {
     pub glyphs: usize,
     /// The deepest clip nesting.
     pub clip_depth: usize,
+    /// The list asks for more commands than the document's budget ([`UiDocument::command_budget`]): it is refused.
+    /// `commands` and `glyphs` are what it asked for; the sink was given the first commands only, and they are not
+    /// a display list.
+    pub over_budget: bool,
 }
+
+/// The commands a display list may hold for each live node of its document ([`UiDocument::command_budget`]).
+pub const COMMANDS_PER_NODE: usize = 32;
+/// The commands a display list may hold past its nodes' and its text's.
+pub const COMMANDS_PAST_NODES: usize = 4096;
 
 /// A whole display list, for Rust callers and tests.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -291,6 +300,8 @@ struct Counting<'a, S: PaintSink> {
     counts: PaintCounts,
     clips: usize,
     shift: Map,
+    /// The commands the list may hold ([`UiDocument::command_budget`]).
+    budget: usize,
     /// The column rules the display list may still draw: the document's live nodes and [`RULES_PAST_NODES`], for the
     /// whole list. A container's columns are as many as its content fills, and since step 2a an empty block cut into
     /// 65 535 columns fills them alone: without this, 5 000 containers of one such block would draw 3e8 rules. Within it
@@ -401,11 +412,19 @@ impl<S: PaintSink> Counting<'_, S> {
                 },
             }
         };
+        // Past the budget the list is refused (`PaintCounts::over_budget`): counted still, the sink given nothing more.
+        if self.counts.commands > self.budget {
+            self.counts.over_budget = true;
+            return;
+        }
         self.sink.command(command);
     }
 
     fn glyph(&mut self, glyph: PaintGlyph) {
         self.counts.glyphs += 1;
+        if self.counts.over_budget {
+            return;
+        }
         self.sink.glyph(PaintGlyph {
             x: self.shift.x(glyph.x),
             ..glyph
@@ -513,6 +532,7 @@ impl UiDocument {
                 counts: PaintCounts::default(),
                 clips: 0,
                 shift: Map::IDENTITY,
+                budget: self.command_budget(),
                 rules: self.live_count.saturating_add(RULES_PAST_NODES),
                 fragments: self
                     .live_count
@@ -549,10 +569,28 @@ impl UiDocument {
         painter.out.counts
     }
 
-    /// The whole display list in vectors: [`Self::paint`] into a [`DisplayList`].
+    /// The commands a display list of this document may hold: [`COMMANDS_PER_NODE`] for each live node, one for each
+    /// byte of its text leaves (a leaf draws a `Text` command a line, and a line holds a byte of it at least), and
+    /// [`COMMANDS_PAST_NODES`]. The corpus draws at most 2.4 commands a node (175 pages, median 0.6; the largest,
+    /// 27 676 nodes, 13 606 commands). What nests clips can ask for many times more: each stacking context out of
+    /// its ancestors' clips closes and opens them around itself (a fixed box between clipped ones, 120 clips deep:
+    /// 240 commands for one box). Past the budget the list is refused whole (`PaintCounts::over_budget`), never cut
+    /// short: rule 6b, as the budgets of rules and fragments, which are counted in it.
+    pub fn command_budget(&self) -> usize {
+        let text = self.texts.committed_bytes();
+        self.live_count
+            .saturating_mul(COMMANDS_PER_NODE)
+            .saturating_add(text)
+            .saturating_add(COMMANDS_PAST_NODES)
+    }
+
+    /// The whole display list in vectors: [`Self::paint`] into a [`DisplayList`]; empty when it is refused
+    /// (`PaintCounts::over_budget`: [`Self::paint`] says so).
     pub fn display_list(&self) -> DisplayList {
         let mut list = DisplayList::default();
-        self.paint(&mut list);
+        if self.paint(&mut list).over_budget {
+            list = DisplayList::default();
+        }
         list
     }
 
@@ -2177,9 +2215,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
     /// The contexts of one sign inside `slot`'s stacking context, layer by layer from the lowest (steps 2 and 5), in
     /// tree order within a layer. They are gathered in one walk and sorted, then each is painted inside the boxes
-    /// between `slot` and it, entered without being painted and shared with the context before it in its layer: the
-    /// commands are those of a walk of the whole context for each layer (`layers_by_walks`, which a list that cannot
-    /// grow falls back to), which cost the contexts times the layers (the audit of document ABI 45, H1: 10 000
+    /// between `slot` and it, entered without being painted and shared with the context before it: the commands are
+    /// those of a walk of the whole context for each layer (`layers_by_walks`, which a list that cannot grow falls
+    /// back to) less each clip popped and pushed again at once between two layers, which cost the contexts times the layers (the audit of document ABI 45, H1: 10 000
     /// positioned boxes of different z-indices took 3.5 s a paint, 40 000 took 54 s).
     fn layers_of(&mut self, slot: u32, depth: usize, sign: Sign) {
         let base = self.gathered.len();
@@ -2196,9 +2234,8 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         self.gathered[base..].sort_unstable();
         // The boxes entered on the way to the last context painted: `chain[depth..depth + open]`.
         let mut open = 0;
-        let mut layer = None;
         for index in base..self.gathered.len() {
-            let (z, _, context) = self.gathered[index];
+            let (_, _, context) = self.gathered[index];
             // The boxes between `slot` and the context, the nearest to `slot` first: found from the context up.
             let mut between = 0;
             let mut at = self.document.slots[context as usize].node.and_then(|node| node.parent);
@@ -2214,12 +2251,15 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             if at != Some(slot) || depth + between + 2 >= DEPTH {
                 continue;
             }
-            // How many of the open boxes this context is in too: none of another layer's (each layer's walk left them).
+            // How many of the open boxes this context is in too, whatever the layer of the context before it: a walk
+            // for each layer leaves them and enters them again with nothing painted between, clips popped and pushed
+            // back for each context (120 clipping ancestors over 10 000 contexts of as many z-indices: 2 400 000
+            // commands for 10 000 boxes; the audit of the layers, H1's display list).
             let mut shared = 0;
             let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
             for level in (0..between).rev() {
                 let Some(current) = ancestor else { break };
-                if level < open && layer == Some(z) && self.chain[depth + level].0 == current {
+                if level < open && self.chain[depth + level].0 == current {
                     shared = level + 1;
                     break;
                 }
@@ -2229,7 +2269,6 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 self.leave(self.chain[depth + shared].1);
                 open = shared;
             }
-            layer = Some(z);
             // Enter the others from the nearest to `slot`: their slots first, from the context up.
             let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
             for level in (shared..between).rev() {

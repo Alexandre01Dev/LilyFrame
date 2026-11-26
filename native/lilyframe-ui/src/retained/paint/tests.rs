@@ -242,7 +242,8 @@ fn backgrounds_borders_and_clips_come_in_tree_order() {
         PaintCounts {
             commands: 6,
             glyphs: 0,
-            clip_depth: 1
+            clip_depth: 1,
+            over_budget: false,
         }
     );
 }
@@ -1617,15 +1618,34 @@ fn a_paint_visits_each_stacking_context_a_bounded_number_of_times() {
     }
 }
 
+/// A display list less each clip popped and pushed again at once (the same node's, nothing between) and each clip
+/// pushed and popped around nothing: what is drawn, clipped as it was. `layers_of` leaves a clip open from one layer
+/// to the next, and closes it around a fixed box inside it; a walk for each layer opens it for each layer.
+fn without_reopened_clips(commands: &[PaintCommand]) -> Vec<PaintCommand> {
+    let mut kept: Vec<PaintCommand> = Vec::new();
+    for command in commands {
+        match (command, kept.last()) {
+            (PaintCommand::PushClip { node, .. }, Some(PaintCommand::PopClip { node: popped })) if node == popped => {
+                kept.pop();
+            }
+            (PaintCommand::PopClip { node }, Some(PaintCommand::PushClip { node: pushed, .. })) if node == pushed => {
+                kept.pop();
+            }
+            _ => kept.push(*command),
+        }
+    }
+    kept
+}
+
 /// `layers_of` (the contexts gathered once and sorted) gives the commands of a walk of the context for each layer
-/// (`layers_by_walks`), clips pushed and popped at the same places: seeded trees of clipping and plain wrappers three
+/// (`layers_by_walks`), but for the clips it keeps open from a layer to the next: seeded trees of clipping and plain wrappers three
 /// deep, positioned or not, holding contexts of z-indices from -3 to 3 (several a layer, under the same wrapper and
 /// under different ones), fixed boxes and nested contexts.
 #[test]
 fn gathered_layers_paint_as_a_walk_for_each_layer() {
     use crate::flex::Position;
     let mut random = Seeded(0x1a_7e25);
-    let (mut contexts, mut clips) = (0, 0);
+    let (mut contexts, mut clips, mut shorter) = (0, 0, 0);
     for _ in 0..300 {
         let (mut document, _) = document();
         let mut root = sized(400.0, 400.0);
@@ -1661,9 +1681,49 @@ fn gathered_layers_paint_as_a_walk_for_each_layer() {
         LAYERS_BY_WALKS.with(|walks| walks.set(true));
         let walked = document.display_list();
         LAYERS_BY_WALKS.with(|walks| walks.set(false));
-        assert_eq!(gathered.commands, walked.commands);
+        assert_eq!(without_reopened_clips(&gathered.commands), without_reopened_clips(&walked.commands));
+        shorter += usize::from(gathered.commands.len() < walked.commands.len());
     }
-    assert!(contexts > 1_000 && clips > 500, "{contexts} contexts, {clips} clips");
+    assert!(contexts > 1_000 && clips > 500 && shorter > 20, "{contexts} contexts, {clips} clips, {shorter} shorter");
+}
+
+/// Contexts of as many z-indices under the same clipping ancestors push those clips once, not once each: 2 000
+/// positioned boxes of different z-indices under 60 nested clipping boxes are 60 clips pushed and popped, and a fill
+/// each (they were 60 pushed and popped for each box: 240 000 commands).
+#[test]
+fn contexts_of_different_layers_share_their_ancestors_clips() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut root = sized(400.0, 400.0);
+    root.layout.display = Display::Block;
+    let mut operations = vec![insert(None, root)];
+    for depth in 0..60 {
+        let mut wrapper = sized(300.0, 300.0);
+        wrapper.layout.display = Display::Block;
+        wrapper.layout.overflow = Overflow::Hidden;
+        operations.push(insert(Some(depth), wrapper));
+    }
+    for index in 0..2_000 {
+        let mut boxed = sized(10.0, 10.0);
+        boxed.rgba = 0x1000_00ff;
+        boxed.layout.position = Position::Relative;
+        boxed.z_index = Some(index + 1);
+        operations.push(insert(Some(60), boxed));
+    }
+    apply(&mut document, &operations, "");
+    let list = document.display_list();
+    let count = |wanted: fn(&PaintCommand) -> bool| list.commands.iter().filter(|command| wanted(command)).count();
+    let pushed = count(|command| matches!(command, PaintCommand::PushClip { .. }));
+    assert_eq!(pushed, count(|command| matches!(command, PaintCommand::PopClip { .. })));
+    // Each wrapper's clip once for what is in flow inside it, once for the layers.
+    assert!((60..=120).contains(&pushed), "{pushed} clips");
+    assert_eq!(count(|command| matches!(command, PaintCommand::Fill { .. })), 2_000);
+    LAYERS_BY_WALKS.with(|walks| walks.set(true));
+    // A walk for each layer asks for 60 clips pushed and popped for each box: past the document's budget, refused.
+    let walked = document.paint(&mut DisplayList::default());
+    LAYERS_BY_WALKS.with(|walks| walks.set(false));
+    assert!(walked.commands >= 2_000 * 121 && walked.over_budget, "{walked:?}");
+    assert!(list.commands.len() * 10 < document.command_budget());
 }
 
 /// Documents that never say static, or always do, and set no z-index paint in tree order, as before.
@@ -14917,4 +14977,23 @@ fn a_box_s_used_edges_are_read_without_counting_its_siblings() {
     narrow.layout.height = Length::Auto;
     apply(&mut document, &[patch(ids[0], fields::WIDTH, narrow)], "");
     check(&document, 2.0, Some(removed), "the container narrowed");
+}
+
+/// The command budget counts a command for each byte of text: one leaf of 6 000 words, a word a line, draws 6 000
+/// `Text` commands for two nodes, within its budget (two nodes alone would allow 4 160).
+#[test]
+fn a_long_text_leaf_is_within_the_command_budget() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let root = sized(200.0, 100.0);
+    // 20 wide: a word is 16, so each is a line.
+    let words = "ab ".repeat(6_000);
+    let leaf = text_leaf(sized(20.0, 50.0), font, &mut text, &words);
+    apply(&mut document, &[insert(None, root), insert(Some(0), leaf)], &text);
+    assert_eq!(document.command_budget(), 2 * 32 + words.len() + 4096);
+    let mut list = DisplayList::default();
+    let counts = document.paint(&mut list);
+    let lines = list.commands.iter().filter(|command| matches!(command, PaintCommand::Text { .. })).count();
+    assert!(!counts.over_budget && lines == 6_000, "{counts:?}, {lines} lines");
+    assert!(counts.commands > 2 * 32 + 4096);
 }

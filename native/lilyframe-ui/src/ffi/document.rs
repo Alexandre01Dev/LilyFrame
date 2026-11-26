@@ -1624,7 +1624,11 @@ pub unsafe extern "C" fn lf_ui_document_read_paint(
                         info.glyph_count = glyph_count;
                         // At most MAX_DEPTH clips nest.
                         info.clip_depth = counts.clip_depth as u32;
-                        if counts.commands > writer.command_capacity
+                        if counts.over_budget {
+                            // Refused whole, whatever the room (`UiDocument::command_budget`): the counts say what it
+                            // asked for. The geometry limit's status until document ABI 48's lot gives it its own.
+                            GEOMETRY_LIMIT
+                        } else if counts.commands > writer.command_capacity
                             || counts.glyphs > writer.glyph_capacity
                         {
                             BUFFER_TOO_SMALL
