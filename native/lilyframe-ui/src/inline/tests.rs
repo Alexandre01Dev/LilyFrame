@@ -1527,3 +1527,32 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
     };
     assert_eq!(breaker.lay_out(&mut Collect::default()).widest, 36.0);
 }
+
+/// A nowrap text's space offers no break, but the collapsed space of a wrapping text after it does (Edge 158, WPT
+/// CSS2 `white-space-007`: `<span style="white-space: nowrap">X </span> <span …>X </span>` breaks between the spans,
+/// and the first span ends at its word).
+#[test]
+fn a_collapsed_wrapping_space_after_a_nowrap_space_is_an_opportunity() {
+    let mut tree = Tree::new();
+    let first = tree.add(0, Node::Inline);
+    let ab = tree.add(first, Node::Text("ab ", NOWRAP));
+    tree.add(0, Node::Text(" ", STYLE));
+    let second = tree.add(0, Node::Inline);
+    let cd = tree.add(second, Node::Text("cd ", NOWRAP));
+    let (lines, collect) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(ab, "ab", 0.0, 13.0), word(cd, "cd", 0.0, 31.0)]);
+    assert_eq!(collect.edges[1], (first, false, 16.0, 13.0));
+    assert_eq!(lines.count, 2);
+    // With room they share the line, one space between them.
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(ab, "ab", 0.0, 13.0), word(cd, "cd", 20.0, 13.0)]);
+    assert_eq!(lines.count, 1);
+    // Without the wrapping space, no break.
+    let mut tree = Tree::new();
+    let first = tree.add(0, Node::Inline);
+    tree.add(first, Node::Text("ab ", NOWRAP));
+    let second = tree.add(0, Node::Inline);
+    tree.add(second, Node::Text("cd ", NOWRAP));
+    let (lines, _) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(lines.count, 1);
+}

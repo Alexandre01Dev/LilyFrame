@@ -1146,6 +1146,8 @@ struct Cursor<'s, S: Source> {
     cut: Option<Cut>,
     /// The last piece given was collapsible white space (the next one collapses).
     spaced: bool,
+    /// That white space offers no break (a `nowrap` text's).
+    tied: bool,
     /// An inline box whose content was all read: its end edge comes next.
     closing: Option<u32>,
     /// The container's context, and the innermost open inline box's.
@@ -1170,6 +1172,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             queued: self.queued,
             cut: self.cut,
             spaced: self.spaced,
+            tied: self.tied,
             closing: self.closing,
             root: self.root,
             context: self.context,
@@ -1194,6 +1197,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             queued: [None, None, None, None],
             cut: None,
             spaced: false,
+            tied: false,
             closing: None,
             root,
             context: root,
@@ -1371,11 +1375,25 @@ impl<'s, S: Source> Cursor<'s, S> {
                 // Kept spaces never collapse, nor make what follows collapse.
                 Piece::Space { kept: true, .. } => self.spaced = false,
                 // Collapsible white space after white space takes no room.
-                Piece::Space { .. } => {
+                Piece::Space { node, breaks, .. } => {
                     if self.spaced {
+                        // It collapses, but the line may still break where it was when its text wraps and the space
+                        // kept does not: after `<span style="white-space: nowrap">X </span>` and a space of the
+                        // wrapping block (CSS Text 3 §5.1; Chromium's `LineBreaker` keeps the collapsed text's empty
+                        // item, `HandleEmptyText`, breakable after the space before it; Edge 158, WPT CSS2
+                        // `white-space-007`). A space of no width: the one kept stays where it is, in its box.
+                        if breaks && std::mem::take(&mut self.tied) {
+                            return Some(Piece::Space {
+                                node,
+                                width: 0.0,
+                                breaks: true,
+                                kept: false,
+                            });
+                        }
                         continue;
                     }
                     self.spaced = true;
+                    self.tied = !breaks;
                 }
                 // White space collapses across opportunities and inline boxes' edges.
                 Piece::Opportunity | Piece::Open { .. } | Piece::Close { .. } => {}
@@ -2107,7 +2125,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                         | Piece::Open { .. }
                         | Piece::Close { .. }
                 )
-            ) && let Some((from, pieces)) = deferred.take()
+            // A collapsed space kept as a break opportunity (no width, `Cursor::next`) leaves them waiting: where they
+            // go depends on whether the line breaks there.
+            ) && !matches!(piece, Some(Piece::Space { width, kept: false, .. }) if width == 0.0)
+                && let Some((from, pieces)) = deferred.take()
                 && let Some((sink, offset, share, line)) = place.as_mut()
             {
                 let mut at = snap;
