@@ -34,7 +34,10 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
     if matches!(e.tag.as_str(), "img" | "video" | "embed" | "object" | "svg") {
         let mut dimensions = Vec::new();
         for name in ["width", "height"] {
-            if let Some(size) = dimension(attribute(element, name).as_deref()) {
+            // An svg's are lengths with their units (SVG 2 §8.1: Bootstrap's icons, width="1em": read as an HTML
+            // dimension, a number of pixels, they were 1 px wide); the others' are HTML dimensions.
+            let size = if e.tag == "svg" { svg_dimension(attribute(element, name).as_deref()) } else { dimension(attribute(element, name).as_deref()) };
+            if let Some(size) = size {
                 add(&mut dimensions, name, size);
             }
         }
@@ -149,6 +152,21 @@ pub fn pixels(value: Option<&str>) -> Option<i32> {
 }
 
 /// A dimension attribute (width, height): pixels, or a percentage; None when it is neither (or zero).
+/// An svg's width or height attribute as the CSS length it maps to: a positive number with one of CSS's absolute or
+/// font-relative units or a percentage, kept as written (`1em` is the element's font size); a bare number is pixels.
+/// None for anything else (a negative or zero size, another unit, text after the unit): no hint, as for a bad value.
+pub fn svg_dimension(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
+    let end = trimmed.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
+    if end == 0 {
+        return None;
+    }
+    let n = parse_double(&trimmed[..end]).filter(|&n| n > 0.0 && n.is_finite())?;
+    let unit = trimmed[end..].to_ascii_lowercase();
+    let known = matches!(unit.as_str(), "" | "px" | "em" | "rem" | "ex" | "ch" | "pt" | "pc" | "in" | "cm" | "mm" | "q" | "vw" | "vh" | "vmin" | "vmax" | "%");
+    known.then(|| format!("{}{}", format_double(n), if unit.is_empty() { "px" } else { unit.as_str() }))
+}
+
 pub fn dimension(value: Option<&str>) -> Option<String> {
     let trimmed = value?.trim();
     let end = trimmed.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
