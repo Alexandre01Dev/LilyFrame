@@ -173,6 +173,9 @@ pub(crate) const HORIZONTAL_BAR: u8 = 16;
 /// The box laid floats out in its parent's block formatting context (`float.rs`): its layout is not cached, since a
 /// cached one would not place them again.
 pub(crate) const FLOATS: u8 = 32;
+/// A [`PENDING`] record's `x` is its static inline position, from its parent's border-box left: an inline-level
+/// absolute box among its parent's lines, where the content before it ends on its line.
+pub(crate) const STATIC_X: u8 = 64;
 
 /// A containing block's padding box, and where it starts in its border box.
 #[derive(Clone, Copy, Debug)]
@@ -5869,7 +5872,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     node: child,
                     children,
                     child_count: 0,
-                    x: 0.0,
+                    x: inline_x.map_or(0.0, |x| parent_style.border.left + padding.left + x),
                     y: block_y.unwrap_or(0.0),
                     width: 0.0,
                     height: 0.0,
@@ -5878,7 +5881,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     baseline: f64::NAN,
                     last: NONE,
                     collapse: NONE,
-                    flags: PENDING,
+                    flags: if inline_x.is_some() { PENDING | STATIC_X } else { PENDING },
                     columns: 0,
                 })?;
                 self.ws.results[result_base + index] = pending;
@@ -6164,7 +6167,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         - padding.vertical(),
                     block_y: (parent_style.display.is_block())
                         .then_some(y + child_record.y - cb.top),
-                    inline_x: None,
+                    // Where its line put it, when its parent's lines did (Chromium keeps an inline-level
+                    // out-of-flow box's static position on its line whatever its containing block is:
+                    // `inline/inline_layout_algorithm.cc`, `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`; Edge 158,
+                    // WPT CSS2 `vertical-align-baseline-004a`: an image after a 100 wide inline-block, 100 in).
+                    inline_x: (child_record.flags & STATIC_X != 0)
+                        .then_some(x + child_record.x - cb.left),
                 };
                 let (laid, box_x, box_y, margins) = self.absolute_box(
                     child_record.node,

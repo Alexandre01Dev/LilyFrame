@@ -11887,6 +11887,47 @@ fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
     }
 }
 
+/// So does one whose containing block is not its parent but a box further up (Chromium:
+/// `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`; Edge 158, WPT CSS2 `vertical-align-baseline-004a`, an absolute
+/// image after a 100 wide inline-block in a static block is 100 in): after "ab" in a static block with a left margin
+/// of 7 and 5 of padding, 28 in from the positioned box's left; a block-level one below the line, at the content's
+/// start, 12 in.
+#[test]
+fn an_inline_absolute_child_keeps_its_line_s_static_position_in_a_containing_block_further_up() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (inline, at) in [(true, (28.0, 5.0)), (false, (12.0, 23.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut outer = sized(400.0, 0.0);
+        outer.layout.display = Display::Block;
+        outer.layout.position = Position::Relative;
+        outer.layout.height = Length::Auto;
+        let mut block = Style::default();
+        block.layout.display = Display::Block;
+        block.layout.margin.left = Length::Points(7.0);
+        block.layout.padding = EdgeLengths::all(Length::Points(5.0));
+        block.strut = Some(Strut { font, style: SET });
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, outer),
+                insert(Some(0), block),
+                insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+                insert(Some(1), absolute),
+                insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "cd"))),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[3].0, rects[3].1), at, "inline: {inline}");
+    }
+}
+
 /// A line height that is a number is a float percent of the font size rounded to 1/64 px, multiplied and divided by
 /// 100 in floats, then truncated, as Chromium's `ComputedLineHeightAsFixed` (Edge 158): 1.3 at 20 px is 26 and 1.4 at
 /// 15 px 21, where the number times the size in double floored to 25.984375 and 20.984375; 2.5 at 20.8 px is
