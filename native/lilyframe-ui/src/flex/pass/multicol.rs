@@ -1240,12 +1240,12 @@ pub(crate) struct ColumnRows {
 mod tests {
     use super::*;
 
-    /// The painter's tables of the era before (`PreviousEra`, the fragments of boxes among them): when an era ends,
-    /// what the painter reads by the identities of the era before stays readable by them, never by this era's, and
-    /// goes when the next era ends. A batch refused after its layout ended an era leaves the committed boxes with
-    /// identities of the era before.
+    /// The painter's tables of the committed era (`CommittedEra`, the fragments of boxes among them): when an era
+    /// whose layout is committed ends, what the painter reads by its identities stays readable by them, never by a
+    /// later era's; eras whose layouts are all refused end without dropping them (P1: two refused batches in a row lost
+    /// them, when only the era before was kept); they go when a later committed era ends.
     #[test]
-    fn the_era_before_s_painter_tables_are_read_by_its_identities() {
+    fn the_committed_era_s_painter_tables_are_read_by_its_identities() {
         let mut ws = Workspace::default();
         ws.column_rows.push(ColumnRows { children: 4, child_count: 2, start: 0, count: 1 });
         ws.row_boxes.push([0.0, 40.0, 3.0]);
@@ -1256,21 +1256,26 @@ mod tests {
         ws.box_fragments.push(fragments);
         let rows: &[[f64; 3]] = &[[0.0, 40.0, 3.0]];
         let era = ws.era();
-        for (when, at) in [("this era", era), ("the era before", era)] {
+        ws.note_committed();
+        for (when, at) in [("this era", era), ("one refused era later", era), ("three refused eras later", era)] {
             assert_eq!(ws.column_rows(at, 4, 2), Some(rows), "{when}");
             assert_eq!(ws.column_rows(at, 4, 0), None, "{when}: an empty record");
             assert_eq!(ws.column_lines(at, 7).map(|(_, shifts)| shifts.len()), Some(1), "{when}");
             assert_eq!(ws.box_fragments(at, 9), Some(fragments), "{when}");
-            if when == "this era" {
+            assert_eq!(ws.column_rows(ws.era(), 4, 2), if when == "this era" { Some(rows) } else { None }, "{when}");
+            // Eras whose layouts are refused: nothing committed in them.
+            let times = if when == "this era" { 1 } else { 2 };
+            for _ in 0..times {
                 ws.clear();
-                assert_ne!(ws.era(), era);
             }
+            assert_ne!(ws.era(), era);
         }
-        assert_eq!(ws.column_rows(ws.era(), 4, 2), None, "the new era's");
+        // A later era committed, then ended: the committed tables are its own (empty here).
+        ws.note_committed();
         ws.clear();
-        assert_eq!(ws.column_rows(era, 4, 2), None, "two eras before");
-        assert_eq!(ws.column_lines(era, 7), None, "two eras before");
-        assert_eq!(ws.box_fragments(era, 9), None, "two eras before");
+        assert_eq!(ws.column_rows(era, 4, 2), None, "a later committed era");
+        assert_eq!(ws.column_lines(era, 7), None, "a later committed era");
+        assert_eq!(ws.box_fragments(era, 9), None, "a later committed era");
     }
 
     fn item(top: f64, height: f64) -> ColumnItem {

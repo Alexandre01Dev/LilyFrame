@@ -2330,3 +2330,7 @@ mod media;
 // What a realm reads of the stack while another realm calls it (C2-ter).
 #[path = "tests_frames.rs"]
 mod frames;
+
+// Whose error a microtask's exception is, when another realm's checkpoint runs it (the C2-ter audit's "Non vérifié").
+#[path = "tests_microtask_realms.rs"]
+mod microtask_realms;

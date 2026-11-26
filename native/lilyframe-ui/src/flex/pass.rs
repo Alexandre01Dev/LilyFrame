@@ -555,12 +555,14 @@ fn variant_slack(slack: usize) -> usize {
     (slack / 8).max(2)
 }
 
-/// What the painter reads of an era's layout by its records' identities (the rooms of lines beside floats, the lines
-/// and the rows of columns, the fragments of boxes), kept for the era before when an era ends (`Workspace::clear`): a batch refused after its
-/// layout ended an era leaves the committed boxes with identities of the era before, painted from these (the
-/// verification of 939d3e4: the rows of a container were lost, its rules drawn across its spanners).
+/// What the painter reads of an era's layout by its records' identities (the rooms of lines beside floats, the lines,
+/// the rows of columns and the fragments of boxes), kept for the era of the committed layout when it ends
+/// (`Workspace::clear`): batches refused after their layout ended eras leave the committed boxes with identities of
+/// that era, painted from these. The verification of 939d3e4: the rows of a container were lost, its rules drawn across
+/// its spanners. Its verification after 2f9d32d, P1: kept for the era before only, the tables were lost after two
+/// refused batches in a row (rules across a spanner, 3 lines of 9 in a paragraph cut into 3 columns).
 #[derive(Default)]
-struct PreviousEra {
+struct CommittedEra {
     era: Option<u64>,
     float_lines: Vec<float::FloatLines>,
     float_rooms: Vec<float::Room>,
@@ -680,8 +682,10 @@ pub(crate) struct Workspace {
     /// The boxes the columns placed over several columns (`multicol::BoxFragments`, era-scoped, by their placed
     /// record's children, in their order): where the painter draws each fragment's background and border (step 2c).
     box_fragments: Vec<multicol::BoxFragments>,
-    /// The painter's tables of the era before (`PreviousEra`).
-    previous: PreviousEra,
+    /// The painter's tables of the era of the committed layout once it ended (`CommittedEra`).
+    committed: CommittedEra,
+    /// The era of the last layout committed (`Workspace::note_committed`).
+    committed_era: Option<u64>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -726,16 +730,19 @@ impl Workspace {
         self.intrinsic_entries.clear();
         self.collapses.clear();
         self.last_baselines.clear();
-        // The painter's tables go aside for the era before; those of the one before that are dropped.
-        let previous = &mut self.previous;
-        previous.era = Some(self.era);
-        std::mem::swap(&mut self.float_lines, &mut previous.float_lines);
-        std::mem::swap(&mut self.float_rooms, &mut previous.float_rooms);
-        std::mem::swap(&mut self.column_lines, &mut previous.column_lines);
-        std::mem::swap(&mut self.column_shifts, &mut previous.column_shifts);
-        std::mem::swap(&mut self.column_rows, &mut previous.column_rows);
-        std::mem::swap(&mut self.row_boxes, &mut previous.row_boxes);
-        std::mem::swap(&mut self.box_fragments, &mut previous.box_fragments);
+        // The painter's tables of the era of the committed layout go aside, replacing an older era's; an era no
+        // committed layout is of (only refused batches laid out in it) leaves the kept ones as they are.
+        if self.committed_era == Some(self.era) {
+            let committed = &mut self.committed;
+            committed.era = Some(self.era);
+            std::mem::swap(&mut self.float_lines, &mut committed.float_lines);
+            std::mem::swap(&mut self.float_rooms, &mut committed.float_rooms);
+            std::mem::swap(&mut self.column_lines, &mut committed.column_lines);
+            std::mem::swap(&mut self.column_shifts, &mut committed.column_shifts);
+            std::mem::swap(&mut self.column_rows, &mut committed.column_rows);
+            std::mem::swap(&mut self.row_boxes, &mut committed.row_boxes);
+            std::mem::swap(&mut self.box_fragments, &mut committed.box_fragments);
+        }
         self.float_lines.clear();
         self.float_rooms.clear();
         self.line_sets.clear();
@@ -798,18 +805,29 @@ impl Workspace {
     }
 
     /// Changes whenever records are dropped: a record index means something only within one era.
+    /// The entries of rows left open, which no record completed (test instrumentation).
+    #[cfg(test)]
+    pub(crate) fn open_row_entries(&self) -> usize {
+        self.column_rows.iter().filter(|rows| rows.children == NONE).count()
+    }
+
+    /// The layout of this era is committed: its painter's tables are kept when the era ends (`CommittedEra`).
+    pub(crate) fn note_committed(&mut self) {
+        self.committed_era = Some(self.era);
+    }
+
     pub(crate) fn era(&self) -> u64 {
         self.era
     }
 
     /// The rooms the lines of a block container's run got beside floats, by the container's record's children (its
     /// layout identity) and the run's first child: what the painter breaks the same lines with.
-    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    /// Of the layout identity's `era`: this one or the committed layout's (`CommittedEra`).
     pub(crate) fn float_rooms(&self, era: u64, children: u32, first: u32) -> Option<&[float::Room]> {
         let (float_lines, float_rooms) = if era == self.era {
             (&self.float_lines, &self.float_rooms)
-        } else if self.previous.era == Some(era) {
-            (&self.previous.float_lines, &self.previous.float_rooms)
+        } else if self.committed.era == Some(era) {
+            (&self.committed.float_lines, &self.committed.float_rooms)
         } else {
             return None;
         };
@@ -820,12 +838,12 @@ impl Workspace {
     /// How the columns broke a block's lines (multicol step 2b), by its placed record's children (its layout
     /// identity): its first fragment's border box from its own (the frame its lines are broken in again), and from
     /// which line on each later group of lines moved by how much.
-    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    /// Of the layout identity's `era`: this one or the committed layout's (`CommittedEra`).
     pub(crate) fn column_lines(&self, era: u64, children: u32) -> Option<([f64; 4], &[multicol::LineShift])> {
         let (column_lines, column_shifts) = if era == self.era {
             (&self.column_lines, &self.column_shifts)
-        } else if self.previous.era == Some(era) {
-            (&self.previous.column_lines, &self.previous.column_shifts)
+        } else if self.committed.era == Some(era) {
+            (&self.committed.column_lines, &self.committed.column_shifts)
         } else {
             return None;
         };
@@ -837,12 +855,12 @@ impl Workspace {
 
     /// The fragments of a box the columns placed over several columns (multicol step 2c), by its placed record's
     /// children (its layout identity).
-    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    /// Of the layout identity's `era`: this one or the committed one (`CommittedEra`).
     pub(crate) fn box_fragments(&self, era: u64, children: u32) -> Option<multicol::BoxFragments> {
         let box_fragments = if era == self.era {
             &self.box_fragments
-        } else if self.previous.era == Some(era) {
-            &self.previous.box_fragments
+        } else if self.committed.era == Some(era) {
+            &self.committed.box_fragments
         } else {
             return None;
         };
@@ -853,12 +871,12 @@ impl Workspace {
     /// The rows of columns of a multi-column container with spanners, by its record's children and their count (its
     /// layout identity; a container with spanners has children, and two records of an era with children never start
     /// them at the same place): each row's top from the content box's top, its height and how many columns it fills.
-    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    /// Of the layout identity's `era`: this one or the committed layout's (`CommittedEra`).
     pub(crate) fn column_rows(&self, era: u64, children: u32, child_count: u32) -> Option<&[[f64; 3]]> {
         let (column_rows, row_boxes) = if era == self.era {
             (&self.column_rows, &self.row_boxes)
-        } else if self.previous.era == Some(era) {
-            (&self.previous.column_rows, &self.previous.row_boxes)
+        } else if self.committed.era == Some(era) {
+            (&self.committed.column_rows, &self.committed.row_boxes)
         } else {
             return None;
         };
