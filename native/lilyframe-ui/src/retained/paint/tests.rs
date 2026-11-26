@@ -6840,6 +6840,123 @@ fn writing_modes_lay_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// An orthogonal box's available inline size (CSS Writing Modes 3 §7.3.1) as Edge 158 gives it: its containing
+/// block's block size less its own margins, else the initial containing block's (the layout root's) within its
+/// parent's fixed maximum block size; its percentage inline size resolves against the same (WPT css-writing-modes
+/// `sizing-orthog-vlr-in-htb-001`, `sizing-orthogonal-percentage-margin-001`, `sizing-orthog-prct-vlr-in-htb-001`,
+/// `available-size-001`, `two-levels-of-orthogonal-flows-percentage`).
+#[test]
+fn an_orthogonal_box_fits_the_room_edge_gives_it() {
+    use crate::flex::{Position, WritingMode};
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let mode = |mut style: Style, mode: WritingMode| {
+        style.layout.writing_mode = mode;
+        style
+    };
+    let lr = WritingMode::VerticalLr;
+    // A word of a vertical line: 10 across, `length` along.
+    let word = |length: f64| {
+        let mut style = mode(block(Some(10.0), Some(length)), lr);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style
+    };
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let c = Some(0);
+    let words = |count: usize, length: f64| -> Vec<(Option<usize>, Style)> {
+        (0..count).map(|_| (Some(1), word(length))).collect()
+    };
+    // Five words of 200 in an auto height: the root's 600 holds three a line.
+    let mut nodes = vec![(None, block(Some(300.0), None)), (c, mode(block(None, None), lr))];
+    nodes.extend(words(5, 200.0));
+    let rects = lay_out(&nodes);
+    assert_eq!(rects[1][3], 600.0, "the initial containing block's height: {rects:?}");
+    assert_eq!(rects[5][1], 0.0, "the fourth word starts a line: {rects:?}");
+    // Margins of 10% of the containing block's width (500) leave 100 of its 200.
+    let mut margined = mode(block(None, None), lr);
+    margined.layout.margin = EdgeLengths {
+        left: Length::Percent(10.0),
+        top: Length::Percent(10.0),
+        right: Length::Percent(10.0),
+        bottom: Length::Percent(10.0),
+    };
+    let mut nodes = vec![(None, block(Some(500.0), Some(200.0))), (c, margined)];
+    nodes.extend(words(3, 60.0));
+    let rects = lay_out(&nodes);
+    assert_eq!(rects[1][..2], [50.0, 50.0], "{rects:?}");
+    assert_eq!(rects[1][3], 100.0, "200 less the margins: {rects:?}");
+    // A percentage inline size in an auto height resolves against the root's.
+    let mut half = mode(block(None, None), lr);
+    half.layout.height = Length::Percent(50.0);
+    let mut nodes = vec![(None, block(Some(300.0), None)), (c, half)];
+    nodes.extend(words(5, 200.0));
+    let rects = lay_out(&nodes);
+    assert_eq!(rects[1][3], 300.0, "{rects:?}");
+    // The parent's fixed maximum height bounds the fallback.
+    let mut capped = block(Some(300.0), None);
+    capped.layout.max_height = Length::Points(400.0);
+    let mut nodes = vec![(None, capped), (c, mode(block(None, None), lr))];
+    nodes.extend(words(5, 200.0));
+    let rects = lay_out(&nodes);
+    assert_eq!(rects[1][3], 400.0, "{rects:?}");
+    // Two levels: a horizontal box in a vertical one of an auto block size takes half the root's width.
+    let mut inner = block(None, Some(20.0));
+    inner.layout.width = Length::Percent(50.0);
+    let rects = lay_out(&[
+        (None, block(None, None)),
+        (c, mode(block(None, None), WritingMode::VerticalRl)),
+        (Some(1), inner),
+    ]);
+    assert_eq!(rects[2][2..], [500.0, 20.0], "{rects:?}");
+    assert_eq!(rects[1][2..], [500.0, 20.0], "{rects:?}");
+    // A scrolling root: the page overflows downwards, and the vertical scrollbar it gets takes nothing of the
+    // height the orthogonal box falls back on (WPT `sizing-orthog-vlr-in-htb-001`: 1000 high in a 1000 high window).
+    let (mut document, _) = document();
+    let mut page = block(Some(1000.0), Some(600.0));
+    page.layout.overflow = Overflow::Auto;
+    page.layout.scrollbar_width = 15.0;
+    let mut body = block(None, None);
+    body.layout.margin.top = Length::Points(100.0);
+    let mut operations = vec![
+        insert(None, page),
+        insert(Some(0), body),
+        insert(Some(1), mode(block(None, None), lr)),
+    ];
+    operations.extend((0..5).map(|_| insert(Some(2), word(200.0))));
+    let ids = apply(&mut document, &operations, "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[2].3), (985.0, 600.0), "{rects:?}");
+    // A float around such a box is as wide as the two lines the root's 600 give it.
+    let mut float = block(None, None);
+    float.layout.float = crate::flex::Float::Left;
+    let mut nodes = vec![(None, float), (c, mode(block(None, None), lr))];
+    nodes.extend(words(5, 200.0));
+    let rects = lay_out(&nodes);
+    assert_eq!((rects[0][2], rects[1][3]), (rects[1][2], 600.0), "{rects:?}");
+}
+
 /// What an emulated DOM reads of the layout (document ABI 26): a box where it is drawn in a scrolled container, its
 /// offset parent and offsets as laid out, its client and scroll sizes, used auto margins, and nothing for a node
 /// without a box.
