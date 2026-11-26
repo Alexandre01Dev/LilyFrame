@@ -357,6 +357,17 @@ pub struct Point {
     pub y: f64,
 }
 
+/// `lf_ui_cursor`: the node a point hits (all zero for none), its cursor keyword (`auto` resolved) and its image.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CursorAt {
+    pub node: NodeId,
+    pub cursor: u32,
+    pub image: u32,
+}
+
+const _: () = assert!(size_of::<CursorAt>() == 24);
+
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct FontMetrics {
@@ -525,6 +536,16 @@ unsafe extern "C" {
         point_count: u32,
         hits: *mut NodeId,
         hit_capacity: u32,
+        out: *mut PointerResult,
+    ) -> u32;
+    /// The cursor at each point (document ABI 17): the node `lf_ui_document_hit_test` finds there and its computed
+    /// cursor, `auto` resolved (0 where nothing is hit).
+    pub fn lf_ui_document_cursor_at(
+        document: *mut Document,
+        points: *const Point,
+        point_count: u32,
+        cursors: *mut CursorAt,
+        cursor_capacity: u32,
         out: *mut PointerResult,
     ) -> u32;
     pub fn lf_ui_text_font_create_kerned(
