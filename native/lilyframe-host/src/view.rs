@@ -450,6 +450,18 @@ struct Previous {
     animations: crate::motion::Animations,
 }
 
+/// What a node is painted with in the stacking context of a fixed box of negative z-index (`View::over_fixed_behind`):
+/// outside that context, as its own background (the context itself), in its flow, with the positioned box of z-index
+/// auto it is in, or with the stacking context it is in (each the outermost below the context).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    Outside,
+    Background,
+    InFlow,
+    Positioned(usize),
+    Context(usize),
+}
+
 /// The paint order planned for a display list: the list's revision and the document's order revision it stands at, its
 /// commands' nodes and kinds (a list read again of the same shape keeps it), and the steps.
 struct Plan {
@@ -947,9 +959,10 @@ impl View {
         self.deepest_at(lx, ly)
     }
 
-    /// The fixed box `n` is in when that box is painted under the other content of its stacking context (a negative
-    /// z-index), with that context: the nearest box above it with a z-index of its own (None: the page's).
-    fn fixed_behind(&self, n: usize) -> Option<(usize, Option<usize>)> {
+    /// The fixed box `n` is in (the outermost fixed one around it) when that box has a negative z-index: it is painted
+    /// under the other content of the stacking context it is in, not over everything as the boxes fixed in the window
+    /// are found (`fixed_at`).
+    fn fixed_behind(&self, n: usize) -> Option<usize> {
         let fixed = self.fixed.as_ref()?;
         let mut root = None;
         let mut at = Some(n);
@@ -959,45 +972,106 @@ impl View {
             }
             at = self.page.nodes[p].parent;
         }
-        let root = root.filter(|&r| self.page.nodes[r].z_index.is_some_and(|z| z < 0))?;
-        let mut context = self.page.nodes[root].parent;
+        root.filter(|&r| self.page.nodes[r].z_index.is_some_and(|z| z < 0))
+    }
+
+    /// Whether `n` is a stacking context of its own (as the paint order has it: positioned, fixed, transformed or faded
+    /// as a whole, and a context: fixed, transformed, faded, or with an integer z-index), and whether it is painted as
+    /// a positioned box at all.
+    fn stacking(&self, n: usize) -> (bool, bool) {
+        let positioned = crate::paint_order::positioned_as(&self.page, n, &self.motion_core_transformed);
+        (positioned && crate::paint_order::real_context(&self.page, n, &self.motion_core_transformed), positioned)
+    }
+
+    /// What is found at a point, when it is in a fixed box of negative z-index (`fixed_behind`): the topmost other node
+    /// there painted over that box, else what was found. CSS 2 Appendix E, as Chromium hit-tests a layer
+    /// (`PaintLayer::HitTestLayer`, paint_layer.cc: positive z-index children, the layer's own content, its negative
+    /// children, then its own background): in the box's stacking context, its in-flow content and its positioned boxes
+    /// of z-index auto or above are over the box, a box of a lower z-index (or the same, before it) and the context's
+    /// own background are under it; what is outside the context is left to the box. VS Code puts such a box, as large
+    /// as the window, in each of its menus' context to keep the pointer from the rest of the window
+    /// (`.context-view-block`: `position: fixed; z-index: -1`): it was found before the menu's own items, which never
+    /// saw the pointer (no highlight, no submenu).
+    ///
+    /// One walk of the scene from its last item (each node in its own coordinates: the window's for a node in a fixed
+    /// box, the page's scrolled ones otherwise); what each node is painted with in the context is found once per call,
+    /// from its parent's (`Layer`): the cost is that of the scene and of the nodes above its items, not their product
+    /// (the audit of 7bcff26, F1: 36 ms a hit at 10,000 leaves 400 deep).
+    fn over_fixed_behind(&self, found: Option<usize>, x: f32, y: f32) -> Option<usize> {
+        let n = found?;
+        let Some(boxed) = self.fixed_behind(n) else { return found };
+        let root = self.page.root();
+        // The box's stacking context: the nearest box above it that is one (the page's at the root).
+        let mut context = self.page.nodes[boxed].parent;
         while let Some(p) = context {
-            if self.page.nodes[p].z_index.is_some() {
+            if p == root || self.stacking(p).0 {
                 break;
             }
             context = self.page.nodes[p].parent;
         }
-        Some((root, context.filter(|&c| c != self.page.root())))
-    }
-
-    /// What is found at a point, when it is in a fixed box painted under its stacking context's other content
-    /// (`fixed_behind`): what that context holds there over the box, if anything. The box is over what is outside its
-    /// context, and under what is in it. VS Code puts such a box, as large as the window, in each of its menus' context
-    /// to keep the pointer from the rest of the window (`.context-view-block`: `position: fixed; z-index: -1`): it was
-    /// found before the menu's own items, which never saw the pointer (no highlight, no submenu).
-    fn over_fixed_behind(&self, found: Option<usize>, x: f32, y: f32) -> Option<usize> {
-        let n = found?;
-        let Some((_, context)) = self.fixed_behind(n) else { return found };
-        let within = |m: usize| match context {
-            None => true,
-            Some(c) => {
-                let mut at = Some(m);
-                while let Some(p) = at {
-                    if p == c {
-                        return true;
-                    }
-                    at = self.page.nodes[p].parent;
+        let context = context.unwrap_or(root);
+        let z_box = self.page.nodes[boxed].z_index.unwrap_or(0);
+        let mut layers: HashMap<usize, Layer> = HashMap::new();
+        let mut path: Vec<usize> = Vec::new();
+        let mut layer_of = |m: usize| -> Layer {
+            // Up to a node whose layer is known, the context, or the page's root (outside the context).
+            path.clear();
+            let mut at = Some(m);
+            let mut base = Layer::Outside;
+            while let Some(p) = at {
+                if let Some(&known) = layers.get(&p) {
+                    base = known;
+                    break;
                 }
-                false
+                if p == context {
+                    base = Layer::Background;
+                    break;
+                }
+                path.push(p);
+                at = self.page.nodes[p].parent;
+            }
+            for &p in path.iter().rev() {
+                // (Under the context: the outermost context below it rules, a context in a positioned box of z-index
+                // auto being painted by the context it is in; else the outermost positioned box; else in flow.)
+                base = match base {
+                    Layer::Outside => Layer::Outside,
+                    Layer::Background | Layer::InFlow | Layer::Positioned(_) => match self.stacking(p) {
+                        (true, _) => Layer::Context(p),
+                        (false, true) if !matches!(base, Layer::Positioned(_)) => Layer::Positioned(p),
+                        _ if matches!(base, Layer::Background) => Layer::InFlow,
+                        _ => base,
+                    },
+                    Layer::Context(q) => Layer::Context(q),
+                };
+                layers.insert(p, base);
+            }
+            base
+        };
+        let over = |layer: Layer| match layer {
+            Layer::Outside | Layer::Background => false,
+            Layer::InFlow | Layer::Positioned(_) => true,
+            Layer::Context(q) if q == boxed => false,
+            Layer::Context(q) => {
+                let z = self.page.nodes[q].z_index.unwrap_or(0);
+                // (The same z-index: the later in tree order, the page's nodes being in pre-order.)
+                z > z_box || z == z_box && q > boxed
             }
         };
-        // (The topmost of the context's other nodes there: one in a fixed box where the window has it, the rest where
-        // the page's scroll leaves them.)
         let fixed = self.fixed.as_ref();
-        let other = |m: usize| self.fixed_behind(m).is_none() && within(m);
-        self.hit_test_page(x, y, &|m| fixed.is_some_and(|f| f.contains(&m)) && other(m))
-            .or_else(|| self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|m| !fixed.is_some_and(|f| f.contains(&m)) && other(m)))
-            .or(found)
+        let (wx, wy) = (x as f64, y as f64);
+        let (px, py) = ((x + self.scroll_x) as f64, (y + self.scroll_y) as f64);
+        for item in self.doc.scene.iter().rev() {
+            let Some(m) = self.doc.node_of(item.id) else { continue };
+            let (x, y) = if fixed.is_some_and(|f| f.contains(&m)) { (wx, wy) } else { (px, py) };
+            if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+                continue;
+            }
+            if m == root || self.page.nodes[m].no_pointer || !over(layer_of(m)) || self.clipped_at(m, x, y) {
+                continue;
+            }
+            return Some(m);
+        }
+        found
     }
 
     pub fn scroll_y(&self) -> f32 {
@@ -4553,3 +4627,6 @@ mod border_shape_tests {
         assert_eq!((list.shapes[0].rx, list.shapes[0].ry), ([112.5, 7.5, 7.5, 7.5], [112.5, 7.5, 7.5, 7.5]));
     }
 }
+#[cfg(test)]
+#[path = "hit_stacking_tests.rs"]
+mod hit_stacking_tests;

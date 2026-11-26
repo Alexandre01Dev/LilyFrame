@@ -1331,6 +1331,12 @@ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOpt
         if !folder_path.is_absolute() || page.is_empty() || page.contains('\0') {
             return LFH_INVALID_ARGUMENT;
         }
+        // A folder that is not there: the site cannot be opened (LFH_OPEN_FAILED, as the header says), asked before the
+        // page's rule, which judges no page of a folder it cannot resolve (within_root since within-root-unc's R5: a
+        // root that cannot be resolved holds nothing) and would call it a bad argument.
+        if !folder_path.is_dir() {
+            return LFH_OPEN_FAILED;
+        }
         // A page of the folder's only: relative, no `..`, no colon, inside it once its links are resolved (`page_of_site`).
         if !crate::files::page_of_site(folder, page) {
             return LFH_INVALID_ARGUMENT;

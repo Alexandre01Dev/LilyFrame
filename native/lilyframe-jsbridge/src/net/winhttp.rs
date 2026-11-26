@@ -11,8 +11,15 @@
 //! session, whatever world opens it. So a handle is shared with its cancellation through `Guarded`: its owner calls
 //! WinHTTP on it only while it is not cancelled, each call counted; a cancellation closes it at once when no call is
 //! under way, else after a short delay (the call it interrupts has begun) unless the call ended meanwhile (its owner then
-//! closes it). Once closed, a handle is never used again. What remains: a cancellation in the instant between a call's
-//! check and its entry into WinHTTP, delayed 5 ms to let that call begin. WinHTTP's asynchronous mode would close it.
+//! closes it). Once closed, a handle is never used again.
+//!
+//! A call may still be on its way into WinHTTP when the grace ends (its thread preempted between its check and its
+//! entry, longer than the grace): that late call holds the closed handle's value. So a value closed under a call still
+//! counted is quarantined until that call returns (`Quarantine`), and a handle WinHTTP gives with a quarantined value
+//! (a connection, a request, a socket) is held open, unused, and another one taken: the late call reaches a handle no
+//! request uses, never another request's (audit E2's residual). A request held so was never sent, a socket held so is
+//! shut down first (its sending side closed): a late call there fails, or at most sends that request's line and headers
+//! (nothing of the late call's own request but a length). The held handles are closed when the quarantine ends.
 
 use std::ffi::c_void;
 use std::net::IpAddr;
@@ -105,8 +112,8 @@ impl Handle {
     }
 }
 
-/// How long a cancellation lets a call under way enter WinHTTP before it closes the call's handle (audit E2's remaining
-/// instant: a thread preempted longer than this between its check and its call could still reach a reused handle).
+/// How long a cancellation lets a call under way enter WinHTTP before it closes the call's handle (a thread preempted
+/// longer than this between its check and its call reaches the closed value late: `Quarantine`).
 const GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// A request's or socket's handle shared with its cancellation (see the module's documentation).
@@ -122,12 +129,14 @@ struct GuardState {
     handle: usize,
     calls: u32,
     cancelled: bool,
+    /// The value closed under calls still counted, quarantined until the last of them returns (0: none).
+    quarantined: usize,
 }
 
 impl Guarded {
     fn new(handle: usize) -> Arc<Guarded> {
         Arc::new(Guarded {
-            state: Mutex::new(GuardState { handle, calls: 0, cancelled: false }),
+            state: Mutex::new(GuardState { handle, calls: 0, cancelled: false, quarantined: 0 }),
             #[cfg(test)]
             tag: TEST_TAG.with(|t| t.borrow().clone()),
             #[cfg(test)]
@@ -153,6 +162,10 @@ impl Guarded {
         #[cfg(test)]
         if s.handle == 0 && s.calls == 0 {
             test_late_returned(h, &self.tag);
+        }
+        if s.quarantined != 0 && s.calls == 0 {
+            // The last call that held the closed value is over: nothing of ours uses it any more.
+            Quarantine::release(std::mem::replace(&mut s.quarantined, 0));
         }
         if s.cancelled && s.calls == 0 && s.handle != 0 {
             #[cfg(test)]
@@ -183,9 +196,13 @@ impl Guarded {
         std::thread::sleep(GRACE);
         let mut s = self.state.lock().unwrap();
         if s.handle != 0 {
-            #[cfg(test)]
             if s.calls > 0 {
+                #[cfg(test)]
                 test_closed_under_call(s.handle, &self.tag, &self.path);
+                // A call still counted may not have entered WinHTTP yet: its value is quarantined before WinHTTP can
+                // give it again (released by the last such call's end, under this lock).
+                Quarantine::hold(s.handle);
+                s.quarantined = s.handle;
             }
             // SAFETY: interrupts the call under way (WinHTTP's documented cancellation); closed once.
             unsafe { WinHttpCloseHandle(std::mem::replace(&mut s.handle, 0) as H) };
@@ -207,6 +224,65 @@ impl Drop for Guarded {
         }
     }
 }
+
+/// Handle values closed under a call still counted, until that call returns (audit E2's residual): WinHTTP gives a
+/// closed handle's value to a handle it opens later, and a late call would reach that handle. Each value comes with the
+/// handles WinHTTP gave meanwhile with that value, held open and unused (and those they need: their connection), closed
+/// when the quarantine ends. A value is quarantined at most once at a time: while it is, WinHTTP cannot give it to a
+/// `Guarded` (a handle given with it is held, open, so the value stays taken).
+struct Quarantine {
+    value: usize,
+    /// In the order they close: the handle with `value` first, then the connection it was opened on, if held too.
+    held: Vec<usize>,
+}
+
+static QUARANTINE: Mutex<Vec<Quarantine>> = Mutex::new(Vec::new());
+
+impl Quarantine {
+    /// `value` is about to be closed under a call still counted (before the close: no handle can come with it yet).
+    fn hold(value: usize) {
+        QUARANTINE.lock().unwrap().push(Quarantine { value, held: Vec::new() });
+    }
+
+    /// Whether `value`, just given by WinHTTP, is quarantined; if so `handles` (the one with `value`, then those it
+    /// needs) are held until the quarantine ends: the caller neither uses nor closes them.
+    fn held(value: usize, handles: &[usize]) -> bool {
+        let mut q = QUARANTINE.lock().unwrap();
+        match q.iter_mut().find(|e| e.value == value) {
+            Some(e) => {
+                e.held.extend_from_slice(handles);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `value` is quarantined now (it may end at any time after: `held` decides).
+    fn contains(value: usize) -> bool {
+        QUARANTINE.lock().unwrap().iter().any(|e| e.value == value)
+    }
+
+    /// The last call that held `value` returned: the handles held for it are closed, the value may be given again.
+    fn release(value: usize) {
+        let held = {
+            let mut q = QUARANTINE.lock().unwrap();
+            match q.iter().position(|e| e.value == value) {
+                Some(at) => q.swap_remove(at).held,
+                None => Vec::new(),
+            }
+        };
+        for h in held {
+            #[cfg(test)]
+            TEST_HELD_CLOSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // SAFETY: a handle held unused since WinHTTP gave it (nothing else has it), closed once, here.
+            unsafe { WinHttpCloseHandle(h as H) };
+        }
+    }
+}
+
+/// How many handles in a row WinHTTP may give with quarantined values before an open gives up (each held one takes a
+/// value; values are quarantined only while their late calls, at most two a handle, are out).
+const QUARANTINE_ATTEMPTS: usize = 16;
 
 /// The process's WinHTTP session (thread-safe, shared by every world).
 fn session() -> Result<usize, NetError> {
@@ -264,42 +340,65 @@ fn error(code: u32, origin: &str, cancel: Option<&Cancel>) -> NetError {
     NetError::new(kind, format!("NetworkError: {origin}: {what} (WinHTTP {code})"))
 }
 
-/// A connection and a request on it, not sent yet.
+/// A connection and a request on it, not sent yet; neither with a quarantined value (`Quarantine`: one WinHTTP gives
+/// with such a value is held, and another opened).
 fn open(url: &Url, method: &str, connect_ms: u32, idle_ms: u32) -> Result<(Handle, Handle), NetError> {
     let origin = url.origin();
     let session = session()?;
-    unsafe {
-        let host = wide(&connect_host(url));
-        let connect = Handle(WinHttpConnect(session as H, host.as_ptr(), url.port, 0) as usize);
-        if connect.0 == 0 {
-            return Err(error(GetLastError(), &origin, None));
+    let host = wide(&connect_host(url));
+    let verb = wide(method);
+    let path = wide(&url.path);
+    let flags = FLAG_ESCAPE_DISABLE | FLAG_ESCAPE_DISABLE_QUERY | if url.secure() { FLAG_SECURE } else { 0 };
+    for _ in 0..QUARANTINE_ATTEMPTS {
+        unsafe {
+            let c = WinHttpConnect(session as H, host.as_ptr(), url.port, 0) as usize;
+            if c == 0 {
+                return Err(error(GetLastError(), &origin, None));
+            }
+            if Quarantine::held(c, &[c]) {
+                #[cfg(test)]
+                test_held(c, "connect");
+                continue;
+            }
+            let connect = Handle(c);
+            #[cfg(test)]
+            test_opened(connect.0, "connect");
+            #[cfg(test)]
+            if let Some(f) = TEST_BEFORE_REQUEST.with(|b| b.borrow_mut().take()) {
+                f();
+            }
+            let r = WinHttpOpenRequest(connect.0 as H, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), flags) as usize;
+            if r == 0 {
+                return Err(error(GetLastError(), &origin, None));
+            }
+            // Its options first, held or not (a late call there finds them set), then whether its value is free.
+            let ms = |v: u32| v.min(i32::MAX as u32) as i32;
+            WinHttpSetTimeouts(r as H, ms(connect_ms), ms(connect_ms), ms(idle_ms), ms(idle_ms));
+            // The wait for the response's head too (its own timeout, 90 s otherwise).
+            let head_ms = idle_ms;
+            WinHttpSetOption(r as H, OPTION_RECEIVE_RESPONSE_TIMEOUT, (&head_ms as *const u32).cast(), 4);
+            let disable = DISABLE_COOKIES | DISABLE_REDIRECTS | DISABLE_AUTHENTICATION;
+            let autologon = AUTOLOGON_SECURITY_LEVEL_HIGH;
+            let set = WinHttpSetOption(r as H, OPTION_DISABLE_FEATURE, (&disable as *const u32).cast(), 4) != 0
+                && WinHttpSetOption(r as H, OPTION_AUTOLOGON_POLICY, (&autologon as *const u32).cast(), 4) != 0;
+            let code = if set { 0 } else { GetLastError() };
+            // Held with its connection (which outlives it): a new connection for the next try.
+            if Quarantine::held(r, &[r, connect.0]) {
+                #[cfg(test)]
+                test_held(r, "request");
+                let _ = connect.release();
+                continue;
+            }
+            let request = Handle(r);
+            #[cfg(test)]
+            test_opened(request.0, "request");
+            if !set {
+                return Err(error(code, &origin, None));
+            }
+            return Ok((connect, request));
         }
-        #[cfg(test)]
-        test_opened(connect.0, "connect");
-        let verb = wide(method);
-        let path = wide(&url.path);
-        let flags = FLAG_ESCAPE_DISABLE | FLAG_ESCAPE_DISABLE_QUERY | if url.secure() { FLAG_SECURE } else { 0 };
-        let request = Handle(WinHttpOpenRequest(connect.0 as H, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), flags) as usize);
-        if request.0 == 0 {
-            return Err(error(GetLastError(), &origin, None));
-        }
-        #[cfg(test)]
-        test_opened(request.0, "request");
-        let r = request.0 as H;
-        let ms = |v: u32| v.min(i32::MAX as u32) as i32;
-        WinHttpSetTimeouts(r, ms(connect_ms), ms(connect_ms), ms(idle_ms), ms(idle_ms));
-        // The wait for the response's head too (its own timeout, 90 s otherwise).
-        let head_ms = idle_ms;
-        WinHttpSetOption(r, OPTION_RECEIVE_RESPONSE_TIMEOUT, (&head_ms as *const u32).cast(), 4);
-        let disable = DISABLE_COOKIES | DISABLE_REDIRECTS | DISABLE_AUTHENTICATION;
-        let autologon = AUTOLOGON_SECURITY_LEVEL_HIGH;
-        if WinHttpSetOption(r, OPTION_DISABLE_FEATURE, (&disable as *const u32).cast(), 4) == 0
-            || WinHttpSetOption(r, OPTION_AUTOLOGON_POLICY, (&autologon as *const u32).cast(), 4) == 0
-        {
-            return Err(error(GetLastError(), &origin, None));
-        }
-        Ok((connect, request))
     }
+    Err(NetError::new(Kind::Network, format!("NetworkError: {origin}: network error (no free handle)")))
 }
 
 /// The name WinHTTP connects to: the URL's host (a test may send a name to the loopback: `test_hooks`).
@@ -485,6 +584,8 @@ pub fn send(
     #[cfg(test)]
     TEST_TARGET.with(|t| t.set(req.url.path.contains("lily-pause")));
     #[cfg(test)]
+    TEST_HOLD_TARGET.with(|t| t.set(req.url.path.contains("lily-hold")));
+    #[cfg(test)]
     TEST_TAG.with(|t| *t.borrow_mut() = req.url.path.split_once("lily-trace=").map(|(_, tag)| tag.split('&').next().unwrap_or("").to_string()).unwrap_or_default());
     #[cfg(test)]
     TEST_PATH.with(|p| *p.borrow_mut() = req.url.path.clone());
@@ -505,38 +606,56 @@ pub fn connect_socket(
     let origin = url.origin();
     #[cfg(test)]
     TEST_PATH.with(|p| *p.borrow_mut() = format!("(socket) {}", url.path));
-    let (connect, request) = open(url, "GET", policy.connect_timeout_ms, policy.idle_timeout_ms)?;
-    // SAFETY: a live request, not sent, used by this thread alone so far.
-    if unsafe { WinHttpSetOption(request.0 as H, OPTION_UPGRADE_TO_WEB_SOCKET, std::ptr::null(), 0) } == 0 {
-        return Err(error(unsafe { GetLastError() }, &origin, None));
-    }
     let mut headers = Vec::new();
     if !protocols.is_empty() {
         headers.push(("Sec-WebSocket-Protocol".to_string(), protocols.join(", ")));
     }
     let req = Request { url: url.clone(), method: "GET".into(), headers, body: Vec::new(), connect_timeout_ms: policy.connect_timeout_ms, idle_timeout_ms: policy.idle_timeout_ms };
-    let p = pending(connect, request, cancel, &origin)?;
-    let head = exchange(&p, &req, &mut |_, _| {}, connected)?;
-    if head.status != 101 {
-        return Err(NetError::new(Kind::Network, format!("NetworkError: {origin}: the server did not take the WebSocket (status {})", head.status)));
+    for _ in 0..QUARANTINE_ATTEMPTS {
+        let (connect, request) = open(url, "GET", policy.connect_timeout_ms, policy.idle_timeout_ms)?;
+        // SAFETY: a live request, not sent, used by this thread alone so far.
+        if unsafe { WinHttpSetOption(request.0 as H, OPTION_UPGRADE_TO_WEB_SOCKET, std::ptr::null(), 0) } == 0 {
+            return Err(error(unsafe { GetLastError() }, &origin, None));
+        }
+        let p = pending(connect, request, cancel, &origin)?;
+        let head = exchange(&p, &req, &mut |_, _| {}, connected)?;
+        if head.status != 101 {
+            return Err(NetError::new(Kind::Network, format!("NetworkError: {origin}: the server did not take the WebSocket (status {})", head.status)));
+        }
+        let protocol = head.header("sec-websocket-protocol").unwrap_or("").trim().to_string();
+        // SAFETY: the request, answered 101; the socket's handle is its own from now on.
+        let ws = p.request.call(|r| unsafe { WinHttpWebSocketCompleteUpgrade(r, 0) } as usize).ok_or_else(|| error(12017, &origin, Some(cancel)))?;
+        if ws == 0 {
+            return Err(error(unsafe { GetLastError() }, &origin, Some(cancel)));
+        }
+        // The request's handle is closed (the socket keeps the connection); the connection's handle goes with the socket.
+        let mut p = p;
+        let connect = std::mem::replace(&mut p.connect.0, 0);
+        drop(p);
+        #[cfg(test)]
+        test_park_socket(ws);
+        if Quarantine::contains(ws) {
+            // A socket given with a quarantined value: shut down while it is still ours (a late send there fails),
+            // then held with its connection; or, its quarantine just over, closed. The handshake again either way.
+            // SAFETY: a live socket handle no one else has (held only below).
+            unsafe { WinHttpWebSocketShutdown(ws as H, 1001, std::ptr::null(), 0) };
+            if Quarantine::held(ws, &[ws, connect]) {
+                #[cfg(test)]
+                test_held(ws, "ws");
+            } else {
+                drop((Handle(ws), Handle(connect)));
+            }
+            continue;
+        }
+        #[cfg(test)]
+        test_opened(ws, "ws");
+        // A socket waits for the server as long as it is open (the idle timeout was the handshake's).
+        let forever = 0u32;
+        // SAFETY: a live socket handle, not yet shared.
+        unsafe { WinHttpSetOption(ws as H, OPTION_RECEIVE_TIMEOUT, (&forever as *const u32).cast(), 4) };
+        return Ok((Arc::new(WinSocket { ws: Guarded::new(ws), _connect: Handle(connect), origin }), protocol, head.remote));
     }
-    let protocol = head.header("sec-websocket-protocol").unwrap_or("").trim().to_string();
-    // SAFETY: the request, answered 101; the socket's handle is its own from now on.
-    let ws = p.request.call(|r| unsafe { WinHttpWebSocketCompleteUpgrade(r, 0) } as usize).ok_or_else(|| error(12017, &origin, Some(cancel)))?;
-    if ws == 0 {
-        return Err(error(unsafe { GetLastError() }, &origin, Some(cancel)));
-    }
-    #[cfg(test)]
-    test_opened(ws, "ws");
-    // A socket waits for the server as long as it is open (the idle timeout was the handshake's).
-    let forever = 0u32;
-    // SAFETY: a live socket handle, not yet shared.
-    unsafe { WinHttpSetOption(ws as H, OPTION_RECEIVE_TIMEOUT, (&forever as *const u32).cast(), 4) };
-    // The request's handle is closed (the socket keeps the connection); the connection's handle goes with the socket.
-    let mut p = p;
-    let connect = std::mem::replace(&mut p.connect.0, 0);
-    drop(p);
-    Ok((Arc::new(WinSocket { ws: Guarded::new(ws), _connect: Handle(connect), origin }), protocol, head.remote))
+    Err(NetError::new(Kind::Network, format!("NetworkError: {origin}: network error (no free handle)")))
 }
 
 struct WinSocket {
@@ -674,6 +793,82 @@ mod tests {
         assert!(g.call(|_| ()).is_none());
         assert_eq!(g.state.lock().unwrap().handle, 0);
     }
+
+    /// One late call (E2's residual): a request's call stopped between its check and its entry into WinHTTP at the
+    /// tests' gate (as long as the test needs: no sleep, no load), its handle closed under it after the grace, handles
+    /// opened while it is out. `between`: the close comes inside the first open, after its connection and before its
+    /// request (WinHTTP then gives the value to the request, not to the next connection). Returns how many times the
+    /// value was given again (and held).
+    fn late_round(between: bool) -> usize {
+        use std::sync::atomic::Ordering::SeqCst;
+        use std::time::Duration;
+        let url = Url::parse("http://127.0.0.1:9/").unwrap();
+        let (connect, request) = open(&url, "GET", 1000, 1000).unwrap();
+        let v = request.release();
+        let g = Guarded::new(v);
+        test_hold_arm(0);
+        let g2 = g.clone();
+        let late = std::thread::spawn(move || {
+            TEST_HOLD_TARGET.with(|t| t.set(true));
+            // What the late call reaches: its value, and whether that value is still taken from every request.
+            g2.call(|h| (h as usize, Quarantine::contains(h as usize)))
+        });
+        assert_eq!(test_hold_held(Duration::from_secs(10)), Some(v), "the call did not reach the gate");
+        let closed_before = TEST_HELD_CLOSED.load(SeqCst);
+        let held_of_v = || TEST_HELD.lock().unwrap().iter().filter(|e| e.2 == v).count();
+        let held_before = held_of_v();
+        // The cancellation: the grace passes, the call still counted; the handle closed under it.
+        let g3 = g.clone();
+        let cancel = move || g3.cancel();
+        let mut opened = Vec::new();
+        if between {
+            TEST_BEFORE_REQUEST.with(|b| *b.borrow_mut() = Some(Box::new(cancel)));
+        } else {
+            cancel();
+        }
+        // Handles opened, all kept, until WinHTTP gives the value again (at once alone; tests beside free other values
+        // too): to one of these opens or to a test's beside, which hold it; or, without the quarantine, uses it.
+        while (opened.is_empty() || held_of_v() == held_before) && opened.len() < 1024 {
+            let (c, r) = open(&url, "GET", 1000, 1000).unwrap();
+            let given = if c.0 == v { "connection" } else if r.0 == v { "request" } else { "" };
+            opened.push((c, r));
+            assert!(given.is_empty(), "a {given} opened while a late call is out was given its value {v:#x} ({} opens)", opened.len());
+        }
+        assert_eq!(g.state.lock().unwrap().handle, 0);
+        assert!(TEST_BEFORE_REQUEST.with(|b| b.borrow().is_none()));
+        // Whether WinHTTP gave it again is the heap's choice (values are its objects' addresses): at once in a quiet
+        // process (80 in 80 measured), not always once the low-fragmentation heap serves that size (tests beside: 3 runs
+        // in 8 without it in 4096 opens). Said, not asserted; the mutants are run with this test alone.
+        let held = held_of_v() - held_before;
+        let kinds: Vec<&str> = TEST_HELD.lock().unwrap().iter().filter(|e| e.2 == v).skip(held_before).map(|e| e.1).collect();
+        eprintln!("E2 quarantine ({}): the closed value {v:#x} given again and held {kinds:?} in {} opens", if between { "between" } else { "before" }, opened.len());
+        assert!(Quarantine::contains(v), "a value closed under a call is not quarantined");
+        test_hold_open();
+        let (reached, quarantined) = late.join().unwrap().expect("the late call ran");
+        assert_eq!(reached, v);
+        assert!(quarantined, "the late call ran after its value's quarantine ended");
+        assert!(!Quarantine::contains(v), "the quarantine outlived its late call");
+        assert!(TEST_HELD_CLOSED.load(SeqCst) - closed_before >= held, "the handles held for the quarantine were not closed");
+        drop(opened);
+        drop(connect);
+        held
+    }
+
+    /// Audit E2's residual closed: while a late call is out (see `late_round`), no handle opened has its closed
+    /// handle's value, a connection (closed before an open) or a request (closed within one, after its connection);
+    /// the late call finds the value still quarantined; its end ends the quarantine and closes what was held.
+    #[test]
+    fn a_value_closed_under_a_late_call_goes_to_no_other_handle_until_that_call_returns() {
+        let _one = TEST_HOLD_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        late_round(false);
+        late_round(true);
+    }
+}
+
+/// Tests: run once on this thread inside the next `open`, after its connection and before its request.
+#[cfg(test)]
+thread_local! {
+    static TEST_BEFORE_REQUEST: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Tests' instrumentation (the audit's counter-verification, R1): on the thread of a request whose path says
@@ -686,8 +881,90 @@ pub(crate) static TEST_SKIP: std::sync::atomic::AtomicI64 = std::sync::atomic::A
 #[cfg(test)]
 pub(crate) static TEST_PAUSED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
+/// Tests' gate (E2's residual made deterministic): on the thread of a request whose path says `lily-hold`, once armed,
+/// the call after `skip` more calls stops between its check and its entry into WinHTTP (its value noted) and waits
+/// there, counted as under way, until the test opens the gate: a late call, however long the test needs it to be.
+#[cfg(test)]
+pub(crate) struct TestHold {
+    armed: bool,
+    skip: u32,
+    held: Option<usize>,
+    open: bool,
+}
+#[cfg(test)]
+static TEST_HOLD: std::sync::Mutex<TestHold> = std::sync::Mutex::new(TestHold { armed: false, skip: 0, held: None, open: true });
+#[cfg(test)]
+static TEST_HOLD_CV: std::sync::Condvar = std::sync::Condvar::new();
+/// One test at a time uses the gate.
+#[cfg(test)]
+pub(crate) static TEST_HOLD_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn test_hold_arm(skip: u32) {
+    *TEST_HOLD.lock().unwrap() = TestHold { armed: true, skip, held: None, open: false };
+}
+
+/// The value of the call stopped at the gate, once one is (None after `within`).
+#[cfg(test)]
+pub(crate) fn test_hold_held(within: std::time::Duration) -> Option<usize> {
+    let s = TEST_HOLD.lock().unwrap();
+    let (s, _) = TEST_HOLD_CV.wait_timeout_while(s, within, |s| s.held.is_none()).unwrap();
+    s.held
+}
+
+/// Opens the gate (disarmed too): the stopped call enters WinHTTP.
+#[cfg(test)]
+pub(crate) fn test_hold_open() {
+    let mut s = TEST_HOLD.lock().unwrap();
+    s.armed = false;
+    s.open = true;
+    TEST_HOLD_CV.notify_all();
+}
+
+/// Whether a value is quarantined (tests).
+#[cfg(test)]
+pub(crate) fn test_quarantined(value: usize) -> bool {
+    Quarantine::contains(value)
+}
+
+/// Handles held for a quarantine and closed at its end; handles held (tag, kind, value).
+#[cfg(test)]
+pub(crate) static TEST_HELD_CLOSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub(crate) static TEST_HELD: std::sync::Mutex<Vec<(String, &'static str, usize)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn test_held(h: usize, what: &'static str) {
+    let path = TEST_PATH.with(|p| p.borrow().clone());
+    TEST_HELD.lock().unwrap().push((path, what, h));
+    test_note(&TEST_TAG.with(|t| t.borrow().clone()), "held", h);
+}
+
+/// A socket whose path says `lily-park`: its first handle's value is quarantined as soon as WinHTTP gives it, as if a
+/// late call held it (the socket's own path through the quarantine; `test_release` ends it).
+#[cfg(test)]
+fn test_park_socket(ws: usize) {
+    if TEST_PATH.with(|p| p.borrow().contains("lily-park")) && !TEST_PARKED_ONCE.with(|d| d.replace(true)) {
+        Quarantine::hold(ws);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_release(value: usize) {
+    Quarantine::release(value);
+}
+
+/// WinHttpWebSocketSend on a value (tests: what a late send on a held socket does): WinHTTP's error, 0 when sent.
+#[cfg(test)]
+pub(crate) fn test_ws_send(value: usize, data: &[u8]) -> u32 {
+    // SAFETY: a test's handle, held open by the quarantine while the test calls this.
+    unsafe { WinHttpWebSocketSend(value as H, WS_BINARY_MESSAGE, buffer(data), data.len() as u32) }
+}
+
 #[cfg(test)]
 thread_local! {
+    static TEST_PARKED_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_HOLD_TARGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TEST_TARGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The `lily-trace=<tag>` of the request this thread runs (P12's trace), empty for the others.
     static TEST_TAG: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -761,6 +1038,21 @@ fn test_late_returned(h: usize, tag: &str) {
 #[cfg(test)]
 fn test_pause(h: usize) {
     use std::sync::atomic::Ordering::SeqCst;
+    if TEST_HOLD_TARGET.with(|t| t.get()) {
+        let mut s = TEST_HOLD.lock().unwrap();
+        if s.armed {
+            if s.skip > 0 {
+                s.skip -= 1;
+            } else {
+                s.armed = false;
+                s.held = Some(h);
+                TEST_HOLD_CV.notify_all();
+                while !s.open {
+                    s = TEST_HOLD_CV.wait(s).unwrap();
+                }
+            }
+        }
+    }
     if !TEST_TARGET.with(|t| t.get()) {
         return;
     }

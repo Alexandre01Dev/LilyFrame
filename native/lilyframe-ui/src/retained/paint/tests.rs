@@ -14983,6 +14983,15 @@ fn a_container_of_lines_after_an_empty_block_keeps_its_own_identity() {
     assert_eq!(fills, [(0.0, 0.0, 1000.0, 10.0)]);
     let columns: Vec<f64> = drawn_lines(&document, ids[3]).iter().map(|line| line.0).collect();
     assert_eq!(columns, [0.0, 0.0, 0.0, 104.0, 104.0, 208.0, 208.0]);
+    // The painter finds moved lines by a record's identity: the container's only. Without the entry, the empty
+    // block's and the text leaf's (laid out between the two, with no children) are the container's too.
+    let finding = document
+        .slots
+        .iter()
+        .filter_map(|slot| slot.node.and_then(|node| node.layout))
+        .filter(|identity| document.engine.column_lines(identity.era, identity.children).is_some())
+        .count();
+    assert_eq!(finding, 1);
 }
 
 /// Step 2b with incremental layout: a paragraph split between its lines and laid out again (the column count patched
