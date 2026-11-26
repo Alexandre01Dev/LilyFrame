@@ -3025,6 +3025,25 @@ fn collapsed_borders_follow_the_table_direction() {
     assert_eq!(at(cells[1]), (0.0, 0.0, 18.0, 18.0));
 }
 
+/// A collapsing table has no padding, and its border is the collapsed one (CSS 2.1 §17.6.2): its `width` and
+/// `height`, of its content box, make a border box with half its outer edges only (Edge 158, WPT CSS2
+/// `collapsing-border-model-011`).
+#[test]
+fn a_collapsing_table_is_sized_without_its_padding() {
+    let (tables, table, _, _, cells) = collapsing_table(|table, _, cell| {
+        table.layout.padding = padding(Length::Points(10.0));
+        table.layout.border = edges(6.0);
+        table.layout.width = Length::Points(100.0);
+        table.layout.height = Length::Points(80.0);
+        cell.layout.border = edges(2.0);
+    });
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // Its border is 3 on every side: 100 + 6 by 80 + 6.
+    assert_eq!(at(table), (0.0, 0.0, 106.0, 86.0));
+    assert_eq!((at(cells[0]).0, at(cells[0]).1), (3.0, 3.0));
+}
+
 /// A box's x, y, width and height.
 type Rect4 = (f64, f64, f64, f64);
 

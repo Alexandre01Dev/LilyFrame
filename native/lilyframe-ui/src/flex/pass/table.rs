@@ -1707,6 +1707,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             ),
             None => (style.border, padding, extra_width, extra_height),
         };
+        // A collapsing table has no padding and its border is the collapsed one (CSS 2.1 §17.6.2): its own width and
+        // height, worked out with its style's border and padding, are worked out again with those (Edge 158, WPT CSS2
+        // `collapsing-border-model-011`: `width: 100px; padding: 100px` is 100 wide; one a limit or the parent changed
+        // is kept).
+        let (width, height) = if grid.collapsed.is_some() {
+            let own = |given: Option<f64>, length: Length, basis: Option<f64>, old: f64, new: f64| match given {
+                Some(size) if dimension(length, basis, old, &style) == Some(size) => {
+                    dimension(length, basis, new, &style)
+                }
+                _ => given,
+            };
+            (
+                own(width, style.width, cb_width, sizes.extra_width, extra_width),
+                if given_height {
+                    height
+                } else {
+                    own(height, style.height, cb_height, sizes.extra_height, extra_height)
+                },
+            )
+        } else {
+            (width, height)
+        };
         // Its width: its own, never narrower than its columns' minimum; else as wide as its content, within the
         // line it is in (fit-content).
         let outer_min = (grid.min + extra_width + gutter_width).max(grid.captions);
