@@ -197,4 +197,52 @@ fn a_grid_item_s_minimum_width_keyword_or_percentage_sizes_its_column() {
     }
 }
 
+/// Items locked to a row go past the columns' end when their row is taken there, and the implicit grid grows with
+/// them (CSS Grid 1 §8.5 step 2; Chromium's `GridPlacement::PlaceNonAutoGridItems` and
+/// `PlaceGridItemsLockedToMajorAxis`): rows `1 / span 2`, `2 / span 2` and `1 / span 3` without columns are in
+/// columns 1, 2 and 3 (WPT `placement/grid-auto-placement-definite-span-001`), the third not over the second.
+#[test]
+fn items_locked_to_rows_grow_the_columns() {
+    for against_items in [false, true] {
+        crate::flex::pass::PLACE_AGAINST_ITEMS.with(|force| force.set(against_items));
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            400.0,
+            (0.0, 0.0),
+            &[(grid_part::AUTO_ROWS, "50px"), (grid_part::AUTO_COLUMNS, "100px")],
+        );
+        let rows = |start: i32, count: u32| {
+            let mut item = grid_item(0.0, AUTO, (line(start), span(count)));
+            item.layout.height = Length::Auto;
+            item
+        };
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, grid),
+                insert(Some(0), rows(1, 2)),
+                insert(Some(0), rows(2, 2)),
+                insert(Some(0), rows(1, 3)),
+                insert(Some(0), stretched()),
+                insert(Some(0), stretched()),
+            ],
+            &text,
+        );
+        crate::flex::pass::PLACE_AGAINST_ITEMS.with(|force| force.set(false));
+        assert_eq!(
+            rects_of(&document, &ids)[1..],
+            [
+                (0.0, 0.0, 100.0, 100.0),
+                (100.0, 50.0, 100.0, 100.0),
+                (200.0, 0.0, 100.0, 150.0),
+                (100.0, 0.0, 100.0, 50.0),
+                (0.0, 100.0, 100.0, 50.0)
+            ],
+            "against items: {against_items}"
+        );
+    }
+}
+
 /

@@ -2472,7 +2472,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         }
         rows += i64::from(major_hi) - i64::from(major_lo);
-        let width = (hi - lo).max(1) as usize;
+        // The items locked to a major line go past the minor axis's end when their line is full, and the implicit
+        // grid grows with them (§8.5 step 2, then step 3 counts the columns): at most by all their spans.
+        let mut locked = 0i64;
+        for entry in &self.ws.grid_items[items..items + count] {
+            if entry.automatic[minor] && !entry.automatic[major] {
+                locked = locked.saturating_add(i64::from(entry.lines[minor].1));
+            }
+        }
+        let reach = (i64::from(hi).saturating_add(locked))
+            .min(i64::from(hi).max(i64::from(strings::MAX_GRID_LINE))) as i32;
+        let width = (reach - lo).max(1) as usize;
         let base = frame.cells;
         let against_items = width as i64 * rows.max(1) > MAX_CELLS;
         #[cfg(test)]
@@ -2514,12 +2524,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
             }
             let mut column = start;
-            while column + span <= hi {
+            while column + span <= reach {
                 match self.taken(how, placed, major, rows, (column, column + span)) {
-                    Some((next, _)) => column = next.min(hi - span + 1).max(column + 1),
+                    Some((next, _)) => column = next.min(reach - span + 1).max(column + 1),
                     None => break,
                 }
             }
+            hi = hi.max(column.saturating_add(span));
             let entry = &mut self.ws.grid_items[item];
             entry.lines[minor] = (column, column + span);
             entry.automatic[minor] = false;
