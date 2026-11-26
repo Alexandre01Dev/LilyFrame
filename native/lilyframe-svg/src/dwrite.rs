@@ -7,6 +7,14 @@
 //!
 //! DirectWrite is called through its COM interfaces by hand (no crate): dwrite.dll is loaded when the first glyph is
 //! asked for. Glyphs are kept once made.
+//!
+//! A font file is given to DirectWrite as bytes, through its in-memory loader (IDWriteFactory5, Windows 10 1703), not by
+//! its path: a face made from a path is rasterised with the help of Windows' font cache, which processes share and which
+//! outlives them, and its coverage changed with what that cache held (Georgia italic in fx-filters-shadows' logo, 157
+//! pixels that flipped between two pictures from one hour to the next; FrogEngine-CPP's engine_font.cpp had the same and
+//! reads its fonts through a loader of its own since 26/11/2026). Read as bytes, the same glyph is the same in every
+//! process, and the same as the engine's. A file DirectWrite cannot take that way (no IDWriteFactory5, larger than
+//! 256 MB, unreadable) is read by its path, as before; LF_SVG_DWRITE_BY_PATH=1 reads every file by its path.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -25,6 +33,30 @@ struct Guid {
 /// IDWriteFactory2.
 const IID_IDWRITE_FACTORY2: Guid =
     Guid { data1: 0x0439_fc60, data2: 0xca44, data3: 0x4994, data4: [0x8d, 0xee, 0x3a, 0x9a, 0xf7, 0xb7, 0x32, 0xec] };
+
+/// IDWriteFactory5 (its in-memory font file loader).
+const IID_IDWRITE_FACTORY5: Guid =
+    Guid { data1: 0x958d_b99a, data2: 0xbe2a, data3: 0x4f09, data4: [0xaf, 0x7d, 0x65, 0x18, 0x98, 0x03, 0xd1, 0xd3] };
+
+/// The largest font file given to DirectWrite as bytes; a larger one is read by its path. The largest font collections
+/// are about 100 MB.
+const MAX_IN_MEMORY: u64 = 256 << 20;
+
+/// How each font file's face was made: true from its bytes, false by its path (a test's reading).
+fn ways() -> &'static Mutex<HashMap<String, bool>> {
+    static WAYS: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    WAYS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The file's bytes when it holds 1 to `limit` of them; None otherwise or when it cannot be read (a folder cannot be
+/// opened as a file). At most one byte past the limit is read: enough to know a file is too large, whatever its size.
+fn read_limited(full: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(full).ok()?;
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes).ok()?;
+    (!bytes.is_empty() && bytes.len() as u64 <= limit).then_some(bytes)
+}
 
 #[repr(C)]
 struct GlyphOffset {
@@ -120,6 +152,9 @@ impl Com {
 struct DirectWrite {
     factory: Com,
     params: Com,
+    /// The factory's in-memory font file loader, registered with it; null where there is none (before Windows 10 1703)
+    /// or LF_SVG_DWRITE_BY_PATH=1.
+    memory: Com,
 }
 
 fn direct_write() -> Option<&'static DirectWrite> {
@@ -151,10 +186,69 @@ fn direct_write() -> Option<&'static DirectWrite> {
             if create_params(factory.0, &mut params) < 0 {
                 params = std::ptr::null_mut();
             }
-            Some(DirectWrite { factory, params: Com(params) })
+            let memory = if std::env::var("LF_SVG_DWRITE_BY_PATH").is_ok_and(|v| v == "1") { Com(std::ptr::null_mut()) } else { memory_loader(factory) };
+            Some(DirectWrite { factory, params: Com(params), memory })
         }
     })
     .as_ref()
+}
+
+/// The factory's in-memory font file loader, registered with it; null if the factory has none.
+///
+/// # Safety
+/// `factory` is a live IDWriteFactory2.
+unsafe fn memory_loader(factory: Com) -> Com {
+    let none = Com(std::ptr::null_mut());
+    // SAFETY: the caller's guarantee; every out pointer is a local; what is made is released on every failure.
+    unsafe {
+        // IUnknown::QueryInterface (0).
+        let query: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Hresult = factory.method(0);
+        let mut factory5: *mut c_void = std::ptr::null_mut();
+        if query(factory.0, &IID_IDWRITE_FACTORY5, &mut factory5) < 0 || factory5.is_null() {
+            return none;
+        }
+        let factory5 = Com(factory5);
+        // IDWriteFactory5::CreateInMemoryFontFileLoader (44).
+        let create: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult = factory5.method(44);
+        let mut loader: *mut c_void = std::ptr::null_mut();
+        if create(factory5.0, &mut loader) < 0 || loader.is_null() {
+            factory5.release();
+            return none;
+        }
+        let loader = Com(loader);
+        // IDWriteFactory::RegisterFontFileLoader (13): the factory keeps a reference while it is registered.
+        let register: unsafe extern "system" fn(*mut c_void, *mut c_void) -> Hresult = factory5.method(13);
+        let registered = register(factory5.0, loader.0) >= 0;
+        factory5.release();
+        if !registered {
+            loader.release();
+            return none;
+        }
+        loader
+    }
+}
+
+/// The font file at `full` as bytes in DirectWrite's in-memory loader (it keeps its own copy); None where it cannot be
+/// (no loader, an empty or unreadable file, one over MAX_IN_MEMORY): the caller reads it by its path.
+///
+/// # Safety
+/// `dw.memory` is null or a live IDWriteInMemoryFontFileLoader registered with `dw.factory`.
+unsafe fn in_memory_file(dw: &DirectWrite, full: &std::path::Path) -> Option<Com> {
+    if dw.memory.0.is_null() {
+        return None;
+    }
+    let bytes = read_limited(full, MAX_IN_MEMORY)?;
+    // SAFETY: the caller's guarantee; `bytes` outlives the call, which copies it (no owner object).
+    unsafe {
+        // IDWriteInMemoryFontFileLoader::CreateInMemoryFontFileReference (4).
+        let reference: unsafe extern "system" fn(*mut c_void, *mut c_void, *const u8, u32, *mut c_void, *mut *mut c_void) -> Hresult =
+            dw.memory.method(4);
+        let mut file: *mut c_void = std::ptr::null_mut();
+        if reference(dw.memory.0, dw.factory.0, bytes.as_ptr(), bytes.len() as u32, std::ptr::null_mut(), &mut file) < 0 || file.is_null() {
+            return None;
+        }
+        Some(Com(file))
+    }
 }
 
 /// A font file's DirectWrite face, made once.
@@ -176,13 +270,27 @@ fn make_face(path: &str) -> Option<Com> {
     let wide: Vec<u16> = full.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: COM calls on live objects with local out pointers.
     unsafe {
-        // IDWriteFactory::CreateFontFileReference (7).
-        let reference: unsafe extern "system" fn(*mut c_void, *const u16, *const c_void, *mut *mut c_void) -> Hresult = dw.factory.method(7);
-        let mut file: *mut c_void = std::ptr::null_mut();
-        if reference(dw.factory.0, wide.as_ptr(), std::ptr::null(), &mut file) < 0 || file.is_null() {
-            return None;
-        }
-        let file = Com(file);
+        let file = match in_memory_file(dw, &full) {
+            Some(file) => {
+                if let Ok(mut ways) = ways().lock() {
+                    ways.insert(path.to_string(), true);
+                }
+                file
+            }
+            None => {
+                // IDWriteFactory::CreateFontFileReference (7).
+                let reference: unsafe extern "system" fn(*mut c_void, *const u16, *const c_void, *mut *mut c_void) -> Hresult =
+                    dw.factory.method(7);
+                let mut file: *mut c_void = std::ptr::null_mut();
+                if reference(dw.factory.0, wide.as_ptr(), std::ptr::null(), &mut file) < 0 || file.is_null() {
+                    return None;
+                }
+                if let Ok(mut ways) = ways().lock() {
+                    ways.insert(path.to_string(), false);
+                }
+                Com(file)
+            }
+        };
         // IDWriteFontFile::Analyze (5).
         let analyze: unsafe extern "system" fn(*mut c_void, *mut i32, *mut u32, *mut u32, *mut u32) -> Hresult = file.method(5);
         let (mut supported, mut file_type, mut face_type, mut count) = (0i32, 0u32, 0u32, 0u32);
@@ -392,6 +500,175 @@ mod tests {
         assert!(g.width >= 9 && g.width <= 13 && g.height >= 10 && g.height <= 13, "{}x{}", g.width, g.height);
         assert!(g.coverage.contains(&255));
         assert!(g.top < 0, "above the baseline");
+    }
+
+    /// A file of this process's own in the temporary folder (a face is made once per path).
+    fn temp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("lf-svg-dwrite-{}-{name}", std::process::id()))
+    }
+
+    /// A copy of a system font under a name of its own; None where the font is not there.
+    fn copy_of(font: &str, name: &str) -> Option<std::path::PathBuf> {
+        let source = std::path::Path::new(font);
+        if !source.exists() {
+            return None;
+        }
+        let copy = temp(name);
+        std::fs::copy(source, &copy).ok()?;
+        Some(copy)
+    }
+
+    #[test]
+    fn a_face_is_made_from_the_files_bytes() {
+        let Some(copy) = copy_of("C:/Windows/Fonts/ariali.ttf", "bytes.ttf") else { return };
+        let path = copy.to_string_lossy().to_string();
+        assert!(glyph(&path, 17.3, 36, 1, true, true).is_some(), "DirectWrite draws the copy's A");
+        let way = ways().lock().unwrap().get(&path).copied();
+        if std::env::var("LF_SVG_DWRITE_BY_PATH").is_err() {
+            // Windows 10 1703 and later have the in-memory loader: every machine this runs on.
+            assert_eq!(way, Some(true), "the face was made from the file's bytes, not its path");
+        }
+        // DirectWrite keeps its own copy of the bytes: the file is not held, and the face still draws once it is gone.
+        std::fs::remove_file(&copy).expect("the font file is not held");
+        assert!(glyph(&path, 23.1, 37, 2, true, true).is_some(), "the face draws from its copy once the file is gone");
+    }
+
+    #[test]
+    fn a_file_is_read_only_whole_and_within_the_limit() {
+        let empty = temp("empty.bin");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(read_limited(&empty, 100).is_none(), "an empty file");
+        let ten = temp("ten.bin");
+        std::fs::write(&ten, [7u8; 10]).unwrap();
+        assert_eq!(read_limited(&ten, 10).map(|b| b.len()), Some(10), "a file of exactly the limit");
+        assert!(read_limited(&ten, 9).is_none(), "a file one byte over the limit");
+        assert!(read_limited(&temp("missing.bin"), 100).is_none(), "a file that is not there");
+        assert!(read_limited(&std::env::temp_dir(), 100).is_none(), "a folder");
+        let _ = std::fs::remove_file(empty);
+        let _ = std::fs::remove_file(ten);
+    }
+
+    /// A font file is data from outside: files that are not fonts, or not whole, or whose tables point outside them,
+    /// given as bytes; DirectWrite refuses them or draws, and the process lives.
+    #[test]
+    fn damaged_font_files_are_refused_or_drawn() {
+        let Ok(real) = std::fs::read("C:/Windows/Fonts/ariali.ttf") else { return };
+        let mut cases: Vec<(&str, Vec<u8>)> = vec![
+            ("empty", Vec::new()),
+            ("noise", vec![0xA5; 64]),
+            ("half", real[..real.len() / 2].to_vec()),
+            ("short-of-its-end", real[..real.len() - 1000].to_vec()),
+        ];
+        // The table directory: numTables at 4, then 16 bytes a table (tag, checksum, offset, length), big-endian.
+        let tables = u16::from_be_bytes([real[4], real[5]]) as usize;
+        for (name, at, value) in [("outlines-outside-the-file", 8usize, [0xFF, 0xFF, 0xFF, 0x00]), ("outlines-of-two-gigabytes", 12, [0x7F, 0xFF, 0xFF, 0xFF])] {
+            let mut bad = real.clone();
+            for t in 0..tables {
+                let record = 12 + t * 16;
+                if record + 16 > bad.len() {
+                    break;
+                }
+                if &bad[record..record + 4] == b"glyf" || &bad[record..record + 4] == b"loca" {
+                    bad[record + at..record + at + 4].copy_from_slice(&value);
+                }
+            }
+            cases.push((name, bad));
+        }
+        for (name, bytes) in cases {
+            let file = temp(&format!("{name}.ttf"));
+            std::fs::write(&file, &bytes).unwrap();
+            let path = file.to_string_lossy().to_string();
+            let drawn = (0u16..80).filter(|&g| glyph(&path, 15.3, g, 0, true, true).is_some_and(|m| m.width > 0)).count();
+            eprintln!("damaged font, {name}: {drawn} glyphs drawn");
+            if name == "empty" {
+                // Nothing to give as bytes: DirectWrite is asked by the path, as before, and refuses it.
+                assert_eq!(ways().lock().unwrap().get(&path).copied(), Some(false), "an empty file goes by its path");
+                assert_eq!(drawn, 0, "an empty file draws nothing");
+            }
+            let _ = std::fs::remove_file(&file);
+        }
+        // Still here: nothing above brought the process down.
+    }
+
+    /// The child's half of the_same_glyphs_in_fresh_processes: nothing in an ordinary run.
+    #[test]
+    fn child_glyphs() {
+        let Ok(out) = std::env::var("LF_SVG_DWRITE_CHILD") else { return };
+        let scale: f32 = std::env::var("LF_SVG_DWRITE_CHILD_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        let mut lines = String::new();
+        for font in ["georgiai", "ariali", "timesi", "segoeuii"] {
+            let path = format!("C:/Windows/Fonts/{font}.ttf");
+            if !std::path::Path::new(&path).exists() {
+                continue;
+            }
+            for size in [12.0f32, 14.0, 16.0, 18.0, 21.0, 24.0, 32.0] {
+                let px = size * scale;
+                let (mut hash, mut drawn) = (0xcbf2_9ce4_8422_2325u64, 0);
+                let mut mix = |v: u64| hash = (hash ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+                for g in 3u16..120 {
+                    for quarter in 0..4u8 {
+                        if let Some(m) = glyph(&path, px, g, quarter, true, true) {
+                            drawn += 1;
+                            mix(m.left as u64);
+                            mix(m.top as u64);
+                            mix((m.width as u64) << 32 | m.height as u64);
+                            m.coverage.iter().for_each(|&c| mix(c as u64));
+                        }
+                    }
+                }
+                lines += &format!("{font} {px} {drawn} {hash:016x}\n");
+            }
+        }
+        std::fs::write(out, lines).unwrap();
+    }
+
+    /// Four fresh processes draw the same glyphs (Georgia italic, Arial, Times and Segoe UI italics at sizes no process
+    /// has drawn: a scale from the clock), bit for bit. The witness, by path, is printed and not checked: Windows' font
+    /// cache is not this test's to command, and when it holds nothing that differs no run could have caught the defect.
+    #[test]
+    fn the_same_glyphs_in_fresh_processes() {
+        if !std::path::Path::new("C:/Windows/Fonts/georgiai.ttf").exists() {
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let tick = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+        let run = |n: usize, scale: f32, by_path: bool| -> String {
+            let out = temp(&format!("child-{n}.txt"));
+            let mut command = std::process::Command::new(&exe);
+            command
+                .args(["--exact", "dwrite::tests::child_glyphs", "--test-threads=1", "--quiet"])
+                .env("LF_SVG_DWRITE_CHILD", &out)
+                .env("LF_SVG_DWRITE_CHILD_SCALE", scale.to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if by_path {
+                command.env("LF_SVG_DWRITE_BY_PATH", "1");
+            } else {
+                command.env_remove("LF_SVG_DWRITE_BY_PATH");
+            }
+            assert!(command.status().expect("the child starts").success(), "a child failed");
+            let lines = std::fs::read_to_string(&out).unwrap_or_default();
+            let _ = std::fs::remove_file(&out);
+            lines
+        };
+        let scale = 1.0 + (1 + tick % 4999) as f32 / 100_000.0;
+        let first = run(0, scale, false);
+        assert!(first.lines().count() >= 20, "the first process drew its fonts:\n{first}");
+        assert!(first.lines().all(|l| l.split(' ').nth(2).is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 300))), "every font drew its glyphs:\n{first}");
+        for n in 1..4 {
+            let again = run(n, scale, false);
+            let differing = first.lines().zip(again.lines()).filter(|(a, b)| a != b).count();
+            assert_eq!(again, first, "process {} drew {differing} fonts otherwise than the first", n + 1);
+        }
+        let witness_scale = 1.05 + (1 + (tick / 7) % 4999) as f32 / 100_000.0;
+        let by_path: Vec<String> = (0..3).map(|n| run(10 + n, witness_scale, true)).collect();
+        let differ = |a: &str, b: &str| a.lines().zip(b.lines()).filter(|(x, y)| x != y).count();
+        eprintln!(
+            "witness (LF_SVG_DWRITE_BY_PATH=1, x{witness_scale}): by path, process 1 against 2: {} fonts differ, 2 against 3: {}{}",
+            differ(&by_path[0], &by_path[1]),
+            differ(&by_path[1], &by_path[2]),
+            if differ(&by_path[0], &by_path[1]) + differ(&by_path[1], &by_path[2]) == 0 { " (this run could not have caught the defect)" } else { "" }
+        );
     }
 }
 
