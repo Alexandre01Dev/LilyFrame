@@ -430,6 +430,10 @@ pub struct TableStyle {
     pub spacing_y: f64,
     /// `caption-side: bottom` (else `top`), on a caption.
     pub caption_bottom: bool,
+    /// `visibility: collapse` on a row, a row group, a column or a column group: its track takes no room and its
+    /// cells are not drawn (CSS 2 §17.5.5). Decoded and kept; the table layout does not read it yet (lot 48,
+    /// wpt-tableaux).
+    pub track_collapsed: bool,
     /// A cell's `colspan` (a column's or a column group's `span`) and `rowspan`; 0 is 1.
     pub column_span: u32,
     pub row_span: u32,
@@ -531,6 +535,10 @@ pub enum JustifyContent {
     SpaceEvenly,
     /// `stretch`: a grid's auto tracks share the free room (its `normal`); in a flex container, as `FlexStart`.
     Stretch,
+    /// `baseline` and `last baseline` (CSS Align 3 §5.3, lot 48): decoded and kept; until a layout shares the
+    /// baselines, their fallback alignments, the start and the end.
+    Baseline,
+    LastBaseline,
 }
 
 /// `align-items` / `align-self`. `Auto` is only meaningful for `align-self`.
@@ -565,6 +573,20 @@ pub enum AlignContent {
     SpaceBetween,
     SpaceAround,
     SpaceEvenly,
+    /// `baseline` and `last baseline` (CSS Align 3 §5.3, lot 48): decoded and kept; until a layout shares the
+    /// baselines, their fallback alignments, the start and the end.
+    Baseline,
+    LastBaseline,
+}
+
+/// CSS `initial-letter` (CSS Inline 3 §7; Blink 158: `StyleInitialLetter`, core/style/style_initial_letter.cc): a
+/// drop cap `size` lines tall (in 64ths of a line, from 64: one line) whose baseline is on the line number `size`,
+/// the text beside it starting `size - sink` lines lower (`sink` from 1: `drop` is the whole lines of `size`,
+/// `raise` is 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialLetter {
+    pub size_64ths: u16,
+    pub sink: u8,
 }
 
 /// CSS `float` (CSS 2.1 §9.5): a child of a block container out of the flow, at its left or right, the line boxes
@@ -647,6 +669,11 @@ impl Position {
 }
 
 impl Style {
+    /// `overflow-y`: its own value, else `overflow-x`'s.
+    pub fn overflow_y(&self) -> Overflow {
+        self.overflow_y.unwrap_or(self.overflow)
+    }
+
     /// How far a relatively positioned box moves (CSS 2 §9.4.3): `left`, else minus `right`, against `width`; `top`,
     /// else minus `bottom`, against `height` (percentages of an unknown size are 0). Nothing for any other position.
     pub fn relative_offset(&self, width: Option<f64>, height: Option<f64>) -> (f64, f64) {
@@ -742,6 +769,16 @@ pub struct Style {
     pub align_items: Align,
     pub align_self: Align,
     pub align_content: AlignContent,
+    /// `safe` on `align-items`, `align-self`, `align-content` and `justify-content` (CSS Align 3 §4.4: a box or a
+    /// content that overflows its container is aligned to the start instead). Decoded and kept; no layout reads
+    /// them yet (lot 48: wpt-grilles, wpt-flex-sizing).
+    pub align_items_safe: bool,
+    pub align_self_safe: bool,
+    pub align_content_safe: bool,
+    pub justify_content_safe: bool,
+    /// `flex-line-count`: the fewest lines of a `flex-wrap: balance` container; 0 as 1. Decoded and kept (lot 48,
+    /// wpt-flex-sizing).
+    pub flex_line_count: u16,
     /// How a block container places its children in the inline axis (their `justify-self: auto`).
     pub justify_items: JustifyAlign,
     /// How a block-level box is placed in its block container's inline axis.
@@ -767,9 +804,17 @@ pub struct Style {
     pub position: Position,
     /// `float` and `clear`, which go with the position.
     pub float: Float,
+    /// CSS `initial-letter` on an inline-level box (a `::first-letter`'s): the lines it spans and the lines it sinks.
+    /// Decoded and kept; no layout reads it yet (lot 48, `coeur-initial-letter-conception.md`).
+    pub initial_letter: Option<InitialLetter>,
     pub clear: Clear,
     pub inset: EdgeLengths,
+    /// `overflow-x`, and `overflow-y` too unless `overflow_y` says otherwise.
     pub overflow: Overflow,
+    /// `overflow-y` when it is not `overflow-x`'s value (the computed pair: `visible` and `clip` only go with each
+    /// other, CSS Overflow 3 §3.1). Decoded and kept; the layout and the painter read `overflow` for both axes
+    /// until the per-axis layout lands (lot 48, wpt-flux-position).
+    pub overflow_y: Option<Overflow>,
     /// The width of the box's scrollbars: `overflow: scroll` reserves it on both axes (the vertical bar's from the
     /// width, the horizontal bar's from the height), `overflow: auto` on an axis whose content overflows. Given sizes
     /// keep their size and the content box shrinks; automatic sizes grow by it.
@@ -886,6 +931,11 @@ impl Style {
         align_items: Align::Stretch,
         align_self: Align::Auto,
         align_content: AlignContent::Stretch,
+        align_items_safe: false,
+        align_self_safe: false,
+        align_content_safe: false,
+        justify_content_safe: false,
+        flex_line_count: 0,
         justify_items: JustifyAlign {
             value: Justify::Auto,
             safe: false,
@@ -912,9 +962,11 @@ impl Style {
         aspect_ratio: None,
         position: Position::Relative,
         float: Float::None,
+        initial_letter: None,
         clear: Clear::None,
         inset: EdgeLengths::AUTO,
         overflow: Overflow::Visible,
+        overflow_y: None,
         scrollbar_width: 0.0,
         inline: false,
         vertical_align: VerticalAlign::Baseline,
@@ -924,6 +976,7 @@ impl Style {
             spacing_x: 0.0,
             spacing_y: 0.0,
             caption_bottom: false,
+            track_collapsed: false,
             column_span: 0,
             row_span: 0,
         },

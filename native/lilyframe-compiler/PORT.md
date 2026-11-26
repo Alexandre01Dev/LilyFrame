@@ -41,6 +41,33 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## To write: `text-align-last` (the core's `lily/core-text-align-last`, on document ABI 45's lot)
+
+The core reads CSS `text-align-last` in `text_align`'s bits 8 to 11 (`LF_UI_TEXT_ALIGN_LAST_*`: 0 `auto`, 1 `start`,
+2 `end`, 3 `center`, 4 `justify`; `left` and `right` as `start` and `end` in a left-to-right block, swapped in a
+right-to-left one, `match-parent` as `text-align` resolves it), beside `text-align` in the low byte, wherever
+`text_align` is written: a text leaf, a break, a container's strut. It is inherited; the initial value is `auto`
+(0: what every bundle holds today, so nothing changes until a compiler writes it). A value past 4 or a bit above
+bit 11 is refused. It takes its version number when the lot is rebased (after 47). Measured on
+`typo-text-features` (the colophon's `text-align: justify; text-align-last: center`): Edge centres the last line.
+
+## To write: `overflow-y` and collapsed table tracks (same lot as `text-align-last`)
+
+- `overflow` (32): the low byte stays `overflow-x`; bits 8 to 11 are `overflow-y` plus one (1 `visible`, 2 `hidden`,
+  3 `scroll`, 4 `auto`, 5 `clip`), 0 when both axes have the same value. The COMPUTED pair, as Blink's
+  `StyleAdjuster::AdjustOverflow`: with one axis `hidden`, `scroll` or `auto`, `visible` on the other is `auto` and
+  `clip` stays `clip` (Chromium 158's `SingleAxisScrollContainers`: a container scrolling along one axis). The core
+  refuses `visible` beside a scrolling value.
+- `table_layout` (600): bit 8 (`LF_UI_TABLE_TRACK_COLLAPSED`) on a `table-row`, a row group, a `table-column` or a
+  column group whose computed `visibility` is `collapse`; refused on any other display.
+
+## To write: `safe`, content baselines, `flex-line-count` (same lot)
+
+- `LF_UI_ALIGN_SAFE` (0x100) or-ed into `align_items`, `align_self`, `align_content`, `justify_content` for CSS
+  `safe` (as `UiJustify.Safe` on `justify_self` / `justify_items`).
+- `justify_content` 7 and 8, `align_content` 7 and 8: `baseline` and `last baseline`.
+- `wrap`: bits 16 to 31 are `flex-line-count` (an integer from 1; 0 as 1), the low byte stays `flex-wrap`.
+
 ## To write: document ABI 47 (the core's lot of 45 over scroll-geometry's 46, `lily/core-abi47`; it was numbered 45)
 
 The core reads four new members of `lf_ui_style` (976 bytes; `lf_ui_op` 1160: `semantics` 1056, `extras` 1060,

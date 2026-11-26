@@ -20,7 +20,7 @@ pub use style::{
     Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, contain, margin_trim,
 };
 pub use style::{MATH_PARAMS, MathKind, MathStyle, math_flags};
-pub use style::{BaselineEdge, InlineBaseline};
+pub use style::{BaselineEdge, InitialLetter, InlineBaseline};
 pub use style::{Multicol, column_rule, multicol_flags};
 pub(crate) use style::LAYOUT_UNIT_MAX;
 
@@ -151,6 +151,8 @@ pub enum InlineContent<'a> {
 pub struct Strut {
     pub metrics: Option<crate::text::LineMetrics>,
     pub align: crate::text::TextAlign,
+    /// `text-align-last`: the last line's alignment, and an empty line's.
+    pub align_last: crate::text::TextAlignLast,
     /// The font's content area (ascent above the baseline, descent below; zero without a font): an inline box's
     /// background and borders go around it.
     pub area: (f64, f64),

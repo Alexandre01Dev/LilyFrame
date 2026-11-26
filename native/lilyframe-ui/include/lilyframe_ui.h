@@ -658,6 +658,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_INLINE_MATH 21u         /* ABI 42: display: inline math, one unbreakable box in a line */
 #define LF_UI_TABLE_LAYOUT_AUTO 0u
 #define LF_UI_TABLE_LAYOUT_FIXED 1u
+/* table_layout's bit 8, on a table-row, a row group, a table-column or a column group only (malformed elsewhere):
+ * visibility: collapse, the track takes no room. Decoded and kept; the table layout does not read it yet. */
+#define LF_UI_TABLE_TRACK_COLLAPSED 0x100u
 #define LF_UI_BORDER_SEPARATE 0u
 #define LF_UI_BORDER_COLLAPSE 1u
 #define LF_UI_CAPTION_TOP 0u
@@ -694,6 +697,22 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_WRAP_WRAP 1u
 #define LF_UI_WRAP_WRAP_REVERSE 2u
 #define LF_UI_WRAP_BALANCE 3u      /* flex-wrap: balance (ABI 33) */
+/* Lot 48. LF_UI_ALIGN_SAFE, or-ed into align_items, align_self, align_content and justify_content: CSS safe (a box or
+ * a content that overflows is aligned to the start). LF_UI_JUSTIFY_BASELINE / _LAST_BASELINE for justify_content and
+ * LF_UI_ALIGN_CONTENT_BASELINE / _LAST_BASELINE for align_content: CSS baseline and last baseline content alignment.
+ * wrap's bits 16 to 31 are flex-line-count (0 as 1; bits 8 to 15 are zero). All decoded and kept: the layouts read
+ * the fallback alignments (start, end) and no line count until theirs land. */
+#define LF_UI_ALIGN_SAFE 0x100u
+/* Lot 48. float_side above its low byte: CSS initial-letter on an inline-level box (a ::first-letter's), its size in
+ * 64ths of a line in bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines
+ * of the size, raise is 1). With LF_UI_FLOAT_NONE only. Decoded and kept: no layout reads it yet. */
+#define LF_UI_INITIAL_LETTER_SIZE_SHIFT 8u
+#define LF_UI_INITIAL_LETTER_SINK_SHIFT 24u
+#define LF_UI_JUSTIFY_BASELINE 7u
+#define LF_UI_JUSTIFY_LAST_BASELINE 8u
+#define LF_UI_ALIGN_CONTENT_BASELINE 7u
+#define LF_UI_ALIGN_CONTENT_LAST_BASELINE 8u
+#define LF_UI_FLEX_LINE_COUNT_SHIFT 16u
 #define LF_UI_JUSTIFY_FLEX_START 0u
 #define LF_UI_JUSTIFY_FLEX_END 1u
 #define LF_UI_JUSTIFY_CENTER 2u
@@ -744,6 +763,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_OVERFLOW_SCROLL 2u
 #define LF_UI_OVERFLOW_AUTO 3u
 #define LF_UI_OVERFLOW_CLIP 4u
+/* overflow's low byte is overflow-x (LF_UI_OVERFLOW_*); its bits 8 to 11 are overflow-y plus one, 0 for the same
+ * value as overflow-x (every other bit is zero). The computed pair: visible and clip go only with each other
+ * (CSS Overflow 3: visible beside a scrolling value computes to auto, clip to hidden), another pair is malformed.
+ * The second axis is decoded and kept; the layout reads overflow-x for both until its per-axis layout lands. */
+#define LF_UI_OVERFLOW_Y_SHIFT 8u
 #define LF_UI_BOX_SIZING_CONTENT_BOX 0u
 #define LF_UI_BOX_SIZING_BORDER_BOX 1u
 #define LF_UI_LENGTH_AUTO 0u
@@ -769,6 +793,14 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_TEXT_ALIGN_END 1u
 #define LF_UI_TEXT_ALIGN_CENTER 2u
 #define LF_UI_TEXT_ALIGN_JUSTIFY 3u     /* every line but the last fills the width at its spaces */
+/* text_align's bits 8 to 11 are CSS text-align-last (its low byte is text-align; every other bit is zero):
+ * where a block's last line goes, and each line a forced break ends. Paint only, as text_align. */
+#define LF_UI_TEXT_ALIGN_LAST_SHIFT 8u
+#define LF_UI_TEXT_ALIGN_LAST_AUTO 0u    /* as text-align, but a justified block's last line at the start */
+#define LF_UI_TEXT_ALIGN_LAST_START 1u
+#define LF_UI_TEXT_ALIGN_LAST_END 2u
+#define LF_UI_TEXT_ALIGN_LAST_CENTER 3u
+#define LF_UI_TEXT_ALIGN_LAST_JUSTIFY 4u /* the last line fills the width too (one without a space: the start) */
 #define LF_UI_Z_INDEX_AUTO 0u           /* z_index zero */
 #define LF_UI_Z_INDEX_INTEGER 1u        /* z_index: a stacking context's layer (positioned boxes, flex items) */
 #define LF_UI_VERTICAL_ALIGN_BASELINE 0u    /* ABI 14: on the parent's baseline */

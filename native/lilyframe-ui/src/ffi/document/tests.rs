@@ -611,7 +611,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            justify_content: 7,
+            justify_content: 9,
             ..child.style
         }),
         with_style(RawStyle {
@@ -623,7 +623,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            align_content: 7,
+            align_content: 9,
             ..child.style
         }),
         with_style(RawStyle {
@@ -2461,4 +2461,180 @@ fn an_outline_command_crosses_the_abi() {
         },
         RawPaintCommand::default()
     );
+}
+
+/// `text_align` carries `text-align-last` in its bits 8 to 11 (`LF_UI_TEXT_ALIGN_LAST_*`): both decode and encode
+/// back; a value past `justify`, a bit above them, or an unknown `text-align` beside one is malformed.
+#[test]
+fn text_align_carries_text_align_last_above_its_low_byte() {
+    use crate::text::TextAlignLast;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = |text_align: u32| RawStyle {
+        content_kind: 3,
+        font: 1,
+        font_size: 16.0,
+        text_align,
+        ..base
+    };
+    let lasts = [
+        TextAlignLast::Auto,
+        TextAlignLast::Start,
+        TextAlignLast::End,
+        TextAlignLast::Center,
+        TextAlignLast::Justify,
+    ];
+    for (last, expected) in lasts.into_iter().enumerate() {
+        let word = 3 | (last as u32) << 8;
+        let style = decode_style(&raw(word), FIELD_ALL, semantic_fields::ALL).unwrap();
+        let set = style.strut.unwrap().style;
+        assert_eq!((set.align, set.align_last), (TextAlign::Justify, expected));
+        assert_eq!(raw_style(&style).text_align, word);
+    }
+    for malformed in [5 << 8, 1 << 12, 3 | 1 << 16, 4 | 1 << 8, 1 << 31, 0xff] {
+        assert!(
+            decode_style(&raw(malformed), FIELD_ALL, semantic_fields::ALL).is_none(),
+            "{malformed:#x}"
+        );
+    }
+}
+
+/// Lot 48: `overflow` carries `overflow-y` plus one in its bits 8 to 11 (0: as `overflow-x`), the computed pair
+/// only; `table_layout`'s bit 8 marks a collapsed track, on rows, row groups, columns and column groups only. Both
+/// decode and encode back.
+#[test]
+fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let axes = [Overflow::Visible, Overflow::Hidden, Overflow::Scroll, Overflow::Auto, Overflow::Clip];
+    let mut accepted_pairs = 0;
+    for x in 0..5u32 {
+        let same = decode_style(&RawStyle { overflow: x, ..base }, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!((same.layout.overflow, same.layout.overflow_y), (axes[x as usize], None));
+        assert_eq!(same.layout.overflow_y(), axes[x as usize]);
+        for y in 0..5u32 {
+            let word = x | (y + 1) << 8;
+            let decoded = decode_style(&RawStyle { overflow: word, ..base }, FIELD_ALL, semantic_fields::ALL);
+            // `visible` (0) never goes beside `hidden`, `scroll` or `auto` (1 to 3): it computes to `auto` there.
+            // `clip` (4) does (a container scrolling along one axis, Blink 158's `SingleAxisScrollContainers`).
+            let scrolls = |axis: u32| matches!(axis, 1..=3);
+            let refused = (x == 0 && scrolls(y)) || (y == 0 && scrolls(x));
+            let Some(style) = decoded else {
+                assert!(refused, "{word:#x}");
+                continue;
+            };
+            assert!(!refused, "{word:#x}");
+            accepted_pairs += 1;
+            assert_eq!(style.layout.overflow, axes[x as usize]);
+            assert_eq!(style.layout.overflow_y(), axes[y as usize]);
+            assert_eq!(style.layout.overflow_y.is_none(), x == y);
+            // The same value on both axes encodes as it always did.
+            assert_eq!(raw_style(&style).overflow, if x == y { x } else { word });
+        }
+    }
+    // 25 pairs less visible beside the three scrolling values, either way round.
+    assert_eq!(accepted_pairs, 19);
+    for malformed in [6 << 8, 1 | 7 << 8, 1 << 12, 5, 1 | 1 << 16] {
+        assert!(
+            decode_style(&RawStyle { overflow: malformed, ..base }, FIELD_ALL, semantic_fields::ALL).is_none(),
+            "{malformed:#x}"
+        );
+    }
+    // Displays: 7 is a table (`table_fields_round_trip_through_the_abi`); the tracks follow it.
+    let mut tracks = 0;
+    for display in 0..32u32 {
+        let raw = RawStyle { display, table_layout: 1 << 8, ..base };
+        let Some(plain) = decode_style(&RawStyle { table_layout: 0, ..raw }, FIELD_ALL, semantic_fields::ALL) else {
+            continue;
+        };
+        let is_track = matches!(
+            plain.layout.display,
+            Display::TableRow
+                | Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+                | Display::TableColumn
+                | Display::TableColumnGroup
+        );
+        match decode_style(&raw, FIELD_ALL, semantic_fields::ALL) {
+            Some(style) => {
+                assert!(is_track && style.layout.table.track_collapsed && !style.layout.table.fixed, "{display}");
+                assert_eq!(raw_style(&style).table_layout, 1 << 8);
+                tracks += 1;
+            }
+            None => assert!(!is_track, "{display}"),
+        }
+        assert!(!plain.layout.table.track_collapsed);
+    }
+    assert_eq!(tracks, 6);
+    let unknown = RawStyle { display: 7, table_layout: 1 << 9, ..base };
+    assert!(decode_style(&unknown, FIELD_ALL, semantic_fields::ALL).is_none());
+}
+
+/// Lot 48: `LF_UI_ALIGN_SAFE` (0x100) on `align_items`, `align_self`, `align_content` and `justify_content`;
+/// `baseline` and `last baseline` (7 and 8) on the last two; `flex-line-count` in `wrap`'s high half. Each decodes
+/// and encodes back; a value past the list, another bit, or bits 8 to 15 of `wrap` are malformed.
+#[test]
+fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let decode = |raw: &RawStyle| decode_style(raw, FIELD_ALL, semantic_fields::ALL);
+    for safe in [0u32, 0x100] {
+        for value in 0..8u32 {
+            let raw = RawStyle { align_items: value | safe, align_self: value | safe, ..base };
+            let style = decode(&raw).unwrap();
+            assert_eq!((style.layout.align_items_safe, style.layout.align_self_safe), (safe != 0, safe != 0));
+            let back = raw_style(&style);
+            assert_eq!((back.align_items, back.align_self), (value | safe, value | safe));
+        }
+        for value in 0..9u32 {
+            let raw = RawStyle { align_content: value | safe, justify_content: value | safe, ..base };
+            let style = decode(&raw).unwrap();
+            assert_eq!((style.layout.align_content_safe, style.layout.justify_content_safe), (safe != 0, safe != 0));
+            let back = raw_style(&style);
+            assert_eq!((back.align_content, back.justify_content), (value | safe, value | safe));
+        }
+    }
+    let baselines = decode(&RawStyle { align_content: 7, justify_content: 8, ..base }).unwrap();
+    assert_eq!(
+        (baselines.layout.align_content, baselines.layout.justify_content),
+        (AlignContent::Baseline, JustifyContent::LastBaseline)
+    );
+    for malformed in [8u32, 0x200, 0x108, 1 << 31] {
+        assert!(decode(&RawStyle { align_items: malformed, ..base }).is_none(), "align_items {malformed:#x}");
+        assert!(decode(&RawStyle { align_self: malformed, ..base }).is_none(), "align_self {malformed:#x}");
+    }
+    for malformed in [9u32, 0x200, 0x109, 1 << 31] {
+        assert!(decode(&RawStyle { align_content: malformed, ..base }).is_none(), "align_content {malformed:#x}");
+        assert!(decode(&RawStyle { justify_content: malformed, ..base }).is_none(), "justify_content {malformed:#x}");
+    }
+    // `wrap`: 3 is `balance`.
+    for (word, count) in [(3u32, 0u16), (3 | 1 << 16, 1), (3 | 7 << 16, 7), (0xffff << 16, 0xffff), (1 | 2 << 16, 2)] {
+        let style = decode(&RawStyle { wrap: word, ..base }).unwrap();
+        assert_eq!(style.layout.flex_line_count, count);
+        assert_eq!(raw_style(&style).wrap, word);
+    }
+    for malformed in [4u32, 0x100, 0x8003, 4 | 1 << 16] {
+        assert!(decode(&RawStyle { wrap: malformed, ..base }).is_none(), "wrap {malformed:#x}");
+    }
+}
+
+/// Lot 48: `float_side` carries `initial-letter` above its low byte, the size in 64ths of a line in bits 8 to 23
+/// (from 64) and the sink in bits 24 to 31 (from 1). It decodes and encodes back; a size under a line, a size
+/// without a sink, a sink without a size, or a float beside them is malformed.
+#[test]
+fn float_side_carries_initial_letter() {
+    use crate::flex::InitialLetter;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let decode = |float_side: u32| decode_style(&RawStyle { float_side, ..base }, FIELD_ALL, semantic_fields::ALL);
+    assert_eq!(decode(0).unwrap().layout.initial_letter, None);
+    assert_eq!(decode(1).unwrap().layout.initial_letter, None);
+    // `initial-letter: 3` (sink 3), `2 1`, `2.5 2`, the largest.
+    for (size_64ths, sink) in [(192u16, 3u8), (128, 1), (160, 2), (64, 1), (u16::MAX, u8::MAX), (64, 7)] {
+        let word = u32::from(size_64ths) << 8 | u32::from(sink) << 24;
+        let style = decode(word).unwrap();
+        assert_eq!(style.layout.initial_letter, Some(InitialLetter { size_64ths, sink }));
+        assert_eq!(style.layout.float, Float::None);
+        assert_eq!(raw_style(&style).float_side, word);
+    }
+    for malformed in [63u32 << 8 | 1 << 24, 192 << 8, 3 << 24, 1 | 192 << 8 | 3 << 24, 2 | 64 << 8 | 1 << 24, 3] {
+        assert!(decode(malformed).is_none(), "{malformed:#x}");
+    }
 }

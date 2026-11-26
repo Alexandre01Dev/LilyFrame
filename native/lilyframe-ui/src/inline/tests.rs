@@ -35,6 +35,7 @@ const STYLE: TextStyle = TextStyle {
     bidi: crate::text::UnicodeBidi::Normal,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
+    align_last: crate::text::TextAlignLast::Auto,
 };
 
 const NOWRAP: TextStyle = TextStyle {
@@ -184,6 +185,7 @@ fn lay_out_in(tree: &Tree, width: f64, em: Em) -> (Lines, Collect) {
         shape: None,
         strut: None,
         align: TextAlign::Start,
+        align_last: Default::default(),
         em,
         indent: 0.0,
         rtl: false,
@@ -239,6 +241,7 @@ fn lay_out(
         shape: None,
         strut,
         align,
+        align_last: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -316,6 +319,7 @@ fn words_of_runs_that_touch_are_one_word() {
         shape: None,
         strut: None,
         align: TextAlign::Start,
+        align_last: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -359,6 +363,7 @@ fn cjk_text_breaks_between_runs_that_touch() {
         shape: None,
         strut: None,
         align: TextAlign::Start,
+        align_last: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -679,6 +684,7 @@ fn inline_box_edges_take_room_glued_to_their_content() {
         shape: None,
         strut: None,
         align: TextAlign::Start,
+        align_last: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -728,6 +734,7 @@ fn end_edges_after_the_breaking_space_end_the_line() {
         shape: None,
         strut: None,
         align: TextAlign::Start,
+        align_last: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -1163,6 +1170,7 @@ fn text_indent_moves_the_first_line_in_and_word_spacing_widens_spaces() {
         shape: None,
         strut: None,
         align: TextAlign::Start,
+        align_last: Default::default(),
         em: Em::default(),
         indent: 10.0,
         rtl: false,
@@ -1330,4 +1338,50 @@ fn a_trailing_space_kerns_with_the_next_text_s_first_character() {
     let a = tree.add(span, Node::Kerned("A"));
     let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     assert_eq!(collect.words[1], word(a, "A", 8.0 - 0.25 + 4.0 - 0.5, 13.0));
+}
+
+/// `text-align-last` (CSS Text 3 §6.3) places a run's last line: where `text-align` says, but a justified one at the
+/// start, unless it says otherwise; with `justify` the last line fills the width as the others.
+#[test]
+fn the_last_line_goes_where_text_align_last_says() {
+    use crate::text::TextAlignLast;
+    let lay_out = |tree: &Tree, align: TextAlign, align_last: TextAlignLast| {
+        let breaker = Breaker {
+            source: tree,
+            run: Run {
+                container: 0,
+                first: tree.first_child(0).unwrap(),
+                end: None,
+            },
+            width: 40.0,
+            shape: None,
+            strut: None,
+            align,
+            align_last,
+            em: Em::default(),
+            indent: 0.0,
+            rtl: false,
+        };
+        let mut collect = Collect::default();
+        breaker.lay_out(&mut collect);
+        collect.words.iter().map(|word| word.2).collect::<Vec<_>>()
+    };
+    let mut tree = Tree::new();
+    tree.add(0, Node::Text("ab cd", STYLE));
+    tree.add(0, Node::Text(" ef", STYLE));
+    // At 40: "ab cd" (36), then "ef" (16), the last line.
+    assert_eq!(lay_out(&tree, TextAlign::Justify, TextAlignLast::Auto), [0.0, 24.0, 0.0]);
+    assert_eq!(lay_out(&tree, TextAlign::Justify, TextAlignLast::Center), [0.0, 24.0, 12.0]);
+    assert_eq!(lay_out(&tree, TextAlign::Justify, TextAlignLast::End), [0.0, 24.0, 24.0]);
+    assert_eq!(lay_out(&tree, TextAlign::Start, TextAlignLast::End), [0.0, 20.0, 24.0]);
+    assert_eq!(lay_out(&tree, TextAlign::End, TextAlignLast::Start), [4.0, 24.0, 0.0]);
+    assert_eq!(lay_out(&tree, TextAlign::Center, TextAlignLast::Auto), [2.0, 22.0, 12.0]);
+    // A last line without a space has nothing to stretch: at the start.
+    assert_eq!(lay_out(&tree, TextAlign::Center, TextAlignLast::Justify), [2.0, 22.0, 0.0]);
+    // A block's only line is its last one.
+    let mut one = Tree::new();
+    one.add(0, Node::Text("ab cd", STYLE));
+    assert_eq!(lay_out(&one, TextAlign::Start, TextAlignLast::Justify), [0.0, 24.0]);
+    assert_eq!(lay_out(&one, TextAlign::Justify, TextAlignLast::Auto), [0.0, 20.0]);
+    assert_eq!(lay_out(&one, TextAlign::Start, TextAlignLast::End), [4.0, 24.0]);
 }

@@ -363,8 +363,8 @@ fn convert(style: &flex::Style) -> taffy::Style {
         flex::FlexWrap::WrapReverse => FlexWrap::WrapReverse,
     };
     converted.justify_content = match style.justify_content {
-        flex::JustifyContent::FlexStart => JustifyContent::FLEX_START,
-        flex::JustifyContent::FlexEnd => JustifyContent::FLEX_END,
+        flex::JustifyContent::FlexStart | flex::JustifyContent::Baseline => JustifyContent::FLEX_START,
+        flex::JustifyContent::FlexEnd | flex::JustifyContent::LastBaseline => JustifyContent::FLEX_END,
         flex::JustifyContent::Center => JustifyContent::CENTER,
         flex::JustifyContent::SpaceBetween => JustifyContent::SPACE_BETWEEN,
         flex::JustifyContent::SpaceAround => JustifyContent::SPACE_AROUND,
@@ -374,8 +374,8 @@ fn convert(style: &flex::Style) -> taffy::Style {
     converted.align_items = align(style.align_items).unwrap_or(AlignItems::STRETCH);
     converted.align_self = align(style.align_self);
     converted.align_content = match style.align_content {
-        flex::AlignContent::FlexStart => AlignContent::FLEX_START,
-        flex::AlignContent::FlexEnd => AlignContent::FLEX_END,
+        flex::AlignContent::FlexStart | flex::AlignContent::Baseline => AlignContent::FLEX_START,
+        flex::AlignContent::FlexEnd | flex::AlignContent::LastBaseline => AlignContent::FLEX_END,
         flex::AlignContent::Center => AlignContent::CENTER,
         // The core's default is CSS's `normal` (stretch in a flex container): an explicit `stretch` would make every
         // block an independent formatting context in Taffy (css-align-3 §5.1.1), so that no margin would collapse.

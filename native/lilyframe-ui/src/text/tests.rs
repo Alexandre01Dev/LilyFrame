@@ -38,6 +38,7 @@ const STYLE: TextStyle = TextStyle {
     bidi: crate::text::UnicodeBidi::Normal,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
+    align_last: crate::text::TextAlignLast::Auto,
 };
 
 fn request(mode: MeasureMode, size: f64) -> MeasureRequest {
@@ -1035,6 +1036,7 @@ fn pre_wrap_wraps_lets_trailing_spaces_hang_and_keeps_empty_lines() {
     // A justified paragraph's last line, before its newline, is not justified.
     let justified = TextStyle {
         align: TextAlign::Justify,
+        align_last: Default::default(),
         ..styled(WhiteSpace::PreWrap)
     };
     let (_, lines) = set_lines("ab cd ef\ngh", &justified, 40.0);
@@ -1117,6 +1119,7 @@ fn an_empty_text_kept_as_pre_has_one_line() {
     // An empty line is set as a line (one TEXT command, no glyph), centered where it is.
     let centered = TextStyle {
         align: TextAlign::Center,
+        align_last: Default::default(),
         ..styled(WhiteSpace::PreWrap)
     };
     let (glyphs, lines) = set_lines("", &centered, 40.0);
@@ -1325,4 +1328,24 @@ fn advances_are_truncated_to_a_65536th_as_chromium_shapes_them() {
     let times = [('a', 909.0), ('b', 1024.0), ('c', 909.0), ('d', 1024.0), ('e', 909.0)];
     assert_eq!(width(&times, "abcde", 25.6), 3820);
     assert_eq!(width(&[('i', 455.0)], "iiii", 17.6), 1001);
+}
+
+/// A text set alone: `text-align-last` places each paragraph's last line, the one before a kept newline too.
+#[test]
+fn a_paragraph_s_last_line_goes_where_text_align_last_says() {
+    let style = |align, align_last| TextStyle {
+        align,
+        align_last,
+        ..styled(WhiteSpace::PreWrap)
+    };
+    // At 40: "ab cd" (36) fills the width; "ef" (16) ends the first paragraph, "gh" (16) is the second.
+    let (_, lines) = set_lines("ab cd ef\ngh", &style(TextAlign::Justify, TextAlignLast::Center), 40.0);
+    assert_eq!(lines, [(0.0, 40.0), (12.0, 16.0), (12.0, 16.0)]);
+    let (_, lines) = set_lines("ab cd ef\ngh", &style(TextAlign::Start, TextAlignLast::End), 40.0);
+    assert_eq!(lines, [(0.0, 36.0), (24.0, 16.0), (24.0, 16.0)]);
+    // `justify`: the last line fills the width at its spaces.
+    let (glyphs, lines) = set_lines("ab cd", &style(TextAlign::Start, TextAlignLast::Justify), 40.0);
+    assert_eq!((xs(&glyphs), lines), (vec![0.0, 8.0, 24.0, 32.0], vec![(0.0, 40.0)]));
+    // The alignments are paint's alone: two styles that differ only there measure the same.
+    assert!(style(TextAlign::Start, TextAlignLast::Auto).same_layout(&style(TextAlign::End, TextAlignLast::Center)));
 }

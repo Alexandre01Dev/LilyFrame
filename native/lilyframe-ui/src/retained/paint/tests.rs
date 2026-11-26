@@ -43,6 +43,7 @@ const SET: TextStyle = TextStyle {
     bidi: crate::text::UnicodeBidi::Normal,
     white_space: crate::text::WhiteSpace::Normal,
     align: crate::text::TextAlign::Start,
+    align_last: crate::text::TextAlignLast::Auto,
 };
 
 const INK: u32 = 0x0000_00ff;
@@ -312,6 +313,9 @@ fn overlapping_radii_scale_down_together() {
     // A flipped axis scales radii by its size: never negative (F4).
     let flipped = Map { sx: -1.0, sy: 2.0, ..Map::IDENTITY }.corners(Radii { x: corners(3.0), y: corners(4.0) });
     assert_eq!(flipped, Radii { x: corners(3.0), y: corners(8.0) });
+    // The vertical axis flipped (`scale(2, -1)`): the vertical radii by its size too.
+    let upside_down = Map { sx: 2.0, sy: -1.0, ..Map::IDENTITY }.corners(Radii { x: corners(3.0), y: corners(4.0) });
+    assert_eq!(upside_down, Radii { x: corners(6.0), y: corners(4.0) });
     // A side border wider than the top one takes nothing from the vertical radii (it did when each radius lost the
     // wider of its two borders).
     let wide_sides = Edges { left: 5.0, top: 1.0, right: 5.0, bottom: 1.0 };
@@ -2212,6 +2216,7 @@ fn breaks_and_struts_are_validated() {
         font: 0,
         style: TextStyle {
             align: crate::text::TextAlign::Center,
+            align_last: Default::default(),
             ..TextStyle::default()
         },
     });
@@ -5681,6 +5686,13 @@ fn overflow_patches_carry_the_scrollbar_width() {
         "",
     );
     assert_eq!(rects_of(&document, &ids[1..])[0].2, 85.0);
+    // The patch carries the second axis too (lot 48): set, then given back to `overflow-x`'s value.
+    scrolling.layout.overflow_y = Some(Overflow::Hidden);
+    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    assert_eq!(document.style_of(ids[0]).unwrap().layout.overflow_y, Some(Overflow::Hidden));
+    scrolling.layout.overflow_y = None;
+    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    assert_eq!(document.style_of(ids[0]).unwrap().layout.overflow_y(), Overflow::Scroll);
 }
 
 /// `position: fixed` (document ABI 19), the root as the viewport, with the boxes Edge 158 gives (a 756 × 488 page):

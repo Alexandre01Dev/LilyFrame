@@ -969,6 +969,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     strut.align,
                 )
             });
+        let align_last = strut.map_or(Default::default(), |strut| strut.align_last);
         let mut em = em_of(strut);
         (em.ascent, em.descent) = mode.area((em.ascent, em.descent));
         // `text-indent`: the container's first line's, so only for the run its content starts with.
@@ -1002,6 +1003,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             shape: shape.as_ref().map(|shape| shape as &dyn inline::Shape),
             strut: metrics,
             align,
+            align_last,
             em,
             indent,
             rtl,
@@ -1093,6 +1095,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 shape: None,
                 strut: None,
                 align: TextAlign::Start,
+                align_last: Default::default(),
                 em: Em::default(),
                 indent,
                 rtl: false,
@@ -1241,7 +1244,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .measurer
             .as_deref()
             .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
-            .map_or(TextAlign::Start, |strut| strut.align);
+            .map_or(TextAlign::Start, |strut| strut.align_last.of_line(strut.align, true));
         // Beside floats, in the room they leave at the run's top (Chromium 158 gives a line, an empty one too, its
         // layout opportunity's offset, `inline/inline_layout_algorithm.cc`; Edge 158, WPT CSS2
         // `new-fc-separates-from-float-4`: an empty `<span>` beside a 200 wide left float is 200 in).
