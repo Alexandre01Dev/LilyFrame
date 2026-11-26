@@ -102,6 +102,8 @@ pub(super) struct InlineEntry {
     /// An inline box's `unicode-bidi` and whether it is right to left, when it opens something for the bidi
     /// algorithm.
     embedding: Option<(crate::text::UnicodeBidi, bool)>,
+    /// Its `vertical-align` is not `baseline`: its baseline on a line is not its parent's.
+    shifted: bool,
 }
 
 /// Where the lines put a node, in the run's coordinates (from the container's content box's left and the run's top).
@@ -390,6 +392,31 @@ impl RunSink<'_> {
         }
     }
 
+    /// A word of `entry`'s on `baseline`: the inline boxes it is in that have opened reach that line, whether or not
+    /// an edge of theirs is on it. A box's end edge after the run's last forced break is on no line (the breaker
+    /// makes none of edges alone), and the box still has a fragment on each line it holds text on (Chromium 158,
+    /// `inline/inline_box_state.cc`, `InlineLayoutStateStack::OnBeginPlaceItems`: every box still open when a line
+    /// begins gets a fragment on it; Edge 158, WPT css-overflow `line-clamp/line-clamp-with-abspos-017`: `Line 3
+    /// <span>hidden<br>fdg<br> </span>` is two lines tall). Up through the boxes on the same baseline only: one
+    /// that `vertical-align` moves has its own.
+    #[inline(never)]
+    fn in_open_boxes(&mut self, entry: InlineEntry, baseline: f64) {
+        let mut parent = entry.parent;
+        while let Some(&box_entry) = self.entries.get(parent as usize) {
+            if let Some(extent) = self.extents.get_mut(parent as usize)
+                && extent.placed
+                && !box_entry.split
+            {
+                extent.low = extent.low.min(baseline);
+                extent.high = extent.high.max(baseline);
+            }
+            if box_entry.shifted {
+                break;
+            }
+            parent = box_entry.parent;
+        }
+    }
+
     /// A word of `entry`'s from `x` to `right` on `baseline`: a piece of each split box it is in.
     #[inline(never)]
     fn in_split_boxes(&mut self, entry: InlineEntry, x: f64, right: f64, baseline: f64) {
@@ -434,6 +461,7 @@ impl inline::Sink for RunSink<'_> {
                 self.solid(entry.parent);
             }
             self.in_split_boxes(entry, x, x + width, baseline);
+            self.in_open_boxes(entry, baseline);
         }
     }
 
@@ -704,6 +732,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return Err(allocation_failed());
         }
         let kind = self.inline_kind(node);
+        let shifted = self.own_style(node).vertical_align != crate::flex::VerticalAlign::Baseline;
         push(
             &mut self.ws.inline_entries,
             InlineEntry {
@@ -722,6 +751,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 size: 0.0,
                 split: false,
                 embedding: None,
+                shifted,
             },
         )?;
         if kind == InlineKind::Box {
@@ -1358,6 +1388,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         (Some(own), Some(content)) => own.union(content),
                         (Some(bounds), None) | (None, Some(bounds)) => bounds,
                         // On no line: where an empty line would start, with no size (as Chromium reports it).
+                        // After the run's lines when it has some: only what follows the last forced break is on
+                        // none, and the empty line it would be on is below them (Edge 158, WPT css-overflow
+                        // `line-clamp/line-clamp-037`: `Line 5 <br><span></span>` at 160 under five lines of 32).
+                        (None, None) if lines.count > 0 => {
+                            Rect4::at(left + empty_line, top + lines.height)
+                        }
                         (None, None) => Rect4::at(left + empty_line, top),
                     }
                 }

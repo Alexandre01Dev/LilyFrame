@@ -19188,3 +19188,57 @@ fn a_float_after_a_kept_newline_is_on_the_next_line() {
         assert_eq!(rects[0].3, height, "{white_space:?} {width}");
     }
 }
+
+/// What comes after a run's last forced break and makes no line (end edges, an empty inline box, collapsed white
+/// space) is on no line box, as Chromium's line breaker makes none there (`inline/line_breaker.cc`,
+/// `LineBreaker::BreakLine`; css-inline-3 "invisible line boxes"). Edge 158 then reports
+/// - an inline box that opened on an earlier line down to the last line it has text on, though its end edge is on
+///   none (WPT css-overflow `line-clamp/line-clamp-with-abspos-017`: `Line 3 <span>hidden<br>fdg<br> </span>` is two
+///   lines tall): here it opens on the first line and has "gh" on the third, the box from 1 to 53;
+/// - an empty inline box there at the run's bottom, not at its top (WPT css-overflow `line-clamp/line-clamp-037`:
+///   `Line 5 <br><span></span>` at 160 under five lines of 32): here at 54.
+#[test]
+fn inline_boxes_after_the_last_break_of_a_run() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let span = || {
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        span.layout.position = Position::Static;
+        span.strut = Some(Strut { font, style: SET });
+        span
+    };
+    let line_break = || {
+        let mut line_break = span();
+        line_break.line_break = true;
+        line_break
+    };
+    let mut leaf = |string: &str| inline_level(text_leaf(Style::default(), font, &mut text, string));
+    let operations = [
+        insert(None, block),
+        insert(Some(0), leaf("ab ")),
+        // 2: opens on the first line, holds "cd" and "gh" on the next two, closes after the last break.
+        insert(Some(0), span()),
+        insert(Some(2), leaf("ef")),
+        insert(Some(2), line_break()),
+        insert(Some(2), leaf("cd")),
+        insert(Some(2), line_break()),
+        insert(Some(2), leaf("gh")),
+        insert(Some(2), line_break()),
+        insert(Some(2), leaf(" ")),
+        // 10: empty, after the last break.
+        insert(Some(0), span()),
+        insert(Some(0), leaf(" ")),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[0], (0.0, 0.0, 300.0, 54.0), "three lines");
+    assert_eq!(rects[2], (0.0, 1.0, 36.0, 52.0), "from the first line to the third");
+    assert_eq!(rects[10], (0.0, 54.0, 0.0, 0.0), "below the last line");
+}
