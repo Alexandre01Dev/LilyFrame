@@ -663,3 +663,549 @@ fn a_page_without_states_kept_for_its_scripts() {
     page.restructure(&parents(&[d])).expect("compiled in place");
     assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
 }
+
+/// A style sheet added, taken out and added again, as VS Code does with each submenu's: the page takes again the cascade
+/// it had for the same sheets (its rule indexes and invalidation sets with it: `Compilation::reload_sheets`), and is at
+/// each step the same DOM compiled again, hovered or not. A linked sheet's file is read once.
+#[test]
+fn a_style_sheet_added_taken_out_and_added_again_takes_its_cascade_again() {
+    let seed = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = reads.clone();
+    let seeded = CompileOptions {
+        cascade_seed: Some(seed.clone()),
+        keep_compilation: true,
+        load_stylesheet: Some(std::rc::Rc::new(move |href: &str| {
+            counted.set(counted.get() + 1);
+            (href == "linked.css").then(|| ".linked { margin-left: 7px }".to_string())
+        })),
+        ..options()
+    };
+    let unseeded = || CompileOptions { load_stylesheet: Some(std::rc::Rc::new(|href: &str| (href == "linked.css").then(|| ".linked { margin-left: 7px }".to_string()))), ..options() };
+    let body = "<p id=p class='x linked'>hover me</p><div id=d class=k>under <em>em</em></div><ul class=list><li id=li class=item>a</li><li class=item>b</li></ul>";
+    let text = format!("<!doctype html><html><head>{CSS}<link rel=stylesheet href=linked.css></head><body>{body}</body></html>");
+    let mut page = compile_dom(html::parse_with(&text, false, true), seeded);
+    let hover = |page: &mut CompiledPage, name: Option<&str>| {
+        let n = name.map(|name| {
+            let e = id(&page.dom, name);
+            page.element_nodes().expect("a page kept for its states")[&e]
+        });
+        page.apply_states(n, None, None, false);
+    };
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let sheet = |dom: &mut Dom, css: &str| {
+        let style = element(dom, "style", &[], None);
+        dom[style].text = Some(css.into());
+        style
+    };
+    let menu = sheet(&mut page.dom, ".item { padding: 4px } .item:hover { color: teal } .k em { font-weight: bold } @keyframes fade { from { opacity: 0 } }");
+    let other = sheet(&mut page.dom, ".x { letter-spacing: 2px } .k:hover em { color: olive }");
+    let changed = || DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() };
+    // (in the document?, the sheet, how many cascades taken again by then)
+    let steps = [(true, menu, 0), (false, menu, 1), (true, menu, 2), (true, other, 2), (false, other, 3), (false, menu, 4), (true, other, 4), (true, menu, 4)];
+    for (i, &(put, style, again)) in steps.iter().enumerate() {
+        if put {
+            page.dom.add(head, style);
+        } else {
+            page.dom.detach(style);
+        }
+        page.restructure(&changed()).unwrap_or_else(|why| panic!("step {i} not compiled in place: {why}"));
+        assert_eq!(page.cascades_taken_again(), again, "step {i}");
+        let mut fresh = compile_dom(page.dom.clone(), unseeded());
+        assert!(records(&page) == records(&fresh), "step {i}: as the same DOM compiled again");
+        for name in [Some("li"), Some("d"), Some("p"), None] {
+            hover(&mut page, name);
+            hover(&mut fresh, name);
+            assert!(records(&page) == records(&fresh), "step {i}: hovering {name:?}");
+        }
+    }
+    // The linked sheet: read by the first compilation, and never again by the eight changes.
+    assert_eq!(reads.get(), 1, "the linked sheet read once");
+}
+
+/// A positional rule under a compound that names its ancestor (VS Code's `.monaco-hover.history-item-hover
+/// .history-item-hover-container div:nth-of-type(3):nth-last-of-type(2) > p`) reaches the elements with such an ancestor
+/// only: a child added elsewhere restyles none of its siblings' subtrees (every such element's, before: the whole workbench at
+/// each tooltip), and one added under that ancestor still restyles what the rule is about.
+#[test]
+fn a_positional_rule_under_a_named_ancestor_reaches_only_what_is_under_it() {
+    // (Description lists: the page's own rules, above, reach every div after a `.sib` and the list items by their place.)
+    let rule = "<style>.history .list dd:nth-of-type(3):nth-last-of-type(2) > p { color: purple } .scoped section:last-child { margin: 3px }</style>";
+    let deep = "<dd><p>a <b>b</b></p><p>c</p><em>d</em></dd>".repeat(3);
+    let body = format!("{rule}<dl id=elsewhere>{deep}</dl><section class=history><dl id=list class=list>{deep}</dl></section><article class=scoped><nav id=in><section>s</section></nav></article>");
+    // Elsewhere: the new child and its parent, not the three divs that stay with all that is under them.
+    let restyled = same_restyled(&body, |dom| {
+        let parent = id(dom, "elsewhere");
+        let new = element(dom, "dd", &[], Some("new"));
+        dom.add(parent, new);
+        parents(&[parent])
+    });
+    assert!(restyled <= 3, "{restyled} elements restyled for a child added away from the rule's ancestor");
+    // Under the ancestor: the divs the rule may now match otherwise, with their paragraphs.
+    for n in 0..3 {
+        same(&body, |dom| {
+            let parent = id(dom, "list");
+            for _ in 0..=n {
+                let new = element(dom, "dd", &[], None);
+                let p = element(dom, "p", &[], Some("in a new item"));
+                dom.add(new, p);
+                dom.add(parent, new);
+            }
+            parents(&[parent])
+        });
+        same(&body, |dom| {
+            let parent = id(dom, "list");
+            for _ in 0..=n {
+                let last = *dom[parent].children.last().unwrap();
+                dom.detach(last);
+            }
+            parents(&[parent])
+        });
+    }
+    // The subject itself positional, under a named ancestor.
+    same(&body, |dom| {
+        let parent = id(dom, "in");
+        let new = element(dom, "section", &[], Some("last now"));
+        dom.add(parent, new);
+        parents(&[parent])
+    });
+}
+
+/// An element a script made with what is in it and put in the page in one batch (a hover, a menu: its own children
+/// changed too, and it is not drawn yet) is built with its parent's new children: nothing else of the page is restyled.
+#[test]
+fn an_element_made_and_put_in_the_page_in_one_batch_restyles_no_more_than_its_parents_new_child() {
+    // (No div: the page's own rules, above, reach every div after a `.sib`.)
+    let deep = "<section><article><p>a</p><p>b</p></article><span>c</span></section>".repeat(4);
+    let body = format!("<main id=root>{deep}<nav id=host><p>stays</p></nav></main>");
+    // (Put under the element that holds everything, as VS Code appends its hovers to its workbench: from its nearest
+    // drawn ancestor down, the whole page was built again.)
+    let restyled = same_restyled(&body, |dom| {
+        let host = id(dom, "root");
+        let hover = element(dom, "aside", &[("class", "x")], None);
+        let inner = element(dom, "nav", &[], None);
+        let text = element(dom, "span", &[], Some("tooltip"));
+        dom.add(inner, text);
+        dom.add(hover, inner);
+        dom.add(host, hover);
+        // (As the bridge's records say it: the new elements' children changed too.)
+        parents(&[host, hover, inner])
+    });
+    assert!(restyled <= 2, "{restyled} elements restyled for a subtree put in the page");
+    // The same, the new subtree's root given a class in the batch too.
+    same(&body, |dom| {
+        let host = id(dom, "host");
+        let hover = element(dom, "aside", &[], None);
+        let inner = element(dom, "p", &[], Some("tooltip"));
+        dom.add(hover, inner);
+        dom.add(host, hover);
+        dom[hover].set_attr("class", "wide".into());
+        DomChanges { parents: [host, hover].into_iter().collect(), attributes: [hover].into_iter().collect(), ..Default::default() }
+    });
+}
+
+/// An element not drawn until now, shown (VS Code's context view, a child of its workbench kept hidden between two
+/// menus): built as its parent's child, with the children after it a sibling combinator reaches, not with all that is
+/// drawn beside it.
+#[test]
+fn an_element_not_drawn_until_now_is_built_without_what_is_drawn_beside_it() {
+    // (No div: the page's own rules, above, reach every div after a `.sib`.)
+    let deep = "<section><article><p>a</p><p>b</p></article><span>c</span></section>".repeat(4);
+    let rule = "<style>.view { display: none } .view.shown { display: block } .view.shown + nav > p { color: purple } .view.shown ~ footer em { font-style: normal }</style>";
+    let body = format!("{rule}<main id=root>{deep}<aside id=view class=view><p id=inner>kept</p></aside><nav><p>after</p></nav><footer><em>e</em></footer></main>");
+    // Shown, and given children in the same batch: its parent, the nav and the footer after it with what is in them.
+    let restyled = same_restyled(&body, |dom| {
+        let view = set(dom, "view", "class", Some("view shown"));
+        let inner = element(dom, "nav", &[], None);
+        let text = element(dom, "span", &[], Some("menu"));
+        dom.add(inner, text);
+        dom.add(view, inner);
+        DomChanges { parents: [view, inner].into_iter().collect(), attributes: [view].into_iter().collect(), ..Default::default() }
+    });
+    assert!(restyled <= 6, "{restyled} elements restyled for a hidden element shown");
+    // Shown, nothing else.
+    let restyled = same_restyled(&body, |dom| attributes(&[set(dom, "view", "class", Some("view shown"))]));
+    assert!(restyled <= 6, "{restyled} elements restyled for a hidden element shown as it is");
+    // Something changed under it while it stays hidden: nothing of the page's sections.
+    let restyled = same_restyled(&body, |dom| attributes(&[set(dom, "inner", "class", Some("x"))]));
+    assert!(restyled <= 6, "{restyled} elements restyled for a change in what is not drawn");
+    let restyled = same_restyled(&body, |dom| {
+        let inner = id(dom, "inner");
+        let more = element(dom, "em", &[], Some("more"));
+        dom.add(inner, more);
+        parents(&[inner])
+    });
+    assert!(restyled <= 6, "{restyled} elements restyled for a child added in what is not drawn");
+    // Hidden again.
+    let shown = body.replace("class=view>", "class='view shown'>");
+    same(&shown, |dom| attributes(&[set(dom, "view", "class", Some("view"))]));
+    // The first of its parent's children, and the last; under an element drawn by nothing either.
+    for at in ["<main id=root><aside id=view class=view>v</aside><nav><p>after</p></nav><footer><em>e</em></footer></main>", "<main id=root><nav><p>before</p></nav><aside id=view class=view>v</aside></main>", "<main id=root><p>p</p><section class=view><aside id=view>v</aside></section><nav><p>after</p></nav></main>"] {
+        let body = format!("{rule}{at}");
+        same(&body, |dom| attributes(&[set(dom, "view", "class", Some("view shown"))]));
+        same(&body, |dom| {
+            let view = set(dom, "view", "class", Some("view shown"));
+            dom[view].set_attr("style", "color: teal".into());
+            let new = element(dom, "p", &[], Some("new"));
+            dom.add(view, new);
+            DomChanges { parents: [view].into_iter().collect(), attributes: [view].into_iter().collect(), ..Default::default() }
+        });
+    }
+}
+
+/// An element with no node of its own that its ancestor's node draws (a shape of an inline SVG, an option of a list
+/// box): a change of it, or of a rule about it, builds that ancestor again.
+#[test]
+fn an_element_drawn_by_its_ancestors_node_builds_that_one_again_when_it_changes() {
+    let add = |css: &'static str| {
+        move |dom: &mut Dom| {
+            let head = dom.find(DOCUMENT, "head").unwrap();
+            let style = element(dom, "style", &[], None);
+            dom[style].text = Some(css.into());
+            dom.add(head, style);
+            DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
+        }
+    };
+    let body = "<p>before</p><svg width=40 height=20 viewBox='0 0 40 20'><g id=g><rect id=r class=shape x=2 y=2 width=10 height=10 fill=red /></g></svg>\
+        <select size=3><option id=o>one</option><option>two</option></select><p>after</p>";
+    same(body, |dom| attributes(&[set(dom, "r", "fill", Some("blue"))]));
+    same(body, |dom| attributes(&[set(dom, "r", "width", Some("30"))]));
+    same(body, |dom| attributes(&[set(dom, "g", "transform", Some("translate(5 0)"))]));
+    same(body, |dom| {
+        let g = id(dom, "g");
+        let more = element(dom, "circle", &[("cx", "30"), ("cy", "10"), ("r", "6"), ("fill", "green")], None);
+        dom.add(g, more);
+        parents(&[g])
+    });
+    same(body, |dom| attributes(&[set(dom, "o", "selected", Some(""))]));
+    same(body, |dom| {
+        let o = id(dom, "o");
+        let text = dom[o].children[0];
+        dom[text].text = Some("another".into());
+        parents(&[o])
+    });
+    same(body, add("rect { fill: teal }"));
+    same(body, add(".shape { fill: teal; stroke: black }"));
+    same(body, add("svg g rect { fill: teal }"));
+    same(body, add("option { color: maroon; font-style: italic }"));
+}
+
+/// A style sheet added whose rules name a type under a named ancestor (the sheet VS Code's terminal adds:
+/// `.xterm-rows span`): the elements of that type under such an ancestor, not every one of the page.
+#[test]
+fn a_rule_added_naming_a_type_under_a_named_ancestor_restyles_only_what_is_under_that_one() {
+    let add = |css: &'static str| {
+        move |dom: &mut Dom| {
+            let head = dom.find(DOCUMENT, "head").unwrap();
+            let style = element(dom, "style", &[], None);
+            dom[style].text = Some(css.into());
+            dom.add(head, style);
+            DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
+        }
+    };
+    let spans = "<p><span>s</span> <em>e</em></p>".repeat(20);
+    // (Spans before the ancestor and after it.)
+    let body = format!("<section>{spans}</section><article class=term><p><span class=b>in</span> <em>e</em></p><nav id=rows><span>too</span><em>last</em></nav></article><section>{spans}</section>");
+    let restyled = same_restyled(&body, add(".term span { color: orange } .term > nav span:not(.x) { font-weight: bold }"));
+    assert!(restyled <= 5, "{restyled} elements restyled for a rule about the spans under one element");
+    // A subject named by its type and a class: the elements of that class, not all of that type.
+    let restyled = same_restyled(&body, add("span.b { color: orange }"));
+    assert!(restyled <= 3, "{restyled} elements restyled for a rule about the spans of a class");
+    // By an id, after a sibling of the ancestor's child, a child of the ancestor itself, the root.
+    for css in [
+        "#rows span { color: orange }",
+        ".term p ~ nav em { color: orange }",
+        ".term > p { margin-left: 3px }",
+        ":root em { letter-spacing: 1px }",
+        "article.term span.b { color: orange } nav#rows > em { color: teal }",
+        "section span { color: orange }",
+    ] {
+        same(&body, add(css));
+    }
+    // A sheet of such rules taken out.
+    let with = format!("<style id=extra>.term span {{ color: orange }} #rows em {{ color: teal }}</style>{body}");
+    let restyled = same_restyled(&with, |dom| {
+        let style = id(dom, "extra");
+        let parent = dom[style].parent.unwrap();
+        dom.detach(style);
+        DomChanges { sheets: true, parents: [parent].into_iter().collect(), ..Default::default() }
+    });
+    assert!(restyled <= 6, "{restyled} elements restyled for such a sheet taken out");
+}
+
+/// A style sheet added with the new elements its rules are about, in one batch (each menu of VS Code): those are built
+/// as their parent's new children, not the whole of what their nearest drawn ancestor holds.
+#[test]
+fn a_rule_added_with_the_new_elements_it_is_about_builds_no_more_than_those() {
+    let deep = "<section><article><p>a</p><p>b</p></article><span>c</span></section>".repeat(4);
+    let body = format!("<main id=root>{deep}</main>");
+    let restyled = same_restyled(&body, |dom| {
+        let head = dom.find(DOCUMENT, "head").unwrap();
+        let style = element(dom, "style", &[], None);
+        dom[style].text = Some(".menu-view { color: teal } .menu-view > .scroll { padding: 2px } .menu-view :focus { outline: 0 }".into());
+        dom.add(head, style);
+        let root = id(dom, "root");
+        let view = element(dom, "aside", &[("class", "menu-view")], None);
+        let scroll = element(dom, "nav", &[("class", "scroll")], Some("item"));
+        dom.add(view, scroll);
+        dom.add(root, view);
+        DomChanges { sheets: true, parents: [head, root, view].into_iter().collect(), ..Default::default() }
+    });
+    assert!(restyled <= 3, "{restyled} elements restyled for a menu and its sheet put in the page");
+}
+
+/// The seed shared with another compilation (a page compiled beside this one, FrogLight's start-up snapshot): what
+/// it says by then is not what it said of this page's cascade. A cascade set aside with the other page's rules was
+/// taken again with them: styles of the other page, then an index past the rules' end (the audit of 2026-11-25, S1).
+#[test]
+fn a_cascade_set_aside_is_kept_with_what_the_seed_said_of_it_when_it_was_made() {
+    let seed = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
+    let seeded = || CompileOptions { cascade_seed: Some(seed.clone()), keep_compilation: true, ..options() };
+    let rules: String = (0..400).map(|i| format!(".r{i} {{ margin-left: {i}px }} ")).collect();
+    let body = "<p id=p class='x r3'>hover me</p><div id=d class='k r7'>under <em class=r9>em</em></div>";
+    let text = format!("<!doctype html><html><head>{CSS}<style>{rules}</style></head><body>{body}</body></html>");
+    let mut page = compile_dom(html::parse_with(&text, false, true), seeded());
+    // The other page, its sheets others, compiled from the same seed between this one's changes.
+    let beside = |n: usize| {
+        let other = format!("<!doctype html><html><head><style>.q{n} {{ color: red }} p:hover {{ color: blue }}</style></head><body><p class=q{n}>q</p></body></html>");
+        compile_dom(html::parse_with(&other, false, true), seeded());
+    };
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let style = element(&mut page.dom, "style", &[], None);
+    page.dom[style].text = Some(".x { letter-spacing: 2px } .r3 { color: teal } .k:hover em { color: olive }".into());
+    let changed = || DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() };
+    for step in 0..8 {
+        beside(step);
+        match step % 4 {
+            0 | 2 => page.dom.add(head, style),
+            1 => page.dom.detach(style),
+            _ => {
+                page.dom.detach(style);
+                page.dom[style].text = Some(format!(".x {{ letter-spacing: {step}px }} .r7 {{ color: maroon }}"));
+            }
+        }
+        page.restructure(&changed()).unwrap_or_else(|why| panic!("step {step} not compiled in place: {why}"));
+        let mut fresh = compile_dom(page.dom.clone(), CompileOptions { keep_compilation: true, ..options() });
+        assert!(records(&page) == records(&fresh), "step {step}: as the same DOM compiled again");
+        for name in [Some("d"), Some("p"), None] {
+            let hover = |page: &mut CompiledPage| {
+                let n = name.map(|name| page.element_nodes().expect("a page kept for its states")[&id(&page.dom, name)]);
+                page.apply_states(n, None, None, false);
+            };
+            hover(&mut page);
+            hover(&mut fresh);
+            assert!(records(&page) == records(&fresh), "step {step}: hovering {name:?}");
+        }
+    }
+    assert!(page.cascades_taken_again() >= 2, "cascades taken again: {}", page.cascades_taken_again());
+}
+
+/// What a cascade set aside is taken again for: the same sheets with the same media attributes, at the same
+/// viewport; its elements' reach in states found again (the elements may be others by then); no more than a few kept;
+/// a linked sheet whose link left the document forgotten (the audit of 2026-11-25: its surviving mutants, S2, S3).
+#[test]
+fn a_cascade_is_taken_again_only_for_the_same_sheets_media_and_viewport() {
+    let seed = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = reads.clone();
+    let seeded = CompileOptions {
+        cascade_seed: Some(seed.clone()),
+        keep_compilation: true,
+        load_stylesheet: Some(std::rc::Rc::new(move |href: &str| {
+            counted.set(counted.get() + 1);
+            href.starts_with("linked.css").then(|| ".linked { margin-left: 7px }".to_string())
+        })),
+        ..options()
+    };
+    let unseeded = |width: f64| CompileOptions {
+        keep_compilation: true,
+        viewport_width: width,
+        load_stylesheet: Some(std::rc::Rc::new(|href: &str| href.starts_with("linked.css").then(|| ".linked { margin-left: 7px }".to_string()))),
+        ..options()
+    };
+    // (The section: no rule of the sheet is about it, so nothing but a hover asks what its state reaches.)
+    let body = "<p id=p class='x linked'>hover me</p><div id=d class=k>under <em>em</em></div><section id=s>in <em>em</em></section>";
+    let text = format!("<!doctype html><html><head>{CSS}<link id=link rel=stylesheet href=linked.css></head><body>{body}</body></html>");
+    let mut page = compile_dom(html::parse_with(&text, false, true), seeded);
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let changed = || DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() };
+    let hover = |page: &mut CompiledPage, name: Option<&str>| {
+        let n = name.map(|name| page.element_nodes().expect("a page kept for its states")[&id(&page.dom, name)]);
+        page.apply_states(n, None, None, false);
+    };
+    let check = |page: &mut CompiledPage, width: f64, what: &str| {
+        let mut fresh = compile_dom(page.dom.clone(), unseeded(width));
+        assert!(records(page) == records(&fresh), "{what}: as the same DOM compiled again");
+        for name in [Some("s"), Some("d"), Some("p"), None] {
+            hover(page, name);
+            hover(&mut fresh, name);
+            assert!(records(page) == records(&fresh), "{what}: hovering {name:?}");
+        }
+    };
+    let style = element(&mut page.dom, "style", &[], None);
+    page.dom[style].text = Some(".x { letter-spacing: 2px } .m:hover em { color: olive } @media (max-width: 500px) { .k { padding-left: 9px } }".into());
+    // Its media attribute: the sheet added, taken out, added again for wider windows only.
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "added");
+    page.dom.detach(style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "taken out");
+    page.dom[style].set_attr("media", "(min-width: 5000px)".into());
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "added for wider windows only");
+    page.dom.detach(style);
+    page.dom[style].remove_attr("media");
+    page.restructure(&changed()).unwrap();
+    // The elements' reach in states: the section hovered with the sheet (reaching nothing), the sheet taken out, the
+    // section given the class the sheet's hover rule names, the sheet added again.
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "added again");
+    page.dom.detach(style);
+    page.restructure(&changed()).unwrap();
+    let s = set(&mut page.dom, "s", "class", Some("m"));
+    page.restructure(&attributes(&[s])).unwrap();
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "added again, the section of the class its hover rule names");
+    // The viewport: the sheet taken out, the window narrowed, the sheet added again.
+    page.dom.detach(style);
+    page.restructure(&changed()).unwrap();
+    page.resize(400.0, 600.0);
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 400.0, "added again in a narrower window");
+    page.resize(800.0, 600.0);
+    check(&mut page, 800.0, "the window wide again");
+    // No more than a few cascades kept.
+    for n in 0..9 {
+        page.dom.detach(style);
+        page.dom[style].text = Some(format!(".x {{ letter-spacing: {n}px }}"));
+        page.restructure(&changed()).unwrap();
+        page.dom.add(head, style);
+        page.restructure(&changed()).unwrap();
+    }
+    check(&mut page, 800.0, "after nine other sheets");
+    assert!(page.cascades_set_aside() <= 4, "{} cascades kept", page.cascades_set_aside());
+    // The linked sheet under other addresses in turn, then the first again: read each time its link names it anew.
+    let before = reads.get();
+    for href in ["linked.css?1", "linked.css?2", "linked.css?1"] {
+        set(&mut page.dom, "link", "href", Some(href));
+        page.restructure(&DomChanges { sheets: true, ..Default::default() }).unwrap();
+        check(&mut page, 800.0, href);
+    }
+    assert_eq!(reads.get() - before, 3, "a linked sheet no longer linked is forgotten");
+}
+
+#[test]
+fn a_list_whose_numbers_nothing_shows_leaves_a_change_of_children_what_it_reaches() {
+    // VS Code's workbench: its action bars are lists (a list-item counter each) whose items show no number. Once the
+    // page had been compiled whole with them, each tooltip and each menu put in the workbench built all of it again.
+    let parts = "<section id=w><ul class=bar><li>a</li><li>b</li></ul><article class=part><p>one</p><p>two</p></article></section><footer>after</footer>";
+    let restyled = same_restyled(parts, |dom| {
+        let w = id(dom, "w");
+        let menu = element(dom, "nav", &[("class", "menu")], None);
+        let item = element(dom, "span", &[("class", "x")], Some("item"));
+        dom.add(menu, item);
+        dom.add(w, menu);
+        parents(&[w])
+    });
+    assert_eq!(restyled, 1, "the workbench alone, with a list in it");
+    // The batch saying of the menu and of its item that they changed too (made, filled and given their attributes in
+    // the same batch: not drawn yet, built as children of the workbench).
+    let restyled = same_restyled(parts, |dom| {
+        let w = id(dom, "w");
+        let menu = element(dom, "nav", &[("class", "menu")], None);
+        let item = element(dom, "span", &[("class", "x")], Some("item"));
+        dom.add(menu, item);
+        dom.add(w, menu);
+        DomChanges { parents: [w, menu].into_iter().collect(), attributes: [menu, item].into_iter().collect(), ..Default::default() }
+    });
+    assert_eq!(restyled, 1, "the workbench alone, the new elements said changed");
+    // A counter that is stepped and never written: the same.
+    let stepped = format!("<style>.part {{ counter-increment: parts }}</style>{parts}");
+    let restyled = same_restyled(&stepped, |dom| {
+        let w = id(dom, "w");
+        let menu = element(dom, "nav", &[("class", "menu")], Some("menu"));
+        dom.add(w, menu);
+        parents(&[w])
+    });
+    assert_eq!(restyled, 1, "the workbench alone, with a counter nothing writes");
+}
+
+#[test]
+fn a_number_that_is_shown_is_counted_after_the_children_that_stay() {
+    // A marker's number: an item put after the others is numbered after them (no rule of the page reaches them by their
+    // place: restyled as where no number is shown, the list and its new item alone, it would be the first).
+    // (An item put before the others, or taken out before them, leaves them their numbers until the page is compiled
+    // again: as before this change, and not this test's matter.)
+    const ITEM: &str = "display: list-item; list-style-type: decimal; margin-left: 40px";
+    let numbered = format!("<section id=l><p style='{ITEM}'>one</p><p style='{ITEM}'>two</p></section><footer>after</footer>");
+    let restyled = same_restyled(&numbered, |dom| {
+        let l = id(dom, "l");
+        let new = element(dom, "p", &[("style", ITEM)], Some("three"));
+        dom.add(l, new);
+        parents(&[l])
+    });
+    assert!(restyled > 1, "from the list down ({restyled} restyled)");
+    // The last item taken out.
+    same(&numbered, |dom| {
+        let l = id(dom, "l");
+        let last = *dom[l].children.last().unwrap();
+        dom.detach(last);
+        parents(&[l])
+    });
+    // A counter() in a content: the same.
+    let counted = "<style>.num { counter-increment: n } .num::before { content: counter(n) '. ' }</style><section id=l><p class=num>one</p><p class=num>two</p></section><footer>after</footer>";
+    let restyled = same_restyled(counted, |dom| {
+        let l = id(dom, "l");
+        let new = element(dom, "p", &[("class", "num")], Some("three"));
+        dom.add(l, new);
+        parents(&[l])
+    });
+    assert!(restyled > 1, "from the section down ({restyled} restyled)");
+    // An ordered list of the page's own, its new item made and said changed in the same batch.
+    same("<ol id=o><li>one</li><li>two</li></ol><p>after</p>", |dom| {
+        let o = id(dom, "o");
+        let new = element(dom, "li", &[("class", "x")], Some("three"));
+        dom.add(o, new);
+        DomChanges { parents: [o, new].into_iter().collect(), attributes: [new].into_iter().collect(), ..Default::default() }
+    });
+}
+
+#[test]
+fn the_first_number_shown_by_a_change_has_the_page_compiled_again() {
+    // The changes before it restyled what they reached without the numbers after them (nothing showed any): the page
+    // is compiled again once, and from then on a change of children is restyled from its top.
+    const WHY: &str = "a counter's value shown for the first time";
+    let parts = "<style>.num { counter-increment: n } .num::before { content: counter(n) '. ' }</style><section id=w><ul class=bar><li>a</li></ul><p>text</p></section>";
+    // An ordered list put in the page.
+    let mut page = page_of(parts);
+    let w = id(&page.dom, "w");
+    let list = element(&mut page.dom, "ol", &[], None);
+    let item = element(&mut page.dom, "li", &[], Some("first"));
+    page.dom.add(list, item);
+    page.dom.add(w, list);
+    assert_eq!(page.restructure(&parents(&[w])).err(), Some(WHY));
+    // A counter() in a content.
+    let mut page = page_of(parts);
+    let w = id(&page.dom, "w");
+    let counted = element(&mut page.dom, "p", &[("class", "num")], Some("counted"));
+    page.dom.add(w, counted);
+    assert_eq!(page.restructure(&parents(&[w])).err(), Some(WHY));
+    // A marker that becomes a number by a class (an attribute alone).
+    let mut page = page_of("<style>.n > li { list-style-type: upper-roman }</style><ul id=u><li>a</li><li>b</li></ul>");
+    let u = set(&mut page.dom, "u", "class", Some("n"));
+    assert_eq!(page.restructure(&attributes(&[u])).err(), Some(WHY));
+    // A list without a number put in the page: in place.
+    same(parts, |dom| {
+        let w = id(dom, "w");
+        let list = element(dom, "ul", &[], None);
+        let item = element(dom, "li", &[], Some("first"));
+        dom.add(list, item);
+        dom.add(w, list);
+        parents(&[w])
+    });
+}
