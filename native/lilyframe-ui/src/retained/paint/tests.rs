@@ -3023,6 +3023,48 @@ fn a_table_sizes_its_columns_to_its_cells() {
     assert_eq!(at(hi), (20.0, 22.0, 32.0, 18.0));
 }
 
+/// `visibility: collapse` on a column and a row (Chromium 158 `ComputeLocationsFromColumns` with `shrink_collapsed`,
+/// `ComputeRows`; Edge 158, WPT CSS2 `column-visibility-001`, `row-visibility-001`): the collapsed column is 0 wide
+/// where the one before it ends, takes no spacing, and the table is as wide as the others, its record 0 by 0 at the
+/// table's top (`column-visibility-003`); the collapsed row is 0 high at the bottom of the row before it, takes no
+/// spacing, and the table is shorter by it (`row-visibility-003`), its cells 0 high. A cell that spans down into the
+/// collapsed row ends with the row above it.
+#[test]
+fn collapsed_columns_and_rows_take_no_room() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let first_column = tables.part(table, Display::TableColumn);
+    let collapsed_column = tables.part(table, Display::TableColumn);
+    table_style(&mut tables, collapsed_column).table.track_collapsed = true;
+    tables.part(table, Display::TableColumn);
+    let first = tables.part(table, Display::TableRow);
+    let ab = tables.cell(first, "ab", 0, 0);
+    let cd = tables.cell(first, "cd", 0, 0);
+    let ef = tables.cell(first, "ef", 0, 2);
+    let collapsed = tables.part(table, Display::TableRow);
+    table_style(&mut tables, collapsed).table.track_collapsed = true;
+    let gh = tables.cell(collapsed, "gh", 0, 0);
+    tables.cell(collapsed, "ij", 0, 0);
+    let last = tables.part(table, Display::TableRow);
+    let mn = tables.cell(last, "mn", 0, 0);
+    let op = tables.cell(last, "op", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // Columns 16 wide at 2, (18) and 20; rows 18 high at 2, (20) and 22.
+    assert_eq!(at(table), (0.0, 0.0, 38.0, 42.0));
+    assert_eq!(at(first_column), (2.0, 2.0, 16.0, 38.0));
+    assert_eq!(at(collapsed_column), (18.0, 0.0, 0.0, 0.0));
+    assert_eq!(at(ab), (2.0, 2.0, 16.0, 18.0));
+    assert_eq!(at(cd), (18.0, 2.0, 0.0, 18.0));
+    assert_eq!(at(ef), (20.0, 2.0, 16.0, 18.0));
+    assert_eq!(at(collapsed), (2.0, 20.0, 34.0, 0.0));
+    assert_eq!(at(gh), (2.0, 20.0, 16.0, 0.0));
+    assert_eq!(at(last), (2.0, 22.0, 34.0, 18.0));
+    assert_eq!(at(mn), (2.0, 22.0, 16.0, 18.0));
+    assert_eq!(at(op), (18.0, 22.0, 0.0, 18.0));
+}
+
 /// A cell spanning two columns widens both (in proportion to their widths); a table wider than its content gives its
 /// auto columns the rest in proportion to their widths. A cell spanning two rows takes the slot below it, and the next
 /// row's cell the next free column.
