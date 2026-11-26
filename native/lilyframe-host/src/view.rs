@@ -948,8 +948,13 @@ impl View {
         self.scroll_y = scroll;
     }
 
+    /// How far the page scrolls down: its content's height, snapped to whole pixels as Blink snaps a scroller's contents
+    /// (`PaintLayerScrollableArea::ContentsSize`, `PixelSnappedContentsSize`: Chromium 158, BSD), past the window's. A
+    /// page 1241.984375 px high in a window of 1000 scrolls to 242 in Edge 158, not to 241.984375: stopped 1/64 px short,
+    /// a line whose baseline is at 830.484375 was drawn from 588.5 and rounded a pixel lower than Edge's (corpus
+    /// materialize-starter, its second screen: six pieces of lines).
     pub fn max_scroll_y(&self) -> f32 {
-        (self.content_height - (self.bounds.h - self.bottom_gutter())).max(0.0)
+        ((self.content_height + 0.5).floor() - (self.bounds.h - self.bottom_gutter())).max(0.0)
     }
 
     /// The room a classic sideways bar takes at the bottom of the window, so that what is under it can still be
@@ -1346,7 +1351,8 @@ impl View {
 
     /// How far it can scroll sideways: its content's width past the window's (0 when it fits).
     pub fn max_scroll_x(&self) -> f32 {
-        let room = self.content_width - (self.bounds.w - self.vertical_gutter());
+        // Snapped to whole pixels, as the height (`max_scroll_y`).
+        let room = (self.content_width + 0.5).floor() - (self.bounds.w - self.vertical_gutter());
         if self.scrolls() && room >= 1.0 { room } else { 0.0 }
     }
 
