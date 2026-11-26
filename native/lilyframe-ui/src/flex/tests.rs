@@ -3861,3 +3861,46 @@ fn an_absolute_flex_container_s_inset_height_sizes_its_width() {
         assert_eq!((laid.width, laid.height), (200.0, 200.0));
     }
 }
+
+/// A keyword minimum wins over a maximum on a flex item, in both axes (Edge 158, WPT css-flexbox
+/// `flex-item-min-width-min-content-max-width`: `min-width: min-content; max-width: 50px` around a 100 wide child
+/// is 100 wide; `flex-item-min-block-size-intrinsic-max-block-size`: `max-height: 10px` around 20 of content, with
+/// `min-height: min-content`, `max-content` or `fit-content`, is 20 high in a column).
+#[test]
+fn a_flex_item_s_keyword_minimum_wins_over_its_maximum() {
+    let mut tree = FlexTree::new(container(200.0, 100.0));
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                min_width: Length::MinContent,
+                max_width: p(50.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    tree.add(item, block(Style { width: p(100.0), ..Style::default() })).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, item).width, 100.0);
+
+    for min_height in [Length::MinContent, Length::MaxContent, Length::FitContent] {
+        let mut tree = FlexTree::new(Style {
+            direction: FlexDirection::Column,
+            width: p(100.0),
+            ..Style::default()
+        });
+        let item = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    min_height,
+                    max_height: p(10.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        tree.add(item, block(Style { height: p(20.0), ..Style::default() })).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, item).height, 20.0, "{min_height:?}");
+    }
+}

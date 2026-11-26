@@ -2136,6 +2136,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         )?;
         if let Some(value) = width {
             width = Some(clamp_dimension(value, &style, true, cb_width, extra_width));
+            // A keyword minimum wins over a maximum here too (CSS 2.1 §10.4; Chromium, `ComputeMinMaxInlineSizes`,
+            // length_utils.cc; Edge 158, WPT css-flexbox `flex-item-min-width-min-content-max-width`: 100 of
+            // min-content within `max-width: 50px` is 100 wide).
+            if let Some(limits) = limits {
+                width = Some(within(width.unwrap_or(value), limits));
+            }
         }
         if let Some(value) = height {
             height = Some(clamp_dimension(
@@ -2158,6 +2164,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A table: its maximum height never shrinks it, its minimum is its content already (as Edge 158). An absolute
         // box's height between its insets is limited too (Edge 158, WPT css-position `position-absolute-fit-content`:
         // `top: 0; bottom: 0; max-height: fit-content` in a 200 high block, around a 100 high child, is 100 high).
+        // A column's flexed item keeps the height its keyword minimum gave it over its maximum, which has just bounded
+        // it again (Chromium, `ComputeMinMaxBlockSizes`, length_utils.cc: the minimum wins; Edge 158, WPT css-flexbox
+        // `flex-item-min-block-size-intrinsic-max-block-size`: 20 of content within `max-height: 10px` is 20 high).
+        if let (Some(value), Some(forced)) = (height, forced_height)
+            && value < forced
+            && self.flexed == node
+            && content_keyword(style.min_height)
+            && self
+                .source
+                .parent(self.source_of(node))
+                .is_some_and(|parent| !is_row(&self.style(parent)))
+        {
+            height = Some(forced);
+        }
         if let Some(value) = height
             && (forced_height.is_none() || style.position.out_of_flow())
             && (content_keyword(style.min_height) || content_keyword(style.max_height))
