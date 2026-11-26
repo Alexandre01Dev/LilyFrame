@@ -3653,6 +3653,47 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(total + columns.saturating_sub(1) as f64 * column_gap)
     }
 
+    /// The min-content and max-content widths of an absolute flex container whose insets make it `height` high: that
+    /// height is definite for its content, so a stretched item's ratio transfers it (CSS Flexbox §9.8; Chromium,
+    /// `ComputeOofInlineDimensions`'s `MinMaxSizesFunc`, absolute_utils.cc, measures with the block size the insets
+    /// give as a stretching one; Edge 158, WPT css-flexbox `flex-abspos-inset-cross-size-001`: `top: 0; bottom: 0`
+    /// in a 200 high block, around a 1 x 1 image, is 200 wide). Out of `absolute_box`'s frame.
+    #[inline(never)]
+    fn inset_height_widths(
+        &mut self,
+        node: u32,
+        depth: usize,
+        (cb_width, cb_height): (f64, f64),
+        height: f64,
+    ) -> Result<(f64, f64), PassError> {
+        let style = self.style(node);
+        let extra_width = extra_of(&style, true, Some(cb_width));
+        let extra_height = extra_of(&style, false, Some(cb_width));
+        let gutter = scroll_gutter(&style);
+        let height = clamp_dimension(height, &style, false, Some(cb_height), extra_height);
+        let known = Some((height - extra_height - gutter).max(0.0));
+        let mut widths = [0.0f64; 2];
+        for (width, minimum) in widths.iter_mut().zip([true, false]) {
+            let content = self.intrinsic_content(
+                node,
+                depth + 1,
+                true,
+                minimum,
+                Some(cb_width),
+                Some(cb_height),
+                known,
+            )?;
+            *width = clamp_dimension(
+                content + extra_width + gutter,
+                &style,
+                true,
+                Some(cb_width),
+                extra_width,
+            );
+        }
+        Ok((widths[0], widths[1]))
+    }
+
     /// `cross`: the cross size its single-line container's definite one stretches the item to, which its ratio
     /// takes as definite (CSS Flexbox §9.8; Edge 158: `aspect-ratio: 2`, `flex-basis: 30px`, stretched to 100, is
     /// 200 wide).
@@ -6056,6 +6097,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Some(cb_width),
                 Some(cb_height),
             )?;
+            // A flex container whose insets give its height: its content's widths read that height.
+            let (minimum, maximum) = match forced_height {
+                Some(height) if style.display == Display::Flex => {
+                    self.inset_height_widths(child, depth, (cb_width, cb_height), height)?
+                }
+                _ => (minimum, maximum),
+            };
             forced_width = Some(f64::min(maximum, f64::max(minimum, available)));
         }
         let record = self.compute(

@@ -3829,3 +3829,35 @@ fn an_item_s_content_minimum_reads_its_stretched_height() {
         assert_eq!(bounds(&layout, picture).height, expected, "{natural}");
     }
 }
+
+/// An absolute flex container whose insets give its height is as wide as its content at that height (Edge 158, WPT
+/// css-flexbox `flex-abspos-inset-cross-size-001`: `top: 0; bottom: 0` in a 200 high block, around a 1 x 1 image, is
+/// 200 x 200, as the image is).
+#[test]
+fn an_absolute_flex_container_s_inset_height_sizes_its_width() {
+    let mut tree = FlexTree::new(block(container(300.0, 200.0)));
+    let flex = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                position: Position::Absolute,
+                inset: EdgeLengths {
+                    top: p(0.0),
+                    bottom: p(0.0),
+                    ..EdgeLengths::AUTO
+                },
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let picture = tree
+        .add_measured(flex, Style { aspect_ratio: Some(1.0), ..Style::default() })
+        .unwrap();
+    tree.set_replaced(picture).unwrap();
+    let mut measurer = Picture(1.0, 1.0);
+    let layout = compute_layout(&tree, Constraints::default(), Some(&mut measurer)).unwrap();
+    for node in [flex, picture] {
+        let laid = bounds(&layout, node);
+        assert_eq!((laid.width, laid.height), (200.0, 200.0));
+    }
+}
