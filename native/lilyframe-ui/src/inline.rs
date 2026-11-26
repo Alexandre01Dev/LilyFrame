@@ -2268,7 +2268,23 @@ impl<'s, S: Source> Breaker<'s, S> {
                             let (closes, edges, edges_extent, after) = self.closes(&from);
                             if closes > 0 {
                                 if let Some((sink, offset, share, line)) = place.as_mut() {
-                                    let x = *offset + width + *share * spaces as f64;
+                                    // `pre-wrap` spaces hang there with their width, inside their boxes: the edges
+                                    // come after them (Chromium 158 `inline/line_breaker.cc`,
+                                    // `LineBreaker::HandleTrailingSpaces`: the spaces stay an item of their own
+                                    // width; Edge 158, WPT css-overflow `line-clamp/block-ellipsis-032`).
+                                    let hang = match pending {
+                                        Some((space, node))
+                                            if matches!(
+                                                self.source.item(node),
+                                                Item::Text { style, .. }
+                                                    if matches!(style.white_space, text::WhiteSpace::PreWrap)
+                                            ) =>
+                                        {
+                                            space
+                                        }
+                                        _ => 0.0,
+                                    };
+                                    let x = *offset + width + hang + *share * spaces as f64;
                                     self.emit(&from, closes, x, *line, &mut **sink, snap);
                                 }
                                 width += snap.before(None, 0.0) + edges;

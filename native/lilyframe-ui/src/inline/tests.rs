@@ -1419,6 +1419,7 @@ fn a_line_does_not_break_around_an_atomic_inline_in_a_parent_that_does_not_wrap(
         shape: None,
         strut: None,
         align: TextAlign::Start,
+        align_last: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -1440,4 +1441,24 @@ fn a_line_does_not_break_around_an_atomic_inline_in_a_parent_that_does_not_wrap(
         collect.atomics.iter().map(|&(node, x, _)| (node, x)).collect::<Vec<_>>(),
         [(outer, 0.0), (other, 20.0), (inner, 0.0), (last, 0.0)]
     );
+}
+
+/// `pre-wrap` spaces that hang at the end of a line they break are still in their inline box: its end edge comes
+/// after them, past the line's width if need be, though they take no room in the line (CSS Text 3 §4.1.3; Chromium
+/// 158 `inline/line_breaker.cc`, `LineBreaker::HandleTrailingSpaces`: the spaces stay in their item, which hangs;
+/// Edge 158, WPT css-overflow `line-clamp/block-ellipsis-032`: a span of eight `pre-wrap` spaces before the word that
+/// wraps is eight spaces wide). Collapsible spaces there are gone, and the edge is right after the word.
+#[test]
+fn hanging_kept_spaces_are_inside_their_inline_box() {
+    for (style, close) in [(kept(WhiteSpace::PreWrap), 28.0), (STYLE, 16.0)] {
+        let mut tree = Tree::new();
+        let ab = tree.add(0, Node::Text("ab", STYLE));
+        let spaces = tree.add(0, Node::Boxed(0.0, 0.0));
+        tree.add(spaces, Node::Text("   ", style));
+        let rest = tree.add(0, Node::Text("cdefgh", STYLE));
+        let (lines, collect) = lay_out(&tree, 40.0, None, TextAlign::Start);
+        assert_eq!(collect.words, [word(ab, "ab", 0.0, 13.0), word(rest, "cdefgh", 0.0, 31.0)]);
+        assert_eq!(collect.edges, [(spaces, true, 16.0, 13.0), (spaces, false, close, 13.0)]);
+        assert_eq!((lines.count, lines.widest), (2, 48.0));
+    }
 }
