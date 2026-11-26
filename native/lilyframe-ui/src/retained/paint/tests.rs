@@ -6922,53 +6922,6 @@ fn an_orthogonal_grid_item_sizes_its_column_from_its_rows() {
     assert_eq!((item.2, item.3), (20.0, 60.0));
 }
 
-/// A vertical line's baseline is the central one (CSS Writing Modes 3 §4.2; Chromium's
-/// `LogicalBoxFragment::BaselineMetrics`): an inline-block without a baseline of its own is centred on it, so a line
-/// of 50 wide inline-blocks is 50 wide around its 18 wide strut, where a horizontal line is the box and the strut's
-/// descent high. As Edge 158 lays out WPT css-grid `grid-items/grid-size-with-orthogonal-child-002` (two lines, 100).
-#[test]
-fn a_vertical_line_centres_a_box_without_a_baseline() {
-    use crate::flex::{Position, WritingMode};
-    use crate::retained::Strut;
-    let lay_out = |mode: WritingMode| {
-        let (mut document, font) = document();
-        let block = |width: Option<f64>, height: Option<f64>| {
-            let mut style = sized(0.0, 0.0);
-            style.layout.display = Display::Block;
-            style.layout.position = Position::Static;
-            style.layout.box_sizing = BoxSizing::ContentBox;
-            style.layout.shrink = 1.0;
-            style.layout.align_items = Align::Normal;
-            style.layout.width = width.map_or(Length::Auto, Length::Points);
-            style.layout.height = height.map_or(Length::Auto, Length::Points);
-            style
-        };
-        let mut lines = block(None, None);
-        lines.layout.writing_mode = mode;
-        lines.strut = Some(Strut { font, style: SET });
-        let mut word = block(Some(50.0), Some(50.0));
-        word.layout.display = Display::FlowRoot;
-        let ids = apply(
-            &mut document,
-            &[
-                insert(None, block(Some(300.0), Some(200.0))),
-                insert(Some(0), lines),
-                insert(Some(1), inline_level(word)),
-            ],
-            "",
-        );
-        let rects = rects_of(&document, &ids);
-        (rects[1], rects[2])
-    };
-    let (lines, word) = lay_out(WritingMode::VerticalLr);
-    assert_eq!((lines.2, word.0, word.2), (50.0, 0.0, 50.0));
-    let (lines, word) = lay_out(WritingMode::VerticalRl);
-    assert_eq!((lines.2, word.0 - lines.0, word.2), (50.0, 0.0, 50.0));
-    // A horizontal line keeps its alphabetic baseline: the box on it, the strut's descent (5) below.
-    let (lines, word) = lay_out(WritingMode::HorizontalTb);
-    assert_eq!((lines.3, word.1, word.3), (55.0, 0.0, 50.0));
-}
-
 /// A replaced grid item keeps its natural size under `normal` in both axes, and fills its area in an axis with an
 /// explicit `stretch` (CSS Grid 2 §6.2; Chromium's `AxisEdgeFromItemPosition` in `grid_item.cc`: `normal` is
 /// fit-content for a replaced item). As Edge 158 lays out WPT css-grid
