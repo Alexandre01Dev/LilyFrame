@@ -1581,6 +1581,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 last = end;
             } else if !self.in_flow(child) {
                 end += 1;
+                // An inline-level absolute box after the run's last content is still on its last line: its static
+                // position is the end of that line's content, not the start of a line after it (Chromium:
+                // `inline/inline_layout_algorithm.cc`, `PlaceOutOfFlowObjects`, an inline-level one stays at its
+                // inline offset on the line; Edge 158, WPT css-writing-modes `abs-pos-non-replaced-vlr-003`).
+                let style = self.own_style(child);
+                if style.inline && style.position.out_of_flow() && style.display != Display::None {
+                    last = end;
+                }
             } else {
                 break;
             }
@@ -7152,7 +7160,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let record = self.ws.records[child as usize];
             if record.flags & ESCAPING != 0 {
                 let resolved =
-                    self.resolve_below(child, depth + 1, cb, record.x, record.y, grid)?;
+                    self.resolve_below(child, depth + 1, cb, record.x, record.y, None, grid)?;
                 self.ws.results[result_base + index] = resolved;
             }
         }
@@ -7161,7 +7169,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// A copy of the static box `record` (at `depth`, its border box at `x`, `y` of its containing block's
     /// border box) whose pending absolute children are laid out in `cb`, and whose escaping children are resolved
-    /// the same way. Only the boxes on the way down are copied; the others are shared.
+    /// the same way. Only the boxes on the way down are copied; the others are shared. `turned`, for a box below one
+    /// whose frame is not the containing block's: its border box's size in the containing block's frame and the frame
+    /// its record is in (`turned_below`).
+    #[allow(clippy::too_many_arguments)]
     fn resolve_below(
         &mut self,
         record: u32,
@@ -7169,9 +7180,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb: ContainingBlock,
         x: f64,
         y: f64,
+        turned: Option<(f64, f64, frame::Frame)>,
         grid: Option<grid::GridBlock<'s>>,
     ) -> Result<u32, PassError> {
-        let parent = self.ws.records[record as usize];
+        let mut parent = self.ws.records[record as usize];
+        // The frame the box's children are placed in, when it is not the containing block's.
+        let own = self.turned_below(&mut parent, turned);
         if depth > MAX_FLEX_DEPTH {
             return Err(self.fail(parent.node, FlexError::DepthLimit));
         }
@@ -7242,34 +7256,163 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     frame,
                 )?;
                 let laid_out = self.ws.records[laid as usize];
-                let mut placed = self.push_record(BoxRecord {
+                let in_cb = BoxRecord {
                     x: box_x + cb.left - x,
                     y: box_y + cb.top - y,
                     margins,
                     ..laid_out
+                };
+                let mut placed = self.push_record(match own {
+                    Some(own) => self.turned_absolute(in_cb, &parent, &child_record, own),
+                    None => in_cb,
                 })?;
                 // At the root, the fixed boxes this box (laid out just now) left pending are laid out too.
                 if outer.root && laid_out.flags & ESCAPING != 0 {
                     let (box_left, box_top) = (box_x + cb.left, box_y + cb.top);
-                    placed =
-                        self.resolve_below(placed, depth + 1, outer, box_left, box_top, None)?;
+                    let turned = own.map(|own| (laid_out.width, laid_out.height, own));
+                    placed = self
+                        .resolve_below(placed, depth + 1, outer, box_left, box_top, turned, None)?;
                 }
                 self.ws.results[base + index] = placed;
             } else if child_record.flags & ESCAPING != 0 {
+                // Its border box in the containing block's frame.
+                let (child_x, child_y, turned) = match own {
+                    Some(own) => {
+                        let rect = self.turned_child(&parent, &child_record, own);
+                        (rect.0, rect.1, Some((rect.2, rect.3, own)))
+                    }
+                    None => (child_record.x, child_record.y, None),
+                };
                 let resolved = self.resolve_below(
                     child,
                     depth + 1,
                     cb,
-                    x + child_record.x,
-                    y + child_record.y,
+                    x + child_x,
+                    y + child_y,
+                    turned,
                     grid,
                 )?;
                 self.ws.results[base + index] = resolved;
             }
         }
-        let copy = self.with_children(parent, base, count)?;
+        // The copy is the record as it was, in its parent's frame.
+        let copy = self.with_children(self.ws.records[record as usize], base, count)?;
         self.ws.results.truncate(base);
         Ok(copy)
+    }
+
+    /// Absolute boxes below a box whose frame (writing mode, direction) is not their containing block's (CSS Writing
+    /// Modes 3 §7.1): `resolve_below` works in the containing block's frame, the pass's, while a record is in its
+    /// parent's frame and its children in its own. Turns `parent`'s size and padding into the pass's frame (`turned`:
+    /// its size there and the frame its record is in, when its own parent is turned too) and returns its own frame
+    /// when it is not the pass's, for its children: `turned_child`, `turned_absolute`. Nothing changes for a box in
+    /// the pass's frame below boxes that are.
+    fn turned_below(
+        &self,
+        parent: &mut BoxRecord,
+        turned: Option<(f64, f64, frame::Frame)>,
+    ) -> Option<frame::Frame> {
+        if self.uniform {
+            return None;
+        }
+        if let Some((width, height, up)) = turned {
+            (parent.width, parent.height) = (width, height);
+            parent.padding = frame::reframe(parent.padding, up, self.frame);
+        }
+        let own = self.frame_of(parent.node);
+        (own != self.frame).then_some(own)
+    }
+
+    /// The physical size of a box whose size is in the pass's frame.
+    fn physical_size(&self, record: &BoxRecord) -> (f64, f64) {
+        if self.frame.is_vertical() {
+            (record.height, record.width)
+        } else {
+            (record.width, record.height)
+        }
+    }
+
+    /// The border box of `child`, a record in its parent's frame `own`, in the pass's frame, from the border box of
+    /// `parent` (as `turned_below` left it).
+    fn turned_child(
+        &self,
+        parent: &BoxRecord,
+        child: &BoxRecord,
+        own: frame::Frame,
+    ) -> (f64, f64, f64, f64) {
+        frame::reframe_rect(
+            (child.x, child.y, child.width, child.height),
+            own,
+            self.frame,
+            self.physical_size(parent),
+        )
+    }
+
+    /// An absolute box laid out in its containing block's frame, the pass's (`laid`, from the border box of its
+    /// static parent `parent`, as `turned_below` left it), as its record in its parent's frame `own`. Along an axis
+    /// where both its insets are automatic, a block container's child is at its static position in its parent's
+    /// terms: its start edges, in its parent's writing mode and direction, at the content box's inline start and
+    /// where the flow had it (`pending`), after its margins there (CSS 2.1 §10.3.7, §10.6.4; Chromium
+    /// `out_of_flow_layout_part.cc`, `CalculateOffset`: a static position is kept with its edges in the parent's
+    /// writing direction, then turned into the containing block's; Edge 158, WPT css-writing-modes
+    /// `orthogonal-static-position-margin`: in a right-to-left parent, 20 of right margin away from its right edge).
+    fn turned_absolute(
+        &self,
+        laid: BoxRecord,
+        parent: &BoxRecord,
+        pending: &BoxRecord,
+        own: frame::Frame,
+    ) -> BoxRecord {
+        let outer = self.frame;
+        let (mut x, mut y, width, height) = frame::reframe_rect(
+            (laid.x, laid.y, laid.width, laid.height),
+            outer,
+            own,
+            self.physical_size(parent),
+        );
+        let margins = frame::reframe(laid.margins, outer, own);
+        let parent_style = self.own_style(parent.node);
+        if parent_style.display.is_block() {
+            let inset = &self.own_style(laid.node).inset;
+            let horizontal = inset.left.is_auto() && inset.right.is_auto();
+            let vertical = inset.top.is_auto() && inset.bottom.is_auto();
+            let (inline, block) = if own.is_vertical() {
+                (vertical, horizontal)
+            } else {
+                (horizontal, vertical)
+            };
+            if inline {
+                let border = frame::logical_edges(parent_style.border, own);
+                let padding = frame::reframe(parent.padding, outer, own);
+                x = border.left + padding.left + margins.left;
+            }
+            if block {
+                y = pending.y + margins.top;
+            }
+        }
+        let swap = outer.is_vertical() != own.is_vertical();
+        let mut flags = laid.flags;
+        if swap {
+            flags &= !(VERTICAL_BAR | HORIZONTAL_BAR);
+            if laid.flags & VERTICAL_BAR != 0 {
+                flags |= HORIZONTAL_BAR;
+            }
+            if laid.flags & HORIZONTAL_BAR != 0 {
+                flags |= VERTICAL_BAR;
+            }
+        }
+        BoxRecord {
+            x,
+            y,
+            width,
+            height,
+            margins,
+            padding: frame::reframe(laid.padding, outer, own),
+            baseline: if swap { f64::NAN } else { laid.baseline },
+            last: if swap { NONE } else { laid.last },
+            flags,
+            ..laid
+        }
     }
 }
 

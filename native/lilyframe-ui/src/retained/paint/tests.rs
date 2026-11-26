@@ -17687,3 +17687,175 @@ fn vertical_lines_align_about_the_central_baseline() {
     assert_eq!(sideways[0], (0.0, 0.0, 55.0, 200.0));
     assert_eq!(sideways[1], (5.0, 0.0, 50.0, 40.0));
 }
+
+/// An inline-level absolute box after the last content of its lines has its static position where that content ends,
+/// on its line, not at the start of a line after it (Chromium `inline_layout_algorithm.cc`, `PlaceOutOfFlowObjects`;
+/// Edge 158, WPT css-writing-modes `abs-pos-non-replaced-vlr-003`, `-vrl-002`): "abcd ef" then the box, in a block
+/// 60 wide and 40 high. Horizontally one line, the box after its 52; vertically two lines of 18, the box after "ef"
+/// (16) on the second.
+#[test]
+fn an_inline_level_absolute_box_after_the_last_content_stays_on_its_line() {
+    use crate::flex::{Direction, WritingMode};
+    use crate::retained::Strut;
+    let lay_out = |mode: WritingMode, rtl: bool| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let flow = |mut style: Style| {
+            style.layout.writing_mode = mode;
+            if rtl {
+                style.layout.text_direction = Direction::Rtl;
+            }
+            style
+        };
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut cb = sized(60.0, 40.0);
+        cb.layout.display = Display::Block;
+        cb.layout.position = Position::Relative;
+        cb.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::FlowRoot;
+        span.layout.inline = true;
+        span.layout.position = Position::Absolute;
+        span.layout.inset = EdgeLengths::AUTO;
+        span.strut = Some(Strut { font, style: SET });
+        let operations = [
+            insert(None, root),
+            insert(Some(0), flow(cb)),
+            insert(Some(1), flow(inline_level(text_leaf(Style::default(), font, &mut text, "abcd ef")))),
+            insert(Some(1), flow(span)),
+            insert(Some(3), flow(inline_level(text_leaf(Style::default(), font, &mut text, "x")))),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        let rect = rects_of(&document, &ids)[3];
+        [rect.0, rect.1, rect.2, rect.3]
+    };
+    assert_eq!(lay_out(WritingMode::HorizontalTb, false), [52.0, 0.0, 8.0, 18.0]);
+    assert_eq!(lay_out(WritingMode::VerticalLr, false), [18.0, 16.0, 18.0, 8.0]);
+    assert_eq!(lay_out(WritingMode::VerticalRl, false), [24.0, 16.0, 18.0, 8.0]);
+    // Right to left, lines start at the right (vertically, at the bottom) and the box's own start edge, its right
+    // (bottom) one, is where the content before it ends (CSS 2.1 §10.3.7: `right` is set to the static position;
+    // Edge 158, WPT css-writing-modes `abs-pos-non-replaced-vlr-009`, `-011`): the line of 52 ends 8 from the left;
+    // "ef" ends 24 from the top.
+    assert_eq!(lay_out(WritingMode::HorizontalTb, true), [0.0, 0.0, 8.0, 18.0]);
+    assert_eq!(lay_out(WritingMode::VerticalLr, true), [18.0, 16.0, 18.0, 8.0]);
+    assert_eq!(lay_out(WritingMode::VerticalRl, true), [24.0, 16.0, 18.0, 8.0]);
+}
+
+/// An absolute box below a static box whose direction or writing mode is not its containing block's is placed by
+/// that containing block's physical edges, and its static position is its parent's (CSS Writing Modes 3 §7.1;
+/// Chromium `out_of_flow_layout_part.cc`; Edge 158, WPT css-writing-modes `dynamic-offset-rtl-001`: `left: 0` under
+/// a right-to-left `html` is at the left; `orthogonal-static-position-margin`: 20 of right margin from the right
+/// edge of a right-to-left or vertical-rl parent).
+#[test]
+fn an_absolute_box_below_a_box_of_another_frame_keeps_its_containing_block_s_edges() {
+    use crate::flex::{Direction, WritingMode};
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.position = Position::Static;
+        style
+    };
+    let rtl = |mut style: Style| {
+        style.layout.text_direction = Direction::Rtl;
+        style
+    };
+    let vertical = |mut style: Style| {
+        style.layout.writing_mode = WritingMode::VerticalRl;
+        style
+    };
+    let absolute = |mut style: Style, inset: EdgeLengths| {
+        style.layout.position = Position::Absolute;
+        style.layout.inset = inset;
+        style
+    };
+    let lay_out = |nodes: &[(usize, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(1000.0, 600.0))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let points = Length::Points;
+    // Insets: a right-to-left block 300 wide, a right-to-left block 100 wide in it with
+    // 10 of right padding, and in that one a box 10 from the root's left, one 5 from its right, and one without
+    // insets, at the inner block's content box's right.
+    let mut inner = rtl(block(100.0, 50.0));
+    inner.layout.padding.right = points(10.0);
+    inner.layout.margin.top = points(30.0);
+    let left = EdgeLengths { left: points(10.0), top: points(5.0), ..EdgeLengths::AUTO };
+    let right = EdgeLengths { right: points(5.0), bottom: points(0.0), ..EdgeLengths::AUTO };
+    assert_eq!(
+        lay_out(&[
+            (0, rtl(block(300.0, 200.0))),
+            (1, inner),
+            (2, absolute(rtl(block(20.0, 10.0)), left)),
+            (2, absolute(rtl(block(20.0, 10.0)), right)),
+            (2, absolute(rtl(block(20.0, 10.0)), EdgeLengths::AUTO)),
+        ])[2..],
+        [[10.0, 5.0, 20.0, 10.0], [975.0, 590.0, 20.0, 10.0], [270.0, 30.0, 20.0, 10.0]]
+    );
+    // Static positions: a relative block 400 wide holds a block 200 wide, right to left or vertical-rl, whose
+    // absolute child has 20 of right margin: 20 from the block's right edge.
+    let mut cb = block(400.0, 100.0);
+    cb.layout.position = Position::Relative;
+    let mut child = absolute(vertical(block(50.0, 50.0)), EdgeLengths::AUTO);
+    child.layout.margin.right = points(20.0);
+    for parent in [rtl(block(200.0, 100.0)), vertical(block(200.0, 100.0))] {
+        assert_eq!(lay_out(&[(0, cb), (1, parent), (2, child)])[2], [130.0, 0.0, 50.0, 50.0]);
+    }
+}
+
+/// Right to left, an inline-level absolute box alone on an empty line is at the line's start beside the floats,
+/// whatever the text alignment (Edge 158, WPT css-position
+/// `static-position/inline-level-absolute-in-block-level-context-008` to `-010`): in a block 100 wide, beside a float
+/// 50 wide at the left it fills the right half, centered or aligned left; beside one at the right, the left half.
+#[test]
+fn an_inline_level_absolute_box_on_an_empty_right_to_left_line_ignores_the_alignment() {
+    use crate::flex::{Direction, Float};
+    use crate::retained::Strut;
+    use crate::text::TextAlign;
+    let lay_out = |align: TextAlign, side: Float| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let rtl = |mut style: Style| {
+            style.layout.text_direction = Direction::Rtl;
+            style.layout.position = Position::Static;
+            style
+        };
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut cb = rtl(sized(100.0, 100.0));
+        cb.layout.display = Display::Block;
+        cb.layout.position = Position::Relative;
+        cb.strut = Some(Strut { font, style: TextStyle { align, ..SET } });
+        let mut float = rtl(sized(50.0, 50.0));
+        float.layout.display = Display::Block;
+        float.layout.float = side;
+        let mut absolute = rtl(sized(50.0, 50.0));
+        absolute.layout.display = Display::FlowRoot;
+        absolute.layout.inline = true;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset = EdgeLengths::AUTO;
+        let operations = [
+            insert(None, root),
+            insert(Some(0), cb),
+            insert(Some(1), float),
+            insert(Some(1), rtl(inline_level(text_leaf(Style::default(), font, &mut text, " ")))),
+            insert(Some(1), absolute),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        let rect = rects_of(&document, &ids)[4];
+        [rect.0, rect.1]
+    };
+    assert_eq!(lay_out(TextAlign::Center, Float::Left), [50.0, 0.0]);
+    // `text-align: left` is the end there, `right` the start.
+    assert_eq!(lay_out(TextAlign::End, Float::Left), [50.0, 0.0]);
+    assert_eq!(lay_out(TextAlign::Start, Float::Right), [0.0, 0.0]);
+}
