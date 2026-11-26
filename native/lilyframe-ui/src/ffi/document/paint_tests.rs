@@ -1478,8 +1478,19 @@ fn split_columns_batch(
 /// limit is 128), and 200 (refused: `LF_UI_DEPTH_LIMIT`). Each lays out in bounded time with finite boxes, or is
 /// refused whole with a limit status; the rules are at most 65 534, as many in the first two (all the columns hold a
 /// fragment), none in columns 0 high (nothing is cut).
+///
+/// The nests are laid out on a stack of the size the layout's depth limit is held to (4 MiB in a debug build, which
+/// needs about 2.1 MB at that depth, past a test thread's 2 MiB; 1 MiB in release), as the other deep trees' tests.
 #[test]
 fn abi44_sliced_blocks_stay_within_bounds() {
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(sliced_blocks_stay_within_bounds).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn sliced_blocks_stay_within_bounds() {
     use crate::flex::Multicol;
     let mixed: Vec<(f64, bool)> = (0..5_000).map(|index| if index % 2 == 0 { (1.0, true) } else { (1e5, false) }).collect();
     let cases: [(f64, u32, Option<f64>, Vec<(f64, bool)>, usize); 6] = [
@@ -1964,8 +1975,8 @@ fn abi44_column_rules_stay_within_the_documents_size() {
 /// each balanced and placed on its own, laid out in bounded time with finite boxes, the rules within the document's
 /// budget (its nodes and 256). Flagged boxes that are not the container's in-flow block children do not span (the
 /// verification of 939d3e4, C4): one in 97 absolute and one in 89 floated, each laid out in its column, 3 high and
-/// narrower than the content box, and a grandchild in one block of 83, cut into columns as any empty block: the
-/// spanners across the content box are exactly the others.
+/// narrower than the content box. A grandchild in one block of 83 spans (the block lets it through, and is as high
+/// as it, in its column): the spanners across the content box are exactly the in-flow children and the grandchildren.
 #[test]
 fn abi44_spanner_rows_stay_within_bounds() {
     use crate::flex::{Multicol, multicol_flags};
@@ -2003,6 +2014,9 @@ fn abi44_spanner_rows_stay_within_bounds() {
             let mut operation = insert(Some(at), &deep);
             spanning(&mut operation);
             operations.push(operation);
+            spanners_in_flow += 1;
+            // Its block: the spanner's height, in its column.
+            others += 1;
             continue;
         }
         if index % 2 == 1 && index % 97 == 5 {
@@ -2165,6 +2179,84 @@ fn abi44_decorated_fragments_stay_within_bounds() {
             let fill = command.rect;
             assert!(within(fill.x, rect.x, rect.x + rect.width) && within(fill.x + fill.width, rect.x, rect.x + rect.width));
             assert!(within(fill.y, rect.y, rect.y + rect.height) && within(fill.y + fill.height, rect.y, rect.y + rect.height));
+        }
+    }
+}
+
+/// ABI 44 security (rule 6b), spanners deeper than a container's children: through the C ABI, 60 nested blocks with a
+/// background, a border and padding, the deepest holding 2 400 children, every other one a spanner 3 high and the
+/// others empty blocks 1e4 high, in 65 535 columns of 1/64 px: 1 200 rows that every block of the nest is split
+/// across (72 000 runs of fragments). Laid out in bounded time with finite boxes, every spanner across the content box
+/// below the last, the fills and borders within the display list's budget (four for each node and 256, then each box
+/// once over its union); then the same nest with every spanner's ancestors kept whole by `overflow: hidden` halfway
+/// down: no spanner spans.
+#[test]
+fn abi44_nested_spanners_stay_within_bounds() {
+    use crate::flex::{Multicol, multicol_flags};
+    for hidden in [false, true] {
+        let mut doc = Doc::new();
+        doc.inserted.resize(4_096, RawNodeId::default());
+        doc.commands.resize(16_384, RawSceneCommand::default());
+        doc.paint.resize(200_000, RawPaintCommand::default());
+        let mut container = sized(1024.0, 0.0);
+        container.layout.display = flex::Display::Block;
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        let mut operations = vec![insert(None, &container)];
+        operations[0].extras = extras::MULTICOL;
+        operations[0].multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
+        let block = |height: Option<f64>| {
+            let mut child = sized(0.0, height.unwrap_or(0.0));
+            child.layout.display = flex::Display::Block;
+            child.layout.width = Length::Auto;
+            child.layout.position = crate::flex::Position::Static;
+            if height.is_none() {
+                child.layout.height = Length::Auto;
+            }
+            child
+        };
+        for depth in 0..60u32 {
+            let mut nest = block(None);
+            nest.layout.border = crate::flex::Edges { left: 1.0, top: 2.0, right: 1.0, bottom: 3.0 };
+            nest.layout.padding.top = Length::Points(1.0);
+            (nest.rgba, nest.border_rgba) = (0x8080_80ff, 0x0000_00ff);
+            if hidden && depth == 30 {
+                nest.layout.overflow = crate::flex::Overflow::Hidden;
+            }
+            operations.push(insert(Some(depth), &nest));
+        }
+        let deepest = operations.len() as u32 - 1;
+        for index in 0..2_400u32 {
+            let mut operation = insert(Some(deepest), &block(Some(if index % 2 == 0 { 1e4 } else { 3.0 })));
+            if index % 2 == 1 {
+                operation.extras = extras::MULTICOL;
+                operation.multicol =
+                    RawMulticol { flags: multicol_flags::SPAN_ALL, column_count: 0, column_width: 0.0, ..columns_record() };
+            }
+            operations.push(operation);
+        }
+        let started = std::time::Instant::now();
+        let (status, _) = doc.apply(&operations, b"");
+        assert_eq!(status, OK, "hidden {hidden}");
+        let (read, info) = doc.read_paint(doc.paint.len() as u32, 0);
+        assert!(started.elapsed().as_secs() < 20, "hidden {hidden}: {:?}", started.elapsed());
+        assert_eq!(read, OK, "hidden {hidden}: {} commands", info.command_count);
+        let commands = doc.paint[..info.command_count as usize].to_vec();
+        let budget = 5 * operations.len() + 256;
+        for kind in [PAINT_FILL, PAINT_BORDER] {
+            let count = commands.iter().filter(|command| command.kind == kind).count();
+            assert!(count <= budget, "hidden {hidden}: {count} of kind {kind}");
+        }
+        let snapshot = doc.document().snapshot();
+        assert!(snapshot.rects.iter().all(|rect| [rect.x, rect.y, rect.width, rect.height].iter().all(|value| value.is_finite())));
+        let spanners: Vec<_> = snapshot.rects.iter().filter(|rect| rect.height == 3.0).collect();
+        assert_eq!(spanners.len(), 1_200, "hidden {hidden}");
+        if hidden {
+            // Laid out in a column (1/64 px wide, less the nest's borders), not across the content box.
+            assert!(spanners.iter().all(|rect| rect.width < 1.0), "hidden {hidden}");
+        } else {
+            assert!(spanners.iter().all(|rect| rect.width == 1024.0 && rect.x == 0.0));
+            assert!(spanners.windows(2).all(|pair| pair[0].y < pair[1].y));
         }
     }
 }
