@@ -1686,8 +1686,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if measured {
             return self.ws.last_baseline(placed);
         }
+        // A table gives an inline-block no baseline (as Blink: `BlockLayoutAlgorithm::PropagateBaselineFromBlockChild`,
+        // block_layout_algorithm.cc @158.0.8127.100, "table's don't contribute any baselines"; Edge 158, WPT
+        // css-position `position-relative-table-tr-top`: an inline-block of a table sits on its bottom edge).
         match style.display {
-            Display::Flex | Display::Table | Display::Grid => placed.first_baseline(),
+            Display::Table => None,
+            Display::Flex | Display::Grid => placed.first_baseline(),
             _ => self.ws.last_baseline(placed),
         }
     }
@@ -3028,6 +3032,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             extra,
             &style,
         );
+        // A collapsing table's own width makes a border box with its collapsed border and no padding (`table.rs`).
+        let specified = match specified {
+            Some(size) if row && style.display == Display::Table && style.table.collapse => {
+                Some(self.collapsing_table_width(node, depth, size, reference)?)
+            }
+            other => other,
+        };
         // A definite size, or the size its ratio gives, is the contribution: the content's would be thrown away.
         let transferred = match (specified, style.aspect_ratio) {
             (None, Some(ratio)) => {
@@ -3079,6 +3090,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let limits =
                 self.keyword_limits(node, depth, &style, (cb_width, cb_height), extra, None)?;
             result = within(result, limits);
+        }
+        // A table's width or maximum width never brings its contribution under its columns' minimums.
+        if row && style.display == Display::Table && (specified.is_some() || !style.max_width.is_auto()) {
+            result = result.max(self.table_floor(node, depth, extra)?);
         }
         self.store_intrinsic(node, flags, bits, present, result)?;
         Ok(result)
@@ -6087,6 +6102,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 _ => cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0),
             };
+            // A table's room is never more than its containing block is wide, whatever its insets (Blink's
+            // `ComputeInsetModifiedContainingBlock`, `absolute_utils.cc` @158.0.8127.100, BSD: "Tables should not be
+            // larger than the container"; Edge 158, WPT css-tables `absolute-tables-008.tentative`: `left: -100px` in
+            // a 100 wide block leaves a table 100).
+            let room = if style.display == Display::Table { room.min(cb_width) } else { room };
             let available = (room - margins.horizontal()).max(0.0);
             let minimum = self.intrinsic(
                 child,
@@ -6253,14 +6273,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     }
                     _ => cb,
                 };
+                // A row's pending boxes are those of its anonymous cells (CSS 2.1 §17.2.1), left where they stand in
+                // their cell.
+                let in_row = parent_style.display == Display::TableRow;
                 let frame = StaticFrame {
-                    x: x + border.left + padding.left - cb.left,
+                    x: x + border.left + padding.left - cb.left + if in_row { child_record.x } else { 0.0 },
                     y: y + border.top + padding.top - cb.top,
                     width: (parent.width - border.horizontal() - gutter_width).max(0.0)
                         - padding.horizontal(),
                     height: (parent.height - border.vertical() - gutter_height).max(0.0)
                         - padding.vertical(),
-                    block_y: (parent_style.display.is_block())
+                    block_y: (parent_style.display.is_block() || in_row)
                         .then_some(y + child_record.y - cb.top),
                     inline_x: None,
                 };

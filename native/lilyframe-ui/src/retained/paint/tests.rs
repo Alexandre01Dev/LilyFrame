@@ -2600,6 +2600,134 @@ fn rect_in(document: &UiDocument, ids: &[NodeId], index: usize) -> (f64, f64, f6
     (rect.x, rect.y, rect.width, rect.height)
 }
 
+/// The style of the node inserted at `index`.
+fn table_style(tables: &mut Tables, index: usize) -> &mut flex::Style {
+    match &mut tables.operations[index] {
+        Mutation::Insert { style, .. } => &mut style.layout,
+        _ => unreachable!(),
+    }
+}
+
+/// A cell that holds no box takes no part in its row's baseline: an empty cell 26 high beside a line of text makes a
+/// row 26 high (not the text's ascent above the empty cell's 26).
+#[test]
+fn an_empty_cell_does_not_set_its_rows_baseline() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let empty = tables.part(row, Display::TableCell);
+    table_style(&mut tables, empty).height = Length::Points(26.0);
+    let ab = tables.cell(row, "ab", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(row), (0.0, 0.0, 16.0, 26.0));
+    assert_eq!(at(empty), (0.0, 0.0, 0.0, 26.0));
+    assert_eq!(at(ab), (0.0, 0.0, 16.0, 26.0));
+}
+
+/// A table's baseline is its first row's, the top of a row without cells: in a cell beside a line of text, a table of
+/// one empty row 16 high hangs from the text's baseline.
+#[test]
+fn a_table_of_an_empty_row_has_its_top_as_baseline() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let holder = tables.part(row, Display::TableCell);
+    let inner = tables.table(holder, 0.0);
+    let empty = tables.part(inner, Display::TableRow);
+    table_style(&mut tables, empty).height = Length::Points(16.0);
+    let ab = tables.cell(row, "ab", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // The text's line at the row's top; the inner table from its baseline down to the row's bottom.
+    assert_eq!(at(ab + 1).1, 0.0);
+    assert!(at(inner).1 > 0.0 && at(inner).1 < 18.0);
+    assert_eq!(at(inner).3, 16.0);
+    assert_eq!(at(inner).1 + 16.0, at(row).3);
+}
+
+/// A grid without columns places its rows without spacing, across the table's content box, at the heights the spacing
+/// left them; a row group without rows is as high as its own height.
+#[test]
+fn rows_and_groups_of_a_grid_without_columns() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 10.0);
+    table_style(&mut tables, table).width = Length::Points(60.0);
+    table_style(&mut tables, table).height = Length::Points(60.0);
+    let first = tables.part(table, Display::TableRow);
+    let second = tables.part(table, Display::TableRow);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 60.0, 60.0));
+    assert_eq!(at(first), (0.0, 0.0, 60.0, 15.0));
+    assert_eq!(at(second), (0.0, 15.0, 60.0, 15.0));
+
+    let mut groups = Tables::new(font, 400.0);
+    let table = groups.table(0, 2.0);
+    let group = groups.part(table, Display::TableRowGroup);
+    table_style(&mut groups, group).height = Length::Points(16.0);
+    let (document, ids) = table_rects(&groups);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 0.0, 16.0));
+    assert_eq!(at(group), (0.0, 0.0, 0.0, 16.0));
+}
+
+/// A table without columns is measured with its spacing on both sides and laid out without: an empty table with a
+/// spacing of 2 makes its cell 4 wide and is 0 wide itself.
+#[test]
+fn an_empty_table_is_measured_with_its_spacing() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let cell = tables.part(row, Display::TableCell);
+    let inner = tables.table(cell, 2.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(cell), (0.0, 0.0, 4.0, 0.0));
+    assert_eq!(at(inner), (0.0, 0.0, 0.0, 0.0));
+}
+
+/// An absolute box directly in a row is in an anonymous cell, which is no containing block: its insets are from the
+/// positioned table's padding box, and without insets it stays at its anonymous cell's place, whatever the row's
+/// baseline.
+#[test]
+fn an_absolute_box_in_a_row_is_placed_in_the_positioned_table() {
+    use crate::flex::Position;
+    let (_, font) = document();
+    let absolute = |tables: &mut Tables, row: usize| {
+        let mut style = sized(10.0, 10.0);
+        style.layout.position = Position::Absolute;
+        tables.add(row, style)
+    };
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 16.0);
+    let row = tables.part(table, Display::TableRow);
+    table_style(&mut tables, row).position = Position::Static;
+    let boxed = absolute(&mut tables, row);
+    table_style(&mut tables, boxed).inset.left = Length::Points(32.0);
+    table_style(&mut tables, boxed).inset.top = Length::Points(64.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(boxed), (32.0, 64.0, 10.0, 10.0));
+
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    table_style(&mut tables, row).position = Position::Static;
+    let ab = tables.cell(row, "ab", 0, 0);
+    let boxed = absolute(&mut tables, row);
+    let cd = tables.cell(row, "cd", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(ab), (0.0, 0.0, 16.0, 18.0));
+    assert_eq!(at(boxed), (16.0, 0.0, 10.0, 10.0));
+    assert_eq!(at(cd), (16.0, 0.0, 16.0, 18.0));
+}
+
 /// A 2 x 2 table with a spacing of 2: as wide as its content (its columns' max-content, 16 and 32, and three
 /// spacings), its rows as tall as their text, the row group and rows over the columns, the cells in their slots.
 #[test]
@@ -3016,6 +3144,152 @@ fn collapsed_borders_share_the_grid_lines() {
     assert_eq!(border_of(cells[0]), rect(0.0, 1.0, 19.0, 22.0));
 }
 
+/// A collapsing table of two rows of two cells ("ab": 16 by 18) whose `build` styles the table and its first cell,
+/// with a column element before the rows: the indices of the table, the column, the rows and the cells.
+fn collapsing_table(
+    build: impl FnOnce(&mut Style, &mut Style, &mut Style),
+) -> (Tables, usize, usize, [usize; 2], [usize; 4]) {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let column = tables.part(table, Display::TableColumn);
+    let first = tables.part(table, Display::TableRow);
+    let mut cells = [tables.cell(first, "ab", 0, 0), tables.cell(first, "ab", 0, 0), 0, 0];
+    let second = tables.part(table, Display::TableRow);
+    cells[2] = tables.cell(second, "ab", 0, 0);
+    cells[3] = tables.cell(second, "ab", 0, 0);
+    let mut styles = [table, column, cells[0]].map(|index| match &tables.operations[index] {
+        Mutation::Insert { style, .. } => style.clone(),
+        _ => unreachable!(),
+    });
+    styles[0].layout.table.collapse = true;
+    let [table_style, column_style, cell_style] = &mut styles;
+    build(table_style, column_style, cell_style);
+    for (index, new) in [table, column, cells[0]].into_iter().zip(styles) {
+        if let Mutation::Insert { style, .. } = &mut tables.operations[index] {
+            *style = new;
+        }
+    }
+    (tables, table, column, [first, second], cells)
+}
+
+/// A column's border collapses on the four edges of its column, and Blink keeps only the edges the boxes with a
+/// border need, reading past a row's end in the next row (`TableBorders::GetCellBorders`): a table whose only
+/// border is its first column's, 5 wide, has it after the second column of every row but the last, and half of it as
+/// its own right border (Edge 158, WPT CSS2 `column-border-001`).
+#[test]
+fn a_column_border_collapses_as_blink_keeps_its_edges() {
+    let (tables, table, _, rows, cells) = collapsing_table(|_, column, _| {
+        column.layout.border = edges(5.0);
+    });
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // Both columns 16 + 2.5 + 2.5; the rows 18 + 2.5 (the column's top, then its bottom).
+    assert_eq!(at(table), (0.0, 0.0, 47.0, 46.0));
+    assert_eq!(at(rows[0]), (2.5, 2.5, 42.0, 20.5));
+    assert_eq!(at(cells[0]), (2.5, 2.5, 21.0, 20.5));
+    assert_eq!(at(cells[1]), (23.5, 2.5, 21.0, 20.5));
+    assert_eq!(at(cells[2]), (2.5, 23.0, 21.0, 20.5));
+    assert_eq!(at(cells[3]), (23.5, 23.0, 21.0, 20.5));
+    // "ab" in the second column: after the shared edge's half.
+    assert_eq!(at(cells[1] + 1).0, 26.0);
+}
+
+/// Collapsed borders are read in the table's direction: in `rtl` the first cell is the rightmost one, and its left
+/// border, 4 wide, is on the edge between the two columns, not on the table's.
+#[test]
+fn collapsed_borders_follow_the_table_direction() {
+    let (mut tables, table, _, _, cells) = collapsing_table(|_, _, cell| {
+        cell.layout.border.left = 4.0;
+    });
+    // The table's parts inherit its direction.
+    for operation in &mut tables.operations[table..] {
+        if let Mutation::Insert { style, .. } = operation {
+            style.layout.text_direction = crate::flex::Direction::Rtl;
+        }
+    }
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table).2, 36.0);
+    assert_eq!(at(cells[0]), (18.0, 0.0, 18.0, 18.0));
+    assert_eq!(at(cells[1]), (0.0, 0.0, 18.0, 18.0));
+}
+
+/// A collapsing table has no padding, and its border is the collapsed one (CSS 2.1 §17.6.2): its `width` and
+/// `height`, of its content box, make a border box with half its outer edges only (Edge 158, WPT CSS2
+/// `collapsing-border-model-011`).
+#[test]
+fn a_collapsing_table_is_sized_without_its_padding() {
+    let (tables, table, _, _, cells) = collapsing_table(|table, _, cell| {
+        table.layout.padding = padding(Length::Points(10.0));
+        table.layout.border = edges(6.0);
+        table.layout.width = Length::Points(100.0);
+        table.layout.height = Length::Points(80.0);
+        cell.layout.border = edges(2.0);
+    });
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // Its border is 3 on every side: 100 + 6 by 80 + 6.
+    assert_eq!(at(table), (0.0, 0.0, 106.0, 86.0));
+    assert_eq!((at(cells[0]).0, at(cells[0]).1), (3.0, 3.0));
+}
+
+/// A row group without rows is where the next rows would start, without the spacing before them (Edge 158, WPT CSS2
+/// `border-collapse-005`): at the grid's top before the first rows, below the rows before it after them.
+#[test]
+fn an_empty_row_group_is_where_the_next_would_start() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let before = tables.part(table, Display::TableRowGroup);
+    let body = tables.part(table, Display::TableRowGroup);
+    let row = tables.part(body, Display::TableRow);
+    tables.cell(row, "ab", 0, 0);
+    let after = tables.part(table, Display::TableRowGroup);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 20.0, 22.0));
+    assert_eq!(at(body), (2.0, 2.0, 16.0, 18.0));
+    assert_eq!(at(before), (2.0, 0.0, 16.0, 0.0));
+    assert_eq!(at(after), (2.0, 20.0, 16.0, 0.0));
+}
+
+/// A float fits a collapsing table at the table's own width without its padding (Edge 158, WPT CSS2
+/// `collapsing-border-model-013`).
+#[test]
+fn a_float_fits_a_collapsing_table_without_its_padding() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    block.layout.float = crate::flex::Float::Left;
+    let block = tables.add(0, block);
+    let table = tables.table(block, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.table.collapse = true;
+        style.layout.padding = padding(Length::Points(10.0));
+        style.layout.width = Length::Points(100.0);
+    }
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(block).2, 100.0);
+    assert_eq!(at(table).2, 100.0);
+}
+
+/// A table without columns has no spacing before its row groups (Edge 158, WPT css-tables
+/// `toggle-row-display-property-001`: a row group of hidden rows is at the table's corner).
+#[test]
+fn a_row_group_of_a_table_without_columns_has_no_spacing_before_it() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(at(body), (0.0, 0.0, 0.0, 0.0));
+}
+
 /// A box's x, y, width and height.
 type Rect4 = (f64, f64, f64, f64);
 
@@ -3072,6 +3346,27 @@ fn block_text(font: u32, text: &mut String, string: &str) -> Style {
     let mut style = text_leaf(Style::default(), font, text, string);
     style.layout.display = Display::Block;
     style
+}
+
+/// A table in an inline-block gives it no baseline (Blink's `PropagateBaselineFromBlockChild`): an inline-block whose
+/// only child is a table of one cell of "cd" (one 18 px line, its baseline 13 down) sits on its bottom edge, 18 down,
+/// so "ab" beside it is 6 down (its content area from 12 above its baseline), not 1.
+#[test]
+fn a_table_gives_an_inline_block_no_baseline() {
+    let plain = |_: u32, _: &mut String| Style::default();
+    let (ab, boxed) = beside_ab(plain, |operations, at, font, text| {
+        let mut table = Style::default();
+        table.layout.display = Display::Table;
+        operations.push(insert(Some(at), table));
+        let table_at = operations.len() - 1;
+        let mut cell = Style::default();
+        cell.layout.display = Display::TableCell;
+        operations.push(insert(Some(table_at), cell));
+        let cell_at = operations.len() - 1;
+        operations.push(insert(Some(cell_at), block_text(font, text, "cd")));
+    });
+    assert_eq!(ab, (0.0, 6.0, 16.0, 16.0));
+    assert_eq!((boxed.1, boxed.3), (0.0, 18.0));
 }
 
 /// An inline-block's baseline is its last line box's in the normal flow (CSS 2.1 §10.8.1, as Chromium takes it):
@@ -3456,6 +3751,240 @@ fn a_table_given_a_height_shares_it_with_its_captions() {
     tables.cell(row, "ab", 0, 0);
     let (document, ids) = table_rects(&tables);
     assert_eq!(rect_in(&document, &ids, table), (0.0, 0.0, 16.0, 18.0));
+}
+
+/// A table cell holding one block `height` high (20 wide), its `vertical-align` and own height (NaN for none): the
+/// cell and the block.
+fn cell_with_block(
+    tables: &mut Tables,
+    row: usize,
+    align: crate::flex::VerticalAlign,
+    own: f64,
+    height: f64,
+) -> (usize, usize) {
+    let mut cell = Style::default();
+    cell.layout.display = Display::TableCell;
+    cell.layout.vertical_align = align;
+    if !own.is_nan() {
+        cell.layout.height = Length::Points(own);
+    }
+    let cell = tables.add(row, cell);
+    let mut block = sized(20.0, height);
+    block.layout.display = Display::Block;
+    (cell, tables.add(cell, block))
+}
+
+/// A row's baseline as Edge 158 finds it (WPT CSS2 `table-height-algorithm-012`, `-021`, `table-valign-001`,
+/// css-tables `baseline-empty-cell-001`, `table-cell-baseline-static-position`): `text-top` is the baseline for a
+/// cell; a cell's own height is a floor for its row and adds nothing below the baseline; a cell that spans rows is
+/// on its first row's baseline and lowers it; an empty cell has no part in it; an absolute box alone in a cell
+/// keeps its static position.
+#[test]
+fn a_rows_baseline_is_its_cells_that_hold_something() {
+    use crate::flex::{Position, VerticalAlign};
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    // A block without a line has its bottom as baseline: 10, 30 and (spanning two rows) 40 down.
+    let (own, short) = cell_with_block(&mut tables, row, VerticalAlign::TextTop, 100.0, 10.0);
+    let (_, tall) = cell_with_block(&mut tables, row, VerticalAlign::Baseline, f64::NAN, 30.0);
+    let (spanning, deep) = cell_with_block(&mut tables, row, VerticalAlign::Baseline, f64::NAN, 40.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[spanning] {
+        style.layout.table.row_span = 2;
+    }
+    let mut empty = Style::default();
+    empty.layout.display = Display::TableCell;
+    empty.layout.height = Length::Points(60.0);
+    let empty = tables.add(row, empty);
+    let mut alone = Style::default();
+    alone.layout.display = Display::TableCell;
+    let alone = tables.add(row, alone);
+    let mut absolute = sized(5.0, 5.0);
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    let absolute = tables.add(alone, absolute);
+    let second = tables.part(table, Display::TableRow);
+    let (_, below) = cell_with_block(&mut tables, second, VerticalAlign::Top, f64::NAN, 7.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // The baseline is 40 down (the spanning cell's); the first row stays 100 high, the cell's own height.
+    assert_eq!(at(row).3, 100.0);
+    assert_eq!(at(own).3, 100.0);
+    assert_eq!(at(short).1, 30.0);
+    assert_eq!(at(tall).1, 10.0);
+    assert_eq!(at(deep).1, 0.0);
+    assert_eq!(at(empty).3, 100.0);
+    assert_eq!(at(absolute).1, 0.0);
+    assert_eq!(at(second).1, 100.0);
+    assert_eq!(at(below).1, 100.0);
+    assert_eq!(at(table).3, 107.0);
+}
+
+/// A cell's percentage padding is of its row's width: the table's content width less its first and last spacing
+/// (Edge 158, WPT css-tables `tentative/padding-percentage`: a column 100 wide between spacings of 10, the cell's
+/// `padding-left: 100%` is 100).
+#[test]
+fn a_cells_percentage_padding_is_of_its_rows_width() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 10.0);
+    let row = tables.part(table, Display::TableRow);
+    let mut cell = Style::default();
+    cell.layout.display = Display::TableCell;
+    cell.layout.padding.left = Length::Percent(100.0);
+    let cell = tables.add(row, cell);
+    let mut block = sized(100.0, 25.0);
+    block.layout.display = Display::Block;
+    let block = tables.add(cell, block);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 120.0, 45.0));
+    assert_eq!(at(cell), (10.0, 10.0, 100.0, 25.0));
+    assert_eq!(at(block).0, 110.0);
+}
+
+/// A cell's rows are sized with its percentage padding taken of the table's whole content width, and the cell is
+/// then padded by the percentage of its row's width (Edge 158, WPT css-tables `tentative/element-sizing`:
+/// `padding: 30%` in a table 120 wide with spacings of 10: the row 18 + 2 x 36 high, the cell padded by 30).
+#[test]
+fn a_cells_percentage_padding_sizes_its_row_with_the_tables_width() {
+    use crate::flex::VerticalAlign;
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 10.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.width = Length::Points(120.0);
+    }
+    let row = tables.part(table, Display::TableRow);
+    let mut cell = Style::default();
+    cell.layout.display = Display::TableCell;
+    cell.layout.vertical_align = VerticalAlign::Top;
+    let side = Length::Percent(30.0);
+    (cell.layout.padding.left, cell.layout.padding.right) = (side, side);
+    (cell.layout.padding.top, cell.layout.padding.bottom) = (side, side);
+    let cell = tables.add(row, cell);
+    let mut block = sized(40.0, 18.0);
+    block.layout.display = Display::Block;
+    let block = tables.add(cell, block);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 120.0, 110.0));
+    assert_eq!(at(cell), (10.0, 10.0, 100.0, 90.0));
+    assert_eq!(at(block), (40.0, 40.0, 40.0, 18.0));
+}
+
+/// A cell's children's percentage heights are of its height only when it has one of its own, or when its rows made
+/// it taller than its content in a table that has a height (Edge 158, WPT css-tables
+/// `percent-height-table-cell-child` and `height-distribution/percentage-sizing-of-table-cell-children-006`).
+#[test]
+fn a_cells_children_take_percentages_of_a_height_it_was_given() {
+    let (_, font) = document();
+    // The cell and its block of 50% around a block 100 high, in a table `table_height` high (NaN: none) beside a
+    // cell `beside` high: the block of 50%'s height.
+    let half = |table_height: f64, own: f64, beside: f64| {
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        if let (false, Mutation::Insert { style, .. }) = (table_height.is_nan(), &mut tables.operations[table]) {
+            style.layout.height = Length::Points(table_height);
+        }
+        let row = tables.part(table, Display::TableRow);
+        let mut cell = Style::default();
+        cell.layout.display = Display::TableCell;
+        if !own.is_nan() {
+            cell.layout.height = Length::Points(own);
+        }
+        let cell = tables.add(row, cell);
+        let mut outer = Style::default();
+        outer.layout.display = Display::Block;
+        outer.layout.height = Length::Percent(50.0);
+        let outer = tables.add(cell, outer);
+        let mut inner = sized(20.0, 100.0);
+        inner.layout.display = Display::Block;
+        tables.add(outer, inner);
+        let mut other = Style::default();
+        other.layout.display = Display::TableCell;
+        other.layout.height = Length::Points(beside);
+        tables.add(row, other);
+        let (document, ids) = table_rects(&tables);
+        (rect_in(&document, &ids, cell).3, rect_in(&document, &ids, outer).3)
+    };
+    // Its content's height, 100: nothing to take half of. Taller beside a cell 300 high, in a table without a
+    // height: nothing either.
+    assert_eq!(half(f64::NAN, f64::NAN, 0.0), (100.0, 100.0));
+    assert_eq!(half(f64::NAN, f64::NAN, 300.0), (300.0, 100.0));
+    // In a table 300 high, the cell grown to 300: 150. With 300 of its own: 150.
+    assert_eq!(half(300.0, f64::NAN, 0.0), (300.0, 150.0));
+    assert_eq!(half(f64::NAN, 300.0, 0.0), (300.0, 150.0));
+}
+
+/// A table's height above its rows' goes to its bodies when it has one, its header keeping its height; a row
+/// group's own height goes to its rows without a height of their own, and its rows' percentages are of it (Edge
+/// 158, WPT css-tables `height-distribution/extra-height-given-to-all-row-groups-004` and
+/// `tentative/tbody-height-redistribution`).
+#[test]
+fn a_tables_height_goes_to_its_bodies_and_a_groups_to_its_free_rows() {
+    use crate::flex::VerticalAlign;
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.height = Length::Points(100.0);
+    }
+    let head = tables.part(table, Display::TableHeaderGroup);
+    let head_row = tables.part(head, Display::TableRow);
+    cell_with_block(&mut tables, head_row, VerticalAlign::Top, f64::NAN, 10.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    let body_row = tables.part(body, Display::TableRow);
+    cell_with_block(&mut tables, body_row, VerticalAlign::Top, f64::NAN, 10.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table).3, 100.0);
+    assert_eq!((at(head).1, at(head).3), (0.0, 10.0));
+    assert_eq!((at(body).1, at(body).3), (10.0, 90.0));
+    assert_eq!(at(body_row).3, 90.0);
+
+    // A group 100 high: its 10 high row stays, the other takes 90.
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[body] {
+        style.layout.height = Length::Points(100.0);
+    }
+    let fixed = tables.part(body, Display::TableRow);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[fixed] {
+        style.layout.height = Length::Points(10.0);
+    }
+    tables.part(fixed, Display::TableCell);
+    let free = tables.part(body, Display::TableRow);
+    cell_with_block(&mut tables, free, VerticalAlign::Top, f64::NAN, 18.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(body).3, 100.0);
+    assert_eq!(at(fixed).3, 10.0);
+    assert_eq!((at(free).1, at(free).3), (10.0, 90.0));
+
+    // Rows of 25% and 50% of a group 100 high, and one without a height: 25, 50 and 25.
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[body] {
+        style.layout.height = Length::Points(100.0);
+    }
+    let rows: Vec<usize> = [25.0, 50.0, f64::NAN]
+        .into_iter()
+        .map(|percent: f64| {
+            let row = tables.part(body, Display::TableRow);
+            if let (false, Mutation::Insert { style, .. }) = (percent.is_nan(), &mut tables.operations[row]) {
+                style.layout.height = Length::Percent(percent);
+            }
+            cell_with_block(&mut tables, row, VerticalAlign::Top, f64::NAN, 18.0);
+            row
+        })
+        .collect();
+    let (document, ids) = table_rects(&tables);
+    let heights: Vec<f64> = rows.iter().map(|&row| rect_in(&document, &ids, row).3).collect();
+    assert_eq!(heights, [25.0, 50.0, 25.0]);
 }
 
 /// A grid's strings in the batch's text: `parts` by `grid_part` (empty for none).
@@ -15418,4 +15947,275 @@ fn baseline_justified_items_of_a_right_to_left_grid_share_their_left_edges() {
     );
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[1].0, rects[2].0), (170.0, 170.0));
+}
+
+/// An empty cell of `tables`' `row` with `width`, `min-width` and a column span (0 is 1).
+fn sized_cell(tables: &mut Tables, row: usize, width: Length, min_width: Length, columns: u32) -> usize {
+    let mut cell = Style::default();
+    cell.layout.display = Display::TableCell;
+    cell.layout.table.column_span = columns;
+    (cell.layout.width, cell.layout.min_width) = (width, min_width);
+    tables.add(row, cell)
+}
+
+/// wpt-tableaux, widths (Blink's `CreateCellInlineConstraint`, `DistributeColspanCellToColumnsAuto` and
+/// `DistributeInlineSizeToComputedInlineSizeAuto`; Edge 158, probed): a cell's width is no minimum (a 50 px table of
+/// a cell `width: 100px` around 16 px is 50 wide, two such cells in 150 px are 75 each); a spanning cell's minimum is
+/// dealt over its columns as a table's width is (over a 30 px column, one around 16 px and one of 20%, 300 px make
+/// them 30, 210 and 60); an automatic table's percentages are at most 100% together (30%, 40% and 50% in 400 px beside
+/// 10 px: 117, 156, 117); percentage columns alone share what is left by their percentages (10% at least 200 px and
+/// 30% in 400 px: 220 and 180).
+#[test]
+fn columns_share_widths_as_blink_deals_them() {
+    let (_, font) = document();
+    let px = Length::Points;
+    let widths = |tables: &Tables, cells: &[usize]| {
+        let (document, ids) = table_rects(tables);
+        cells.iter().map(|&cell| rect_in(&document, &ids, cell).2).collect::<Vec<f64>>()
+    };
+    let table_of = |width: Option<f64>, container: f64| {
+        let mut tables = Tables::new(font, container);
+        let table = tables.table(0, 0.0);
+        if let (Some(width), Mutation::Insert { style, .. }) = (width, &mut tables.operations[table]) {
+            style.layout.width = px(width);
+        }
+        let row = tables.part(table, Display::TableRow);
+        (tables, table, row)
+    };
+    // A width is no minimum.
+    let (mut tables, table, row) = table_of(Some(50.0), 400.0);
+    let cell = tables.cell(row, "ab", 0, 0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+        style.layout.width = px(100.0);
+    }
+    assert_eq!(widths(&tables, &[table, cell]), [50.0, 50.0]);
+    let (mut tables, table, row) = table_of(None, 150.0);
+    let cells = [tables.cell(row, "ab", 0, 0), tables.cell(row, "cd", 0, 0)];
+    for &cell in &cells {
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+            style.layout.width = px(100.0);
+        }
+    }
+    assert_eq!(widths(&tables, &[table, cells[0], cells[1]]), [150.0, 75.0, 75.0]);
+    // A spanning cell over a fixed, an auto and a percentage column.
+    let (mut tables, table, row) = table_of(None, 900.0);
+    let fixed = sized_cell(&mut tables, row, px(30.0), Length::Auto, 0);
+    let auto = tables.cell(row, "ab", 0, 0);
+    let percent = sized_cell(&mut tables, row, Length::Percent(20.0), Length::Auto, 0);
+    let second = tables.part(table, Display::TableRow);
+    let wide = sized_cell(&mut tables, second, Length::Auto, px(300.0), 3);
+    assert_eq!(widths(&tables, &[table, fixed, auto, percent, wide]), [300.0, 30.0, 210.0, 60.0, 300.0]);
+    // Two fixed columns under an automatic spanning cell grow by its minimum, in proportion to their widths.
+    let (mut tables, table, row) = table_of(None, 900.0);
+    let cells = [
+        sized_cell(&mut tables, row, px(30.0), Length::Auto, 0),
+        sized_cell(&mut tables, row, px(60.0), Length::Auto, 0),
+    ];
+    let second = tables.part(table, Display::TableRow);
+    sized_cell(&mut tables, second, Length::Auto, px(300.0), 2);
+    assert_eq!(widths(&tables, &[table, cells[0], cells[1]]), [300.0, 100.0, 200.0]);
+    // A spanning cell's percentage goes to its columns without one; its maximum does not widen fixed columns.
+    let (mut tables, table, row) = table_of(None, 900.0);
+    let cells = [
+        sized_cell(&mut tables, row, Length::Auto, px(30.0), 0),
+        sized_cell(&mut tables, row, Length::Auto, px(60.0), 0),
+        sized_cell(&mut tables, row, Length::Auto, px(10.0), 0),
+    ];
+    let second = tables.part(table, Display::TableRow);
+    sized_cell(&mut tables, second, Length::Percent(50.0), px(30.0), 2);
+    assert_eq!(widths(&tables, &[table, cells[0], cells[1], cells[2]]), [180.0, 30.0, 60.0, 90.0]);
+    // Percentages are at most 100% together.
+    let (mut tables, _, row) = table_of(Some(400.0), 900.0);
+    let cells = [
+        sized_cell(&mut tables, row, Length::Percent(30.0), Length::Auto, 0),
+        sized_cell(&mut tables, row, Length::Percent(40.0), Length::Auto, 0),
+        sized_cell(&mut tables, row, Length::Percent(50.0), Length::Auto, 0),
+        sized_cell(&mut tables, row, Length::Auto, px(10.0), 0),
+    ];
+    assert_eq!(widths(&tables, &cells), [117.0, 156.0, 117.0, 10.0]);
+    // Percentage columns alone: what is left by their percentages.
+    let (mut tables, _, row) = table_of(Some(400.0), 900.0);
+    let cells = [
+        sized_cell(&mut tables, row, Length::Percent(10.0), px(200.0), 0),
+        sized_cell(&mut tables, row, Length::Percent(30.0), Length::Auto, 0),
+    ];
+    assert_eq!(widths(&tables, &cells), [220.0, 180.0]);
+}
+
+/// wpt-tableaux, widths (Blink's `is_mergeable`, `ComputeUndistributableTableSpace`, `ComputeLocationsFromColumns`;
+/// Edge 158, probed): a column that only spanning cells cross is 0 wide and takes no spacing: with a spacing of 10, a
+/// cell of 100 px across three columns over a cell in the first makes a table 120 wide and that cell 100 wide; a cell
+/// in the third column too leaves the second column open between two spacings (40, 0 and 40 wide). `border-spacing`
+/// is whole pixels (Blink keeps a `short`; WPT CSS2 `border-spacing-036`: `1cm` is 37 px).
+#[test]
+fn mergeable_columns_take_no_room_and_spacing_is_whole_pixels() {
+    let (_, font) = document();
+    let px = Length::Points;
+    let mut tables = Tables::new(font, 900.0);
+    let table = tables.table(0, 10.0);
+    let first = tables.part(table, Display::TableRow);
+    let wide = sized_cell(&mut tables, first, Length::Auto, px(100.0), 3);
+    let second = tables.part(table, Display::TableRow);
+    let one = tables.cell(second, "a", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(table).0, at(table).2), (0.0, 120.0));
+    assert_eq!((at(wide).0, at(wide).2), (10.0, 100.0));
+    assert_eq!((at(one).0, at(one).2), (10.0, 100.0));
+
+    let mut tables = Tables::new(font, 900.0);
+    let table = tables.table(0, 10.0);
+    let first = tables.part(table, Display::TableRow);
+    sized_cell(&mut tables, first, Length::Auto, px(100.0), 3);
+    let second = tables.part(table, Display::TableRow);
+    let left = sized_cell(&mut tables, second, Length::Auto, px(10.0), 0);
+    let middle = sized_cell(&mut tables, second, Length::Auto, Length::Auto, 0);
+    let right = sized_cell(&mut tables, second, Length::Auto, px(10.0), 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table).2, 120.0);
+    assert_eq!((at(left).0, at(left).2), (10.0, 40.0));
+    assert_eq!((at(middle).0, at(middle).2), (60.0, 0.0));
+    assert_eq!((at(right).0, at(right).2), (70.0, 40.0));
+
+    let mut tables = Tables::new(font, 900.0);
+    let table = tables.table(0, 37.795);
+    let row = tables.part(table, Display::TableRow);
+    let cells = [tables.cell(row, "ab", 0, 0), tables.cell(row, "cd", 0, 0)];
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(table).2, at(table).3), (3.0 * 37.0 + 32.0, 2.0 * 37.0 + 18.0));
+    assert_eq!((at(cells[0]).0, at(cells[0]).1, at(cells[1]).0), (37.0, 37.0, 37.0 + 16.0 + 37.0));
+}
+
+/// wpt-tableaux, widths (Blink's `ColumnConstraintsBuilder::VisitCol`; WPT CSS2 `fixed-table-layout-013`, `-015`): a
+/// column group's width is its columns' in an automatic table only; in a fixed one a column without a width shares
+/// what is left (two columns of a 200 px table are 100 each under a 50 px group).
+#[test]
+fn a_fixed_table_s_columns_do_not_take_their_group_s_width() {
+    let (_, font) = document();
+    for (fixed, widths) in [(true, [100.0, 100.0]), (false, [50.0, 150.0])] {
+        let mut tables = Tables::new(font, 900.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.fixed = fixed;
+            style.layout.width = Length::Points(200.0);
+        }
+        let group = tables.part(table, Display::TableColumnGroup);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[group] {
+            style.layout.width = Length::Points(50.0);
+        }
+        tables.part(group, Display::TableColumn);
+        let other = tables.part(table, Display::TableColumnGroup);
+        tables.part(other, Display::TableColumn);
+        let row = tables.part(table, Display::TableRow);
+        let cells = [tables.cell(row, "a", 0, 0), tables.cell(row, "b", 0, 0)];
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!([at(cells[0]).2, at(cells[1]).2], widths, "fixed {fixed}");
+    }
+}
+
+/// wpt-tableaux, widths (Blink's `ComputeMinAndMaxContentContributionInternal`: "Tables can't shrink below their
+/// min-intrinsic size"; WPT css-tables `table-intrinsic-size-001`, `-002`,
+/// `table-min-max-width-intrinsic-contribution`): a table's width or maximum width under its columns' minimums does
+/// not bring its contribution to its container under them.
+#[test]
+fn a_table_contributes_at_least_its_columns_minimums() {
+    let (_, font) = document();
+    for (width, max_width) in [(Length::Points(30.0), Length::Auto), (Length::Auto, Length::Points(30.0))] {
+        let mut tables = Tables::new(font, 900.0);
+        let outer = tables.part(0, Display::Block);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[outer] {
+            style.layout.width = Length::MinContent;
+        }
+        let table = tables.table(outer, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            (style.layout.width, style.layout.max_width) = (width, max_width);
+        }
+        let row = tables.part(table, Display::TableRow);
+        sized_cell(&mut tables, row, Length::Auto, Length::Points(60.0), 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!((at(outer).2, at(table).2), (60.0, 60.0), "{width:?} {max_width:?}");
+    }
+}
+
+/// wpt-tableaux, widths (Blink's `ComputeInsetModifiedContainingBlock`: "Tables should not be larger than the
+/// container"; WPT css-tables `absolute-tables-008.tentative`, `-011.tentative`): an absolute table's room is never
+/// more than its containing block is wide: with `left: -100px` in a 100 wide block, a text of max-content 136 wraps in
+/// a table 100 wide; with `right: -100px` the table ends 100 past the block.
+#[test]
+fn an_absolute_table_s_room_is_at_most_its_containing_block() {
+    use crate::flex::Position;
+    let (_, font) = document();
+    for (left, right, x) in [(Length::Points(-100.0), Length::Auto, -100.0), (Length::Auto, Length::Points(-100.0), 100.0)] {
+        let mut tables = Tables::new(font, 900.0);
+        let cb = tables.part(0, Display::Block);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cb] {
+            style.layout.position = Position::Relative;
+            style.layout.width = Length::Points(100.0);
+            style.layout.height = Length::Points(100.0);
+        }
+        let table = tables.table(cb, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.position = Position::Absolute;
+            (style.layout.inset.left, style.layout.inset.right) = (left, right);
+        }
+        let row = tables.part(table, Display::TableRow);
+        tables.cell(row, "x x x x x x x x x", 0, 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!((at(table).0 - at(cb).0, at(table).2), (x, 100.0), "{left:?} {right:?}");
+    }
+}
+
+/// wpt-tableaux, widths (WPT css-tables `tentative/td-box-sizing-002`; Blink sizes a collapsing table with its
+/// collapsed border): a collapsing table's `content-box` width and height come with half its border and no padding:
+/// `width: 100px; height: 100px`, borders of 20 and 40 px and a padding of 10 px make it 130 by 130; a `border-box`
+/// one stays 100 by 100.
+#[test]
+fn a_collapsing_table_s_content_box_sizes_count_its_collapsed_border() {
+    let (_, font) = document();
+    for (sizing, side) in [(BoxSizing::ContentBox, 130.0), (BoxSizing::BorderBox, 100.0)] {
+        let mut tables = Tables::new(font, 900.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.collapse = true;
+            style.layout.box_sizing = sizing;
+            style.layout.border = Edges { left: 20.0, top: 20.0, right: 40.0, bottom: 40.0 };
+            style.layout.padding = crate::flex::EdgeLengths::all(Length::Points(10.0));
+            (style.layout.width, style.layout.height) = (Length::Points(100.0), Length::Points(100.0));
+        }
+        let row = tables.part(table, Display::TableRow);
+        sized_cell(&mut tables, row, Length::Auto, Length::Auto, 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!((at(table).2, at(table).3), (side, side), "{sizing:?}");
+    }
+}
+
+/// wpt-tableaux, widths (WPT CSS2 `separated-border-model-006`; Blink gives a column past the table's no geometry):
+/// a column group whose columns are all past an automatic table's cells is empty at the table's corner, its columns
+/// with it, not at the first column's.
+#[test]
+fn a_column_group_past_the_cells_is_at_the_table_s_corner() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 900.0);
+    let block = tables.part(0, Display::Block);
+    let table = tables.table(block, 25.0);
+    let first = tables.part(table, Display::TableColumnGroup);
+    tables.part(first, Display::TableColumn);
+    tables.part(first, Display::TableColumn);
+    let second = tables.part(table, Display::TableColumnGroup);
+    let dropped = [tables.part(second, Display::TableColumn), tables.part(second, Display::TableColumn)];
+    let row = tables.part(table, Display::TableRow);
+    tables.cell(row, "a", 0, 0);
+    tables.cell(row, "b", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(first), (25.0, 25.0, 8.0 + 25.0 + 8.0, 18.0));
+    for part in [second, dropped[0], dropped[1]] {
+        assert_eq!(at(part), (0.0, 0.0, 0.0, 0.0));
+    }
 }
