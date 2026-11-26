@@ -14436,3 +14436,176 @@ fn a_table_s_sums_of_64ths_saturate() {
         }
     }
 }
+
+/// A content keyword width that a ratio answers from a definite height reads the used height, within its minimum and
+/// maximum, and is no less than the automatic minimum (Edge 158, WPT css-sizing `aspect-ratio/block-aspect-ratio-032`:
+/// `aspect-ratio: 4/1; width: min-content; height: 300px; max-height: 25px` is 100 wide, as is `height: 10px;
+/// min-height: 25px`; `aspect-ratio/intrinsic-size-010`: `height: 25px; width: min-content; aspect-ratio: 1/1` around
+/// a 100 wide child is 100 wide, 25 alone).
+#[test]
+fn a_keyword_width_through_a_ratio_reads_the_used_height_and_keeps_the_automatic_minimum() {
+    for (ratio, height, min_height, max_height, child, expected) in [
+        (4.0, 300.0, Length::Auto, Length::Points(25.0), false, 100.0),
+        (4.0, 10.0, Length::Points(25.0), Length::Auto, false, 100.0),
+        (1.0, 25.0, Length::Auto, Length::Auto, true, 100.0),
+        (1.0, 25.0, Length::Auto, Length::Auto, false, 25.0),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut boxed = static_block(0.0, height);
+        boxed.layout.width = Length::MinContent;
+        boxed.layout.aspect_ratio = Some(ratio);
+        boxed.layout.min_height = min_height;
+        boxed.layout.max_height = max_height;
+        let mut operations = vec![insert(None, root), insert(Some(0), boxed)];
+        if child {
+            operations.push(insert(Some(1), static_block(100.0, 10.0)));
+        }
+        let ids = apply(&mut document, &operations, "");
+        assert_eq!(rects_of(&document, &ids)[1].2, expected, "{ratio} {height} {min_height:?} {max_height:?} {child}");
+    }
+}
+
+/// A keyword maximum width of a box with a ratio and no definite height holds the minimum height the ratio transfers
+/// (Edge 158, WPT css-sizing `aspect-ratio/intrinsic-contribution-transferred-min-width-001`: a float around
+/// `aspect-ratio: 1; min-height: 200px; max-width: max-content` with 50 of content is 200 wide, the box 200 x 200).
+#[test]
+fn a_keyword_maximum_width_holds_the_minimum_a_ratio_transfers() {
+    use crate::flex::Float;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut float = static_block(0.0, 0.0);
+    float.layout.width = Length::Auto;
+    float.layout.height = Length::Auto;
+    float.layout.float = Float::Left;
+    let mut boxed = static_block(0.0, 0.0);
+    boxed.layout.width = Length::Auto;
+    boxed.layout.height = Length::Auto;
+    boxed.layout.aspect_ratio = Some(1.0);
+    boxed.layout.min_height = Length::Points(200.0);
+    boxed.layout.max_width = Length::MaxContent;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), float), insert(Some(1), boxed), insert(Some(2), static_block(50.0, 10.0))],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[2].2, rects[2].3), (200.0, 200.0, 200.0));
+}
+
+/// A replaced box's `min-height` or `max-height` content keyword is the height it has without its block lengths, and
+/// bounds its height before the ratio makes a width of it (Edge 158, WPT css-sizing
+/// `aspect-ratio/replaced-element-047.tentative`: a canvas with `aspect-ratio: 1; width: max-content; height: 0;
+/// min-height: max-content` is as wide and high as its natural width; `keyword-sizes-on-replaced-element`: `height:
+/// 500px; max-height: fit-content` too; `keyword-sizes-for-intrinsic-contributions-002`: and so it contributes). The
+/// host's canvas is 15 x 13.
+#[test]
+fn a_replaced_box_s_keyword_height_limits_bound_the_height_its_ratio_reads() {
+    use crate::flex::Float;
+    for (width, height, min_height, max_height) in [
+        (Length::MaxContent, 0.0, Length::MaxContent, Length::Auto),
+        (Length::MaxContent, 500.0, Length::Auto, Length::MaxContent),
+        (Length::Auto, 500.0, Length::Auto, Length::FitContent),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut float = static_block(0.0, 0.0);
+        float.layout.width = Length::Auto;
+        float.layout.height = Length::Auto;
+        float.layout.float = Float::Left;
+        let mut canvas = static_block(0.0, height);
+        canvas.content = Some(7);
+        canvas.layout.replaced = true;
+        canvas.layout.width = width;
+        canvas.layout.aspect_ratio = Some(1.0);
+        canvas.layout.min_height = min_height;
+        canvas.layout.max_height = max_height;
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), float), insert(Some(1), canvas)], "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(
+            (rects[1].2, rects[2].2, rects[2].3),
+            (15.0, 15.0, 15.0),
+            "{width:?} {height} {min_height:?} {max_height:?}"
+        );
+    }
+    // In a row, the item's automatic minimum reads that height too (`keyword-sizes-for-intrinsic-contributions-002`:
+    // `height: 100px; max-height: max-content` in a flex row).
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut row = sized(200.0, 0.0);
+    row.layout.position = crate::flex::Position::Static;
+    row.layout.height = Length::Auto;
+    let mut canvas = static_block(0.0, 500.0);
+    canvas.content = Some(7);
+    canvas.layout.replaced = true;
+    canvas.layout.width = Length::MaxContent;
+    canvas.layout.aspect_ratio = Some(1.0);
+    canvas.layout.max_height = Length::MaxContent;
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), row), insert(Some(1), canvas)], "");
+    let rect = rects_of(&document, &ids)[2];
+    assert_eq!((rect.2, rect.3), (15.0, 15.0));
+}
+
+/// `min-width: fit-content` without a room is min-content in a min-content contribution (Edge 158, WPT css-sizing
+/// `keyword-sizes-for-intrinsic-contributions`: a float in a block of no width, around `width: 0; min-width:
+/// fit-content`, is as wide as its content's widest piece, not its one line): two inline-blocks of 30 make it 30.
+#[test]
+fn a_fit_content_minimum_is_min_content_in_a_min_content_contribution() {
+    use crate::flex::Float;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut narrow = static_block(0.0, 0.0);
+    narrow.layout.height = Length::Auto;
+    let mut float = static_block(0.0, 0.0);
+    float.layout.width = Length::Auto;
+    float.layout.height = Length::Auto;
+    float.layout.float = Float::Left;
+    let mut boxed = static_block(0.0, 0.0);
+    boxed.layout.height = Length::Auto;
+    boxed.layout.min_width = Length::FitContent;
+    let piece = || {
+        let mut piece = sized(30.0, 10.0);
+        (piece.layout.display, piece.layout.inline) = (Display::FlowRoot, true);
+        piece
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), narrow),
+            insert(Some(1), float),
+            insert(Some(2), boxed),
+            insert(Some(3), piece()),
+            insert(Some(3), piece()),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].2, rects[3].2), (30.0, 30.0));
+}
+
+/// A replaced box with a percentage width contributes its keyword minimum width as if its content were nothing to a
+/// min-content size (Edge 158, WPT css-sizing `replaced-percent-min-width-max-content`: a canvas with `width: 50%;
+/// height: 100px; min-width: max-content` leaves its `width: min-content` block 0 wide, and is itself 100 wide).
+#[test]
+fn a_compressible_replaced_box_s_keyword_minimum_contributes_nothing() {
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut narrow = static_block(0.0, 100.0);
+    narrow.layout.width = Length::MinContent;
+    let mut canvas = static_block(0.0, 100.0);
+    canvas.content = Some(7);
+    canvas.layout.replaced = true;
+    canvas.layout.width = Length::Percent(50.0);
+    canvas.layout.min_width = Length::MaxContent;
+    canvas.layout.aspect_ratio = Some(1.0);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), narrow), insert(Some(1), canvas)], "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[2].2), (0.0, 100.0));
+}
