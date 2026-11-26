@@ -14135,6 +14135,71 @@ fn committed_rows_outlast_refused_eras() {
     assert_ne!(rules_of(&page, ids[1]), PROBED_RULES);
 }
 
+/// The short check of bdba7fc (its surviving mutants E3, E5, E7 and E9): a commit that lays nothing out (a colour, an
+/// empty batch) leaves the committed era as it is, though refused batches ended eras before it; the tables kept for
+/// the committed era are then still its own, the rooms of lines beside floats among them. Columns with the probed
+/// rows, and a paragraph of four words beside a float 60 wide and 50 high (its first three lines at 60, the fourth at
+/// 0): rounds of refused batches that end eras, a colour committed, an empty batch committed, refused batches again,
+/// and a paint each time: the rules and the lines as at first.
+#[test]
+fn a_commit_without_layout_keeps_the_committed_era_s_tables() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (mut page, font) = document();
+    let mut text = String::new();
+    let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+    operations.extend(probed_rows(1));
+    let (mut block, leaf) = column_paragraph(font, &mut text, 4);
+    block.layout.width = Length::Points(200.0);
+    let paragraph = operations.len();
+    operations.push(insert(Some(0), block));
+    let mut float = sized(60.0, 50.0);
+    float.layout.display = Display::Block;
+    float.layout.float = crate::flex::Float::Left;
+    operations.push(insert(Some(paragraph), float));
+    operations.push(insert(Some(paragraph), leaf));
+    let ids = apply(&mut page, &operations, &text);
+    let leaf = ids[paragraph + 2];
+    let lines = drawn_lines(&page, leaf);
+    assert_eq!(lines.iter().map(|line| line.0).collect::<Vec<_>>(), [60.0, 60.0, 60.0, 0.0], "{lines:?}");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES);
+    let first_era = page.engine.era();
+    let refuse = |page: &mut UiDocument, label: &str| {
+        let mut refused: Vec<Mutation> = (0..2_000)
+            .map(|_| Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: flow_block(1.0, false) })
+            .collect();
+        let mut far = flow_block(20.0, false);
+        far.layout.position = crate::flex::Position::Relative;
+        far.layout.inset.left = Length::Points(2e9);
+        refused.push(Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: far });
+        let revision = page.document_revision();
+        assert!(page.apply_batch_text(revision, &refused, "", Some(&mut Host)).is_err(), "{label}");
+    };
+    let check = |page: &UiDocument, label: &str| {
+        assert_eq!(rules_of(page, ids[1]), PROBED_RULES, "{label}");
+        assert_eq!(drawn_lines(page, leaf), lines, "{label}");
+    };
+    for round in 0..8u32 {
+        for _ in 0..3 {
+            refuse(&mut page, "refused");
+        }
+        check(&page, &format!("round {round}, after refused batches"));
+        // Committed without a layout: a colour, then nothing at all.
+        let mut tinted = root;
+        tinted.rgba = 0x1000_00ff + round;
+        apply(&mut page, &[patch(ids[0], fields::RGBA, tinted)], "");
+        check(&page, &format!("round {round}, a colour committed"));
+        apply(&mut page, &[], "");
+        check(&page, &format!("round {round}, an empty batch committed"));
+        for _ in 0..3 {
+            refuse(&mut page, "refused again");
+        }
+        check(&page, &format!("round {round}, after more refused batches"));
+    }
+    // Eras ended on the way, some before a commit without layout and some after.
+    assert!(page.engine.era() >= first_era + 4, "{} eras", page.engine.era() - first_era);
+}
+
 /// The verification after 2f9d32d, P2: a failed pass drops the entries of rows it left open, which would else stay in
 /// the middle of the ordered list. Containers S and T with spanners; a batch refused at `DepthLimit` in S (an absolute
 /// chain too deep) after S's rows were noted; then a batch that lays T out again: T's rows are found, its rules cut at
