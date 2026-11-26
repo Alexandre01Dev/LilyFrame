@@ -9,6 +9,8 @@ pub type KeyFn = unsafe extern "C" fn(*mut GlfwWindow, i32, i32, i32, i32);
 pub type MouseButtonFn = unsafe extern "C" fn(*mut GlfwWindow, i32, i32, i32);
 pub type CursorPosFn = unsafe extern "C" fn(*mut GlfwWindow, f64, f64);
 pub type ScrollFn = unsafe extern "C" fn(*mut GlfwWindow, f64, f64);
+/// The cursor entering the window's content area (1) or leaving it (0).
+pub type CursorEnterFn = unsafe extern "C" fn(*mut GlfwWindow, i32);
 pub type CharFn = unsafe extern "C" fn(*mut GlfwWindow, u32);
 pub type ResizeFn = unsafe extern "C" fn(i32, i32, i32);
 
@@ -127,6 +129,9 @@ pub struct Optional {
     /// The text options of every font made from now on, as FROG_TEXT_RENDERING spells them ("edge": DirectWrite ClearType
     /// with Skia's gamma tables, as Edge draws text): 0 when taken.
     pub font_set_render_preset: Option<unsafe extern "C" fn(*const c_char) -> i32>,
+    /// The cursor entering the window and leaving it (FrogEngine-CPP's glfw_set_cursor_enter_callback): without it
+    /// nothing says the pointer has gone, and the page keeps hovering what it was last over.
+    pub glfw_set_cursor_enter_callback: Option<unsafe extern "C" fn(i32, Option<CursorEnterFn>) -> Option<CursorEnterFn>>,
     /// The scroll event being delivered, as the platform gives it (macOS: precise deltas in points, the gesture's
     /// phases): window_scroll_event(dx, dy, flags) -> 1, or 0 where only wheel notches are known.
     pub window_scroll_event: Option<ScrollEventFn>,
@@ -226,6 +231,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
                         font_set_render_preset: find(b"font_set_render_preset\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char) -> i32>(p)),
+                        glfw_set_cursor_enter_callback: find(b"glfw_set_cursor_enter_callback\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, Option<CursorEnterFn>) -> Option<CursorEnterFn>>(p)),
                         window_scroll_event: find(b"window_scroll_event\0")
                             .map(|p| std::mem::transmute::<*mut c_void, ScrollEventFn>(p)),
                         engine_debug_post_scroll: find(b"engine_debug_post_scroll\0")
@@ -396,8 +403,11 @@ pub fn exports(path: &std::path::Path, name: &str) -> bool {
     if bytes.starts_with(b"MZ") {
         return pe_exports(&bytes).is_some_and(|names| names.iter().any(|n| *n == name.as_bytes()));
     }
-    let wanted: Vec<u8> = [&[0u8][..], name.as_bytes(), &[0u8]].concat();
-    bytes.windows(wanted.len()).any(|w| w == wanted.as_slice())
+    // The name as a NUL-terminated string in the file, and the same with the leading underscore a Mach-O's string
+    // table gives a C symbol (`_font_fallback_runs`): without it no engine of a Mac was ever current, and FrogLight
+    // refused every one of them.
+    let has = |wanted: Vec<u8>| bytes.windows(wanted.len()).any(|w| w == wanted.as_slice());
+    has([&[0u8][..], name.as_bytes(), &[0u8]].concat()) || has([&[0u8][..], b"_", name.as_bytes(), &[0u8]].concat())
 }
 
 /// The names a PE image (a DLL) exports; None when its headers or its export table do not hold together.
@@ -503,6 +513,26 @@ fn first_current(candidates: Vec<std::path::PathBuf>) -> Option<std::path::PathB
 #[cfg(test)]
 mod find_tests {
     use super::*;
+
+    /// A library's exports are read whichever way its string table names a C symbol: bare, as an ELF's, and with the
+    /// leading underscore of a Mach-O's (a Mac's engine, refused by every FrogLight until this was read).
+    #[test]
+    fn an_exported_name_is_read_bare_and_underscored() {
+        let dir = std::env::temp_dir().join(format!("froglight-exports-forms-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(LIBRARY);
+        for name in ["font_fallback_runs", "_font_fallback_runs"] {
+            std::fs::write(&file, [b"\x7fELF padding\0".as_slice(), name.as_bytes(), b"\0 more\0".as_slice()].concat()).unwrap();
+            assert!(exports(&file, CURRENT_EXPORT), "{name} not read");
+            // A name that only starts the same, or is not a string of its own, is not this export.
+            assert!(!exports(&file, "font_fallback_run"));
+            assert!(!exports(&file, "fallback_runs"));
+        }
+        std::fs::write(&file, b"\x7fELF padding\0xfont_fallback_runs\0").unwrap();
+        assert!(!exports(&file, CURRENT_EXPORT));
+        assert!(!exports(&dir.join("missing-engine"), CURRENT_EXPORT));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The engines this machine has, when it has them: one current, one from before the fonts' faces.
     fn engines() -> Option<(std::path::PathBuf, std::path::PathBuf)> {

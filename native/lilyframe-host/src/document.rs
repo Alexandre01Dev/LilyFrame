@@ -1500,6 +1500,22 @@ impl Document {
         self.node_of(hit)
     }
 
+    /// The cursor at a point of the document (its coordinates: the view's scroll added), as the core resolves it:
+    /// the box's `cursor`, `auto` worked out as a browser does (the I-beam over text and over what a page says is
+    /// text, the hand over what is clickable), from every box, painted or not. None where nothing is hit or the core
+    /// cannot say. The keyword is LilyFrame's numbering (0 auto, 5 pointer, 10 text... 35 zoom-out).
+    pub fn cursor_at(&self, x: f64, y: f64) -> Option<u32> {
+        let point = core::Point { x, y };
+        let mut cursor = core::CursorAt::default();
+        let mut result = core::PointerResult::default();
+        // SAFETY: one point in, room for one cursor, the out pointers valid.
+        let status = unsafe { core::lf_ui_document_cursor_at(self.doc, &point, 1, &mut cursor, 1, &mut result) };
+        if status != core::OK || cursor.node == core::NodeId::default() {
+            return None;
+        }
+        Some(cursor.cursor)
+    }
+
     /// The node the core has focused, and whether its focus is visible.
     pub fn focused(&self) -> (Option<usize>, bool) {
         let (mut id, mut visible) = (NodeId::default(), 0u32);

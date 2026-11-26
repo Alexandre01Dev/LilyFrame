@@ -84,6 +84,8 @@ enum Event {
     Precise(f64, f64, u8, u8),
     /// A trackpad's pinch: its magnification, where the fingers are (window), its phase (window_scroll_event's codes).
     Pinch(f64, f64, f64, i32),
+    /// The cursor left the window's content area: what it was over is over no more.
+    Leave,
     Resize,
 }
 
@@ -113,6 +115,11 @@ unsafe extern "C" fn on_button(_: *mut GlfwWindow, button: i32, action: i32, mod
 }
 unsafe extern "C" fn on_move(_: *mut GlfwWindow, x: f64, y: f64) {
     push(Event::Move(x, y));
+}
+unsafe extern "C" fn on_cursor_enter(_: *mut GlfwWindow, entered: i32) {
+    if entered == 0 {
+        push(Event::Leave);
+    }
 }
 unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, dx: f64, dy: f64) {
     // A trackpad's scroll as macOS gives it: its points 1:1 and its phases (GLFW's offsets are a tenth of them).
@@ -1226,6 +1233,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         (e.glfw_set_mouse_button_callback)(window, Some(on_button));
         (e.glfw_set_cursor_pos_callback)(window, Some(on_move));
         (e.glfw_set_scroll_callback)(window, Some(on_scroll));
+        // The pointer leaving the window (an engine older than FrogEngine-CPP's export has none: the page then keeps
+        // what it hovered, as before).
+        if let Some(set) = e.optional.glfw_set_cursor_enter_callback {
+            set(window, Some(on_cursor_enter));
+        }
         SCROLL_EVENT.with(|f| f.set(e.optional.window_scroll_event));
         if let Some(set) = e.optional.window_set_magnify_callback {
             set(window, Some(on_magnify));
@@ -1603,15 +1615,19 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     );
                 }
                 Event::Scroll(dx, dy) => {
-                    // A horizontal wheel (a tilting wheel, Shift and the wheel on a Mac): sideways, at once.
+                    // A wheel the page cancelled (VS Code scrolls its lists and editors itself) does not scroll the
+                    // view, sideways (a tilting wheel, Shift and the wheel on a Mac) or down.
+                    let delta = (-dx * WHEEL_PIXELS, -dy * WHEEL_PIXELS);
+                    if delta != (0.0, 0.0) && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, delta, held_mods)) {
+                        continue;
+                    }
                     if dx != 0.0 {
                         view.wheel_sideways(-dx as f32);
                     }
                     if dy == 0.0 {
                         continue;
                     }
-                    // A wheel the page cancelled (VS Code scrolls its lists and editors itself) does not scroll the view.
-                    if !script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, -dy * WHEEL_PIXELS, held_mods)) {
+                    {
                         view.pointer(
                             &mut host,
                             Pointer {
@@ -1626,7 +1642,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     }
                 }
                 Event::Precise(dx, dy, phase, momentum) => {
-                    view.precise_scroll(&mut host, pointer.0, pointer.1, dx as f32, dy as f32, phase, momentum);
+                    // A trackpad's scroll is the page's wheel event too, in pixels as a browser gives it (deltaMode 0,
+                    // positive down): the view alone was told, so an application that scrolls itself (VS Code's editors
+                    // and lists, any page with a wheel handler) never moved under a trackpad, while the wheel's notches
+                    // below did reach it. A page that cancels it does not scroll the view, as with the notches; the view
+                    // is told of the gesture all the same (0 px down), so its phases and its momentum keep their count.
+                    let cancelled = (dx != 0.0 || dy != 0.0)
+                        && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, (dx, dy), held_mods));
+                    let (right, down) = if cancelled { (0.0, 0.0) } else { (dx, dy) };
+                    view.precise_scroll(&mut host, pointer.0, pointer.1, right as f32, down as f32, phase, momentum);
                 }
                 Event::Pinch(magnification, x, y, phase) => {
                     use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
@@ -1636,6 +1660,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         _ => CHANGED,
                     };
                     view.pinch((1.0 + magnification) as f32, x as f32, y as f32, bits);
+                }
+                Event::Leave => {
+                    // The pointer is gone: the page hears of it (VS Code's hover waits on it, a :hover rule holds
+                    // until it comes) and the view drops what it hovered.
+                    script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                    view.pointer_left();
                 }
                 Event::Resize => {}
             }
@@ -1651,6 +1681,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             };
             unsafe {
                 let shape = if keyword == 0 { std::ptr::null_mut() } else { (e.frog_cursor_css)(keyword) };
+                if std::env::var_os("FROG_TRACE_POINTER").is_some() {
+                    eprintln!("cursor: {cursor_shown:?} -> engine keyword {keyword}, shape {}", if shape.is_null() { "none (the engine has no cursor for it)" } else { "set" });
+                }
                 (e.frog_cursor_set)(window, shape);
             }
         }
@@ -1856,7 +1889,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     Step::Move(x, y) => scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y)),
                     Step::Wheel(x, y, n) => {
                         scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y));
-                        if !script_input(&mut world, &mut scripts, &mut view, Input::Wheel((x, y), n as f64 * WHEEL_PIXELS, 0)) {
+                        if !script_input(&mut world, &mut scripts, &mut view, Input::Wheel((x, y), (0.0, n as f64 * WHEEL_PIXELS), 0)) {
                             view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
                         }
                     }

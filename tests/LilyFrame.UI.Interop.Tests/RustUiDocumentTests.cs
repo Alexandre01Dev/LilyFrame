@@ -356,10 +356,11 @@ public sealed class RustUiDocumentTests
             UiOperation.Insert(parent, box with { Display = (UiDisplay)22 }),
             UiOperation.Insert(parent, box with { Direction = (UiFlexDirection)4 }),
             UiOperation.Insert(parent, box with { Wrap = (UiFlexWrap)4 }),
-            UiOperation.Insert(parent, box with { JustifyContent = (UiJustifyContent)7 }),
+            // (7 and 8, Baseline and LastBaseline, are known since document ABI 48.)
+            UiOperation.Insert(parent, box with { JustifyContent = (UiJustifyContent)9 }),
             UiOperation.Insert(parent, box with { AlignItems = (UiAlign)8 }),
             UiOperation.Insert(parent, box with { AlignSelf = (UiAlign)uint.MaxValue }),
-            UiOperation.Insert(parent, box with { AlignContent = (UiAlignContent)7 }),
+            UiOperation.Insert(parent, box with { AlignContent = (UiAlignContent)9 }),
             UiOperation.Insert(parent, box with { Position = (UiPosition)5 }),
             UiOperation.Insert(parent, box with { Overflow = (UiOverflow)5 }),
             UiOperation.Insert(parent, box with { BoxSizing = (UiBoxSizing)2 }),

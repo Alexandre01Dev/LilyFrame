@@ -9,8 +9,11 @@
 //! elements added and those gone taken out of the tree (`CompiledPage::set_restructures`, as the C# host's live window),
 //! otherwise withdrawn and not added (as the bundle writer).
 //!
-//! `--like-csharp`: the outputs of `lily/unified` the C# writer does not have left out of the records (FLAGS bits 32,
-//! `no_pointer`, and 64, `page_look`), so that a page differs from the C# only by what the port does otherwise.
+//! `--like-csharp`: the output the C# writer does not have left out of the records at rest (FLAGS bit 32,
+//! `no_pointer`), so that a page differs from the C# only by what the port does otherwise. Bit 64, `page_look`, is
+//! written by both now (the C# LilyBundle's NodeFlags.PageLook): left out, it showed as a difference on every page
+//! with an `appearance: none` checkbox (bs5-list-groups). Bit 32 still shows in the state sections, whose passes set it
+//! again: the C# writes it nowhere yet.
 
 use lilyframe_compiler::record::{node_section, prop};
 use lilyframe_compiler::site::{compile_site, desktop_options, viewport_root};
@@ -193,7 +196,7 @@ fn main() {
     let elapsed = clock.elapsed();
     if like_csharp {
         for node in &mut compiled.tree.nodes {
-            (node.no_pointer, node.page_look) = (false, false);
+            node.no_pointer = false;
         }
     }
     let Some(root) = viewport_root(&mut compiled) else {

@@ -35,11 +35,12 @@ public sealed class DocumentLayoutOracleTests
         AssertSameMembers<Display, UiDisplay>(uiOnly: 18);
         AssertSameMembers<FlexDirection, UiFlexDirection>();
         AssertSameMembers<FlexWrap, UiFlexWrap>(uiOnly: 1);
-        // Stretch (document ABI 16) is the UI's only.
-        AssertSameMembers<JustifyContent, UiJustifyContent>(uiOnly: 1);
-        // Normal (document ABI 24) and LastBaseline (28) are the UI's only.
-        AssertSameMembers<Align, UiAlign>(uiOnly: 2);
-        AssertSameMembers<AlignContent, UiAlignContent>();
+        // Stretch (document ABI 16), Baseline, LastBaseline and the Safe flag (48) are the UI's only.
+        AssertSameMembers<JustifyContent, UiJustifyContent>(uiOnly: 4);
+        // Normal (document ABI 24), LastBaseline (28) and the Safe flag (48) are the UI's only.
+        AssertSameMembers<Align, UiAlign>(uiOnly: 3);
+        // Baseline, LastBaseline and the Safe flag (document ABI 48) are the UI's only.
+        AssertSameMembers<AlignContent, UiAlignContent>(uiOnly: 3);
         // Fixed (document ABI 19) is the UI's only.
         AssertSameMembers<Position, UiPosition>(uiOnly: 2);
         AssertSameMembers<Overflow, UiOverflow>();

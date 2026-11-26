@@ -564,6 +564,20 @@ impl Renderer {
         }
         if trace_layers() {
             for (l, layer) in layers.iter().enumerate() {
+                // What made it that big: the widest item it holds, and how many it holds.
+                let mut widest = (0.0f32, 0usize);
+                if layer.begin != usize::MAX {
+                    for i in layer.begin + 1..layer.end.unwrap_or(layer.begin + 1) {
+                        let r = bounds[i];
+                        if r.w * r.h > widest.0 {
+                            widest = (r.w * r.h, i);
+                        }
+                    }
+                }
+                println!(
+                    "[FrogLight]   layer {l} widest item {} ({:?}) {:?}, clip {}",
+                    widest.1, items[widest.1.min(count - 1)].kind, bounds[widest.1.min(count - 1)], items[widest.1.min(count - 1)].clip
+                );
                 println!(
                     "[FrogLight] layer {l}: items {}..{:?} of {count}, alpha {:.3}{}{}{}{}, {:?} at {},{} {}x{}",
                     layer.begin,
@@ -1003,6 +1017,9 @@ impl Renderer {
                             pop();
                         }
                         surface = surfaces.pop().unwrap_or(surface);
+                        // The scissor and the texture were set for the target's own surface: the next run sets its own
+                        // (a run of the same clip index on another surface is another rectangle).
+                        (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
                     }
                     Batch::Mask => {
                         // A mask layer's target holds its mask as premultiplied coverage: what follows is multiplied by it

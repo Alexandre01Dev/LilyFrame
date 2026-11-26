@@ -396,7 +396,10 @@ pub fn site_root(root: &str) -> Option<String> {
     let rooted = if cfg!(windows) {
         b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
     } else {
-        b[0] == b'/' || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+        // Elsewhere a path below `/` is rooted in either form: its own, and this module's (`full_path`, `\` separators),
+        // which is what every caller hands this function (lilyframe-host's `read_site_file` takes `full_path(folder)`).
+        // Without the second, no site opened at all on macOS or Linux: every page was "not a file of the site".
+        b[0] == b'/' || b[0] == b'\\' || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
     };
     if !rooted {
         return None;
@@ -1448,6 +1451,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&site);
         assert_eq!(rebase_urls("a{b:url(\"../img/x.png\") url(data:x) url( y.png )}", "C:\\site\\css", "C:\\site"), "a{b:url(\"/img/x.png\") url(data:x) url(/css/y.png)}");
         assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
+    }
+
+    /// A site's folder reaches `site_root` in this module's own form (`full_path`: `\` separators), and below `/` that
+    /// form is rooted too: without it no site opened on macOS or Linux, every page being "not a file of the site".
+    #[test]
+    fn a_site_root_below_the_root_is_read_in_either_form() {
+        let dir = std::env::temp_dir().join(format!("lf-site-root-forms-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.to_string_lossy().to_string();
+        let full = full_path(&folder);
+        assert_eq!(site_root(&full), Some(full.clone()), "the form every caller hands it");
+        if !cfg!(windows) {
+            assert_eq!(site_root(&folder), Some(full.clone()));
+            // Still no site, in either form: a relative folder, the root itself, a share.
+            for no in [".", "site", "/", "\\", "//x/y", "\\\\x\\y"] {
+                assert_eq!(site_root(no), None, "{no}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// M3 of site-images' audit: an image file past 32 MB is not read at all (it was read whole, then refused); one of
