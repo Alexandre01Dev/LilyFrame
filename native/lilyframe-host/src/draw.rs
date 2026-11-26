@@ -491,6 +491,12 @@ pub fn round(v: f32) -> f32 {
     v.round_ties_even()
 }
 
+/// A half rounded up (towards the bottom of the page), as Chromium snaps a layout position to a pixel
+/// (`LayoutUnit::Round`): 12.5 is 13 and 13.5 is 14, where `round` gives 12 and 14.
+pub fn round_half_up(v: f32) -> f32 {
+    (v + 0.5).floor()
+}
+
 /// `a · b` (System.Numerics' Matrix3x2 product): `a` applied first, then `b`.
 pub fn multiply(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
     [
