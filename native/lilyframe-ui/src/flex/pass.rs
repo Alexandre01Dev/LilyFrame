@@ -2238,6 +2238,37 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 extra_width,
                 room,
             )?;
+            // A content keyword that the ratio answered from a definite height is no less than the automatic
+            // minimum, as an automatic width (Chromium `ComputeInlineSizeForFragmentInternal`,
+            // `layout/length_utils.cc`: `apply_automatic_min_size` when `logical_width.HasContentOrIntrinsic()`; Edge
+            // 158, WPT css-sizing `aspect-ratio/intrinsic-size-010`: `height: 25px; width: min-content;
+            // aspect-ratio: 1/1` around a 100 wide child is 100 wide).
+            if let Some(value) = width
+                && style.aspect_ratio.is_some()
+                && style.width != Length::Stretch
+                && own_height.is_some()
+                && !self.is_measured(node)
+            {
+                width = Some(self.ratio_width_floor(
+                    node,
+                    depth,
+                    &style,
+                    value,
+                    (cb_width, cb_height),
+                    extra_width,
+                )?);
+            }
+        }
+        // A replaced box's height within its content keyword limits, before its ratio makes a width of it.
+        if let (Some(value), None) = (own_height, forced_height) {
+            height = Some(self.replaced_keyword_height(
+                node,
+                &style,
+                width,
+                value,
+                cb_width,
+                (extra_width, extra_height),
+            )?);
         }
         if height.is_none() && style.height == Length::Stretch {
             // In a block, a margin at an edge with no border or padding collapses through it and takes nothing of
@@ -2890,16 +2921,38 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             let extra_height = extra_of(&style, false, cb_width);
             if let Some(height) = dimension(style.height, cb_height, extra_height, &style) {
+                // From the used height, within its minimum and maximum (Chromium `BlockNode::ComputeMinMaxSizes`,
+                // `layout/block_node.cc`: the initial fragment geometry's block size; Edge 158, WPT css-sizing
+                // `aspect-ratio/block-aspect-ratio-032`: `aspect-ratio: 4/1; width: min-content; height: 300px;
+                // max-height: 25px` is 100 wide).
+                let height = clamp_dimension(height, &style, false, cb_height, extra_height);
+                let height =
+                    self.replaced_keyword_height(node, &style, None, height, cb_width, (extra, extra_height))?;
                 let width = transfer(height, extra_height, extra, ratio, false, style.box_sizing);
                 return Ok(Some(width.max(extra)));
             }
         }
+        // A ratio and an indefinite height: the content sizes are within the height's limits the ratio transfers
+        // (Chromium `BlockNode::ComputeMinMaxSizes`, its end, and `ComputeReplacedSizeInternal`,
+        // `layout/length_utils.cc`; Edge 158, WPT css-sizing
+        // `aspect-ratio/intrinsic-contribution-transferred-min-width-001`: `aspect-ratio: 1; min-height: 200px;
+        // max-width: max-content` around 50 of content is 200 wide).
+        let limits = match style.aspect_ratio {
+            Some(ratio) if keyword != Length::Stretch => Some(transferred_limits(
+                &style,
+                true,
+                ratio,
+                cb_height,
+                extra_of(&style, false, cb_width),
+                extra,
+            )),
+            _ => None,
+        };
         let content = |this: &mut Self, minimum: bool| -> Result<f64, PassError> {
-            Ok(
-                this.intrinsic_content(node, depth, true, minimum, cb_width, cb_height, None)?
-                    + extra
-                    + gutter,
-            )
+            let size = this.intrinsic_content(node, depth, true, minimum, cb_width, cb_height, None)?
+                + extra
+                + gutter;
+            Ok(limits.map_or(size, |limits| limits.clamp(size)))
         };
         Ok(match keyword {
             Length::MinContent => Some(content(self, true)?),
@@ -2938,6 +2991,58 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             None
         };
         Ok((low, high))
+    }
+
+    /// A replaced box's definite `height` within its `min-content`, `max-content` or `fit-content` minimum and
+    /// maximum heights, before its ratio makes a width of it: the keyword is the height the box has without its
+    /// block lengths, its `width` (its natural one, within its limits, for none) through its ratio (Chromium
+    /// `ComputeReplacedSizeInternal`, `layout/length_utils.cc`: `BlockSizeFunc` in
+    /// `ReplacedSizeMode::kIgnoreBlockLengths`, `replaced_block` clamped before it gives the inline size; Edge 158,
+    /// WPT css-sizing `aspect-ratio/replaced-element-047.tentative`: a 100 x 50 canvas with `aspect-ratio: 1; width:
+    /// max-content; height: 0; min-height: max-content` is 100 x 100). Any other box's height as it is.
+    #[inline(never)]
+    fn replaced_keyword_height(
+        &mut self,
+        node: u32,
+        style: &Style,
+        width: Option<f64>,
+        height: f64,
+        cb_width: Option<f64>,
+        (extra_width, extra_height): (f64, f64),
+    ) -> Result<f64, PassError> {
+        let content_keyword = |length: Length| {
+            matches!(
+                length,
+                Length::MinContent | Length::MaxContent | Length::FitContent
+            )
+        };
+        let Some(ratio) = style.aspect_ratio else {
+            return Ok(height);
+        };
+        if !(content_keyword(style.min_height) || content_keyword(style.max_height))
+            || self.measuring == node
+            || !self.is_measured(node)
+            || !self.source.is_replaced(self.source_of(node))
+        {
+            return Ok(height);
+        }
+        let width = match width {
+            Some(width) => width,
+            None => {
+                let free = MeasureAxis::new(MeasureMode::Undefined, 0.0);
+                self.measure(node, MeasureRequest { width: free, height: free })?.width + extra_width
+            }
+        };
+        let width = clamp_dimension(width, style, true, cb_width, extra_width);
+        let content = transfer(width, extra_width, extra_height, ratio, true, style.box_sizing);
+        let mut value = height;
+        if content_keyword(style.max_height) {
+            value = value.min(content);
+        }
+        if content_keyword(style.min_height) {
+            value = value.max(content);
+        }
+        Ok(value)
     }
 
     /// Ask the measurer, or answer from the leaf's cache: a measurer is deterministic, so a request it answered for
@@ -3162,16 +3267,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let transferred = match (specified, style.aspect_ratio) {
             (None, Some(ratio)) => {
                 let other_extra = extra_of(&style, !row, self.edge_basis(node, cb_width));
-                dimension(
+                let other = dimension(
                     if row { style.height } else { style.width },
                     if row { cb_height } else { cb_width },
                     other_extra,
                     &style,
-                )
-                .map(|other| transfer(other, other_extra, extra, ratio, !row, style.box_sizing))
+                );
+                // A replaced box's height within its content keyword limits first (WPT css-sizing
+                // `keyword-sizes-for-intrinsic-contributions-002`).
+                let other = match other {
+                    Some(other) if row => Some(self.replaced_keyword_height(
+                        node,
+                        &style,
+                        None,
+                        other,
+                        cb_width,
+                        (extra, other_extra),
+                    )?),
+                    other => other,
+                };
+                other.map(|other| transfer(other, other_extra, extra, ratio, !row, style.box_sizing))
             }
             _ => None,
         };
+        let asked_minimum = minimum;
         // A min-content or max-content width contributes that size to both intrinsic sizes.
         let minimum = match (row, if row { style.width } else { style.height }) {
             (true, Length::MinContent) => true,
@@ -3205,9 +3324,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .clamp(result);
         }
         result = clamp_dimension(result, &style, row, reference, extra);
-        if row && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
-            let limits =
-                self.keyword_limits(node, depth, &style, (cb_width, cb_height), extra, None)?;
+        // Not a compressible replaced box's min-content contribution: its keyword minimum is resolved as if its
+        // content were its borders and padding alone, and its maximum is not read (Chromium
+        // `ComputeMinAndMaxContentContributionForReplaced`, `layout/length_utils.cc`; Edge 158, WPT css-sizing
+        // `replaced-percent-min-width-max-content`: a canvas with `width: 50%; min-width: max-content` contributes 0).
+        if row && !compressible && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
+            // Without a room, `fit-content` is min-content for the min-content contribution and max-content for
+            // the max-content one (Chromium `ComputeMinAndMaxContentContributionInternal`,
+            // `FitContentMode::kMinContribution`; Edge 158, WPT css-sizing
+            // `keyword-sizes-for-intrinsic-contributions`: a float around `width: 0; min-width: fit-content` in a
+            // block of no width is as wide as its longest word).
+            let mut limits = (None, None);
+            for (length, limit) in [(style.min_width, &mut limits.0), (style.max_width, &mut limits.1)] {
+                let keyword = match length {
+                    Length::FitContent if asked_minimum => Length::MinContent,
+                    length => length,
+                };
+                if keyword.is_keyword() {
+                    *limit = self.keyword_width(node, depth, keyword, (cb_width, cb_height), extra, None)?;
+                }
+            }
             result = within(result, limits);
         }
         // A table's width or maximum width never brings its contribution under its columns' minimums.
@@ -3415,7 +3551,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let extra_height = extra_of(&style, false, self.edge_basis(node, cb_width));
         // The inner width the children see: the definite width within the min and max widths; for a block size
         // with an auto width, the containing block's width the container fills (less its margins).
+        // A content keyword width is the width its block size is measured at (Edge 158, WPT css-sizing
+        // `keyword-sizes-on-flex-item-002`: a column's item with `width: max-content` around two words is one line
+        // high, 30, whatever the column's width; Chromium lays the item out at its resolved inline size,
+        // `ResolveInlineLengthInternal`, `layout/length_utils.cc`).
+        let keyword_width = if !row
+            && matches!(
+                style.width,
+                Length::MinContent | Length::MaxContent | Length::FitContent
+            ) {
+            let margins = sum(style.margin.resolve(self.edge_basis(node, cb_width)), true);
+            let room = cb_width.map(|width| (width - margins).max(0.0));
+            self.keyword_width(node, depth, style.width, (cb_width, cb_height), extra_width, room)?
+        } else {
+            None
+        };
         let inner_width = dimension(style.width, cb_width, extra_width, &style)
+            .or(keyword_width)
             .or_else(|| {
                 (!row).then_some(cb_width).flatten().map(|width| {
                     (width - sum(style.margin.resolve(self.edge_basis(node, cb_width)), true))
@@ -3576,6 +3728,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     )?
                     .height
                 } + if beside { lefts + rights } else { 0.0 };
+                // A line's max-content width is never below its min-content one, which a negative margin on the
+                // line can leave wider (Chromium `InlineNode::ComputeMinMaxSizes`, `layout/inline/inline_node.cc`:
+                // `max_size = max(min_size, max_size)`; Edge 158, WPT css-sizing
+                // `min-content-le-max-content.tentative`: a 100 wide inline-block and one with `margin-right: -50px`
+                // make a `max-content` block 100 wide, not 50). Only a negative margin after a box can do that: one
+                // before it pulls what follows back into the line in Chromium's min-content size too, which this
+                // min-content size does not follow (WPT CSS2 `linebox/inline-negative-margin-001`: `123 ` and a span
+                // with `margin-left: -8ch` around `1234 ` make an inline-block 0 wide); left alone. Left to right.
+                let pulled = row
+                    && !minimum
+                    && (index..end).any(|at| {
+                        self.style(self.ws.children[child_base + at]).margin.resolve(inner_width).right < 0.0
+                    });
+                let contribution = if pulled {
+                    let least = self.run_inline_size(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        (inner_width, inner_height),
+                        true,
+                    )?;
+                    contribution.max(least + if beside { lefts + rights } else { 0.0 })
+                } else {
+                    contribution
+                };
                 value = if sum_up {
                     value + contribution
                 } else {
@@ -3668,11 +3845,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             contribution = clamp_dimension(main, &style, row, reference, extra) + margins;
         }
         let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
-        if (grows && shrinks) || (minimum && multi_line) {
+        if minimum && multi_line {
             return Ok((contribution, 0.0));
         }
+        // A wrapping row's max-content width is never below an item's min-content contribution, whatever the
+        // margins take from the sum (Chromium `FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer`,
+        // `layout/flex/flex_layout_algorithm.cc`: `max_size = max(max_size, min_size)`; Edge 158, WPT css-flexbox
+        // `intrinsic-size/row-wrap-002.tentative`: items of `width: 100px` and `width: 0; margin-left: -10px` make
+        // it 100 wide, not 90).
+        let lowest = if multi_line && row {
+            self.intrinsic(child, depth + 1, row, true, inner_width, inner_height)? + margins
+        } else {
+            0.0
+        };
+        if grows && shrinks {
+            return Ok((contribution, lowest));
+        }
         let Some(basis) = dimension(style.basis, None, extra, &style) else {
-            return Ok((contribution, 0.0));
+            return Ok((contribution, lowest));
         };
         let maximum = if row { style.max_width } else { style.max_height };
         let maximum = dimension(maximum, reference, extra, &style).unwrap_or(INFINITY);
@@ -3691,7 +3881,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             0.0
         };
-        Ok((value, floor))
+        Ok((value, floor.max(lowest)))
     }
 
     /// An inline-level absolute box among block-level boxes, outside any run of lines: its static position is where an
@@ -3963,9 +4153,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 return Ok(stretched);
             }
             let least = minimum == Length::MinContent;
-            return Ok(self
-                .intrinsic_content(child, depth, row, least, cb_width, cb_height, None)?
-                + extra);
+            let size = self.intrinsic_content(child, depth, row, least, cb_width, cb_height, None)? + extra;
+            // `fit-content` in a row of a definite width: within the room the row leaves the item (Chromium
+            // `ResolveInlineLengthInternal`, `layout/length_utils.cc`: `ShrinkToFit(available_size - margins)`; Edge
+            // 158, WPT css-sizing `keyword-sizes-on-flex-item-001`: `width: 0; min-width: fit-content` with 10 of
+            // margins in a 100 wide row is 90 wide, not its max-content 150).
+            if let (Length::FitContent, true, Some(room)) = (minimum, row, cb_width) {
+                let room = (room - sum(style.margin.resolve(cb_width), true)).max(0.0);
+                if room < size {
+                    let lowest =
+                        self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra;
+                    return Ok(room.max(lowest));
+                }
+            }
+            return Ok(size);
         }
         // Hidden/auto/scroll are scrollable computed overflow values; visible and clip keep the content-based
         // automatic minimum. This is intentionally not the same as every overflow other than visible.
@@ -4027,6 +4228,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if let (Some(ratio), Some(other)) = (style.aspect_ratio, other) {
             // Non-replaced flex items: the transferred size suggestion can increase the content suggestion.
             let clamped_other = clamp_dimension(other, &style, !row, other_reference, other_extra);
+            // A replaced item's height within its content keyword limits first (WPT css-sizing
+            // `keyword-sizes-for-intrinsic-contributions-002`: a 50 x 50 canvas with `height: 100px; max-height:
+            // max-content` in a row is 50 wide).
+            let clamped_other = if row {
+                self.replaced_keyword_height(child, &style, None, clamped_other, cb_width, (extra, other_extra))?
+            } else {
+                clamped_other
+            };
             content = f64::max(
                 content,
                 transfer(
@@ -4494,6 +4703,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             natural_main = Some(natural_main.map_or(value, |best| f64::max(best, value)));
         }
         let natural_main = natural_main.unwrap_or(0.0);
+        // A size-contained row's content width is its `contain-intrinsic-size`, whatever its items are (Chromium
+        // `FlexLayoutAlgorithm::ComputeMinMaxSizes`, `layout/flex/flex_layout_algorithm.cc`:
+        // `CalculateMinMaxSizesIgnoringChildren` first; Edge 158, WPT css-sizing
+        // `contain-intrinsic-size/contain-intrinsic-size-015`: an inline-flex box with `contain: size;
+        // contain-intrinsic-size: 111px 222px` around a word is 111 wide).
+        let natural_main = match contained(&style, true) {
+            Some(size) if row => size,
+            _ => natural_main,
+        };
         self.drop_lines(line_base);
         // A height its ratio gives has the content's as its automatic minimum, within its maximum (CSS Sizing 4
         // §5.1; Edge 158: a 100 wide `aspect-ratio: 2 / 1` column around a 100 high item is 100 high, WPT css-sizing
