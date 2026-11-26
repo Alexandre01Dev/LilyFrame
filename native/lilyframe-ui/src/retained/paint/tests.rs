@@ -18,6 +18,8 @@ fn font() -> Arc<Font> {
         let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
         glyphs.extend(('0'..='9').map(|digit| (digit as u32, 7.0)));
         glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+        // Hebrew letters, for the bidi tests.
+        glyphs.extend(('א'..='ת').map(|letter| (letter as u32, 8.0)));
         glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
         let metrics = FontMetrics {
             pixel_size: 16.0,
@@ -11508,9 +11510,10 @@ fn a_line_is_reordered_by_the_bidi_algorithm() {
         // In 300, "abc def." is 52 wide (the test font has no period: it takes nothing): right-aligned from 248, the
         // period first (left of "abc", where it would be at the right end without the bidi algorithm).
         (true, ["abc", "def", "."], [248.0, 276.0, 248.0]),
-        // "ab", then two words that start with a Hebrew letter (right to left; the test font draws only their Latin
-        // letters): they swap places.
-        (false, ["ab", "אcd", "בef"], [0.0, 0.0, 0.0]),
+        // "ab", then two Hebrew words in spans side by side (right to left): they swap places. A word that only starts
+        // with a Hebrew letter ("אcd") no longer does: its Latin letters are left to right, as Edge orders them
+        // character by character.
+        (false, ["ab", "אב", "גד"], [0.0, 0.0, 0.0]),
     ] {
         let (mut document, font) = document();
         let mut text = String::new();
@@ -11568,6 +11571,9 @@ fn text_in_a_right_to_left_line_is_painted_in_visual_order() {
         (true, "abc def", vec![('a', 248.0), ('b', 256.0), ('c', 264.0), ('d', 276.0), ('e', 284.0), ('f', 292.0)]),
         // A Hebrew word after "xy" (and a space of 4) in a left-to-right line: gimel, bet, then alef with its dagesh.
         (false, "xy אּבג", vec![('x', 0.0), ('y', 8.0), ('ג', 20.0), ('ב', 32.0), ('א', 43.0), ('\u{5BC}', 53.0)]),
+        // A word that mixes Hebrew and Latin is cut into its runs (each as wide as it is set alone): only its Hebrew is
+        // reversed, "cd" right of it, as Edge orders `abc אבגdef` character by character.
+        (false, "ab אבגcd", vec![('a', 0.0), ('b', 8.0), ('ג', 20.0), ('ב', 32.0), ('א', 43.0), ('c', 53.0), ('d', 61.0)]),
     ] {
         let (mut document, _) = document();
         let font = document.add_font(Arc::clone(&hebrew)).unwrap();
