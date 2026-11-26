@@ -120,12 +120,15 @@ fn dashes(list: &mut DrawList, band: Rect, horizontal: bool, width: f32, dotted:
     let gap = if dotted { unit } else { unit * if unit >= 3.0 { 1.0 } else { 2.0 } };
     let fewer = ((length + gap) / (dash + gap)).floor() as i32;
     let gap_of = |n: i32| if n > 1 { (length - n as f32 * dash) / (n - 1) as f32 } else { length };
+    // (One more, without passing the largest count: a side of no end, a hostile bundle's, has as many as an integer
+    // holds, and one more overflowed in a debug build.)
+    let more = fewer.saturating_add(1);
     let best = if fewer < 1 {
         length
-    } else if (gap_of(fewer) - gap).abs() < (gap_of(fewer + 1) - gap).abs() || gap_of(fewer + 1) <= 0.0 {
+    } else if (gap_of(fewer) - gap).abs() < (gap_of(more) - gap).abs() || gap_of(more) <= 0.0 {
         gap_of(fewer)
     } else {
-        gap_of(fewer + 1)
+        gap_of(more)
     };
     let count = (round((length + best) / (dash + best)) as i32).max(1);
     let step = dash + best;
