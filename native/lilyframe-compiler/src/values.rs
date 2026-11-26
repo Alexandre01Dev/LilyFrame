@@ -184,16 +184,16 @@ pub fn justify(value: &str, own: bool) -> Option<UiJustify> {
     if words.is_empty() {
         return None;
     }
+    // Baseline alignment (document ABI 36): first (or plain) and last, before the two-word check below takes
+    // `first` and `last` for unknown overflow keywords (`justify-self: last baseline` was dropped).
+    match words.as_slice() {
+        ["baseline"] | ["first", "baseline"] => return Some(UiJustify::Baseline),
+        ["last", "baseline"] => return Some(UiJustify::LastBaseline),
+        _ => {}
+    }
     let safe = words.len() == 2 && words[0] == "safe";
     if words.len() == 2 && words[0] != "safe" && words[0] != "unsafe" {
         return None;
-    }
-    // Baseline alignment (document ABI 36): first (or plain) and last.
-    if value == "baseline" || value == "first baseline" {
-        return Some(UiJustify::Baseline);
-    }
-    if value == "last baseline" {
-        return Some(UiJustify::LastBaseline);
     }
     let keyword = match *words.last().unwrap() {
         "auto" if own => UiJustify::Auto,
@@ -1057,5 +1057,16 @@ mod tests {
         assert_eq!(r, "X X a1em #3em 4em%");
         assert_eq!(collapse("  a \n\t b  "), "a b");
         assert_eq!(text_of(" a  b \n  c ", "pre-line", false), "a b\nc");
+    }
+
+    #[test]
+    fn justify_takes_first_and_last_baseline() {
+        assert_eq!(justify("last baseline", true), Some(UiJustify::LastBaseline));
+        assert_eq!(justify("last  baseline", false), Some(UiJustify::LastBaseline));
+        assert_eq!(justify("first baseline", true), Some(UiJustify::Baseline));
+        assert_eq!(justify("baseline", true), Some(UiJustify::Baseline));
+        assert_eq!(justify("last center", true), None);
+        assert_eq!(justify("last", true), None);
+        assert_eq!(justify("safe end", true), Some(UiJustify(UiJustify::End.0 | UiJustify::Safe.0)));
     }
 }
