@@ -1296,10 +1296,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             Some(0.0),
                             match line(0) {
                                 Some([_, _, start]) => start,
+                                // Right to left, Edge 158 leaves the empty line's alignment out: the box is at
+                                // the line's start beside the floats whatever `text-align` says (WPT css-position
+                                // `static-position/inline-level-absolute-in-block-level-context-008` to `-010`:
+                                // centered, left and right, each at the right of the room the float leaves).
                                 None => self.empty_line_start(
                                     (self.floats.x + left, self.floats.y + top),
                                     inner_width.unwrap_or(0.0),
-                                    align,
+                                    if self.frame.rtl { TextAlign::Start } else { align },
                                 ),
                             },
                         ),

@@ -14539,3 +14539,51 @@ fn an_absolute_box_below_a_box_of_another_frame_keeps_its_containing_block_s_edg
         assert_eq!(lay_out(&[(0, cb), (1, parent), (2, child)])[2], [130.0, 0.0, 50.0, 50.0]);
     }
 }
+
+/// Right to left, an inline-level absolute box alone on an empty line is at the line's start beside the floats,
+/// whatever the text alignment (Edge 158, WPT css-position
+/// `static-position/inline-level-absolute-in-block-level-context-008` to `-010`): in a block 100 wide, beside a float
+/// 50 wide at the left it fills the right half, centered or aligned left; beside one at the right, the left half.
+#[test]
+fn an_inline_level_absolute_box_on_an_empty_right_to_left_line_ignores_the_alignment() {
+    use crate::flex::{Direction, Float};
+    use crate::retained::Strut;
+    use crate::text::TextAlign;
+    let lay_out = |align: TextAlign, side: Float| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let rtl = |mut style: Style| {
+            style.layout.text_direction = Direction::Rtl;
+            style.layout.position = Position::Static;
+            style
+        };
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut cb = rtl(sized(100.0, 100.0));
+        cb.layout.display = Display::Block;
+        cb.layout.position = Position::Relative;
+        cb.strut = Some(Strut { font, style: TextStyle { align, ..SET } });
+        let mut float = rtl(sized(50.0, 50.0));
+        float.layout.display = Display::Block;
+        float.layout.float = side;
+        let mut absolute = rtl(sized(50.0, 50.0));
+        absolute.layout.display = Display::FlowRoot;
+        absolute.layout.inline = true;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset = EdgeLengths::AUTO;
+        let operations = [
+            insert(None, root),
+            insert(Some(0), cb),
+            insert(Some(1), float),
+            insert(Some(1), rtl(inline_level(text_leaf(Style::default(), font, &mut text, " ")))),
+            insert(Some(1), absolute),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        let rect = rects_of(&document, &ids)[4];
+        [rect.0, rect.1]
+    };
+    assert_eq!(lay_out(TextAlign::Center, Float::Left), [50.0, 0.0]);
+    // `text-align: left` is the end there, `right` the start.
+    assert_eq!(lay_out(TextAlign::End, Float::Left), [50.0, 0.0]);
+    assert_eq!(lay_out(TextAlign::Start, Float::Right), [0.0, 0.0]);
+}
