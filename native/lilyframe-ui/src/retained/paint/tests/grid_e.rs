@@ -245,4 +245,34 @@ fn items_locked_to_rows_grow_the_columns() {
     }
 }
 
-/
+/// Under a min-content constraint an item across a flexible track and another gives the flexible track nothing
+/// (CSS Grid 1 §6.6: its automatic minimum is zero; Chromium's `ContributionSizeForGridItem` keeps that minimum
+/// whatever the constraint, and `ExpandFlexibleTracks` uses a fraction of zero): a `min-content` grid of `1fr 30px`
+/// around an item 300 wide across both is 30 wide (WPT `grid-flex-spanning-items-001`).
+#[test]
+fn a_min_content_grid_ignores_items_across_flexible_tracks() {
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "1fr 30px")],
+    );
+    grid.layout.width = Length::MinContent;
+    let mut item = grid_item(0.0, (line(1), span(2)), AUTO);
+    item.layout.height = Length::Auto;
+    item.layout.display = Display::Block;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, sized(500.0, 300.0)),
+            insert(Some(0), grid),
+            insert(Some(1), item),
+            insert(Some(2), sized(300.0, 50.0)),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 30.0, 50.0));
+}

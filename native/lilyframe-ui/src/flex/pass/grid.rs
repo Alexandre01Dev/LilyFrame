@@ -3237,9 +3237,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Under a min- or max-content constraint, an intrinsic minimum takes the item's limited min-content
             // contribution: its min-content one within the fixed maximums it spans, at least its minimum one; across
             // flexible tracks, the part beyond its inflexible tracks scaled by their factors (at most 1). Browsers keep
-            // a scroll container's minimum (CSS Grid 1 §11.5, as Chromium).
+            // a scroll container's minimum (CSS Grid 1 §11.5, as Chromium). Not across flexible tracks under a
+            // min-content constraint: there Chromium keeps the minimum contribution, none for an item that spans a
+            // flexible track and another (Edge 158, WPT css-grid `grid-flex-spanning-items-001`: a `min-content` grid
+            // of `1fr 30px` around an item 300 wide across both is 30 wide).
             if step == Step::IntrinsicMinimums
                 && !matches!(space_kind, Space::Definite(_))
+                && !(flex && matches!(space_kind, Space::MinContent))
                 && !scroller
             {
                 let min_content = self.contribution(frame, item, axis, 1, gaps, depth)?;
