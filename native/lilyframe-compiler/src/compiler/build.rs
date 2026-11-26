@@ -201,8 +201,13 @@ impl Compilation {
         }
         // A broken image Blink does not show as a replaced box: its alternative text in its place (fallback_image).
         let fallback = if tag == "img" && !none { self.fallback_image(element, &mut style) } else { None };
-        // A replaced element on a line is one atomic box.
-        if fallback.is_none() && is_replaced(&self.dom, element) && style.display == UiDisplay::Inline {
+        // A replaced element on a line is one atomic box. So are a fieldset and a button, whose box is always a block
+        // container: Blink's HTMLFieldSetElement::CreateLayoutObject always makes a LayoutFieldset, and
+        // HTMLButtonElement::CreateLayoutObject a LayoutBlockFlow unless the button is a flex or grid container, so
+        // display: inline gives an atomic inline-level box. A button that is a flex or grid item was blockified by
+        // `finish` and is not inline here.
+        let block_container = tag == "fieldset" || tag == "button";
+        if fallback.is_none() && (is_replaced(&self.dom, element) || block_container) && style.display == UiDisplay::Inline {
             style.display = UiDisplay::InlineBlock;
             super::finish::inline_box_only(&mut style);
         }
@@ -873,6 +878,13 @@ impl Compilation {
             let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: align_of(&c.text_align, &c.direction), shrink: 0.0, ..UiStyle::initial() });
             content.name = Some("#button-content".into());
             content.strut = Some(Box::new(self.strut_of(&c)));
+            // An empty button has no line box: Blink's HTMLButtonElement::AdjustStyle puts its baseline at the bottom of
+            // its content box (InlineBlockBaselineEdge kContentBox). Its empty content fills that box, whose bottom is the
+            // baseline the flex box synthesizes from it.
+            let empty = children.iter().all(|&n| self.tree[n].text.as_ref().is_some_and(|t| is_collapsible(t)));
+            if empty {
+                content.style.grow = 1.0;
+            }
             let content = self.tree.add_node(content);
             self.tree.add(content, &children);
             self.tree.add(node, &[content]);
