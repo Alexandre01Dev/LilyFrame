@@ -8031,8 +8031,27 @@ fn sticky_boxes_lay_out_as_edge_does() {
     row.layout.align_items = Align::FlexStart;
     let mut margined = sticky(None, Some(20.0), None, None);
     margined.layout.margin.top = Length::Points(5.0);
+    // An automatic margin is used (the box is at the far end of its 600 wide block) but does not hold it there:
+    // Chromium takes the specified margins, `auto` as 0 (`ComputeStickyPositionConstraints`; WPT css-position
+    // `sticky/position-sticky-margins-003`).
+    let mut pushed = sticky(Some(20.0), None, None, None);
+    pushed.layout.inset.right = Length::Points(0.0);
+    pushed.layout.margin.left = Length::Auto;
     type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
     let cases: Vec<Case> = vec![
+        (
+            "right with an automatic left margin",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block(Some(600.0), Some(50.0))),
+                (Some(1), pushed),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 600.0, 50.0],
+                [180.0, 0.0, 20.0, 10.0],
+            ],
+        ),
         (
             "top in a scroller with padding",
             vec![
@@ -12223,6 +12242,49 @@ fn an_absolute_box_in_an_inline_box_has_its_static_position_after_its_line_conte
         );
         let rects = rects_of(&document, &ids);
         assert_eq!((rects[4].0, rects[4].1), at, "inline: {inline}");
+    }
+}
+
+/// The space that ends the text before an inline-level absolute box is before its static position when content
+/// follows on the line (Edge 158, WPT CSS2 `positioning/abspos-inline-001`: "PASSED" starts where "FAILED" does, a
+/// space after "The test has"): after "abc" and "de " the box is 48 in, where a nested span's "fg" starts; when that
+/// span opens with padding the gap is not a space, and the box stays where "de" ends.
+#[test]
+fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (padding, x) in [(0.0, 48.0), (6.0, 40.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Relative;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        let mut nested = span;
+        nested.layout.padding.left = Length::Points(padding);
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = true;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "abc"))),
+                insert(Some(0), span),
+                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "de "))),
+                insert(Some(2), absolute),
+                insert(Some(2), nested),
+                insert(Some(5), inline_level(text_leaf(Style::default(), font, &mut text, "fg"))),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[4].0, x, "padding: {padding}");
     }
 }
 

@@ -509,6 +509,44 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         child.is_some() && child == run
     }
 
+    /// Where an inline-level absolute box (the entry `index` of a run that ends at `len`) has its static position on
+    /// line `line`, the content before it ending at `reach`: where the content after it starts when that is on the
+    /// same line, so after the space that separates them, which belongs to the text before the box (Chromium's line
+    /// breaker keeps a space that content follows on the line and `InlineLayoutAlgorithm` places the box at the
+    /// inline offset it reaches; Edge 158, WPT CSS2 `positioning/abspos-inline-001`: after "The test has " where
+    /// "FAILED" starts, one space past "has"). Only the next few entries are looked at.
+    fn static_after_space(&self, index: usize, len: usize, line: u32, reach: f64) -> f64 {
+        const LOOKAHEAD: usize = 16;
+        for next in index + 1..len.min(index + 1 + LOOKAHEAD) {
+            let entry = self.ws.inline_entries[next];
+            let extent = self.ws.inline_extents[next];
+            if entry.kind == InlineKind::Box {
+                // An inline box that opens between them with a margin, a border or padding: the gap is not a space.
+                let style = self.own_style(entry.node);
+                let zero = |length: Length| matches!(length, Length::Points(value) if value == 0.0);
+                if style.border.left != 0.0 || !zero(style.padding.left) || !zero(style.margin.left) {
+                    return reach;
+                }
+                continue;
+            }
+            if entry.kind != InlineKind::Text && extent.placed {
+                return reach;
+            }
+            if matches!(entry.kind, InlineKind::Text)
+                && extent.placed
+                && extent.line != NONE
+            {
+                // On that line only, and after the content before: its left edge is where it starts there.
+                return if extent.first_line == line && extent.line == line && extent.left > reach {
+                    extent.left
+                } else {
+                    reach
+                };
+            }
+        }
+        reach
+    }
+
     /// Whether a block container's child is laid out in line boxes.
     pub(super) fn inline_level(&self, node: u32) -> bool {
         let style = self.own_style(node);
@@ -1232,7 +1270,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                                     };
                                     (start, line(at + 1).map_or(line_top + height, |[next, ..]| next))
                                 } else {
-                                    (reach, line_top)
+                                    (self.static_after_space(index, len, at, reach), line_top)
                                 }
                             }
                         };

@@ -2401,6 +2401,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let (mut right, mut bottom) = (0.0f64, 0.0f64);
         let (mut left, mut top) = (INFINITY, INFINITY);
+        // A box that contains its fixed descendants scrolls them; the root, the window, does not.
+        let fixed_inside = laid.node != self.root && self.contains_fixed(laid.node);
         for index in 0..laid.child_count as usize {
             let child =
                 self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
@@ -2417,7 +2419,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 (0.0, 0.0)
             };
-            let (reach_x, reach_y) = self.reach(&child, 0);
+            if self.fixed_to_view(&child, fixed_inside) {
+                continue;
+            }
+            let (reach_x, reach_y) = self.reach(&child, 0, fixed_inside);
             right = f64::max(right, f64::max(child.x + child.width + end_x, reach_x));
             bottom = f64::max(bottom, f64::max(child.y + child.height + end_y, reach_y));
             left = f64::min(left, child.x);
@@ -2444,11 +2449,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The right and bottom edges of a placed box's scrollable overflow, in its parent's coordinates: its border
     /// box, and what its descendants reach when it does not clip them (`overflow: visible`).
-    fn reach(&mut self, record: &BoxRecord, depth: usize) -> (f64, f64) {
+    fn reach(&mut self, record: &BoxRecord, depth: usize, fixed_inside: bool) -> (f64, f64) {
         let (mut right, mut bottom) = (record.x + record.width, record.y + record.height);
         if depth < MAX_FLEX_DEPTH
             && self.source.style(self.source_of(record.node)).overflow == Overflow::Visible
         {
+            let fixed_inside = fixed_inside || self.contains_fixed(record.node);
             if record.child_count == 0 {
                 // Text that does not fit its box overflows it.
                 if let Some(reach) = self.overflow_reach(record) {
@@ -2458,12 +2464,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             for index in 0..record.child_count as usize {
                 let child = self.ws.records
                     [self.ws.record_children[record.children as usize + index] as usize];
-                let (child_right, child_bottom) = self.reach(&child, depth + 1);
+                if self.fixed_to_view(&child, fixed_inside) {
+                    continue;
+                }
+                let (child_right, child_bottom) = self.reach(&child, depth + 1, fixed_inside);
                 right = f64::max(right, record.x + child_right);
                 bottom = f64::max(bottom, record.y + child_bottom);
             }
         }
         (right, bottom)
+    }
+
+    /// Whether the box of `record` is fixed to the window: a `position: fixed` box with no box that contains fixed
+    /// ones (a transformed one, `fixed_inside`) between it and the scroll container whose overflow is measured. It
+    /// does not scroll with anything, so it adds nothing to a scrollable overflow, the root's included (CSS Overflow
+    /// 3 §2.2 counts the boxes a scroll container is the containing block's ancestor of; Edge 158 shows no scrollbar
+    /// for WPT CSS2 `positioning/position-fixed-005`, a `height: 100%; top: 5em` fixed box, nor for css-position
+    /// `position-fixed-overflow-print`, one 100vw wide at `left: 50%`).
+    #[inline(never)]
+    fn fixed_to_view(&self, record: &BoxRecord, fixed_inside: bool) -> bool {
+        !fixed_inside
+            && self.source.style(self.source_of(record.node)).position == Position::Fixed
     }
 
     /// A measured leaf's record: its measurer's answer within its sizes and limits, its ratio, its baselines. Out of
@@ -6318,7 +6339,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (None, Some(bottom), _) => cb_height - bottom - laid_out.height - margins.bottom,
             // In a block container: where the box would have been in the flow, after the in-flow boxes before
             // it and the margins they leave pending.
-            (None, None, Some(block_y)) => block_y + margins.top,
+            (None, None, Some(block_y)) => {
+                block_y + margins.top + block_static_shift(style, laid_out.height, margins)
+            }
             (None, None, None) => {
                 frame.y
                     + static_position(
@@ -6801,7 +6824,17 @@ fn static_position(
     let free = available - size - sum(margins, horizontal);
     let main_axis = is_row(parent) == horizontal;
     if parent.display.is_block() {
-        return start_edge(margins, horizontal, false);
+        // A block container's static position rectangle is a line with no thickness across its content box: the
+        // box's `justify-self` (its parent's `justify-items`) puts its margin box at that line's start, center or
+        // end (CSS Position 3 §4.1; Chromium `BlockLayoutAlgorithm::HandleOutOfFlowPositioned` moves the static
+        // offset by half or all of the available inline size, and `ComputeUnclampedIMCBInOneAxis` grows the box
+        // from that point by `InlineStaticPositionEdge`'s edge). An inline-level box stays where its line puts it.
+        let offset = match justification(parent, child).value {
+            Justify::End | Justify::LastBaseline if horizontal && !child.inline => free,
+            Justify::Center if horizontal && !child.inline => unit_div(free, 2),
+            _ => 0.0,
+        };
+        return offset + start_edge(margins, horizontal, false);
     }
     // In a grid, the box's own alignment in its area.
     if parent.display == Display::Grid {
@@ -6851,11 +6884,30 @@ fn static_position(
     }
 }
 
+/// How far a block-level absolute box moves in the block axis from its static position in a block container, by its
+/// own `align-self` (`align-items` does not apply in block layout): the static position rectangle has no thickness
+/// there, so `end` (and `last baseline`) ends the margin box at the static position and `center` centers it on it
+/// (CSS Position 3 §4.1, CSS Box Alignment 3 §6.2; Chromium `BlockStaticPositionEdge` in
+/// `block_layout_algorithm_utils.cc` and `ComputeUnclampedIMCBInOneAxis` in `absolute_utils.cc`; Edge 158, WPT
+/// css-grid `grid-lanes/alignment/column-grid-lanes-alignment-positioned-items-001`: a 40 high `align-self: end`
+/// box whose static position is 10 down is at -30).
+fn block_static_shift(child: &Style, height: f64, margins: Edges) -> f64 {
+    if child.inline {
+        return 0.0;
+    }
+    let outer = height + margins.vertical();
+    match child.align_self {
+        Align::FlexEnd | Align::LastBaseline => -outer,
+        Align::Center => -unit_div(outer, 2),
+        _ => 0.0,
+    }
+}
+
 /// Whether an absolute box's static position in `horizontal` (or the block axis) is centered in its static position
 /// rectangle by its parent, as `static_position` places it.
 fn static_centered(parent: &Style, child: &Style, horizontal: bool) -> bool {
     if parent.display.is_block() {
-        return false;
+        return horizontal && !child.inline && justification(parent, child).value == Justify::Center;
     }
     if parent.display == Display::Grid {
         return if horizontal {
