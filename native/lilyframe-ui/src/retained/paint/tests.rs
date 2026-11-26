@@ -15498,6 +15498,30 @@ fn columns_of_count(count: u32) -> Style {
     container
 }
 
+/// `overflow: clip` makes no formatting context and is not monolithic (Blink 158, `LayoutBox::IsMonolithic`): a box
+/// with it around four blocks 30 high is split between two columns as a visible one is, 60 high in each (WPT css-break
+/// `overflow-clip-000`); with `overflow: hidden`, a scroll container, it stays whole, 120 high in the first column.
+#[test]
+fn a_clipping_box_is_split_between_columns() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for (overflow, fills, last) in [
+        (Overflow::Clip, vec![(0.0, 0.0, 144.0, 60.0), (156.0, 0.0, 144.0, 60.0)], (156.0, 30.0, 144.0, 30.0)),
+        (Overflow::Visible, vec![(0.0, 0.0, 144.0, 60.0), (156.0, 0.0, 144.0, 60.0)], (156.0, 30.0, 144.0, 30.0)),
+        (Overflow::Hidden, vec![(0.0, 0.0, 144.0, 120.0)], (0.0, 90.0, 144.0, 30.0)),
+    ] {
+        let (mut page, _) = document();
+        let mut clipping = column_block(None);
+        clipping.layout.overflow = overflow;
+        clipping.rgba = 0xcccc_ccff;
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns_of_count(2)), insert(Some(1), clipping)];
+        operations.extend((0..4).map(|_| insert(Some(2), column_block(Some(30.0)))));
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(fills_of_node(&page, ids[2]), fills, "{overflow:?}");
+        assert_eq!(rects_of(&page, &ids)[6], last, "{overflow:?}");
+    }
+}
+
 /// Audit of multicol step 2c, C2: a box is painted with its own fragments only. An empty record's layout identity
 /// starts where the list of children ends, and so did the next one the columns gave a cut box: a red block 10 high
 /// after an empty block cut in two was filled with that block's two fragments, outside the container. In two columns:
