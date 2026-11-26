@@ -2441,6 +2441,47 @@ fn an_auto_scrollbar_counts_in_the_inline_size_contribution() {
     assert_eq!(lay_out(Length::Auto), 10.0);
 }
 
+/// A box fixed to the window adds nothing to the root's scrollable overflow: no scrollbar appears for it (Edge 158,
+/// WPT CSS2 `positioning/position-fixed-005` and css-position `position-fixed-overflow-print`: the body keeps the
+/// window's 1000 where a scrollbar would leave 985). An absolute box does scroll with the root's content.
+#[test]
+fn a_fixed_box_does_not_give_the_root_a_scrollbar() {
+    let lay_out = |position: Position| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            width: p(100.0),
+            height: p(100.0),
+            overflow: Overflow::Auto,
+            scrollbar_width: 15.0,
+            ..Style::default()
+        });
+        let in_flow = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    height: p(10.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let wrapper = tree.add(NodeId::ROOT, block(Style::default())).unwrap();
+        tree.add(
+            wrapper,
+            Style {
+                position,
+                width: p(300.0),
+                height: p(300.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, in_flow).width
+    };
+    assert_eq!(lay_out(Position::Fixed), 100.0);
+    assert_eq!(lay_out(Position::Absolute), 85.0);
+}
+
 /// A content keyword limits an absolute box's height between its insets too (Edge 158, WPT css-position
 /// `position-absolute-fit-content`): `top: 0; bottom: 0` in a 200 high block around a 100 high child, `max-height:
 /// fit-content` makes it 100 high; in a 50 high block, `min-height: max-content` makes it 100.
@@ -2682,6 +2723,72 @@ fn an_absolute_box_in_a_block_takes_its_static_position_from_the_flow() {
     assert_eq!(bounds(&layout, absolute).y, 25.0);
     assert_eq!(bounds(&layout, second).y, 20.0);
     assert_eq!(bounds(&layout, NodeId::ROOT).height, 30.0);
+}
+
+/// In a block container an absolute box without insets is aligned on its static position rectangle, a line with no
+/// thickness across the content box (CSS Position 3 §4.1; Chromium `BlockLayoutAlgorithm::HandleOutOfFlowPositioned`,
+/// `BlockStaticPositionEdge`; Edge 158, WPT css-grid `grid-lanes/alignment/column-grid-lanes-alignment-positioned-
+/// items-001`, `-003` and `-004`, a `grid-lanes` container being a block there): `align-self: end` ends its margin box
+/// at the static position, `center` centers it on it; `justify-self: end` ends it at the content box's end, `center`
+/// centers it in the content box. The parent's `align-items` does not apply; its `justify-items` does.
+#[test]
+fn an_absolute_box_in_a_block_is_aligned_on_its_static_position() {
+    let aligned = |align_self: Align, justify_self: Justify, justify_items: Justify| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            width: p(50.0),
+            align_items: Align::FlexEnd,
+            justify_items: JustifyAlign {
+                value: justify_items,
+                safe: false,
+            },
+            ..Style::default()
+        });
+        tree.add(
+            NodeId::ROOT,
+            block(Style {
+                height: p(10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                Style {
+                    position: Position::Absolute,
+                    width: p(20.0),
+                    height: p(6.0),
+                    margin: EdgeLengths {
+                        top: p(1.0),
+                        bottom: p(3.0),
+                        left: p(2.0),
+                        right: p(4.0),
+                    },
+                    align_self,
+                    justify_self: JustifyAlign {
+                        value: justify_self,
+                        safe: false,
+                    },
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        (bounds(&layout, absolute).x, bounds(&layout, absolute).y)
+    };
+    // The static position: 10 down (after the first box), at the content box's start.
+    assert_eq!(aligned(Align::Auto, Justify::Auto, Justify::Auto), (2.0, 11.0));
+    assert_eq!(aligned(Align::FlexStart, Justify::Start, Justify::Auto), (2.0, 11.0));
+    // Its margin box (26 × 10) ends at the static position, or is centered on it.
+    assert_eq!(aligned(Align::FlexEnd, Justify::Auto, Justify::Auto).1, 1.0);
+    assert_eq!(aligned(Align::LastBaseline, Justify::Auto, Justify::Auto).1, 1.0);
+    assert_eq!(aligned(Align::Center, Justify::Auto, Justify::Auto).1, 6.0);
+    // Across, at the end of the 50 wide content box, or centered in it.
+    assert_eq!(aligned(Align::Auto, Justify::End, Justify::Auto).0, 26.0);
+    assert_eq!(aligned(Align::Auto, Justify::Center, Justify::Auto).0, 14.0);
+    assert_eq!(aligned(Align::Auto, Justify::Auto, Justify::End).0, 26.0);
+    assert_eq!(aligned(Align::Auto, Justify::Start, Justify::End).0, 2.0);
 }
 
 /// An absolute box shares no baseline: at its static position in a flex row, `align-self: baseline` falls back to its

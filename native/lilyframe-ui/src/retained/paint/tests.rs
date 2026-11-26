@@ -2457,8 +2457,10 @@ fn an_inline_box_is_as_tall_as_its_font() {
 }
 
 /// Empty pieces where Chromium puts them: an empty inline box on no line at the aligned start of an empty line, one
-/// between words where the line puts it (its font's height), a `<br>`'s box at the end of its line's text, and an
-/// inline leaf with a size of its own laid out as one box (a replaced element).
+/// between words where the line puts it (its font's height), a `<br>`'s box at the end of its line's text; an
+/// inline box with a width and a height is an inline box all the same (they do not apply to it, CSS 2.1 §10.2 and
+/// §10.5; Edge 158, WPT CSS2 `width-applies-to-008`, `height-applies-to-008`: an empty `display: inline` div of
+/// 1in by 1in leaves no box and no line), while an inline-block has its size.
 #[test]
 fn empty_boxes_breaks_and_sized_leaves_in_lines() {
     use crate::retained::Strut;
@@ -2490,7 +2492,7 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
             // 1, 2: a centered block with only an empty span.
             insert(Some(0), block(TextAlign::Center)),
             insert(Some(1), with_font(inline_level(Style::default()))),
-            // 3 to 6: "ab", an empty span, "cd", then a sized leaf.
+            // 3 to 7: "ab", an empty span, "cd", then a sized empty inline box.
             insert(Some(0), block(TextAlign::Start)),
             insert(
                 Some(3),
@@ -2513,6 +2515,15 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
                 Some(8),
                 inline_level(text_leaf(Style::default(), font, &mut text, "two")),
             ),
+            // 12 to 14: a block with only a sized empty inline box; one with only a sized inline-block.
+            insert(Some(0), block(TextAlign::Start)),
+            insert(Some(12), with_font(inline_level(sized(96.0, 96.0)))),
+            insert(Some(0), block(TextAlign::Start)),
+            insert(Some(14), {
+                let mut atomic = inline_level(sized(96.0, 96.0));
+                atomic.layout.display = Display::FlowRoot;
+                atomic
+            }),
         ],
         &text,
     );
@@ -2528,12 +2539,60 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
     assert_eq!(rect_of(3), (0.0, 0.0, 300.0, 18.0));
     assert_eq!(rect_of(5), (16.0, 1.0, 0.0, 16.0));
     assert_eq!(rect_of(6), (16.0, 1.0, 16.0, 16.0));
-    // The sized leaf: one box on the baseline (its bottom), right after "cd".
-    assert_eq!(rect_of(7), (32.0, 3.0, 30.0, 10.0));
+    // The sized inline box: an empty inline box right after "cd", on the baseline (it has no font).
+    assert_eq!(rect_of(7), (32.0, 13.0, 0.0, 0.0));
     // The break: after "one" (24), its font's content area; "two" on the next line.
     assert_eq!(rect_of(8), (0.0, 18.0, 300.0, 36.0));
     assert_eq!(rect_of(10), (24.0, 19.0, 0.0, 16.0));
     assert_eq!(rect_of(11), (0.0, 37.0, 24.0, 16.0));
+    // The sized inline box alone: no line, no size; the inline-block: its size.
+    assert_eq!(rect_of(12), (0.0, 54.0, 300.0, 0.0));
+    assert_eq!(rect_of(13), (0.0, 54.0, 0.0, 0.0));
+    assert_eq!(rect_of(15), (0.0, 54.0, 96.0, 96.0));
+}
+
+/// A collapsible space after start edges alone is at its line's start and takes no room, whatever the edges' padding
+/// (Edge 158, WPT CSS2 `inlines-016`: `<span> XX</span>` with a left padding of 1em is as wide as the padding and
+/// the two letters); after a word, it stays.
+#[test]
+fn a_space_after_a_padded_start_edge_is_at_the_line_s_start() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let block = || {
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        block
+    };
+    let span = || {
+        let mut span = inline_level(Style::default());
+        span.layout.padding.left = Length::Points(40.0);
+        span.strut = Some(Strut { font, style: SET });
+        span
+    };
+    let mut root = sized(400.0, 400.0);
+    root.layout.display = Display::Block;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), block()),
+            insert(Some(1), span()),
+            insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, " cd"))),
+            insert(Some(0), block()),
+            insert(Some(4), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+            insert(Some(4), span()),
+            insert(Some(6), inline_level(text_leaf(Style::default(), font, &mut text, " cd"))),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].0, rects[2].2), (0.0, 56.0));
+    assert_eq!((rects[3].0, rects[3].2), (40.0, 16.0));
+    // After "ab": the padding, the space (4) and the letters.
+    assert_eq!((rects[6].0, rects[6].2), (16.0, 60.0));
 }
 
 /// A table's parts, built as a host sends them: the operations and the text, each node's index its insert's.
@@ -5804,6 +5863,35 @@ fn margin_trim_drops_the_margins_at_a_block_container_s_edges() {
         insert(Some(0), block(100.0, Some(30.0), 0.0, 0.0)),
     ]);
     assert_eq!((rects[1].1, rects[1].3, rects[3].1), (70.0, 0.0, 70.0));
+    // block-end reaches the margins that adjoin the container's end through its last children's ends (Edge 158,
+    // WPT css-box `margin-trim/block-container-block-end-nested-last-child-with-border`, `-self-collapsing-children-
+    // offsets-nested-multiple-times`): the box collapsing through inside the last child's last child sits where
+    // the 10 box before it ends, without that box's 25 nor its own margins; the container is 60 high.
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 0.0, 0.0), both)),
+        insert(Some(1), block(1000.0, None, 0.0, 0.0)),
+        insert(Some(2), block(50.0, Some(50.0), 0.0, 0.0)),
+        insert(Some(2), block(1000.0, None, 0.0, 300.0)),
+        insert(Some(4), block(50.0, Some(10.0), 0.0, 25.0)),
+        insert(Some(4), block(50.0, Some(0.0), 10.0, 10.0)),
+        insert(Some(1), block(50.0, Some(0.0), 40.0, 23.0)),
+    ]);
+    assert_eq!((rects[1].3, rects[4].1, rects[5].1), (60.0, 50.0, 50.0));
+    assert_eq!((rects[6].1, rects[7].1), (60.0, 60.0));
+    // A border under the last child's content ends the reach: the margins inside it stay (the box collapsing through
+    // 20 below the 10 box, its own 10 within those 20).
+    let mut bordered = block(1000.0, None, 0.0, 25.0);
+    bordered.layout.border.bottom = 10.0;
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 0.0, 0.0), both)),
+        insert(Some(1), bordered),
+        insert(Some(2), block(50.0, Some(10.0), 0.0, 20.0)),
+        insert(Some(2), block(50.0, Some(0.0), 10.0, 10.0)),
+        insert(Some(1), block(50.0, Some(0.0), 10.0, 10.0)),
+    ]);
+    assert_eq!((rects[2].3, rects[4].1, rects[5].1), (40.0, 30.0, 40.0));
 }
 
 /// A patch of the margins carries `margin-trim` (document ABI 20) and lays out again.
@@ -6918,6 +7006,292 @@ fn a_float_wider_than_its_block_stays_when_no_float_narrows_it() {
         "",
     );
     assert_eq!(rects_of(&document, &ids)[4], (0.0, 0.0, 425.0, 10.0));
+}
+
+/// The boxes of a tree of blocks under a 1000 × 600 root: each entry its parent's index (the root is 0) and its style.
+#[cfg(test)]
+fn float_tree(children: &[(usize, Style)]) -> Vec<(f64, f64, f64, f64)> {
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut operations = vec![insert(None, root)];
+    for &(parent, child) in children {
+        operations.push(insert(Some(parent), child));
+    }
+    let ids = apply(&mut document, &operations, "");
+    rects_of(&document, &ids)
+}
+
+/// A block (`None`: automatic) for the float tests: static, with margins (top, right, bottom, left).
+#[cfg(test)]
+fn float_block(width: Option<f64>, height: Option<f64>, margins: [f64; 4]) -> Style {
+    let mut style = sized(width.unwrap_or(0.0), height.unwrap_or(0.0));
+    style.layout.display = Display::Block;
+    style.layout.position = crate::flex::Position::Static;
+    if width.is_none() {
+        style.layout.width = Length::Auto;
+    }
+    if height.is_none() {
+        style.layout.height = Length::Auto;
+    }
+    style.layout.margin = EdgeLengths {
+        top: Length::Points(margins[0]),
+        right: Length::Points(margins[1]),
+        bottom: Length::Points(margins[2]),
+        left: Length::Points(margins[3]),
+    };
+    style
+}
+
+/// A float whose margin box is narrower than nothing (a negative margin wider than the box) is placed with that
+/// width, as Chromium 158 places it (`floats_utils.cc`, `PositionFloat`; Edge 158, WPT CSS2
+/// `negative-margin-float-positioning` and `floats-152`): in a 100 wide block, after a left float whose margin box
+/// is 150 wide, a 50 wide left float with a -150 left margin stays on its line, back at 0; a 30 wide right float
+/// with a -100 left margin ends at its block's right edge.
+#[test]
+fn a_float_with_a_negative_margin_box_is_placed_with_it() {
+    use crate::flex::Float;
+    let float = |side: Float, width: f64, margins: [f64; 4]| {
+        let mut style = float_block(Some(width), Some(100.0), margins);
+        style.layout.float = side;
+        style
+    };
+    let rects = float_tree(&[
+        (0, float_block(Some(100.0), None, [0.0; 4])),
+        (1, float(Float::Left, 50.0, [0.0, 50.0, 0.0, 50.0])),
+        (1, float(Float::Left, 50.0, [0.0, 0.0, 0.0, -150.0])),
+    ]);
+    assert_eq!((rects[2], rects[3]), ((50.0, 0.0, 50.0, 100.0), (0.0, 0.0, 50.0, 100.0)));
+    let rects = float_tree(&[
+        (0, float_block(Some(200.0), None, [0.0; 4])),
+        (1, float(Float::Right, 30.0, [0.0, 0.0, 0.0, -100.0])),
+    ]);
+    assert_eq!(rects[2], (170.0, 0.0, 30.0, 100.0));
+}
+
+/// A box that avoids floats takes the layout opportunities in Chromium 158's order and with its rules for margins
+/// (`block_layout_algorithm.cc`, `LayoutNewFormattingContext`), as Edge 158 lays out WPT CSS2 `new-fc-relayout`,
+/// `floats-wrap-bfc-with-margin-006.tentative`, `zero-width-floats-positioning.tentative` and
+/// `floats-wrap-top-below-bfc-001r`:
+/// - beside a 50 × 50 right float with a 75 × 50 one under it in 100, a flow root 60 high does not go below the
+///   first float: it stays at the top, 25 wide (the narrower opportunity at the same height comes before a lower one);
+/// - a flow root with a -50 left margin beside a 25 wide right float in a 50 wide block (50 in) has 25 of room and
+///   would be 50 wide: it goes below the float, where its margin is its own (100 wide from 0);
+/// - a float of no width narrows nothing: the root with the -50 margin stays at the top, but the right float lower
+///   down narrows its opportunity, so its negative margin no longer widens it (100 wide from 0);
+/// - an automatic left margin is resolved in the opportunity the box ends in: 200 wide in 400 beside right floats of
+///   50 then 100, the second root ends at 300.
+#[test]
+fn a_box_that_avoids_floats_takes_the_opportunities_in_chromium_s_order() {
+    use crate::flex::{Clear, Float};
+    let float = |side: Float, clear: Clear, width: f64, height: f64| {
+        let mut style = float_block(Some(width), Some(height), [0.0; 4]);
+        style.layout.float = side;
+        style.layout.clear = clear;
+        style
+    };
+    let root = |width: Option<f64>, height: f64, left: Length| {
+        let mut style = float_block(width, Some(height), [0.0; 4]);
+        style.layout.display = Display::FlowRoot;
+        style.layout.margin.left = left;
+        style
+    };
+    let (left, right) = (Float::Left, Float::Right);
+    let rects = float_tree(&[
+        (0, float_block(Some(100.0), None, [0.0; 4])),
+        (1, float(right, Clear::None, 50.0, 50.0)),
+        (1, float(right, Clear::None, 75.0, 50.0)),
+        (1, root(None, 60.0, Length::Points(0.0))),
+    ]);
+    assert_eq!((rects[3], rects[4]), ((25.0, 50.0, 75.0, 50.0), (0.0, 0.0, 25.0, 60.0)));
+    let rects = float_tree(&[
+        (0, float_block(Some(50.0), None, [0.0, 0.0, 0.0, 50.0])),
+        (1, float(right, Clear::Right, 25.0, 50.0)),
+        (1, root(None, 50.0, Length::Points(-50.0))),
+        (1, float(right, Clear::Right, 25.0, 50.0)),
+        (1, root(Some(75.0), 50.0, Length::Points(-50.0))),
+    ]);
+    assert_eq!(
+        &rects[2..],
+        &[
+            (75.0, 0.0, 25.0, 50.0),
+            (0.0, 50.0, 100.0, 50.0),
+            (75.0, 100.0, 25.0, 50.0),
+            (0.0, 150.0, 75.0, 50.0),
+        ]
+    );
+    let rects = float_tree(&[
+        (0, float_block(Some(125.0), None, [0.0; 4])),
+        (1, float(left, Clear::None, 0.0, 50.0)),
+        (1, float(right, Clear::Left, 25.0, 50.0)),
+        (1, root(None, 100.0, Length::Points(-50.0))),
+    ]);
+    assert_eq!((rects[3], rects[4]), ((100.0, 50.0, 25.0, 50.0), (0.0, 0.0, 100.0, 100.0)));
+    let rects = float_tree(&[
+        (0, float_block(Some(400.0), None, [0.0; 4])),
+        (1, float(right, Clear::Right, 50.0, 75.0)),
+        (1, float(right, Clear::Right, 100.0, 75.0)),
+        (1, root(Some(200.0), 50.0, Length::Auto)),
+        (1, root(Some(200.0), 50.0, Length::Auto)),
+    ]);
+    assert_eq!((rects[4], rects[5]), ((150.0, 0.0, 200.0, 50.0), (100.0, 50.0, 200.0, 50.0)));
+}
+
+/// `clear` applies to block-level boxes only (CSS 2.1 §9.5.2): a table caption no table holds, laid out among a
+/// block's children, stays beside the float before it whatever its `clear` (Edge 158, WPT CSS2
+/// `clear-applies-to-015`: 96 × 96 beside a 320 wide left float).
+#[test]
+fn clear_does_not_apply_to_a_table_part() {
+    use crate::flex::{Clear, Float};
+    let mut float = float_block(Some(320.0), Some(72.0), [0.0; 4]);
+    float.layout.float = Float::Left;
+    let mut caption = float_block(Some(96.0), Some(96.0), [0.0; 4]);
+    caption.layout.display = Display::TableCaption;
+    caption.layout.clear = Clear::Both;
+    let rects = float_tree(&[(0, float), (0, caption)]);
+    assert_eq!(rects[2], (320.0, 0.0, 96.0, 96.0));
+    // A block with the same `clear` goes below the float.
+    let mut block = caption;
+    block.layout.display = Display::Block;
+    let rects = float_tree(&[(0, float), (0, block)]);
+    assert_eq!(rects[2], (0.0, 72.0, 96.0, 96.0));
+}
+
+/// An empty inline box on no line is where an empty line would start beside the floats (Chromium 158 gives a line
+/// its layout opportunity's offset; Edge 158, WPT CSS2 `new-fc-separates-from-float-4` and
+/// `float-in-inline-anonymous-block-with-overflow-hidden`): after a 100 wide left float in a 300 wide block, 100 in.
+#[test]
+fn an_empty_inline_box_is_beside_the_floats() {
+    use crate::flex::Float;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = float_block(Some(300.0), None, [0.0; 4]);
+    block.strut = Some(Strut { font, style: SET });
+    let mut float = float_block(Some(100.0), Some(50.0), [0.0; 4]);
+    float.layout.float = Float::Left;
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.position = crate::flex::Position::Static;
+    span.strut = Some(Strut { font, style: SET });
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), block), insert(Some(1), float), insert(Some(1), span)],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2], rects[3]), ((0.0, 0.0, 100.0, 50.0), (100.0, 0.0, 0.0, 0.0)));
+}
+
+/// A float after content in a run is anchored by the lines as the floats before it leave them (Chromium places each
+/// float while it breaks the lines; Edge 158, WPT CSS2 `floats-137`). In an 80 wide block: "a", a 16 × 36 left
+/// float, a 72 wide word, then left floats 8 × 36 and 8 × 90. The first float pushes the word down to 36, where the
+/// second float fits beside it (72 + 8) and the third does not: it goes below that line, at 54, beside the second
+/// (anchored by the lines broken without floats, on the line at 18, it went to 36 over the word).
+#[test]
+fn a_float_after_content_is_anchored_around_the_floats_before_it() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut word = |string: &str| {
+        let mut style = text_leaf(Style::default(), font, &mut text, string);
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style
+    };
+    let mut block = sized(80.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let float = |width: f64, height: f64| {
+        let mut float = sized(width, height);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Left;
+        float
+    };
+    let operations = [
+        insert(None, block),
+        insert(Some(0), word("a ")),
+        insert(Some(0), float(16.0, 36.0)),
+        insert(Some(0), word("aaaaaaaaa ")),
+        insert(Some(0), float(8.0, 36.0)),
+        insert(Some(0), float(8.0, 90.0)),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        (rects[2], rects[4], rects[5]),
+        ((0.0, 0.0, 16.0, 36.0), (0.0, 36.0, 8.0, 36.0), (8.0, 54.0, 8.0, 90.0))
+    );
+    assert_eq!((rects[3].0, rects[3].1), (8.0, 37.0));
+}
+
+/// Clearance and collapsing margins as Chromium 158 has them (`block_layout_algorithm.cc`: `FinishInflow`,
+/// `ComputeInflowPosition`, `FinishLayout`), as Edge 158 lays out WPT CSS2 `no-clearance-due-to-large-margin`,
+/// `no-clearance-adjoining-opposite-float`, `margin-collapse-033` and `margin-collapse-clear-012`:
+/// - a `clear: left` block with a 150 top margin, the first child of a block without border or padding, below a 100
+///   high float: its margin takes it past the float, no clearance, and it collapses through its parent (both at 151,
+///   under a 1 px padding);
+/// - the same with a right float in an earlier sibling the margins collapse through: that float goes down with the
+///   margin (to 168 after an 18 high block), not cleared by `clear: left`;
+/// - an empty `clear: left` block after a 1 high float, then an empty block with a 99 top margin: the margins after
+///   the clearance stay in their parent, 100 high;
+/// - under a 1 px border, a 100 high float, an empty `clear: left` block with margins of 40 and 80, an empty block
+///   with a 140 bottom margin: the second one is 40 below the float, the parent 201 high.
+#[test]
+fn clearance_counts_the_margins_that_adjoin_and_keeps_those_after_it() {
+    use crate::flex::{Clear, Float};
+    let float = |side: Float, width: f64, height: f64| {
+        let mut style = float_block(Some(width), Some(height), [0.0; 4]);
+        style.layout.float = side;
+        style
+    };
+    let cleared = |top: f64, bottom: f64, height: Option<f64>| {
+        let mut style = float_block(None, height, [top, 0.0, bottom, 0.0]);
+        style.layout.clear = Clear::Left;
+        style
+    };
+    let plain = || float_block(None, None, [0.0; 4]);
+    let mut padded = plain();
+    padded.layout.padding.top = Length::Points(1.0);
+    let rects = float_tree(&[
+        (0, float(Float::Left, 100.0, 100.0)),
+        (0, padded),
+        (2, plain()),
+        (3, cleared(150.0, 0.0, Some(10.0))),
+    ]);
+    assert_eq!((rects[3].1, rects[4].1, rects[2].3), (151.0, 151.0, 161.0));
+    let rects = float_tree(&[
+        (0, float_block(None, Some(18.0), [0.0, 0.0, 16.0, 0.0])),
+        (0, float(Float::Left, 10.0, 100.0)),
+        (0, plain()),
+        (3, plain()),
+        (4, float(Float::Right, 10.0, 200.0)),
+        (3, plain()),
+        (6, cleared(150.0, 0.0, None)),
+    ]);
+    assert_eq!((rects[2].1, rects[3].1, rects[5].1, rects[7].1), (34.0, 168.0, 168.0, 168.0));
+    let rects = float_tree(&[
+        (0, float_block(Some(100.0), None, [0.0; 4])),
+        (1, float(Float::Left, 10.0, 1.0)),
+        (1, cleared(0.0, 0.0, None)),
+        (1, float_block(None, None, [99.0, 0.0, 0.0, 0.0])),
+    ]);
+    assert_eq!((rects[1].3, rects[3].1), (100.0, 1.0));
+    let mut bordered = float_block(Some(500.0), None, [0.0; 4]);
+    bordered.layout.border.top = 1.0;
+    let rects = float_tree(&[
+        (0, bordered),
+        (1, float(Float::Left, 100.0, 100.0)),
+        (1, cleared(40.0, 80.0, None)),
+        (1, float_block(None, None, [0.0, 0.0, 140.0, 0.0])),
+        (0, float_block(None, Some(100.0), [0.0; 4])),
+    ]);
+    assert_eq!((rects[1].3, rects[3].1, rects[4].1, rects[5].1), (201.0, 101.0, 141.0, 201.0));
 }
 
 /// A column-wrap flex container's max-content width is its columns side by side (Edge 158, WPT css-flexbox
@@ -8380,8 +8754,27 @@ fn sticky_boxes_lay_out_as_edge_does() {
     row.layout.align_items = Align::FlexStart;
     let mut margined = sticky(None, Some(20.0), None, None);
     margined.layout.margin.top = Length::Points(5.0);
+    // An automatic margin is used (the box is at the far end of its 600 wide block) but does not hold it there:
+    // Chromium takes the specified margins, `auto` as 0 (`ComputeStickyPositionConstraints`; WPT css-position
+    // `sticky/position-sticky-margins-003`).
+    let mut pushed = sticky(Some(20.0), None, None, None);
+    pushed.layout.inset.right = Length::Points(0.0);
+    pushed.layout.margin.left = Length::Auto;
     type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
     let cases: Vec<Case> = vec![
+        (
+            "right with an automatic left margin",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block(Some(600.0), Some(50.0))),
+                (Some(1), pushed),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 600.0, 50.0],
+                [180.0, 0.0, 20.0, 10.0],
+            ],
+        ),
         (
             "top in a scroller with padding",
             vec![
@@ -12768,6 +13161,49 @@ fn an_absolute_box_in_an_inline_box_has_its_static_position_after_its_line_conte
     }
 }
 
+/// The space that ends the text before an inline-level absolute box is before its static position when content
+/// follows on the line (Edge 158, WPT CSS2 `positioning/abspos-inline-001`: "PASSED" starts where "FAILED" does, a
+/// space after "The test has"): after "abc" and "de " the box is 48 in, where a nested span's "fg" starts; when that
+/// span opens with padding the gap is not a space, and the box stays where "de" ends.
+#[test]
+fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (padding, x) in [(0.0, 48.0), (6.0, 40.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Relative;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        let mut nested = span;
+        nested.layout.padding.left = Length::Points(padding);
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = true;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "abc"))),
+                insert(Some(0), span),
+                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "de "))),
+                insert(Some(2), absolute),
+                insert(Some(2), nested),
+                insert(Some(5), inline_level(text_leaf(Style::default(), font, &mut text, "fg"))),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[4].0, x, "padding: {padding}");
+    }
+}
+
 /// An inline-level absolute child among a block's lines starts where the content before it ends on its line, as
 /// Chromium places it: after "ab" in a block with 5 of padding, 21 in from the block's left; a block-level one stays
 /// at the content's start.
@@ -12800,6 +13236,116 @@ fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
         );
         let rects = rects_of(&document, &ids);
         assert_eq!(rects[2].0, x, "inline: {inline}");
+    }
+}
+
+/// A percentage `vertical-align` refers to the box's own line height, which a box given no font inherits: its
+/// parent's (Chromium: `InlineLayoutStateStack::ApplyBaselineShift`, `kLength`; Edge 158, WPT CSS2
+/// `vertical-align-boxes-001`, an image at 50% in 60 px lines is 30 up). A 10 x 10 inline-block at 50% in 18 px
+/// lines is 9 up: the line grows to 19 above its baseline and 5 below, the box at its top.
+#[test]
+fn a_percentage_vertical_align_of_a_box_without_a_font_refers_to_its_parent_s_line_height() {
+    use crate::flex::VerticalAlign;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut boxed = sized(10.0, 10.0);
+    boxed.layout.display = Display::FlowRoot;
+    boxed.layout.vertical_align = VerticalAlign::Percent(50.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+            insert(Some(0), inline_level(boxed)),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[0].3, rects[2].1), (24.0, 0.0));
+}
+
+/// An inline box is bounded by its pieces that are not empty: one on a line where it holds nothing that takes room
+/// (a forced break alone) is left out, as Chromium bounds an inline box by its fragments that are not empty (Edge 158,
+/// WPT CSS2 `iframe-in-wrapped-span`: `<span><br><iframe></iframe></span>` is the piece on the iframe's line, as wide
+/// as the iframe and as high as the span's font). A break then a 20 x 30 inline-block: the span is the 16 high content
+/// area on the second line, whose baseline is 30 below the first line's 18; "ab" then a break, its end edge on the
+/// next line before "cd": the span is "ab" on the first line.
+#[test]
+fn an_inline_box_s_empty_pieces_are_left_out_of_its_bounds() {
+    use crate::retained::Strut;
+    for (leading, expected) in [(true, (0.0, 36.0, 20.0, 16.0)), (false, (0.0, 1.0, 16.0, 16.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.strut = Some(Strut { font, style: SET });
+        let mut line_break = inline_level(Style::default());
+        line_break.line_break = true;
+        let mut boxed = sized(20.0, 30.0);
+        boxed.layout.display = Display::FlowRoot;
+        let mut operations = vec![insert(None, block), insert(Some(0), span)];
+        if leading {
+            operations.push(insert(Some(1), line_break));
+            operations.push(insert(Some(1), inline_level(boxed)));
+        } else {
+            operations.push(insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))));
+            operations.push(insert(Some(1), line_break));
+            operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "cd"))));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1], expected, "leading break: {leading}");
+    }
+}
+
+/// So does one whose containing block is not its parent but a box further up (Chromium:
+/// `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`; Edge 158, WPT CSS2 `vertical-align-baseline-004a`, an absolute
+/// image after a 100 wide inline-block in a static block is 100 in): after "ab" in a static block with a left margin
+/// of 7 and 5 of padding, 28 in from the positioned box's left; a block-level one below the line, at the content's
+/// start, 12 in.
+#[test]
+fn an_inline_absolute_child_keeps_its_line_s_static_position_in_a_containing_block_further_up() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (inline, at) in [(true, (28.0, 5.0)), (false, (12.0, 23.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut outer = sized(400.0, 0.0);
+        outer.layout.display = Display::Block;
+        outer.layout.position = Position::Relative;
+        outer.layout.height = Length::Auto;
+        let mut block = Style::default();
+        block.layout.display = Display::Block;
+        block.layout.margin.left = Length::Points(7.0);
+        block.layout.padding = EdgeLengths::all(Length::Points(5.0));
+        block.strut = Some(Strut { font, style: SET });
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, outer),
+                insert(Some(0), block),
+                insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+                insert(Some(1), absolute),
+                insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "cd"))),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[3].0, rects[3].1), at, "inline: {inline}");
     }
 }
 

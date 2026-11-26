@@ -4033,6 +4033,16 @@ fn sticky_shift(
     block: Rect,
     view: Rect,
 ) -> (f64, f64) {
+    // The margins that keep the box off its containing block's edges are the specified ones, an automatic one
+    // counting for nothing though it is used (Chromium `LayoutBoxModelObject::ComputeStickyPositionConstraints`
+    // contracts the sticky container's rectangle by the style's margin lengths, where `auto` is 0; Edge 158, WPT
+    // css-position `sticky/position-sticky-margins-003`: a `margin-left: auto; right: 0` box 400 in comes back to 0).
+    let margins = flex::Edges {
+        left: if style.margin.left.is_auto() { 0.0 } else { margins.left },
+        top: if style.margin.top.is_auto() { 0.0 } else { margins.top },
+        right: if style.margin.right.is_auto() { 0.0 } else { margins.right },
+        bottom: if style.margin.bottom.is_auto() { 0.0 } else { margins.bottom },
+    };
     let axis = |start: Option<f64>,
                 end: Option<f64>,
                 (low, length): (f64, f64),
