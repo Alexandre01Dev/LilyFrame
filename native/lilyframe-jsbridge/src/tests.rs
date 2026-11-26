@@ -2230,6 +2230,35 @@ fn a_long_native_query_stops_at_the_scripts_budget() {
 }
 
 #[test]
+fn nested_pseudo_classes_stop_at_the_scripts_budget_too() {
+    // The audit of 2026-11-25, E-3: each nested match (:is, :not, :has, :nth-child of S) counted its steps from zero and
+    // never looked at the budget, nor did :has()'s walk and :nth-child's: `div:has(div:has(div:has(div:has(span))))` on
+    // 200 levels ran past 270 s against a budget of 5, the nested :nth-child on 2,000 siblings 38 s. One tally a thread
+    // now, every nested call in it: each stops near the budget (World's: 2 s), and the world goes on.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let cases = [
+        ("{ let at = document.body; for (let i = 0; i < 200; i++) { const d = document.createElement('div'); at.appendChild(d); at = d; } }", "div:has(div:has(div:has(div:has(span))))"),
+        ("{ const s = document.createElement('section'); for (let i = 0; i < 2000; i++) s.appendChild(document.createElement('i')); document.body.appendChild(s); }", ":nth-child(2n of :nth-child(2n of :nth-child(2n of i)))"),
+        ("{ let at = document.body; for (let i = 0; i < 30; i++) { const d = document.createElement('div'); at.appendChild(d); at = d; } }", &format!("{}span div{} div", ":is(".repeat(10), ") div".repeat(10))),
+    ];
+    for (setup, selector) in cases {
+        w.eval("document.body.textContent = ''; 1");
+        w.eval(setup);
+        let code = format!("document.querySelectorAll('{selector}').length");
+        let t = std::time::Instant::now();
+        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"nested.js".as_ptr(), 0) };
+        let elapsed = t.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(6), "{selector}: {elapsed:?}");
+        // Stopped (it throws), or done within the budget.
+        assert!(status != LFJS_OK || elapsed < std::time::Duration::from_secs(2), "{selector}: {status}, {elapsed:?}");
+    }
+    // The stop holds only until the budget is set again: the next script matches.
+    assert_eq!(w.eval("document.body.textContent = ''; document.body.appendChild(document.createElement('p')); document.querySelectorAll('p:not(:has(span))').length"), "1");
+}
+
+#[test]
 fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_the_hosts_read() {
     // The audit's counter-check of 2026-11-25, M-4. innerHTML, DOMParser, a template or insertAdjacentHTML built 20,000
     // levels, where Blink's parser puts what is past 512 open elements beside the current one, as the compilers do. And

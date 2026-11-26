@@ -736,7 +736,10 @@ pub fn core_refusal(tree: &Tree, root: NodeId) -> Option<String> {
 /// What `node` does to what it holds that a node flattened beside it would no longer get: its clip (overflow other than
 /// visible; paint containment is compiled as one), its group opacity, its filter, its transform, its positioning
 /// (absolute, fixed or sticky; relative when its insets move it: the compiler's anonymous boxes are relative with none),
-/// a negative margin (floated or not) or text-indent, which keep content off screen. The C# LilyCoreTree.Lost.
+/// a negative margin (floated or not) or text-indent, which keep content off screen; an animation that moves its
+/// transform, its opacity or a length, which the host plays on its node and no restyle checks (the audit of 2026-11-25,
+/// M-1-bis: an animation to opacity: 0 or translateX(-9999px) drew what flattening put beside it). The C#
+/// LilyCoreTree.Lost.
 pub fn lost_by_flattening(node: &crate::node::Node) -> Option<&'static str> {
     use crate::ui::{UiEdgeLengths, UiLength, UiLengthUnit, UiOverflow, UiPosition};
     let s = &node.style;
@@ -759,6 +762,12 @@ pub fn lost_by_flattening(node: &crate::node::Node) -> Option<&'static str> {
     } else if negative(&s.text_indent) {
         // Its first line pushed off screen (M-2).
         Some("negative text-indent")
+    } else if node.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|all| {
+        use crate::motion::field::{LENGTH, OPACITY, TRANSFORM};
+        all.iter().any(|a| a.fields & (TRANSFORM | OPACITY | LENGTH) != 0)
+    }) {
+        // M-1-bis: refused at load, as the effect it may reach would be.
+        Some("animation")
     } else {
         None
     }

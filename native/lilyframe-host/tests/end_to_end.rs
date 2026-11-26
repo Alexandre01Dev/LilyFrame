@@ -1046,6 +1046,49 @@ fn a_restyle_past_the_cores_depth_hides_what_flattening_put_beside_and_a_lost_ef
 }
 
 #[test]
+fn a_width_or_an_animation_past_the_cores_depth_is_refused_as_a_state_is() {
+    // The audit of 2026-11-25, M-1-bis: a resize reaching @media { opacity: 0 } on an element 150 deep drew what
+    // flattening put beside it (SECRET), where the same rule at load and a state were refused; and an animation the host
+    // plays (to opacity: 0, to a transform) did too. A width is refused as a state is; an element past the depth an
+    // animation moves is refused at load.
+    use lilyframe_host::live::{LiveStates, Restyled};
+    let live = |css: &str| {
+        let mut html = format!("<!DOCTYPE html><style>{css}</style><body>");
+        for k in 1..=200 {
+            html.push_str(if k == 150 { "<div id=x>" } else { "<div>" });
+        }
+        html.push_str("SECRET");
+        html.push_str(&"</div>".repeat(200));
+        let page = lilyframe_compiler::compiler::compile(
+            &html,
+            lilyframe_compiler::compiler::CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, states: true, ..Default::default() },
+        );
+        let refusal = lilyframe_compiler::record::core_refusal(&page.tree, page.root.unwrap());
+        let root = page.root.unwrap();
+        let order = page.tree.descendants_and_self(root);
+        let index = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+        (LiveStates::new(page, order, index), refusal)
+    };
+    for effect in ["opacity: 0", "transform: translateX(-9999px)", "display: none"] {
+        let (mut states, refusal) = live(&format!("@media (max-width: 300px) {{ #x {{ {effect} }} }}"));
+        assert!(refusal.is_none(), "{effect}: refused at 400 px");
+        let resized = states.resize(250.0, 300.0);
+        if effect == "display: none" {
+            assert!(!matches!(resized, Restyled::Refused(_)), "{effect}");
+        } else {
+            assert!(matches!(resized, Restyled::Refused(_)), "{effect}: drawn past the core's depth");
+        }
+    }
+    // An animation moving it: refused at load.
+    for keyframes in ["to { opacity: 0 }", "to { transform: translateX(-9999px) }"] {
+        let (_, refusal) = live(&format!("@keyframes k {{ {keyframes} }} #x {{ animation: k 1s }}"));
+        assert!(refusal.is_some(), "{keyframes}");
+    }
+    let (_, refusal) = live("@keyframes k { to { color: red } } #x { animation: k 1s }");
+    assert!(refusal.is_none(), "a colour animation loses nothing");
+}
+
+#[test]
 fn a_hover_restyles_a_page_compiled_in_the_process() {
     // A page FrogLight opens from its folder (--site, compiled in the process): its :hover restyles it as the pointer
     // moves, at one level and at three (the audit's counter-check of 2026-11-25 saw a hover not applied in such a page).

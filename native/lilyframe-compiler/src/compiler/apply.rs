@@ -1207,9 +1207,11 @@ pub const MAX_VARIABLE_BYTES: usize = 2 << 20;
 /// How many bytes one compilation, or one restyling pass, substitutes for `var()` in all: past it a `var()` is invalid at
 /// computed-value time. Each use expands its variables again (Blink computes a custom property once and shares it): a
 /// variable of 1 MiB read by 1,000 sibling divs (12.6 KB of page) took 22 s, 1,000 declarations of one element 30 s (the
-/// audit's counter-check of 2026-11-25, E-2). 64 MiB is about 1.3 s of it, and far past what a page substitutes. Counted
-/// in UTF-8 bytes of each value substituted. The C# HtmlCssCompiler.MaxSubstitutedBytes.
-pub const MAX_SUBSTITUTED_BYTES: usize = 64 << 20;
+/// audit's counter-check of 2026-11-25, E-2). Counted in UTF-8 bytes as each level of an expansion produces them, a
+/// value refused included: only what was given back was counted, so a value just past MAX_VARIABLE_BYTES expanded in
+/// full at each use (13.5 s on 1,000 siblings), and 64 MiB of a shorthand's garbage parsed took 12.2 s (E-2-bis). 8 MiB,
+/// far past what a page substitutes. The C# HtmlCssCompiler.MaxSubstitutedBytes.
+pub const MAX_SUBSTITUTED_BYTES: usize = 8 << 20;
 
 thread_local! {
     /// What the current compilation or restyling pass has substituted so far (`MAX_SUBSTITUTED_BYTES`).
@@ -1219,6 +1221,15 @@ thread_local! {
 /// A compilation's or a restyling pass's start: its own `MAX_SUBSTITUTED_BYTES`.
 pub(crate) fn start_substitutions() {
     SUBSTITUTED.with(|s| s.set(0));
+}
+
+/// `bytes` more produced by an expansion; true once the pass is past `MAX_SUBSTITUTED_BYTES`.
+fn spend(bytes: usize) -> bool {
+    SUBSTITUTED.with(|s| {
+        let total = s.get().saturating_add(bytes);
+        s.set(total);
+        total > MAX_SUBSTITUTED_BYTES
+    })
 }
 
 /// Replaces every `var(--name, fallback)` and `env(name, fallback)` (the variables of a window with no title bar
@@ -1246,9 +1257,8 @@ fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut d
     if SUBSTITUTED.with(|s| s.get()) >= MAX_SUBSTITUTED_BYTES {
         return None;
     }
-    let result = expand(value, custom, depth, env, &mut HashMap::new())?;
-    SUBSTITUTED.with(|s| s.set(s.get().saturating_add(result.len())));
-    Some(result)
+    // Counted as it is produced, at each level (`expand`).
+    expand(value, custom, depth, env, &mut HashMap::new())
 }
 
 /// `substitute_in`, each custom property expanded once at each depth (`expanded`, by name and depth: the same text then,
@@ -1285,9 +1295,15 @@ fn expand(
         };
         let Some((at, is_env)) = found else {
             result.push_str(&value[i..]);
+            if spend(value.len() - i) {
+                return None;
+            }
             break;
         };
         result.push_str(&value[i..at]);
+        if spend(at - i) {
+            return None;
+        }
         let mut depth_count = 0;
         let mut end = at + 3;
         while end < b.len() {
@@ -1324,7 +1340,7 @@ fn expand(
             Rc::from(expand(fallback?, custom, depth + 1, env, expanded)?)
         };
         result.push_str(&piece);
-        if result.len() > MAX_VARIABLE_BYTES {
+        if spend(piece.len()) || result.len() > MAX_VARIABLE_BYTES {
             return None;
         }
         i = end + 1;

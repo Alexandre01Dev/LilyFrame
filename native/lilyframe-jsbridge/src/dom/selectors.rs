@@ -785,15 +785,14 @@ enum Status {
 /// matched in a time linear in its compounds and the element's ancestors. From a stack of the walks in progress, not a
 /// call a compound: `'div '.repeat(2999) + 'div'` on 3,000 nested divs overflowed a thread of 1 MiB, and `span` and 8
 /// `div`s by descendant combinators over 40 nested divs took 46.7 s, every ancestor tried again for each (the audit's
-/// counter-check of 2026-11-25, C-2-bis). Past the scripts' budget (`super::past_budget`), none.
+/// counter-check of 2026-11-25, C-2-bis). Past the scripts' budget (`super::match_step`, one tally for every nested
+/// call: E-3), none.
 fn matches_complex(dom: &Dom, c: &Complex, k: usize, id: Id, scope: Id) -> bool {
     // Each walk: the part that matched, and the element its relation is trying for the next part.
     let mut walks: Vec<(usize, Id)> = Vec::new();
     let mut at = (k, id);
-    let mut steps = 0u32;
     loop {
-        steps = steps.wrapping_add(1);
-        if steps % 4096 == 0 && super::past_budget() {
+        if super::match_step() {
             return false;
         }
         // The part at.0 tried on at.1: a status, or a walk opened for the next part.
@@ -921,6 +920,10 @@ fn nth_position(dom: &Dom, id: Id, last: bool, of_type: bool, of: Option<&Vec<Co
     let name = dom.node(id).name;
     let ns = dom.node(id).ns;
     while at != NONE {
+        // Each sibling a step of the budget (E-3: :nth-child(… of S) nested walked siblings uncounted).
+        if super::match_step() {
+            return count;
+        }
         if dom.kind(at) == ELEMENT {
             let same = if of_type {
                 dom.node(at).name == name && dom.node(at).ns == ns
@@ -1074,6 +1077,10 @@ fn has(dom: &Dom, comb: Combinator, c: &Complex, id: Id) -> bool {
         Combinator::Next | Combinator::Subsequent => {
             let mut at = dom.node(id).next;
             while at != NONE {
+                // Each sibling and each descendant a step of the budget (E-3).
+                if super::match_step() {
+                    return false;
+                }
                 if dom.kind(at) == ELEMENT {
                     if matches_complex(dom, c, 0, at, id) {
                         return true;
@@ -1084,7 +1091,7 @@ fn has(dom: &Dom, comb: Combinator, c: &Complex, id: Id) -> bool {
             }
         }
     }
-    roots.into_iter().any(|r| dom.descendants(r).any(|d| dom.kind(d) == ELEMENT && matches_complex(dom, c, 0, d, id)))
+    roots.into_iter().any(|r| dom.descendants(r).any(|d| !super::match_step() && dom.kind(d) == ELEMENT && matches_complex(dom, c, 0, d, id)))
 }
 
 impl Dom {

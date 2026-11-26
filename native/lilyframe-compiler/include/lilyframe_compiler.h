@@ -27,7 +27,8 @@ typedef struct LfcPage LfcPage;
 #define LFC_UNSUPPORTED 1u /* what the compiler approximated or refused, UTF-8 lines joined by '\n' */
 #define LFC_WARNINGS 2u    /* what the browser drops (invalid CSS) */
 #define LFC_NOT_DRAWN 3u   /* paint the host does not draw */
-#define LFC_STATES 4u      /* the STAT section body (made when STATES or MEDIA is first read) */
+#define LFC_STATES 4u      /* the STAT section body (made with the page: a state or a width the core cannot show
+                              past its depth makes the page not compiled) */
 #define LFC_MEDIA 5u       /* the MDIA section body */
 
 uint32_t lfc_abi_version(void);

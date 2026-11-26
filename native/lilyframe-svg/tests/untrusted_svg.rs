@@ -130,6 +130,35 @@ fn use_instances_stop_at_their_budget_in_bounded_time() {
 }
 
 #[test]
+fn fanned_out_symbols_take_their_viewports_area_from_the_budget() {
+    // The audit of 2026-11-25, E-1-bis: each instance of a <symbol> drew its children over a full viewport and counted
+    // as one element: 5 levels of 10 took 3.5 s, 7 levels 7.1 s, for 2.5 to 4 KB of image. Its viewport's area now comes
+    // out of MAX_INSTANCED as a layer's; a page of small icons is drawn as before.
+    on_small_stack(|| {
+        for levels in [5usize, 7, 9] {
+            let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><defs><symbol id="s0" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></symbol>"#);
+            for k in 1..=levels {
+                svg.push_str(&format!(r#"<symbol id="s{k}" viewBox="0 0 10 10">{}</symbol>"#, format!(r##"<use href="#s{}" width="10" height="10"/>"##, k - 1).repeat(10)));
+            }
+            svg.push_str(&format!(r##"</defs><use href="#s{levels}" width="512" height="512"/></svg>"##));
+            let t = Instant::now();
+            let rgba = lilyframe_svg::render(&svg, 512, 512).expect("drawn");
+            assert!(t.elapsed() < Duration::from_secs(1), "{levels} levels ({} bytes): {:?}", svg.len(), t.elapsed());
+            // What the budget allowed is drawn: red over the canvas.
+            assert!(rgba.chunks(4).any(|p| p[0] > 128 && p[3] > 128), "{levels} levels: nothing drawn");
+        }
+        // 200 icons of 24 px from one symbol: all drawn.
+        let mut icons = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="240"><defs><symbol id="i" viewBox="0 0 24 24"><rect width="24" height="24" fill="red"/></symbol></defs>"#);
+        for k in 0..200 {
+            icons.push_str(&format!(r##"<use href="#i" x="{}" y="{}" width="24" height="24"/>"##, (k % 20) * 24, (k / 20) * 24));
+        }
+        icons.push_str("</svg>");
+        let rgba = lilyframe_svg::render(&icons, 480, 240).expect("drawn");
+        assert_eq!(rgba.chunks(4).filter(|p| p[3] > 128).count(), 480 * 240);
+    });
+}
+
+#[test]
 fn patterns_masks_and_clip_paths_take_from_the_same_budget_as_uses() {
     // The audit's counter-check of 2026-11-25, E-1: the budget counted only in a <use>. Patterns whose tiles are filled
     // with the next pattern (7 levels of 10, 3.7 KB) took 43.7 s, big tiles (2048 px, 3 levels of 4, 1 KB) 14 s, masks

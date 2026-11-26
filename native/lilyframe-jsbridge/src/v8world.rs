@@ -481,6 +481,19 @@ fn throw_error(scope: &v8::PinScope, message: &str) {
     scope.throw_exception(e);
 }
 
+/// After a long native operation (a query, a match, a serialisation, a copy, a parse, a tree's elements): past the
+/// scripts' budget it stopped there, and the script is stopped with it, an exception thrown, as dombind.c's
+/// STOPPED_AT_BUDGET does under QuickJS. Without it a native walk that stopped at the deadline came back before the
+/// watchdog's thread stopped the isolate, and the script went on as if it had finished (the audit of 2026-11-25, E-3:
+/// the matcher now stops at once).
+fn stopped_at_budget(scope: &v8::PinScope) -> bool {
+    if crate::dom::past_budget() {
+        throw_error(scope, "interrupted: the script ran past its time budget");
+        return true;
+    }
+    false
+}
+
 /// A host entry of the current realm (`__lily_…`) from what its DOM registered (`__lily_entries`); any other name, or a
 /// world without the DOM, from its global object.
 fn global_function<'s>(scope: &v8::PinScope<'s, '_>, name: &str) -> Option<v8::Local<'s, v8::Function>> {
@@ -1528,6 +1541,10 @@ fn string(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     let (id, which) = (u(scope, &args, 0), u(scope, &args, 1));
     let mut n = 0usize;
     let p = unsafe { dom::lfdom_string(dom_of(scope), id, which, &mut n) };
+    // A tree's text and serialisations walk it.
+    if (4..=6).contains(&which) && stopped_at_budget(scope) {
+        return;
+    }
     rv.set(string_of(scope, p, n).into());
 }
 
@@ -1658,7 +1675,11 @@ fn remove(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::
 
 fn clone(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let (id, deep, owner) = (u(scope, &args, 0), u(scope, &args, 1), u(scope, &args, 2));
-    rv.set_uint32(unsafe { dom::lfdom_clone(dom_of(scope), id, deep, owner) });
+    let copy = unsafe { dom::lfdom_clone(dom_of(scope), id, deep, owner) };
+    if stopped_at_budget(scope) {
+        return;
+    }
+    rv.set_uint32(copy);
 }
 
 fn adopt(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
@@ -1670,7 +1691,11 @@ fn parse_fragment(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     let Ok(html) = s(scope, &args, 2) else { return };
     let (context, owner, no_scripting) = (u(scope, &args, 0), u(scope, &args, 1), u(scope, &args, 3));
     let (h, hn) = pn(&html);
-    rv.set_uint32(unsafe { dom::lfdom_parse_fragment(dom_of(scope), context, owner, h, hn, no_scripting) });
+    let id = unsafe { dom::lfdom_parse_fragment(dom_of(scope), context, owner, h, hn, no_scripting) };
+    if stopped_at_budget(scope) {
+        return;
+    }
+    rv.set_uint32(id);
 }
 
 fn stream_open(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
@@ -1709,7 +1734,11 @@ fn parse_document(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     let Ok(html) = s(scope, &args, 1) else { return };
     let (doc, no_scripting) = (u(scope, &args, 0), u(scope, &args, 2));
     let (h, hn) = pn(&html);
-    rv.set_uint32(unsafe { dom::lfdom_parse_document(dom_of(scope), doc, h, hn, no_scripting) });
+    let id = unsafe { dom::lfdom_parse_document(dom_of(scope), doc, h, hn, no_scripting) };
+    if stopped_at_budget(scope) {
+        return;
+    }
+    rv.set_uint32(id);
 }
 
 fn set_quirks(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
@@ -1753,6 +1782,9 @@ fn elements(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut r
     let (a, an) = pn(&arg);
     let mut n = 0usize;
     let ids = unsafe { dom::lfdom_elements(dom_of(scope), root, how, a, an, &mut n) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     rv.set(array_of(scope, ids, n).into());
 }
 
@@ -1763,6 +1795,9 @@ fn query(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     let (p, n0) = pn(&sel);
     let (mut error, mut n) = (0u32, 0usize);
     let ids = unsafe { dom::lfdom_query(dom_of(scope), root, p, n0, all as u32, &mut error, &mut n) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     if error != 0 { rv.set_null() } else { rv.set(array_of(scope, ids, n).into()) }
 }
 
@@ -1771,6 +1806,9 @@ fn matches(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv
     let id = u(scope, &args, 0);
     let (p, n) = pn(&sel);
     let r = unsafe { dom::lfdom_matches(dom_of(scope), id, p, n) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     if r == 2 { rv.set_null() } else { rv.set_bool(r != 0) }
 }
 
@@ -1780,6 +1818,9 @@ fn closest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv
     let (p, n) = pn(&sel);
     let mut error = 0u32;
     let r = unsafe { dom::lfdom_closest(dom_of(scope), id, p, n, &mut error) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     if error != 0 { rv.set_null() } else { rv.set_uint32(r) }
 }
 

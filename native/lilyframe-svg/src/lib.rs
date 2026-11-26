@@ -1566,6 +1566,15 @@ impl Context<'_> {
         }
         let width = length(e.attr("width")).or_else(|| length(target.attr("width"))).unwrap_or(viewport.x as f64);
         let height = length(e.attr("height")).or_else(|| length(target.attr("height"))).unwrap_or(viewport.y as f64);
+        // Its viewport's area on the canvas taken from the budget, as a layer's (the audit of 2026-11-25, E-1-bis): fanned
+        // out, each symbol drew its children over a full viewport and counted one element (9 levels: 6.8 s). At most the
+        // canvas's.
+        let scale = (local.m11 * local.m22 - local.m12 * local.m21).abs() as f64;
+        let canvas_area = (canvas.width * canvas.height()) as f64;
+        let area = (width.max(0.0) * height.max(0.0) * scale).min(canvas_area);
+        if !self.allocate(if area.is_finite() { area as usize } else { canvas_area as usize }) {
+            return;
+        }
         if let Some(b) = view_box(target)
             && b[2] > 0.0
             && b[3] > 0.0

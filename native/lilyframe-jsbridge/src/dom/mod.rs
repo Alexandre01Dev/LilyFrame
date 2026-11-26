@@ -16,6 +16,35 @@ pub const RECORD_DEPTH: usize = 200;
 thread_local! {
     /// When the script being run on this thread runs out of its budget (`lfdom_set_native_budget`), None for never.
     static NATIVE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// The selector matcher's steps, all its nested calls together (`:is()`, `:not()`, `:has()`, `:nth-child(… of
+    /// S)`), and the deadline it found spent: it stops while that deadline holds (`match_step`), and not past another
+    /// one (a world set its own budget, or none).
+    static MATCH_STEPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static MATCH_STOPPED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// One step of the selector matcher; true once the scripts' budget is spent. Every call counts in one tally per thread,
+/// the nested ones too, looked at every 4,096 steps, and the stop holds until the budget is set again: each nested
+/// match counted its steps from zero and never reached a check, `div:has(div:has(div:has(div:has(span))))` on 200 levels
+/// ran past 270 s against a budget of 5 (the audit of 2026-11-25, E-3).
+pub(crate) fn match_step() -> bool {
+    let deadline = NATIVE_DEADLINE.with(|d| d.get());
+    if let Some(stopped) = MATCH_STOPPED.with(|s| s.get()) {
+        if deadline == Some(stopped) {
+            return true;
+        }
+        MATCH_STOPPED.with(|s| s.set(None));
+    }
+    let n = MATCH_STEPS.with(|s| {
+        let n = s.get().wrapping_add(1);
+        s.set(n);
+        n
+    });
+    if n % 4096 == 0 && past_budget() {
+        MATCH_STOPPED.with(|s| s.set(deadline));
+        return true;
+    }
+    false
 }
 
 /// Whether the script being run on this thread is past its budget: a long native operation stops (the script is
@@ -35,6 +64,8 @@ pub(crate) fn out_of_budget(steps: &mut u32) -> bool {
 /// The scripts' budget from now, in milliseconds (0: none), as the engine set it at its entry point.
 pub fn set_native_budget(ms: u64) {
     NATIVE_DEADLINE.with(|d| d.set((ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms))));
+    MATCH_STEPS.with(|s| s.set(0));
+    MATCH_STOPPED.with(|s| s.set(None));
 }
 pub mod serialize;
 pub mod tokenizer;

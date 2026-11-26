@@ -645,7 +645,7 @@ fn a_documents_var_substitutions_stop_at_their_budget() {
     // C# test of the same name.
     use lilyframe_compiler::compiler::MAX_SUBSTITUTED_BYTES;
     use lilyframe_compiler::ui::UiLength;
-    assert_eq!(MAX_SUBSTITUTED_BYTES, 64 << 20);
+    assert_eq!(MAX_SUBSTITUTED_BYTES, 8 << 20);
     on_small_stack(|| {
         let big = format!("'{}'", "a".repeat((1 << 20) - 2));
         let html = format!(
@@ -659,6 +659,60 @@ fn a_documents_var_substitutions_stop_at_their_budget() {
         assert_eq!(width("first"), UiLength::Points(10.0));
         assert_ne!(width("last"), UiLength::Points(10.0));
         assert!(took < Duration::from_secs(8), "{took:?}");
+    });
+}
+
+/// Variables doubling at each level from one letter: `--v19` is 1 MiB, `--v21` 4 MiB.
+fn doubling(levels: usize) -> String {
+    let mut css = String::from("--v0: a;");
+    for k in 1..=levels {
+        css += &format!(" --v{k}: var(--v{}) var(--v{});", k - 1, k - 1);
+    }
+    css
+}
+
+#[test]
+fn refused_and_shorthand_expansions_count_in_the_budget() {
+    // The audit of 2026-11-25, E-2-bis: only what a substitution gave back was counted. --v21 (4 MiB, past
+    // MAX_VARIABLE_BYTES) was expanded in full at each use and refused, counting nothing: 13.5 s on 1,000 siblings (9.1 s
+    // in C#); border: var(--v19) on 1,000 parsed 64 MiB of garbage, 12.2 s. Every level's bytes count now, refused ones
+    // too, toward 8 MiB a pass. The C# test of the same name.
+    on_small_stack(|| {
+        for (property, levels) in [("margin-left", 21), ("border", 19)] {
+            let html = format!(
+                "<!DOCTYPE html><style>body {{ {} }} .d {{ {property}: var(--v{levels}) }}</style><body>{}",
+                doubling(21),
+                "<div class=d></div>".repeat(1000)
+            );
+            let t = Instant::now();
+            let p = compiled(html);
+            let took = t.elapsed();
+            assert!(p.tree.nodes.len() > 1000);
+            assert!(took < Duration::from_secs(2), "{property}: {took:?}");
+        }
+    });
+}
+
+#[test]
+fn each_pass_has_its_own_substitution_budget() {
+    // E-2-bis, the audit's mutant W5: a pass that kept the total of the pass before ran out where a fresh compilation
+    // does not. Ten elements substituting a 300 KB value each (600 KB counted: its own level and the declaration's),
+    // about 6 MB a pass, then #last's var(--w): five passes in a row, each restyling them all, give it its 10 px. The C#
+    // test of the same name.
+    use lilyframe_compiler::ui::UiLength;
+    on_small_stack(|| {
+        let big = format!("'{}'", "a".repeat(300_000));
+        let html = format!(
+            "<!DOCTYPE html><style>:root {{ --big: {big}; --w: 10px }} .d {{ margin-left: var(--big) }} #last {{ width: var(--w) }} @media (max-width: 600px) {{ .d, #last {{ color: red }} }}</style><body>{}<div id=last>x</div>",
+            "<div class=d></div>".repeat(10)
+        );
+        let mut p = compiled(html);
+        let width = |p: &CompiledPage| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("last")).unwrap().style.width;
+        assert_eq!(width(&p), UiLength::Points(10.0));
+        for w in [500.0, 800.0, 500.0, 800.0] {
+            p.resize(w, 600.0);
+            assert_eq!(width(&p), UiLength::Points(10.0), "at {w}");
+        }
     });
 }
 
