@@ -2395,8 +2395,10 @@ fn an_inline_box_is_as_tall_as_its_font() {
 }
 
 /// Empty pieces where Chromium puts them: an empty inline box on no line at the aligned start of an empty line, one
-/// between words where the line puts it (its font's height), a `<br>`'s box at the end of its line's text, and an
-/// inline leaf with a size of its own laid out as one box (a replaced element).
+/// between words where the line puts it (its font's height), a `<br>`'s box at the end of its line's text; an
+/// inline box with a width and a height is an inline box all the same (they do not apply to it, CSS 2.1 §10.2 and
+/// §10.5; Edge 158, WPT CSS2 `width-applies-to-008`, `height-applies-to-008`: an empty `display: inline` div of
+/// 1in by 1in leaves no box and no line), while an inline-block has its size.
 #[test]
 fn empty_boxes_breaks_and_sized_leaves_in_lines() {
     use crate::retained::Strut;
@@ -2428,7 +2430,7 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
             // 1, 2: a centered block with only an empty span.
             insert(Some(0), block(TextAlign::Center)),
             insert(Some(1), with_font(inline_level(Style::default()))),
-            // 3 to 6: "ab", an empty span, "cd", then a sized leaf.
+            // 3 to 7: "ab", an empty span, "cd", then a sized empty inline box.
             insert(Some(0), block(TextAlign::Start)),
             insert(
                 Some(3),
@@ -2451,6 +2453,15 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
                 Some(8),
                 inline_level(text_leaf(Style::default(), font, &mut text, "two")),
             ),
+            // 12 to 14: a block with only a sized empty inline box; one with only a sized inline-block.
+            insert(Some(0), block(TextAlign::Start)),
+            insert(Some(12), with_font(inline_level(sized(96.0, 96.0)))),
+            insert(Some(0), block(TextAlign::Start)),
+            insert(Some(14), {
+                let mut atomic = inline_level(sized(96.0, 96.0));
+                atomic.layout.display = Display::FlowRoot;
+                atomic
+            }),
         ],
         &text,
     );
@@ -2466,12 +2477,16 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
     assert_eq!(rect_of(3), (0.0, 0.0, 300.0, 18.0));
     assert_eq!(rect_of(5), (16.0, 1.0, 0.0, 16.0));
     assert_eq!(rect_of(6), (16.0, 1.0, 16.0, 16.0));
-    // The sized leaf: one box on the baseline (its bottom), right after "cd".
-    assert_eq!(rect_of(7), (32.0, 3.0, 30.0, 10.0));
+    // The sized inline box: an empty inline box right after "cd", on the baseline (it has no font).
+    assert_eq!(rect_of(7), (32.0, 13.0, 0.0, 0.0));
     // The break: after "one" (24), its font's content area; "two" on the next line.
     assert_eq!(rect_of(8), (0.0, 18.0, 300.0, 36.0));
     assert_eq!(rect_of(10), (24.0, 19.0, 0.0, 16.0));
     assert_eq!(rect_of(11), (0.0, 37.0, 24.0, 16.0));
+    // The sized inline box alone: no line, no size; the inline-block: its size.
+    assert_eq!(rect_of(12), (0.0, 54.0, 300.0, 0.0));
+    assert_eq!(rect_of(13), (0.0, 54.0, 0.0, 0.0));
+    assert_eq!(rect_of(15), (0.0, 54.0, 96.0, 96.0));
 }
 
 /// A table's parts, built as a host sends them: the operations and the text, each node's index its insert's.
