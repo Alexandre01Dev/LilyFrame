@@ -4493,7 +4493,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             other_extra,
             &style,
         )
-        .or(cross);
+        .or(cross)
+        // A `stretch` cross size in a definite container is definite before the lines are known: the container's
+        // less the item's margins (Chromium `FlexLayoutAlgorithm::ConstructAndAppendFlexItems`; Edge 158, WPT
+        // css-sizing `stretch/flexbox-auto-minimum-001`: a 100 x 100 canvas, `width: stretch; flex-basis: 0` in a
+        // 200 wide column, is at least 200 high).
+        .or_else(|| {
+            let stretch = (if row { style.height } else { style.width }) == Length::Stretch;
+            let margins = sum(style.margin.resolve(cb_width), !row);
+            other_reference
+                .filter(|_| stretch)
+                .map(|room| (room - margins).max(other_extra))
+        });
         if let (Some(ratio), Some(other)) = (style.aspect_ratio, other) {
             // Non-replaced flex items: the transferred size suggestion can increase the content suggestion.
             let clamped_other = clamp_dimension(other, &style, !row, other_reference, other_extra);

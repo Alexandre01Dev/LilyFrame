@@ -4385,3 +4385,29 @@ fn a_stretch_height_goes_through_the_ratio() {
     }
 }
 
+/// A flex item's `stretch` cross size in a definite container is definite for its automatic minimum: its ratio makes
+/// a main size of it (Chromium `FlexLayoutAlgorithm::ConstructAndAppendFlexItems`; Edge 158, WPT css-sizing
+/// `stretch/flexbox-auto-minimum-001`: a 100 x 100 canvas with `width: stretch; align-self: start; flex-basis: 0` in
+/// a 200 x 200 column is 200 x 200; `-002`: the same in a row with `height: stretch`).
+#[test]
+fn a_stretch_cross_size_gives_the_automatic_minimum_through_the_ratio() {
+    for direction in [FlexDirection::Column, FlexDirection::Row] {
+        let column = direction == FlexDirection::Column;
+        let root = Style {
+            direction,
+            ..container(200.0, 200.0)
+        };
+        let item = Style {
+            width: if column { Length::Stretch } else { Length::Auto },
+            height: if column { Length::Auto } else { Length::Stretch },
+            align_self: Align::FlexStart,
+            basis: p(0.0),
+            aspect_ratio: Some(1.0),
+            ..Style::default()
+        };
+        let (layout, ids) = flex(root, &[item]);
+        let laid = bounds(&layout, ids[0]);
+        assert_eq!((laid.width, laid.height), (200.0, 200.0), "{direction:?}");
+    }
+}
+
