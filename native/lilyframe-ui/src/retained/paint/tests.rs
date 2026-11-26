@@ -2489,6 +2489,50 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
     assert_eq!(rect_of(15), (0.0, 54.0, 96.0, 96.0));
 }
 
+/// A collapsible space after start edges alone is at its line's start and takes no room, whatever the edges' padding
+/// (Edge 158, WPT CSS2 `inlines-016`: `<span> XX</span>` with a left padding of 1em is as wide as the padding and
+/// the two letters); after a word, it stays.
+#[test]
+fn a_space_after_a_padded_start_edge_is_at_the_line_s_start() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let block = || {
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        block
+    };
+    let span = || {
+        let mut span = inline_level(Style::default());
+        span.layout.padding.left = Length::Points(40.0);
+        span.strut = Some(Strut { font, style: SET });
+        span
+    };
+    let mut root = sized(400.0, 400.0);
+    root.layout.display = Display::Block;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), block()),
+            insert(Some(1), span()),
+            insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, " cd"))),
+            insert(Some(0), block()),
+            insert(Some(4), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+            insert(Some(4), span()),
+            insert(Some(6), inline_level(text_leaf(Style::default(), font, &mut text, " cd"))),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].0, rects[2].2), (0.0, 56.0));
+    assert_eq!((rects[3].0, rects[3].2), (40.0, 16.0));
+    // After "ab": the padding, the space (4) and the letters.
+    assert_eq!((rects[6].0, rects[6].2), (16.0, 60.0));
+}
+
 /// A table's parts, built as a host sends them: the operations and the text, each node's index its insert's.
 struct Tables {
     operations: Vec<Mutation>,
