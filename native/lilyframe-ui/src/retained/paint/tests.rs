@@ -11887,6 +11887,116 @@ fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
     }
 }
 
+/// A percentage `vertical-align` refers to the box's own line height, which a box given no font inherits: its
+/// parent's (Chromium: `InlineLayoutStateStack::ApplyBaselineShift`, `kLength`; Edge 158, WPT CSS2
+/// `vertical-align-boxes-001`, an image at 50% in 60 px lines is 30 up). A 10 x 10 inline-block at 50% in 18 px
+/// lines is 9 up: the line grows to 19 above its baseline and 5 below, the box at its top.
+#[test]
+fn a_percentage_vertical_align_of_a_box_without_a_font_refers_to_its_parent_s_line_height() {
+    use crate::flex::VerticalAlign;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut boxed = sized(10.0, 10.0);
+    boxed.layout.display = Display::FlowRoot;
+    boxed.layout.vertical_align = VerticalAlign::Percent(50.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+            insert(Some(0), inline_level(boxed)),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[0].3, rects[2].1), (24.0, 0.0));
+}
+
+/// An inline box is bounded by its pieces that are not empty: one on a line where it holds nothing that takes room
+/// (a forced break alone) is left out, as Chromium bounds an inline box by its fragments that are not empty (Edge 158,
+/// WPT CSS2 `iframe-in-wrapped-span`: `<span><br><iframe></iframe></span>` is the piece on the iframe's line, as wide
+/// as the iframe and as high as the span's font). A break then a 20 x 30 inline-block: the span is the 16 high content
+/// area on the second line, whose baseline is 30 below the first line's 18; "ab" then a break, its end edge on the
+/// next line before "cd": the span is "ab" on the first line.
+#[test]
+fn an_inline_box_s_empty_pieces_are_left_out_of_its_bounds() {
+    use crate::retained::Strut;
+    for (leading, expected) in [(true, (0.0, 36.0, 20.0, 16.0)), (false, (0.0, 1.0, 16.0, 16.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.strut = Some(Strut { font, style: SET });
+        let mut line_break = inline_level(Style::default());
+        line_break.line_break = true;
+        let mut boxed = sized(20.0, 30.0);
+        boxed.layout.display = Display::FlowRoot;
+        let mut operations = vec![insert(None, block), insert(Some(0), span)];
+        if leading {
+            operations.push(insert(Some(1), line_break));
+            operations.push(insert(Some(1), inline_level(boxed)));
+        } else {
+            operations.push(insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))));
+            operations.push(insert(Some(1), line_break));
+            operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "cd"))));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1], expected, "leading break: {leading}");
+    }
+}
+
+/// So does one whose containing block is not its parent but a box further up (Chromium:
+/// `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`; Edge 158, WPT CSS2 `vertical-align-baseline-004a`, an absolute
+/// image after a 100 wide inline-block in a static block is 100 in): after "ab" in a static block with a left margin
+/// of 7 and 5 of padding, 28 in from the positioned box's left; a block-level one below the line, at the content's
+/// start, 12 in.
+#[test]
+fn an_inline_absolute_child_keeps_its_line_s_static_position_in_a_containing_block_further_up() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (inline, at) in [(true, (28.0, 5.0)), (false, (12.0, 23.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut outer = sized(400.0, 0.0);
+        outer.layout.display = Display::Block;
+        outer.layout.position = Position::Relative;
+        outer.layout.height = Length::Auto;
+        let mut block = Style::default();
+        block.layout.display = Display::Block;
+        block.layout.margin.left = Length::Points(7.0);
+        block.layout.padding = EdgeLengths::all(Length::Points(5.0));
+        block.strut = Some(Strut { font, style: SET });
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, outer),
+                insert(Some(0), block),
+                insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+                insert(Some(1), absolute),
+                insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "cd"))),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[3].0, rects[3].1), at, "inline: {inline}");
+    }
+}
+
 /// A line height that is a number is a float percent of the font size rounded to 1/64 px, multiplied and divided by
 /// 100 in floats, then truncated, as Chromium's `ComputedLineHeightAsFixed` (Edge 158): 1.3 at 20 px is 26 and 1.4 at
 /// 15 px 21, where the number times the size in double floored to 25.984375 and 20.984375; 2.5 at 20.8 px is

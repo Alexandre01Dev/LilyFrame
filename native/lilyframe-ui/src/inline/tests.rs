@@ -53,6 +53,8 @@ enum Node {
     Atomic(f64, f64, f64),
     Break,
     Inline,
+    /// An inline box with `unicode-bidi: bidi-override` and `direction: rtl`.
+    Overridden,
     /// An inline box with start and end edges.
     Boxed(f64, f64),
     Skip,
@@ -124,7 +126,7 @@ impl Source for Tree {
                 strut: Some(text::line_metrics(font(), &STYLE)),
                 em: Some(EM),
             },
-            Node::Inline => Item::Inline {
+            Node::Inline | Node::Overridden => Item::Inline {
                 start: 0.0,
                 end: 0.0,
                 strut: None,
@@ -155,6 +157,11 @@ impl Source for Tree {
 
     fn vertical_align(&self, node: u32) -> VerticalAlign {
         self.aligns[node as usize]
+    }
+
+    fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
+        matches!(self.nodes[node as usize].0, Node::Overridden)
+            .then_some((crate::text::UnicodeBidi::BidiOverride, true))
     }
 }
 
@@ -734,6 +741,33 @@ fn top_and_bottom_aligned_boxes_grow_the_line() {
     assert_eq!(collect.words[0].3, 35.0);
 }
 
+/// The whole subtree of a box aligned to the line's top or bottom is aligned, not the box alone (CSS 2.1 §10.8.1;
+/// Chromium's `ApplyBaselineShift` aligns the box's metrics united with its descendants'; Edge 158, WPT CSS2
+/// `anonymous-inline-inherit-001`). A box aligned to the top that holds a 40 high atomic inline on its baseline and
+/// "ab": the atomic inline's top is the line's, the box's baseline 40 down, the line 45 high. A box aligned to the
+/// bottom that holds an atomic inline hanging 40 below its baseline: that one's bottom is the line's, 53 high.
+#[test]
+fn a_top_or_bottom_aligned_box_s_subtree_is_aligned() {
+    let mut tree = Tree::new();
+    let boxed = tree.aligned(0, Node::Inline, VerticalAlign::Top);
+    tree.fonts[boxed as usize] = true;
+    let tall = tree.add(boxed, Node::Atomic(20.0, 40.0, 40.0));
+    let ab = tree.add(boxed, Node::Text("ab", STYLE));
+    let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+    assert_eq!(lines.height, 45.0);
+    assert_eq!(collect.atomics, [(tall, 0.0, 0.0)]);
+    assert_eq!(collect.words, [word(ab, "ab", 20.0, 40.0)]);
+    assert_eq!(collect.edges, [(boxed, true, 0.0, 40.0), (boxed, false, 36.0, 40.0)]);
+
+    let mut tree = Tree::new();
+    let boxed = tree.aligned(0, Node::Inline, VerticalAlign::Bottom);
+    tree.fonts[boxed as usize] = true;
+    let low = tree.add(boxed, Node::Atomic(20.0, 40.0, 0.0));
+    let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+    assert_eq!(lines.height, 53.0);
+    assert_eq!(collect.atomics, [(low, 0.0, 13.0)]);
+}
+
 /// An inline box's `vertical-align` moves what it holds: a superscript box's text sits 16 / 3 in 64ths, truncated, and
 /// 1 above the line's baseline, its edges with it; text after the box is back on the baseline.
 #[test]
@@ -953,6 +987,20 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
     }
 }
 
+/// Text under a right-to-left override kerns in the order it is drawn (Edge 158, WPT CSS2
+/// `inline-formatting-context-023`: "txeT relliF" is narrower by Times New Roman's "T, e" pair): "AP" is drawn "PA" and
+/// kerns as it, 14.5 wide; "PA" is drawn "AP", which no pair kerns, 16 wide.
+#[test]
+fn text_under_a_right_to_left_override_kerns_as_it_is_drawn() {
+    for (text, width) in [("AP", 14.5), ("PA", 16.0)] {
+        let mut tree = Tree::new();
+        let span = tree.add(0, Node::Overridden);
+        tree.add(span, Node::Kerned(text));
+        let (lines, _) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!(lines.widest, width, "{text}");
+    }
+}
+
 /// A run's collapsed space carries the font's kerning with the characters around it.
 #[test]
 fn a_run_kerns_across_its_spaces() {
@@ -1094,6 +1142,39 @@ fn a_trailing_space_kerns_with_the_last_character() {
     let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     assert_eq!(collect.atomics[0].0, atomic);
     assert_eq!(collect.atomics[0].1, 8.0 - 0.25 + 4.0);
+}
+
+/// A text's last word kerns with the collapsible space the next text starts with, when that text goes on right after
+/// it in the same font, the kerning in the word's advance (Edge 158, WPT CSS2 `line-height-125`: the L of
+/// `<span>FAIL</span> <span>` is narrower by Times New Roman's "L, space" pair): a span with "a" ends at 8 - 0.25
+/// before " A" or before a text of one space; another font keeps them apart.
+#[test]
+fn a_last_word_kerns_with_the_next_text_s_leading_space() {
+    let mut tree = Tree::new();
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Kerned("a"));
+    let a = tree.add(0, Node::Kerned(" A"));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.edges[1], (span, false, 7.75, 13.0));
+    // The space a text starts with carries no kerning with its first word.
+    assert_eq!(collect.words[1], word(a, "A", 7.75 + 4.0, 13.0));
+    // A text of one space, then a span.
+    let mut tree = Tree::new();
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Kerned("a"));
+    tree.add(0, Node::Kerned(" "));
+    let next = tree.add(0, Node::Inline);
+    let a = tree.add(next, Node::Kerned("A"));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.edges[1], (span, false, 7.75, 13.0));
+    assert_eq!(collect.words[1], word(a, "A", 7.75 + 4.0 - 0.5, 13.0));
+    // The space in another font.
+    let mut tree = Tree::new();
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Kerned("a"));
+    tree.add(0, Node::Text(" b", STYLE));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.edges[1], (span, false, 8.0, 13.0));
 }
 
 /// The collapsible space at a text's end kerns with the next text's first character too, when that text goes on right
