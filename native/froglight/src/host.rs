@@ -38,6 +38,8 @@ pub struct EngineHost<'a> {
     pub keep_fonts: bool,
     /// The faces loaded that the last frames did not draw, since when (`fonts_in_use`).
     unused_since: HashMap<(String, u32), std::time::Instant>,
+    /// The faces the engine did not load, each said once (`font`).
+    not_loaded: std::collections::HashSet<String>,
 }
 
 impl<'a> EngineHost<'a> {
@@ -57,6 +59,7 @@ impl<'a> EngineHost<'a> {
             webviews: None,
             keep_fonts: false,
             unused_since: HashMap::new(),
+            not_loaded: std::collections::HashSet::new(),
         }
     }
 
@@ -78,14 +81,21 @@ impl<'a> EngineHost<'a> {
         if let Some(&h) = self.fonts.get(&key) {
             return h;
         }
-        let name = c(file);
-        // SAFETY: the engine is loaded and the window's context is current.
-        let handle = unsafe {
-            match self.e.optional.font_load_px {
-                Some(load_px) if physical != physical.floor() => load_px(name.as_ptr(), physical, self.window),
-                _ => (self.e.font_load)(name.as_ptr(), (physical.round_ties_even() as i32).max(1), self.window),
+        let (e, window) = (self.e, self.window);
+        let handle = load_face(file, |name| {
+            let name = c(name);
+            // SAFETY: the engine is loaded and the window's context is current.
+            unsafe {
+                match e.optional.font_load_px {
+                    Some(load_px) if physical != physical.floor() => load_px(name.as_ptr(), physical, window),
+                    _ => (e.font_load)(name.as_ptr(), (physical.round_ties_even() as i32).max(1), window),
+                }
             }
-        };
+        });
+        // Said once a face: its text is not drawn (its room is kept: the page was measured from the file).
+        if let Some(said) = said_once(handle, file, &mut self.not_loaded) {
+            eprintln!("froglight: {said}");
+        }
         if handle >= 0 && physical <= PRECACHE_ASCII_UP_TO {
             // FrogUI's CacheCommonCharacters: ASCII rasterized up front, only at a text size (UIFontCache.Get): a
             // heading's face at 210 px would rasterize 95 glyphs, two atlas pages, for the three letters it draws.
@@ -167,6 +177,49 @@ impl<'a> EngineHost<'a> {
         unsafe {
             (self.e.texture_create_from_pixels)(rgba.as_ptr(), width as i32, height as i32, 0, GL_RGBA, LINEAR, self.window)
         }
+    }
+}
+
+/// The file and the index of a collection's face named "file#index", as the compilers name one
+/// (C:\Windows\Fonts\cambria.ttc#0 is Cambria, #1 Cambria Math) and as `truetype::split_face` and the engine's
+/// `faceFile` (FrogEngine-CPP engine_font.cpp) read it: one to four digits after the last '#'. None for a file, whole.
+fn collection_face(face: &str) -> Option<(&str, usize)> {
+    let (file, index) = lilyframe_host::truetype::split_face(face);
+    (file.len() < face.len()).then(|| (&face[..file.len()], index))
+}
+
+/// Loads a face as it is named, through `load` (the engine's font_load or font_load_px: a handle, negative when
+/// nothing was loaded). A collection's first face the engine refuses under its name, "file#0", is asked for again by
+/// its file alone. An engine built before faces of collections (FrogEngine-CPP before f276ccd, 2026-11-24) takes the
+/// name whole for a file's, which is not there, and drew none of the text in Cambria, MS Gothic, SimSun, Microsoft
+/// YaHei or Yu Gothic; given the file, it opens it at face 0 (FreeType: FT_New_Face(file, 0, …), where sfnt_init_face
+/// seeks to ttc_header.offsets[0], freetype/src/sfnt/sfobjs.c; DirectWrite: CreateFontFace(…, 0, …)), the face that
+/// was named. A later face ("file#1") is never the file's first one: it stays not loaded, and `font` says so.
+fn load_face(face: &str, mut load: impl FnMut(&str) -> i32) -> i32 {
+    let handle = load(face);
+    match collection_face(face) {
+        Some((file, 0)) if handle < 0 => load(file),
+        _ => handle,
+    }
+}
+
+/// What is said on stderr of a face loaded or not (`handle`), once a name: the message the first time the engine refuses
+/// a face, None after (another size of the same face, another frame), None for a face loaded and for no face. `said`
+/// keeps the names already said (one entry a distinct name the page gives). The audit of cambria-collection's B1: the
+/// "once" had no test.
+fn said_once(handle: i32, face: &str, said: &mut std::collections::HashSet<String>) -> Option<String> {
+    (handle < 0 && !face.is_empty() && said.insert(face.to_owned())).then(|| not_loaded(face))
+}
+
+/// What is said of a face the engine did not load, its name made printable (`files::printable`: a line break or a
+/// terminal's escape in a name the page gave does not forge a line, B2).
+fn not_loaded(face: &str) -> String {
+    let face = &lilyframe_host::files::printable(face);
+    match collection_face(face) {
+        Some((_, index)) if index > 0 => format!(
+            "the engine does not load the font {face}: its text is not drawn (face {index} of a collection: an engine that reads \"file#index\", FrogEngine-CPP f276ccd on, is needed; FROG_ENGINE names the engine to load)"
+        ),
+        _ => format!("the engine does not load the font {face}: its text is not drawn"),
     }
 }
 
@@ -277,6 +330,18 @@ impl Host for EngineHost<'_> {
         let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3);
         let g = if quarter == 0 { self.glyph(font_file, size, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }?;
         Some((g, whole + g.bearing_x))
+    }
+
+    fn round_shapes(&self) -> bool {
+        // The engine's UI shader draws a rectangle with corners of their own (mode 11: engine_ui_shader_modes 12 or more);
+        // FROG_UI_ROUND_SHAPES=0 keeps the decomposition.
+        std::env::var("FROG_UI_ROUND_SHAPES").as_deref() != Ok("0")
+            && self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 12)
+    }
+
+    fn cut_shapes(&self) -> bool {
+        // A fill less an ellipse, a texture through it or not (mode 12: engine_ui_shader_modes 13 or more).
+        self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 13)
     }
 
     fn blurs_layers(&self) -> bool {
@@ -451,5 +516,212 @@ mod open_checked_tests {
         assert_eq!(given.len(), 1, "{given:?}");
         assert!(given[0].ends_with("clip.mp4"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// A collection's faces ("file#index") with an engine that knows none (FrogEngine-CPP before f276ccd: the engine
+/// FrogLight found by default drew no text in regular Cambria, cambria.ttc#0) and with one that does.
+#[cfg(test)]
+mod collection_face_tests {
+    use std::collections::HashMap;
+
+    use lilyframe_host::draw::{DrawList, ItemKind, Rect};
+    use lilyframe_host::scrollbar::Textures;
+    use lilyframe_host::view::{Glyph, Host, ImageTexture};
+
+    use super::{collection_face, load_face, not_loaded};
+
+    /// font_load before f276ccd: the name whole is a file's (FT_New_Face(name, 0, …)); what it was asked is kept.
+    fn load_as_a_file(asked: &mut Vec<String>, name: &str) -> i32 {
+        asked.push(name.to_owned());
+        if std::path::Path::new(name).is_file() { asked.len() as i32 } else { -1 }
+    }
+
+    /// font_load from f276ccd on: "file#index" is that face of the file (any index: these files are no fonts).
+    fn load_as_a_face(asked: &mut Vec<String>, name: &str) -> i32 {
+        asked.push(name.to_owned());
+        let file = collection_face(name).map_or(name, |(file, _)| file);
+        if std::path::Path::new(file).is_file() { asked.len() as i32 } else { -1 }
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("froglight-collection-face-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_name_is_a_collections_face_as_the_engine_reads_it() {
+        assert_eq!(collection_face(r"C:\Windows\Fonts\cambria.ttc#0"), Some((r"C:\Windows\Fonts\cambria.ttc", 0)));
+        assert_eq!(collection_face("/fonts/msgothic.ttc#2"), Some(("/fonts/msgothic.ttc", 2)));
+        assert_eq!(collection_face("a.ttc#0000"), Some(("a.ttc", 0)));
+        assert_eq!(collection_face("a.ttc#0012"), Some(("a.ttc", 12)));
+        // Not an index: a plain file, a '#' in a folder's name, no digit, five digits, a sign.
+        for file in ["a.ttf", "C#/a.ttf", "a.ttc#", "a.ttc#00000", "a.ttc#+1", "a.ttc#1x", ""] {
+            assert_eq!(collection_face(file), None, "{file}");
+        }
+        // The last '#' is the index's.
+        assert_eq!(collection_face("C#/a.ttc#1"), Some(("C#/a.ttc", 1)));
+    }
+
+    #[test]
+    fn a_collections_first_face_is_loaded_by_its_file_when_its_name_is_refused() {
+        let dir = folder("first");
+        let file = dir.join("faces.ttc").to_string_lossy().into_owned();
+        std::fs::write(&file, b"ttcf").unwrap();
+        let mut asked = Vec::new();
+        // Its first face: by its name, then by its file.
+        assert!(load_face(&format!("{file}#0"), |name| load_as_a_file(&mut asked, name)) >= 0);
+        assert_eq!(asked, [format!("{file}#0"), file.clone()]);
+        // A later face is not the file's first one: asked for once, not loaded.
+        for later in ["#1", "#2", "#01", "#10"] {
+            asked.clear();
+            assert!(load_face(&format!("{file}{later}"), |name| load_as_a_file(&mut asked, name)) < 0, "{later}");
+            assert_eq!(asked, [format!("{file}{later}")]);
+        }
+        // A plain file, there or not: asked for once.
+        asked.clear();
+        assert!(load_face(&file, |name| load_as_a_file(&mut asked, name)) >= 0);
+        let missing = dir.join("missing.ttf").to_string_lossy().into_owned();
+        assert!(load_face(&missing, |name| load_as_a_file(&mut asked, name)) < 0);
+        assert_eq!(asked, [file.clone(), missing]);
+        // A first face whose file is not there: both asked, not loaded.
+        asked.clear();
+        let gone = dir.join("gone.ttc").to_string_lossy().into_owned();
+        assert!(load_face(&format!("{gone}#0"), |name| load_as_a_file(&mut asked, name)) < 0);
+        assert_eq!(asked, [format!("{gone}#0"), gone]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_engine_that_reads_face_indices_is_asked_for_the_face_as_named() {
+        let dir = folder("named");
+        let file = dir.join("faces.ttc").to_string_lossy().into_owned();
+        std::fs::write(&file, b"ttcf").unwrap();
+        for face in ["#0", "#1", ""] {
+            let mut asked = Vec::new();
+            assert!(load_face(&format!("{file}{face}"), |name| load_as_a_face(&mut asked, name)) >= 0, "{face}");
+            assert_eq!(asked, [format!("{file}{face}")], "the index reaches the engine");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_face_not_loaded_is_said_with_what_it_needs() {
+        assert!(not_loaded("a.ttc#1").contains("FROG_ENGINE"));
+        assert!(not_loaded("a.ttc#1").contains("a.ttc#1"));
+        // The first face and a plain file were asked for by their file: no newer engine would load them.
+        assert!(!not_loaded("a.ttc#0").contains("FROG_ENGINE"));
+        assert!(!not_loaded("a.ttf").contains("FROG_ENGINE"));
+        // A name the page gave forges no line on stderr (B2 of the audit of cambria-collection).
+        let forged = not_loaded("a.ttc#1\n\u{1b}[2Jfroglight: forged line");
+        assert!(!forged.chars().any(char::is_control), "{forged:?}");
+    }
+
+    /// B1 of the audit of cambria-collection: a face the engine refuses is said once, whatever the sizes and frames
+    /// that ask for it again; each distinct name once; nothing for a face loaded or for no face.
+    #[test]
+    fn a_face_refused_is_said_once_a_name() {
+        let mut said = std::collections::HashSet::new();
+        assert!(super::said_once(-1, "a.ttc#1", &mut said).is_some());
+        for _ in 0..10 {
+            assert_eq!(super::said_once(-1, "a.ttc#1", &mut said), None, "said again");
+        }
+        let distinct = (0..1000).filter(|k| super::said_once(-1, &format!("f{k}.ttf"), &mut said).is_some()).count();
+        assert_eq!(distinct, 1000);
+        assert_eq!(said.len(), 1001);
+        assert_eq!(super::said_once(3, "loaded.ttf", &mut said), None);
+        assert_eq!(super::said_once(-1, "", &mut said), None);
+        assert!(!said.contains("loaded.ttf") && !said.contains(""));
+    }
+
+    /// A host as EngineHost is over an engine that knows no face of a collection: each face is loaded as
+    /// `EngineHost::font` loads it (load_face) by an engine to which a name is a file's, and a face that loaded has
+    /// its glyphs.
+    #[derive(Default)]
+    struct OldEngineHost {
+        faces: HashMap<String, i32>,
+        asked: Vec<String>,
+        drawn: Vec<(String, char)>,
+    }
+
+    impl Textures for OldEngineHost {
+        fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+            make();
+            1
+        }
+    }
+
+    impl Host for OldEngineHost {
+        fn glyph(&mut self, font_file: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+            let handle = match self.faces.get(font_file) {
+                Some(&handle) => handle,
+                None => {
+                    let asked = &mut self.asked;
+                    let handle = load_face(font_file, |name| load_as_a_file(asked, name));
+                    self.faces.insert(font_file.to_owned(), handle);
+                    handle
+                }
+            };
+            if handle < 0 || codepoint == ' ' as u32 {
+                return None;
+            }
+            self.drawn.push((font_file.to_owned(), char::from_u32(codepoint).unwrap_or('?')));
+            Some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+        }
+        fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+            None
+        }
+        fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+            None
+        }
+        fn has_image(&self, _: &str) -> bool {
+            false
+        }
+        fn is_svg(&self, _: &str) -> bool {
+            false
+        }
+        fn clipboard_set(&mut self, _: &str) {}
+        fn clipboard_get(&mut self) -> Option<String> {
+            None
+        }
+    }
+
+    /// The page that showed it (`froglight --site`): its first line is in regular Cambria, which the compiler names
+    /// cambria.ttc#0; Georgia and bold Cambria (cambriab.ttf) are plain files. Skipped where Cambria is not a
+    /// collection's face (no cambria.ttc: elsewhere than Windows).
+    #[test]
+    fn regular_cambria_is_drawn_by_an_engine_that_knows_no_face_of_a_collection() {
+        const PAGE: &str = "<body style=\"font:15px Cambria,serif\"><p>Plain Cambria</p><p style=\"font-family:Georgia\">Georgia</p><p style=\"font-weight:700\">Bold Cambria</p>";
+        let dir = folder("cambria");
+        std::fs::write(dir.join("index.html"), PAGE).unwrap();
+        let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 150.0, None).unwrap();
+        let mut host = OldEngineHost::default();
+        let mut list = DrawList::new();
+        opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 150.0), 1.0).expect("a frame");
+        std::fs::remove_dir_all(&dir).ok();
+        let Some(cambria) = host.faces.keys().find(|f| f.to_lowercase().ends_with("cambria.ttc#0")).cloned() else {
+            eprintln!("skipped: regular Cambria is not a collection's face here ({:?})", host.faces.keys().collect::<Vec<_>>());
+            return;
+        };
+        // Asked for by its name, then by its file, and loaded.
+        let file = cambria[..cambria.len() - 2].to_owned();
+        assert!(host.asked.windows(2).any(|w| w[0] == cambria && w[1] == file), "{:?}", host.asked);
+        assert!(host.faces[&cambria] >= 0, "regular Cambria loaded");
+        let mut letters: Vec<char> = host.drawn.iter().filter(|(f, _)| *f == cambria).map(|(_, c)| *c).collect();
+        letters.sort();
+        letters.dedup();
+        assert_eq!(letters.iter().collect::<String>(), "CPabilmnr", "the first line's letters, from regular Cambria");
+        // Three lines of glyphs, the first one's twelve letters among them (the fake glyphs of a line share a top).
+        let mut lines: Vec<(i32, usize)> = Vec::new();
+        for item in list.items.iter().filter(|i| i.kind == ItemKind::Glyph) {
+            let top = item.rect.y.round() as i32;
+            match lines.iter_mut().find(|(y, _)| *y == top) {
+                Some(line) => line.1 += 1,
+                None => lines.push((top, 1)),
+            }
+        }
+        lines.sort();
+        assert_eq!(lines.iter().map(|l| l.1).collect::<Vec<_>>(), [12, 7, 11], "Plain Cambria, Georgia, Bold Cambria: {lines:?}");
     }
 }

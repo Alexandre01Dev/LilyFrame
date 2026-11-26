@@ -45,6 +45,10 @@ pub const LFH_FRAME_LAYERS: u32 = 1;
 pub const LFH_FRAME_BACKDROPS: u32 = 2;
 /// A layer blends with what is under it (CSS mix-blend-mode): the same.
 pub const LFH_FRAME_BLENDS: u32 = 4;
+/// H4.4, `lfh_frame.flags` only: the view is settling (a scroll easing, a drag, a raster being made on a worker, a
+/// frame's page loading), what a capture waits for before it takes its picture (as FrogLight's --capture does), its
+/// transitions and animations aside (a virtual clock has them where they are).
+pub const LFH_FRAME_SETTLING: u32 = 8;
 
 /// What a frame's list holds besides its items and clips (`lfh_frame_info`, 16 bytes).
 #[repr(C)]
@@ -114,6 +118,28 @@ pub struct LfhGlyph {
     pub uv: Rect,
 }
 
+/// H4.4: a glyph's variant as the host rasterized it (`lfh_glyph_variant`, 40 bytes): the glyph, in logical pixels,
+/// and its face's flags (`LFH_GLYPH_*`).
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct LfhGlyphVariant {
+    pub glyph: LfhGlyph,
+    pub flags: u32,
+}
+
+/// `lfh_glyph_variant.flags`: the glyph's texture is a colour page (an emoji's), drawn as an image at the text's alpha.
+pub const LFH_GLYPH_COLOR: u32 = 1;
+/// The face places its glyphs at quarter-pixel pens (Skia's rounding: the pen plus an eighth, its quarter the variant).
+pub const LFH_GLYPH_QUARTER_PENS: u32 = 2;
+/// The face's text is drawn corrected (Edge's gamma): turned text rasterized at twice its size, grayscale variants.
+pub const LFH_GLYPH_CORRECTED: u32 = 4;
+/// `glyph_variant`'s variant: 0 to 3 the pen's quarter, plus this for the grayscale glyph (a filtered layer's text, a
+/// background-clip: text mask).
+pub const LFH_VARIANT_GRAYSCALE: u32 = 4;
+/// `lfh_host.flags`: the host's renderer blurs a layer's picture (a blurred text shadow is then cast from the text's
+/// silhouette; without it only the sharp shadows are drawn).
+pub const LFH_HOST_BLURS_LAYERS: u32 = 1;
+
 /// ABI 3: a picture the host made (`lfh_image`, 12 bytes): an iframe it shows itself.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -137,7 +163,7 @@ pub struct LfhPointer {
 }
 
 /// The slots reserved in `lfh_host` (media: H4.2's video, in audit; then what comes next): NULL.
-pub const LFH_HOST_RESERVED: usize = 8;
+pub const LFH_HOST_RESERVED: usize = 7;
 
 /// The host's engine calls (`lfh_host`, 136 bytes). Strings are NUL-terminated UTF-8, valid for the call. A callback may
 /// call this library again for another view; for the same view it gets `LFH_BUSY`.
@@ -145,7 +171,8 @@ pub const LFH_HOST_RESERVED: usize = 8;
 pub struct LfhHost {
     /// ABI 3: `sizeof(lfh_host)`.
     pub size: u32,
-    pub reserved0: u32,
+    /// H4.4: `LFH_HOST_*` (0 before; bits this library does not know are ignored).
+    pub flags: u32,
     pub context: *mut c_void,
     /// A glyph of a font file at a pixel size: 1 with `out` written, 0 when the font has none.
     pub glyph: Option<unsafe extern "C" fn(*mut c_void, *const c_char, i32, u32, *mut LfhGlyph) -> i32>,
@@ -162,6 +189,11 @@ pub struct LfhHost {
     pub frame_texture: Option<unsafe extern "C" fn(*mut c_void, u32, *const Rect, f32, *mut LfhImage) -> i32>,
     /// ABI 3: the pointer over such an iframe: 1 when the host's iframe took it.
     pub frame_pointer: Option<unsafe extern "C" fn(*mut c_void, u32, *const LfhPointer) -> i32>,
+    /// H4.4: a glyph of a font file at the page's size (fractional: 13.333, an h3's 18.72), in a variant (its pen's
+    /// quarter, 0 to 3, plus `LFH_VARIANT_GRAYSCALE`): 1 with `out` written, 0 when the face has none. Asked once a
+    /// glyph and variant. Given, it is used instead of `glyph` (whole sizes), and the glyphs are placed as the face's
+    /// flags say: at a quarter-pixel pen, or on the device's pixels at the frame's scale.
+    pub glyph_variant: Option<unsafe extern "C" fn(*mut c_void, *const c_char, f32, u32, u32, *mut LfhGlyphVariant) -> i32>,
     /// NULL.
     pub reserved: [*mut c_void; LFH_HOST_RESERVED],
 }
@@ -171,7 +203,7 @@ impl LfhHost {
     pub const fn new() -> LfhHost {
         LfhHost {
             size: size_of::<LfhHost>() as u32,
-            reserved0: 0,
+            flags: 0,
             context: std::ptr::null_mut(),
             glyph: None,
             texture: None,
@@ -180,6 +212,7 @@ impl LfhHost {
             texture_is_color: None,
             frame_texture: None,
             frame_pointer: None,
+            glyph_variant: None,
             reserved: [std::ptr::null_mut(); LFH_HOST_RESERVED],
         }
     }
@@ -324,6 +357,145 @@ pub struct LfhWindowState {
     pub screen: [f32; 6],
 }
 
+/// H4.4: a frame in one call (`lfh_frame`, 104 bytes): the host sets `size`, the library writes the rest. The tables
+/// are valid until the view's next frame; `picture` changes only when the list does (a host keeps what it submitted
+/// for an unchanged picture).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LfhFrame {
+    /// `sizeof(lfh_frame)`, set by the host.
+    pub size: u32,
+    /// The frame's: `LFH_OK`, or `LFH_CORE_FAILED` (the core refused the page as it lays it out).
+    pub status: u32,
+    /// `LFH_FRAME_*`.
+    pub flags: u32,
+    /// The pointer's look (as `lfh_view_cursor`).
+    pub cursor: u32,
+    pub items: *const Item,
+    pub clips: *const Rect,
+    pub matrices: *const [f32; 6],
+    pub filters: *const LfhFilter,
+    pub filter_ops: *const LfhFilterOp,
+    pub item_count: u32,
+    pub clip_count: u32,
+    pub matrix_count: u32,
+    pub filter_count: u32,
+    pub filter_op_count: u32,
+    /// 1 while something moves on its own (draw again).
+    pub animating: u32,
+    /// Seconds until the next frame wanted, < 0 for none (as `lfh_view_animating`).
+    pub wake: f64,
+    pub scroll_y: f32,
+    pub reserved0: u32,
+    /// The picture's number: the same as the last frame's when the list, its clips, matrices and filters are.
+    pub picture: u64,
+}
+
+impl Default for LfhFrame {
+    fn default() -> Self {
+        LfhFrame {
+            size: size_of::<LfhFrame>() as u32,
+            status: 0,
+            flags: 0,
+            cursor: 0,
+            items: std::ptr::null(),
+            clips: std::ptr::null(),
+            matrices: std::ptr::null(),
+            filters: std::ptr::null(),
+            filter_ops: std::ptr::null(),
+            item_count: 0,
+            clip_count: 0,
+            matrix_count: 0,
+            filter_count: 0,
+            filter_op_count: 0,
+            animating: 0,
+            wake: -1.0,
+            scroll_y: 0.0,
+            reserved0: 0,
+            picture: 0,
+        }
+    }
+}
+
+/// `lfh_event.kind`: the pointer (`code` its kind as `lfh_view_pointer`'s, `action` its button, `x`, `y`, `notches`).
+pub const LFH_EVENT_POINTER: u32 = 1;
+/// A key (`code` GLFW's key, `action` 0 release / 1 press / 2 repeat, `typed` the character it types or 0).
+pub const LFH_EVENT_KEY: u32 = 2;
+/// A character typed (`code` its code point).
+pub const LFH_EVENT_TEXT: u32 = 3;
+/// The most events a batch takes.
+pub const LFH_MAX_EVENTS: u32 = 4096;
+
+/// H4.4: one input event of a batch (`lfh_event`, 32 bytes).
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LfhEvent {
+    pub kind: u32,
+    pub code: u32,
+    pub action: u32,
+    /// GLFW's modifier bits.
+    pub mods: u32,
+    pub x: f32,
+    pub y: f32,
+    pub notches: f32,
+    pub typed: u32,
+}
+
+/// An event checked, before any of its batch is given (a batch with one bad event is refused whole).
+enum Input {
+    Pointer(Pointer, i32),
+    Key(i32, i32, i32, Option<char>),
+    Text(u32),
+}
+
+fn checked(e: &LfhEvent) -> Option<Input> {
+    let mods = (e.mods & 0x3F) as i32;
+    match e.kind {
+        LFH_EVENT_POINTER => {
+            let kind = pointer_kind(e.code)?;
+            if !(e.x.is_finite() && e.y.is_finite() && e.notches.is_finite()) || e.action > 7 {
+                return None;
+            }
+            Some(Input::Pointer(Pointer { kind, x: e.x, y: e.y, button: e.action, notches: e.notches, shift: mods & crate::keys::MOD_SHIFT != 0 }, mods))
+        }
+        LFH_EVENT_KEY => {
+            if e.action > 2 || e.code > i32::MAX as u32 {
+                return None;
+            }
+            let typed = if e.typed == 0 { None } else { char::from_u32(e.typed).filter(|c| !c.is_control()) };
+            Some(Input::Key(e.code as i32, e.action as i32, mods, typed))
+        }
+        LFH_EVENT_TEXT => char::from_u32(e.code).map(|_| Input::Text(e.code)),
+        _ => None,
+    }
+}
+
+/// A table's bytes into the picture's number: four lanes of 8 bytes, each multiplied and rotated (no lane waits on
+/// another), folded at the end, the bytes past them one by one. The same picture the same number, as FNV-1a byte by byte
+/// gave it, in a tenth of its time (H4.7: 32 KB of a HUD's tables took 30 us that way).
+fn mix(hash: u64, bytes: &[u8]) -> u64 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut lanes = [hash, hash ^ K, hash.rotate_left(17), hash.rotate_left(41) ^ 0x2545_F491_4F6C_DD1D];
+    let mut chunks = bytes.chunks_exact(32);
+    for chunk in &mut chunks {
+        for (i, lane) in lanes.iter_mut().enumerate() {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(&chunk[i * 8..i * 8 + 8]);
+            *lane = (*lane ^ u64::from_le_bytes(word)).wrapping_mul(K).rotate_left(29);
+        }
+    }
+    let mut h = lanes[0] ^ lanes[1].rotate_left(7) ^ lanes[2].rotate_left(19) ^ lanes[3].rotate_left(43);
+    for &b in chunks.remainder() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    (h ^ bytes.len() as u64).wrapping_mul(K)
+}
+
+fn bytes_of<T: Copy>(items: &[T]) -> &[u8] {
+    // SAFETY: plain repr(C) data (items, rects, matrices, filters), read as its bytes.
+    unsafe { std::slice::from_raw_parts(items.as_ptr().cast::<u8>(), std::mem::size_of_val(items)) }
+}
+
 /// What a view holds.
 struct Inner {
     view: View,
@@ -333,6 +505,12 @@ struct Inner {
     filters: Vec<LfhFilter>,
     filter_ops: Vec<LfhFilterOp>,
     viewport: (f64, f64),
+    /// The host's glyphs by face file, then (whole pixel size, code point): asked of the host once each.
+    glyphs: GlyphCache,
+    /// The device pixels a logical pixel of the last frame.
+    scale: f32,
+    /// The textures the host made for the view, by key.
+    textures: std::collections::HashMap<String, u32>,
     /// A site's page: its scripts' session and its folder.
     live: Option<LiveScripts>,
     root: Option<String>,
@@ -365,6 +543,9 @@ impl Inner {
             filters: Vec::new(),
             filter_ops: Vec::new(),
             viewport,
+            glyphs: GlyphCache::default(),
+            scale: 1.0,
+            textures: std::collections::HashMap::new(),
             live: None,
             root: None,
             capabilities_refused: false,
@@ -400,6 +581,101 @@ impl Inner {
             matrix_count: l.matrices.len() as u32,
             filter_count: self.filters.len() as u32,
             filter_op_count: self.filter_ops.len() as u32,
+        }
+    }
+
+    /// One input event, given as `lfh_view_pointer`, `lfh_view_key` and `lfh_view_text` give theirs; true for a key the
+    /// page's scripts took.
+    fn input(&mut self, host: &LfhHost, input: Input) -> bool {
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale, textures: &mut self.textures };
+        let took = match input {
+            Input::Pointer(p, mods) => {
+                match self.live.as_mut() {
+                    Some(live) => live.pointer(&mut self.view, &mut bridge, p, mods),
+                    None => {
+                        self.view.pointer(&mut bridge, p);
+                    }
+                }
+                false
+            }
+            Input::Key(key, action, mods, typed) => match self.live.as_mut() {
+                Some(live) => live.key(&mut self.view, &mut bridge, key, action, mods, typed),
+                None => {
+                    self.view.key(&mut bridge, key, action, mods);
+                    false
+                }
+            },
+            Input::Text(cp) => {
+                match self.live.as_mut() {
+                    Some(live) => live.text(&mut self.view, &mut bridge, cp),
+                    None => self.view.text(&mut bridge, cp),
+                }
+                false
+            }
+        };
+        self.collect();
+        took
+    }
+
+    /// A frame in `bounds` at `scale`: the scripts' turn first, then the list made; its status.
+    fn draw(&mut self, host: &LfhHost, bounds: Rect, scale: f32) -> u32 {
+        if scale.is_finite() && scale > 0.0 {
+            self.scale = scale;
+        }
+        if let Some(live) = self.live.as_mut() {
+            live.before_frame(&mut self.view, (bounds.w as f64, bounds.h as f64));
+        }
+        self.collect();
+        self.list.clear();
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale, textures: &mut self.textures };
+        let status = match self.view.frame(&mut bridge, &mut self.list, bounds, scale) {
+            Ok(()) => LFH_OK,
+            Err(e) => {
+                eprintln!("lfh_view_frame: {e}");
+                LFH_CORE_FAILED
+            }
+        };
+        self.flatten_filters();
+        status
+    }
+
+    /// The last frame as `lfh_frame` gives it.
+    fn frame_out(&self, status: u32) -> LfhFrame {
+        let l = &self.list;
+        let info = self.frame_info();
+        let scripts = self.live.as_ref().and_then(LiveScripts::next_wake);
+        let at = match (self.view.wake_at(), scripts) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let mut picture = mix(0xCBF2_9CE4_8422_2325, bytes_of(&l.items));
+        picture = mix(picture, bytes_of(&l.clips));
+        picture = mix(picture, bytes_of(&l.matrices));
+        picture = mix(picture, bytes_of(&self.filters));
+        picture = mix(picture, bytes_of(&self.filter_ops));
+        LfhFrame {
+            size: size_of::<LfhFrame>() as u32,
+            status,
+            flags: info.flags | if self.view.settling() { LFH_FRAME_SETTLING } else { 0 },
+            cursor: match self.view.cursor {
+                CursorShape::Default => 0,
+                CursorShape::Keyword(k) => k as u32 + 1,
+            },
+            items: l.items.as_ptr(),
+            clips: l.clips.as_ptr(),
+            matrices: l.matrices.as_ptr(),
+            filters: self.filters.as_ptr(),
+            filter_ops: self.filter_ops.as_ptr(),
+            item_count: l.items.len() as u32,
+            clip_count: l.clips.len() as u32,
+            matrix_count: l.matrices.len() as u32,
+            filter_count: self.filters.len() as u32,
+            filter_op_count: self.filter_ops.len() as u32,
+            animating: (self.view.animating() || self.live.as_ref().is_some_and(LiveScripts::io_pending)) as u32,
+            wake: at.map(|t| t.saturating_duration_since(std::time::Instant::now()).as_secs_f64()).unwrap_or(-1.0),
+            scroll_y: self.view.scroll_y(),
+            reserved0: 0,
+            picture: picture.max(1),
         }
     }
 
@@ -584,40 +860,182 @@ unsafe fn host_table<'a>(host: *const LfhHost) -> Option<&'a LfhHost> {
     host.reserved.iter().all(|p| p.is_null()).then_some(host)
 }
 
+/// The host's glyphs a view keeps (a face's file, then its whole pixel size and code point; None: the face has none).
+#[derive(Default)]
+struct GlyphCache {
+    faces: std::collections::HashMap<String, std::collections::HashMap<(i32, u32), Option<Glyph>>>,
+    /// The host's variants (`glyph_variant`) by face file, then (the size's bits, code point, variant), with their flags.
+    variants: std::collections::HashMap<String, std::collections::HashMap<(u32, u32, u32), Option<(Glyph, u32)>>>,
+    /// Whether an atlas texture is a colour page, asked once a texture.
+    colors: std::collections::HashMap<u32, bool>,
+    count: usize,
+}
+
+/// The most glyphs a view keeps before it starts again (a page of every script and size).
+const MAX_GLYPHS: usize = 1 << 16;
+
 struct Bridge<'a> {
     host: &'a LfhHost,
     images: &'a mut ImageStore,
+    glyphs: &'a mut GlyphCache,
+    /// The device pixels a logical pixel of the last frame (where glyphs are snapped).
+    scale: f32,
+    /// The textures the host made, by key (`Textures::texture`).
+    textures: &'a mut std::collections::HashMap<String, u32>,
+}
+
+impl Bridge<'_> {
+    /// A glyph's variant from the host, asked once (`glyph_variant`), with its face's flags.
+    fn variant(&mut self, font_file: &str, size: f32, codepoint: u32, variant: u32) -> Option<(Glyph, u32)> {
+        let f = self.host.glyph_variant?;
+        let key = (size.to_bits(), codepoint, variant);
+        if let Some(known) = self.glyphs.variants.get(font_file).and_then(|face| face.get(&key)) {
+            return *known;
+        }
+        let file = CString::new(font_file).ok()?;
+        let mut out = LfhGlyphVariant::default();
+        // SAFETY: the host promised a valid callback when it gave one; the strings and output live through the call.
+        let found = unsafe { f(self.host.context, file.as_ptr(), size, codepoint, variant, &mut out) } != 0;
+        if self.glyphs.count >= MAX_GLYPHS {
+            *self.glyphs = GlyphCache::default();
+        }
+        let g = out.glyph;
+        let answer = found.then_some((
+            Glyph { texture: g.texture, width: g.width, height: g.height, bearing_x: g.bearing_x, bearing_y: g.bearing_y, uv: g.uv },
+            out.flags,
+        ));
+        if let Some((glyph, flags)) = answer
+            && glyph.texture != 0
+        {
+            self.glyphs.colors.insert(glyph.texture, flags & LFH_GLYPH_COLOR != 0);
+        }
+        self.glyphs.variants.entry(font_file.to_owned()).or_default().insert(key, answer);
+        self.glyphs.count += 1;
+        answer
+    }
+
+    /// Where a pen's glyph goes at a quarter-pixel pen: the pixel and the variant (the pen plus an eighth, its quarter).
+    fn quarter(pen_x: f32) -> (f32, u32) {
+        let shifted = pen_x + 0.125;
+        let whole = shifted.floor();
+        (whole, (((shifted - whole) * 4.0) as i32).clamp(0, 3) as u32)
+    }
+}
+
+impl Bridge<'_> {
+    fn upload(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        let Some(upload) = self.host.texture else { return 0 };
+        if rgba.len() < width as usize * height as usize * 4 {
+            return 0;
+        }
+        let name = CString::new(key.replace('\0', "")).unwrap_or_default();
+        // SAFETY: the host promised a valid callback; the buffers live through the call.
+        let texture = unsafe { upload(self.host.context, name.as_ptr(), width, height, rgba.as_ptr()) };
+        if texture != 0 {
+            self.textures.insert(key.to_owned(), texture);
+        }
+        texture
+    }
 }
 
 impl Textures for Bridge<'_> {
+    /// Made once a key (a key names its pixels: a shadow's, a gradient's at a size), as FrogLight's host keeps them; the
+    /// host's texture callback then keeps its texture under that key, a later upload under it replacing it.
     fn texture(&mut self, key: &str, width: u32, height: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
-        let Some(upload) = self.host.texture else { return 0 };
+        if let Some(&known) = self.textures.get(key) {
+            return known;
+        }
         let rgba = make();
-        let key = CString::new(key.replace('\0', "")).unwrap_or_default();
-        // SAFETY: the host promised a valid callback; the buffers live through the call.
-        unsafe { upload(self.host.context, key.as_ptr(), width, height, rgba.as_ptr()) }
+        self.upload(key, width, height, &rgba)
+    }
+
+    fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        self.textures.remove(key);
+        self.upload(key, width, height, rgba)
+    }
+
+    fn forget_texture(&mut self, key: &str) {
+        self.textures.remove(key);
     }
 }
 
 impl Host for Bridge<'_> {
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
+        if self.host.glyph_variant.is_some() {
+            return self.variant(font_file, size, codepoint, 0).map(|(g, _)| g);
+        }
         let f = self.host.glyph?;
-        let file = CString::new(font_file).ok()?;
-        let mut out = LfhGlyph::default();
         // The C ABI's glyph callback takes whole pixel sizes (lilyframe_host.h): the nearest one.
         let whole = (size.round_ties_even() as i32).max(1);
-        // SAFETY: as above.
-        if unsafe { f(self.host.context, file.as_ptr(), whole, codepoint, &mut out) } == 0 {
-            return None;
+        // Asked of the host once a glyph (H4.7: nothing asked, nothing allocated, at rest).
+        if let Some(known) = self.glyphs.faces.get(font_file).and_then(|face| face.get(&(whole, codepoint))) {
+            return *known;
         }
-        Some(Glyph {
+        let file = CString::new(font_file).ok()?;
+        let mut out = LfhGlyph::default();
+        // SAFETY: as above.
+        let found = unsafe { f(self.host.context, file.as_ptr(), whole, codepoint, &mut out) } != 0;
+        if self.glyphs.count >= MAX_GLYPHS {
+            *self.glyphs = GlyphCache::default();
+        }
+        let glyph = found.then_some(Glyph {
             texture: out.texture,
             width: out.width,
             height: out.height,
             bearing_x: out.bearing_x,
             bearing_y: out.bearing_y,
             uv: out.uv,
-        })
+        });
+        self.glyphs.faces.entry(font_file.to_owned()).or_default().insert((whole, codepoint), glyph);
+        self.glyphs.count += 1;
+        glyph
+    }
+
+    fn snap(&self, v: f32) -> f32 {
+        // On the device's pixels at the frame's scale (half a logical pixel at 2x), as the hosts' engines snap.
+        crate::draw::round(v * self.scale) / self.scale
+    }
+
+    fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
+        if self.host.glyph_variant.is_none() {
+            let g = self.glyph(font_file, size, codepoint)?;
+            return Some((g, self.snap(pen_x + g.bearing_x)));
+        }
+        // As FrogLight's EngineHost and the C# host's CachedFont.PlaceGlyph: at a quarter-pixel pen where the face says
+        // so, its quarter picking one of four rasterisations; on the device's pixels otherwise.
+        let (plain, flags) = self.variant(font_file, size, codepoint, 0)?;
+        if flags & LFH_GLYPH_QUARTER_PENS == 0 {
+            return Some((plain, self.snap(pen_x + plain.bearing_x)));
+        }
+        let (whole, quarter) = Self::quarter(pen_x);
+        let g = if quarter == 0 { plain } else { self.variant(font_file, size, codepoint, quarter)?.0 };
+        Some((g, whole + g.bearing_x))
+    }
+
+    fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, grayscale: bool) -> Option<(Glyph, f32)> {
+        if !grayscale || self.host.glyph_variant.is_none() {
+            return self.place_glyph(font_file, size, codepoint, pen_x);
+        }
+        // In grayscale (a filtered layer's text, a mask), as Edge draws it: a face drawn corrected has its grayscale
+        // glyphs; one not corrected is grayscale already.
+        let (_, flags) = self.variant(font_file, size, codepoint, 0)?;
+        if flags & LFH_GLYPH_CORRECTED == 0 {
+            return self.place_glyph(font_file, size, codepoint, pen_x);
+        }
+        let quarter_pens = flags & LFH_GLYPH_QUARTER_PENS != 0;
+        let (pixel, offset) = if quarter_pens { Self::quarter(pen_x) } else { (0.0, 0) };
+        let (g, _) = self.variant(font_file, size, codepoint, offset | LFH_VARIANT_GRAYSCALE)?;
+        Some((g, if quarter_pens { pixel + g.bearing_x } else { self.snap(pen_x + g.bearing_x) }))
+    }
+
+    fn text_corrected(&mut self, font_file: &str, size: f32) -> bool {
+        // The face's flags, as its glyphs bring them ('n' asked when none was yet).
+        self.host.glyph_variant.is_some()
+            && self.variant(font_file, size, 'n' as u32, 0).is_some_and(|(_, flags)| flags & LFH_GLYPH_CORRECTED != 0)
+    }
+
+    fn blurs_layers(&self) -> bool {
+        self.host.flags & LFH_HOST_BLURS_LAYERS != 0
     }
 
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
@@ -647,8 +1065,16 @@ impl Host for Bridge<'_> {
     }
 
     fn texture_is_color(&mut self, texture: u32) -> bool {
+        if texture == 0 {
+            return false;
+        }
+        if let Some(&known) = self.glyphs.colors.get(&texture) {
+            return known;
+        }
         // SAFETY: the host promised a valid callback when it gave one.
-        texture != 0 && self.host.texture_is_color.is_some_and(|f| unsafe { f(self.host.context, texture) } == 1)
+        let color = self.host.texture_is_color.is_some_and(|f| unsafe { f(self.host.context, texture) } == 1);
+        self.glyphs.colors.insert(texture, color);
+        color
     }
 
     fn clipboard_get(&mut self) -> Option<String> {
@@ -854,7 +1280,8 @@ pub unsafe extern "C" fn lfh_view_open(abi: u32, path: *const c_char, out: *mut 
         let Some(path) = (unsafe { text(path) }) else { return LFH_INVALID_ARGUMENT };
         catch_unwind(AssertUnwindSafe(|| match crate::open(std::path::Path::new(path), None) {
             Ok(opened) => {
-                // An SVG its bundle names by its address is read from the bundle's own folder only (no site is named).
+                // An SVG its bundle names by its address is read from the bundle's own folder only, until its host names its
+                // site (lfh_view_set_site).
                 let mut images = ImageStore::new(opened.images);
                 let folder = std::path::absolute(path).ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()));
                 images.set_root(folder.as_deref());
@@ -1115,26 +1542,186 @@ pub unsafe extern "C" fn lfh_view_frame(
             Err(status) => return status,
         };
         call.run(host, LFH_PANIC, |v| {
-            if let Some(live) = v.live.as_mut() {
-                live.before_frame(&mut v.view, (w as f64, h as f64));
-            }
-            v.collect();
-            v.list.clear();
-            let mut bridge = Bridge { host: table, images: &mut v.images };
-            let status = match v.view.frame(&mut bridge, &mut v.list, Rect::new(x, y, w, h), scale) {
-                Ok(()) => LFH_OK,
-                Err(e) => {
-                    eprintln!("lfh_view_frame: {e}");
-                    LFH_CORE_FAILED
-                }
-            };
-            v.flatten_filters();
+            let status = v.draw(table, Rect::new(x, y, w, h), scale);
             // SAFETY: as documented.
             unsafe {
                 item_count.write(v.list.items.len() as u32);
                 clip_count.write(v.list.clips.len() as u32);
             }
             status
+        })
+    })
+}
+
+/// H4.4: a frame in one call. Lays the page out in `x, y, w, h` at `scale` and draws it, as `lfh_view_frame`; `out`
+/// (its `size` set by the host) then holds the list and its tables, the cursor, whether it animates, when it wants its
+/// next frame, the scroll and the picture's number. Returns the call's status (the frame's own is `out.status`).
+///
+/// # Safety
+/// `view` and `host` must be valid; `out` writable, at least as large as its `size` says.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_render(view: *mut LfhView, host: *const LfhHost, x: f32, y: f32, w: f32, h: f32, scale: f32, out: *mut LfhFrame) -> u32 {
+    guard(LFH_PANIC, || {
+        if out.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented; the size first.
+        let size = unsafe { std::ptr::addr_of!((*out).size).read_unaligned() };
+        if (size as usize) < size_of::<LfhFrame>() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+        if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || w < 0.0 || h < 0.0 || scale <= 0.0 {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            let status = v.draw(table, Rect::new(x, y, w, h), scale);
+            // SAFETY: as documented.
+            unsafe { out.write(v.frame_out(status)) };
+            LFH_OK
+        })
+    })
+}
+
+/// H4.4: the glyphs the view keeps of the host's forgotten (the host's atlas changed: a font given back, a scale
+/// changed); they are asked again as they are drawn.
+///
+/// # Safety
+/// `view` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_forget_glyphs(view: *mut LfhView) -> u32 {
+    guard(LFH_PANIC, || {
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(std::ptr::null(), LFH_PANIC, |v| {
+            v.glyphs = GlyphCache::default();
+            LFH_OK
+        })
+    })
+}
+
+/// An absolute local folder by its form alone: a drive letter's on Windows (`C:\…` or `C:/…`, no other colon), `/`
+/// elsewhere; never a share or a device path (`\\host\…`, `//…`, `\\?\`, `\\.\`). Nothing on the disk is read to say so.
+fn local_folder(a: &str) -> bool {
+    let b = a.as_bytes();
+    if b.len() >= 2 && matches!(b[0], b'\\' | b'/') && matches!(b[1], b'\\' | b'/') {
+        return false;
+    }
+    if cfg!(windows) {
+        b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && !a[2..].contains(':')
+    } else {
+        a.starts_with('/')
+    }
+}
+
+/// H4.4: the site a bundle's view belongs to, named by its host (as FrogLight's --site): where its iframes find their
+/// pages, `folder` its root and `page` the page's path in it (its folder the iframes' relative addresses start from).
+/// Never inferred from the bundle (trust's C3: a bundle's own `site` is not taken). `folder` must be an absolute local
+/// folder that exists (no share, no device path); `page` a relative path in it.
+///
+/// # Safety
+/// `view` must be valid; `folder` and `page` NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_set_site(view: *mut LfhView, folder: *const c_char, page: *const c_char) -> u32 {
+    guard(LFH_PANIC, || {
+        // SAFETY: the caller's strings, valid for the call.
+        let (Some(folder), Some(page)) = (unsafe { text(folder) }, unsafe { text(page) }) else { return LFH_INVALID_ARGUMENT };
+        let page = page.split(['?', '#']).next().unwrap_or("");
+        let relative = !page.is_empty() && !std::path::Path::new(page).has_root() && !page.contains(':') && !page.split(['/', '\\']).any(|p| p == "..");
+        if !local_folder(folder) || !relative {
+            return LFH_INVALID_ARGUMENT;
+        }
+        let root = std::path::Path::new(folder);
+        if !root.is_dir() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // A page of the folder's, as lfh_view_open_site's is (`page_of_site`): inside it once its links and junctions are
+        // resolved, a page not there yet judged by its deepest folder that is.
+        if !crate::files::page_of_site(folder, page) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        let directory = root.join(page).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| folder.to_owned());
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(std::ptr::null(), LFH_PANIC, |v| {
+            v.view.frame_site = Some(crate::frames::FrameSite { root: folder.to_owned(), directory: directory.clone() });
+            // (And where the bundle's SVG images named by their address are read from.)
+            v.images.set_root(Some(folder));
+            LFH_OK
+        })
+    })
+}
+
+/// H4.4: the view's clock for its transitions and animations: `on` 1, a frame a 60th of a second whatever the
+/// machine's speed (a capture's or a test's, as FrogLight's --capture and the C# host's captures count it); 0, the real
+/// time (the default). Another value is refused.
+///
+/// # Safety
+/// `view` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_set_virtual_clock(view: *mut LfhView, on: u32) -> u32 {
+    guard(LFH_PANIC, || {
+        if on > 1 {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(std::ptr::null(), LFH_PANIC, |v| {
+            v.view.motion_virtual_clock = on == 1;
+            LFH_OK
+        })
+    })
+}
+
+/// H4.4: a batch of input in one call (`count` events, at most `LFH_MAX_EVENTS`), each given in order as
+/// `lfh_view_pointer`, `lfh_view_key` and `lfh_view_text` give theirs; `taken` (may be null; `count` bytes) set to
+/// 1 for each key the page's scripts took. A batch with an event that is not one is refused whole (none given).
+///
+/// # Safety
+/// `view` and `host` must be valid; `events` has `count` entries; `taken` null or `count` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_events(view: *mut LfhView, host: *const LfhHost, events: *const LfhEvent, count: u32, taken: *mut u8) -> u32 {
+    guard(LFH_PANIC, || {
+        if count > LFH_MAX_EVENTS || (count > 0 && events.is_null()) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+        // SAFETY: `count` entries, as documented (none when 0).
+        let batch = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(events, count as usize) } };
+        if !batch.iter().all(|e| checked(e).is_some()) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        call.run(host, LFH_PANIC, |v| {
+            for (i, e) in batch.iter().enumerate() {
+                let Some(input) = checked(e) else { continue };
+                let took = v.input(table, input);
+                if !taken.is_null() {
+                    // SAFETY: `count` writable bytes, as documented.
+                    unsafe { taken.add(i).write(took as u8) };
+                }
+            }
+            LFH_OK
         })
     })
 }
@@ -1268,15 +1855,7 @@ pub unsafe extern "C" fn lfh_view_pointer(
         };
         call.run(host, LFH_PANIC, |v| {
             let mods = (mods & 0x3F) as i32;
-            let p = Pointer { kind, x, y, button, notches, shift: mods & crate::keys::MOD_SHIFT != 0 };
-            let mut bridge = Bridge { host: table, images: &mut v.images };
-            match v.live.as_mut() {
-                Some(live) => live.pointer(&mut v.view, &mut bridge, p, mods),
-                None => {
-                    v.view.pointer(&mut bridge, p);
-                }
-            }
-            v.collect();
+            v.input(table, Input::Pointer(Pointer { kind, x, y, button, notches, shift: mods & crate::keys::MOD_SHIFT != 0 }, mods));
             LFH_OK
         })
     })
@@ -1311,15 +1890,7 @@ pub unsafe extern "C" fn lfh_view_key(
             Err(status) => return status,
         };
         call.run(host, LFH_PANIC, |v| {
-            let mut bridge = Bridge { host: table, images: &mut v.images };
-            let took = match v.live.as_mut() {
-                Some(live) => live.key(&mut v.view, &mut bridge, key, action, mods & 0x3F, typed),
-                None => {
-                    v.view.key(&mut bridge, key, action, mods & 0x3F);
-                    false
-                }
-            };
-            v.collect();
+            let took = v.input(table, Input::Key(key, action, mods & 0x3F, typed));
             if !taken.is_null() {
                 // SAFETY: as documented.
                 unsafe { taken.write(took as u32) };
@@ -1347,12 +1918,7 @@ pub unsafe extern "C" fn lfh_view_text(view: *mut LfhView, host: *const LfhHost,
             Err(status) => return status,
         };
         call.run(host, LFH_PANIC, |v| {
-            let mut bridge = Bridge { host: table, images: &mut v.images };
-            match v.live.as_mut() {
-                Some(live) => live.text(&mut v.view, &mut bridge, codepoint),
-                None => v.view.text(&mut bridge, codepoint),
-            }
-            v.collect();
+            v.input(table, Input::Text(codepoint));
             LFH_OK
         })
     })
@@ -1671,12 +2237,15 @@ const _: () = {
     assert!(size_of::<LfhImage>() == 12);
     assert!(size_of::<LfhPointer>() == 24);
     assert!(size_of::<LfhHost>() == 136);
+    assert!(size_of::<LfhGlyphVariant>() == 40 && std::mem::offset_of!(LfhHost, glyph_variant) == 72);
     assert!(size_of::<LfhEngine>() == 64);
     assert!(size_of::<LfhSiteOptions>() == 88);
     assert!(size_of::<LfhViewInfo>() == 24);
     assert!(size_of::<LfhAppInfo>() == 40);
     assert!(size_of::<LfhTitleRegion>() == 20);
     assert!(size_of::<LfhWindowState>() == 40);
+    assert!(size_of::<LfhFrame>() == 104);
+    assert!(size_of::<LfhEvent>() == 32);
 };
 
 #[cfg(test)]

@@ -105,6 +105,16 @@ int lfjs_set_capabilities(lfjs *js, const char *text, size_t length);
  * worker's fetch of a file: address in a granted folder, its importScripts there: the page's site only).
  */
 int lfjs_calling_realm(lfjs *js);
+/*
+ * Workers run on threads of their own, each in a world of its own (never a realm of the page's world). A worker's request of the host (script.load, fetch, console...) waits for the thread of the world
+ * that made it, which serves it at its next entry (lfjs_call, lfjs_run_jobs): the host callback is only ever called on
+ * the world's own thread, lfjs_calling_realm saying a worker asks. lfjs_set_wake: `wake(user)` is called on a worker's
+ * thread when the world has news from its workers (a message, a request): it must only bring the host's loop back to
+ * the world (a posted message, glfwPostEmptyEvent), never call into it. lfjs_pending: whether the world has such news
+ * (messages for its realms, requests to serve).
+ */
+void lfjs_set_wake(lfjs *js, void (*wake)(void *user), void *user);
+int lfjs_pending(lfjs *js);
 void lfjs_set_budget(lfjs *js, uint32_t milliseconds);
 int lfjs_eval(lfjs *js, const char *code, size_t length, const char *filename, int module);
 int lfjs_call(lfjs *js, const char *name, const char *arg, size_t length);

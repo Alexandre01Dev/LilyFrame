@@ -2291,3 +2291,85 @@ fn abi44_columns_searched_past_2_47_px_end() {
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     assert!([OK, GEOMETRY_LIMIT].contains(&status), "{status}");
 }
+
+/// The command budget (rule 6b): a display list that asks for more commands than its document's budget
+/// (`UiDocument::command_budget`: 32 a node, a command a byte of text, 4 096) is refused whole across the C ABI, with
+/// a limit status whatever the room given, and nothing is written past the budget. 9 000 stacking contexts under 100
+/// nested clipping boxes: of as many z-indices, they share the clips (9 000 fills and a few hundred clips, well
+/// within the budget; they were 200 commands each); every other one fixed, each fixed box closes the 100 clips and
+/// opens them again around itself, 900 000 commands: refused, in bounded time.
+#[test]
+fn a_display_list_past_the_command_budget_is_refused_whole() {
+    use crate::flex::Position;
+    const WRAPPERS: u32 = 100;
+    const CONTEXTS: u32 = 9_000;
+    let build = |alternate_fixed: bool| {
+        let mut doc = Doc::new();
+        doc.inserted.resize(10_000, RawNodeId::default());
+        doc.commands.resize(32_768, RawSceneCommand::default());
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = flex::Display::Block;
+        let mut operations = vec![insert(None, &root)];
+        for depth in 0..WRAPPERS {
+            let mut wrapper = sized(300.0, 300.0);
+            wrapper.layout.display = flex::Display::Block;
+            wrapper.layout.overflow = flex::Overflow::Hidden;
+            operations.push(insert(Some(depth), &wrapper));
+        }
+        for index in 0..CONTEXTS {
+            let mut boxed = sized(10.0, 10.0);
+            boxed.rgba = 0x1000_00ff;
+            boxed.layout.position = if alternate_fixed && index % 2 == 1 { Position::Fixed } else { Position::Relative };
+            boxed.z_index = Some(index as i32 + 1);
+            operations.push(insert(Some(WRAPPERS), &boxed));
+        }
+        let (status, _) = doc.apply(&operations, b"");
+        assert_eq!(status, OK);
+        doc
+    };
+    let nodes = (1 + WRAPPERS + CONTEXTS) as usize;
+
+    let mut shared = build(false);
+    let budget = shared.document().command_budget();
+    assert_eq!(budget, crate::retained::CommandBudget { others: nodes * 32 + 4096, text: 0 });
+    let budget = budget.others;
+    shared.paint.resize(budget, RawPaintCommand::default());
+    let (status, info) = shared.read_paint(budget as u32, 0);
+    assert_eq!(status, OK);
+    let drawn = info.command_count as usize;
+    assert!(drawn >= CONTEXTS as usize && drawn <= (CONTEXTS + 5 * WRAPPERS + 1) as usize, "{drawn} commands");
+    assert!(drawn * 10 < budget, "{drawn} commands, a budget of {budget}");
+
+    let mut hostile = build(true);
+    assert_eq!(hostile.document().command_budget().others, budget);
+    hostile.paint.resize(budget + 64, RawPaintCommand::default());
+    for command in &mut hostile.paint[budget..] {
+        command.kind = 0xdead;
+    }
+    let started = std::time::Instant::now();
+    // Room for glyphs too, each marked: none may be written past the budget (the audit's mutant X3).
+    hostile.glyphs.resize(4_096, RawPaintGlyph::default());
+    for glyph in &mut hostile.glyphs {
+        glyph.codepoint = 0xdead;
+    }
+    let (status, info) = hostile.read_paint((budget + 64) as u32, 4_096);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    assert_eq!(status, GEOMETRY_LIMIT);
+    // The walk stops at the first command past the budget (it went on to count 900 000 before the audit).
+    assert_eq!(info.command_count as usize, budget + 1, "{} commands asked", info.command_count);
+    assert!(hostile.paint[budget..].iter().all(|command| command.kind == 0xdead));
+    assert!(hostile.glyphs.iter().all(|glyph| glyph.codepoint == 0xdead));
+    // Refused with no room too, not asked to grow: a host that grew its buffer would be refused again.
+    let (status, _) = hostile.read_paint(0, 0);
+    assert_eq!(status, GEOMETRY_LIMIT);
+    // The Rust API says so and gives no list; the document is still read (its boxes, a hit test).
+    let document = hostile.document();
+    let mut list = DisplayList::default();
+    let counts = document.paint(&mut list);
+    assert!(counts.over_budget && list.commands.len() == budget, "{} commands kept", list.commands.len());
+    assert!(document.display_list().commands.is_empty());
+    assert!(document.hit_test(5.0, 5.0).is_some());
+    // A document within its budget says so.
+    let counts = shared.document().paint(&mut list);
+    assert!(!counts.over_budget);
+}

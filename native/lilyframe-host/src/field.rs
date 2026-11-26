@@ -59,10 +59,11 @@ impl Field {
         self.value.is_empty()
     }
 
-    /// What the field's text leaf shows: the placeholder, bullets for a password, or the value.
+    /// What the field's text leaf shows: the placeholder (its Arabic letters in their contextual forms, as the compiler
+    /// writes it: `lilyframe_compiler::node::Field::shown`), bullets for a password, or the value.
     pub fn shown(&self) -> String {
         if self.value.is_empty() {
-            self.spec.placeholder.clone()
+            lilyframe_compiler::arabic::shape(&self.spec.placeholder).into_owned()
         } else if self.spec.kind == FieldKind::Password {
             "\u{2022}".repeat(self.value.len())
         } else {
@@ -290,6 +291,17 @@ mod tests {
             focus: None,
             leaf: None,
         })
+    }
+
+    /// An Arabic placeholder is shown in its contextual forms (beh initial, hah medial, theh final), as the compiler
+    /// writes the leaf; a typed value is shown as typed.
+    #[test]
+    fn an_arabic_placeholder_is_shown_in_its_contextual_forms() {
+        let mut f = field(FieldKind::Text, "");
+        f.spec.placeholder = "\u{628}\u{62D}\u{62B}".into();
+        assert_eq!(f.shown(), "\u{FE91}\u{FEA4}\u{FE9A}");
+        f.type_text("\u{628}\u{62D}\u{62B}");
+        assert_eq!(f.shown(), "\u{628}\u{62D}\u{62B}");
     }
 
     #[test]

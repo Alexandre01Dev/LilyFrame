@@ -1138,6 +1138,24 @@ impl Node {
         }
         [r[0] * f, r[1] * f, r[2] * f, r[3] * f]
     }
+
+    /// Its corners' horizontal and vertical radii in a border box of this size, as CSS has them (Backgrounds 3 §5.3: a
+    /// percentage is of the box's width for a corner's horizontal radius and of its height for its vertical one, so that
+    /// `border-radius: 50%` makes an ellipse of a box that is not square), scaled down together so that no two meet on a
+    /// side (§5.5). `radii_in` is their circular stand-in, for what draws circles only.
+    pub fn radii_xy(&self, width: f64, height: f64) -> ([f64; 4], [f64; 4]) {
+        let px = self.style.radii();
+        let pct = self.radii_percent;
+        let rx: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * width);
+        let ry: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * height);
+        let mut f = 1.0f64;
+        for (length, sum) in [(width, rx[0] + rx[1]), (width, rx[3] + rx[2]), (height, ry[0] + ry[3]), (height, ry[1] + ry[2])] {
+            if sum > 0.0 {
+                f = f.min(length / sum);
+            }
+        }
+        (rx.map(|r| r * f), ry.map(|r| r * f))
+    }
 }
 
 /// What one entry of a state delta changes on one node.
@@ -1207,6 +1225,9 @@ pub struct Page {
     live: Option<crate::live::LiveStates>,
     /// A live page's new tree, when its last restyle added or took out boxes (`take_tree_change`, `View::rebase`).
     tree_change: Option<crate::live::TreeChange>,
+    /// Why the page is shown no more: a restyle, or its scripts' changes, gave an element past the core's depth what
+    /// flattening would lose (the audit's counter-check of 2026-11-25, M-1: the image before stayed shown).
+    refusal: Option<String>,
 }
 
 /// What a change of states did to one node.
@@ -1311,6 +1332,7 @@ impl Page {
             has_states: bundle.meta.get("states").is_some_and(|v| v == "1"),
             live: None,
             tree_change: None,
+            refusal: None,
         })
     }
 
@@ -1322,6 +1344,12 @@ impl Page {
         }
         self.live = live;
         self
+    }
+
+    /// Why a page compiled in the process is refused after it was shown (`LiveStates::refused`): the view draws nothing
+    /// of it after.
+    pub fn refused(&self) -> Option<String> {
+        self.live.as_ref().and_then(|l| l.refused())
     }
 
     /// Whether the page's states come from its compilation (it then follows the window's size itself).
@@ -1351,7 +1379,23 @@ impl Page {
                 self.tree_change = Some(change);
                 Vec::new()
             }
+            crate::live::Restyled::Refused(why) => {
+                self.refuse(why);
+                Vec::new()
+            }
         }
+    }
+
+    /// The page shown no more, and why (`View::frame` draws nothing then): failing closed, not on the image before.
+    pub fn refuse(&mut self, why: String) {
+        if self.refusal.is_none() {
+            self.refusal = Some(why);
+        }
+    }
+
+    /// Why the page is shown no more (`refuse`).
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
     }
 
     /// A live page's new tree, when its last restyle added or took out boxes: the view shows it (`View::rebase`).
@@ -1693,6 +1737,8 @@ mod iframe_record_tests {
             suspend_after: Some(2.5),
             unload_after: None,
             keep_alive: false,
+            sandbox_known: false,
+            opaque_origin: false,
         });
         assert_eq!(f.source.as_deref(), Some("frame.html"));
         assert_eq!(f.file.as_deref(), Some("C:\\site\\frame.html"));

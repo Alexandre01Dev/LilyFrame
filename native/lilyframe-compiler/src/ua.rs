@@ -97,6 +97,7 @@ input[type="color" i] { inline-size: 50px; block-size: 27px; border: 1px solid #
   background-color: #efefef; }
 progress { display: inline-block; box-sizing: border-box; inline-size: 10em; block-size: 1em; vertical-align: -0.2em; }
 meter { display: inline-block; box-sizing: border-box; inline-size: 5em; block-size: 1em; vertical-align: -0.2em; }
+marquee { display: inline-block; width: -webkit-fill-available; }
 :focus-visible { outline: auto 1px #101010; }
 math { direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math;
   font-size: inherit; font-style: normal; font-weight: normal; display: inline math; math-shift: normal; math-style: compact;

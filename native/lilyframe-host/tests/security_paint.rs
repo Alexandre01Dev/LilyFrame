@@ -51,11 +51,18 @@ impl Lcg {
     }
 }
 
+/// A radius on every corner alike, then on each its own (a square one among them, and one from nothing finite).
+fn corner_sets(radius: f32) -> [[f32; 4]; 2] {
+    [[radius; 4], [radius, 0.0, radius * 0.37, radius * 2.1 + f32::from(radius.is_nan()) * f32::INFINITY]]
+}
+
 fn paint_both(cache: &mut Cache, host: &mut Sizes, rect: Rect, radius: f32, shadows: &[Shadow], scale: f32) {
-    let mut list = DrawList::new();
-    paint_outer(cache, host, &mut list, rect, radius, shadows, 0x0000_00FF, scale, false);
-    paint_outer(cache, host, &mut list, rect, radius, shadows, 0x0000_00FF, scale, true);
-    paint_inset(cache, host, &mut list, rect, radius, shadows, scale);
+    for radii in corner_sets(radius) {
+        let mut list = DrawList::new();
+        paint_outer(cache, host, &mut list, rect, radii, shadows, 0x0000_00FF, scale, false);
+        paint_outer(cache, host, &mut list, rect, radii, shadows, 0x0000_00FF, scale, true);
+        paint_inset(cache, host, &mut list, rect, radii, shadows, scale);
+    }
 }
 
 #[test]
@@ -145,9 +152,9 @@ fn a_box_wider_than_any_page_draws_its_shadow_without_overflowing() {
                 let mut list = DrawList::new();
                 let s = [Shadow { inset, ..shadow.clone() }];
                 if inset {
-                    paint_inset(&mut cache, &mut host, &mut list, rect, 6.7096004, &s, 1.25);
+                    paint_inset(&mut cache, &mut host, &mut list, rect, [6.7096004; 4], &s, 1.25);
                 } else {
-                    paint_outer(&mut cache, &mut host, &mut list, rect, 6.7096004, &s, 0x0000_00FF, 1.25, clip_out);
+                    paint_outer(&mut cache, &mut host, &mut list, rect, [6.7096004; 4], &s, 0x0000_00FF, 1.25, clip_out);
                 }
                 if let Err(item) = sound(&list) {
                     panic!("{rect:?} (inset {inset}, clip out {clip_out}): {item}");
@@ -162,7 +169,7 @@ fn a_box_wider_than_any_page_draws_its_shadow_without_overflowing() {
     assert!(host.largest <= LIMIT, "a texture of {} pixels", host.largest);
     // A large box a page may have (a million pixels) still gets its blurred shadow.
     let mut list = DrawList::new();
-    paint_outer(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 1.0e6, 300.0), 0.0, &[shadow], 0x0000_00FF, 1.0, false);
+    paint_outer(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 1.0e6, 300.0), [0.0; 4], &[shadow], 0x0000_00FF, 1.0, false);
     assert!(list.items.iter().any(|i| i.texture != 0), "drawn from its texture");
     sound(&list).unwrap();
 }
@@ -180,9 +187,9 @@ fn a_negative_blur_draws_no_shadow() {
                 let mut list = DrawList::new();
                 let s = [Shadow { x: 3.0, y: 4.0, blur, spread: 2.0, rgba: Some(0x0000_00FF), inset }];
                 if inset {
-                    paint_inset(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 200.0, 100.0), 8.0, &s, scale);
+                    paint_inset(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 200.0, 100.0), [8.0, 0.0, 3.0, 8.0], &s, scale);
                 } else {
-                    paint_outer(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 200.0, 100.0), 8.0, &s, 0x0000_00FF, scale, false);
+                    paint_outer(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 200.0, 100.0), [8.0, 0.0, 3.0, 8.0], &s, 0x0000_00FF, scale, false);
                 }
                 assert!(list.items.is_empty(), "blur {blur} (inset {inset}, scale {scale}) drew {:?}", list.items.len());
             }
@@ -206,11 +213,13 @@ fn inset_shadows_seeded_at_random_with_signed_blurs_stay_bounded() {
         let rect = Rect::new(rng.length() as f32, rng.length() as f32, rng.length().abs() as f32, rng.length().abs() as f32);
         let radius = rng.length().abs() as f32;
         let scale = [1.0, 1.25, 2.0, 3.0][(rng.next() % 4) as usize];
-        let mut list = DrawList::new();
-        paint_inset(&mut cache, &mut host, &mut list, rect, radius, &shadows, scale);
-        for s in &shadows {
-            let mut outer = DrawList::new();
-            paint_outer(&mut cache, &mut host, &mut outer, rect, radius, &[Shadow { inset: false, ..s.clone() }], 0x0000_00FF, scale, true);
+        for radii in corner_sets(radius) {
+            let mut list = DrawList::new();
+            paint_inset(&mut cache, &mut host, &mut list, rect, radii, &shadows, scale);
+            for s in &shadows {
+                let mut outer = DrawList::new();
+                paint_outer(&mut cache, &mut host, &mut outer, rect, radii, &[Shadow { inset: false, ..s.clone() }], 0x0000_00FF, scale, true);
+            }
         }
     }
     assert!(host.largest <= LIMIT, "a texture of {} pixels", host.largest);

@@ -12,7 +12,6 @@
   const newRealm = globalThis.__lily_new_realm;
   // A worker's scope, isolated (its own realm, native DOM and copy of this script: 0865-workers.js): this realm is one
   // when the engine gave it its options (JSON: href, name, type, port).
-  const newWorkerRealm = globalThis.__lily_new_worker_realm;
   const workerOptions = typeof globalThis.__lily_worker === 'string' ? JSON.parse(globalThis.__lily_worker) : null;
   const N = realmMain ? Object.create(globalThis.__dom, { main: { value: () => realmMain } }) : globalThis.__dom;
   const host = globalThis.__lily_host;
@@ -29,7 +28,7 @@
   // is not a module, by its internal slots), `claim(token)` makes it a Module of the realm that claims it, once.
   const wasmClone = typeof N.wasm === 'function' ? N.wasm() : undefined;
   for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm',
-    '__lily_new_worker_realm', '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary']) delete globalThis[k];
+    '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary']) delete globalThis[k];
   // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.
   const engineGlobals = workerOptions ? new Set(Object.getOwnPropertyNames(globalThis)) : null;
   const G = globalThis;
@@ -567,15 +566,16 @@
     return null;
   }
 
+  // In document order, from a stack (a subtree nested thousands deep overflowed the stack: audit of 2026-11-25, N4).
   function descendantIds(id) {
     const out = [];
-    const walk = (n) => {
-      for (let c = N.first(n); c; c = N.next(c)) {
-        out.push(c);
-        walk(c);
-      }
-    };
-    walk(id);
+    const stack = [];
+    for (let c = N.last(id); c; c = N.prev(c)) stack.push(c);
+    while (stack.length) {
+      const n = stack.pop();
+      out.push(n);
+      for (let c = N.last(n); c; c = N.prev(c)) stack.push(c);
+    }
     return out;
   }
   const inclusiveDescendants = (id) => [id, ...descendantIds(id)];
@@ -691,15 +691,20 @@
       }
     }
   }
+  // From a stack, in the recursion's order (a node, its shadow root's children, then its own): every insertion walks
+  // what it inserts, and a subtree nested thousands deep overflowed the stack (audit of 2026-11-25, N4).
   function inclusiveDescendantsShadowIncluding(id) {
     const out = [];
-    const walk = (n) => {
+    const stack = [id];
+    while (stack.length) {
+      const n = stack.pop();
       out.push(n);
+      const kids = [];
       const sr = shadowOf.get(n);
-      if (sr) for (let c = N.first(sr); c; c = N.next(c)) walk(c);
-      for (let c = N.first(n); c; c = N.next(c)) walk(c);
-    };
-    walk(id);
+      if (sr) for (let c = N.first(sr); c; c = N.next(c)) kids.push(c);
+      for (let c = N.first(n); c; c = N.next(c)) kids.push(c);
+      for (let k = kids.length - 1; k >= 0; k--) stack.push(kids[k]);
+    }
     return out;
   }
   const shadowOf = new Map(); // host id -> shadow root id
@@ -788,16 +793,21 @@
       N.setHtmlDocument(copy, d.kind !== 'xml');
       N.setQuirks(copy, N.quirks(id));
     }
-    // Cloning steps (an input's value and checkedness, a script's "already started").
+    // Cloning steps (an input's value and checkedness, a script's "already started"), each node with its copy, in the
+    // recursion's order (a node, its children, then its template's content), from a stack: a subtree nested 3,000 deep
+    // overflowed (audit of 2026-11-25, N4).
     if (cloningHooked()) {
-      const walk = (a, b) => {
+      const stack = [[id, copy]];
+      while (stack.length) {
+        const [a, b] = stack.pop();
         if (N.kind(a) === 1) cloningSteps(a, b);
-        if (!deep) return;
-        for (let x = N.first(a), y = N.first(b); x && y; x = N.next(x), y = N.next(y)) walk(x, y);
+        if (!deep) continue;
+        const next = [];
+        for (let x = N.first(a), y = N.first(b); x && y; x = N.next(x), y = N.next(y)) next.push([x, y]);
         const ta = N.kind(a) === 1 && N.templateContent(a);
-        if (ta) for (let x = N.first(ta), y = N.first(N.templateContent(b)); x && y; x = N.next(x), y = N.next(y)) walk(x, y);
-      };
-      walk(id, copy);
+        if (ta) for (let x = N.first(ta), y = N.first(N.templateContent(b)); x && y; x = N.next(x), y = N.next(y)) next.push([x, y]);
+        for (let k = next.length - 1; k >= 0; k--) stack.push(next[k]);
+      }
     }
     return copy;
   }

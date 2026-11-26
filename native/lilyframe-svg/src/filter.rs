@@ -328,6 +328,10 @@ impl Context<'_> {
         let fp = properties(f, self.rules);
         let linear = get(&fp, "color-interpolation-filters").or_else(|| f.attr("color-interpolation-filters")).map(str::trim) != Some("sRGB");
         let region = Region { x0, y0, w: x1 - x0, h: y1 - y0, local: *local, linear };
+        // Taken from MAX_INSTANCED in an instance (the audit's counter-check, E-1): past it nothing is drawn.
+        if !self.allocate(canvas.width * canvas.height()) {
+            return true;
+        }
         let mut layer = self.canvas(canvas.width, canvas.height());
         content(&mut layer);
         let source = region.read_layer(&layer);

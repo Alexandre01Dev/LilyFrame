@@ -24,6 +24,9 @@ pub struct StateSections {
     /// Each range of window widths the page differs at (from, to excluded), and its delta.
     pub media: Vec<(f64, f64, Vec<u8>)>,
     pub notes: Vec<String>,
+    /// Why the page cannot be shown with its states: one gives an element past the core's depth what flattening would
+    /// lose (`record::with_flattened`; the C# LilyBundle throws then).
+    pub refusal: Option<String>,
 }
 
 impl StateSections {
@@ -73,9 +76,14 @@ fn delta_bytes(entries: &[(i32, Vec<u8>)]) -> Vec<u8> {
     w.bytes
 }
 
-/// The records of the patched nodes of the page that differ from rest, in the page's order.
-fn entries(page: &CompiledPage, patched: &HashSet<NodeId>, index: &HashMap<NodeId, i32>, rest: &[Vec<u8>]) -> Vec<(i32, Vec<u8>)> {
-    let mut entries: Vec<(i32, Vec<u8>)> = patched
+/// The records of the patched nodes of the page that differ from rest, in the page's order; with what flattening puts
+/// beside a patched node past the core's depth, and why a patch there cannot be shown (`record::with_flattened`).
+fn entries(page: &CompiledPage, patched: &HashSet<NodeId>, index: &HashMap<NodeId, i32>, rest: &[Vec<u8>], refusal: &mut Option<String>) -> Vec<(i32, Vec<u8>)> {
+    let (all, why) = crate::record::with_flattened(&page.tree, patched);
+    if refusal.is_none() {
+        *refusal = why;
+    }
+    let mut entries: Vec<(i32, Vec<u8>)> = all
         .iter()
         .filter_map(|n| index.get(n).map(|&i| (i, record(&page.tree, *n, index))))
         .filter(|(i, r)| *r != rest[*i as usize])
@@ -84,8 +92,35 @@ fn entries(page: &CompiledPage, patched: &HashSet<NodeId>, index: &HashMap<NodeI
     entries
 }
 
+thread_local! {
+    /// `lower_state_budget_for_tests`.
+    static LOWERED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// For the tests of the budget: `state_sections` on this thread with at most `budget` steps (None: its own again). It
+/// can only lower it: more than `selector::MAX_MATCH_STEPS_A_BUNDLE` is that.
+#[doc(hidden)]
+pub fn lower_state_budget_for_tests(budget: Option<u64>) {
+    LOWERED.with(|l| l.set(budget));
+}
+
 /// The state sections of the page under `root` (its viewport node), compiled for a window of `width` by `height`.
+/// Their passes together take at most `selector::MAX_MATCH_STEPS_A_BUNDLE` steps of matching: past it the page has no
+/// sections and `refusal` says why (what a host and the C ABI get; nothing they pass, and nothing of the page or its
+/// site, raises it).
 pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height: f64) -> StateSections {
+    let budget = crate::selector::MAX_MATCH_STEPS_A_BUNDLE;
+    sections(page, root, width, height, LOWERED.with(|l| l.get()).map_or(budget, |lowered| lowered.min(budget)))
+}
+
+/// `state_sections` with the budget an offline tool was told on its command line (`compile_site --state-budget`: a
+/// number of steps, or None for no limit), for the sites whose sections honestly take more (two of the corpus's). Not
+/// for a host: what it compiles is not its own.
+pub fn state_sections_offline(page: &mut CompiledPage, root: NodeId, width: f64, height: f64, budget: Option<u64>) -> StateSections {
+    sections(page, root, width, height, budget.unwrap_or(u64::MAX))
+}
+
+fn sections(page: &mut CompiledPage, root: NodeId, width: f64, height: f64, budget: u64) -> StateSections {
     let nodes = page.tree.descendants_and_self(root);
     let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
     let rest: Vec<Vec<u8>> = nodes.iter().map(|&n| record(&page.tree, n, &index)).collect();
@@ -99,6 +134,8 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
     if !page.has_states() {
         return s;
     }
+    // One pass for each state and each width, the compiler's own: their matching counted together.
+    page.count_passes_together(budget);
     let mut known: HashMap<Vec<u8>, i32> = HashMap::new();
     // By the nodes patched: a state that only gives a node animations (or takes them away) restyles nothing, but FrogLight
     // starts or stops them from its delta (the C# LilyBundle).
@@ -107,7 +144,7 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
             page.apply_states(None, None, None, false);
             return -1;
         }
-        let entries = entries(page, &patched, &index, &rest);
+        let entries = entries(page, &patched, &index, &rest, &mut s.refusal);
         page.apply_states(None, None, None, false);
         if entries.is_empty() {
             return -1;
@@ -144,6 +181,7 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
     // that width patches, from rest.
     let (w0, h0) = (width, height);
     let mut variants: HashMap<u64, Option<Vec<u8>>> = HashMap::new();
+    let mut media_refusal = None;
     let mut key = |page: &mut CompiledPage, width: f64| -> Option<Vec<u8>> {
         if let Some(known) = variants.get(&width.to_bits()) {
             return known.clone();
@@ -151,7 +189,7 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
         let mut bytes = None;
         let (_, patched) = page.resize(width, h0);
         if !patched.is_empty() {
-            let entries = entries(page, &patched, &index, &rest);
+            let entries = entries(page, &patched, &index, &rest, &mut media_refusal);
             if !entries.is_empty() {
                 bytes = Some(delta_bytes(&entries));
             }
@@ -194,9 +232,18 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
         }
         s.media.push((from, to, bytes));
     }
+    drop(key);
+    if s.refusal.is_none() {
+        s.refusal = media_refusal;
+    }
     if viewport_units {
         s.notes.push(format!("the page sizes boxes in viewport units: {} width ranges (sampled), at the compiled height ({h0} px)", s.media.len()));
     }
     page.apply_states(None, None, None, false);
+    // The matching past its budget in one of these passes: the page is refused (`CompiledPage::refused`), and has no
+    // sections, rather than those of the passes before it and none after (the audit of 2026-11-25, N-4).
+    if let Some(why) = page.refused() {
+        return StateSections { refusal: Some(why), ..Default::default() };
+    }
     s
 }

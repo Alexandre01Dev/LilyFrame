@@ -3,7 +3,7 @@
 //! crate. The loader and the worlds are lilyframe-host's (`jsbridge`, the same the C ABI's live pages use); FrogLight
 //! decides where the library comes from, what the page's world is granted and gives the window's clipboard.
 
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void};
 use std::sync::OnceLock;
 
 use lilyframe_host::jsbridge::{Api, World};
@@ -29,6 +29,48 @@ pub fn storage_line(app: Option<&str>, memory_only: bool) -> String {
         }
     }
     if memory_only { format!("\ncapability storage memory=true app={url}\n") } else { format!("\ncapability storage app={url}\n") }
+}
+
+/// The engine's wake of its event wait from any thread (`window_post_empty_event`), for the loop outside Windows.
+static POST_EMPTY_EVENT: OnceLock<unsafe extern "C" fn()> = OnceLock::new();
+
+/// Given by main once the engine is loaded.
+pub fn set_post_empty_event(f: Option<unsafe extern "C" fn()>) {
+    if let Some(f) = f {
+        let _ = POST_EMPTY_EVENT.set(f);
+    }
+}
+
+/// The loop's thread (Windows: a message posted to it ends its wait, as a shell's output does: pty.rs).
+#[cfg(windows)]
+static LOOP_THREAD: OnceLock<u32> = OnceLock::new();
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn PostThreadMessageW(thread: u32, message: u32, w: usize, l: isize) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
+/// Called by the bridge on a worker's thread: news for the page (a message, a request of the host). The page pumps at
+/// the loop's next turn, which this wakes; nothing here touches the world.
+unsafe extern "C" fn wake_loop(_: *mut c_void) {
+    lilyframe_host::scripts::note_worker_news();
+    #[cfg(windows)]
+    if let Some(&thread) = LOOP_THREAD.get() {
+        // SAFETY: an empty message to a thread id; harmless when the thread is gone.
+        unsafe { PostThreadMessageW(thread, 0, 0, 0) };
+        return;
+    }
+    if let Some(f) = POST_EMPTY_EVENT.get() {
+        // SAFETY: the engine's wake, callable from any thread.
+        unsafe { f() };
+    }
 }
 
 /// What the page's world is granted beyond the DOM (the bridge's capabilities: JSON or manifest lines), set once by
@@ -170,7 +212,13 @@ impl JsBridge {
 
     /// A world declared these capabilities (an iframe's: none).
     pub fn with_capabilities(text: &str) -> Option<JsBridge> {
-        World::open(api()?, text, Some(clipboard_op)).map(JsBridge)
+        let world = World::open(api()?, text, Some(clipboard_op))?;
+        // Its workers, on threads of their own, wake the loop with their news (this is the loop's thread).
+        #[cfg(windows)]
+        // SAFETY: a plain call.
+        let _ = LOOP_THREAD.set(unsafe { GetCurrentThreadId() });
+        world.set_wake(wake_loop);
+        Some(JsBridge(world))
     }
 
     pub fn set_budget(&mut self, ms: u32) {

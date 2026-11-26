@@ -476,6 +476,13 @@ mod media_wait_tests {
     }
 }
 
+/// A `--site` folder as typed (`.`, `demo`), made whole here, once: absolute from the folder the program runs in, its
+/// links not followed. A site's root is an absolute folder (`files::site_root`); the host's paths take a relative one
+/// from the drive's root, which no site function takes for a site (the host-live check's N1).
+fn whole_site(typed: String) -> String {
+    std::path::absolute(&typed).map(|p| p.to_string_lossy().into_owned()).unwrap_or(typed)
+}
+
 fn parse() -> Result<Args, String> {
     let mut a = Args {
         steps_after: 0.0,
@@ -552,7 +559,7 @@ fn parse() -> Result<Args, String> {
             }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--batch" => a.batch = Some(value(&mut i)?),
-            "--site" => a.site = Some(value(&mut i)?),
+            "--site" => a.site = Some(whole_site(value(&mut i)?)),
             "--app" => a.app = true,
             // What the user grants the page beyond the DOM (grants.rs): refused without it, whatever the page's path.
             "--grant" => {
@@ -1042,6 +1049,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let path = engine::find()
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
+    // A worker on its own thread wakes the loop with its news (outside Windows, through the engine's event wait).
+    crate::js::set_post_empty_event(e.optional.window_post_empty_event);
 
     let mut options =
         ViewOptions { states: args.states, zoom_enabled: args.page_zoom, pinch_zoom: args.pinch_zoom, ..ViewOptions::default() };
@@ -1696,7 +1705,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));
             let until = until.min(Duration::from_millis(500).saturating_sub(now.duration_since(last_frame)));
             let waiting = Instant::now();
-            sys::wait_for_input(until.as_millis().clamp(1, 500) as u32);
+            wait_for_input(e, until.as_millis().clamp(1, 500) as u32);
             times.waited += ms_since(waiting, Instant::now());
             continue;
         }
@@ -1711,7 +1720,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             (e.window_get_size)(window, &mut win_w, &mut win_h);
         }
         if fb_w <= 0 || fb_h <= 0 {
-            sys::wait_for_input(50);
+            wait_for_input(e, 50);
             continue;
         }
         // Zoomed: the page laid out for the window's size over its zoom and drawn at the device's scale times it (text
@@ -2264,14 +2273,17 @@ struct FrameTimes {
 }
 
 impl FrameTimes {
-    /// One line on the error output, then counted from zero again (`present`: None for a frame not drawn).
+    /// One line on the error output, then counted from zero again (`present`: None for a frame not drawn). Written at
+    /// once: `eprintln!` writes each piece of its format to the unbuffered error output by itself, some seventeen writes
+    /// a frame, which took 58 % of the main thread over VsCompiled's menus with the output in a file.
     fn report(&mut self, frame: u64, started: Instant, present: Option<f64>) {
+        use std::io::Write;
         let drawn = match present {
             Some(p) => format!("draw {:.1}, present {p:.1}", self.draw),
             None => "not drawn".to_string(),
         };
-        eprintln!(
-            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms",
+        let line = format!(
+            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms\n",
             started.elapsed().as_secs_f64(),
             self.waited,
             self.input,
@@ -2280,7 +2292,19 @@ impl FrameTimes {
             self.scripts,
             self.view
         );
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
         *self = FrameTimes::default();
+    }
+}
+
+/// Sleeps until input, a wake from another thread or `ms` pass. Windows: a wait on the thread's messages (and the
+/// resident FrogLight's events), which another thread wakes with a message. Elsewhere: the engine's event pump with a
+/// timeout (glfwWaitEventsTimeout), which glfwPostEmptyEvent wakes from any thread and input wakes at once; without it,
+/// a sleep (input and another thread's news then wait for its end, up to half a second).
+fn wait_for_input(e: &Engine, ms: u32) {
+    match e.optional.window_wait_events_timeout {
+        Some(wait) if !cfg!(windows) => unsafe { wait(ms as f64 / 1000.0) },
+        _ => sys::wait_for_input(ms),
     }
 }
 
@@ -2377,6 +2401,23 @@ mod frame_site_tests {
 mod tests {
     /// The tests that point LILYFRAME_APPROVALS at a file of their own, one at a time.
     static APPROVALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// N1 of the host-live check (2026-11-26): `--site` as typed is made whole before anything takes it for a root.
+    #[test]
+    fn a_site_typed_relative_is_made_whole() {
+        let here = std::env::current_dir().unwrap();
+        for typed in ["demo", "./demo", "sub/demo"] {
+            let whole = super::whole_site(typed.to_string());
+            assert!(std::path::Path::new(&whole).is_absolute(), "{typed}: {whole}");
+            assert!(lilyframe_host::files::site_root(&whole).is_some(), "{typed}: {whole} is a site's root");
+            assert!(lilyframe_host::files::site_root(typed).is_none(), "{typed} as typed is none");
+        }
+        assert_eq!(std::path::PathBuf::from(super::whole_site("demo".into())), here.join("demo"));
+        assert_eq!(std::path::PathBuf::from(super::whole_site(".".into())).components().count(), here.components().count());
+        // A whole folder stays what it is.
+        let whole = here.join("demo").to_string_lossy().into_owned();
+        assert_eq!(super::whole_site(whole.clone()), whole);
+    }
 
     /// N1 (the video's counter-check, 2026-11-25): a bundle's own word on its site (`meta["site"]`: a share, a drive's
     /// root) is never a root: its iframes' pages are read from the bundle's folder, and without --site nothing else is

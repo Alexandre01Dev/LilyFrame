@@ -1133,24 +1133,39 @@ fn world_ports(w: &World) -> &'static crate::ports::Ports {
     crate::world::World::of(w.js).expect("the bridge's world").slot::<crate::ports::Ports>()
 }
 
-/// The page's only native port (its worker's) and the realm that owns its peer.
-fn the_workers_port(w: &World) -> (u64, u64, i32) {
+/// The page's realm, as the world's ports know it.
+fn page_realm(w: &World) -> crate::ports::Owner {
+    (crate::world::World::of(w.js).expect("the bridge's world").id, 0)
+}
+
+/// The page's only native port (its worker's) and the realm that owns its peer: the worker's scope, in a world of its own
+/// on a thread of its own (workers.rs), which adopts its end when it starts (waited for).
+fn the_workers_port(w: &World) -> (u64, u64, crate::ports::Owner) {
     let p = world_ports(w);
-    let page = crate::ports::owned_by(p, 0);
+    let page = crate::ports::owned_by(p, page_realm(w));
     assert_eq!(page.len(), 1, "the page has one native port, its worker's: {page:?}");
     let (mine, peer) = page[0];
-    let realm = (1..64).find(|&r| crate::ports::owned_by(p, r).iter().any(|(id, _)| *id == peer)).expect("the worker's realm");
-    (mine, peer, realm)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if let Some(realm) = crate::ports::owner_of(p, peer) {
+            return (mine, peer, realm);
+        }
+        assert!(std::time::Instant::now() < deadline, "the worker adopted its end of the port");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// A message put natively on a port owned by `realm`, for its peer: a JSON head, a newline, the body.
-fn forge(w: &World, realm: i32, from: u64, head: &str, body: &str) {
+fn forge(w: &World, realm: crate::ports::Owner, from: u64, head: &str, body: &str) {
     let text = format!("{{\"from\":\"{from}\",\"transfer\":[]}}\n{head}\n{body}");
     crate::ports::op(world_ports(w), realm, "lily.port.post", &text).expect("posted");
 }
 
+/// (A worker runs on a thread of its own and takes its messages as they come: 'spin' keeps it busy for a while, having
+/// said so, for the tests that look at what waits for it.)
 const ECHO_WORKER: &str = "globalThis.got = []; {
      const code = `onmessage = (e) => { const d = e.data;
+         if (d === 'spin') { postMessage('spinning'); const t = Date.now(); while (Date.now() - t < 1200); return; }
          postMessage(d instanceof ImageData ? 'imagedata ' + d.width : d instanceof ImageBitmap ? 'bitmap ' + d.width
            : typeof WebAssembly === 'object' && d instanceof WebAssembly.Module ? 'module ' + (WebAssembly.Module.exports(d).some((x) => x.name === 'add') ? new WebAssembly.Instance(d).exports.add(1, 2) : WebAssembly.Module.exports(d).length)
            : String(d)); };
@@ -1192,10 +1207,10 @@ fn a_message_whose_pixels_are_not_their_size_is_a_messageerror() {
     w.eval(ECHO_WORKER);
     pump_until(&w, "got.length === 1");
     let (mine, _, _) = the_workers_port(&w);
-    forge(&w, 0, mine, r#"{"v":{"t":"G","i":0,"w":2,"h":2,"d":0},"b":[4]}"#, "\0\0\0\0");
-    forge(&w, 0, mine, r#"{"v":{"t":"I","i":0,"w":1,"h":1,"d":0},"b":[8]}"#, "\0\0\0\0\0\0\0\0");
-    forge(&w, 0, mine, r#"{"v":{"t":"I","i":0,"w":1,"h":1,"d":3},"b":[4]}"#, "\0\0\0\0");
-    forge(&w, 0, mine, r#"{"v":{"t":"G","i":0,"w":1,"h":1,"d":0},"b":[4]}"#, "\0\0\0\0");
+    forge(&w, page_realm(&w), mine, r#"{"v":{"t":"G","i":0,"w":2,"h":2,"d":0},"b":[4]}"#, "\0\0\0\0");
+    forge(&w, page_realm(&w), mine, r#"{"v":{"t":"I","i":0,"w":1,"h":1,"d":0},"b":[8]}"#, "\0\0\0\0\0\0\0\0");
+    forge(&w, page_realm(&w), mine, r#"{"v":{"t":"I","i":0,"w":1,"h":1,"d":3},"b":[4]}"#, "\0\0\0\0");
+    forge(&w, page_realm(&w), mine, r#"{"v":{"t":"G","i":0,"w":1,"h":1,"d":0},"b":[4]}"#, "\0\0\0\0");
     pump_until(&w, "got.length === 5");
     assert_eq!(w.eval("JSON.stringify(got)"), r#"["ready","messageerror","messageerror","messageerror","imagedata 1"]"#);
 }
@@ -1337,15 +1352,18 @@ fn a_modules_token_is_claimed_once() {
     w.call("__lily_run", "");
     w.eval(&format!("globalThis.m = new WebAssembly.Module({}); {ECHO_WORKER}", js_bytes(ADD_MODULE)));
     pump_until(&w, "got.length === 1");
+    // (The worker kept busy: the Module waits for it while its token is read.)
+    w.eval("worker.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
     w.eval("worker.postMessage(m)");
     let tokens = crate::v8world::parked_tokens(w.js);
     assert_eq!(tokens.len(), 1);
     let (mine, _, _) = the_workers_port(&w);
     for token in [tokens[0].as_str(), "00112233445566778899aabbccddeeff"] {
-        forge(&w, 0, mine, &format!(r#"{{"v":{{"t":"Y","i":0,"s":"{token}"}},"b":[]}}"#), "");
+        forge(&w, page_realm(&w), mine, &format!(r#"{{"v":{{"t":"Y","i":0,"s":"{token}"}},"b":[]}}"#), "");
     }
-    pump_until(&w, "got.length === 4");
-    assert_eq!(w.eval("JSON.stringify(got)"), r#"["ready","module 3","messageerror","messageerror"]"#);
+    pump_until(&w, "got.length === 5");
+    assert_eq!(w.eval("JSON.stringify(got)"), r#"["ready","spinning","module 3","messageerror","messageerror"]"#);
     assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
 }
 
@@ -1358,7 +1376,8 @@ fn at_most_4096_modules_wait_and_once_taken_cloning_goes_on() {
     w.call("__lily_run", "");
     w.eval(&format!(
         "globalThis.m = new WebAssembly.Module({}); globalThis.got = [];
-         const code = `let n = 0; onmessage = (e) => {{ if (e.data instanceof WebAssembly.Module) n++; else postMessage(n); }};`;
+         const code = `let n = 0; onmessage = (e) => {{ if (e.data instanceof WebAssembly.Module) n++; else postMessage(n); }};
+           const t = Date.now(); while (Date.now() - t < 1200);`; // (busy while the page posts: what it posts waits)
          globalThis.worker = new Worker(URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }})));
          worker.onmessage = (e) => got.push(e.data);",
         js_bytes(ADD_MODULE)
@@ -1391,14 +1410,21 @@ fn modules_waiting_to_be_claimed_count_in_the_world() {
         .parse()
         .unwrap();
     pump_until(&w, "got.length === 1");
+    // (The worker kept busy: the Modules wait for it while they are counted.)
+    w.eval("worker.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
     let before = unsafe { lfjs_memory_used(w.js) };
     w.eval("for (let k = 0; k < 4; k++) worker.postMessage(m)");
     let (n, counted) = crate::v8world::parked_modules(w.js);
     assert_eq!((n, counted), (4, 4 * 3 * bytes));
     let during = unsafe { lfjs_memory_used(w.js) };
     assert!(during >= before + counted - (1 << 20), "{before} -> {during}");
-    pump_until(&w, "got.length === 5");
+    pump_until(&w, "got.length === 6");
     assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+    // Claimed in the worker's world: what they counted for in the page's is given back to it at its next entry.
+    w.eval("1");
+    let after = unsafe { lfjs_memory_used(w.js) };
+    assert!(after + counted <= during + (1 << 20), "{during} -> {after}");
 }
 
 /// N3: a Module posted to a port whose peer is closed is given back at once (4,097 of them, and cloning goes on); one
@@ -1430,16 +1456,33 @@ fn modules_no_realm_will_claim_are_given_back() {
     // A worker terminated with a Module waiting for it.
     w.eval(&format!("{ECHO_WORKER}"));
     pump_until(&w, "got.length === 1");
-    w.eval("worker.postMessage(m); worker.terminate()");
-    w.eval("1");
-    assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
-    // Past its lifetime.
+    w.eval("worker.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
+    w.eval("worker.postMessage(m)");
+    assert_eq!(crate::v8world::parked_modules(w.js).0, 1, "it waits for the worker");
+    w.eval("worker.terminate()");
+    // (Its world ends on its own thread, closing its ports: what waited for them is dropped, and the page forgets the
+    // Module at its next entry. The security audit of 2026-11-25, W2.)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        w.eval("1");
+        if crate::v8world::parked_modules(w.js) == (0, 0) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a Module waiting for a terminated worker is still in transit");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Past its lifetime (the worker busy while the page, at its next entry, forgets it).
     w.eval(&format!("{ECHO_WORKER}"));
     pump_until(&w, "got.length === 1");
+    w.eval("worker.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
     crate::v8world::PARK_LIFETIME_FOR_TESTS.with(|c| c.set(Some(std::time::Duration::ZERO)));
     w.eval("worker.postMessage(m)");
-    pump_until(&w, "got.length === 2");
+    w.eval("1");
     crate::v8world::PARK_LIFETIME_FOR_TESTS.with(|c| c.set(None));
-    assert_eq!(w.eval("JSON.stringify(got)"), r#"["ready","messageerror"]"#);
+    assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+    pump_until(&w, "got.length === 3");
+    assert_eq!(w.eval("JSON.stringify(got)"), r#"["ready","spinning","messageerror"]"#);
     assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
 }

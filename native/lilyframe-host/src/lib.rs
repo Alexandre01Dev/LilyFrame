@@ -135,7 +135,9 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
     // The bundle's font files as it names them, but a share's or a device's: reading one would reach the network (and
     // hand it the user's credentials) as the page opens. A bundle chooses no file off this machine (N1, the video's
     // counter-check of 2026-11-25), as it chooses no root (`meta["site"]` is not one).
-    let local = |f: &String| !f.replace('\\', "/").starts_with("//");
+    // An absolute path on a local disk only, closed by default (files::local_font_file: not `\??\`, `\\?\`, `\\.\`, a
+    // network drive's letter, a relative path either: the audit of cambria-collection's B4).
+    let local = |f: &String| files::local_font_file(f);
     let default_file = bundle.faces.iter().find(|f| f.0.is_empty()).map(|f| f.1.clone()).filter(local).unwrap_or_default();
     let default_file = if default_file.is_empty() { "C:/Windows/Fonts/times.ttf".to_owned() } else { default_file };
     let faces: HashMap<String, String> = bundle.faces.iter().filter(|f| !f.0.is_empty() && local(&f.1)).cloned().collect();
