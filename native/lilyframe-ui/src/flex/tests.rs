@@ -4320,3 +4320,39 @@ fn stretch_height_limits_ignore_the_margins_that_collapse_through() {
     assert_eq!(bounds(&layout, parent).y, 10.0);
     assert_eq!(bounds(&layout, raised).height, 100.0);
 }
+/// An absolute box's `stretch` minimum and maximum, in an axis whose two insets are automatic, fill its containing
+/// block from its static position (Chromium `absolute_utils.cc`, `ComputeInsetModifiedContainingBlock`; Edge 158, WPT
+/// css-sizing `stretch/stretch-max-block-size-001`: `block-size: 55px; max-block-size: stretch`, 5 below the top of a
+/// 60 high padding box with 5 of margins, is 50 high; `stretch-min-block-size-001`: so is `min-block-size: stretch`).
+#[test]
+fn an_absolute_box_s_stretch_limits_start_at_its_static_position() {
+    for (height, min_height, max_height) in [
+        (p(55.0), Length::Auto, Length::Stretch),
+        (p(1.0), Length::Stretch, Length::Auto),
+    ] {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            ..container(60.0, 60.0)
+        });
+        tree.add(NodeId::ROOT, block(leaf(10.0, 5.0, Style::default()))).unwrap();
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                Style {
+                    position: Position::Absolute,
+                    width: p(10.0),
+                    height,
+                    min_height,
+                    max_height,
+                    margin: vertical(2.0, 3.0),
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, absolute).y, 7.0);
+        assert_eq!(bounds(&layout, absolute).height, 50.0);
+    }
+}
+

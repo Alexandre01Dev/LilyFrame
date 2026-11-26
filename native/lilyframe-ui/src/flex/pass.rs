@@ -7179,6 +7179,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             forced_width = Some(f64::min(maximum, f64::max(minimum, available)));
         }
+        self.room = static_room(child, style, parent_style, (cb_width, cb_height), margins, frame);
         let record = self.compute(
             child,
             depth + 1,
@@ -7825,6 +7826,40 @@ fn initial_cross(
         }
         _ => None,
     }
+}
+
+/// The room an absolute box's `stretch` sizes, minimums and maximums fill in an axis whose two insets are automatic
+/// (`Pass::room`; none in an axis without such a keyword, or with an inset): its containing block from its static
+/// position, less its margins, a replaced box's too (CSS Position 3 §4; Chromium `absolute_utils.cc`,
+/// `ComputeInsetModifiedContainingBlock`, which `ComputeOofInlineDimensions` and `ComputeOofBlockDimensions` resolve
+/// `stretch` against; Edge 158, WPT css-sizing `stretch/stretch-max-block-size-001`: `block-size: 55px; max-block-size:
+/// stretch`, 5 below the top of a 60 high padding box with 5 of margins, is 50 high). Where the static position has
+/// no flow offset (`StaticFrame::block_y`), and right to left, the room stays the containing block's.
+fn static_room(
+    child: u32,
+    style: &Style,
+    parent: &Style,
+    (cb_width, cb_height): (f64, f64),
+    margins: Edges,
+    frame: StaticFrame,
+) -> (u32, Option<f64>, Option<f64>) {
+    let stretch = |lengths: [Length; 3]| lengths.contains(&Length::Stretch);
+    let automatic = |start: Length, end: Length| start.is_auto() && end.is_auto();
+    let width = (stretch([style.width, style.min_width, style.max_width])
+        && automatic(style.inset.left, style.inset.right)
+        && parent.text_direction == crate::flex::Direction::Ltr)
+        .then(|| (cb_width - frame.inline_x.unwrap_or(frame.x) - margins.horizontal()).max(0.0));
+    let height = frame
+        .block_y
+        .filter(|_| {
+            stretch([style.height, style.min_height, style.max_height])
+                && automatic(style.inset.top, style.inset.bottom)
+        })
+        .map(|block_y| (cb_height - block_y - margins.vertical()).max(0.0));
+    if width.is_none() && height.is_none() {
+        return (NONE, None, None);
+    }
+    (child, width, height)
 }
 
 fn absolute_margins(used: Edges, specified: &EdgeLengths, row: bool, free: f64) -> Edges {
