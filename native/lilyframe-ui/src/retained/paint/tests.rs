@@ -240,7 +240,8 @@ fn backgrounds_borders_and_clips_come_in_tree_order() {
         PaintCounts {
             commands: 6,
             glyphs: 0,
-            clip_depth: 1
+            clip_depth: 1,
+            over_budget: false,
         }
     );
 }
@@ -1716,10 +1717,11 @@ fn contexts_of_different_layers_share_their_ancestors_clips() {
     assert!((60..=120).contains(&pushed), "{pushed} clips");
     assert_eq!(count(|command| matches!(command, PaintCommand::Fill { .. })), 2_000);
     LAYERS_BY_WALKS.with(|walks| walks.set(true));
-    let walked = document.display_list();
+    // A walk for each layer asks for 60 clips pushed and popped for each box: past the document's budget, refused.
+    let walked = document.paint(&mut DisplayList::default());
     LAYERS_BY_WALKS.with(|walks| walks.set(false));
-    assert!(walked.commands.len() >= 2_000 * 121, "{}", walked.commands.len());
-    assert_eq!(without_reopened_clips(&list.commands), without_reopened_clips(&walked.commands));
+    assert!(walked.commands >= 2_000 * 121 && walked.over_budget, "{walked:?}");
+    assert!(list.commands.len() * 10 < document.command_budget());
 }
 
 /// Documents that never say static, or always do, and set no z-index paint in tree order, as before.
