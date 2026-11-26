@@ -49,12 +49,18 @@ fn ways() -> &'static Mutex<HashMap<String, bool>> {
 }
 
 /// The file's bytes when it holds 1 to `limit` of them; None otherwise or when it cannot be read (a folder cannot be
-/// opened as a file). At most one byte past the limit is read: enough to know a file is too large, whatever its size.
+/// opened as a file).
 fn read_limited(full: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+    read_bounded(std::fs::File::open(full).ok()?, limit)
+}
+
+/// What `source` holds when it is 1 to `limit` bytes; None otherwise. At most one byte past the limit is read, and so
+/// held in memory: enough to know a source is too large, whatever its size (a 10 GB file costs limit + 1 bytes, not
+/// 10 GB, before it is refused).
+fn read_bounded(source: impl std::io::Read, limit: u64) -> Option<Vec<u8>> {
     use std::io::Read;
-    let file = std::fs::File::open(full).ok()?;
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes).ok()?;
+    source.take(limit.saturating_add(1)).read_to_end(&mut bytes).ok()?;
     (!bytes.is_empty() && bytes.len() as u64 <= limit).then_some(bytes)
 }
 
@@ -265,6 +271,11 @@ fn face(path: &str) -> Option<Com> {
 }
 
 fn make_face(path: &str) -> Option<Com> {
+    // A file on a local disk only (fonts::local_font_file): not a share's, a device's or a relative one, by its bytes or
+    // by its path.
+    if !crate::fonts::local_font_file(path) {
+        return None;
+    }
     let dw = direct_write()?;
     let full = std::path::absolute(path).ok()?;
     let wide: Vec<u16> = full.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
@@ -546,6 +557,35 @@ mod tests {
         assert!(read_limited(&std::env::temp_dir(), 100).is_none(), "a folder");
         let _ = std::fs::remove_file(empty);
         let _ = std::fs::remove_file(ten);
+    }
+
+    /// A source of `size` bytes (zeros, none of them in memory) that counts what is pulled from it.
+    struct Counting {
+        size: u64,
+        pulled: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl std::io::Read for Counting {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let left = self.size - self.pulled.get();
+            let n = (buf.len() as u64).min(left) as usize;
+            buf[..n].fill(0);
+            self.pulled.set(self.pulled.get() + n as u64);
+            Ok(n)
+        }
+    }
+
+    /// A source far larger than the limit is refused after one byte past the limit, not read whole: a 10 GB file
+    /// costs limit + 1 bytes before it is refused (here 64 MB against a limit of 1 MB; the real limit is 256 MB).
+    #[test]
+    fn a_large_file_is_refused_after_one_byte_past_the_limit() {
+        let limit = 1u64 << 20;
+        let pulled = std::rc::Rc::new(std::cell::Cell::new(0));
+        assert!(read_bounded(Counting { size: 64 << 20, pulled: pulled.clone() }, limit).is_none(), "refused");
+        assert_eq!(pulled.get(), limit + 1, "read no further than one byte past the limit");
+        let pulled = std::rc::Rc::new(std::cell::Cell::new(0));
+        assert_eq!(read_bounded(Counting { size: limit, pulled: pulled.clone() }, limit).map(|b| b.len() as u64), Some(limit), "the limit itself is taken");
+        assert_eq!(pulled.get(), limit);
     }
 
     /// A font file is data from outside: files that are not fonts, or not whole, or whose tables point outside them,
