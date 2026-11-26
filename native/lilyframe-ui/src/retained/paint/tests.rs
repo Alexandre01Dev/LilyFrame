@@ -12954,6 +12954,96 @@ fn split_lines_carry_their_inline_boxes_and_atomics_keep_a_block_whole() {
     assert!(drawn_lines(&document, ids[3]).iter().all(|line| line.0 == 0.0));
 }
 
+/// A multi-column container whose content is inline-level (text and inline boxes right in it, no block around them)
+/// lays it out in a column's width and shares its lines out between its columns, as it does a paragraph's (Blink holds
+/// them in an anonymous block): seven lines in three columns are 3 + 2 + 2, 60 high, as
+/// `lines_are_split_between_columns_as_edge_splits_them` has a paragraph's. Its inline boxes are where their lines went:
+/// one on a line of the first column and two of the second is the union of the two parts. Before, such a container was
+/// one column as wide as itself (the corpus's `layout-multicol`: overflow columns of text drawn as one block).
+#[test]
+fn a_container_s_own_lines_are_shared_out_between_its_columns() {
+    use crate::flex::Multicol;
+    let build = |spans: bool| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let (block, mut leaf) = column_paragraph(font, &mut text, if spans { 2 } else { 7 });
+        let style = leaf.text.unwrap().style;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+        container.strut = block.strut;
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if spans {
+            let mut span = Style { rgba: 0xff00_00ff, strut: block.strut, ..Style::default() };
+            span.layout.display = Display::Block;
+            span.layout.inline = true;
+            span.layout.shrink = 1.0;
+            let inner = |text: &mut String, words: &str| {
+                let mut inner = text_leaf(Style::default(), font, text, words);
+                if let Some(inner_text) = inner.text.as_mut() {
+                    inner_text.style = style;
+                }
+                inner.layout.display = Display::Block;
+                inner.layout.inline = true;
+                inner.layout.shrink = 1.0;
+                inner
+            };
+            if let Some(leaf_text) = leaf.text.as_mut() {
+                leaf_text.length += 1;
+                text.push(' ');
+            }
+            let middle = inner(&mut text, "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa ");
+            let last = inner(&mut text, "aaaaaaaaaa aaaaaaaaaa");
+            operations.extend([insert(Some(1), leaf), insert(Some(1), span), insert(Some(3), middle), insert(Some(1), last)]);
+        } else {
+            operations.push(insert(Some(1), leaf));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        (document, ids)
+    };
+    let (document, ids) = build(false);
+    let rects = rects_of(&document, &ids);
+
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 60.0));
+    assert_eq!(
+        drawn_lines(&document, ids[2]),
+        [(0.0, 0.0), (0.0, 20.0), (0.0, 40.0), (104.0, 0.0), (104.0, 20.0), (208.0, 0.0), (208.0, 20.0)]
+    );
+    // The text's box: over the three columns, its content area (16 of a line's 20) in each.
+    assert_eq!((rects[2].0, rects[2].1, rects[2].3), (0.0, 2.0, 56.0), "{:?}", rects[2]);
+    assert!(rects[2].2 > 208.0 && rects[2].2 <= 300.0, "{:?}", rects[2]);
+
+    let (document, ids) = build(true);
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 60.0));
+    let mut lines = drawn_lines(&document, ids[2]);
+    lines.extend(drawn_lines(&document, ids[4]));
+    lines.extend(drawn_lines(&document, ids[5]));
+    assert_eq!(
+        lines,
+        [(0.0, 0.0), (0.0, 20.0), (0.0, 40.0), (104.0, 0.0), (104.0, 20.0), (208.0, 0.0), (208.0, 20.0)]
+    );
+    // The span: the first column's third line, then the second column's two.
+    let fills: Vec<f64> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node, rect, .. } if node == ids[3] => Some(rect.x),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, [0.0, 104.0, 104.0]);
+    assert_eq!((rects[3].0, rects[3].1, rects[3].3), (0.0, 2.0, 56.0), "{:?}", rects[3]);
+    assert!(rects[3].2 > 104.0 && rects[3].2 <= 196.0, "{:?}", rects[3]);
+    // The first leaf: the first column's first two lines; the last: the third column's two.
+    assert_eq!((rects[2].0, rects[2].1, rects[2].3), (0.0, 2.0, 36.0), "{:?}", rects[2]);
+    assert_eq!((rects[5].0, rects[5].1, rects[5].3), (208.0, 2.0, 36.0), "{:?}", rects[5]);
+}
+
 /// Step 2b with incremental layout: a paragraph split between its lines and laid out again (the column count patched
 /// from three to two and back, the container narrowed) gives what a document laid out from scratch gives, display
 /// list and boxes alike.
