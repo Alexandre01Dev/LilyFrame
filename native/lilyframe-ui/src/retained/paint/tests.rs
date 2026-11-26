@@ -17076,6 +17076,55 @@ fn baseline_justified_items_of_a_right_to_left_grid_share_their_left_edges() {
     assert_eq!((rects[1].0, rects[2].0), (170.0, 170.0));
 }
 
+/// An absolute child of a right-to-left grid whose containing block is outside it (CSS Grid 1 §9.2; Chromium
+/// `PlaceOutOfFlowItems`: the static position is in the grid's direction; Edge 158, WPT css-grid
+/// `abspos/grid-abspos-staticpos-justify-self-rtl-003` and `absolute-positioning-grid-container-parent-001`): a 20
+/// wide box at its static position is at the right of the static, 200 wide grid's content box (5 of border and 10 of
+/// padding each side: 165) with `justify-self: start`, at its left with `end` (15), `last baseline` falling back to
+/// the end; with `left: 7` it is 7 from its containing block's left edge.
+#[test]
+fn absolute_children_of_a_right_to_left_grid_start_at_its_right() {
+    use crate::flex::{Direction, GridLine, Justify, JustifyAlign, Position};
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[]);
+    grid.layout.text_direction = Direction::Rtl;
+    grid.layout.position = Position::Static;
+    grid.layout.border = edges(5.0);
+    grid.layout.padding = padding(Length::Points(10.0));
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let absolute = |justify: Justify, left: Option<f64>| {
+        let mut style = grid_item(10.0, auto, auto);
+        style.layout.position = Position::Absolute;
+        style.layout.width = Length::Points(20.0);
+        style.layout.justify_self = JustifyAlign {
+            value: justify,
+            safe: false,
+        };
+        if let Some(left) = left {
+            style.layout.inset.left = Length::Points(left);
+        }
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, sized(400.0, 100.0)),
+            insert(Some(0), grid),
+            insert(Some(1), absolute(Justify::Start, None)),
+            insert(Some(1), absolute(Justify::End, None)),
+            insert(Some(1), absolute(Justify::LastBaseline, None)),
+            insert(Some(1), absolute(Justify::Start, Some(7.0))),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        (rects[2].0, rects[3].0, rects[4].0, rects[5].0),
+        (165.0, 15.0, 15.0, 7.0)
+    );
+}
+
 /// An empty cell of `tables`' `row` with `width`, `min-width` and a column span (0 is 1).
 fn sized_cell(tables: &mut Tables, row: usize, width: Length, min_width: Length, columns: u32) -> usize {
     let mut cell = Style::default();

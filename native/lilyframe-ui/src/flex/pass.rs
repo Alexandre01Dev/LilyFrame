@@ -7540,6 +7540,43 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if block {
                 y = pending.y + margins.top;
             }
+        } else if parent_style.display == Display::Grid {
+            // A grid's static position (its containing block outside it) is the box's own alignment in the grid's
+            // content box, in the grid's writing mode and direction (CSS Grid 1 §9.2; Chromium
+            // `grid_layout_algorithm.cc`, `PlaceOutOfFlowItems` @158.0.8127.100: the static position is set in the
+            // grid's frame, then turned into the containing block's; Edge 158, WPT css-grid
+            // `abspos/grid-abspos-staticpos-justify-self-rtl-003`: `justify-self: start` in a right-to-left grid at its
+            // right edge). `laid`'s static offsets are already the grid's logical ones: turning them mirrors them.
+            let inset = &self.own_style(laid.node).inset;
+            let horizontal = inset.left.is_auto() && inset.right.is_auto();
+            let vertical = inset.top.is_auto() && inset.bottom.is_auto();
+            let (inline, block) = if own.is_vertical() {
+                (vertical, horizontal)
+            } else {
+                (horizontal, vertical)
+            };
+            let border = frame::logical_edges(parent_style.border, own);
+            let padding = frame::reframe(parent.padding, outer, own);
+            let (physical_width, physical_height) = self.physical_size(parent);
+            let (parent_inline, parent_block) = if own.is_vertical() {
+                (physical_height, physical_width)
+            } else {
+                (physical_width, physical_height)
+            };
+            let grid_style = self.style(parent.node);
+            let child_style = self.style(laid.node);
+            if inline {
+                let room = parent_inline - border.horizontal() - padding.horizontal();
+                x = border.left
+                    + padding.left
+                    + static_position(&grid_style, &child_style, true, room, width, margins);
+            }
+            if block {
+                let room = parent_block - border.vertical() - padding.vertical();
+                y = border.top
+                    + padding.top
+                    + static_position(&grid_style, &child_style, false, room, height, margins);
+            }
         }
         let swap = outer.is_vertical() != own.is_vertical();
         let mut flags = laid.flags;
