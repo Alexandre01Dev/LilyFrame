@@ -429,6 +429,41 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
     Ok(high as f64 / 64.0)
 }
 
+/// The column height for `items` when the columns are not balanced and no height is definite (`column-fill: auto`
+/// in an automatic height), within `limit` (a maximum height of the content box): the tallest run of content between
+/// forced breaks, no implicit break assumed, so all the content is in the first column unless a break is forced or the
+/// maximum is lower (Blink's `LayoutLine`, column_layout_algorithm.cc @158.0.8127.100: `ResolveColumnAutoBlockSize`
+/// without `balance_columns`, and no stretching pass, which is for balancing only). One fill.
+pub(crate) fn unbalanced_height(
+    items: &[ColumnItem],
+    limit: Option<f64>,
+    placement: &mut [(u32, u32)],
+    tops: &mut Vec<Tops>,
+) -> Result<f64, FlexError> {
+    if items.is_empty() {
+        return Ok(0.0);
+    }
+    let (mut tallest, mut start_top) = (0.0f64, 0.0);
+    for index in 1..=items.len() {
+        let last = index == items.len();
+        let forced = last
+            || items[index].flags & multicol_flags::BREAK_BEFORE != 0
+            || items[index - 1].flags & multicol_flags::BREAK_AFTER != 0;
+        if forced {
+            let end = items[index - 1].bottom() + if last { items[index - 1].margin_after.max(0.0) } else { 0.0 };
+            tallest = tallest.max(end - start_top);
+            if !last {
+                start_top = items[index].top;
+            }
+        }
+    }
+    let whole = items.iter().filter(|item| !item.sliceable).map(|item| item.height).fold(0.0, f64::max);
+    let height = tallest.max(whole);
+    let height = limit.map_or(height, |limit| height.min(limit.max(0.0)));
+    fill(items, height, placement, Some(tops))?;
+    Ok(height)
+}
+
 /// The balanced column height for `items` in `count` columns, within `limit` (a definite or maximum height of the
 /// container's content box): Blink's initial estimate (`ResolveColumnAutoBlockSizeInternal`: the content between
 /// forced breaks split by implicit breaks assumed in the tallest run, never below the tallest item), then stretched
@@ -696,7 +731,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let limit = definite.or(maximum).map(|limit| limit.max(0.0));
         let end = items.len();
         let lists = (&mut items[..], &mut placement[..], &mut tops);
-        let (plan, filled) = self.share_row(node, lists, 0..end, columns.count, (0.0, 0.0, limit), sequential)?;
+        let balance = !multicol.fills_sequentially();
+        let (plan, filled) = self.share_row(node, lists, 0..end, columns.count, (0.0, 0.0, limit), sequential, balance)?;
         let height = match sequential {
             Some(definite) => definite,
             None => plan.height,
@@ -860,7 +896,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // The row before it, balanced however its container fills (only the last row is filled in turn).
             let row = (row_top, flow_top, remaining(limit, row_top));
             let lists = (&mut items[..], &mut placement[..], &mut tops);
-            let (plan, used) = self.share_row(node, lists, start..at, columns.count, row, None)?;
+            let (plan, used) = self.share_row(node, lists, start..at, columns.count, row, None, true)?;
             self.note_row(&mut entry, row_top, plan.height, used)?;
             filled = filled.max(used);
             rows.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
@@ -894,7 +930,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let row = (row_top, flow_top, remaining(limit, row_top));
         let end = items.len();
         let lists = (&mut items[..], &mut placement[..], &mut tops);
-        let (plan, used) = self.share_row(node, lists, start..end, columns.count, row, sequential)?;
+        let balance = !multicol.fills_sequentially();
+        let (plan, used) = self.share_row(node, lists, start..end, columns.count, row, sequential, balance)?;
         filled = filled.max(used);
         rows.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         rows.push(plan);
@@ -923,6 +960,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         count: u32,
         (row_top, flow_top, limit): (f64, f64, Option<f64>),
         sequential: Option<f64>,
+        balance: bool,
     ) -> Result<(RowPlan, u16), PassError> {
         let at = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         let mut plan = RowPlan {
@@ -951,7 +989,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 fill(items, height, placement, Some(&mut row_tops)).map_err(|error| self.fail(node, error))?;
                 definite
             }
-            None => balanced_height(items, count, limit, placement, &mut row_tops)
+            None if balance => balanced_height(items, count, limit, placement, &mut row_tops)
+                .map_err(|error| self.fail(node, error))?,
+            // `column-fill: auto` in an automatic height: not balanced, the content in the first column.
+            None => unbalanced_height(items, limit, placement, &mut row_tops)
                 .map_err(|error| self.fail(node, error))?,
         };
         tops.try_reserve(row_tops.len())

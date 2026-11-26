@@ -12422,6 +12422,50 @@ fn column_fill_auto_fills_columns_in_turn_and_overflows() {
     assert_eq!(rects[2], (6.0, 6.0, 300.0, height));
 }
 
+/// `column-fill: auto` in an automatic height does not balance (Blink's `LayoutLine`, column_layout_algorithm.cc
+/// @158.0.8127.100: without `balance_columns` the column is as tall as the tallest run of content between forced
+/// breaks, and no pass stretches it): six blocks 20 high in three columns are all in the first, the container 120
+/// high (they were balanced, 40 high); a forced break before the fourth makes two columns 60 high; a maximum height
+/// of 40 caps the columns, two blocks in each of three.
+#[test]
+fn column_fill_auto_in_an_automatic_height_does_not_balance() {
+    use crate::flex::{Multicol, multicol_flags};
+    // (forced break before the fourth, maximum height, the container's height, each child's (x, y))
+    let down = |column: u32, row: u32| (f64::from(column) * 104.0, f64::from(row) * 20.0);
+    let cases: [(bool, Option<f64>, f64, [(f64, f64); 6]); 3] = [
+        (false, None, 120.0, [down(0, 0), down(0, 1), down(0, 2), down(0, 3), down(0, 4), down(0, 5)]),
+        (true, None, 60.0, [down(0, 0), down(0, 1), down(0, 2), down(1, 0), down(1, 1), down(1, 2)]),
+        (false, Some(40.0), 40.0, [down(0, 0), down(0, 1), down(1, 0), down(1, 1), down(2, 0), down(2, 1)]),
+    ];
+    for (forced, maximum, height, expected) in cases {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        if let Some(maximum) = maximum {
+            container.layout.max_height = Length::Points(maximum);
+        }
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for index in 0..6 {
+            let mut child = static_block(0.0, 20.0);
+            child.layout.width = Length::Auto;
+            if forced && index == 3 {
+                child.multicol = Some(Multicol { flags: multicol_flags::BREAK_BEFORE, ..Multicol::default() });
+            }
+            operations.push(insert(Some(1), child));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1], (0.0, 0.0, 300.0, height), "forced {forced}, maximum {maximum:?}");
+        for (index, &(x, y)) in expected.iter().enumerate() {
+            assert_eq!(rects[2 + index], (x, y, 92.0, 20.0), "forced {forced}, maximum {maximum:?}, child {index}");
+        }
+    }
+}
+
 /// Column rules (document ABI 44) come after the container's background, one in the middle of each gap between two
 /// columns that hold content, as tall as its content box: three 92 wide columns 12 apart with content in all three
 /// give two rules 2 wide centred at 98 and 202 (mirrored in `rtl`); two empty blocks 30 high with 10 below each run
