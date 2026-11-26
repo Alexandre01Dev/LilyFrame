@@ -1098,3 +1098,114 @@ fn a_cascade_is_taken_again_only_for_the_same_sheets_media_and_viewport() {
     }
     assert_eq!(reads.get() - before, 3, "a linked sheet no longer linked is forgotten");
 }
+
+#[test]
+fn a_list_whose_numbers_nothing_shows_leaves_a_change_of_children_what_it_reaches() {
+    // VS Code's workbench: its action bars are lists (a list-item counter each) whose items show no number. Once the
+    // page had been compiled whole with them, each tooltip and each menu put in the workbench built all of it again.
+    let parts = "<section id=w><ul class=bar><li>a</li><li>b</li></ul><article class=part><p>one</p><p>two</p></article></section><footer>after</footer>";
+    let restyled = same_restyled(parts, |dom| {
+        let w = id(dom, "w");
+        let menu = element(dom, "nav", &[("class", "menu")], None);
+        let item = element(dom, "span", &[("class", "x")], Some("item"));
+        dom.add(menu, item);
+        dom.add(w, menu);
+        parents(&[w])
+    });
+    assert_eq!(restyled, 1, "the workbench alone, with a list in it");
+    // The batch saying of the menu and of its item that they changed too (made, filled and given their attributes in
+    // the same batch: not drawn yet, built as children of the workbench).
+    let restyled = same_restyled(parts, |dom| {
+        let w = id(dom, "w");
+        let menu = element(dom, "nav", &[("class", "menu")], None);
+        let item = element(dom, "span", &[("class", "x")], Some("item"));
+        dom.add(menu, item);
+        dom.add(w, menu);
+        DomChanges { parents: [w, menu].into_iter().collect(), attributes: [menu, item].into_iter().collect(), ..Default::default() }
+    });
+    assert_eq!(restyled, 1, "the workbench alone, the new elements said changed");
+    // A counter that is stepped and never written: the same.
+    let stepped = format!("<style>.part {{ counter-increment: parts }}</style>{parts}");
+    let restyled = same_restyled(&stepped, |dom| {
+        let w = id(dom, "w");
+        let menu = element(dom, "nav", &[("class", "menu")], Some("menu"));
+        dom.add(w, menu);
+        parents(&[w])
+    });
+    assert_eq!(restyled, 1, "the workbench alone, with a counter nothing writes");
+}
+
+#[test]
+fn a_number_that_is_shown_is_counted_after_the_children_that_stay() {
+    // A marker's number: an item put after the others is numbered after them (no rule of the page reaches them by their
+    // place: restyled as where no number is shown, the list and its new item alone, it would be the first).
+    // (An item put before the others, or taken out before them, leaves them their numbers until the page is compiled
+    // again: as before this change, and not this test's matter.)
+    const ITEM: &str = "display: list-item; list-style-type: decimal; margin-left: 40px";
+    let numbered = format!("<section id=l><p style='{ITEM}'>one</p><p style='{ITEM}'>two</p></section><footer>after</footer>");
+    let restyled = same_restyled(&numbered, |dom| {
+        let l = id(dom, "l");
+        let new = element(dom, "p", &[("style", ITEM)], Some("three"));
+        dom.add(l, new);
+        parents(&[l])
+    });
+    assert!(restyled > 1, "from the list down ({restyled} restyled)");
+    // The last item taken out.
+    same(&numbered, |dom| {
+        let l = id(dom, "l");
+        let last = *dom[l].children.last().unwrap();
+        dom.detach(last);
+        parents(&[l])
+    });
+    // A counter() in a content: the same.
+    let counted = "<style>.num { counter-increment: n } .num::before { content: counter(n) '. ' }</style><section id=l><p class=num>one</p><p class=num>two</p></section><footer>after</footer>";
+    let restyled = same_restyled(counted, |dom| {
+        let l = id(dom, "l");
+        let new = element(dom, "p", &[("class", "num")], Some("three"));
+        dom.add(l, new);
+        parents(&[l])
+    });
+    assert!(restyled > 1, "from the section down ({restyled} restyled)");
+    // An ordered list of the page's own, its new item made and said changed in the same batch.
+    same("<ol id=o><li>one</li><li>two</li></ol><p>after</p>", |dom| {
+        let o = id(dom, "o");
+        let new = element(dom, "li", &[("class", "x")], Some("three"));
+        dom.add(o, new);
+        DomChanges { parents: [o, new].into_iter().collect(), attributes: [new].into_iter().collect(), ..Default::default() }
+    });
+}
+
+#[test]
+fn the_first_number_shown_by_a_change_has_the_page_compiled_again() {
+    // The changes before it restyled what they reached without the numbers after them (nothing showed any): the page
+    // is compiled again once, and from then on a change of children is restyled from its top.
+    const WHY: &str = "a counter's value shown for the first time";
+    let parts = "<style>.num { counter-increment: n } .num::before { content: counter(n) '. ' }</style><section id=w><ul class=bar><li>a</li></ul><p>text</p></section>";
+    // An ordered list put in the page.
+    let mut page = page_of(parts);
+    let w = id(&page.dom, "w");
+    let list = element(&mut page.dom, "ol", &[], None);
+    let item = element(&mut page.dom, "li", &[], Some("first"));
+    page.dom.add(list, item);
+    page.dom.add(w, list);
+    assert_eq!(page.restructure(&parents(&[w])).err(), Some(WHY));
+    // A counter() in a content.
+    let mut page = page_of(parts);
+    let w = id(&page.dom, "w");
+    let counted = element(&mut page.dom, "p", &[("class", "num")], Some("counted"));
+    page.dom.add(w, counted);
+    assert_eq!(page.restructure(&parents(&[w])).err(), Some(WHY));
+    // A marker that becomes a number by a class (an attribute alone).
+    let mut page = page_of("<style>.n > li { list-style-type: upper-roman }</style><ul id=u><li>a</li><li>b</li></ul>");
+    let u = set(&mut page.dom, "u", "class", Some("n"));
+    assert_eq!(page.restructure(&attributes(&[u])).err(), Some(WHY));
+    // A list without a number put in the page: in place.
+    same(parts, |dom| {
+        let w = id(dom, "w");
+        let list = element(dom, "ul", &[], None);
+        let item = element(dom, "li", &[], Some("first"));
+        dom.add(list, item);
+        dom.add(w, list);
+        parents(&[w])
+    });
+}

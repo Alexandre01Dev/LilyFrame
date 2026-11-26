@@ -336,6 +336,11 @@ pub struct Compilation {
     pub(crate) counters_at: HashMap<(ElementId, bool), Rc<[pseudo::Counter]>>,
     pub(crate) last_counters: Rc<[pseudo::Counter]>,
     pub(crate) counters_used: bool,
+    /// Whether the page's picture shows a counter's value: a `counter()` or `counters()` in a `content`, a marker that
+    /// writes its item's number (`pseudo.rs`: `counter_read`). Until one does, where an element is among the others
+    /// changes no number that is seen, and a change of children restyles what it reaches only (`structure.rs`). A list
+    /// alone does not count: each `ul` has its list-item counter (VS Code's action bars, whose items show no number).
+    pub(crate) counters_read: bool,
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
@@ -430,6 +435,7 @@ impl Compilation {
             counters_at: HashMap::new(),
             last_counters: Rc::from(Vec::new()),
             counters_used: false,
+            counters_read: false,
             viewport_elements: HashSet::new(),
             counters: Vec::new(),
             elements_by_id: None,

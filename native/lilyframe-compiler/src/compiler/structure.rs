@@ -244,8 +244,10 @@ impl Compilation {
                     narrow.push((e, features));
                     continue;
                 }
-                // (With counters, an element's place sets the numbers of the elements after it: from its top, as before.)
-                if changes.parents.contains(&e) && !changes.attributes.contains(&e) && !self.counters_used && self.node_of.contains_key(&e) {
+                // (With a counter's value shown, an element's place sets the numbers of the elements after it: from its
+                // top, as before. Not with counters alone: every `ul` has one, and VS Code's action bars made each tooltip
+                // and each menu build the whole workbench again, 200 to 250 ms each.)
+                if changes.parents.contains(&e) && !changes.attributes.contains(&e) && !self.counters_read && self.node_of.contains_key(&e) {
                     parents.push(e);
                     continue;
                 }
@@ -302,8 +304,9 @@ impl Compilation {
                     );
                 }
             }
-            // (With counters, an element's place sets the numbers of the elements after it: from its top, as before.)
-            if self.counters_used {
+            // (With a counter's value shown, an element's place sets the numbers of the elements after it: from its top,
+            // as before.)
+            if self.counters_read {
                 tops.extend(undrawn_under);
             } else {
                 parents.extend(undrawn_under.into_iter().filter(|q| !changes.parents.contains(q) || changes.attributes.contains(q)));
@@ -561,6 +564,7 @@ impl Compilation {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
+        let counters_read = self.counters_read;
         let math_held = self.start_math_pass(false);
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
@@ -574,6 +578,22 @@ impl Compilation {
             } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
                 p.clone()
             } else {
+                if std::env::var_os("LF_TRACE_REGION").is_some() {
+                    let describe = |e: ElementId| {
+                        let x = &self.dom[e];
+                        format!("<{}{}>", x.tag, x.attr("class").map(|k| format!(" class={k:?}")).unwrap_or_default())
+                    };
+                    let p = self.dom[element].parent;
+                    eprintln!(
+                        "trace: no values kept for the parent {} of {}: drawn {}, element children {}, hidden {}, in the document {}",
+                        p.map_or("(none)".into(), describe),
+                        describe(element),
+                        p.is_some_and(|p| self.node_of.contains_key(&p)),
+                        p.map_or(0, |p| self.dom[p].children.iter().filter(|&&c| !self.dom[c].is_text()).count()),
+                        p.is_some_and(|p| self.hidden_elements.contains(&p)),
+                        p.is_some_and(|p| self.in_document(p))
+                    );
+                }
                 st.failed = Some("an element whose parent's values are not kept");
                 break;
             };
@@ -584,6 +604,11 @@ impl Compilation {
             if st.failed.is_some() {
                 break;
             }
+        }
+        // The first counter's value shown comes with this change: the changes before it restyled what they reached
+        // without the numbers after them (nothing showed any), and this one found its elements as if none were shown.
+        if !counters_read && self.counters_read && st.failed.is_none() {
+            st.failed = Some("a counter's value shown for the first time");
         }
         let pass = self.pass.take().unwrap();
         set_states((None, None, None, false));
