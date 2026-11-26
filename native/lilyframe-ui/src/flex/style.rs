@@ -430,6 +430,10 @@ pub struct TableStyle {
     pub spacing_y: f64,
     /// `caption-side: bottom` (else `top`), on a caption.
     pub caption_bottom: bool,
+    /// `visibility: collapse` on a row, a row group, a column or a column group: its track takes no room and its
+    /// cells are not drawn (CSS 2 §17.5.5). Decoded and kept; the table layout does not read it yet (lot 48,
+    /// wpt-tableaux).
+    pub track_collapsed: bool,
     /// A cell's `colspan` (a column's or a column group's `span`) and `rowspan`; 0 is 1.
     pub column_span: u32,
     pub row_span: u32,
@@ -647,6 +651,11 @@ impl Position {
 }
 
 impl Style {
+    /// `overflow-y`: its own value, else `overflow-x`'s.
+    pub fn overflow_y(&self) -> Overflow {
+        self.overflow_y.unwrap_or(self.overflow)
+    }
+
     /// How far a relatively positioned box moves (CSS 2 §9.4.3): `left`, else minus `right`, against `width`; `top`,
     /// else minus `bottom`, against `height` (percentages of an unknown size are 0). Nothing for any other position.
     pub fn relative_offset(&self, width: Option<f64>, height: Option<f64>) -> (f64, f64) {
@@ -769,7 +778,12 @@ pub struct Style {
     pub float: Float,
     pub clear: Clear,
     pub inset: EdgeLengths,
+    /// `overflow-x`, and `overflow-y` too unless `overflow_y` says otherwise.
     pub overflow: Overflow,
+    /// `overflow-y` when it is not `overflow-x`'s value (the computed pair: `visible` and `clip` only go with each
+    /// other, CSS Overflow 3 §3.1). Decoded and kept; the layout and the painter read `overflow` for both axes
+    /// until the per-axis layout lands (lot 48, wpt-flux-position).
+    pub overflow_y: Option<Overflow>,
     /// The width of the box's scrollbars: `overflow: scroll` reserves it on both axes (the vertical bar's from the
     /// width, the horizontal bar's from the height), `overflow: auto` on an axis whose content overflows. Given sizes
     /// keep their size and the content box shrinks; automatic sizes grow by it.
@@ -915,6 +929,7 @@ impl Style {
         clear: Clear::None,
         inset: EdgeLengths::AUTO,
         overflow: Overflow::Visible,
+        overflow_y: None,
         scrollbar_width: 0.0,
         inline: false,
         vertical_align: VerticalAlign::Baseline,
@@ -924,6 +939,7 @@ impl Style {
             spacing_x: 0.0,
             spacing_y: 0.0,
             caption_bottom: false,
+            track_collapsed: false,
             column_span: 0,
             row_span: 0,
         },

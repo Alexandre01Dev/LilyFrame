@@ -650,6 +650,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_INLINE_MATH 21u         /* ABI 42: display: inline math, one unbreakable box in a line */
 #define LF_UI_TABLE_LAYOUT_AUTO 0u
 #define LF_UI_TABLE_LAYOUT_FIXED 1u
+/* table_layout's bit 8, on a table-row, a row group, a table-column or a column group only (malformed elsewhere):
+ * visibility: collapse, the track takes no room. Decoded and kept; the table layout does not read it yet. */
+#define LF_UI_TABLE_TRACK_COLLAPSED 0x100u
 #define LF_UI_BORDER_SEPARATE 0u
 #define LF_UI_BORDER_COLLAPSE 1u
 #define LF_UI_CAPTION_TOP 0u
@@ -736,6 +739,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_OVERFLOW_SCROLL 2u
 #define LF_UI_OVERFLOW_AUTO 3u
 #define LF_UI_OVERFLOW_CLIP 4u
+/* overflow's low byte is overflow-x (LF_UI_OVERFLOW_*); its bits 8 to 11 are overflow-y plus one, 0 for the same
+ * value as overflow-x (every other bit is zero). The computed pair: visible and clip go only with each other
+ * (CSS Overflow 3: visible beside a scrolling value computes to auto, clip to hidden), another pair is malformed.
+ * The second axis is decoded and kept; the layout reads overflow-x for both until its per-axis layout lands. */
+#define LF_UI_OVERFLOW_Y_SHIFT 8u
 #define LF_UI_BOX_SIZING_CONTENT_BOX 0u
 #define LF_UI_BOX_SIZING_BORDER_BOX 1u
 #define LF_UI_LENGTH_AUTO 0u

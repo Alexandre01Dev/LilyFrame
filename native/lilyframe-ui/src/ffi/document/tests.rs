@@ -2496,3 +2496,68 @@ fn text_align_carries_text_align_last_above_its_low_byte() {
         );
     }
 }
+
+/// Lot 48: `overflow` carries `overflow-y` plus one in its bits 8 to 11 (0: as `overflow-x`), the computed pair
+/// only; `table_layout`'s bit 8 marks a collapsed track, on rows, row groups, columns and column groups only. Both
+/// decode and encode back.
+#[test]
+fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let axes = [Overflow::Visible, Overflow::Hidden, Overflow::Scroll, Overflow::Auto, Overflow::Clip];
+    for x in 0..5u32 {
+        let same = decode_style(&RawStyle { overflow: x, ..base }, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!((same.layout.overflow, same.layout.overflow_y), (axes[x as usize], None));
+        assert_eq!(same.layout.overflow_y(), axes[x as usize]);
+        for y in 0..5u32 {
+            let word = x | (y + 1) << 8;
+            let decoded = decode_style(&RawStyle { overflow: word, ..base }, FIELD_ALL, semantic_fields::ALL);
+            // `visible` (0) and `clip` (4) go only with each other.
+            let scrolls = |axis: u32| !matches!(axis, 0 | 4);
+            let Some(style) = decoded else {
+                assert_ne!(scrolls(x), scrolls(y), "{word:#x}");
+                continue;
+            };
+            assert_eq!(scrolls(x), scrolls(y), "{word:#x}");
+            assert_eq!(style.layout.overflow, axes[x as usize]);
+            assert_eq!(style.layout.overflow_y(), axes[y as usize]);
+            assert_eq!(style.layout.overflow_y.is_none(), x == y);
+            // The same value on both axes encodes as it always did.
+            assert_eq!(raw_style(&style).overflow, if x == y { x } else { word });
+        }
+    }
+    for malformed in [6 << 8, 1 | 7 << 8, 1 << 12, 5, 1 | 1 << 16] {
+        assert!(
+            decode_style(&RawStyle { overflow: malformed, ..base }, FIELD_ALL, semantic_fields::ALL).is_none(),
+            "{malformed:#x}"
+        );
+    }
+    // Displays: 7 is a table (`table_fields_round_trip_through_the_abi`); the tracks follow it.
+    let mut tracks = 0;
+    for display in 0..32u32 {
+        let raw = RawStyle { display, table_layout: 1 << 8, ..base };
+        let Some(plain) = decode_style(&RawStyle { table_layout: 0, ..raw }, FIELD_ALL, semantic_fields::ALL) else {
+            continue;
+        };
+        let is_track = matches!(
+            plain.layout.display,
+            Display::TableRow
+                | Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+                | Display::TableColumn
+                | Display::TableColumnGroup
+        );
+        match decode_style(&raw, FIELD_ALL, semantic_fields::ALL) {
+            Some(style) => {
+                assert!(is_track && style.layout.table.track_collapsed && !style.layout.table.fixed, "{display}");
+                assert_eq!(raw_style(&style).table_layout, 1 << 8);
+                tracks += 1;
+            }
+            None => assert!(!is_track, "{display}"),
+        }
+        assert!(!plain.layout.table.track_collapsed);
+    }
+    assert_eq!(tracks, 6);
+    let unknown = RawStyle { display: 7, table_layout: 1 << 9, ..base };
+    assert!(decode_style(&unknown, FIELD_ALL, semantic_fields::ALL).is_none());
+}

@@ -269,6 +269,8 @@ const GRID_LINE_SPAN: u32 = 2;
 /// `LF_UI_TABLE_LAYOUT_*`, `LF_UI_BORDER_*` and `LF_UI_CAPTION_*`.
 const TABLE_LAYOUT_AUTO: u32 = 0;
 const TABLE_LAYOUT_FIXED: u32 = 1;
+/// `LF_UI_TABLE_TRACK_COLLAPSED`: `table_layout`'s bit 8.
+const TABLE_TRACK_COLLAPSED: u32 = 1 << 8;
 const BORDER_SEPARATE: u32 = 0;
 const BORDER_COLLAPSE: u32 = 1;
 const CAPTION_TOP: u32 = 0;
@@ -1917,6 +1919,20 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         {
             (layout.display, layout.inline) = display(raw.display)?;
             layout.table = table(raw)?;
+            // A collapsed track is a row, a row group, a column or a column group.
+            if layout.table.track_collapsed
+                && !matches!(
+                    layout.display,
+                    Display::TableRow
+                        | Display::TableRowGroup
+                        | Display::TableHeaderGroup
+                        | Display::TableFooterGroup
+                        | Display::TableColumn
+                        | Display::TableColumnGroup
+                )
+            {
+                return None;
+            }
             (layout.grid, style.grid) = grid(raw)?;
             layout.writing_mode = tag(raw.writing_mode, &WRITING_MODES)?;
             layout.text_direction = tag(raw.text_direction, &[Direction::Ltr, Direction::Rtl])?;
@@ -2009,7 +2025,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     field!(
         fields::OVERFLOW,
         {
-            layout.overflow = overflow(raw.overflow)?;
+            (layout.overflow, layout.overflow_y) = overflow_axes(raw.overflow)?;
             layout.scrollbar_width = raw.scrollbar_width;
         },
         raw.overflow == 0 && raw.scrollbar_width.to_bits() == 0
@@ -2417,7 +2433,8 @@ fn table(raw: &RawStyle) -> Option<TableStyle> {
     };
     (raw.column_span <= MAX_COLUMN_SPAN && raw.row_span <= MAX_ROW_SPAN).then_some(())?;
     Some(TableStyle {
-        fixed: flag(raw.table_layout, TABLE_LAYOUT_AUTO, TABLE_LAYOUT_FIXED)?,
+        fixed: flag(raw.table_layout & !TABLE_TRACK_COLLAPSED, TABLE_LAYOUT_AUTO, TABLE_LAYOUT_FIXED)?,
+        track_collapsed: raw.table_layout & TABLE_TRACK_COLLAPSED != 0,
         collapse: flag(raw.border_collapse, BORDER_SEPARATE, BORDER_COLLAPSE)?,
         spacing_x: raw.border_spacing_x,
         spacing_y: raw.border_spacing_y,
@@ -2621,6 +2638,20 @@ fn position(value: u32) -> Option<Position> {
             Position::Sticky,
         ],
     )
+}
+
+/// `overflow`: its low byte is `overflow-x`; its bits 8 to 11 are `overflow-y` plus one, 0 for the same value. The
+/// pair is the computed one (Blink: `StyleAdjuster::AdjustOverflow`, core/css/resolver/style_adjuster.cc): `visible`
+/// and `clip` go only with each other, so one of them beside `hidden`, `scroll` or `auto` is malformed, as is a
+/// bit above bit 11.
+fn overflow_axes(word: u32) -> Option<(Overflow, Option<Overflow>)> {
+    let x = overflow(word & 0xff)?;
+    let y = match word >> 8 {
+        0 => return Some((x, None)),
+        above => overflow(above - 1)?,
+    };
+    let scrolls = |axis: Overflow| !matches!(axis, Overflow::Visible | Overflow::Clip);
+    (scrolls(x) == scrolls(y)).then_some((x, (y != x).then_some(y)))
 }
 
 fn overflow(value: u32) -> Option<Overflow> {
@@ -2949,16 +2980,17 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Position::Sticky,
             ],
         ),
-        overflow: index(
-            layout.overflow,
-            &[
+        overflow: {
+            let axes = [
                 Overflow::Visible,
                 Overflow::Hidden,
                 Overflow::Scroll,
                 Overflow::Auto,
                 Overflow::Clip,
-            ],
-        ),
+            ];
+            index(layout.overflow, &axes)
+                | layout.overflow_y.filter(|y| *y != layout.overflow).map_or(0, |y| (index(y, &axes) + 1) << 8)
+        },
         box_sizing: index(
             layout.box_sizing,
             &[BoxSizing::ContentBox, BoxSizing::BorderBox],
@@ -3070,7 +3102,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             TABLE_LAYOUT_FIXED
         } else {
             TABLE_LAYOUT_AUTO
-        },
+        } | if layout.table.track_collapsed { TABLE_TRACK_COLLAPSED } else { 0 },
         border_collapse: if layout.table.collapse {
             BORDER_COLLAPSE
         } else {

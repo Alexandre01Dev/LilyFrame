@@ -1482,6 +1482,11 @@ fn split_columns_batch(
 /// fragment), none in columns 0 high (nothing is cut).
 #[test]
 fn abi44_sliced_blocks_stay_within_bounds() {
+    // On a stack as deep as a host's main thread in release (1 MB), four times that in debug: its 120 nested blocks
+    // overflowed the test thread's 2 MB in debug once the style grew by two members (lot 48).
+    let worker = std::thread::Builder::new()
+        .stack_size(if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 })
+        .spawn(|| {
     use crate::flex::Multicol;
     let mixed: Vec<(f64, bool)> = (0..5_000).map(|index| if index % 2 == 0 { (1.0, true) } else { (1e5, false) }).collect();
     let cases: [(f64, u32, Option<f64>, Vec<(f64, bool)>, usize); 6] = [
@@ -1537,6 +1542,9 @@ fn abi44_sliced_blocks_stay_within_bounds() {
         }
     }
     assert_eq!(laid_out, 5);
+        })
+        .unwrap();
+    worker.join().unwrap();
 }
 
 /// ABI 44 step 2a security, seeded: random trees of blocks in random columns through the C ABI (empty blocks cut

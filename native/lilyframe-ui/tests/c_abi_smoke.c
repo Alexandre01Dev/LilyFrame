@@ -66,6 +66,7 @@ _Static_assert(LF_UI_WHITE_SPACE_PRE == 2u && LF_UI_WHITE_SPACE_PRE_WRAP == 3u &
 _Static_assert(offsetof(lf_ui_style, z_index_kind) == 580 && offsetof(lf_ui_style, z_index) == 584 && LF_UI_Z_INDEX_INTEGER == 1u, "paint order (document ABI 12)");
 _Static_assert(offsetof(lf_ui_style, white_space) == 568 && offsetof(lf_ui_style, text_align) == 572 && offsetof(lf_ui_style, line_height_unit) == 576 && LF_UI_WHITE_SPACE_NOWRAP == 1u && LF_UI_TEXT_ALIGN_JUSTIFY == 3u && LF_UI_LINE_HEIGHT_LENGTH == 2u, "text (document ABI 11)");
 _Static_assert(LF_UI_TEXT_ALIGN_LAST_SHIFT == 8u && LF_UI_TEXT_ALIGN_LAST_AUTO == 0u && LF_UI_TEXT_ALIGN_LAST_START == 1u && LF_UI_TEXT_ALIGN_LAST_END == 2u && LF_UI_TEXT_ALIGN_LAST_CENTER == 3u && LF_UI_TEXT_ALIGN_LAST_JUSTIFY == 4u, "text-align-last in text_align");
+_Static_assert(LF_UI_OVERFLOW_Y_SHIFT == 8u && LF_UI_TABLE_TRACK_COLLAPSED == 0x100u, "overflow-y and collapsed tracks (lot 48)");
 _Static_assert(offsetof(lf_ui_style, justify_items) == 444 && LF_UI_JUSTIFY_SELF_CENTER == 5u && LF_UI_JUSTIFY_SELF_SAFE == 0x100u && LF_UI_DISPLAY_FLOW_ROOT == 3u, "block alignment (document ABI 10)");
 _Static_assert(offsetof(lf_ui_style, border_rgba) == 456 && offsetof(lf_ui_style, radii) == 464, "style paint");
 _Static_assert(offsetof(lf_ui_style, font) == 496 && offsetof(lf_ui_style, justify_self) == 508, "style text");
