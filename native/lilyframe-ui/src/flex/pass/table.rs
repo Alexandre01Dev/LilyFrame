@@ -54,7 +54,67 @@ pub(super) struct Row {
     ascent: f64,
     descent: f64,
     y: f64,
+    /// What the distribution of heights knows of it.
+    sizing: RowSizing,
 }
+
+/// A row in the distribution of heights (as Blink's `TableTypes::Row`, table_layout_algorithm_types.h
+/// @158.0.8127.100).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RowSizing {
+    /// A baseline-aligned cell that holds something starts in it: the row has its cells' baseline.
+    aligned: bool,
+    /// Its table has a height of its own (any but `auto`).
+    table_height: bool,
+    /// Without one: the least border and padding below its cells' content (infinite without a cell).
+    below: f64,
+    /// It, or a cell that spans no other row, has a height (a length or a percentage).
+    constrained: bool,
+    /// A cell that spans rows starts in it.
+    spans: bool,
+    /// The percentage it or its cells ask for (NaN without), its group's rows no more than 100 together.
+    percent: f64,
+    /// What it is in the distribution under way ([`DEFICIT`] and the like).
+    class: u8,
+    /// Its group's height in 64ths once the table's height has been dealt to it, on the group's first row; -1 for
+    /// a group that keeps its rows' height.
+    group: i64,
+}
+
+impl RowSizing {
+    const NONE: RowSizing = RowSizing {
+        aligned: false,
+        table_height: false,
+        below: f64::INFINITY,
+        constrained: false,
+        spans: false,
+        percent: f64::NAN,
+        class: 0,
+        group: -1,
+    };
+}
+
+impl Row {
+    /// Its baseline from its top: its baseline-aligned cells'; without one, the bottom of its cells' content, the
+    /// lowest (CSS Tables 3 §3.10.4; Blink's `RowBaselineTabulator::ComputeBaseline`, table_layout_utils.cc
+    /// @158.0.8127.100); the top of a row without cells.
+    fn baseline(&self) -> f64 {
+        if self.sizing.aligned {
+            self.ascent
+        } else if self.sizing.below.is_finite() {
+            (self.height - self.sizing.below).max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// A row in one distribution: below its percentage of the height, a later row of a spanning cell's where another
+/// spanning cell starts, without height, with a height of its own.
+const DEFICIT: u8 = 1;
+const ORIGIN: u8 = 2;
+const EMPTY: u8 = 4;
+const CONSTRAINED: u8 = 8;
 
 /// Where a cell's content sits in its rows (its `vertical-align`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1072,6 +1132,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 ascent: 0.0,
                 descent: 0.0,
                 y: 0.0,
+                sizing: RowSizing::NONE,
             },
         )?;
         let (child_base, child_count) = self.push_children(row)?;
@@ -1118,9 +1179,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     fn push_cell(&mut self, child: u32, index: usize, row: usize) -> Result<(), PassError> {
         let style = self.source.style(child);
         let align = match style.vertical_align {
-            VerticalAlign::Top | VerticalAlign::TextTop => CellAlign::Top,
+            // Any other value is the baseline (CSS 2.1 §17.5.3: `sub`, `super`, `text-top`, `text-bottom`, a length
+            // and a percentage do not apply to cells, which are aligned at the baseline instead; as Blink:
+            // `ComputeContentAlignmentForTableCell`, block_layout_algorithm_utils.cc @158.0.8127.100).
+            VerticalAlign::Top => CellAlign::Top,
             VerticalAlign::Middle => CellAlign::Middle,
-            VerticalAlign::Bottom | VerticalAlign::TextBottom => CellAlign::Bottom,
+            VerticalAlign::Bottom => CellAlign::Bottom,
             _ => CellAlign::Baseline,
         };
         push(
@@ -1160,6 +1224,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 ascent: 0.0,
                 descent: 0.0,
                 y: 0.0,
+                sizing: RowSizing::NONE,
             },
         )?;
         Ok(row)
@@ -1564,6 +1629,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         true
     }
 
+    /// Whether a laid out box has a child in the flow: one that is not absolutely positioned.
+    fn holds_in_flow(&self, record: u32) -> bool {
+        let laid = self.ws.records[record as usize];
+        (0..laid.child_count as usize).any(|index| {
+            let child = self.ws.record_children[laid.children as usize + index];
+            let node = self.ws.records[child as usize].node;
+            !matches!(self.style(node).position, Position::Absolute | Position::Fixed)
+        })
+    }
+
     /// `record` with its children moved down by `dy` (a cell's content aligned in its row): a new record.
     fn shifted(&mut self, record: u32, dy: f64) -> Result<u32, PassError> {
         if dy == 0.0 {
@@ -1700,14 +1775,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // Rows: as tall as their own height and their cells laid out at their columns' width.
         for row in grid.rows..grid.rows + grid.row_count {
             let row_node = self.ws.table_rows[row].node;
+            self.ws.table_rows[row].sizing.table_height = !style.height.is_auto();
             // An anonymous row has no height of its own.
             if row_node == NONE {
                 self.ws.table_rows[row].height = 0.0;
                 continue;
             }
             let row_style = self.style(row_node);
-            self.ws.table_rows[row].height =
-                dimension(row_style.height, None, 0.0, &row_style).unwrap_or(0.0);
+            let own = dimension(row_style.height, None, 0.0, &row_style);
+            let entry = &mut self.ws.table_rows[row];
+            entry.height = own.unwrap_or(0.0);
+            if let Length::Percent(percent) = row_style.height {
+                entry.sizing.percent = percent;
+            }
+            entry.sizing.constrained = own.is_some() || !entry.sizing.percent.is_nan();
         }
         for cell in grid.cells..grid.cells + grid.cell_count {
             let entry = self.ws.table_cells[cell];
@@ -1735,7 +1816,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let own_height = if entry.index == ANONYMOUS {
                 Length::Auto
             } else {
-                self.source.style(self.source_of(entry.node)).height
+                self.style(self.source_of(entry.node)).height
             };
             let extra = cell_style.border.vertical() + cell_padding.vertical();
             let own = dimension(own_height, None, extra, &cell_style).unwrap_or(0.0);
@@ -1743,60 +1824,83 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             entry.height = laid.height.max(own);
             entry.content = laid.height;
             entry.baseline = baseline;
-            if entry.rows == 1 {
-                let (height, align) = (entry.height, entry.align);
-                let row = &mut self.ws.table_rows[entry.row as usize];
-                if align == CellAlign::Baseline {
-                    row.ascent = row.ascent.max(baseline);
-                    row.descent = row.descent.max(height - baseline);
-                } else {
-                    row.height = row.height.max(height);
+            // A row's baseline is the lowest of its baseline-aligned cells that hold something (an empty cell has
+            // none), a cell that spans rows included; below it, the row is as deep as the content of the cells that
+            // end in it, a cell's own height being a floor of the row's height only (as Blink:
+            // `RowBaselineTabulator::ProcessCell` and `ComputeMinimumRowBlockSize`, table_layout_utils.cc
+            // @158.0.8127.100; Edge 158, WPT CSS2 `table-valign-001`: a cell 100 high beside a taller glyph keeps
+            // its row 100 high).
+            let (height, rows) = (entry.height, entry.rows);
+            let aligned = entry.align == CellAlign::Baseline && laid.child_count > 0;
+            let row = &mut self.ws.table_rows[entry.row as usize];
+            if aligned {
+                row.ascent = row.ascent.max(baseline);
+                if rows == 1 {
+                    row.descent = row.descent.max(laid.height - baseline);
                 }
+                row.sizing.aligned = true;
+            }
+            if !row.sizing.aligned {
+                row.sizing.below = row.sizing.below.min(cell_padding.bottom + cell_style.border.bottom);
+            }
+            // A cell that spans no other row gives its row its height, a length or a percentage (the largest of
+            // its cells' percentages and its own).
+            if rows == 1 {
+                row.height = row.height.max(height);
+                match own_height {
+                    Length::Points(_) => row.sizing.constrained = true,
+                    Length::Percent(percent) => {
+                        row.sizing.constrained = true;
+                        row.sizing.percent = max_of(row.sizing.percent, percent).max(0.0);
+                    }
+                    _ => {}
+                }
+            } else {
+                row.sizing.spans = true;
             }
         }
         for row in grid.rows..grid.rows + grid.row_count {
             let row = &mut self.ws.table_rows[row];
             row.height = row.height.max(row.ascent + row.descent);
         }
-        // Spanning cells spread what they need more over their rows, in proportion to their heights.
-        for cell in grid.cells..grid.cells + grid.cell_count {
-            let entry = self.ws.table_cells[cell];
-            if entry.rows < 2 {
-                continue;
-            }
-            let rows = entry.row as usize..(entry.row + entry.rows) as usize;
-            let available: f64 = self.ws.table_rows[rows.clone()]
-                .iter()
-                .map(|row| row.height)
-                .sum::<f64>()
-                + spacing_y * f64::from(entry.rows - 1);
-            if entry.height > available {
-                self.spread_rows(rows, entry.height - available);
-            }
-        }
-        // A row group's own height is a minimum for its rows, the rest spread over them as a table's (as Edge 158
-        // lays out WPT CSS2 `height-applies-to-001`: a 1in high row group makes its one row 96 high).
+        // Each group: its rows' percentages are no more than 100 together; its spanning cells give their rows what
+        // they need more; its own height is a minimum for its rows, which share the rest (as Blink:
+        // `ComputeSectionMinimumRowBlockSizes`, table_layout_utils.cc @158.0.8127.100; Edge 158, WPT CSS2
+        // `height-applies-to-001`: a 1in high row group makes its one row 96 high).
         for group in grid.groups..grid.groups + grid.group_count {
             let Group {
                 node,
                 first_row,
                 row_count,
             } = self.ws.table_groups[group];
+            let rows = first_row as usize..(first_row + row_count) as usize;
+            let mut percents = 0.0f64;
+            for row in &mut self.ws.table_rows[rows.clone()] {
+                if !row.sizing.percent.is_nan() {
+                    row.sizing.percent = row.sizing.percent.min(100.0 - percents).max(0.0);
+                    percents += row.sizing.percent;
+                }
+            }
+            for row in rows.clone() {
+                let Row {
+                    first_cell,
+                    cell_count,
+                    ..
+                } = self.ws.table_rows[row];
+                for cell in first_cell as usize..(first_cell + cell_count) as usize {
+                    let entry = self.ws.table_cells[cell];
+                    if entry.rows > 1 {
+                        let spanned = row..(row + entry.rows as usize).min(rows.end);
+                        self.distribute_rows(spanned, entry.height, spacing_y, true, None);
+                    }
+                }
+            }
             if node == NONE || row_count == 0 {
                 continue;
             }
             let group_style = self.style(node);
-            let Some(own) = dimension(group_style.height, None, 0.0, &group_style) else {
-                continue;
-            };
-            let rows = first_row as usize..(first_row + row_count) as usize;
-            let have: f64 = self.ws.table_rows[rows.clone()]
-                .iter()
-                .map(|row| row.height)
-                .sum::<f64>()
-                + spacing_y * f64::from(row_count - 1);
-            if own > have {
-                self.spread_rows(rows, own - have);
+            if let Some(own) = dimension(group_style.height, None, 0.0, &group_style) {
+                self.distribute_rows(rows, own, spacing_y, false, Some(own));
             }
         }
         let row_count = grid.row_count;
@@ -1821,7 +1925,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         // The table's own height (its border box's, and its limits) is its grid's, without the captions.
         let content = rows_height + spacing_rows;
-        // A table taller than its content gives its rows the rest, in proportion to their heights.
+        // A table taller than its content gives its row groups the rest, and they their rows (`distribute_groups`).
         // A height is a minimum: the grid box is never shorter than its content (CSS 2.1 §17.5.3). One the parent
         // gave (a flex item's, stretched or flexed) is the wrapper's: the grid box has it less the captions.
         let box_height = match height {
@@ -1831,9 +1935,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 } else {
                     height
                 };
-                let room = height - extra_height - gutter_height - content;
-                if room > 0.0 && row_count > 0 {
-                    self.spread_rows(grid.rows..grid.rows + row_count, room);
+                let inner = height - extra_height - gutter_height;
+                if inner > content && row_count > 0 {
+                    self.distribute_groups(grid, inner, spacing_y);
                 }
                 height.max(content + extra_height + gutter_height)
             }
@@ -1843,9 +1947,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let natural = content + extra_height + gutter_height;
                 let clamped =
                     clamp_dimension(natural, &style, false, cb_height, extra_height).max(natural);
-                let room = clamped - natural;
-                if room > 0.0 && row_count > 0 {
-                    self.spread_rows(grid.rows..grid.rows + row_count, room);
+                if clamped > natural && row_count > 0 {
+                    self.distribute_groups(grid, clamped - extra_height - gutter_height, spacing_y);
                 }
                 clamped
             }
@@ -1987,9 +2090,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // The table's baseline is its first row's.
         if row_count > 0 {
             let first = self.ws.table_rows[grid.rows];
-            if first.ascent > 0.0 || first.descent > 0.0 {
-                first_baseline = Some(first.y + first.ascent);
-            }
+            first_baseline = Some(first.y + first.baseline());
         }
         self.position_absolute(
             node,
@@ -2046,16 +2147,299 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         widths + spacing * (last.saturating_sub(first + 1)) as f64
     }
 
-    /// Give `rows` `extra` more height, in proportion to their heights (evenly when they have none), dealt in 64ths as
-    /// Chromium deals it.
-    fn spread_rows(&mut self, rows: std::ops::Range<usize>, extra: f64) {
-        let weights: i64 = self.ws.table_rows[rows.clone()]
-            .iter()
-            .map(|row| units(row.height))
-            .fold(0i64, i64::saturating_add);
-        let mut dealer = Dealer::new(extra, weights, rows.len());
-        for row in &mut self.ws.table_rows[rows] {
-            row.height += dealer.share(units(row.height));
+    /// Make `rows` and the spacing between them `desired` high together when they are less, as Blink deals a spanning
+    /// cell's height (`spanning`), a row group's own and the share of the table's height a group got
+    /// (`DistributeExcessBlockSizeToRows`, table_layout_utils.cc @158.0.8127.100, read and written anew; CSS Tables 3
+    /// §3.10.5 leaves it open): first the rows with a percentage of `percent_of` up to it; then, for a spanning cell,
+    /// the later rows where another spanning cell starts, evenly; else the rows that have content and no height of
+    /// their own, in proportion to their heights; else the empty rows evenly (a spanning cell's last one only, and
+    /// only when all are empty), those without a height of their own if there are any; else all rows that have
+    /// content, in proportion. Dealt in 64ths, each share truncated and the last row of those that grow given what
+    /// is left. Three passes over the rows, no allocation.
+    fn distribute_rows(
+        &mut self,
+        rows: std::ops::Range<usize>,
+        desired: f64,
+        spacing: f64,
+        spanning: bool,
+        percent_of: Option<f64>,
+    ) {
+        let count = rows.len();
+        if count == 0 {
+            return;
+        }
+        let deficit = |row: &Row| match percent_of {
+            Some(base) if row.sizing.percent > 0.0 => {
+                truncated(row.sizing.percent * base / 100.0).saturating_sub(units(row.height)).max(0)
+            }
+            _ => 0,
+        };
+        let (mut total, mut deficits, mut loose_height) = (0i64, 0i64, 0i64);
+        let (mut origins, mut short, mut loose, mut empty, mut loose_empty, mut held) =
+            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        for index in rows.clone() {
+            let row = self.ws.table_rows[index];
+            let height = units(row.height);
+            total = total.saturating_add(height);
+            let mut class = 0u8;
+            if spanning && index != rows.start && row.sizing.spans {
+                class |= ORIGIN;
+                origins += 1;
+            }
+            let mut is_empty = height == 0;
+            let missing = deficit(&row);
+            if missing != 0 {
+                class |= DEFICIT;
+                short += 1;
+                deficits = deficits.saturating_add(missing);
+                is_empty = false;
+            }
+            // A percentage that resolves against nothing is no height of its own.
+            let constrained =
+                row.sizing.constrained && (row.sizing.percent.is_nan() || percent_of.is_some());
+            if constrained {
+                class |= CONSTRAINED;
+            }
+            if is_empty {
+                class |= EMPTY;
+                empty += 1;
+                if !constrained {
+                    loose_empty += 1;
+                }
+            } else if constrained {
+                held += 1;
+            } else {
+                loose += 1;
+                loose_height = loose_height.saturating_add(height);
+            }
+            self.ws.table_rows[index].sizing.class = class;
+        }
+        let between = units(spacing).saturating_mul(count as i64 - 1);
+        let mut room = units(desired).saturating_sub(between).saturating_sub(total);
+        if room <= 0 {
+            return;
+        }
+        if short > 0 {
+            let give = deficits.min(room);
+            let (mut left, mut last) = (give, rows.start);
+            for index in rows.clone() {
+                let row = &mut self.ws.table_rows[index];
+                if row.sizing.class & DEFICIT == 0 {
+                    continue;
+                }
+                let share = mul_div(give, deficit(row), deficits);
+                row.height += share as f64 / 64.0;
+                total = total.saturating_add(share);
+                left -= share;
+                last = index;
+            }
+            self.ws.table_rows[last].height += left as f64 / 64.0;
+            room -= give;
+            if room <= 0 {
+                return;
+            }
+        }
+        // Which rows grow, and whether by their heights (their sum) or evenly.
+        let (grow, clear, weights, among): (u8, u8, Option<i64>, usize) = if origins > 0 {
+            (ORIGIN, 0, None, origins)
+        } else if loose > 0 {
+            (0, EMPTY | CONSTRAINED, Some(loose_height), loose)
+        } else if empty > 0 && spanning && empty == count {
+            // All of it to the last row.
+            self.ws.table_rows[rows.end - 1].height += room as f64 / 64.0;
+            return;
+        } else if empty > 0 && !spanning && empty + held == count {
+            if loose_empty > 0 {
+                (EMPTY, CONSTRAINED, None, loose_empty)
+            } else {
+                (EMPTY, 0, None, empty)
+            }
+        } else if empty < count {
+            (0, EMPTY, Some(total), count - empty)
+        } else {
+            return;
+        };
+        let (mut left, mut last) = (room, None);
+        for index in rows {
+            let row = &mut self.ws.table_rows[index];
+            if row.sizing.class & grow != grow || row.sizing.class & clear != 0 {
+                continue;
+            }
+            let share = match weights {
+                Some(weights) if weights > 0 => mul_div(room, units(row.height), weights),
+                _ => room / among as i64,
+            };
+            row.height += share as f64 / 64.0;
+            left -= share;
+            last = Some(index);
+        }
+        if let Some(last) = last {
+            self.ws.table_rows[last].height += left as f64 / 64.0;
+        }
+    }
+
+    /// Whether a row group is a body for the distribution of the table's height (Blink's `TreatAsTBody`): any but
+    /// the table's header (the first group, a header group) and its footer (the last, a footer group); its
+    /// percentage height (NaN without) and whether it has a height of its own.
+    fn group_kind(&self, grid: Grid, group: usize) -> (bool, f64, bool) {
+        let node = self.ws.table_groups[group].node;
+        if node == NONE {
+            return (true, f64::NAN, false);
+        }
+        let style = self.style(node);
+        let body = match style.display {
+            Display::TableHeaderGroup => group != grid.groups,
+            Display::TableFooterGroup => group + 1 != grid.groups + grid.group_count,
+            _ => true,
+        };
+        match style.height {
+            Length::Percent(percent) => (body, percent.max(0.0), true),
+            Length::Points(_) => (body, f64::NAN, true),
+            _ => (body, f64::NAN, false),
+        }
+    }
+
+    /// A row group's height in 64ths: what the table's height gave it, else its rows' and the spacing between them.
+    fn group_height(&self, group: usize, spacing: i64) -> i64 {
+        let Group {
+            first_row,
+            row_count,
+            ..
+        } = self.ws.table_groups[group];
+        let rows = &self.ws.table_rows[first_row as usize..(first_row + row_count) as usize];
+        match rows.first() {
+            None => 0,
+            Some(first) if first.sizing.group >= 0 => first.sizing.group,
+            Some(_) => rows
+                .iter()
+                .map(|row| units(row.height))
+                .fold(0i64, i64::saturating_add)
+                .saturating_add(spacing.saturating_mul(i64::from(row_count) - 1)),
+        }
+    }
+
+    /// Give the table's content height `height` to its row groups when their rows are less, and each group's share
+    /// to its rows, as Blink does (`DistributeTableBlockSizeToSections`, table_layout_utils.cc @158.0.8127.100, read
+    /// and written anew; CSS Tables 3 §3.10.5): the groups with a percentage height grow towards it, in proportion to
+    /// what each lacks; what is left goes to the bodies if there is one (a header and a footer keep their height:
+    /// WPT css-tables `height-distribution/extra-height-given-to-all-row-groups-004`), else to all groups, and among
+    /// them to those without a height of their own, else to those with a length, else to those with a percentage,
+    /// in proportion to their heights (evenly when they have none). A group without rows takes its share and shows
+    /// nothing. Linear in the groups and rows, no allocation.
+    fn distribute_groups(&mut self, grid: Grid, height: f64, spacing: f64) {
+        let groups = grid.groups..grid.groups + grid.group_count;
+        let gap = units(spacing);
+        let filled = groups
+            .clone()
+            .filter(|&group| self.ws.table_groups[group].row_count > 0)
+            .count() as i64;
+        let room = units(height).saturating_sub(gap.saturating_mul(filled + 1)).max(0);
+        let wanted = |percent: f64, size: i64| size.max(truncated(percent * (room as f64 / 64.0) / 100.0));
+        // The groups by kind: without a height, with a length, with a percentage; then the bodies among each.
+        let kind = |body: bool, percent: f64, constrained: bool| {
+            let kind = if !percent.is_nan() {
+                2
+            } else if constrained {
+                1
+            } else {
+                0
+            };
+            (kind, body.then_some(kind + 3))
+        };
+        let (mut counts, mut sizes) = ([0usize; 6], [0i64; 6]);
+        let (mut least, mut guess) = (0i64, 0i64);
+        for group in groups.clone() {
+            let (body, percent, constrained) = self.group_kind(grid, group);
+            let size = self.group_height(group, gap);
+            least = least.saturating_add(size);
+            guess = guess.saturating_add(if percent.is_nan() { size } else { wanted(percent, size) });
+            let (all, bodies) = kind(body, percent, constrained);
+            for slot in [Some(all), bodies].into_iter().flatten() {
+                counts[slot] += 1;
+                // The groups with a percentage weigh what they are once grown.
+                if all != 2 {
+                    sizes[slot] = sizes[slot].saturating_add(size);
+                }
+            }
+        }
+        if room <= least {
+            return;
+        }
+        let set = |pass: &mut Self, group: usize, size: i64| {
+            let entry = pass.ws.table_groups[group];
+            if entry.row_count > 0 {
+                pass.ws.table_rows[entry.first_row as usize].sizing.group = size;
+            }
+        };
+        if counts[2] > 0 && guess > least {
+            let give = guess.min(room) - least;
+            let lacking = guess - least;
+            let (mut left, mut last) = (give, None);
+            for group in groups.clone() {
+                let (body, percent, _) = self.group_kind(grid, group);
+                if percent.is_nan() {
+                    continue;
+                }
+                let size = self.group_height(group, gap);
+                let grown = size.saturating_add(mul_div(give, wanted(percent, size) - size, lacking));
+                left -= grown - size;
+                set(self, group, grown);
+                sizes[2] = sizes[2].saturating_add(grown);
+                if body {
+                    sizes[5] = sizes[5].saturating_add(grown);
+                }
+                last = Some((group, body, grown));
+            }
+            if let Some((group, body, grown)) = last {
+                set(self, group, grown.saturating_add(left));
+                sizes[2] = sizes[2].saturating_add(left);
+                if body {
+                    sizes[5] = sizes[5].saturating_add(left);
+                }
+            }
+            least = least.saturating_add(give);
+        }
+        let first = if counts[3] + counts[4] + counts[5] > 0 { 3 } else { 0 };
+        let chosen = (first..first + 3).find(|&slot| counts[slot] > 0);
+        let rest = room - least;
+        if let (Some(chosen), true) = (chosen, rest > 0) {
+            let (mut left, mut last) = (rest, None);
+            for group in groups.clone() {
+                let (body, percent, constrained) = self.group_kind(grid, group);
+                let (all, bodies) = kind(body, percent, constrained);
+                if all != chosen && bodies != Some(chosen) {
+                    continue;
+                }
+                let size = self.group_height(group, gap);
+                let share = if sizes[chosen] > 0 {
+                    mul_div(rest, size, sizes[chosen])
+                } else {
+                    rest / counts[chosen] as i64
+                };
+                left -= share;
+                set(self, group, size.saturating_add(share));
+                last = Some((group, size.saturating_add(share)));
+            }
+            if let Some((group, grown)) = last {
+                set(self, group, grown.saturating_add(left));
+            }
+        }
+        for group in groups {
+            let Group {
+                first_row,
+                row_count,
+                ..
+            } = self.ws.table_groups[group];
+            let rows = first_row as usize..(first_row + row_count) as usize;
+            let Some(grown) = self.ws.table_rows[rows.clone()]
+                .first()
+                .map(|row| row.sizing.group)
+                .filter(|&grown| grown >= 0)
+            else {
+                continue;
+            };
+            let grown = grown as f64 / 64.0;
+            self.distribute_rows(rows, grown, spacing, false, Some(grown));
         }
     }
 
@@ -2145,9 +2529,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             base,
             child_count,
         )?;
-        if entry.ascent > 0.0 || entry.descent > 0.0 {
-            self.ws.records[record as usize].baseline = entry.ascent;
-        }
+        self.ws.records[record as usize].baseline = entry.baseline();
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -2178,17 +2560,52 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let last = (cell_entry.row + cell_entry.rows) as usize;
         let rows = &self.ws.table_rows[cell_entry.row as usize..last];
         let height = rows.last().map_or(0.0, |bottom| bottom.y + bottom.height) - rows[0].y;
+        // Its children's percentage heights are of its height when it has one of its own (a length), or when its
+        // rows made it taller than its content in a table that has a height (a percentage that resolves against
+        // nothing too); else they are of nothing, as when it was measured (as Blink: `ComputeCellBlockSize`,
+        // table_layout_utils.cc @158.0.8127.100; Edge 158, WPT css-tables `percent-height-table-cell-child`: a
+        // block of 50% around a 100 high one in a cell 100 high stays 100 high).
+        let own = cell_entry.index != ANONYMOUS
+            && matches!(self.style(self.source_of(cell_entry.node)).height, Length::Points(_));
+        let grown = units(height) > units(cell_entry.content) && rows[0].sizing.table_height;
+        // Its percentages in the inline axis (its padding's) are of its row's width, the table's content width less
+        // its first and last spacing, where its rows were sized with them of the whole (as Blink: the row's inline
+        // size in table_row_layout_algorithm.cc, the grid's in `ComputeMinimumRowBlockSize`, @158.0.8127.100; Edge
+        // 158, WPT css-tables `tentative/padding-percentage` and `tentative/element-sizing`: `padding: 30%` in a
+        // table 120 wide with spacings of 10 makes the row 18 + 72 high and pads the cell by 30). Its content is
+        // then aligned by the height and the baseline it has with those.
+        let base = cell_percentage_base(inner_width, spacing_x);
+        let mut cell_entry = cell_entry;
+        if units(base) != units(inner_width) && percent_padding(&self.style(cell_entry.node)) {
+            let measured = self.compute(
+                cell_entry.node,
+                depth + 1,
+                Some(base),
+                None,
+                Some(width),
+                None,
+                None,
+                None,
+                false,
+                false,
+            )?;
+            let laid = self.ws.records[measured as usize];
+            let style = self.style(cell_entry.node);
+            let below = style.padding.resolve(Some(base)).bottom + style.border.bottom;
+            cell_entry.content = laid.height;
+            cell_entry.baseline = laid.first_baseline().unwrap_or(laid.height - below);
+        }
         let record = self.compute(
             cell_entry.node,
             depth + 1,
-            Some(inner_width),
+            Some(base),
             None,
             Some(width),
             Some(height),
             None,
             None,
             false,
-            false,
+            !(own || grown),
         )?;
         // A cell is as wide as its columns, narrower than its padding and borders if they are (fixed layout; Edge 158:
         // a 100 wide column's empty cell with 60 px side padding is 100 wide, WPT CSS2 `fixed-table-layout-003a01`).
@@ -2199,9 +2616,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             CellAlign::Top => 0.0,
             CellAlign::Middle => super::unit_div(height - cell_entry.content, 2),
             CellAlign::Bottom => height - cell_entry.content,
+            // On its first row's baseline, a cell that spans rows too; a cell that holds nothing in the flow stays (an
+            // absolute box's static position is not moved to the baseline: Blink's `FinalizeTableCellLayout`,
+            // table_layout_utils.cc @158.0.8127.100; WPT css-tables `table-cell-baseline-static-position`).
             CellAlign::Baseline => {
-                let first = &self.ws.table_rows[cell_entry.row as usize];
-                if cell_entry.rows == 1 {
+                let first = self.ws.table_rows[cell_entry.row as usize];
+                if first.sizing.aligned && self.holds_in_flow(record) {
                     first.ascent - cell_entry.baseline
                 } else {
                     0.0
@@ -2390,6 +2810,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 }
 
+/// Whether a box's padding has a percentage.
+fn percent_padding(style: &Style) -> bool {
+    let padding = style.padding;
+    [padding.left, padding.top, padding.right, padding.bottom]
+        .iter()
+        .any(|side| matches!(side, Length::Percent(_) | Length::Calc { .. }))
+}
+
+/// What a cell's percentages in the inline axis are of: the table's content width less its first and last spacing.
+fn cell_percentage_base(inner_width: f64, spacing_x: f64) -> f64 {
+    (inner_width - 2.0 * spacing_x).max(0.0)
+}
+
 /// The widest Blink's `ComputeGridInlineMinMax` (`table_layout_utils.cc` @158.0.8127.100, BSD) lets an automatic
 /// table's columns be: their max-content widths' sum `max`, and what their percentages ask (CSS Tables 3 leaves them
 /// to the UA): a column of max-content width X at Y% needs a table of X / Y%; the non-percentage columns' max-content
@@ -2449,6 +2882,19 @@ fn specified_height(style: &Style) -> Option<f64> {
 /// build).
 fn units(value: f64) -> i64 {
     (value * 64.0).round() as i64
+}
+
+/// A length in 64ths cut towards zero, as Chromium makes a layout unit of a float product.
+fn truncated(value: f64) -> i64 {
+    (value * 64.0) as i64
+}
+
+/// `value * weight / weights` in 64ths, cut towards zero (`LayoutUnit::MulDiv`); nothing when nothing weighs.
+fn mul_div(value: i64, weight: i64, weights: i64) -> i64 {
+    if weights <= 0 {
+        return 0;
+    }
+    (i128::from(value) * i128::from(weight) / i128::from(weights)) as i64
 }
 
 /// Room dealt among `count` tracks in 64ths as Chromium's LayoutUnit arithmetic deals it: each its share by its weight

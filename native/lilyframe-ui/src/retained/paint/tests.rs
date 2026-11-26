@@ -3396,6 +3396,240 @@ fn a_table_given_a_height_shares_it_with_its_captions() {
     assert_eq!(rect_in(&document, &ids, table), (0.0, 0.0, 16.0, 18.0));
 }
 
+/// A table cell holding one block `height` high (20 wide), its `vertical-align` and own height (NaN for none): the
+/// cell and the block.
+fn cell_with_block(
+    tables: &mut Tables,
+    row: usize,
+    align: crate::flex::VerticalAlign,
+    own: f64,
+    height: f64,
+) -> (usize, usize) {
+    let mut cell = Style::default();
+    cell.layout.display = Display::TableCell;
+    cell.layout.vertical_align = align;
+    if !own.is_nan() {
+        cell.layout.height = Length::Points(own);
+    }
+    let cell = tables.add(row, cell);
+    let mut block = sized(20.0, height);
+    block.layout.display = Display::Block;
+    (cell, tables.add(cell, block))
+}
+
+/// A row's baseline as Edge 158 finds it (WPT CSS2 `table-height-algorithm-012`, `-021`, `table-valign-001`,
+/// css-tables `baseline-empty-cell-001`, `table-cell-baseline-static-position`): `text-top` is the baseline for a
+/// cell; a cell's own height is a floor for its row and adds nothing below the baseline; a cell that spans rows is
+/// on its first row's baseline and lowers it; an empty cell has no part in it; an absolute box alone in a cell
+/// keeps its static position.
+#[test]
+fn a_rows_baseline_is_its_cells_that_hold_something() {
+    use crate::flex::{Position, VerticalAlign};
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    // A block without a line has its bottom as baseline: 10, 30 and (spanning two rows) 40 down.
+    let (own, short) = cell_with_block(&mut tables, row, VerticalAlign::TextTop, 100.0, 10.0);
+    let (_, tall) = cell_with_block(&mut tables, row, VerticalAlign::Baseline, f64::NAN, 30.0);
+    let (spanning, deep) = cell_with_block(&mut tables, row, VerticalAlign::Baseline, f64::NAN, 40.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[spanning] {
+        style.layout.table.row_span = 2;
+    }
+    let mut empty = Style::default();
+    empty.layout.display = Display::TableCell;
+    empty.layout.height = Length::Points(60.0);
+    let empty = tables.add(row, empty);
+    let mut alone = Style::default();
+    alone.layout.display = Display::TableCell;
+    let alone = tables.add(row, alone);
+    let mut absolute = sized(5.0, 5.0);
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    let absolute = tables.add(alone, absolute);
+    let second = tables.part(table, Display::TableRow);
+    let (_, below) = cell_with_block(&mut tables, second, VerticalAlign::Top, f64::NAN, 7.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // The baseline is 40 down (the spanning cell's); the first row stays 100 high, the cell's own height.
+    assert_eq!(at(row).3, 100.0);
+    assert_eq!(at(own).3, 100.0);
+    assert_eq!(at(short).1, 30.0);
+    assert_eq!(at(tall).1, 10.0);
+    assert_eq!(at(deep).1, 0.0);
+    assert_eq!(at(empty).3, 100.0);
+    assert_eq!(at(absolute).1, 0.0);
+    assert_eq!(at(second).1, 100.0);
+    assert_eq!(at(below).1, 100.0);
+    assert_eq!(at(table).3, 107.0);
+}
+
+/// A cell's percentage padding is of its row's width: the table's content width less its first and last spacing
+/// (Edge 158, WPT css-tables `tentative/padding-percentage`: a column 100 wide between spacings of 10, the cell's
+/// `padding-left: 100%` is 100).
+#[test]
+fn a_cells_percentage_padding_is_of_its_rows_width() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 10.0);
+    let row = tables.part(table, Display::TableRow);
+    let mut cell = Style::default();
+    cell.layout.display = Display::TableCell;
+    cell.layout.padding.left = Length::Percent(100.0);
+    let cell = tables.add(row, cell);
+    let mut block = sized(100.0, 25.0);
+    block.layout.display = Display::Block;
+    let block = tables.add(cell, block);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 120.0, 45.0));
+    assert_eq!(at(cell), (10.0, 10.0, 100.0, 25.0));
+    assert_eq!(at(block).0, 110.0);
+}
+
+/// A cell's rows are sized with its percentage padding taken of the table's whole content width, and the cell is
+/// then padded by the percentage of its row's width (Edge 158, WPT css-tables `tentative/element-sizing`:
+/// `padding: 30%` in a table 120 wide with spacings of 10: the row 18 + 2 x 36 high, the cell padded by 30).
+#[test]
+fn a_cells_percentage_padding_sizes_its_row_with_the_tables_width() {
+    use crate::flex::VerticalAlign;
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 10.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.width = Length::Points(120.0);
+    }
+    let row = tables.part(table, Display::TableRow);
+    let mut cell = Style::default();
+    cell.layout.display = Display::TableCell;
+    cell.layout.vertical_align = VerticalAlign::Top;
+    let side = Length::Percent(30.0);
+    (cell.layout.padding.left, cell.layout.padding.right) = (side, side);
+    (cell.layout.padding.top, cell.layout.padding.bottom) = (side, side);
+    let cell = tables.add(row, cell);
+    let mut block = sized(40.0, 18.0);
+    block.layout.display = Display::Block;
+    let block = tables.add(cell, block);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 120.0, 110.0));
+    assert_eq!(at(cell), (10.0, 10.0, 100.0, 90.0));
+    assert_eq!(at(block), (40.0, 40.0, 40.0, 18.0));
+}
+
+/// A cell's children's percentage heights are of its height only when it has one of its own, or when its rows made
+/// it taller than its content in a table that has a height (Edge 158, WPT css-tables
+/// `percent-height-table-cell-child` and `height-distribution/percentage-sizing-of-table-cell-children-006`).
+#[test]
+fn a_cells_children_take_percentages_of_a_height_it_was_given() {
+    let (_, font) = document();
+    // The cell and its block of 50% around a block 100 high, in a table `table_height` high (NaN: none) beside a
+    // cell `beside` high: the block of 50%'s height.
+    let half = |table_height: f64, own: f64, beside: f64| {
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        if let (false, Mutation::Insert { style, .. }) = (table_height.is_nan(), &mut tables.operations[table]) {
+            style.layout.height = Length::Points(table_height);
+        }
+        let row = tables.part(table, Display::TableRow);
+        let mut cell = Style::default();
+        cell.layout.display = Display::TableCell;
+        if !own.is_nan() {
+            cell.layout.height = Length::Points(own);
+        }
+        let cell = tables.add(row, cell);
+        let mut outer = Style::default();
+        outer.layout.display = Display::Block;
+        outer.layout.height = Length::Percent(50.0);
+        let outer = tables.add(cell, outer);
+        let mut inner = sized(20.0, 100.0);
+        inner.layout.display = Display::Block;
+        tables.add(outer, inner);
+        let mut other = Style::default();
+        other.layout.display = Display::TableCell;
+        other.layout.height = Length::Points(beside);
+        tables.add(row, other);
+        let (document, ids) = table_rects(&tables);
+        (rect_in(&document, &ids, cell).3, rect_in(&document, &ids, outer).3)
+    };
+    // Its content's height, 100: nothing to take half of. Taller beside a cell 300 high, in a table without a
+    // height: nothing either.
+    assert_eq!(half(f64::NAN, f64::NAN, 0.0), (100.0, 100.0));
+    assert_eq!(half(f64::NAN, f64::NAN, 300.0), (300.0, 100.0));
+    // In a table 300 high, the cell grown to 300: 150. With 300 of its own: 150.
+    assert_eq!(half(300.0, f64::NAN, 0.0), (300.0, 150.0));
+    assert_eq!(half(f64::NAN, 300.0, 0.0), (300.0, 150.0));
+}
+
+/// A table's height above its rows' goes to its bodies when it has one, its header keeping its height; a row
+/// group's own height goes to its rows without a height of their own, and its rows' percentages are of it (Edge
+/// 158, WPT css-tables `height-distribution/extra-height-given-to-all-row-groups-004` and
+/// `tentative/tbody-height-redistribution`).
+#[test]
+fn a_tables_height_goes_to_its_bodies_and_a_groups_to_its_free_rows() {
+    use crate::flex::VerticalAlign;
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.height = Length::Points(100.0);
+    }
+    let head = tables.part(table, Display::TableHeaderGroup);
+    let head_row = tables.part(head, Display::TableRow);
+    cell_with_block(&mut tables, head_row, VerticalAlign::Top, f64::NAN, 10.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    let body_row = tables.part(body, Display::TableRow);
+    cell_with_block(&mut tables, body_row, VerticalAlign::Top, f64::NAN, 10.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table).3, 100.0);
+    assert_eq!((at(head).1, at(head).3), (0.0, 10.0));
+    assert_eq!((at(body).1, at(body).3), (10.0, 90.0));
+    assert_eq!(at(body_row).3, 90.0);
+
+    // A group 100 high: its 10 high row stays, the other takes 90.
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[body] {
+        style.layout.height = Length::Points(100.0);
+    }
+    let fixed = tables.part(body, Display::TableRow);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[fixed] {
+        style.layout.height = Length::Points(10.0);
+    }
+    tables.part(fixed, Display::TableCell);
+    let free = tables.part(body, Display::TableRow);
+    cell_with_block(&mut tables, free, VerticalAlign::Top, f64::NAN, 18.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(body).3, 100.0);
+    assert_eq!(at(fixed).3, 10.0);
+    assert_eq!((at(free).1, at(free).3), (10.0, 90.0));
+
+    // Rows of 25% and 50% of a group 100 high, and one without a height: 25, 50 and 25.
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[body] {
+        style.layout.height = Length::Points(100.0);
+    }
+    let rows: Vec<usize> = [25.0, 50.0, f64::NAN]
+        .into_iter()
+        .map(|percent: f64| {
+            let row = tables.part(body, Display::TableRow);
+            if let (false, Mutation::Insert { style, .. }) = (percent.is_nan(), &mut tables.operations[row]) {
+                style.layout.height = Length::Percent(percent);
+            }
+            cell_with_block(&mut tables, row, VerticalAlign::Top, f64::NAN, 18.0);
+            row
+        })
+        .collect();
+    let (document, ids) = table_rects(&tables);
+    let heights: Vec<f64> = rows.iter().map(|&row| rect_in(&document, &ids, row).3).collect();
+    assert_eq!(heights, [25.0, 50.0, 25.0]);
+}
+
 /// A grid's strings in the batch's text: `parts` by `grid_part` (empty for none).
 fn grid_text(text: &mut String, parts: &[(usize, &str)]) -> Option<crate::retained::GridText> {
     use crate::retained::{GridText, Label, grid_part};
