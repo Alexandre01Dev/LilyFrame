@@ -201,8 +201,13 @@ impl Compilation {
         }
         // A broken image Blink does not show as a replaced box: its alternative text in its place (fallback_image).
         let fallback = if tag == "img" && !none { self.fallback_image(element, &mut style) } else { None };
-        // A replaced element on a line is one atomic box.
-        if fallback.is_none() && is_replaced(&self.dom, element) && style.display == UiDisplay::Inline {
+        // A replaced element on a line is one atomic box. So are a fieldset and a button, whose box is always a block
+        // container: Blink's HTMLFieldSetElement::CreateLayoutObject always makes a LayoutFieldset, and
+        // HTMLButtonElement::CreateLayoutObject a LayoutBlockFlow unless the button is a flex or grid container, so
+        // display: inline gives an atomic inline-level box. A button that is a flex or grid item was blockified by
+        // `finish` and is not inline here.
+        let block_container = tag == "fieldset" || tag == "button";
+        if fallback.is_none() && (is_replaced(&self.dom, element) || block_container) && style.display == UiDisplay::Inline {
             style.display = UiDisplay::InlineBlock;
             super::finish::inline_box_only(&mut style);
         }
