@@ -36,6 +36,14 @@
       postMessage(message, targetOrigin) {
         void targetOrigin;
         const data = structuredCloneValue(message);
+        // Its page in a world of the host's (frameScripts off: FrogEngine's hosts): the message goes to that world
+        // through the host, as JSON (`frame.post`; a value JSON cannot carry is not sent), a task of the frame's page.
+        if (!frameScripts) {
+          const h = N.hostId(iframe);
+          let json;
+          try { json = JSON.stringify(data); } catch { json = undefined; }
+          if (h === h && json !== undefined && hostCall('frame.post', h + '\n' + json) !== undefined) return;
+        }
         const w = frames.get(iframe)?.window;
         if (w) queueTask(() => fireEvent(w.eventTarget, new MessageEvent('message', { data, origin: G.location.origin, source: G })));
       },

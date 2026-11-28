@@ -408,6 +408,11 @@ pub struct View {
     /// `sandbox` attribute, one whose host cannot read its attributes (a page opened from a bundle), and every iframe
     /// within such a one. An opaque origin learns nothing of the page that embeds it.
     pub frame_withheld: bool,
+    /// Messages for its iframes' pages (`contentWindow.postMessage`), by iframe node: given to each frame's world at its
+    /// next turn (`frames.rs`), kept until it has one.
+    pub(crate) frame_posts: HashMap<usize, Vec<String>>,
+    /// Messages its iframes' pages posted to it (`parent.postMessage`), with their iframe nodes: its scripts' next turn.
+    pub(crate) frame_messages: Vec<(usize, String)>,
     /// `bounds` on screen, where the draw list puts them as this frame starts (through the transformations around this
     /// view, not its elements' own): what its iframes' places are measured in.
     pub(crate) screen_bounds: Rect,
@@ -810,6 +815,8 @@ impl View {
             cursor: CursorShape::Default,
             frame_place: None,
             frame_withheld: false,
+            frame_posts: HashMap::new(),
+            frame_messages: Vec::new(),
             screen_bounds: Rect::default(),
             frames: 0,
             wake: None,

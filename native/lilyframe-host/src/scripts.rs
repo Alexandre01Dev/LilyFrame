@@ -143,6 +143,10 @@ struct HostData {
     window_scroll: (f64, f64),
     /// What the host granted this world (`grants.rs`): nothing unless it decided so, whatever the site's path.
     grants: crate::grants::Grants,
+    /// This world runs an iframe's page (`start_named`): its `parent.postMessage` goes to the page around it.
+    frame: bool,
+    /// What its page posted to the page around it (`frame.up`), for the frame's owner to hand on (`take_frame_outbox`).
+    frame_outbox: Vec<String>,
     /// The user's own clipboard gesture being given to the page (`key_event`: Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X,
     /// Ctrl+Insert, Shift+Delete): during that call only, the clipboard is the user's to give or take.
     paste_gesture: bool,
@@ -469,6 +473,26 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             crate::plugins::operate(op, arg)
         }
+        // A message for an iframe's page (`iframe.contentWindow.postMessage`, the page's realm): kept for that frame's
+        // world, given at its next turn (the frame need not have started yet). The iframe element's id, then the message
+        // as JSON.
+        "frame.post" => {
+            if !page {
+                return None;
+            }
+            let (id, message) = arg.split_once('\n')?;
+            let node = *data.element_node.get(&id.trim().parse::<i32>().ok()?)?;
+            view.post_to_frame(node, message.to_owned());
+            Some("1".into())
+        }
+        // A message from an iframe's page to the page around it (`parent.postMessage`): its owner hands it on.
+        "frame.up" => {
+            if !page || !data.frame {
+                return None;
+            }
+            data.frame_outbox.push(arg.to_owned());
+            Some("1".into())
+        }
         "image.put" => {
             if !page {
                 return None;
@@ -765,7 +789,7 @@ impl Scripts {
         live: Option<crate::live::LiveSite>,
         name: &str,
     ) -> Scripts {
-        Self::start_granted(world, view, dom, bytecode, viewport, live, name, crate::grants::Grants::none())
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, crate::grants::Grants::none(), true)
     }
 
     /// As `start_named`, with what the host granted this world on the user's decision (`grants.rs`); the world must have
@@ -782,6 +806,22 @@ impl Scripts {
         live: Option<crate::live::LiveSite>,
         name: &str,
         grants: crate::grants::Grants,
+    ) -> Scripts {
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false)
+    }
+
+    /// The scripts started, in an iframe's world (`frame`: messages to and from the page around it) or a page's.
+    #[allow(clippy::too_many_arguments)]
+    fn start_world(
+        world: &mut dyn JsWorld,
+        view: &mut View,
+        dom: &Dom,
+        bytecode: &[Bytecode],
+        viewport: (f64, f64),
+        live: Option<crate::live::LiveSite>,
+        name: &str,
+        grants: crate::grants::Grants,
+        frame: bool,
     ) -> Scripts {
         let trusted_bytecode = grants.trusted_bytecode;
         let mut text_parent = HashMap::new();
@@ -805,7 +845,11 @@ impl Scripts {
             walk(&tree, None, &mut text_parent, &mut styles);
         }
         let initial_fs: Vec<std::path::PathBuf> = grants.fs.iter().flatten().chain(grants.fs_read.iter()).cloned().collect();
-        crate::images::set_granted_image_roots(&initial_fs);
+        // The folders the page's images may come from are the page's: an iframe's world (granted nothing) left them empty
+        // for the whole process, and the page's own file: images (installed extensions' icons) were refused from then on.
+        if !frame {
+            crate::images::set_granted_image_roots(&initial_fs);
+        }
         if grants.plugin {
             let write = grants.fs.clone().unwrap_or_default();
             let code: Vec<std::path::PathBuf> = live
@@ -833,6 +877,8 @@ impl Scripts {
                 opened: Vec::new(),
                 window_scroll: (0.0, 0.0),
                 grants,
+                frame,
+                frame_outbox: Vec::new(),
                 paste_gesture: false,
                 copy_gesture: false,
                 activated: 0,
@@ -868,12 +914,13 @@ impl Scripts {
         // The window (an app's display mode and Window Controls Overlay, the screen it is on), for the page's first scripts.
         let window = window_state(view, viewport.0 as f32).map(|w| format!(",\"window\":{w}")).unwrap_or_default();
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\"{window},\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\"{window}{},\"document\":{}}}",
             json::quote(&dom.href),
             json::quote(name),
             viewport.0,
             viewport.1,
             if dark { "dark" } else { "light" },
+            if frame { ",\"frame\":true" } else { "" },
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);
@@ -938,12 +985,25 @@ impl Scripts {
             view.recompile_wanted = false;
             self.recompile(view);
         }
-        // What the page's shells wrote (or that one ended): to its listeners first, as a task of its own.
-        if let Some(events) = crate::pty::take_events() {
+        // What the page's shells wrote (or that one ended), what its host plugins sent: to its listeners first, as a task
+        // of its own. The page's only: those queues are the process's, and an iframe's world (granted neither) took them
+        // when it was pumped first, the terminal's output and the extension host's messages lost with it.
+        let (pty, plugin) = {
+            let data = self.data.borrow();
+            (data.grants.pty && !data.frame, data.grants.plugin && !data.frame)
+        };
+        if pty && let Some(events) = crate::pty::take_events() {
             self.call(world, view, "__lily_pty", &events);
         }
-        if let Some(events) = crate::plugins::take_events() {
+        if plugin && let Some(events) = crate::plugins::take_events() {
             self.call(world, view, "__lily_plugin", &events);
+        }
+        // What its iframes' pages posted to it (`parent.postMessage`), each from its iframe element.
+        for (node, message) in view.take_frame_messages() {
+            let id = self.data.borrow().node_element.get(&node).copied();
+            if let Some(id) = id {
+                self.call(world, view, "__lily_frame_message", &format!("{id}\n{message}"));
+            }
         }
         self.report_scroll(world, view);
         self.report_layout(world, view);
@@ -1419,6 +1479,16 @@ impl Scripts {
         }
         let data = self.data.borrow();
         view.canvas_at = view.canvases.keys().filter_map(|id| data.element_node.get(id).map(|&n| (n, *id))).collect();
+    }
+
+    /// What this world's page (an iframe's) posted to the page around it since the last time.
+    pub fn take_frame_outbox(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.data.borrow_mut().frame_outbox)
+    }
+
+    /// A message from the page around this world's iframe (`contentWindow.postMessage`), as a task of the page's.
+    pub fn post_message(&mut self, world: &mut dyn JsWorld, view: &mut View, message: &str) {
+        self.call(world, view, "__lily_message", message);
     }
 
     /// Releases cached startup `<script src>` strings when the live site folder can serve them on demand, and shrinks maps.

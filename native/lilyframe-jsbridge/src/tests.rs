@@ -6,6 +6,9 @@ use std::ffi::CString;
 /// Lone surrogates through the DOM, the host and the answers (the audit's M4).
 mod wtf8;
 
+/// Messages between a page and an iframe's page in a world of the host's.
+mod frame_messages;
+
 /// A world with the DOM and a host that keeps the console and answers boxes.
 struct World {
     js: *mut Lfjs,

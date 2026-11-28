@@ -106,6 +106,36 @@ impl View {
         self.page.nodes[n].iframe.as_deref().is_some_and(is_native)
     }
 
+    /// A message for the page of iframe `n` (its scripts' `message` event, at the frame's next turn).
+    pub(crate) fn post_to_frame(&mut self, n: usize, message: String) {
+        const MAX_WAITING: usize = 1024;
+        let waiting = self.frame_posts.entry(n).or_default();
+        // A frame that never starts (no scripts) keeps no unbounded queue.
+        if waiting.len() < MAX_WAITING {
+            waiting.push(message);
+        }
+    }
+
+    /// What this page's iframes posted to it since the last time, each with its iframe's node.
+    pub(crate) fn take_frame_messages(&mut self) -> Vec<(usize, String)> {
+        std::mem::take(&mut self.frame_messages)
+    }
+
+    /// The messages waiting for frame `n`'s world given to it, and what its page posted out taken (before and after its
+    /// turn).
+    fn exchange_messages(&mut self, n: usize, f: &mut Frame) {
+        let Some(s) = f.scripts.as_mut() else { return };
+        let Some(view) = f.view.as_mut() else { return };
+        if let Some(posts) = self.frame_posts.remove(&n) {
+            for message in posts {
+                s.scripts.post_message(s.world.as_mut(), view, &message);
+            }
+        }
+        for message in s.scripts.take_frame_outbox() {
+            self.frame_messages.push((n, message));
+        }
+    }
+
     /// The view showing an iframe's page, once it is up (for tools and tests).
     pub fn iframe_view(&self, n: usize) -> Option<&View> {
         self.iframes.get(&n).and_then(|f| f.view.as_deref())
@@ -166,11 +196,15 @@ impl View {
             if !f.started {
                 self.start_frame(&mut f);
             }
+            self.exchange_messages(n, &mut f);
             self.draw_frame(host, list, &mut f, scale);
+            self.exchange_messages(n, &mut f);
         } else if f.started && content.w > 0.0 && content.h > 0.0 {
             // Just out of the view (within the paint's margin, so not undrawn either): its scripts go on as an undrawn
             // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them).
+            self.exchange_messages(n, &mut f);
             f.pump();
+            self.exchange_messages(n, &mut f);
         }
         self.iframes.insert(n, f);
     }
@@ -352,8 +386,10 @@ impl View {
             if !f.started {
                 self.start_frame(&mut f);
             }
-            // Its scripts go on while it is not drawn (their timers, what they change compiled).
+            // Its scripts go on while it is not drawn (their timers, what they change compiled), its messages with them.
+            self.exchange_messages(n, &mut f);
             f.pump();
+            self.exchange_messages(n, &mut f);
             self.iframes.insert(n, f);
         }
     }

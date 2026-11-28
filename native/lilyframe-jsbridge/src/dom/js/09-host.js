@@ -75,6 +75,21 @@
     hostRecords.push(JSON.stringify({ o: 'img', i: h }));
   };
 
+  // An iframe's page in a world of the host's (`__lily_load`'s `frame`): its parent is the page around the iframe, in
+  // another world, which it reaches only by posting to it (`frame.up`, as JSON), as a page of another origin would.
+  let frameWorld = false;
+  const frameParent = {
+    postMessage(message, targetOrigin) {
+      void targetOrigin;
+      let json;
+      try { json = JSON.stringify(structuredCloneValue(message)); } catch { return; }
+      if (json !== undefined) hostCall('frame.up', json);
+    },
+    focus() {}, blur() {}, close() {},
+    closed: false, length: 0, opener: null, frameElement: null,
+  };
+  for (const k of ['window', 'self', 'parent', 'top', 'frames']) Object.defineProperty(frameParent, k, { get: () => frameParent, enumerable: true });
+  Object.freeze(frameParent);
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
     document: documentObject, location, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
@@ -135,6 +150,17 @@
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
+  // (An iframe's world's parent and top: the page around it, from its load on; this world's own until then.)
+  if (!realmParent) {
+    for (const name of ['parent', 'top']) {
+      let own;
+      Object.defineProperty(G, name, {
+        get: () => own !== undefined ? own : frameWorld ? frameParent : G,
+        set: (v) => { own = v; },
+        configurable: true, enumerable: false,
+      });
+    }
+  }
   for (const name of Object.keys(G)) {
     const d = Object.getOwnPropertyDescriptor(G, name);
     if (d && d.enumerable && typeof d.value === 'function' && /^(HTML|SVG)|Event$/.test(name)) Object.defineProperty(G, name, { ...d, enumerable: false });
@@ -1317,7 +1343,10 @@
       hostRecords.length = 0;
       invalidateLayoutCache();
       // The host's on the first load only: a later __lily_load, which a page can make itself, keeps it.
-      if (!hostLoaded) frameScripts = !!m.frameScripts;
+      if (!hostLoaded) {
+        frameScripts = !!m.frameScripts;
+        frameWorld = !!m.frame && !realmParent;
+      }
       hostLoaded = true;
       readyState = 'loading';
       clock = 0;
@@ -1455,6 +1484,26 @@
     __lily_net_close() { netCloseRealm(); return ''; },
     __lily_pty(text) { deliverPty(text); return ''; },
     __lily_plugin(text) { deliverPlugin(text); return ''; },
+    // A message from the page around this world's iframe (its `contentWindow.postMessage`, through the host).
+    __lily_message(text) {
+      if (!frameWorld) return '';
+      let data;
+      try { data = JSON.parse(text); } catch { return ''; }
+      fireEvent(G, new MessageEvent('message', { data, origin: 'null', source: frameParent }));
+      return '';
+    },
+    // A message one of this page's iframes posted (`parent.postMessage` in its world): the iframe element's host id,
+    // then the message as JSON; its source is the iframe's contentWindow.
+    __lily_frame_message(text) {
+      const nl = text.indexOf('\n');
+      if (nl < 0) return '';
+      const element = N.byHostId(+text.slice(0, nl));
+      let data;
+      try { data = JSON.parse(text.slice(nl + 1)); } catch { return ''; }
+      const source = element ? frames.get(element)?.window ?? null : null;
+      fireEvent(G, new MessageEvent('message', { data, origin: 'null', source }));
+      return '';
+    },
     __lily_mutations() {
       flushNative();
       flushCanvases();
