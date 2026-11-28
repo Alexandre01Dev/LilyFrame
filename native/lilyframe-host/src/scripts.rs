@@ -371,6 +371,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 out.push(format!("\"border-{side}-width\":{}", px(b.border[i])));
                 out.push(format!("\"padding-{side}\":{}", px(b.padding[i])));
             }
+            // Its z-index as the cascade gave it (the page's style sheets, not only its style attribute): VS Code places
+            // an overlay one above its anchor's nearest ancestor with one (overlayLayoutElement), and with '' an
+            // extension's README was drawn under the editor.
+            out.push(match view.page.nodes.get(node).and_then(|n| n.z_index) {
+                Some(z) => format!("\"z-index\":\"{z}\""),
+                None => "\"z-index\":\"auto\"".to_string(),
+            });
             Some(format!("{{{}}}", out.join(",")))
         }
         "script.load" => {
