@@ -310,7 +310,11 @@ pub fn recompile_into(
     let page = page.with_live(bundle.live.take());
     // Its iframes still showing the same page (the same element) go on in the new page, with their scroll and state.
     let frames = view.take_frames();
-    view.replace_page(page, &bundle.faces).map_err(|e| format!("the page compiled again cannot be shown: {e}"))?;
+    if let Err(e) = view.replace_page(page, &bundle.faces) {
+        // (Freed at the view's next frame, not inside the script's call this may run in: `View::retired_frames`.)
+        view.retired_frames.extend(frames.into_values());
+        return Err(format!("the page compiled again cannot be shown: {e}"));
+    }
     if let (Some((t0, m0)), Some((t1, m1))) = (trace, compiled) {
         eprintln!(
             "trace: compile #{} {} nodes: compile {:.1} ms ({:.1} -> {:.1} MB), page {:.1} ms (-> {:.1} MB)",
@@ -333,6 +337,8 @@ pub fn recompile_into(
         if !frames.is_empty() {
             view.give_frames(frames, &|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
         }
+    } else {
+        view.retired_frames.extend(frames.into_values());
     }
     Ok(dom)
 }

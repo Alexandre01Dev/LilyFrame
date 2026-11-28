@@ -562,9 +562,18 @@ impl View {
     /// element: `node_of` maps an old node to its new one), with their page, view and scroll; the others go.
     pub(crate) fn give_frames(&mut self, frames: HashMap<usize, Frame>, node_of: &dyn Fn(usize) -> Option<usize>) {
         for (old, mut f) in frames {
-            let Some(now) = node_of(old) else { continue };
-            let Some(iframe) = self.page.nodes.get(now).and_then(|n| n.iframe.as_deref()) else { continue };
+            // A frame whose iframe went, or shows another page now: kept until the next frame (`retired_frames`), as this
+            // runs inside a script's call (a forced reflow), when its world cannot be freed.
+            let Some(now) = node_of(old) else {
+                self.retired_frames.push(f);
+                continue;
+            };
+            let Some(iframe) = self.page.nodes.get(now).and_then(|n| n.iframe.as_deref()) else {
+                self.retired_frames.push(f);
+                continue;
+            };
             if !same_page(iframe, &f.iframe) {
+                self.retired_frames.push(f);
                 continue;
             }
             f.iframe = iframe.clone();

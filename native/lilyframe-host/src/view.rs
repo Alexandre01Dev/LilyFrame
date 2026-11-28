@@ -439,6 +439,9 @@ pub struct View {
     pub math_budget_key: u64,
     /// The page's iframes showing a page of ours, by node, once drawn or loaded; the nodes of those it has (found once).
     pub(crate) iframes: HashMap<usize, crate::frames::Frame>,
+    /// Iframes' pages gone while a script ran (the page restructured inside a script's call: `give_frames`), freed at the
+    /// view's next frame: a frame's JS world cannot be freed while another world is entered (V8 aborted the process).
+    pub(crate) retired_frames: Vec<crate::frames::Frame>,
     pub(crate) iframe_nodes: Option<Vec<usize>>,
     /// The iframe pressed in (it has the pointer until the release), the one last under the pointer.
     pub(crate) pointer_frame: Option<usize>,
@@ -832,6 +835,7 @@ impl View {
             math_budget: lilyframe_compiler::compiler::MathBudget::new(),
             math_budget_key: 0,
             iframes: HashMap::new(),
+            retired_frames: Vec::new(),
             iframe_nodes: None,
             pointer_frame: None,
             hover_frame: None,
@@ -2205,6 +2209,8 @@ impl View {
     }
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
+        // (Outside every script's call: their worlds can go now.)
+        self.retired_frames.clear();
         self.bounds = bounds;
         self.screen_bounds = list.on_screen(bounds);
         // The shadow textures no frame drew for long, or past their pixels, given back.
