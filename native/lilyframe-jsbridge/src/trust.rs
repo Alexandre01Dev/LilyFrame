@@ -121,6 +121,9 @@ pub fn check(world: &World, kind: i32, op: &str, arg: &[u8]) -> Result<bool, Str
     if let Some(rest) = op.strip_prefix("pty.") {
         return needs("pty", &format!("lilyframe.pty.{rest}"));
     }
+    if let Some(rest) = op.strip_prefix("plugin.") {
+        return needs("plugin", &format!("lilyframe.plugins ({rest})"));
+    }
     match op {
         "clipboard.read" => {
             if main && (world.paste.get() || (caps.granted("clipboard-read") && world.activation_fresh())) {

@@ -6,11 +6,167 @@
 //! only (`set_site`; or a data: URL) and decoded by the system's codecs (`decode`) when it is first shown.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::bundle::BundleImage;
 use crate::view::ImageTexture;
+
+const MAX_WEB_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+struct WebImageEntry {
+    size: (u32, u32),
+    svg: Option<Arc<str>>,
+    bytes: Option<Arc<[u8]>>,
+    byte_len: usize,
+}
+
+#[derive(Default)]
+struct WebImages {
+    entries: HashMap<String, WebImageEntry>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+}
+
+static WEB_IMAGES: OnceLock<Mutex<WebImages>> = OnceLock::new();
+static GRANTED_IMAGE_ROOTS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+fn web_images() -> &'static Mutex<WebImages> {
+    WEB_IMAGES.get_or_init(|| Mutex::new(WebImages::default()))
+}
+
+fn granted_image_roots() -> &'static Mutex<Vec<String>> {
+    GRANTED_IMAGE_ROOTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registers the folders granted to the live page (`fs` and `fs-read`) so `file:` `<img>` icons inside granted folders
+/// (such as installed extensions in `~/.vscompiled/extensions`) may be resolved and decoded safely.
+pub fn set_granted_image_roots(roots: &[std::path::PathBuf]) {
+    let valid: Vec<String> = roots
+        .iter()
+        .filter_map(|p| crate::files::site_root(&crate::grants::display(p)))
+        .collect();
+    if let Ok(mut guard) = granted_image_roots().lock() {
+        *guard = valid;
+    }
+}
+
+pub fn within_granted_image_roots(full: &str) -> bool {
+    granted_image_roots()
+        .lock()
+        .ok()
+        .is_some_and(|roots| roots.iter().any(|r| lilyframe_compiler::site::within_root(r, full)))
+}
+
+/// Stores a remote (`http:`/`https:` fetched via capability-checked `net`) or `blob:` image's bytes under `url`,
+/// returning its natural `(width, height)` when its header or SVG root is valid.
+pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
+    let url = url.trim();
+    if url.is_empty() || url.contains('|') || bytes.is_empty() || bytes.len() as u64 > lilyframe_compiler::site::MAX_IMAGE_BYTES {
+        return None;
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let trimmed = head.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
+    let lower_head = trimmed.to_ascii_lowercase();
+    let looks_svg = lower_head.starts_with("<svg")
+        || ((lower_head.starts_with("<?xml") || lower_head.starts_with("<!doctype")) && lower_head.contains("<svg"));
+    let entry = if looks_svg {
+        let text = lilyframe_compiler::site::decode_text(&bytes);
+        if !crate::svg::is_svg_text(&text) {
+            return None;
+        }
+        let (w, h) = match crate::svg::natural_size(&text) {
+            Some(size) => size,
+            None if crate::svg::is_svg(&text) => (300.0, 150.0),
+            None => return None,
+        };
+        let size = ((if w > 0.0 { w } else { 32.0 }).ceil() as u32, (if h > 0.0 { h } else { 32.0 }).ceil() as u32);
+        let byte_len = text.len();
+        WebImageEntry { size, svg: Some(Arc::from(text.as_str())), bytes: None, byte_len }
+    } else {
+        let total_len = bytes.len() as u64;
+        let head_slice = &bytes[..bytes.len().min(crate::decode::HEAD_BYTES)];
+        let size = crate::decode::size_of_head(head_slice, total_len, &mut |at, count| {
+            let from = usize::try_from(at).ok().filter(|&f| f <= bytes.len())?;
+            let end = bytes.len().min(from.saturating_add(count));
+            Some(bytes[from..end].to_vec())
+        })?;
+        if size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        let byte_len = bytes.len();
+        WebImageEntry { size, svg: None, bytes: Some(Arc::from(bytes)), byte_len }
+    };
+    let size = entry.size;
+    let mut store = web_images().lock().ok()?;
+    if let Some(prev) = store.entries.remove(url) {
+        store.total_bytes = store.total_bytes.saturating_sub(prev.byte_len);
+        store.order.retain(|k| k != url);
+    }
+    while store.total_bytes + entry.byte_len > MAX_WEB_IMAGE_CACHE_BYTES {
+        let Some(oldest) = store.order.pop_front() else { break };
+        if let Some(gone) = store.entries.remove(&oldest) {
+            store.total_bytes = store.total_bytes.saturating_sub(gone.byte_len);
+        }
+    }
+    store.total_bytes += entry.byte_len;
+    store.order.push_back(url.to_owned());
+    store.entries.insert(url.to_owned(), entry);
+    Some(size)
+}
+
+pub fn has_web_image(address: &str) -> bool {
+    web_images().lock().ok().is_some_and(|s| s.entries.contains_key(address.trim()))
+}
+
+pub fn web_image_size(address: &str) -> Option<(u32, u32)> {
+    web_images().lock().ok()?.entries.get(address.trim()).map(|e| e.size)
+}
+
+fn web_image_is_svg(address: &str) -> bool {
+    web_images().lock().ok().is_some_and(|s| s.entries.get(address).is_some_and(|e| e.svg.is_some()))
+}
+
+fn web_image_svg(address: &str) -> Option<(Arc<str>, (u32, u32))> {
+    let store = web_images().lock().ok()?;
+    let entry = store.entries.get(address)?;
+    Some((entry.svg.as_ref()?.clone(), entry.size))
+}
+
+fn web_image_raster_size(address: &str) -> Option<(u32, u32)> {
+    let store = web_images().lock().ok()?;
+    let entry = store.entries.get(address)?;
+    entry.bytes.is_some().then_some(entry.size)
+}
+
+fn web_image_bytes(address: &str) -> Option<Arc<[u8]>> {
+    let store = web_images().lock().ok()?;
+    store.entries.get(address)?.bytes.clone()
+}
+
+/// Resolves a live-page image source beyond the site's own folder: a cached remote/blob image (`put_web_image`) or a
+/// `file:` URL inside `GRANTED_IMAGE_ROOTS`.
+pub fn resolve_live_image(src: &str) -> Option<String> {
+    let trimmed = src.trim();
+    if has_web_image(trimmed) {
+        return Some(trimmed.to_owned());
+    }
+    let path = lilyframe_compiler::site::file_url_path(trimmed)?;
+    let full = lilyframe_compiler::site::full_path(&path);
+    within_granted_image_roots(&full).then_some(full)
+}
+
+/// Natural size for a live-page image source resolved via `resolve_live_image`.
+pub fn live_image_size(src: &str) -> Option<(f64, f64)> {
+    let trimmed = src.trim();
+    if let Some((w, h)) = web_image_size(trimmed) {
+        return Some((w as f64, h as f64));
+    }
+    let path = lilyframe_compiler::site::file_url_path(trimmed)?;
+    let full = lilyframe_compiler::site::full_path(&path);
+    within_granted_image_roots(&full).then(|| lilyframe_compiler::site::image_size(&full)).flatten()
+}
 
 pub struct ImageStore {
     images: HashMap<String, BundleImage>,
@@ -159,7 +315,10 @@ impl ImageStore {
         if address.trim_start().len() >= 5 && address.trim_start()[..5].eq_ignore_ascii_case("data:") {
             return lilyframe_compiler::site::read_image(address.trim_start());
         }
-        let file = crate::files::within_site(self.root.as_deref()?, address)?;
+        let file = crate::files::within_site(self.root.as_deref()?, address).or_else(|| {
+            let full = lilyframe_compiler::site::full_path(address);
+            within_granted_image_roots(&full).then_some(full)
+        })?;
         let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok()?;
         (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
     }
@@ -202,11 +361,18 @@ impl ImageStore {
     /// writer's, decoded already, and a data: URL a forged bundle names is not given to the system's codecs (M2).
     fn raster_address(&self, address: &str) -> Option<String> {
         self.site.as_deref()?;
+        if web_image_raster_size(address).is_some() {
+            return Some(address.to_owned());
+        }
         if let Some(known) = self.addresses.borrow().get(address) {
             return known.clone();
         }
         let found = self.find_raster_address(address);
-        self.addresses.borrow_mut().insert(address.to_owned(), found.clone());
+        let lower = address.to_ascii_lowercase();
+        let transient_remote = found.is_none() && (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("blob:"));
+        if !transient_remote {
+            self.addresses.borrow_mut().insert(address.to_owned(), found.clone());
+        }
         found
     }
 
@@ -216,7 +382,7 @@ impl ImageStore {
         if self.images.contains_key(address) || self.is_svg(address) || lilyframe_compiler::gradient::is_gradient(address) || address.contains('|') {
             return None;
         }
-        if address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+        if address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) || web_image_raster_size(address).is_some() {
             return Some(address.to_owned());
         }
         self.address_checks.set(self.address_checks.get() + 1);
@@ -226,13 +392,16 @@ impl ImageStore {
             return None;
         }
         let full = lilyframe_compiler::site::full_path(address);
-        lilyframe_compiler::site::within_root(site, &full).then_some(full)
+        (lilyframe_compiler::site::within_root(site, &full) || within_granted_image_roots(&full)).then_some(full)
     }
 
     /// A raster image's natural size, read from its file's header the first time (`decode::size`: nothing is decoded
     /// for it). Its first 64 KiB are read here, not the file (N3: twenty files of 31 MB held the first frame 0.6 s);
     /// the worker that decodes it reads it whole.
     fn raster_size(&self, address: &str) -> Option<(u32, u32)> {
+        if let Some(sz) = web_image_raster_size(address) {
+            return Some(sz);
+        }
         if let Some(&known) = self.rasters.borrow().get(address) {
             return known;
         }
@@ -298,10 +467,16 @@ impl ImageStore {
                 }
             }
             let _place = Place;
-            let still = |a: &String| {
-                a.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) || site.as_deref().is_some_and(|s| lilyframe_compiler::site::within_root(s, a))
+            let decoded = if let Some(bytes) = from.as_deref().and_then(web_image_bytes) {
+                crate::decode::decode_here(&bytes)
+            } else {
+                let still = |a: &String| {
+                    a.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+                        || site.as_deref().is_some_and(|s| lilyframe_compiler::site::within_root(s, a))
+                        || within_granted_image_roots(a)
+                };
+                from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).and_then(|bytes| crate::decode::decode_here(&bytes))
             };
-            let decoded = from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).and_then(|bytes| crate::decode::decode_here(&bytes));
             // Made smaller here, not by the paint's thread, when it is drawn smaller than it is.
             let decoded = decoded.map(|(w, h, rgba)| match shrunk {
                 Some((tw, th)) if tw < w && th < h => Decoded { natural: (w, h), width: tw, height: th, rgba: downscale(&rgba, w as usize, h as usize, tw as usize, th as usize) },
@@ -325,7 +500,7 @@ impl ImageStore {
 
     pub fn is_svg(&self, address: &str) -> bool {
         let lower = address.to_ascii_lowercase();
-        self.svgs.contains(address) || lower.ends_with(".svg") || lower.starts_with("data:image/svg+xml")
+        self.svgs.contains(address) || lower.ends_with(".svg") || lower.starts_with("data:image/svg+xml") || web_image_is_svg(address)
     }
 
     /// An SVG image the bundle does not carry, by its address or a sized key (`address|PWxPH|WxH`): its text and natural
@@ -336,6 +511,9 @@ impl ImageStore {
             return None;
         }
         let (address, _, _) = svg_key(key);
+        if let Some((text, size)) = web_image_svg(address) {
+            return Some((Rc::from(&*text), size));
+        }
         if !self.is_svg(address) {
             return None;
         }

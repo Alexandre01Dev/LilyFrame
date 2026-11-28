@@ -33,6 +33,7 @@ pub mod page;
 pub mod paint;
 pub mod paint_order;
 pub mod pinch;
+pub mod plugins;
 pub mod project;
 pub mod pty;
 pub mod raster;

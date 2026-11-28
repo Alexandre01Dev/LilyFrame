@@ -4,7 +4,7 @@
 //! with everything in it, the clips around it applied again. A box faded as a whole (its group opacity) is a stacking
 //! context too, everything of it between a layer's push and pop.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::core;
 use crate::page::Page;
@@ -77,20 +77,49 @@ fn belongs_outside(page: &Page, p: usize, r: usize) -> bool {
     z > 0 || (z < 0 && page.nodes[p].contexts_marked)
 }
 
-/// The outermost stacking context below `ctx` that command `owner`'s node is in (itself included), when it is in `ctx`.
-fn outer_real(page: &Page, owner: Option<usize>, ctx: usize, core_transformed: &HashMap<usize, bool>) -> Option<usize> {
-    let mut outer = None;
-    let mut at = owner;
-    while let Some(n) = at {
-        if n == ctx {
-            return outer;
-        }
-        if positioned_as(page, n, core_transformed) && real_context(page, n, core_transformed) {
-            outer = Some(n);
-        }
-        at = page.nodes[n].parent;
+/// Precomputed flat node tables for `plan_into`: O(1) subtree checks and jump pointers over positioned / real contexts,
+/// with zero per-context hash tables.
+struct Tables {
+    spans: Vec<Option<Span>>,
+    is_pos: Vec<bool>,
+    is_real: Vec<bool>,
+    is_hoisted: Vec<bool>,
+    hoisted_list: Vec<usize>,
+    tin: Vec<u32>,
+    tout: Vec<u32>,
+    interesting_self_or_parent: Vec<Option<usize>>,
+    interesting_parent: Vec<Option<usize>>,
+    real_self_or_parent: Vec<Option<usize>>,
+    real_parent: Vec<Option<usize>>,
+    seen: Vec<u32>,
+    stamp: u32,
+}
+
+impl Tables {
+    #[inline]
+    fn inside(&self, node: usize, ctx: usize) -> bool {
+        self.tin[node] >= self.tin[ctx] && self.tin[node] <= self.tout[ctx]
     }
-    None
+
+    /// The outermost stacking context below `ctx` that `owner` is in (itself included), when it is in `ctx`.
+    #[inline]
+    fn outer_real(&self, owner: Option<usize>, ctx: usize) -> Option<usize> {
+        let o = owner?;
+        if !self.inside(o, ctx) {
+            return None;
+        }
+        let ctx_tin = self.tin[ctx];
+        let mut outer = None;
+        let mut cur = self.real_self_or_parent[o];
+        while let Some(n) = cur {
+            if self.tin[n] <= ctx_tin {
+                break;
+            }
+            outer = Some(n);
+            cur = self.real_parent[n];
+        }
+        outer
+    }
 }
 
 /// The contexts in `p`, a positioned box with z-index auto in `ctx`'s context, that are `ctx`'s (`real_context`,
@@ -104,23 +133,22 @@ fn lift_from(
     outer: &[usize],
     owners: &[Option<usize>],
     kinds: &[u32],
-    spans: &HashMap<usize, Span>,
-    core_transformed: &HashMap<usize, bool>,
-    hoisted: &HashSet<usize>,
-    waiting: &mut HashSet<usize>,
+    tables: &mut Tables,
+    stamp: u32,
     deferred: &mut Vec<(usize, Vec<usize>)>,
 ) {
-    let Some(&Span { first, last, .. }) = spans.get(&p) else { return };
+    let Some(Span { first, last, .. }) = tables.spans[p] else { return };
     let mut open: Vec<usize> = Vec::new();
     let mut j = first;
     while j <= last {
-        if let Some(r) = outer_real(page, owners[j], ctx, core_transformed)
+        if let Some(r) = tables.outer_real(owners[j], ctx)
             && r != p
             && belongs_outside(page, p, r)
-            && !hoisted.contains(&r)
-            && let Some(span) = spans.get(&r)
+            && !tables.is_hoisted[r]
+            && let Some(span) = tables.spans[r]
         {
-            if waiting.insert(r) {
+            if tables.seen[r] != stamp {
+                tables.seen[r] = stamp;
                 let mut clips = outer.to_vec();
                 clips.extend_from_slice(&open);
                 deferred.push((r, clips));
@@ -155,42 +183,126 @@ impl Span {
 }
 
 pub fn plan(page: &Page, owners: &[Option<usize>], kinds: &[u32], core_transformed: &HashMap<usize, bool>) -> Vec<Step> {
-    let mut spans: HashMap<usize, Span> = HashMap::new();
-    for (i, owner) in owners.iter().enumerate() {
-        let mut at = *owner;
-        while let Some(n) = at {
-            spans
-                .entry(n)
-                .and_modify(|s| *s = Span { first: s.first.min(i), last: s.last.max(i), own: s.own + 1 })
-                .or_insert(Span { first: i, last: i, own: 1 });
-            at = page.nodes[n].parent;
-        }
-    }
-    // A fixed box whose containing block is the viewport (no transformed ancestor): painted from the root, none of its
-    // ancestors' clips around it (overflow clips only what its containing block holds: a menu at the window's edge
-    // left a narrow, clipped column).
-    let hoisted: HashSet<usize> = spans
-        .keys()
-        .copied()
-        .filter(|&n| n != page.root() && page.nodes[n].fixed && !transformed_ancestor(page, n, core_transformed))
-        .collect();
     let mut steps = Vec::with_capacity(owners.len() + 16);
-    if let Some(&Span { first, last, .. }) = spans.get(&page.root()) {
-        context(page, page.root(), first, last, owners, kinds, &spans, core_transformed, &hoisted, &mut steps);
-    }
+    plan_into(page, owners, kinds, core_transformed, &mut steps);
     steps
 }
 
-/// Whether an ancestor of `n` is transformed (it is then the containing block of a fixed box in it).
-fn transformed_ancestor(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
-    let mut at = page.nodes[n].parent;
-    while let Some(a) = at {
-        if core_transformed.get(&a).copied().unwrap_or_else(|| page.nodes[a].style.transformed()) {
-            return true;
-        }
-        at = page.nodes[a].parent;
+pub fn plan_into(
+    page: &Page,
+    owners: &[Option<usize>],
+    kinds: &[u32],
+    core_transformed: &HashMap<usize, bool>,
+    steps: &mut Vec<Step>,
+) {
+    steps.clear();
+    let node_count = page.nodes.len();
+    if node_count == 0 || owners.is_empty() {
+        return;
     }
-    false
+    let mut spans: Vec<Option<Span>> = vec![None; node_count];
+    // Coalesce consecutive commands of the same owner to avoid walking the same ancestor chain repeatedly.
+    let mut idx = 0;
+    while idx < owners.len() {
+        let owner = owners[idx];
+        let mut end = idx + 1;
+        while end < owners.len() && owners[end] == owner {
+            end += 1;
+        }
+        if let Some(start_node) = owner {
+            let last_idx = end - 1;
+            let count = end - idx;
+            let mut at = Some(start_node);
+            while let Some(n) = at {
+                match &mut spans[n] {
+                    Some(s) => {
+                        s.first = s.first.min(idx);
+                        s.last = s.last.max(last_idx);
+                        s.own += count;
+                    }
+                     slot @ None => *slot = Some(Span { first: idx, last: last_idx, own: count }),
+                }
+                at = page.nodes[n].parent;
+            }
+        }
+        idx = end;
+    }
+    let Some(Span { first, last, .. }) = spans[page.root()] else { return };
+
+    let mut is_pos = vec![false; node_count];
+    let mut is_real = vec![false; node_count];
+    let mut is_trans = vec![false; node_count];
+    for n in 0..node_count {
+        is_pos[n] = positioned_as(page, n, core_transformed);
+        is_real[n] = real_context(page, n, core_transformed);
+        is_trans[n] = core_transformed.get(&n).copied().unwrap_or_else(|| page.nodes[n].style.transformed());
+    }
+
+    // Iterative Euler tour (`tin`, `tout`) and jump pointers over `is_pos` / `is_hoisted` / `is_real` ancestors.
+    let mut tin = vec![0u32; node_count];
+    let mut tout = vec![0u32; node_count];
+    let mut interesting_self_or_parent = vec![None; node_count];
+    let mut interesting_parent = vec![None; node_count];
+    let mut real_self_or_parent = vec![None; node_count];
+    let mut real_parent = vec![None; node_count];
+    let mut is_hoisted = vec![false; node_count];
+    let mut hoisted_list = Vec::new();
+    let mut timer = 0u32;
+    let mut stack: Vec<(usize, bool, bool)> = Vec::new();
+    let root = page.root();
+    // Visit `root` first, then any disconnected roots if present.
+    for start in std::iter::once(root).chain((0..node_count).filter(|&n| n != root && page.nodes[n].parent.is_none())) {
+        if tin[start] != 0 {
+            continue;
+        }
+        stack.push((start, false, false));
+        while let Some((n, exiting, has_trans_anc)) = stack.pop() {
+            if exiting {
+                tout[n] = timer;
+                continue;
+            }
+            timer += 1;
+            tin[n] = timer;
+            if spans[n].is_some() && n != root && page.nodes[n].fixed && !has_trans_anc {
+                is_hoisted[n] = true;
+                hoisted_list.push(n);
+            }
+            let p = page.nodes[n].parent;
+            let ip = p.and_then(|par| interesting_self_or_parent[par]);
+            interesting_parent[n] = ip;
+            interesting_self_or_parent[n] = if is_pos[n] || is_hoisted[n] { Some(n) } else { ip };
+
+            let rp = p.and_then(|par| real_self_or_parent[par]);
+            real_parent[n] = rp;
+            real_self_or_parent[n] = if is_pos[n] && is_real[n] { Some(n) } else { rp };
+
+            stack.push((n, true, has_trans_anc));
+            let next_trans = has_trans_anc || is_trans[n];
+            for &child in page.nodes[n].children.iter().rev() {
+                if tin[child] == 0 {
+                    stack.push((child, false, next_trans));
+                }
+            }
+        }
+    }
+
+    let mut tables = Tables {
+        spans,
+        is_pos,
+        is_real,
+        is_hoisted,
+        hoisted_list,
+        tin,
+        tout,
+        interesting_self_or_parent,
+        interesting_parent,
+        real_self_or_parent,
+        real_parent,
+        seen: vec![0u32; node_count],
+        stamp: 0,
+    };
+    steps.reserve(owners.len().saturating_add(16).saturating_sub(steps.len()));
+    context(page, root, first, last, owners, kinds, &mut tables, steps);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -201,17 +313,22 @@ fn context(
     last: usize,
     owners: &[Option<usize>],
     kinds: &[u32],
-    spans: &HashMap<usize, Span>,
-    core_transformed: &HashMap<usize, bool>,
-    hoisted: &HashSet<usize>,
+    tables: &mut Tables,
     steps: &mut Vec<Step>,
 ) {
+    tables.stamp = tables.stamp.wrapping_add(1);
+    if tables.stamp == 0 {
+        tables.seen.fill(0);
+        tables.stamp = 1;
+    }
+    let stamp = tables.stamp;
     let mut deferred: Vec<(usize, Vec<usize>)> = Vec::new();
-    let mut waiting: HashSet<usize> = HashSet::new();
     // The root paints the fixed boxes hoisted to it, with no clip around them.
     if ctx == page.root() {
-        for &h in hoisted {
-            if spans.get(&h).is_some_and(|s| s.first >= first && s.last <= last) && waiting.insert(h) {
+        for idx in 0..tables.hoisted_list.len() {
+            let h = tables.hoisted_list[idx];
+            if tables.spans[h].is_some_and(|s| s.first >= first && s.last <= last) && tables.seen[h] != stamp {
+                tables.seen[h] = stamp;
                 deferred.push((h, Vec::new()));
             }
         }
@@ -220,27 +337,34 @@ fn context(
     let mut open: Vec<usize> = Vec::new();
     // A positioned box with z-index auto: the contexts in it that the context it is in paints (`belongs_outside`,
     // `lift_from`) are not painted here.
-    let pseudo = ctx != page.root() && !real_context(page, ctx, core_transformed);
+    let pseudo = ctx != page.root() && !tables.is_real[ctx];
+    let ctx_tin = tables.tin[ctx];
     let mut i = first;
     while i <= last {
         // A command in the context's run whose node is not inside it (the list is not always in tree order there) is
         // drawn in flow: deferring it to a box outside the context would paint that box again, around it, forever.
         let mut layer = None;
         let mut lifted = None;
-        let mut at = owners[i];
         let mut inside = false;
-        while let Some(n) = at {
-            if n == ctx {
-                inside = true;
-                break;
+        if let Some(o) = owners[i]
+            && tables.inside(o, ctx)
+        {
+            inside = true;
+            if o != ctx {
+                let mut cur = tables.interesting_self_or_parent[o];
+                while let Some(n) = cur {
+                    if tables.tin[n] <= ctx_tin {
+                        break;
+                    }
+                    if tables.is_pos[n] {
+                        layer = Some(n);
+                    }
+                    if tables.is_hoisted[n] {
+                        lifted = Some(n);
+                    }
+                    cur = tables.interesting_parent[n];
+                }
             }
-            if positioned_as(page, n, core_transformed) {
-                layer = Some(n);
-            }
-            if hoisted.contains(&n) {
-                lifted = Some(n);
-            }
-            at = page.nodes[n].parent;
         }
         if !inside {
             // Another box's command in this run (the list is not always in tree order): drawn by that box's context, which
@@ -254,7 +378,7 @@ fn context(
         }
         // In a fixed box painted from the root: not here.
         if let Some(h) = lifted
-            && let Some(span) = spans.get(&h)
+            && let Some(span) = tables.spans[h]
             && span.last >= i
         {
             i = if span.whole() { span.last + 1 } else { i + 1 };
@@ -263,36 +387,25 @@ fn context(
         // In a context lifted out of this positioned box with z-index auto: painted by the context it is in.
         if pseudo
             && inside
-            && let Some(r) = outer_real(page, owners[i], ctx, core_transformed)
+            && let Some(r) = tables.outer_real(owners[i], ctx)
             && belongs_outside(page, ctx, r)
-            && let Some(span) = spans.get(&r)
+            && let Some(span) = tables.spans[r]
             && span.last >= i
         {
             i = if span.whole() { span.last + 1 } else { i + 1 };
             continue;
         }
         if let Some(l) = layer
-            && let Some(span) = spans.get(&l)
+            && let Some(span) = tables.spans[l]
             && span.last >= i
         {
             // The clips open around it here (its own are pushed and popped inside its run).
-            if waiting.insert(l) {
+            if tables.seen[l] != stamp {
+                tables.seen[l] = stamp;
                 deferred.push((l, open.clone()));
                 // Positioned with z-index auto: the contexts in it that are this context's, deferred here too.
-                if !real_context(page, l, core_transformed) && !pseudo {
-                    lift_from(
-                        page,
-                        ctx,
-                        l,
-                        &open,
-                        owners,
-                        kinds,
-                        spans,
-                        core_transformed,
-                        hoisted,
-                        &mut waiting,
-                        &mut deferred,
-                    );
+                if !tables.is_real[l] && !pseudo {
+                    lift_from(page, ctx, l, &open, owners, kinds, tables, stamp, &mut deferred);
                 }
             }
             // Its run skipped at once when it holds only its own commands; walked on otherwise, the others' drawn here.
@@ -308,7 +421,7 @@ fn context(
         i += 1;
     }
     // Layers of the same z-index in tree order (a hoisted fixed box among them).
-    deferred.sort_by_key(|d| spans.get(&d.0).map_or(usize::MAX, |s| s.first));
+    deferred.sort_by_key(|d| tables.spans[d.0].map_or(usize::MAX, |s| s.first));
     // A transformed context's transformation (document ABI 37): pushed before everything of it, its own box included, and
     // popped after its layers.
     let mut pop_transform = None;
@@ -335,21 +448,32 @@ fn context(
     for &c in &in_flow[..own] {
         steps.push(Step::draw(c));
     }
-    let mut negative: Vec<&(usize, Vec<usize>)> = deferred.iter().filter(|d| z(page, d.0) < 0).collect();
+    let mut negative: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut zero: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut positive: Vec<(usize, Vec<usize>)> = Vec::new();
+    for d in deferred {
+        let dz = z(page, d.0);
+        if dz < 0 {
+            negative.push(d);
+        } else if dz == 0 {
+            zero.push(d);
+        } else {
+            positive.push(d);
+        }
+    }
     negative.sort_by_key(|d| z(page, d.0));
-    for d in negative {
-        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, hoisted, steps);
+    for d in &negative {
+        layer(page, d.0, &d.1, owners, kinds, tables, steps);
     }
     for &c in &in_flow[own..] {
         steps.push(Step::draw(c));
     }
-    for d in deferred.iter().filter(|d| z(page, d.0) == 0) {
-        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, hoisted, steps);
+    for d in &zero {
+        layer(page, d.0, &d.1, owners, kinds, tables, steps);
     }
-    let mut positive: Vec<&(usize, Vec<usize>)> = deferred.iter().filter(|d| z(page, d.0) > 0).collect();
     positive.sort_by_key(|d| z(page, d.0));
-    for d in positive {
-        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, hoisted, steps);
+    for d in &positive {
+        layer(page, d.0, &d.1, owners, kinds, tables, steps);
     }
     if faded {
         steps.push(Step::layer(ctx, true));
@@ -366,16 +490,14 @@ fn layer(
     clips: &[usize],
     owners: &[Option<usize>],
     kinds: &[u32],
-    spans: &HashMap<usize, Span>,
-    core_transformed: &HashMap<usize, bool>,
-    hoisted: &HashSet<usize>,
+    tables: &mut Tables,
     steps: &mut Vec<Step>,
 ) {
     for &c in clips {
         steps.push(Step { command: c, clip: true, pop: false, layer: None, layer_end: false });
     }
-    let Span { first, last, .. } = spans[&node];
-    context(page, node, first, last, owners, kinds, spans, core_transformed, hoisted, steps);
+    let Span { first, last, .. } = tables.spans[node].unwrap();
+    context(page, node, first, last, owners, kinds, tables, steps);
     for _ in clips {
         steps.push(Step { command: usize::MAX, clip: false, pop: true, layer: None, layer_end: false });
     }

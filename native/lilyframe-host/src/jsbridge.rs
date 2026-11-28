@@ -100,6 +100,8 @@ pub struct Api {
     /// `lfjs_set_wake`, in bridges since workers on threads of their own (optional: an older bridge pumps its workers
     /// with the page, which needs no wake).
     set_wake: Option<WakeSetter>,
+    /// `lfjs_trim`, optional idle memory compaction / GC hint.
+    trim: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 /// A wake the bridge calls from a worker's thread when it has news for the page (`lfjs_set_wake`).
@@ -229,6 +231,7 @@ fn open(path: &Path) -> Result<Api, String> {
             .map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p) }),
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
+        trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
     };
     if api.calling_realm.is_none() {
         eprintln!("scripts: {} does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted", path.display());
@@ -381,6 +384,16 @@ impl World {
         unsafe { (self.api.set_budget)(self.js, ms) };
     }
 
+    /// Hints the bridge that the world is at rest so it can compact its heap.
+    pub fn trim(&mut self) {
+        if !self.js.is_null()
+            && let Some(trim) = self.api.trim
+        {
+            // SAFETY: a live world on its owning thread, outside any host callback.
+            unsafe { trim(self.js) };
+        }
+    }
+
     /// After an entry: a world that passed its memory limit runs nothing more, so it is freed now rather than when the
     /// page goes (its scripts stop; the page stays as it is).
     fn finished(&mut self, status: i32, error: &str) {
@@ -462,6 +475,10 @@ impl JsWorld for World {
 
     fn set_budget(&mut self, ms: u32) {
         World::set_budget(self, ms);
+    }
+
+    fn trim(&mut self) {
+        World::trim(self);
     }
 }
 

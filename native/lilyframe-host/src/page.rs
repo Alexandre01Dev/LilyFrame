@@ -1538,6 +1538,10 @@ impl Page {
     }
 
     /// Nodes as their compilation patched them (their records).
+    pub(crate) fn patch_records(&mut self, records: Vec<(usize, Vec<u8>)>) -> Vec<Changed> {
+        self.assign_records(records)
+    }
+
     fn assign_records(&mut self, records: Vec<(usize, Vec<u8>)>) -> Vec<Changed> {
         let mut changes = Vec::new();
         for (n, record) in records {
@@ -1700,7 +1704,15 @@ impl Page {
                 value.motion.as_ref().and_then(|m| m.animations.as_deref()),
             );
             let opacity = (current.group_opacity != value.group_opacity).then_some(current.group_opacity);
-            let filter_layer = current.filter.is_some() != value.filter.is_some();
+            let filter_layer = current.filter.is_some() != value.filter.is_some()
+                || current.group_opacity.is_some() != value.group_opacity.is_some()
+                || current.clip_path.is_some() != value.clip_path.is_some()
+                || current.backdrop.is_some() != value.backdrop.is_some()
+                || current.blend != value.blend
+                || current.z_index != value.z_index
+                || current.fixed != value.fixed
+                || current.contexts_marked != value.contexts_marked
+                || current.style.stacking_context() != value.style.stacking_context();
             let (fields, semantics) = current.style.changes(&value.style);
             let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
             // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).

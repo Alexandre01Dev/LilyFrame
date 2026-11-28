@@ -249,6 +249,12 @@ LILYJS_API void lilyjs_set_dom_bytecode(lilyjs *js, const uint8_t *data, size_t 
     js->dom_bytecode_length = length;
 }
 
+LILYJS_API void lilyjs_trim(lilyjs *js)
+{
+    if (js && js->rt)
+        JS_RunGC(js->rt);
+}
+
 /* ---- Bytecode envelopes (lilyjs.h). ---- */
 
 #define ENVELOPE_HEADER 48
@@ -959,6 +965,49 @@ static JSValue binary_call(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return text;
 }
 
+static JSValue base64_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    (void)this_val;
+    JSValueConst value = argc > 0 ? argv[0] : JS_UNDEFINED;
+    size_t offset = 0, length = 0, element = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, value, &offset, &length, &element);
+    if (JS_IsException(buffer))
+        return JS_EXCEPTION;
+    const uint8_t *data = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (length == 0)
+        return JS_NewStringLen(ctx, "", 0);
+    if (data == NULL || offset > size || length > size - offset)
+        return JS_ThrowTypeError(ctx, "__lily_base64: a detached or short buffer");
+    size_t out_len = ((length + 2) / 3) * 4;
+    char *out = (char *)malloc(out_len + 1);
+    if (out == NULL)
+        return JS_ThrowOutOfMemory(ctx);
+    const uint8_t *src = data + offset;
+    size_t main_len = length - (length % 3);
+    size_t o = 0;
+    for (size_t i = 0; i < main_len; i += 3) {
+        uint32_t v = ((uint32_t)src[i] << 16) | ((uint32_t)src[i + 1] << 8) | (uint32_t)src[i + 2];
+        out[o++] = B64[(v >> 18) & 63];
+        out[o++] = B64[(v >> 12) & 63];
+        out[o++] = B64[(v >> 6) & 63];
+        out[o++] = B64[v & 63];
+    }
+    if (main_len < length) {
+        uint32_t a = src[main_len];
+        uint32_t b = main_len + 1 < length ? src[main_len + 1] : 0;
+        uint32_t v = (a << 16) | (b << 8);
+        out[o++] = B64[(v >> 18) & 63];
+        out[o++] = B64[(v >> 12) & 63];
+        out[o++] = main_len + 1 < length ? B64[(v >> 6) & 63] : '=';
+        out[o++] = '=';
+    }
+    JSValue text = JS_NewStringLen(ctx, out, o);
+    free(out);
+    return text;
+}
+
 static JSValue global_function(JSContext *ctx, const char *name);
 
 /* __lily_microtasks(): a microtask checkpoint from script (the DOM's event loop runs one after each task). Runs the
@@ -1347,6 +1396,7 @@ static void install_globals(lilyjs *js, JSContext *ctx, int kind)
         JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 3));
     JS_SetPropertyStr(ctx, global, "__lily_bytes", JS_NewCFunction(ctx, bytes_call, "__lily_bytes", 1));
     JS_SetPropertyStr(ctx, global, "__lily_binary", JS_NewCFunction(ctx, binary_call, "__lily_binary", 1));
+    JS_SetPropertyStr(ctx, global, "__lily_base64", JS_NewCFunction(ctx, base64_call, "__lily_base64", 1));
     JS_FreeValue(ctx, global);
 }
 

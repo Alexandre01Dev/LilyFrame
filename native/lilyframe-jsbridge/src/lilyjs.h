@@ -57,6 +57,9 @@ LILYJS_API void lilyjs_free(lilyjs *js);
 /* Script that runs longer than this many milliseconds after an entry point (eval, call, jobs) is stopped; 0: never. */
 LILYJS_API void lilyjs_set_budget(lilyjs *js, uint32_t milliseconds);
 
+/* Runs the engine's garbage collector when the world is idle. */
+LILYJS_API void lilyjs_trim(lilyjs *js);
+
 /* Runs code as a classic script (module 0) or a module (module 1). lilyjs_text has its value as a string. */
 LILYJS_API int lilyjs_eval(lilyjs *js, const char *code, size_t length, const char *filename, int module);
 

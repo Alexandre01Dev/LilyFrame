@@ -105,6 +105,7 @@ unsafe extern "C" {
     fn lilyjs_calling_realm(js: *mut Lfjs, kind: *mut c_int) -> c_int;
     fn lilyjs_interrupt(js: *mut Lfjs);
     fn lilyjs_set_main_kind(js: *mut Lfjs, kind: c_int);
+    fn lilyjs_trim(js: *mut Lfjs);
 }
 
 /// The realm whose script is in the host call in progress, as the engine knows it (the context the call comes from):
@@ -134,6 +135,17 @@ pub(crate) fn calling_realm(js: *mut Lfjs) -> (i32, i32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_calling_realm(js: *mut Lfjs) -> c_int {
     calling_realm(js).1
+}
+
+/// Hints the JS engine that the world is idle so it can compact its heap and release unused pages (`lfjs_trim`).
+///
+/// # Safety
+/// `js` is a live world (or null), called on its owning thread outside a nested host callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_trim(js: *mut Lfjs) {
+    if !js.is_null() {
+        unsafe { lilyjs_trim(js) };
+    }
 }
 
 pub const LFJS_BAD_BYTECODE: c_int = 4;

@@ -1103,3 +1103,114 @@ fn a_hover_restyles_a_page_compiled_in_the_process() {
         assert_eq!(red(&list), 6, "{levels}: not red under the pointer");
     }
 }
+
+#[test]
+fn dragging_an_unselectable_overlay_does_not_highlight_editor_or_sticky_text() {
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("lilyframe-host-quickinput-drag-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let html = r#"<!DOCTYPE html>
+    <style>
+        body { margin: 0; }
+        .workbench { user-select: none; -webkit-user-select: none; position: relative; width: 400px; height: 300px; }
+        .editor { user-select: initial; -webkit-user-select: initial; height: 120px; }
+        .sticky { height: 40px; }
+        .selectable { user-select: text; height: 40px; }
+        .quick-input { position: absolute; left: 80px; top: 140px; width: 240px; height: 80px; background: rgb(37, 37, 38); }
+    </style>
+    <body>
+        <div class="workbench">
+            <div class="editor">
+                <div class="sticky">62 [ 76 {</div>
+                <div class="selectable">code line</div>
+            </div>
+            <div class="quick-input">Search files by name</div>
+        </div>
+    </body>"#;
+    std::fs::write(folder.join("index.html"), html).unwrap();
+    let mut opts = options();
+    opts.selection.background = 0xB3D7FFFF;
+    let mut opened = lilyframe_host::open_site(folder.to_str().unwrap(), "index.html", 400.0, 300.0, Some(opts)).unwrap();
+    std::fs::remove_dir_all(&folder).ok();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+
+    // Press on `.quick-input` (a plain non-interactive `<div>` under `.workbench { user-select: none }`) and drag across `.sticky` and `.selectable`.
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Down, x: 150.0, y: 160.0, button: 0, notches: 0.0, shift: false });
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 150.0, y: 60.0, button: 0, notches: 0.0, shift: false });
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 40.0, y: 15.0, button: 0, notches: 0.0, shift: false });
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Up, x: 40.0, y: 15.0, button: 0, notches: 0.0, shift: false });
+
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert_eq!(opened.view.selected_text(), "");
+    assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Rect && i.rgba == 0xB3D7FFFF).count(), 0);
+
+    // Pressing directly on `.sticky` inside `.editor { user-select: initial }` under `.workbench { user-select: none }` must also stay unselectable (CSS UI 4 §3.10).
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Down, x: 10.0, y: 10.0, button: 0, notches: 0.0, shift: false });
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 120.0, y: 20.0, button: 0, notches: 0.0, shift: false });
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Up, x: 120.0, y: 20.0, button: 0, notches: 0.0, shift: false });
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert_eq!(opened.view.selected_text(), "");
+    assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Rect && i.rgba == 0xB3D7FFFF).count(), 0);
+}
+
+#[test]
+fn hover_rebase_keeps_canvas_bitmap_mapped_to_its_rebased_node() {
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("lilyframe-host-hover-canvas-rebase-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let html = r#"<!DOCTYPE html>
+    <style>
+        body { margin: 0; }
+        #btn { display: block; width: 120px; height: 40px; }
+        #btn:hover::after { content: "!"; display: inline-block; width: 16px; }
+        #minimap { display: block; width: 60px; height: 80px; margin-top: 10px; }
+    </style>
+    <body>
+        <div id="btn">Run</div>
+        <canvas id="minimap" width="60" height="80"></canvas>
+    </body>"#;
+    std::fs::write(folder.join("index.html"), html).unwrap();
+    let mut opened = lilyframe_host::open_site(folder.to_str().unwrap(), "index.html", 400.0, 300.0, Some(options())).unwrap();
+    std::fs::remove_dir_all(&folder).ok();
+
+    let canvas_node_before = opened
+        .view
+        .page
+        .nodes
+        .iter()
+        .position(|n| n.name.as_deref() == Some("minimap"))
+        .expect("minimap canvas node");
+    opened.view.set_canvas(7, Some(canvas_node_before), 2, 2, vec![255, 0, 0, 255].repeat(4));
+
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let imgs_before: Vec<_> = list.items.iter().filter(|i| i.kind == ItemKind::Image).map(|i| i.rect).collect();
+    assert_eq!(imgs_before.len(), 1, "canvas bitmap drawn before hover");
+
+    // Hover `#btn` so `#btn:hover::after` inserts a generated box BEFORE `#minimap`, shifting `#minimap`'s node index via `View::rebase`.
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 20.0, y: 20.0, button: 0, notches: 0.0, shift: false });
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+
+    let canvas_node_after = opened
+        .view
+        .page
+        .nodes
+        .iter()
+        .position(|n| n.name.as_deref() == Some("minimap"))
+        .expect("minimap canvas node after hover");
+    assert!(canvas_node_after > canvas_node_before, "hover ::after must shift subsequent node indices");
+
+    let imgs_after: Vec<_> = list.items.iter().filter(|i| i.kind == ItemKind::Image).map(|i| i.rect).collect();
+    assert_eq!(imgs_after.len(), 1, "canvas bitmap still drawn after hover rebase");
+    assert_eq!(imgs_after[0], imgs_before[0], "canvas bitmap stays on `#minimap` instead of jumping to an earlier node");
+}

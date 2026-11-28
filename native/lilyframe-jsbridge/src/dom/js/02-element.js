@@ -490,7 +490,10 @@
   // once for a script's scroll, once the host's has come to rest).
   function boxScrolledTo(id, left, top, was = scrollState.get(id), byScript = false) {
     scrollState.set(id, { left, top });
-    if (!was || was.left !== left || was.top !== top) scrolled(wrap(id), byScript);
+    if (!was || was.left !== left || was.top !== top) {
+      invalidateLayoutCache();
+      scrolled(wrap(id), byScript);
+    }
   }
   // Whether an element's scrolling is the window's: its document's scrolling element (the root element, the body in
   // quirks mode), the main document's.
@@ -607,19 +610,39 @@
   // What the page changed given to the host and laid out before a question about its layout (a forced reflow; the host
   // module sets it).
   let forceLayout = () => {};
+  let layoutCacheOn = false;
+  const layoutCache = new Map();
+  const boxCache = new Map();
+  const computedDeclsCache = new Map();
+  function invalidateLayoutCache() {
+    if (layoutCache.size) layoutCache.clear();
+    if (boxCache.size) boxCache.clear();
+    if (computedDeclsCache.size) computedDeclsCache.clear();
+  }
   function layoutOf(id) {
     const h = N.hostId(id);
     if (h !== h) return null;
     forceLayout();
+    const canCache = layoutCacheOn && shadowIncludingRoot(id) === N.main();
+    if (canCache) {
+      const hit = layoutCache.get(id);
+      if (hit !== undefined) return hit;
+    }
     const r = hostJson('layout', String(h));
-    if (!Array.isArray(r)) return null;
+    if (!Array.isArray(r)) {
+      if (canCache) layoutCache.set(id, null);
+      return null;
+    }
     // [] : no box (display none, not laid out): all zero, no offset parent.
-    if (r.length < 26) return { x: 0, y: 0, width: 0, height: 0, flags: 0, border: [0, 0, 0, 0], clientWidth: 0, clientHeight: 0, scrollWidth: 0, scrollHeight: 0, scrollX: 0, scrollY: 0, offsetParent: -1, offsetX: 0, offsetY: 0, drawn: [0, 0, 0, 0] };
-    return {
-      x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13),
-      clientWidth: r[17], clientHeight: r[18], scrollWidth: r[19], scrollHeight: r[20], scrollX: r[21], scrollY: r[22],
-      offsetParent: r[23], offsetX: r[24], offsetY: r[25], drawn: drawnOf(r),
-    };
+    const out = r.length < 26
+      ? { x: 0, y: 0, width: 0, height: 0, flags: 0, border: [0, 0, 0, 0], clientWidth: 0, clientHeight: 0, scrollWidth: 0, scrollHeight: 0, scrollX: 0, scrollY: 0, offsetParent: -1, offsetX: 0, offsetY: 0, drawn: [0, 0, 0, 0] }
+      : {
+          x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13),
+          clientWidth: r[17], clientHeight: r[18], scrollWidth: r[19], scrollHeight: r[20], scrollX: r[21], scrollY: r[22],
+          offsetParent: r[23], offsetX: r[24], offsetY: r[25], drawn: drawnOf(r),
+        };
+    if (canCache) layoutCache.set(id, out);
+    return out;
   }
   // Where a `layout` answer's box is drawn ([x, y, width, height]): through the transformations (its last four values,
   // the core's document ABI 46), else as laid out (a host without them, or four values that are not finite numbers with
@@ -639,10 +662,17 @@
   }
   function boxOf(id) {
     const h = N.hostId(id);
-    if (h === h) forceLayout();
-    const r = h === h ? hostJson('box', String(h)) : undefined;
-    const [x, y, w, hgt] = Array.isArray(r) ? r : [0, 0, 0, 0];
-    return new DOMRect(x, y, w, hgt);
+    if (h !== h) return new DOMRect(0, 0, 0, 0);
+    forceLayout();
+    const canCache = layoutCacheOn && shadowIncludingRoot(id) === N.main();
+    if (canCache) {
+      const hit = boxCache.get(id);
+      if (hit !== undefined) return new DOMRect(hit[0], hit[1], hit[2], hit[3]);
+    }
+    const r = hostJson('box', String(h));
+    const coords = Array.isArray(r) ? [r[0], r[1], r[2], r[3]] : [0, 0, 0, 0];
+    if (canCache) boxCache.set(id, coords);
+    return new DOMRect(coords[0], coords[1], coords[2], coords[3]);
   }
 
   // ---- DOMRect, DOMPoint (geometry the layout gives). ----

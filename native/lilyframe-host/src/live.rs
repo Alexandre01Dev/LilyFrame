@@ -22,6 +22,7 @@ pub struct LiveStates {
     /// Each node of the page by its place, and back.
     nodes: Vec<NodeId>,
     index: HashMap<NodeId, i32>,
+    scratch_index: HashMap<NodeId, i32>,
     /// The compilation of the site's DOM the page's copy of it (`page.dom`) follows (`Touched::epoch`).
     epoch: u64,
 }
@@ -52,12 +53,20 @@ pub enum Restyled {
     Refused(String),
 }
 
+/// What compiling scripts' DOM changes into a live page did: either kept every node in place (returning only the
+/// records of the nodes whose content changed), or restructured the tree (`TreeChange`).
+#[derive(Debug)]
+pub enum DomRestructured {
+    InPlace(Vec<(usize, Vec<u8>)>),
+    Tree(TreeChange),
+}
+
 impl LiveStates {
     /// The states of a page compiled in the process, its nodes by their place (`order`, pre-order from the viewport's
     /// node): restyles restructure its tree.
     pub fn new(mut page: CompiledPage, order: Vec<NodeId>, index: HashMap<NodeId, i32>, epoch: u64) -> LiveStates {
         page.set_restructures(true);
-        LiveStates { page, nodes: order, index, epoch }
+        LiveStates { page, nodes: order, index, scratch_index: HashMap::new(), epoch }
     }
 
     /// What a restyle did (`restructured`: the compilation's count of restructurings before it): the records of the
@@ -144,6 +153,43 @@ impl LiveStates {
         out
     }
 
+    /// As `restructure`, returning `DomRestructured::InPlace` when the tree's topology and element places stayed
+    /// identical (avoiding a full-page `retree` and `View::rebase`).
+    pub fn restructure_dom(&mut self, dom: &Dom, touched: &Touched, changes: &DomChanges) -> Result<DomRestructured, &'static str> {
+        let t0 = std::time::Instant::now();
+        let copied = self.follow(dom, touched);
+        let t1 = std::time::Instant::now();
+        let r = self.page.restructure(changes)?;
+        let t2 = std::time::Instant::now();
+        let can_in_place = !changes.sheets
+            && r.in_place
+            && !r.patched.iter().any(|&n| {
+                let x = &self.page.tree[n];
+                x.iframe.is_some() || x.media.is_some() || x.date_input.is_some()
+            });
+        let out = if can_in_place {
+            let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, &r.patched);
+            if refused.is_some() {
+                Err("the page nests deeper than the core lays out under an element whose effect flattening would lose")
+            } else {
+                Ok(DomRestructured::InPlace(self.records(patched)))
+            }
+        } else {
+            self.retree(r.remap.as_deref(), &r.patched).map(DomRestructured::Tree)
+        };
+        if std::env::var_os("LF_TRACE_LIVE").is_some() {
+            let copied = copied.map_or("whole".to_string(), |n| format!("{n} elements"));
+            eprintln!(
+                "trace: live: DOM ({} elements) brought up to date in {:.2} ms ({copied}), restructured in {:.2} ms, places in {:.2} ms",
+                dom.nodes.len(),
+                (t1 - t0).as_secs_f64() * 1000.0,
+                (t2 - t1).as_secs_f64() * 1000.0,
+                t2.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        out
+    }
+
     /// The page's copy of the site's DOM made `dom`: the elements the records touched copied again and the new ones
     /// added (how many were copied); copied whole (None) when the copy is of another compilation's DOM (the page was
     /// compiled again since, and this one kept) or longer than it. `LF_VERIFY_LIVE_DOM` checks the copy against the DOM
@@ -177,25 +223,34 @@ impl LiveStates {
     /// The page's places after its tree changed (`remap`: the nodes' new ids when the tree was compacted; `patched`:
     /// the kept nodes whose content changed): each place's old one and parent, the records it needs, the elements' places.
     fn retree(&mut self, remap: Option<&[Option<NodeId>]>, patched: &HashSet<NodeId>) -> Result<TreeChange, &'static str> {
-        let (old_index, top) = match remap {
-            None => (std::mem::take(&mut self.index), self.nodes[0]),
-            Some(map) => (
-                self.index.drain().filter_map(|(n, p)| map.get(n).copied().flatten().map(|m| (m, p))).collect(),
-                map.get(self.nodes[0]).copied().flatten().ok_or("the viewport's node taken out")?,
-            ),
+        std::mem::swap(&mut self.index, &mut self.scratch_index);
+        self.index.clear();
+        let top = match remap {
+            None => self.nodes[0],
+            Some(map) => {
+                let mut remapped = HashMap::with_capacity(self.scratch_index.len());
+                for (n, p) in self.scratch_index.drain() {
+                    if let Some(m) = map.get(n).copied().flatten() {
+                        remapped.insert(m, p);
+                    }
+                }
+                self.scratch_index = remapped;
+                map.get(self.nodes[0]).copied().flatten().ok_or("the viewport's node taken out")?
+            }
         };
         let order = self.page.tree.descendants_and_self(top);
         // With what flattening puts beside a patched node past the core's depth (a script's class hiding it hides them).
         let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, patched);
         if refused.is_some() {
+            std::mem::swap(&mut self.index, &mut self.scratch_index);
             return Err("the page nests deeper than the core lays out under an element whose effect flattening would lose");
         }
         let patched = &patched;
-        let index: HashMap<NodeId, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-        let was: Vec<Option<usize>> = order.iter().map(|n| old_index.get(n).map(|&p| p as usize)).collect();
+        self.index.extend(order.iter().enumerate().map(|(i, &n)| (n, i as i32)));
+        let was: Vec<Option<usize>> = order.iter().map(|n| self.scratch_index.get(n).map(|&p| p as usize)).collect();
         // No deeper than the core lays out: the places the bundle's NODE section gives (record::core_parents), not the
         // compiled tree's, past the core's depth (audit of 2026-11-25, D2 and N4: a script's subtree 723 deep was refused).
-        let (parents, refused) = lilyframe_compiler::record::core_tree(&self.page.tree, &order, &index);
+        let (parents, refused) = lilyframe_compiler::record::core_tree(&self.page.tree, &order, &self.index);
         // One it could not (N6): compiled again, which says why.
         if refused.is_some() {
             return Err("the page nests deeper than the core lays out under an element whose effect flattening would lose");
@@ -210,15 +265,15 @@ impl LiveStates {
         for (i, &n) in order.iter().enumerate() {
             let node = &self.page.tree[n];
             if was[i].is_none() || patched.contains(&n) || node.field.is_some() || node.counter.is_some() {
-                records.insert(i, record(&self.page.tree, n, &index));
+                records.insert(i, record(&self.page.tree, n, &self.index));
             }
         }
         let element_places = self
             .page
             .element_nodes()
-            .map(|m| m.iter().filter_map(|(&e, &n)| index.get(&n).map(|&p| (e, p as usize))).collect())
+            .map(|m| m.iter().filter_map(|(&e, &n)| self.index.get(&n).map(|&p| (e, p as usize))).collect())
             .unwrap_or_default();
-        (self.nodes, self.index) = (order, index);
+        self.nodes = order;
         Ok(TreeChange { was, parents, records, element_places })
     }
 }
@@ -433,6 +488,14 @@ impl LiveSite {
     ) -> LiveSite {
         // As a browser running scripts reads it (a noscript's content raw text), as the C# compiler does.
         let dom = html::parse_with(text, options.xhtml, options.scripting);
+        let base_resolve = options.resolve_image.clone();
+        let base_size = options.image_size.clone();
+        let resolve_image: lilyframe_compiler::compiler::ResolveFn = std::rc::Rc::new(move |src: &str| {
+            base_resolve.as_ref().and_then(|r| r(src)).or_else(|| crate::images::resolve_live_image(src))
+        });
+        let image_size: lilyframe_compiler::compiler::ImageSizeFn = std::rc::Rc::new(move |src: &str| {
+            base_size.as_ref().and_then(|s| s(src)).or_else(|| crate::images::live_image_size(src))
+        });
         // Its stylesheets parsed once: each compilation after the scripts' changes starts from the last one's; its
         // compilation kept, for the scripts' changes to be compiled into its tree (`LiveStates::restructure`).
         // Its selectors' matching counted over its compilations and restyles together, in one window (the audit of
@@ -441,6 +504,8 @@ impl LiveSite {
             cascade_seed: Some(std::rc::Rc::new(std::cell::RefCell::new(Default::default()))),
             keep_compilation: true,
             match_window: Some(Default::default()),
+            resolve_image: Some(resolve_image),
+            image_size: Some(image_size),
             ..options
         };
         let mut live = LiveSite {
@@ -677,6 +742,13 @@ impl LiveSite {
         let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
         let get = |live: &LiveSite, k: &str| id(k).and_then(|i| live.by_id.get(&i).copied());
         match m.get("o").and_then(Json::str).unwrap_or("") {
+            "img" => {
+                let Some(e) = get(self, "i") else { return false };
+                self.changes.attributes.insert(e);
+                let before = self.dom[e].attr("src").map(str::to_string);
+                self.changes.note_previous(e, "src", before.as_deref());
+                true
+            }
             "attr" => {
                 let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
                 if !name.starts_with("on") {

@@ -8,7 +8,11 @@
 
   // Records of what the host shows that the core does not record (a control's value, checkedness, selectedness).
   const hostRecords = [];
+  let lastFlushedDomVersion = -1;
   function flushNative() {
+    const v = N.version();
+    if (v === lastFlushedDomVersion) return;
+    lastFlushedDomVersion = v;
     const t = N.takeRecords();
     if (t.length > 2) hostRecords.push(t.slice(1, -1));
   }
@@ -27,14 +31,21 @@
       const id = idOf(element);
       const h = id ? N.hostId(id) : NaN;
       if (h !== h || !px || !w || !height || inDocument(id) !== mainDocument) continue;
-      let s = '';
-      for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
-      if (hostCall('canvas', `${h} ${w} ${height} ${btoaImpl(s)}`) === undefined) { canvasesShown = false; return; }
+      let b64;
+      if (nativeBase64) {
+        b64 = nativeBase64(px);
+      } else {
+        let s = '';
+        for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
+        b64 = btoaImpl(s);
+      }
+      if (hostCall('canvas', `${h} ${w} ${height} ${b64}`) === undefined) { canvasesShown = false; return; }
     }
   }
   // A question about the layout after the page changed: the changes given to the host now, which lays the page out
   // before it answers (a forced reflow). A host that does not do that (no answer) keeps them for the end of the call.
   let reflows = !realmParent;
+  layoutCacheOn = reflows;
   forceLayout = () => {
     if (!reflows) return;
     flushNative();
@@ -45,6 +56,7 @@
     layoutChanged();
     if (hostCall('reflow', out) === undefined) {
       reflows = false;
+      layoutCacheOn = false;
       hostRecords.unshift(...kept);
     }
   };
@@ -54,6 +66,13 @@
     if (h !== h || inDocument(id) !== mainDocument) return;
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'sel', i: h, s: start, e: end }));
+  };
+  hostImageReady = (id) => {
+    if (inDocument(id) !== mainDocument) return;
+    flushNative();
+    const h = N.hostId(id);
+    if (h !== h) return;
+    hostRecords.push(JSON.stringify({ o: 'img', i: h }));
   };
 
   const globals = {
@@ -164,17 +183,23 @@
   // the bytes through functions taken then; the answers are read with JSON.parse as it was then. ----
   const powers = (() => {
     const R = Reflect.apply;
+    const bindCall = Function.prototype.bind.bind(Function.prototype.call);
     const hasOwn = Object.prototype.hasOwnProperty, isArray = Array.isArray, keysOf = Object.keys, define = Object.defineProperty;
-    const charCodeAt = String.prototype.charCodeAt, fromCharCode = String.fromCharCode;
+    const charCodeAt = bindCall(String.prototype.charCodeAt), fromCharCode = String.fromCharCode;
     const U8 = Uint8Array;
-    const taLength = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get;
+    const taProto = Object.getPrototypeOf(Uint8Array.prototype);
+    const taLength = bindCall(Object.getOwnPropertyDescriptor(taProto, 'length').get);
+    const taBuffer = bindCall(Object.getOwnPropertyDescriptor(taProto, 'buffer').get);
+    const taByteOffset = bindCall(Object.getOwnPropertyDescriptor(taProto, 'byteOffset').get);
+    const taByteLength = bindCall(Object.getOwnPropertyDescriptor(taProto, 'byteLength').get);
+    const taSlice = bindCall(taProto.slice);
     const ErrorC = Error, TypeErrorC = TypeError;
     const mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapDelete = Map.prototype.delete;
-    const toBinary = nativeBinary, toBytes = nativeBytes;
+    const toBinary = nativeBinary, toBytes = nativeBytes, toBase64 = nativeBase64;
     const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
     const B64_VALUES = new Int16Array(128);
     for (let i = 0; i < 128; i++) B64_VALUES[i] = -1;
-    for (let i = 0; i < 64; i++) B64_VALUES[R(charCodeAt, B64, [i])] = i;
+    for (let i = 0; i < 64; i++) B64_VALUES[charCodeAt(B64, i)] = i;
     const quote = (s) => hostStringify(s); // a primitive string's JSON
     // An options object's own member (never one put on Object.prototype).
     const own = (o, k) => (o !== null && typeof o === 'object' && R(hasOwn, o, [k]) ? o[k] : undefined);
@@ -207,32 +232,69 @@
     }
     // Bytes (a typed array's) as a binary string, natively when the engine can.
     function binaryOf(bytes) {
-      const n = R(taLength, bytes, []);
+      const n = taLength(bytes);
       if (toBinary) return toBinary(bytes);
+      const src = new U8(taBuffer(bytes), taByteOffset(bytes), taByteLength(bytes));
       let s = '';
-      for (let i = 0; i < n; i++) s += R(fromCharCode, null, [bytes[i] & 255]);
+      for (let i = 0; i < n; i++) s += R(fromCharCode, null, [src[i]]);
       return s;
     }
     function bytesOf(binary) {
       if (toBytes) return new U8(toBytes(binary));
       const out = new U8(binary.length);
-      for (let i = 0; i < binary.length; i++) out[i] = R(charCodeAt, binary, [i]);
+      for (let i = 0; i < binary.length; i++) out[i] = charCodeAt(binary, i);
       return out;
     }
     function base64(binary) {
       let out = '';
       const n = binary.length;
       for (let i = 0; i < n; i += 3) {
-        const a = R(charCodeAt, binary, [i]), b = i + 1 < n ? R(charCodeAt, binary, [i + 1]) : 0, c = i + 2 < n ? R(charCodeAt, binary, [i + 2]) : 0;
+        const a = charCodeAt(binary, i), b = i + 1 < n ? charCodeAt(binary, i + 1) : 0, c = i + 2 < n ? charCodeAt(binary, i + 2) : 0;
         const v = ((a & 255) << 16) | ((b & 255) << 8) | (c & 255);
         out += B64[v >> 18] + B64[(v >> 12) & 63] + (i + 1 < n ? B64[(v >> 6) & 63] : '=') + (i + 2 < n ? B64[v & 63] : '=');
       }
       return out;
     }
+    function base64Bytes(bytes) {
+      taLength(bytes);
+      const src = new U8(taBuffer(bytes), taByteOffset(bytes), taByteLength(bytes));
+      if (toBase64) return toBase64(src);
+      const n = src.length;
+      let out = '';
+      const main = n - (n % 3);
+      for (let i = 0; i < main; i += 3) {
+        const v = (src[i] << 16) | (src[i + 1] << 8) | src[i + 2];
+        out += B64[v >> 18] + B64[(v >> 12) & 63] + B64[(v >> 6) & 63] + B64[v & 63];
+      }
+      if (main < n) {
+        const a = src[main], b = main + 1 < n ? src[main + 1] : 0;
+        const v = (a << 16) | (b << 8);
+        out += B64[v >> 18] + B64[(v >> 12) & 63] + (main + 1 < n ? B64[(v >> 6) & 63] : '=') + '=';
+      }
+      return out;
+    }
+    function unbase64Bytes(s) {
+      const n = s.length;
+      if (n === 0) return new U8(0);
+      const out = new U8(((n * 3) >>> 2) + 3);
+      let k = 0, acc = 0, bits = 0;
+      for (let i = 0; i < n; i++) {
+        const c = charCodeAt(s, i);
+        const v = c < 128 ? B64_VALUES[c] : -1;
+        if (v < 0) continue;
+        acc = ((acc << 6) | v) & 0xffffff;
+        bits += 6;
+        if (bits >= 8) {
+          bits -= 8;
+          out[k++] = (acc >> bits) & 255;
+        }
+      }
+      return k === out.length ? out : taSlice(out, 0, k);
+    }
     function unbase64(s) {
       let out = '', acc = 0, bits = 0;
       for (let i = 0, n = s.length; i < n; i++) {
-        const c = R(charCodeAt, s, [i]);
+        const c = charCodeAt(s, i);
         const v = c < 128 ? B64_VALUES[c] : -1;
         if (v < 0) continue;
         acc = ((acc << 6) | v) & 0xffffff;
@@ -248,9 +310,9 @@
     function utf8(s) {
       let out = '';
       for (let i = 0, n = s.length; i < n; i++) {
-        let c = R(charCodeAt, s, [i]);
+        let c = charCodeAt(s, i);
         if (c >= 0xd800 && c < 0xe000) {
-          const d = c < 0xdc00 && i + 1 < n ? R(charCodeAt, s, [i + 1]) : 0;
+          const d = c < 0xdc00 && i + 1 < n ? charCodeAt(s, i + 1) : 0;
           if (d >= 0xdc00 && d < 0xe000) {
             c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
             i++;
@@ -278,11 +340,15 @@
       return r;
     }
     const listeners = new Map(); // shell id -> { onData, onExit, decoder }
+    const pluginListeners = new Map(); // plugin name -> fn
     return {
-      own, text, optional, int, atLeastOne, strings, environment, binaryOf, bytesOf, base64, unbase64, utf8, answer, quote,
+      own, text, optional, int, atLeastOne, strings, environment, binaryOf, bytesOf, base64, base64Bytes, unbase64, unbase64Bytes, utf8, answer, quote,
       listener: (id) => R(mapGet, listeners, [id]),
       listen: (id, l) => { R(mapSet, listeners, [id, l]); },
       unlisten: (id) => { R(mapDelete, listeners, [id]); },
+      pluginListener: (name) => R(mapGet, pluginListeners, [name]),
+      pluginListen: (name, fn) => { R(mapSet, pluginListeners, [name, fn]); },
+      pluginUnlisten: (name) => { R(mapDelete, pluginListeners, [name]); },
       isArray,
     };
   })();
@@ -298,7 +364,7 @@
       const l = powers.listener(id);
       if (!l) continue;
       if (typeof data === 'string' && data) {
-        const chunk = l.decoder.decode(powers.bytesOf(powers.unbase64(data)), { stream: true });
+        const chunk = l.decoder.decode(powers.unbase64Bytes(data), { stream: true });
         if (chunk && l.onData) { try { l.onData(chunk); } catch (e) { reportException(e); } }
       }
       if (exit !== null && exit !== undefined) {
@@ -309,13 +375,25 @@
       }
     }
   };
-  // Only what the host granted the page (its `fs` and `pty` capabilities, caps.rs; audit 2026-11-25, C1): nothing
+  const deliverPlugin = (text) => {
+    let batch;
+    try { batch = hostParse(text); } catch { return; }
+    if (!powers.isArray(batch)) return;
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i];
+      if (!powers.isArray(item)) continue;
+      const name = item[0], payload = item[1];
+      const fn = typeof name === 'string' ? powers.pluginListener(name) : undefined;
+      if (fn) { try { fn(payload); } catch (e) { reportException(e); } }
+    }
+  };
+  // Only what the host granted the page (its `fs`, `pty` and `plugin` capabilities, caps.rs; audit 2026-11-25, C1): nothing
   // because the page came from a folder of this computer, nothing in an iframe's realm or a worker (which read no
   // capability), and an operation refused natively all the same (trust.rs) names the capability it lacks. Each request
   // written by `powers`, never with what the page may have replaced (R5-bis).
   const makeLilyframe = () => {
     if (lilyframeObject !== null) return lilyframeObject || undefined;
-    if (realmParent || workerOptions || !(hasCapability('fs') || hasCapability('pty'))) return undefined;
+    if (realmParent || workerOptions || !(hasCapability('fs') || hasCapability('pty') || hasCapability('plugin'))) return undefined;
     if (hasCapability('fs') && hostCall('fs.available', '') !== '1') {
       // (Asked before the host answers anything, while the page is being set up: asked again later.)
       return undefined;
@@ -325,10 +403,10 @@
     const fs = Object.freeze({
       stat: (p) => { const t = path(p); return P.answer('fs.stat', t, t); },
       readdir: (p) => { const t = path(p); return P.answer('fs.readdir', t, t); },
-      readFile: (p) => { const t = path(p); return P.bytesOf(P.unbase64(P.optional(P.own(P.answer('fs.read', t, t), 'b'), 'b'))); },
+      readFile: (p) => { const t = path(p); return P.unbase64Bytes(P.optional(P.own(P.answer('fs.read', t, t), 'b'), 'b')); },
       writeFile: (p, bytes, options) => {
         const t = path(p);
-        P.answer('fs.write', '[' + q(t) + ',' + q(P.base64(P.binaryOf(bytes))) + ',' + (P.own(options, 'create') !== false) + ',' + (P.own(options, 'overwrite') !== false) + ']', t);
+        P.answer('fs.write', '[' + q(t) + ',' + q(P.base64Bytes(bytes)) + ',' + (P.own(options, 'create') !== false) + ',' + (P.own(options, 'overwrite') !== false) + ']', t);
       },
       mkdir: (p) => { const t = path(p); P.answer('fs.mkdir', t, t); },
       delete: (p, options) => { const t = path(p); P.answer('fs.delete', '[' + q(t) + ',' + !!P.own(options, 'recursive') + ']', t); },
@@ -363,8 +441,29 @@
         return () => P.unlisten(n);
       },
     }) : undefined;
+    let plugins;
+    if (hasCapability('plugin')) {
+      const names = hostJson('plugin.list', '');
+      if (P.isArray(names) && names.length > 0) {
+        const map = { __proto__: null };
+        for (let i = 0; i < names.length; i++) {
+          const pluginName = P.text(names[i], 'plugin');
+          map[pluginName] = Object.freeze({
+            call: (op, arg) => hostCall('plugin.call', pluginName + '\n' + P.text(op, 'op') + '\n' + P.optional(arg, 'arg')) ?? '',
+            json: (op, arg) => P.answer('plugin.call', pluginName + '\n' + P.text(op, 'op') + '\n' + P.optional(arg, 'arg'), pluginName + '.' + P.text(op, 'op')),
+            onEvent: (fn) => {
+              P.pluginListen(pluginName, fn);
+              return () => P.pluginUnlisten(pluginName);
+            },
+            toBase64: (bytes) => P.base64Bytes(bytes),
+            fromBase64: (str) => P.unbase64Bytes(P.text(str, 'base64')),
+          });
+        }
+        plugins = Object.freeze(map);
+      }
+    }
     // (Each part only when granted: an application probing `lilyframe.fs` finds none without `fs`.)
-    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}));
+    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}, plugins ? { plugins } : {}));
     return lilyframeObject;
   };
   // (Its getter, taken before the first read, gives nothing once it is handed.)
@@ -402,6 +501,7 @@
     if (x === windowScroll.x && y === windowScroll.y) return;
     windowScroll.x = x;
     windowScroll.y = y;
+    invalidateLayoutCache();
     scrolled(documentObject, byScript);
   }
   for (const [name, axis] of [['scrollX', 'x'], ['scrollY', 'y'], ['pageXOffset', 'x'], ['pageYOffset', 'y']])
@@ -1213,7 +1313,9 @@
       N.setRecording(true);
       // The host's records are the main realm's (an iframe's realm leaves them).
       if (!realmMain) N.takeRecords();
+      lastFlushedDomVersion = -1;
       hostRecords.length = 0;
+      invalidateLayoutCache();
       // The host's on the first load only: a later __lily_load, which a page can make itself, keeps it.
       if (!hostLoaded) frameScripts = !!m.frameScripts;
       hostLoaded = true;
@@ -1277,6 +1379,7 @@
       checkpoint();
     },
     __lily_event(text) {
+      invalidateLayoutCache();
       const m = JSON.parse(text);
       // The user's gestures give the window its activation (HTML's activation-triggering input events).
       if ((m.class === 'pointer' && m.type === 'down') || (m.class === 'mouse' && (m.type === 'mousedown' || m.type === 'pointerdown'))
@@ -1347,13 +1450,14 @@
       return ok && !handled ? '' : 'prevented';
       } finally { userClipboardKey = clipboardKeyBefore; }
     },
-    __lily_pump(text) { return pump(+text || 0); },
+    __lily_pump(text) { invalidateLayoutCache(); return pump(+text || 0); },
     __lily_next() { return nextDue(); },
     __lily_net_close() { netCloseRealm(); return ''; },
     __lily_pty(text) { deliverPty(text); return ''; },
+    __lily_plugin(text) { deliverPlugin(text); return ''; },
     __lily_mutations() {
-      flushCanvases();
       flushNative();
+      flushCanvases();
       if (hostRecords.length) layoutChanged();
       const out = '[' + hostRecords.join(',') + ']';
       hostRecords.length = 0;

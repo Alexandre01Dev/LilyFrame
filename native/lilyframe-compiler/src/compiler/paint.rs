@@ -152,10 +152,10 @@ impl Compilation {
                 }
             }
             "user-select" => {
+                // CSS UI 4 §3.10: initial value is `auto`, whose used value is `none` whenever the parent's used value is `none`.
                 c.selectable = match value {
                     "none" => false,
                     "text" | "all" | "contain" => true,
-                    "initial" => true,
                     _ => parent.selectable,
                 };
             }

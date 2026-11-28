@@ -541,8 +541,11 @@ impl Compilation {
         for leaf in leaves {
             self.computed.remove(&leaf);
         }
-        // The table no larger than what it keeps (it had a place for every element: 22 MB on big-wikipedia-earth).
-        self.computed.shrink_to_fit();
+        // The table no larger than what it keeps when it has grown far beyond its live set (it had a place for every
+        // element: 22 MB on big-wikipedia-earth; avoid rehashing ~2,000 entries on every scroll frame).
+        if self.computed.capacity() > self.computed.len().saturating_mul(4) + 256 {
+            self.computed.shrink_to_fit();
+        }
     }
 
     /// Gives `old`, and what is under it, what `fresh` has that differs; returns how many nodes changed. A tree at a

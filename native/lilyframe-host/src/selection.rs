@@ -89,6 +89,8 @@ pub struct TextSelection {
     order: Option<HashMap<usize, usize>>,
     /// The display list's revision and the origin the lines were read at.
     measured: Option<(u64, (f32, f32))>,
+    /// When only one edited field's leaf was measured (`measure_leaf`): `(revision, origin, leaf)`.
+    measured_leaf: Option<(u64, (f32, f32), usize)>,
     pub anchor: Option<Place>,
     pub focus: Option<Place>,
 }
@@ -105,6 +107,17 @@ impl TextSelection {
         }
     }
 
+    /// Resets the selection and its measured lines on rebase while keeping heap capacities for the next frame.
+    pub fn reset(&mut self) {
+        self.lines.clear();
+        self.by_command.clear();
+        self.order = None;
+        self.measured = None;
+        self.measured_leaf = None;
+        self.anchor = None;
+        self.focus = None;
+    }
+
     /// Reads the lines of every text leaf from the display list (window coordinates: origin, and each leaf's shift).
     pub fn measure(&mut self, page: &Page, document: &mut Document, origin: (f32, f32), shift: &dyn Fn(usize) -> f32) {
         // The same display list at the same origin: only the shifts may have changed (a scroll), each line moved by its own.
@@ -119,7 +132,36 @@ impl TextSelection {
             return;
         }
         self.measured = Some((document.paint_read(), origin));
-        if self.order.is_none() {
+        self.measured_leaf = None;
+        self.measure_filtered(page, document, origin, shift, None);
+    }
+
+    /// Reads only the lines of `target_leaf` (for an active input/textarea caret when no page text selection is active).
+    pub fn measure_leaf(&mut self, page: &Page, document: &mut Document, origin: (f32, f32), target_leaf: usize, dy: f32) {
+        let rev = document.paint_read();
+        if self.measured == Some((rev, origin)) || self.measured_leaf == Some((rev, origin, target_leaf)) {
+            for line in &mut self.lines {
+                if line.leaf == target_leaf && dy != line.shift {
+                    let by = dy - line.shift;
+                    (line.top, line.bottom, line.baseline, line.shift) = (line.top + by, line.bottom + by, line.baseline + by, dy);
+                }
+            }
+            return;
+        }
+        self.measured = None;
+        self.measured_leaf = Some((rev, origin, target_leaf));
+        self.measure_filtered(page, document, origin, &|_| dy, Some(target_leaf));
+    }
+
+    fn measure_filtered(
+        &mut self,
+        page: &Page,
+        document: &mut Document,
+        origin: (f32, f32),
+        shift: &dyn Fn(usize) -> f32,
+        only_leaf: Option<usize>,
+    ) {
+        if only_leaf.is_none() && self.order.is_none() {
             let mut order = HashMap::new();
             for (i, n) in (0..page.nodes.len()).filter(|&n| page.nodes[n].text.is_some()).enumerate() {
                 order.insert(n, i);
@@ -129,12 +171,15 @@ impl TextSelection {
         self.lines.clear();
         self.by_command.clear();
         let mut cursors: HashMap<usize, usize> = HashMap::new();
-        let commands = document.paint.clone();
+        let commands = std::mem::take(&mut document.paint);
         for (i, command) in commands.iter().enumerate() {
             if command.kind != core::PAINT_TEXT {
                 continue;
             }
             let Some(leaf) = document.node_of(command.node) else { continue };
+            if only_leaf.is_some_and(|target| leaf != target) {
+                continue;
+            }
             let Some(full) = page.nodes[leaf].text.as_ref() else { continue };
             let full: Vec<char> = full.chars().collect();
             let style = page.nodes[leaf].text_style.clone();
@@ -202,7 +247,7 @@ impl TextSelection {
             spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
             cursors.insert(leaf, cursor);
             let right = (origin.0 + command.rect.x + command.rect.width).max(end.unwrap_or(left));
-            let order = self.order.as_ref().unwrap().get(&leaf).copied().unwrap_or(0);
+            let order = self.order.as_ref().and_then(|o| o.get(&leaf).copied()).unwrap_or(0);
             self.by_command.insert(i, self.lines.len());
             self.lines.push(Line {
                 leaf,
@@ -218,11 +263,18 @@ impl TextSelection {
                 shift: dy,
             });
         }
+        document.paint = commands;
     }
 
     /// Whether the lines were read from this display list at this origin (their shifts may be a scroll behind).
     pub fn is_current(&self, revision: u64, origin: (f32, f32)) -> bool {
         self.measured == Some((revision, origin))
+    }
+
+    /// Whether `command` was measured at `(revision, origin)` (either as part of the full page or the edited field's leaf).
+    pub fn is_command_current(&self, command: usize, revision: u64, origin: (f32, f32)) -> bool {
+        self.measured == Some((revision, origin))
+            || (self.measured_leaf.is_some_and(|(r, o, _)| r == revision && o == origin) && self.by_command.contains_key(&command))
     }
 
     pub fn lines_of(&self, leaf: usize) -> Vec<&Line> {

@@ -1406,3 +1406,25 @@ fn a_counter_left_stale_where_nothing_showed_it_fails_the_change_that_shows_it()
     let changes = noted(&mut page.dom, "e", "class", Some("t2"));
     assert_eq!(counted_step(&mut page, &changes, "the stale counter shown by an ::after"), Some(UNKNOWN));
 }
+
+#[test]
+fn reordering_list_rows_keeps_parent_computed_values_for_subsequent_child_updates() {
+    let mut page = page_of(
+        "<div id=list>\
+            <div id=r1 class=row><div class=indent><span id=s1>one</span></div></div>\
+            <div id=r2 class=row><div class=indent><span id=s2>two</span></div></div>\
+            <div id=r3 class=row><div class=indent><span id=s3>three</span></div></div>\
+         </div>",
+    );
+    // Reorder `r3` before `r1` (as Monaco's virtualized list/tree recycles and reorders row nodes on scroll).
+    let (list, r1, r3) = (id(&page.dom, "list"), id(&page.dom, "r1"), id(&page.dom, "r3"));
+    page.dom.insert_before(list, r3, Some(r1));
+    page.restructure(&parents(&[list])).expect("row reorder compiled in place");
+    assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())), "after row reorder");
+
+    // Mutate a nested child inside the moved row `r3`: its parent `.indent` and `r3` must still have their computed
+    // values kept so `restructure` updates in place instead of failing with `an element whose parent's values are not kept`.
+    let changes = noted(&mut page.dom, "s3", "class", Some("x"));
+    page.restructure(&changes).expect("child update inside reordered row compiled in place");
+    assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())), "after nested child update");
+}

@@ -1274,19 +1274,60 @@ impl UiDocument {
         }
     }
 
-    /// Whether an inline-level child of a block container may have fragments to paint: an inline box, or a text
-    /// run with a background or borders.
+    /// Whether an inline-level child of a block container actually has any inline box or text run with a background
+    /// or borders (`has_paint`), avoiding a redundant `FragmentPainter` line-breaking pass for plain styled spans.
     fn has_fragments(&self, child: u32) -> bool {
         let style = &self.styles[child as usize];
         let layout = &style.layout;
         if !layout.inline || layout.display != Display::Block || style.content.is_some() {
             return false;
         }
-        let boxed = self.slots[child as usize]
-            .node
-            .is_some_and(|node| node.first_child.is_some())
-            || (style.text.is_none() && !style.line_break && !layout.has_size());
-        boxed || has_paint(style)
+        if has_paint(style) {
+            return true;
+        }
+        let boxes = self.boxes();
+        let Some(mut cur) = boxes.first_child(child) else {
+            return false;
+        };
+        let mut budget = self.live_count;
+        loop {
+            if budget == 0 {
+                return true;
+            }
+            budget -= 1;
+            let st = &self.styles[cur as usize];
+            let ly = &st.layout;
+            let descend = if ly.display != Display::None
+                && !ly.position.out_of_flow()
+                && ly.inline
+                && ly.display == Display::Block
+                && st.content.is_none()
+            {
+                if has_paint(st) {
+                    return true;
+                }
+                st.text.is_none() && !st.line_break
+            } else {
+                false
+            };
+            if descend && let Some(first) = boxes.first_child(cur) {
+                cur = first;
+                continue;
+            }
+            loop {
+                if let Some(sib) = boxes.next_sibling(cur) {
+                    cur = sib;
+                    break;
+                }
+                let Some(p) = boxes.parent(cur) else {
+                    return false;
+                };
+                if p == child {
+                    return false;
+                }
+                cur = p;
+            }
+        }
     }
 
     /// The font a box's inline-level children align to (its strut's), as the pass reads it; `None` without a font.

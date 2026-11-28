@@ -315,7 +315,7 @@
         if (!w || !h) throw fail('InvalidStateError', `${what}: The image argument is a canvas element with a width or height of 0.`);
         const ctx = record ? record.context : elementContexts.get(image);
         const s = ctx && contexts.get(ctx);
-        return { px: s ? bitmapOf(s) : null, w, h, clean: s ? s.clean : true };
+        return { px: s ? bitmapOf(s) : null, w, h, clean: s ? s.clean : true, opaque: s ? !s.alpha : false };
       }
       if (isHtml(id, 'img')) {
         if (imageRequests.has(id)) return null;
@@ -337,14 +337,14 @@
     const bitmap = bitmapSlots.get(image);
     if (bitmap) {
       if (!bitmap.px) throw fail('InvalidStateError', `${what}: The image source is detached.`);
-      return { px: bitmap.px, w: bitmap.w, h: bitmap.h, clean: bitmap.clean };
+      return { px: bitmap.px, w: bitmap.w, h: bitmap.h, clean: bitmap.clean, opaque: false };
     }
     const record = offscreenSlots.get(image);
     if (record) {
       if (record.detached) throw fail('InvalidStateError', `${what}: The image source is detached.`);
       if (!record.width || !record.height) throw fail('InvalidStateError', `${what}: The image argument is an OffscreenCanvas element with a width or height of 0.`);
       const s = record.context && contexts.get(record.context);
-      return { px: s ? bitmapOf(s) : null, w: record.width, h: record.height, clean: s ? s.clean : true };
+      return { px: s ? bitmapOf(s) : null, w: record.width, h: record.height, clean: s ? s.clean : true, opaque: s ? !s.alpha : false };
     }
     throw new TypeError(`${what}: The provided value is not of type ${canvasImageTypes}.`);
   }
@@ -486,7 +486,16 @@
         const sy = ty - dy;
         px.set(data.subarray((sy * img.width + (tx0 - dx)) * 4, (sy * img.width + (tx1 - dx)) * 4), (ty * s.w + tx0) * 4);
       }
-      if (!s.alpha) for (let ty = ty0; ty < ty1; ty++) for (let tx = tx0; tx < tx1; tx++) px[(ty * s.w + tx) * 4 + 3] = 255;
+      if (!s.alpha) {
+        if (LITTLE_ENDIAN) {
+          const u32 = pixelWords(px);
+          for (let ty = ty0; ty < ty1; ty++) {
+            for (let i = ty * s.w + tx0, end = ty * s.w + tx1; i < end; i++) u32[i] |= 0xFF000000;
+          }
+        } else {
+          for (let ty = ty0; ty < ty1; ty++) for (let tx = tx0; tx < tx1; tx++) px[(ty * s.w + tx) * 4 + 3] = 255;
+        }
+      }
     },
     // Another bitmap of the bridge's (a canvas, an OffscreenCanvas, an ImageBitmap) is drawn pixel by pixel; an image or
     // a video draws nothing here (its pixels are the host's), but one of another origin taints all the same.
@@ -512,7 +521,36 @@
         // Each device pixel's centre mapped back to the source, row by row.
         const [x0, x1, y0, y1] = r;
         const [a, , , d, e, f] = s.state.m;
-        const cols = new Int32Array(Math.max(0, x1 - x0));
+        const rowW = x1 - x0;
+        if (rowW > 0 && y1 > y0 && a === 1 && d === 1 && sw === dw && sh === dh && galpha >= 1 && spx !== px) {
+          const sx0 = Math.floor(sx + (x0 + 0.5 - e) - dx);
+          const sy0 = Math.floor(sy + (y0 + 0.5 - f) - dy);
+          if (sx0 >= 0 && sy0 >= 0 && sx0 + rowW <= src.w && sy0 + (y1 - y0) <= src.h) {
+            if (src.opaque) {
+              for (let Y = y0; Y < y1; Y++) {
+                const syRow = sy0 + (Y - y0);
+                px.set(spx.subarray((syRow * src.w + sx0) * 4, (syRow * src.w + sx0 + rowW) * 4), (Y * s.w + x0) * 4);
+              }
+              changed(this);
+              return;
+            }
+            if (LITTLE_ENDIAN) {
+              const src32 = pixelWords(spx), dst32 = pixelWords(px);
+              for (let Y = y0; Y < y1; Y++) {
+                let si = (sy0 + (Y - y0)) * src.w + sx0, di = Y * s.w + x0;
+                for (let k = 0; k < rowW; k++, si++, di++) {
+                  const w = src32[si], sa = w >>> 24;
+                  if (sa === 0) continue;
+                  if (sa === 255) { dst32[di] = w; continue; }
+                  blend(px, di * 4, w & 255, (w >>> 8) & 255, (w >>> 16) & 255, sa / 255);
+                }
+              }
+              changed(this);
+              return;
+            }
+          }
+        }
+        const cols = new Int32Array(Math.max(0, rowW));
         for (let X = x0; X < x1; X++) cols[X - x0] = Math.floor(sx + ((X + 0.5 - e) / a - dx) / dw * sw);
         for (let Y = y0; Y < y1; Y++) {
           const y = Math.floor(sy + ((Y + 0.5 - f) / d - dy) / dh * sh);

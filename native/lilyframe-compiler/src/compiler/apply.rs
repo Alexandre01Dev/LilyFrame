@@ -1602,6 +1602,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             c.context_reasons = (c.context_reasons & !bit) | (source.context_reasons & bit);
         }
         "zoom" => {}
+        "user-select" | "-webkit-user-select" => c.selectable = source.selectable,
         _ => {
             if INHERITED.contains(&property) {
                 let v = source.text_other.get(property).cloned();

@@ -115,9 +115,6 @@ pub fn platform_font_file(path: &str) -> String {
 }
 
 struct FontEntry {
-    size: f64,
-    /// Its face's ascent at its size (where its text's lines go).
-    ascent: f64,
     font: *mut core::TextFont,
     number: u32,
     characters: BTreeSet<u32>,
@@ -174,6 +171,8 @@ pub struct Document {
     pub fonts: FontFiles,
     /// Fonts by face and size (the size's bits: one core font per fractional CSS size, as the C# host registers them).
     by_size: HashMap<(String, u64), FontEntry>,
+    /// Metadata `(face, size, ascent)` for every registered core font number, including superseded subsets still used by unchanged nodes.
+    font_info: HashMap<u32, (String, f64, f64)>,
     pub ids: Vec<NodeId>,
     nodes_by_id: HashMap<NodeId, usize>,
     pending: Vec<(usize, Pending)>,
@@ -294,6 +293,7 @@ impl Document {
             doc,
             fonts,
             by_size: HashMap::new(),
+            font_info: HashMap::new(),
             ids: Vec::new(),
             nodes_by_id: HashMap::new(),
             pending: Vec::new(),
@@ -339,18 +339,18 @@ impl Document {
 
     /// The font size of a document font a text command names.
     pub fn font_size_of(&self, number: u32) -> f64 {
-        self.by_size.values().find(|e| e.number == number).map(|e| e.size).unwrap_or(16.0)
+        self.font_info.get(&number).map(|e| e.1).unwrap_or(16.0)
     }
 
     /// The ascent of the document font a text command names (its face's, at its size): where its lines go (the C# host's
     /// `AscentOf`; 0.9 of its size for a font not known).
     pub fn ascent_of(&self, number: u32) -> f64 {
-        self.by_size.values().find(|e| e.number == number).map(|e| e.ascent).unwrap_or_else(|| self.font_size_of(number) * 0.9)
+        self.font_info.get(&number).map(|e| e.2).unwrap_or_else(|| self.font_size_of(number) * 0.9)
     }
 
     /// The face a document font was made for.
     pub fn font_face_of(&self, number: u32) -> &str {
-        self.by_size.iter().find(|(_, e)| e.number == number).map(|(k, _)| k.0.as_str()).unwrap_or("")
+        self.font_info.get(&number).map(|e| e.0.as_str()).unwrap_or("")
     }
 
     fn create_font(&mut self, face: &str, size: f64, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
@@ -429,7 +429,8 @@ impl Document {
             unsafe { core::lf_ui_text_font_destroy(old.font) };
             old.nodes
         });
-        self.by_size.insert(key, FontEntry { size, ascent: ascent.abs(), font, number, characters, nodes: nodes.unwrap_or_default() });
+        self.font_info.insert(number, (key.0.clone(), size, ascent.abs()));
+        self.by_size.insert(key, FontEntry { font, number, characters, nodes: nodes.unwrap_or_default() });
         Ok(())
     }
 
@@ -969,10 +970,6 @@ impl Document {
                 if !entry.nodes.contains(&n) {
                     entry.nodes.push(n);
                 }
-                for other in entry.nodes.clone() {
-                    self.pending_for(other).fields |= field::CONTENT | field::TEXT_RGBA;
-                }
-                return;
             }
         }
         self.pending_for(n).fields |= field::CONTENT | field::TEXT_RGBA;
@@ -1070,14 +1067,7 @@ impl Document {
             {
                 self.fonts.faces.insert(glyph_face.to_owned(), file);
             }
-            let existed = self.by_size.contains_key(&key);
-            if self.create_font(&key.0, f64::from_bits(key.1), chars.into_iter()).is_ok() && existed {
-                for other in self.by_size[&key].nodes.clone() {
-                    if other < count {
-                        self.pending_for(other).fields |= field::CONTENT | field::TEXT_RGBA;
-                    }
-                }
-            }
+            let _ = self.create_font(&key.0, f64::from_bits(key.1), chars.into_iter());
         }
         // Each font's texts, as the page has them now.
         for entry in self.by_size.values_mut() {
@@ -1183,8 +1173,11 @@ impl Document {
         let mut pending = std::mem::take(&mut self.pending);
         self.pending_index.clear();
         const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
-        // What a batch may patch without changing the painting order: colours, corners, a text's content.
-        const PAINT_ONLY: u32 = COLOURS | field::RADII | field::CONTENT;
+        // What a batch may patch without changing the painting order: colours, corners, a text's content, or box lengths
+        // and offsets (insets, width, height, margins, paddings — none of which creates or reorders stacking contexts;
+        // `View::same_shape` still catches any command list shape change such as a box becoming empty or a line wrapping).
+        const PAINT_ONLY: u32 =
+            COLOURS | field::RADII | field::CONTENT | field::INSET | field::WIDTH | field::HEIGHT | field::MARGIN | field::PADDING;
         // A transformation that only changes its numbers (a spinner turning: the box stays transformed, at the same
         // position scheme and z-index) neither reorders the paint nor moves a box: the plan and the boxes read hold
         // (the C# host's a0c04e7e). Every frame of a page's running animations otherwise planned its whole paint again.

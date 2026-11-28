@@ -6,7 +6,8 @@
 //! Windows: a ConPTY (Windows 10 1809 and later). A thread per shell reads what it writes, another writes what it is
 //! sent (a paste larger than the pipe would otherwise stop the window), a third waits for it to end; what they read
 //! is kept until the host takes it (`take_events`, at its next frame), and the host's thread is woken for it (a message
-//! posted to it, which ends its wait for input). Elsewhere there is none yet: `available` says so.
+//! posted to it, which ends its wait for input). macOS and Linux: a pty pair (`openpty`), the shell a session leader on
+//! it, the same three threads, the host's wake given by `set_wake`.
 //!
 //! The operations, as `host_op` passes them:
 //! - `pty.available` → `{"available":true,"build":26200,"systemRoot":"C:\\WINDOWS"}` or `{"available":false}`;
@@ -35,12 +36,33 @@ struct Shared {
 
 struct Session {
     shared: std::sync::Arc<Mutex<Shared>>,
-    #[cfg_attr(not(windows), allow(dead_code))]
     os: os::Pty,
 }
 
 static SESSIONS: Mutex<Option<HashMap<u32, Session>>> = Mutex::new(None);
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Outside Windows: how a shell's threads wake the host's loop (its wait for input), given by the host.
+#[cfg(unix)]
+static WAKE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// The host's wake of its loop from any thread (FrogLight: the engine's `window_post_empty_event`).
+#[cfg(unix)]
+pub fn set_wake(f: fn()) {
+    let _ = WAKE.set(f);
+}
+
+#[cfg(unix)]
+fn wake_host() {
+    if let Some(f) = WAKE.get() {
+        f();
+    }
+}
+
+pub(crate) fn wake_host_loop() {
+    #[cfg(unix)]
+    wake_host();
+}
 
 /// Once set (`record_spawns`), for the rest of the process `pty.spawn` starts nothing: it notes what it was asked.
 static RECORD_ONLY: AtomicBool = AtomicBool::new(false);
@@ -591,7 +613,249 @@ mod os {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+mod os {
+    //! macOS and Linux: a pseudo-terminal pair (`openpty`), the shell started on its slave side as the leader of a
+    //! session of its own (`setsid`, the slave its controlling terminal), as Terminal.app does. A thread reads what
+    //! it writes, another writes what it is sent, a third waits for its end.
+    use super::{Shared, wake_host};
+    use std::ffi::{c_char, c_int, c_ulong, c_void};
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{Sender, channel};
+    use std::sync::{Arc, Mutex};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct WinSize {
+        rows: u16,
+        cols: u16,
+        x: u16,
+        y: u16,
+    }
+
+    #[cfg(target_os = "macos")]
+    #[repr(C)]
+    struct Termios {
+        iflag: c_ulong,
+        oflag: c_ulong,
+        cflag: c_ulong,
+        lflag: c_ulong,
+        cc: [u8; 20],
+        ispeed: c_ulong,
+        ospeed: c_ulong,
+    }
+
+    unsafe extern "C" {
+        fn openpty(master: *mut c_int, slave: *mut c_int, name: *mut c_char, termios: *const c_void, win: *const WinSize) -> c_int;
+        fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+        fn setsid() -> c_int;
+        fn kill(pid: i32, signal: c_int) -> c_int;
+        #[cfg(target_os = "macos")]
+        fn tcgetattr(fd: c_int, t: *mut Termios) -> c_int;
+        #[cfg(target_os = "macos")]
+        fn tcsetattr(fd: c_int, when: c_int, t: *const Termios) -> c_int;
+    }
+
+    #[cfg(target_os = "macos")]
+    const TIOCSWINSZ: c_ulong = 0x8008_7467;
+    #[cfg(target_os = "macos")]
+    const TIOCSCTTY: c_ulong = 0x2000_7461;
+    #[cfg(not(target_os = "macos"))]
+    const TIOCSWINSZ: c_ulong = 0x5414;
+    #[cfg(not(target_os = "macos"))]
+    const TIOCSCTTY: c_ulong = 0x540E;
+    const SIGHUP: c_int = 1;
+    const SIGKILL: c_int = 9;
+
+    pub struct Pty {
+        master: Arc<File>,
+        pid: i32,
+        done: Arc<AtomicBool>,
+        input: Sender<Vec<u8>>,
+    }
+
+    /// The shells found on this computer: the user's own first, then the system's and the usual package managers'.
+    pub fn info() -> String {
+        let mut paths: Vec<String> = Vec::new();
+        if let Ok(own) = std::env::var("SHELL") {
+            paths.push(own);
+        }
+        for p in ["/bin/zsh", "/bin/bash", "/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/opt/homebrew/bin/bash", "/bin/sh"] {
+            paths.push(p.to_string());
+        }
+        let mut seen: Vec<String> = Vec::new();
+        let mut shells: Vec<String> = Vec::new();
+        for p in paths {
+            if !p.starts_with('/') || seen.contains(&p) || !std::path::Path::new(&p).is_file() {
+                continue;
+            }
+            let name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+            // (A login shell: it reads the user's profile, as Terminal.app's does.)
+            shells.push(format!("{{\"name\":{},\"path\":{},\"args\":[\"-l\"]}}", crate::json::quote(&name), crate::json::quote(&p)));
+            seen.push(p);
+        }
+        format!("{{\"available\":{},\"build\":0,\"systemRoot\":\"/\",\"posix\":true,\"shells\":[{}]}}", !shells.is_empty(), shells.join(","))
+    }
+
+    impl Pty {
+        pub fn spawn(
+            file: &str,
+            args: &[String],
+            cwd: Option<&str>,
+            env: Option<&[(String, String)]>,
+            cols: i16,
+            rows: i16,
+            shared: Arc<Mutex<Shared>>,
+        ) -> Result<(Pty, u32), String> {
+            let size = WinSize { rows: rows.max(1) as u16, cols: cols.max(1) as u16, x: 0, y: 0 };
+            let (mut m, mut s) = (-1 as c_int, -1 as c_int);
+            // SAFETY: out pointers to two ints, no name, default modes, the size by pointer.
+            if unsafe { openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &size) } != 0 {
+                return Err(format!("openpty failed ({})", std::io::Error::last_os_error()));
+            }
+            // SAFETY: both descriptors were just made here and are owned from now on.
+            let (master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
+            // Its input as UTF-8 (the line editor's backspace over a multi-byte character).
+            #[cfg(target_os = "macos")]
+            // SAFETY: a termios of the size the system reads and writes.
+            unsafe {
+                let mut t: Termios = std::mem::zeroed();
+                if tcgetattr(master.as_raw_fd(), &mut t) == 0 {
+                    t.iflag |= 0x4000; // IUTF8
+                    tcsetattr(master.as_raw_fd(), 0, &t);
+                }
+            }
+            let mut command = Command::new(file);
+            command.args(args);
+            if let Some(dir) = cwd {
+                command.current_dir(dir);
+            }
+            let page_sets_term = env.is_some_and(|e| e.iter().any(|(k, _)| k == "TERM"));
+            if !page_sets_term {
+                command.env("TERM", "xterm-256color");
+            }
+            if !env.is_some_and(|e| e.iter().any(|(k, _)| k == "COLORTERM")) {
+                command.env("COLORTERM", "truecolor");
+            }
+            for (k, v) in env.unwrap_or(&[]) {
+                if !k.is_empty() && !k.contains(['=', '\0']) && !v.contains('\0') {
+                    command.env(k, v);
+                }
+            }
+            let to_slave = |fd: &OwnedFd| fd.try_clone().map(Stdio::from).map_err(|e| e.to_string());
+            command.stdin(to_slave(&slave)?).stdout(to_slave(&slave)?).stderr(to_slave(&slave)?);
+            // SAFETY: only async-signal-safe calls between the fork and the exec: a session of its own, the slave (its
+            // stdin, already duplicated by the Command) its controlling terminal.
+            unsafe {
+                command.pre_exec(|| {
+                    setsid();
+                    ioctl(0, TIOCSCTTY, 0);
+                    Ok(())
+                });
+            }
+            let mut child = command.spawn().map_err(|e| format!("{file}: {e}"))?;
+            drop(command);
+            drop(slave);
+            let pid = child.id();
+            let master: Arc<File> = Arc::new(File::from(master));
+            let done = Arc::new(AtomicBool::new(false));
+            // Reading.
+            {
+                let (shared, mut out) = (shared.clone(), master.try_clone().map_err(|e| e.to_string())?);
+                std::thread::Builder::new()
+                    .name("pty-read".into())
+                    .spawn(move || {
+                        let mut buffer = vec![0u8; 64 * 1024];
+                        loop {
+                            match out.read(&mut buffer) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if std::env::var_os("LF_TRACE_PTY").is_some() {
+                                        eprintln!("pty: read {n} bytes");
+                                    }
+                                    shared.lock().unwrap_or_else(|e| e.into_inner()).output.extend_from_slice(&buffer[..n]);
+                                    wake_host();
+                                }
+                            }
+                        }
+                        shared.lock().unwrap_or_else(|e| e.into_inner()).drained = true;
+                        wake_host();
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+            // Writing: in order, without holding the window up.
+            let (input, inputs) = channel::<Vec<u8>>();
+            {
+                let mut pipe = master.try_clone().map_err(|e| e.to_string())?;
+                std::thread::Builder::new()
+                    .name("pty-write".into())
+                    .spawn(move || {
+                        while let Ok(bytes) = inputs.recv() {
+                            if pipe.write_all(&bytes).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+            // Waiting: the shell's end (a signal's: 128 and it, as shells say it).
+            {
+                let (shared, done) = (shared.clone(), done.clone());
+                std::thread::Builder::new()
+                    .name("pty-wait".into())
+                    .spawn(move || {
+                        let code = match child.wait() {
+                            Ok(status) => status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1),
+                            Err(_) => 1,
+                        };
+                        done.store(true, Ordering::SeqCst);
+                        {
+                            let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            sh.exit = Some(code);
+                            sh.exited_at = Some(std::time::Instant::now());
+                        }
+                        wake_host();
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok((Pty { master, pid: pid as i32, done, input }, pid))
+        }
+
+        pub fn write(&self, bytes: Vec<u8>) {
+            let _ = self.input.send(bytes);
+        }
+
+        pub fn resize(&self, cols: i16, rows: i16) {
+            let size = WinSize { rows: rows.max(1) as u16, cols: cols.max(1) as u16, x: 0, y: 0 };
+            // SAFETY: the master is open while the Pty is; the size is read by the call only.
+            unsafe { ioctl(self.master.as_raw_fd(), TIOCSWINSZ, &size) };
+        }
+
+        /// Hangs the shell up (its programs with it: its process group), then kills what is still there two seconds on.
+        pub fn kill(&self) {
+            if self.done.load(Ordering::SeqCst) || self.pid <= 1 {
+                return;
+            }
+            let (pid, done) = (self.pid, self.done.clone());
+            // SAFETY: signals to the shell's own process group (it is the leader of a session of its own).
+            unsafe { kill(-pid, SIGHUP) };
+            let _ = std::thread::Builder::new().name("pty-kill".into()).spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if !done.load(Ordering::SeqCst) {
+                    // SAFETY: as above.
+                    unsafe { kill(-pid, SIGKILL) };
+                }
+            });
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 mod os {
     use super::Shared;
     use std::sync::{Arc, Mutex};
@@ -656,6 +920,44 @@ mod tests {
         assert!(text.contains("pty-ok from-env"), "{text:?}");
         assert_eq!(exit, Some(0));
         // Told once: the session is gone.
+        assert!(with_sessions(|s| !s.contains_key(&(id as u32))));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_writes_through_the_pty_takes_input_and_its_end_is_told_once() {
+        let info = json::parse(&operate("pty.available", "").unwrap()).unwrap();
+        assert_eq!(info.get("available").and_then(|v| v.boolean()), Some(true));
+        let arg = "{\"file\":\"/bin/sh\",\"args\":[\"-c\",\"echo pty-ok $LF_PTY_TEST; read line; echo got:$line; stty size\"],\"cwd\":\"/tmp\",\"cols\":100,\"rows\":20,\"env\":{\"LF_PTY_TEST\":\"from-env\"}}";
+        let spawned = json::parse(&operate("pty.spawn", arg).unwrap()).unwrap();
+        let id = spawned.get("id").and_then(|v| v.int()).expect("an id");
+        operate("pty.write", &format!("{id} {}", base64_encode(b"hello\n")));
+        let (mut text, mut exit) = (Vec::new(), None);
+        let started = std::time::Instant::now();
+        while exit.is_none() && started.elapsed().as_secs() < 10 {
+            if let Some(events) = take_events() {
+                for e in json::parse(&events).unwrap().array() {
+                    let e = e.array();
+                    if e[0].int() != Some(id) {
+                        continue;
+                    }
+                    text.extend(base64_decode(e[1].str().unwrap()).unwrap());
+                    if let Some(code) = e[2].int() {
+                        exit = Some(code);
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains("pty-ok from-env"), "{text:?}");
+        assert!(text.contains("got:hello"), "{text:?}");
+        assert!(text.contains("20 100"), "{text:?}");
+        assert_eq!(exit, Some(0));
         assert!(with_sessions(|s| !s.contains_key(&(id as u32))));
     }
 }

@@ -576,9 +576,28 @@ impl DrawList {
         }
     }
 
-    /// Whether a matrix is pushed (what is drawn now is turned, skewed or flipped on screen).
+    /// Whether a matrix is pushed.
     pub fn has_matrix(&self) -> bool {
         self.current_matrix >= 0
+    }
+
+    /// Whether the pushed matrix actually rotates, skews, scales or flips (rather than being an identity / pure translation).
+    pub fn is_turned(&self) -> bool {
+        if self.current_matrix < 0 {
+            return false;
+        }
+        let m = &self.matrices[self.current_matrix as usize];
+        (m[0] - 1.0).abs() > 1e-4 || m[1].abs() > 1e-4 || m[2].abs() > 1e-4 || (m[3] - 1.0).abs() > 1e-4
+    }
+
+    /// The translation `(tx, ty)` of the pushed matrix when `has_matrix()` is true, else `(0, 0)`.
+    pub fn matrix_offset(&self) -> (f32, f32) {
+        if self.current_matrix < 0 {
+            (0.0, 0.0)
+        } else {
+            let m = &self.matrices[self.current_matrix as usize];
+            (m[4], m[5])
+        }
     }
 
     /// A rectangle of the current space as the bounds of where it lands on screen.

@@ -437,6 +437,7 @@ fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limi
             unsafe { crate::lfjs_run_jobs(js) };
         }
         let mut lowered = false;
+        let mut dirty_since_trim = true;
         while !link.stopped() && !link.closing.load(Ordering::SeqCst) {
             if !lowered && link.lowered.load(Ordering::SeqCst) {
                 lowered = true;
@@ -448,8 +449,14 @@ fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limi
             if link.stopped() || link.closing.load(Ordering::SeqCst) {
                 break;
             }
+            let wait_ms = due.map(|d| (d - now()).clamp(0.0, 3_600_000.0));
+            if dirty_since_trim && wait_ms.is_none_or(|ms| ms >= 2000.0) {
+                dirty_since_trim = false;
+                unsafe { crate::lfjs_trim(js) };
+            }
             // Asleep until its next task is due, or a message, a request of its own workers or a stop wakes it.
-            link.sleep(due.map(|d| Duration::from_secs_f64(((d - now()) / 1000.0).clamp(0.0, 3600.0))));
+            link.sleep(wait_ms.map(|ms| Duration::from_secs_f64(ms / 1000.0)));
+            dirty_since_trim = true;
         }
         *link.engine.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         // SAFETY: made above on this thread, not used again (its own workers are stopped by it).

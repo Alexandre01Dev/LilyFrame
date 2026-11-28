@@ -168,6 +168,7 @@ impl Compilation {
         node.z_index = p.z_index;
         node.strut = Some(Box::new(self.strut_of(&p)));
         node.cursor = p.cursor.clone().unwrap_or_default();
+        node.selectable = false;
         node.no_pointer = p.pointer_none || !p.visible;
         node.app_region = p.app_region;
         // Its mix-blend-mode, as an element's (a duotone's tint: ::after { background: ...; mix-blend-mode: multiply }).

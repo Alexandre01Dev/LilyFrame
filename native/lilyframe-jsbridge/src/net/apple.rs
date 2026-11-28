@@ -65,7 +65,9 @@ struct Mac {
     register_name: unsafe extern "C" fn(*const c_char) -> P,
     pool_push: unsafe extern "C" fn() -> P,
     pool_pop: unsafe extern "C" fn(P),
-    global_block: P,
+    stack_block: P,
+    block_copy: unsafe extern "C" fn(P) -> P,
+    block_release: unsafe extern "C" fn(P),
     session: P,
 }
 
@@ -129,15 +131,34 @@ unsafe fn bytes_of(m: &Mac, data: P) -> Vec<u8> {
     if p.is_null() || n == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(p, n) }.to_vec() }
 }
 
-// ---- Blocks (Apple's block ABI): a literal marked global, so a copy is the literal itself; freed by its invoke. ----
+// ---- Blocks (Apple's block ABI): stack literal copied onto the C heap with `_Block_copy` so CFNetwork can retain
+// and `objc_release` it safely on its own dispatch queues, with `dispose` freeing `context` if never invoked. ----
 
 #[repr(C)]
 struct BlockDescriptor {
     reserved: usize,
     size: usize,
+    copy: unsafe extern "C" fn(*mut Block, *const Block),
+    dispose: unsafe extern "C" fn(*mut Block),
 }
 
-static DESCRIPTOR: BlockDescriptor = BlockDescriptor { reserved: 0, size: std::mem::size_of::<Block>() };
+unsafe extern "C" fn block_copy_helper(_dst: *mut Block, _src: *const Block) {}
+
+unsafe extern "C" fn block_dispose_helper(block: *mut Block) {
+    let ptr = unsafe { (*block).context.swap(null_mut(), std::sync::atomic::Ordering::AcqRel) };
+    if !ptr.is_null() {
+        drop(unsafe { Box::from_raw(ptr as *mut Sender<Done>) });
+    }
+}
+
+static DESCRIPTOR: BlockDescriptor = BlockDescriptor {
+    reserved: 0,
+    size: std::mem::size_of::<Block>(),
+    copy: block_copy_helper,
+    dispose: block_dispose_helper,
+};
+
+const BLOCK_HAS_COPY_DISPOSE: i32 = 1 << 25;
 
 #[repr(C)]
 struct Block {
@@ -146,11 +167,20 @@ struct Block {
     reserved: i32,
     invoke: P,
     descriptor: *const BlockDescriptor,
-    context: P,
+    context: std::sync::atomic::AtomicPtr<c_void>,
 }
 
-unsafe fn block(m: &Mac, invoke: P, context: P) -> *mut Block {
-    Box::into_raw(Box::new(Block { isa: m.global_block, flags: 1 << 28, reserved: 0, invoke, descriptor: &DESCRIPTOR, context }))
+/// Allocates a refcounted heap block via `_Block_copy`; caller must pass to Objective-C and call `(m.block_release)`.
+unsafe fn heap_block(m: &Mac, invoke: P, context: P) -> P {
+    let stack = Block {
+        isa: m.stack_block,
+        flags: BLOCK_HAS_COPY_DISPOSE,
+        reserved: 0,
+        invoke,
+        descriptor: &DESCRIPTOR,
+        context: std::sync::atomic::AtomicPtr::new(context),
+    };
+    unsafe { (m.block_copy)((&stack as *const Block) as P) }
 }
 
 /// Calls a block the system gave (a completion handler) with one pointer-sized argument.
@@ -158,7 +188,7 @@ unsafe fn call_block(block: P, argument: usize) {
     if block.is_null() {
         return;
     }
-    let invoke: unsafe extern "C" fn(P, usize) = unsafe { std::mem::transmute((*(block as *mut Block)).invoke) };
+    let invoke: unsafe extern "C" fn(P, usize) = unsafe { std::mem::transmute((*(block as *const Block)).invoke) };
     unsafe { invoke(block, argument) };
 }
 
@@ -170,7 +200,7 @@ enum Event {
     Upload(u64, u64),
     /// The task ended: None, or its error (kind, message).
     Done(Option<(Kind, String)>),
-    Open(String),
+    Open(String, Option<std::net::IpAddr>),
     Closed(u16, String),
 }
 
@@ -202,6 +232,7 @@ fn error_of(m: &Mac, error: P) -> (Kind, String) {
         -1003 => "the name does not resolve".to_string(),
         -1004 => "could not connect".to_string(),
         -1005 => "the connection was closed".to_string(),
+        -1102 => "the URL's scheme is not a network one".to_string(),
         -1206..=-1200 => "TLS failed (the server's certificate is not trusted, or the handshake failed)".to_string(),
         _ => format!("network error ({})", unsafe { string_of(m, send!(m, fn() -> P, error, c"localizedDescription")) }),
     };
@@ -233,20 +264,83 @@ unsafe extern "C" fn will_redirect(_this: P, _cmd: P, _session: P, _task: P, _re
     unsafe { call_block(handler, 0) };
 }
 
+fn status_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "",
+    }
+}
+
+/// Queries the peer IP address of an active `NSURLSessionTask` from its live transaction metrics when available.
+unsafe fn task_remote_ip(m: &Mac, task: P) -> Option<std::net::IpAddr> {
+    if task.is_null() {
+        return None;
+    }
+    let sel_metrics = unsafe { sel(m, c"_incompleteTaskMetrics") };
+    if send!(m, fn(P) -> i8, task, c"respondsToSelector:", sel_metrics) == 0 {
+        return None;
+    }
+    let metrics = send!(m, fn() -> P, task, c"_incompleteTaskMetrics");
+    if metrics.is_null() {
+        return None;
+    }
+    let txns = send!(m, fn() -> P, metrics, c"transactionMetrics");
+    if txns.is_null() {
+        return None;
+    }
+    let last = send!(m, fn() -> P, txns, c"lastObject");
+    if last.is_null() {
+        return None;
+    }
+    let sel_remote = unsafe { sel(m, c"remoteAddress") };
+    if send!(m, fn(P) -> i8, last, c"respondsToSelector:", sel_remote) == 0 {
+        return None;
+    }
+    let addr = unsafe { string_of(m, send!(m, fn() -> P, last, c"remoteAddress")) };
+    addr.trim_matches(|c| c == '[' || c == ']').parse().ok()
+}
+
 unsafe extern "C" fn did_receive_response(_this: P, _cmd: P, _session: P, task: P, response: P, handler: P) {
     if let Ok(m) = mac() {
-        let status = send!(m, fn() -> isize, response, c"statusCode");
-        let fields = send!(m, fn() -> P, response, c"allHeaderFields");
-        let keys = send!(m, fn() -> P, fields, c"allKeys");
-        let count = send!(m, fn() -> usize, keys, c"count");
-        let mut raw = String::from("HTTP/1.1 0\r\n");
-        for i in 0..count {
-            let key = send!(m, fn(usize) -> P, keys, c"objectAtIndex:", i);
-            let value = send!(m, fn(P) -> P, fields, c"objectForKey:", key);
-            raw.push_str(&format!("{}: {}\r\n", unsafe { string_of(m, key) }, unsafe { string_of(m, value) }));
+        let http_class = unsafe { class(m, c"NSHTTPURLResponse") };
+        let is_http = !response.is_null() && send!(m, fn(P) -> i8, response, c"isKindOfClass:", http_class) != 0;
+        if is_http {
+            let status = send!(m, fn() -> isize, response, c"statusCode").clamp(0, 999) as u16;
+            let fields = send!(m, fn() -> P, response, c"allHeaderFields");
+            let keys = send!(m, fn() -> P, fields, c"allKeys");
+            let count = send!(m, fn() -> usize, keys, c"count");
+            let mut raw = String::from("HTTP/1.1 0\r\n");
+            for i in 0..count {
+                let key = send!(m, fn(usize) -> P, keys, c"objectAtIndex:", i);
+                let value = send!(m, fn(P) -> P, fields, c"objectForKey:", key);
+                raw.push_str(&format!("{}: {}\r\n", unsafe { string_of(m, key) }, unsafe { string_of(m, value) }));
+            }
+            let head = Head {
+                status,
+                status_text: status_reason(status).to_string(),
+                headers: policy::parse_response_headers(&raw),
+                remote: unsafe { task_remote_ip(m, task) },
+            };
+            route(m, task, Event::Head(head));
         }
-        let head = Head { status: status.clamp(0, 999) as u16, status_text: String::new(), headers: policy::parse_response_headers(&raw), remote: None };
-        route(m, task, Event::Head(head));
     }
     // NSURLSessionResponseAllow.
     unsafe { call_block(handler, 1) };
@@ -272,7 +366,7 @@ unsafe extern "C" fn did_complete(_this: P, _cmd: P, _session: P, task: P, error
 
 unsafe extern "C" fn did_open(_this: P, _cmd: P, _session: P, task: P, protocol: P) {
     if let Ok(m) = mac() {
-        route(m, task, Event::Open(unsafe { string_of(m, protocol) }));
+        route(m, task, Event::Open(unsafe { string_of(m, protocol) }, unsafe { task_remote_ip(m, task) }));
     }
 }
 
@@ -303,7 +397,9 @@ fn mac() -> Result<&'static Mac, String> {
             register_name: f!(objc, c"sel_registerName"),
             pool_push: f!(objc, c"objc_autoreleasePoolPush"),
             pool_pop: f!(objc, c"objc_autoreleasePoolPop"),
-            global_block: dl::symbol(system, c"_NSConcreteGlobalBlock")?,
+            stack_block: dl::symbol(system, c"_NSConcreteStackBlock")?,
+            block_copy: f!(system, c"_Block_copy"),
+            block_release: f!(system, c"_Block_release"),
             session: null_mut(),
         };
         let pool = (m.pool_push)();
@@ -363,6 +459,18 @@ fn net_error(origin: &str, (kind, what): (Kind, String)) -> NetError {
     NetError::new(kind, format!("{name}: {origin}: {what}"))
 }
 
+/// An Objective-C pointer retained on creation and released on drop, safe to move into a detached cancel closure.
+struct RetainedTask(usize);
+
+impl Drop for RetainedTask {
+    fn drop(&mut self) {
+        if let Ok(m) = mac() {
+            let _pool = Pool::new(m);
+            send!(m, fn() -> (), self.0 as P, c"release");
+        }
+    }
+}
+
 /// A task of the session, its route kept while it lives.
 struct Task {
     task: usize,
@@ -381,11 +489,14 @@ impl Task {
         routes().lock().unwrap().insert(id, tx);
         let raw = task as usize;
         let t = Task { task: raw, id, cancel: cancel.clone() };
-        // NSURLSessionTask's cancel is thread-safe; the task stays retained until this Task drops.
+        // NSURLSessionTask's cancel is thread-safe; the closer holds its own retain so a detached `lfjs-net-close`
+        // thread cannot race with `Task::drop` releasing the task.
+        let closer_ref = RetainedTask(send!(m, fn() -> P, task, c"retain") as usize);
         if !cancel.set_closer(Box::new(move || {
+            let held = closer_ref;
             if let Ok(m) = mac() {
                 let _pool = Pool::new(m);
-                send!(m, fn() -> (), raw as P, c"cancel");
+                send!(m, fn() -> (), held.0 as P, c"cancel");
             }
         })) {
             return Err(NetError::new(Kind::Aborted, format!("AbortError: {origin}: the request was aborted")));
@@ -443,6 +554,18 @@ impl BodyReader for AppleBody {
 
 /// (`connected` is not called: NSURLSession does not say where it connected before the response; see the module's
 /// documentation, a condition before `net-apple` can be the default.)
+fn target_href(url: &Url) -> String {
+    #[cfg(test)]
+    if let Some(ip) = super::test_hooks::connect_to(&url.host.text()) {
+        let host = match ip {
+            std::net::IpAddr::V4(v4) => v4.to_string(),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+        };
+        return format!("{}://{host}:{}{}", url.scheme, url.port, url.path);
+    }
+    url.href()
+}
+
 pub fn send(
     req: &Request,
     cancel: &Arc<Cancel>,
@@ -454,12 +577,14 @@ pub fn send(
     let (tx, rx) = channel();
     let task = {
         let _pool = Pool::new(m);
-        let url = send!(m, fn(P) -> P, unsafe { class(m, c"NSURL") }, c"URLWithString:", unsafe { ns_string(m, &req.url.href()) });
+        let href = target_href(&req.url);
+        let url = send!(m, fn(P) -> P, unsafe { class(m, c"NSURL") }, c"URLWithString:", unsafe { ns_string(m, &href) });
         if url.is_null() {
             return Err(NetError::new(Kind::Network, format!("TypeError: {origin}: the system does not read this URL")));
         }
-        // NSURLRequestReloadIgnoringLocalCacheData; the idle timeout between bytes (the watchdog keeps the rest).
-        let idle = req.idle_timeout_ms as f64 / 1000.0;
+        // NSURLRequestReloadIgnoringLocalCacheData; floor at 2 s so CFNetwork's sub-second timer quirk does not
+        // pre-empt `didReceiveResponse:` while `cancel` (exact to 50 ms, as on WinHTTP) enforces smaller budgets.
+        let idle = (req.idle_timeout_ms.max(2000) as f64) / 1000.0;
         let request = send!(m, fn(P, usize, f64) -> P, unsafe { class(m, c"NSMutableURLRequest") }, c"requestWithURL:cachePolicy:timeoutInterval:", url, 1, idle);
         send!(m, fn(P) -> (), request, c"setHTTPMethod:", unsafe { ns_string(m, &req.method) });
         send!(m, fn(i8) -> (), request, c"setHTTPShouldHandleCookies:", 0);
@@ -511,15 +636,21 @@ enum Done {
 }
 
 unsafe extern "C" fn sent_done(block: *mut Block, error: P) {
-    let b = unsafe { Box::from_raw(block) };
-    let tx = unsafe { Box::from_raw(b.context as *mut Sender<Done>) };
+    let ptr = unsafe { (*block).context.swap(null_mut(), std::sync::atomic::Ordering::AcqRel) };
+    if ptr.is_null() {
+        return;
+    }
+    let tx = unsafe { Box::from_raw(ptr as *mut Sender<Done>) };
     let error = mac().ok().filter(|_| !error.is_null()).map(|m| error_of(m, error));
     let _ = tx.send(Done::Sent(error));
 }
 
 unsafe extern "C" fn received_done(block: *mut Block, message: P, error: P) {
-    let b = unsafe { Box::from_raw(block) };
-    let tx = unsafe { Box::from_raw(b.context as *mut Sender<Done>) };
+    let ptr = unsafe { (*block).context.swap(null_mut(), std::sync::atomic::Ordering::AcqRel) };
+    if ptr.is_null() {
+        return;
+    }
+    let tx = unsafe { Box::from_raw(ptr as *mut Sender<Done>) };
     let Ok(m) = mac() else { return };
     let result = if !error.is_null() || message.is_null() {
         Err(if error.is_null() { (Kind::Network, "no message".into()) } else { error_of(m, error) })
@@ -561,8 +692,9 @@ impl Socket for AppleSocket {
                 send!(m, fn(P) -> P, alloc, c"initWithString:", unsafe { ns_string(m, &String::from_utf8_lossy(data)) })
             };
             let context = Box::into_raw(Box::new(tx)) as P;
-            let done = unsafe { block(m, sent_done as P, context) };
-            send!(m, fn(P, P) -> (), self.task.task as P, c"sendMessage:completionHandler:", message, done as P);
+            let done = unsafe { heap_block(m, sent_done as P, context) };
+            send!(m, fn(P, P) -> (), self.task.task as P, c"sendMessage:completionHandler:", message, done);
+            unsafe { (m.block_release)(done) };
             send!(m, fn() -> (), message, c"release");
         }
         match rx.recv() {
@@ -578,8 +710,9 @@ impl Socket for AppleSocket {
         {
             let _pool = Pool::new(m);
             let context = Box::into_raw(Box::new(tx)) as P;
-            let done = unsafe { block(m, received_done as P, context) };
-            send!(m, fn(P) -> (), self.task.task as P, c"receiveMessageWithCompletionHandler:", done as P);
+            let done = unsafe { heap_block(m, received_done as P, context) };
+            send!(m, fn(P) -> (), self.task.task as P, c"receiveMessageWithCompletionHandler:", done);
+            unsafe { (m.block_release)(done) };
         }
         match rx.recv() {
             Ok(Done::Received(Ok(message))) => Ok(message),
@@ -620,14 +753,15 @@ pub fn connect_socket(
     protocols: &[String],
     policy: &Policy,
     cancel: &Arc<Cancel>,
-    _connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,
+    connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,
 ) -> Result<(Arc<dyn Socket>, String, Option<std::net::IpAddr>), NetError> {
     let origin = url.origin();
     let m = mac().map_err(|e| unavailable(&origin, &e))?;
     let (tx, rx) = channel();
     let task = {
         let _pool = Pool::new(m);
-        let nsurl = send!(m, fn(P) -> P, unsafe { class(m, c"NSURL") }, c"URLWithString:", unsafe { ns_string(m, &url.href()) });
+        let href = target_href(url);
+        let nsurl = send!(m, fn(P) -> P, unsafe { class(m, c"NSURL") }, c"URLWithString:", unsafe { ns_string(m, &href) });
         if nsurl.is_null() {
             return Err(NetError::new(Kind::Network, format!("SyntaxError: {origin}: the system does not read this URL")));
         }
@@ -643,8 +777,9 @@ pub fn connect_socket(
     };
     loop {
         match rx.recv() {
-            Ok(Event::Open(protocol)) => {
-                return Ok((Arc::new(AppleSocket { task, events: Mutex::new(rx), origin }), protocol, None));
+            Ok(Event::Open(protocol, remote)) => {
+                connected(remote)?;
+                return Ok((Arc::new(AppleSocket { task, events: Mutex::new(rx), origin }), protocol, remote));
             }
             Ok(Event::Done(e)) => return Err(net_error(&origin, e.unwrap_or((Kind::Network, "the server did not take the WebSocket".into())))),
             Ok(Event::Closed(..)) => return Err(net_error(&origin, (Kind::Network, "the server did not take the WebSocket".into()))),

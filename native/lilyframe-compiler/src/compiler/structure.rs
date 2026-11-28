@@ -76,6 +76,8 @@ pub struct Restructured {
     pub count: usize,
     /// The drawn elements restyled (built again, or checked to be the same).
     pub restyled: usize,
+    /// Every node of the tree kept its id, parent and child list (no node added, removed, moved or compacted).
+    pub in_place: bool,
 }
 
 /// One reconciliation's bookkeeping.
@@ -237,7 +239,16 @@ impl Compilation {
                 if !self.in_document(e) {
                     continue;
                 }
-                if !changes.parents.contains(&e)
+                let p_changed = changes.parents.contains(&e);
+                let a_changed = changes.attributes.contains(&e);
+                if p_changed && a_changed && !self.counters_read && self.node_of.contains_key(&e)
+                    && let Some(features) = changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p))
+                {
+                    narrow.push((e, features));
+                    parents.push(e);
+                    continue;
+                }
+                if !p_changed
                     && self.node_of.contains_key(&e)
                     && let Some(features) = changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p))
                 {
@@ -247,7 +258,7 @@ impl Compilation {
                 // (With a counter's value shown, an element's place sets the numbers of the elements after it: from its
                 // top, as before. Not with counters alone: every `ul` has one, and VS Code's action bars made each tooltip
                 // and each menu build the whole workbench again, 200 to 250 ms each.)
-                if changes.parents.contains(&e) && !changes.attributes.contains(&e) && !self.counters_read && self.node_of.contains_key(&e) {
+                if p_changed && !a_changed && !self.counters_read && self.node_of.contains_key(&e) {
                     parents.push(e);
                     continue;
                 }
@@ -349,22 +360,47 @@ impl Compilation {
         // restyles the `.part` and `.panel` under it, not the whole workbench), its next siblings' subtrees for a
         // sibling combinator. What inherits from a restyled element is restyled with it (`Compilation::kept`).
         let after_parents = region.len();
+        let mut non_style_reached: HashSet<ElementId> = region.clone();
+        let mut style_only: HashSet<ElementId> = HashSet::new();
         let mut widest: Option<(usize, ElementId, Vec<(u8, String)>)> = None;
         for (e, features) in narrow {
             let before_this = region.len();
             region.insert(e);
+            let only_style = features.len() == 1
+                && features[0].0 == 3
+                && features[0].1 == "style"
+                && !non_style_reached.contains(&e)
+                && !self.cascade.style_attr_may_match_subject(&self.dom[e]);
+            if only_style {
+                style_only.insert(e);
+            } else {
+                style_only.remove(&e);
+                non_style_reached.insert(e);
+            }
             let reach = self.cascade.invalidation(&features);
             if reach.siblings {
                 for sibling in self.dom.next_elements(e) {
-                    region.extend(self.dom.descendants_and_self(sibling));
+                    for d in self.dom.descendants_and_self(sibling) {
+                        region.insert(d);
+                        style_only.remove(&d);
+                        non_style_reached.insert(d);
+                    }
                 }
             }
             if reach.all {
-                region.extend(self.dom.descendants_and_self(e));
+                for d in self.dom.descendants_and_self(e) {
+                    region.insert(d);
+                    if d != e || !only_style {
+                        style_only.remove(&d);
+                        non_style_reached.insert(d);
+                    }
+                }
             } else if !reach.is_empty() {
                 for d in self.dom.descendants_and_self(e).into_iter().skip(1) {
                     if reach.may_match(&self.dom[d]) {
                         region.insert(d);
+                        style_only.remove(&d);
+                        non_style_reached.insert(d);
                     }
                 }
             }
@@ -380,12 +416,19 @@ impl Compilation {
                 eprintln!("trace: region: tops {after_tops}, children changed {}, attributes and rules {}", after_parents - after_tops, region.len() - after_parents);
             }
         }
-        self.has_reach(changes, &mut region);
+        let mut has_region: HashSet<ElementId> = HashSet::new();
+        self.has_reach(changes, &mut has_region);
+        for d in has_region {
+            region.insert(d);
+            style_only.remove(&d);
+        }
         self.elements_by_id = None;
         for &e in &region {
             self.state_rules.remove(&e);
             self.conditions_of.remove(&e);
-            self.cascade.forget(e);
+            if !style_only.contains(&e) {
+                self.cascade.forget(e);
+            }
         }
         let restyled: HashSet<ElementId> = region.into_iter().filter(|e| self.node_of.contains_key(e)).collect();
         // (Built again, they say again what their :has() looks at.)
@@ -394,10 +437,14 @@ impl Compilation {
         }
         let verify = std::env::var_os("LF_VERIFY_RESTYLE").is_some();
         if restyled.is_empty() && !verify {
-            return Ok(Restructured::default());
+            return Ok(Restructured { in_place: true, ..Restructured::default() });
         }
         let rebuilding = std::time::Instant::now();
-        let mut r = if restyled.is_empty() { Restructured::default() } else { self.rebuild_reconciling(restyled.clone())? };
+        let mut r = if restyled.is_empty() {
+            Restructured { in_place: true, ..Restructured::default() }
+        } else {
+            self.rebuild_reconciling(restyled.clone())?
+        };
         r.restyled = restyled.len();
         if std::env::var_os("LF_TRACE_SHEETS").is_some() {
             eprintln!(
@@ -676,10 +723,8 @@ impl Compilation {
                 continue;
             }
             let is_root = Some(element) == self.root_element;
-            let parent = if is_root {
-                self.root_parent.clone()
-            } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
-                p.clone()
+            let parent = if let Some(p) = self.parent_computed_of(element) {
+                p
             } else {
                 if std::env::var_os("LF_TRACE_REGION").is_some() {
                     let describe = |e: ElementId| {
@@ -729,31 +774,84 @@ impl Compilation {
             self.restore_math_pass(math_held);
             return Err(why);
         }
-        // What is taken out is no element's node any more; what is adopted is its elements' nodes.
+        // Drop temporary fresh nodes built for elements that matched existing nodes (`< arena`), packing only the
+        // adopted fresh subtrees right at `arena..` so scrolling does not bloat `tree.nodes` with unmatched scratch
+        // nodes and trigger full-tree compactions on every second frame.
+        let mut adopted_elements: HashSet<ElementId> = HashSet::new();
+        let mut adopted_owners: Vec<(NodeId, ElementId)> = Vec::new();
+        let mut live_fresh: Vec<NodeId> = Vec::new();
+        for &f in &st.adopted {
+            live_fresh.extend(self.tree.descendants_and_self(f));
+        }
+        let adopted_count = live_fresh.len();
+        if st.adopted.is_empty() {
+            self.tree.nodes.truncate(arena);
+        } else if self.tree.nodes.len() > arena
+            && adopted_count < self.tree.nodes.len() - arena
+            && live_fresh.iter().all(|&n| n >= arena)
+        {
+            let mut fresh_map: Vec<Option<NodeId>> = vec![None; self.tree.nodes.len() - arena];
+            for (k, &old_n) in live_fresh.iter().enumerate() {
+                fresh_map[old_n - arena] = Some(arena + k);
+            }
+            let remap_fresh = |id: NodeId| if id >= arena { fresh_map[id - arena].unwrap_or(id) } else { id };
+            for &old_n in &live_fresh {
+                if let Some(&e) = pass.fresh.get(&old_n) {
+                    adopted_elements.insert(e);
+                    adopted_owners.push((remap_fresh(old_n), e));
+                }
+            }
+            for &(o, _) in &st.matched {
+                for c in &mut self.tree[o].children {
+                    *c = remap_fresh(*c);
+                }
+            }
+            let mut tail: Vec<Option<Node>> = self.tree.nodes.split_off(arena).into_iter().map(Some).collect();
+            for &old_n in &live_fresh {
+                let mut node = tail[old_n - arena].take().unwrap();
+                node.parent = node.parent.map(&remap_fresh);
+                for c in &mut node.children {
+                    *c = remap_fresh(*c);
+                }
+                self.tree.nodes.push(node);
+            }
+            for f in &mut st.adopted {
+                *f = remap_fresh(*f);
+            }
+            for v in st.final_of.values_mut() {
+                *v = remap_fresh(*v);
+            }
+        } else {
+            for &n in &live_fresh {
+                if let Some(&e) = pass.fresh.get(&n) {
+                    adopted_elements.insert(e);
+                    adopted_owners.push((n, e));
+                }
+            }
+        }
+        // What is taken out is no element's node any more; what is adopted is its elements' nodes. An element whose
+        // node moved (e.g. a virtualized list row reordered earlier: its old node in `removed`, its fresh one in
+        // `adopted`) keeps its computed values, cascade cache and state sets, just as `states.rs::rebased` does.
         for &o in &st.removed {
             for n in self.tree.descendants_and_self(o) {
                 if let Some(e) = self.element_of.remove(&n)
+                    && !adopted_elements.contains(&e)
                     && self.node_of.get(&e) == Some(&n)
                 {
                     self.node_of.remove(&e);
                     self.computed.remove(&e);
                     self.hidden_elements.remove(&e);
                     self.viewport_elements.remove(&e);
+                    self.cascade.forget(e);
                 }
                 self.moved_to_viewport.remove(&n);
                 self.viewport_inputs.remove(&n);
             }
             self.tree[o].parent = None;
         }
-        let mut adopted_count = 0;
-        for &f in &st.adopted {
-            for n in self.tree.descendants_and_self(f) {
-                adopted_count += 1;
-                if let Some(&e) = pass.fresh.get(&n) {
-                    self.node_of.insert(e, n);
-                    self.element_of.insert(n, e);
-                }
-            }
+        for (n, e) in adopted_owners {
+            self.node_of.insert(e, n);
+            self.element_of.insert(n, e);
         }
         // A field's text leaf and a counter's label named fresh nodes: they name the nodes those became.
         let mut touched: Vec<NodeId> = st.matched.iter().map(|(o, _)| *o).collect();
@@ -780,13 +878,10 @@ impl Compilation {
                 patched.insert(*o);
             }
         }
-        // The pass's nodes: none adopted, all dropped; otherwise the tree compacted once it carries too many unused.
+        // The pass's nodes: unmatched scratch dropped above; the tree compacted once it carries too many removed nodes.
         let count = patched.len() + adopted_count;
         self.trim();
         let mut remap = None;
-        if st.adopted.is_empty() {
-            self.tree.nodes.truncate(arena);
-        }
         let top = self.top_node();
         let live = self.tree.descendants_and_self(top).len();
         if self.tree.nodes.len() > live + live / 4 + 64 {
@@ -794,8 +889,57 @@ impl Compilation {
             patched = patched.into_iter().filter_map(|n| map[n]).collect();
             remap = Some(map);
         }
+        let in_place = st.removed.is_empty()
+            && st.adopted.is_empty()
+            && remap.is_none()
+            && st.matched.iter().all(|(o, before)| before.children == self.tree[*o].children);
         self.settle_math_budget(true);
-        Ok(Restructured { patched, remap, count, restyled: 0 })
+        Ok(Restructured { patched, remap, count, restyled: 0, in_place })
+    }
+
+    fn as_parent_computed(&self, mut p: crate::computed::Computed) -> crate::computed::Computed {
+        let animates = p.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
+        let filter_opacity = p.filter.as_ref().map_or(1.0, |f| f.opacity);
+        if p.opacity * filter_opacity < 1.0 || animates {
+            p.opacity = 1.0;
+        }
+        if let Some(boxed) = p.webkit_box.as_deref()
+            && p.box_vertical
+            && p.line_clamp > 0
+        {
+            p.display = if boxed == "-webkit-inline-box" { "inline-block".into() } else { "flow-root".into() };
+            p.style.line_clamp = p.line_clamp;
+        }
+        p
+    }
+
+    fn parent_computed_of(&mut self, element: ElementId) -> Option<crate::computed::Computed> {
+        if Some(element) == self.root_element {
+            return Some(self.root_parent.clone());
+        }
+        let parent_id = self.dom[element].parent?;
+        if !self.computed.contains_key(&parent_id) {
+            let mut chain = Vec::new();
+            let mut cur = parent_id;
+            while !self.computed.contains_key(&cur) {
+                chain.push(cur);
+                if Some(cur) == self.root_element {
+                    break;
+                }
+                cur = self.dom[cur].parent?;
+            }
+            for &anc in chain.iter().rev() {
+                let anc_parent = if Some(anc) == self.root_element {
+                    self.root_parent.clone()
+                } else {
+                    let p = self.computed.get(&self.dom[anc].parent?)?.clone();
+                    self.as_parent_computed(p)
+                };
+                self.compute(anc, &anc_parent, &mut HashSet::new(), &mut HashSet::new());
+            }
+        }
+        let p = self.computed.get(&parent_id)?.clone();
+        Some(self.as_parent_computed(p))
     }
 
     /// The tree's top node (the viewport's, above the root element's).

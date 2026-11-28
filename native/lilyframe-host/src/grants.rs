@@ -42,7 +42,8 @@ pub const CLIPBOARD_READ: &str = "clipboard-read";
 pub const CLIPBOARD_WRITE: &str = "clipboard-write";
 pub const TRUSTED_BYTECODE: &str = "trusted-bytecode";
 pub const OPEN_EXTERNAL: &str = "open-external";
-pub const NAMES: [&str; 7] = [FS, FS_READ, PTY, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL];
+pub const PLUGIN: &str = "plugin";
+pub const NAMES: [&str; 8] = [FS, FS_READ, PTY, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL, PLUGIN];
 
 /// What the host granted one world. `Default` is nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,6 +57,7 @@ pub struct Grants {
     pub clipboard_write: bool,
     pub trusted_bytecode: bool,
     pub open_external: bool,
+    pub plugin: bool,
     /// The JS bridge's `net` (its own network, caps.rs) as an approved manifest asks for it: its words (origins,
     /// `key=value` members), `localNetwork` never among them (a manifest never grants the local network; FrogLight's
     /// `--net` does). None: not asked.
@@ -106,6 +108,7 @@ impl Grants {
                 CLIPBOARD_WRITE => g.clipboard_write = true,
                 TRUSTED_BYTECODE => g.trusted_bytecode = true,
                 OPEN_EXTERNAL => g.open_external = true,
+                PLUGIN => g.plugin = true,
                 other => return Err(format!("--grant: no capability '{other}' (known: {})", NAMES.join(", "))),
             }
         }
@@ -191,6 +194,7 @@ impl Grants {
         self.clipboard_write |= other.clipboard_write;
         self.trusted_bytecode |= other.trusted_bytecode;
         self.open_external |= other.open_external;
+        self.plugin |= other.plugin;
         if other.net.is_some() {
             self.net = other.net.clone();
         }
@@ -207,6 +211,7 @@ impl Grants {
             (self.clipboard_write, CLIPBOARD_WRITE),
             (self.trusted_bytecode, TRUSTED_BYTECODE),
             (self.open_external, OPEN_EXTERNAL),
+            (self.plugin, PLUGIN),
         ] {
             if on {
                 out.push(name);

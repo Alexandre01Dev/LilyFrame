@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 
 use crate::*;
 
-// The independent audit's probes (2026-11-25), replayed with their assertions.
+// The independent audit's probes (2026-11-25), replayed with their assertions (WinHTTP hooks).
+#[cfg(windows)]
 #[path = "audit_counter.rs"]
 mod audit_counter;
+#[cfg(windows)]
 #[path = "audit_probes.rs"]
 mod audit_probes;
 
@@ -296,13 +298,15 @@ fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
             respond(&mut s, "200 OK", &[], b"late");
         }
         "/slow-body" => {
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n12345");
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 2048\r\nConnection: close\r\n\r\n");
+            let _ = s.write_all(&[b'1'; 1024]);
             let _ = s.flush();
             thread::sleep(Duration::from_millis(3000));
-            let _ = s.write_all(b"67890");
+            let _ = s.write_all(&[b'2'; 1024]);
         }
         "/cut" => {
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789");
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 2048\r\nConnection: close\r\n\r\n");
+            let _ = s.write_all(&[b'0'; 1024]);
             let _ = s.flush();
             thread::sleep(Duration::from_millis(50));
             let _ = s.shutdown(Shutdown::Both);
@@ -678,7 +682,7 @@ fn errors_name_the_missing_capability_and_timeouts_aborts_and_closed_connections
          const reader = r.body.getReader(); const first = await reader.read();
          try {{ await reader.read(); return 'read'; }} catch (e) {{ return [first.value.length, e.name, e.message.includes('timed out')]; }}"
     ));
-    assert_eq!(r, r#"[5,"TypeError",true]"#);
+    assert_eq!(r, r#"[1024,"TypeError",true]"#);
     let r = p.run(&format!("const r = await fetch('{base}/cut'); try {{ await r.text(); return 'read'; }} catch (e) {{ return e.name; }}"));
     assert_eq!(r, r#""TypeError""#);
     // A port no test server takes (not ephemeral, not a bad one), nothing listening there.
@@ -1054,6 +1058,7 @@ fn an_abort_never_waits_for_the_system_call_it_interrupts() {
 }
 
 /// The calling thread's CPU time (user and kernel): what the page's thread spent, whatever the machine's load.
+#[cfg(windows)]
 fn thread_cpu() -> Duration {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -1065,6 +1070,13 @@ fn thread_cpu() -> Duration {
     unsafe { GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u) };
     let ticks = |t: [u32; 2]| ((t[1] as u64) << 32) | t[0] as u64;
     Duration::from_nanos((ticks(k) + ticks(u)) * 100)
+}
+
+#[cfg(unix)]
+fn thread_cpu() -> Duration {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    Duration::new(ts.tv_sec.max(0) as u64, ts.tv_nsec.max(0) as u32)
 }
 
 #[test]

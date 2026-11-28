@@ -266,9 +266,28 @@ impl Renderer {
         self.capacity = capacity;
     }
 
-    /// Gives the CPU copy of the vertices back (at rest; the next frame writes them again).
-    pub fn release(&mut self) {
+    /// Gives the CPU copy of the vertices, the dynamic instance VBO, and any cached off-screen layer targets back (at
+    /// rest; the next frame makes what it needs again).
+    pub fn release(&mut self, e: &Engine) {
         self.vertices = Vec::new();
+        if self.capacity > 0 {
+            unsafe {
+                (e.vertex_layout_delete)(self.vao, self.window);
+                (e.buffer_delete)(self.vbo, self.window);
+            }
+            self.vao = 0;
+            self.vbo = 0;
+            self.capacity = 0;
+        }
+        if !self.targets.is_empty() {
+            if let Some(destroy) = e.optional.engine_destroy_render_target_ex {
+                for t in self.targets.drain(..) {
+                    unsafe { destroy(t.fbo, t.color, t.depth) };
+                }
+            } else {
+                self.targets.clear();
+            }
+        }
     }
 
     /// The layers of the list: paired, bounded on the surface, each given how it is drawn; and each item's layer (at a
@@ -664,17 +683,20 @@ impl Renderer {
             return None;
         }
         let frame = self.frame;
+        let (tw, th) = ((w + 63) / 64 * 64, (h + 63) / 64 * 64);
+        let max_area = ((tw as i64 * th as i64) * 4).max(256 * 256);
         if let Some(t) = self
             .targets
             .iter_mut()
-            .filter(|t| t.frame != frame && t.w >= w && t.h >= h)
+            .filter(|t| t.frame != frame && t.w >= tw && t.h >= th && (t.w as i64 * t.h as i64) <= max_area)
             .min_by_key(|t| t.w as i64 * t.h as i64)
         {
             t.frame = frame;
             return Some((t.fbo, t.color, t.w, t.h));
         }
-        // Room for a new one: the unused ones beyond a few let go (a filtered layer takes three).
-        if self.targets.len() >= 9 {
+        // Room for a new one: the unused ones beyond a reasonable working pool let go (a filtered layer takes three, and
+        // VS Code's tab/badge masks + shadows can use 12–20 in a single frame).
+        if self.targets.len() >= 24 {
             let destroy = e.optional.engine_destroy_render_target_ex;
             self.targets.retain(|t| {
                 if t.frame == frame {
@@ -686,7 +708,6 @@ impl Renderer {
                 false
             });
         }
-        let (tw, th) = ((w + 63) / 64 * 64, (h + 63) / 64 * 64);
         let create = e.optional.engine_create_render_target_ex?;
         let (mut fbo, mut color, mut depth) = (0u32, 0u32, 0u32);
         if unsafe { create(tw, th, 1, 0, 1, &mut fbo, &mut color, &mut depth) } != 0 || fbo == 0 {
@@ -982,6 +1003,7 @@ impl Renderer {
         }
         let _ = cursor;
         if batches.is_empty() {
+            self.evict_stale_targets(e);
             return;
         }
         unsafe {
@@ -1147,6 +1169,27 @@ impl Renderer {
             }
             (e.engine_scissor_enable_rt)(false);
         }
+        self.evict_stale_targets(e);
+    }
+
+    /// Releases off-screen layer targets that have gone unused for more than 120 frames (~2 s), preventing multi-megabyte
+    /// GPU textures from staying pinned indefinitely without thrashing targets during smooth zoom or scroll gestures.
+    fn evict_stale_targets(&mut self, e: &Engine) {
+        const MAX_IDLE_FRAMES: u64 = 120;
+        let frame = self.frame;
+        if !self.targets.iter().any(|t| frame.saturating_sub(t.frame) > MAX_IDLE_FRAMES) {
+            return;
+        }
+        let destroy = e.optional.engine_destroy_render_target_ex;
+        self.targets.retain(|t| {
+            if frame.saturating_sub(t.frame) <= MAX_IDLE_FRAMES {
+                return true;
+            }
+            if let Some(destroy) = destroy {
+                unsafe { destroy(t.fbo, t.color, t.depth) };
+            }
+            false
+        });
     }
 
     fn rebind(&self, e: &Engine, pipeline: u32) {

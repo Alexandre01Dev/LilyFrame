@@ -355,6 +355,7 @@ pub fn program_folders() -> Vec<PathBuf> {
             out.push(dir);
         }
     }
+    out.extend(crate::plugins::folders());
     out.into_iter().map(|p| fs::canonicalize(&p).unwrap_or(p)).collect()
 }
 

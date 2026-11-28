@@ -86,7 +86,7 @@ pub trait Host: Textures {
     fn blurs_layers(&self) -> bool {
         false
     }
-    /// Whether the renderer draws `ItemKind::Shape` (the engine's UI shader mode 11: `engine_ui_shader_modes` 12 or
+    /// Whether the renderer draws `crate::draw::ItemKind::Shape` (the engine's UI shader mode 11: `engine_ui_shader_modes` 12 or
     /// more): rounded rectangles and borders are then one item each, their corners analytic (CSS border-radius, any four
     /// radii); without it, decomposed into the items it has. None by default.
     fn round_shapes(&self) -> bool {
@@ -263,6 +263,9 @@ pub struct View {
     /// The canvases a page's scripts drew into, by their element's id (`set_canvas`), and the node each is now.
     pub canvases: HashMap<i32, CanvasPicture>,
     pub canvas_at: HashMap<usize, i32>,
+    /// Element-to-node places produced by the latest `View::rebase` (including `:hover` and `@media` restyles) not yet
+    /// consumed by `Scripts`, so JS element<->node maps stay synchronized when boxes are added or removed outside `Scripts`.
+    pub(crate) pending_element_places: Option<Vec<(lilyframe_compiler::html::ElementId, usize)>>,
     pub(crate) content_height: f32,
     /// Scrolled sideways (a page wider than its window), bounded by the content's width; a precise gesture's axis lock
     /// (None until its first movement; 0 free, 1 sideways only, 2 up and down only), as a Mac locks a straight swipe.
@@ -492,10 +495,12 @@ enum Layer {
 /// The paint order planned for a display list: the list's revision and the document's order revision it stands at, its
 /// commands' nodes and kinds (a list read again of the same shape keeps it), and the steps.
 struct Plan {
+    valid: bool,
     revision: u64,
     order: u64,
     owners: Vec<Option<usize>>,
     kinds: Vec<u8>,
+    raw_kinds: Vec<u32>,
     steps: Vec<crate::paint_order::Step>,
 }
 
@@ -538,9 +543,10 @@ impl View {
         let mut old = std::mem::replace(self, View::new(page, doc, options));
         (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
-        // The shadows' textures go on with the page compiled again (they are found by size and blur, not by node; their
-        // names are this cache's own, which a new one would make again and never give back).
+        // The shadows' textures and script canvases' bitmaps go on with the page compiled again (`Scripts::recompile`
+        // remaps `canvas_at` to the new page's nodes right after).
         std::mem::swap(&mut self.shadow_textures, &mut old.shadow_textures);
+        std::mem::swap(&mut self.canvases, &mut old.canvases);
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
             (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
@@ -665,9 +671,15 @@ impl View {
         let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
         let shown = self.transitions.intercept_opacity(now, n, specs.as_deref(), current, target);
         if current.is_none() != shown.is_none() || target.is_none() != shown.is_none() {
-            self.plan = None;
+            self.invalidate_plan();
         }
         self.page.nodes[n].group_opacity = shown;
+    }
+
+    fn invalidate_plan(&mut self) {
+        if let Some(plan) = self.plan.as_mut() {
+            plan.valid = false;
+        }
     }
 
     /// The clock the page's scripts run on in a capture (its transitions' and animations', a 60th of a second a frame,
@@ -713,6 +725,7 @@ impl View {
             selection: TextSelection::default(),
             canvases: HashMap::new(),
             canvas_at: HashMap::new(),
+            pending_element_places: None,
             content_height: 0.0,
             scroll_x: 0.0,
             content_width: 0.0,
@@ -869,7 +882,7 @@ impl View {
         }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
-            self.plan = None;
+            self.invalidate_plan();
         }
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
@@ -1842,15 +1855,17 @@ impl View {
     pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
         let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
         // Its videos by their new places (one whose node went is let go).
-        let mut new_place: HashMap<usize, usize> = HashMap::new();
-        for (p, was) in change.was.iter().enumerate() {
-            if let Some(o) = was {
-                new_place.insert(*o, p);
+        if !self.videos.is_empty() {
+            let mut new_place: HashMap<usize, usize> = HashMap::new();
+            for (p, was) in change.was.iter().enumerate() {
+                if let Some(o) = was {
+                    new_place.insert(*o, p);
+                }
             }
+            let (kept, gone) = crate::video::rebase_videos(std::mem::take(&mut self.videos), &new_place);
+            self.videos = kept;
+            self.retired_videos.extend(gone);
         }
-        let (kept, gone) = crate::video::rebase_videos(std::mem::take(&mut self.videos), &new_place);
-        self.videos = kept;
-        self.retired_videos.extend(gone);
         // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
         let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
@@ -1865,54 +1880,66 @@ impl View {
             })
             .collect();
         let old_to_new = self.page.rebase(change)?;
-        self.media_nodes = self.page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i).collect();
+        self.media_nodes.clear();
+        self.media_nodes.extend(self.page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i));
         let recorded: HashSet<usize> = change.records.keys().copied().collect();
         self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
         let place = |o: usize| old_to_new.get(o).copied().flatten();
-        let remap_map = |m: HashMap<usize, f32>| -> HashMap<usize, f32> { m.into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect() };
+        fn remap_in_place<V>(m: &mut HashMap<usize, V>, place: impl Fn(usize) -> Option<usize>) {
+            if m.is_empty() {
+                return;
+            }
+            let entries: Vec<(usize, V)> = m.drain().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+            m.extend(entries);
+        }
         // Fields: a kept one keeps what was typed and where it scrolled; a new one starts as its page says.
-        let mut fields = HashMap::new();
         let mut kept = Vec::new();
-        for (o, mut f) in std::mem::take(&mut self.fields) {
+        let old_fields: Vec<(usize, Field)> = self.fields.drain().collect();
+        for (o, mut f) in old_fields {
             if let Some(n) = place(o)
                 && let Some(spec) = self.page.nodes[n].field.as_deref()
             {
                 // Its spec as the page has it now (its text leaf's node among them); what was typed stays.
                 f.spec = spec.clone();
-                fields.insert(n, f);
+                self.fields.insert(n, f);
                 kept.push(n);
             }
         }
         for (n, node) in self.page.nodes.iter().enumerate() {
             if let Some(spec) = &node.field {
-                fields.entry(n).or_insert_with(|| Field::new((**spec).clone()));
+                self.fields.entry(n).or_insert_with(|| Field::new((**spec).clone()));
             }
         }
-        self.fields = fields;
         // The kept ones' text leaves show what was typed (or the placeholder) in their new colours (a field shown again
         // after `visibility: hidden`).
         for n in kept {
             self.show_field_text(n);
         }
-        self.field_scroll = remap_map(std::mem::take(&mut self.field_scroll));
-        self.field_scroll_y = remap_map(std::mem::take(&mut self.field_scroll_y));
-        self.sticky_offsets = remap_map(std::mem::take(&mut self.sticky_offsets));
-        self.rest_look = std::mem::take(&mut self.rest_look).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
-        self.clicks = std::mem::take(&mut self.clicks).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
-        self.motion_stale = std::mem::take(&mut self.motion_stale).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
-        let remap_rasters = |m: HashMap<(usize, String), String>| -> HashMap<(usize, String), String> {
-            m.into_iter().filter_map(|((n, a), k)| place(n).map(|p| ((p, a), k))).collect()
+        remap_in_place(&mut self.field_scroll, &place);
+        remap_in_place(&mut self.field_scroll_y, &place);
+        remap_in_place(&mut self.sticky_offsets, &place);
+        remap_in_place(&mut self.rest_look, &place);
+        remap_in_place(&mut self.clicks, &place);
+        remap_in_place(&mut self.motion_stale, &place);
+        remap_in_place(&mut self.canvas_at, &place);
+        self.pending_element_places = Some(change.element_places.clone());
+        let remap_rasters = |m: &mut HashMap<(usize, String), String>| {
+            if m.is_empty() {
+                return;
+            }
+            let entries: Vec<((usize, String), String)> = m.drain().filter_map(|((n, a), k)| place(n).map(|p| ((p, a), k))).collect();
+            m.extend(entries);
         };
-        self.shown_rasters = remap_rasters(std::mem::take(&mut self.shown_rasters));
-        self.twin_rasters = remap_rasters(std::mem::take(&mut self.twin_rasters));
+        remap_rasters(&mut self.shown_rasters);
+        remap_rasters(&mut self.twin_rasters);
         self.sticky_of.clear();
         self.sticky_boxes.clear();
         self.sticky_for = (u64::MAX, u64::MAX);
         self.hovered = self.hovered.and_then(place);
         self.pressed = self.pressed.and_then(place);
         // The boxes that scroll: their bars, scrollports and the thumb dragged on their new nodes; where the keys scroll from.
-        self.box_bars = std::mem::take(&mut self.box_bars).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
-        self.scrollports = std::mem::take(&mut self.scrollports).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        remap_in_place(&mut self.box_bars, &place);
+        remap_in_place(&mut self.scrollports, &place);
         self.box_geometry.clear();
         self.box_drag = self.box_drag.and_then(|(n, across, from, scroll)| place(n).map(|p| (p, across, from, scroll)));
         self.keys_scroll_from = self.keys_scroll_from.and_then(place);
@@ -1925,8 +1952,8 @@ impl View {
         // nothing on. (Left by its old places, it was read past the end of the new nodes: a page compiled again, then
         // changed in place by its scripts before its first frame, VS Code opening an extension's page.)
         if let Some(adoption) = self.adoption.as_mut() {
-            adoption.before = std::mem::take(&mut adoption.before).into_iter().filter_map(|(n, o)| place(n).map(|p| (p, o))).collect();
-            adoption.was = std::mem::take(&mut adoption.was).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+            remap_in_place(&mut adoption.before, &place);
+            remap_in_place(&mut adoption.was, &place);
         }
         // The page's iframes still showing the same page go on in their new places.
         let frames = self.take_frames();
@@ -1934,14 +1961,15 @@ impl View {
             self.give_frames(frames, &place);
         }
         self.iframe_nodes = None;
-        self.selection = TextSelection::default();
-        (self.fixed, self.clipped, self.outlined, self.plan, self.height_for) = (None, None, None, None, None);
+        self.selection.reset();
+        self.invalidate_plan();
+        (self.fixed, self.clipped, self.outlined, self.height_for) = (None, None, None, None);
         self.subtrees_version += 1;
         // What a host keeps by node (the web view's iframes) is read again: nodes moved, and an iframe's record may
         // have changed in place (a srcdoc or src set by a script).
         self.page_serial += 1;
-        // The hover found again where the pointer is.
-        self.states_key = (None, -1.0, u64::MAX);
+        // The hover found again where the pointer is (once any scroll settles).
+        self.states_key = (self.states_at, -1.0, u64::MAX);
         let now = self.motion_now();
         self.transitions.renumber(&place);
         self.animations.renumber(&place, now, &self.page, &recorded);
@@ -1986,7 +2014,7 @@ impl View {
     }
 
     /// Tells the document what a change of states changed; whether something did.
-    fn restyled(&mut self, changes: Vec<crate::page::Changed>) -> bool {
+    pub(crate) fn restyled(&mut self, changes: Vec<crate::page::Changed>) -> bool {
         if changes.is_empty() {
             return false;
         }
@@ -2013,6 +2041,7 @@ impl View {
             }
             if c.text && self.page.nodes[c.node].text.is_some() {
                 self.doc.text_changed(&self.page, c.node);
+                self.fonts_changed = true;
             } else if c.recoloured && self.page.nodes[c.node].text.is_some() {
                 self.doc.text_recoloured(c.node);
             }
@@ -2047,9 +2076,9 @@ impl View {
             self.clipped = None;
             self.subtrees_version += 1;
         }
-        // A box that gained or lost a filter: a stacking context more or less, the paint order planned again.
+        // A box that gained or lost a filter or stacking property: a stacking context more or less, the paint order planned again.
         if changes.iter().any(|c| c.filter_layer) {
-            self.plan = None;
+            self.invalidate_plan();
         }
         if outlines {
             self.outlined = None;
@@ -2141,6 +2170,11 @@ impl View {
     /// before dropping the view; an iframe's view needs no call (its page's next frame gives its textures back).
     pub fn release(&mut self, host: &mut dyn Host) {
         self.iframes.clear();
+        self.shadow_textures.release(host);
+    }
+
+    /// Releases transient GPU shadow textures at rest (rebuilt on demand if drawn again).
+    pub fn trim_idle(&mut self, host: &mut dyn Host) {
         self.shadow_textures.release(host);
     }
 
@@ -2264,8 +2298,14 @@ impl View {
         self.doc.refresh_paint()?;
         // The text's lines, read from the display list only while something uses them: a selection, a field being edited,
         // a drag (input reads them on its own when it needs them): a page laid out again need not measure every line.
-        if !self.selection.is_empty() || self.editing.is_some() || self.selecting || self.field_selecting {
+        if !self.selection.is_empty() || self.selecting {
             self.measure_lines();
+        } else if self.editing.is_some() || self.field_selecting {
+            if let Some(leaf) = self.editing.and_then(|e| self.fields.get(&e)).and_then(|f| f.spec.leaf) {
+                let origin = (self.bounds.x, self.bounds.y);
+                let dy = self.shift(Some(leaf));
+                self.selection.measure_leaf(&self.page, &mut self.doc, origin, leaf, dy);
+            }
         }
         self.sync_field_focus();
         self.reveal_caret_now();
@@ -2273,23 +2313,41 @@ impl View {
         let commands = std::mem::take(&mut self.doc.paint);
         // The paint order, made again only when the display list changed (not while the page only scrolls).
         let (revision, order) = (self.doc.paint_read(), self.doc.order_revision());
-        let Plan { owners, kinds, steps, .. } = match self.plan.take() {
-            Some(plan) if plan.revision == revision => plan,
+        let Plan { owners, kinds, raw_kinds, steps, .. } = match self.plan.take() {
+            Some(plan) if plan.valid && plan.revision == revision => plan,
             // A list read again whose commands are the same boxes' and kinds' as the plan's, and no batch that may reorder
             // the page since (a transformation only turning, a hover's colour): the plan holds (the C# host's a0c04e7e:
             // the cheatsheet's spinners planned the whole page every frame). Its fonts are those of the list read now.
-            Some(plan) if plan.order == order && self.same_shape(&commands, &plan) => {
+            Some(plan) if plan.valid && plan.order == order && self.same_shape(&commands, &plan) => {
                 self.report_fonts(host, &commands, &plan.owners);
-                plan
+                Plan { valid: true, revision, ..plan }
             }
-            _ => {
-                let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
-                let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
+            prev => {
+                let mut owners = prev.as_ref().map_or(0, |p| p.owners.capacity());
+                let _ = &mut owners;
+                let (mut owners, mut kinds, mut raw_kinds, mut steps) = match prev {
+                    Some(mut p) => {
+                        p.owners.clear();
+                        p.kinds.clear();
+                        p.raw_kinds.clear();
+                        p.steps.clear();
+                        (p.owners, p.kinds, p.raw_kinds, p.steps)
+                    }
+                    None => (
+                        Vec::with_capacity(commands.len()),
+                        Vec::with_capacity(commands.len()),
+                        Vec::with_capacity(commands.len()),
+                        Vec::with_capacity(commands.len() + 16),
+                    ),
+                };
+                owners.extend(commands.iter().map(|c| self.doc.node_of(c.node)));
+                raw_kinds.extend(commands.iter().map(|c| c.kind));
+                kinds.extend(raw_kinds.iter().map(|&k| k.min(255) as u8));
                 let planning = Instant::now();
-                let steps = paint_order::plan(&self.page, &owners, &kinds, &self.motion_core_transformed);
+                paint_order::plan_into(&self.page, &owners, &raw_kinds, &self.motion_core_transformed, &mut steps);
                 (self.plans, self.plans_ms) = (self.plans + 1, self.plans_ms + planning.elapsed().as_secs_f64() * 1000.0);
                 self.report_fonts(host, &commands, &owners);
-                Plan { revision, order, owners, kinds: kinds.iter().map(|&k| k.min(255) as u8).collect(), steps }
+                Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps }
             }
         };
         // text-overflow: ellipsis: each ellipsizing block's line ends, by baseline (the C# host's EllipsisCut, 6453d461).
@@ -2490,7 +2548,7 @@ impl View {
         }
         list.close_masks();
         self.doc.paint = commands;
-        self.plan = Some(Plan { revision, order, owners, kinds, steps });
+        self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps });
         self.paint_caret(list, scale);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         self.paint_scrollbar(host, list, scale);
@@ -2527,26 +2585,48 @@ impl View {
         if sideways != 0.0 {
             // Everything drawn moves left but what stays (its ranges, in order).
             let (mut item, mut clip) = (first_item, first_clip);
-            let move_items = |list: &mut DrawList, to: usize, from: &mut usize| {
+            let mut shifted_shape = vec![false; list.shapes.len()];
+            let move_items = |list: &mut DrawList, shifted_shape: &mut [bool], to: usize, from: &mut usize| {
                 for i in &mut list.items[*from..to] {
                     i.rect.x -= sideways;
+                    if i.kind == crate::draw::ItemKind::Shape && i.matrix == 0
+                        && let Some(s) = (i.texture as usize).checked_sub(1)
+                        && s < shifted_shape.len()
+                        && !shifted_shape[s]
+                    {
+                        shifted_shape[s] = true;
+                        let shape = &mut list.shapes[s];
+                        if shape.cut != [0.0; 4] {
+                            shape.cut[0] -= sideways;
+                        }
+                        if !shape.image_rect.is_empty() {
+                            shape.image_rect.x -= sideways;
+                        }
+                        if !shape.part.is_empty() {
+                            shape.part.x -= sideways;
+                        }
+                    }
                 }
                 *from = to;
             };
-            for &(i0, i1, c0, c1) in &still {
-                move_items(list, i0, &mut item);
-                item = i1;
-                for c in &mut list.clips[clip..c0] {
-                    c.x -= sideways;
+            let move_clips = |list: &mut DrawList, from: usize, to: usize| {
+                for k in from..to {
+                    list.clips[k].x -= sideways;
+                    if let Some(round) = list.clip_rounds.get_mut(k) && round.is_round() {
+                        round.rect.x -= sideways;
+                    }
                 }
+            };
+            for &(i0, i1, c0, c1) in &still {
+                move_items(list, &mut shifted_shape, i0, &mut item);
+                item = i1;
+                move_clips(list, clip, c0);
                 clip = c1;
             }
             let end = list.items.len();
-            move_items(list, end, &mut item);
+            move_items(list, &mut shifted_shape, end, &mut item);
             let clip_end = list.clips.len();
-            for c in &mut list.clips[clip..clip_end] {
-                c.x -= sideways;
-            }
+            move_clips(list, clip, clip_end);
         }
         // Magnified by a pinch: what the page drew moves by the part shown's corner (the host draws the list the
         // magnification larger, from the window's corner), what is drawn through a matrix by its matrix; the window's
@@ -2557,9 +2637,27 @@ impl View {
             // the screen's pixels (less than a pixel from the exact corner, which the pointer reads).
             let device = |t: f32| round(t * scale) / scale;
             let (tx, ty) = (device(bounds.x * (1.0 - 1.0 / s) + ox / self.zoom), device(bounds.y * (1.0 - 1.0 / s) + oy / self.zoom));
+            let mut shifted_shape = vec![false; list.shapes.len()];
             for (i, item) in list.items.iter_mut().enumerate().skip(first_item) {
                 if item.matrix == 0 && !(bar_items..bar_items_end).contains(&i) {
                     (item.rect.x, item.rect.y) = (item.rect.x - tx, item.rect.y - ty);
+                    if item.kind == crate::draw::ItemKind::Shape
+                        && let Some(idx) = (item.texture as usize).checked_sub(1)
+                        && idx < shifted_shape.len()
+                        && !shifted_shape[idx]
+                    {
+                        shifted_shape[idx] = true;
+                        let shape = &mut list.shapes[idx];
+                        if shape.cut != [0.0; 4] {
+                            (shape.cut[0], shape.cut[1]) = (shape.cut[0] - tx, shape.cut[1] - ty);
+                        }
+                        if !shape.image_rect.is_empty() {
+                            (shape.image_rect.x, shape.image_rect.y) = (shape.image_rect.x - tx, shape.image_rect.y - ty);
+                        }
+                        if !shape.part.is_empty() {
+                            (shape.part.x, shape.part.y) = (shape.part.x - tx, shape.part.y - ty);
+                        }
+                    }
                 }
             }
             for m in &mut list.matrices[first_matrix..] {
@@ -2568,6 +2666,9 @@ impl View {
             for (i, clip) in list.clips.iter_mut().enumerate().skip(first_clip) {
                 if !(bar_clips..bar_clips_end).contains(&i) {
                     (clip.x, clip.y) = (clip.x - tx, clip.y - ty);
+                    if let Some(round) = list.clip_rounds.get_mut(i) && round.is_round() {
+                        (round.rect.x, round.rect.y) = (round.rect.x - tx, round.rect.y - ty);
+                    }
                 }
             }
         }
@@ -3198,13 +3299,26 @@ impl View {
         }
     }
 
-    /// What a page's script drew into a canvas (its element's id, its node now, its bitmap's size and RGBA pixels): shown
-    /// at the next frame.
-    pub fn set_canvas(&mut self, id: i32, node: usize, width: u32, height: u32, rgba: Vec<u8>) {
+    /// What a page's script drew into a canvas (its element's id, its node now when drawn, its bitmap's size and RGBA
+    /// pixels): shown at the next frame (and once its box appears if the element had none yet).
+    pub fn set_canvas(&mut self, id: i32, node: Option<usize>, width: u32, height: u32, rgba: Vec<u8>) {
         let picture = self.canvases.entry(id).or_default();
         (picture.width, picture.height, picture.rgba) = (width, height, rgba);
         picture.version += 1;
-        self.canvas_at.insert(node, id);
+        self.canvas_at.retain(|_, &mut existing| existing != id);
+        if let Some(n) = node {
+            self.canvas_at.insert(n, id);
+        }
+        self.wake = Some(Instant::now());
+    }
+
+    /// Marks wheel/trackpad scroll activity handled by the page's scripts so `:hover` waits for scrolling to settle
+    /// (`HOVER_AFTER_SCROLL`, as Chromium suppresses hover recalculations while scrolling).
+    pub fn note_scroll_activity(&mut self) {
+        self.scrolled_at = Some(Instant::now());
+    }
+
+    pub fn wake_now(&mut self) {
         self.wake = Some(Instant::now());
     }
 
@@ -3469,17 +3583,27 @@ impl View {
         let mut faces_and_fonts: Vec<(String, u32, f32, bool)> = Vec::new();
         {
             let mut seen: std::collections::HashSet<(&str, u32, u32, bool)> = std::collections::HashSet::new();
-            // Inside a pushed transformation (document ABI 37) a text is rasterized at three times its size.
-            let mut depth = 0usize;
+            // Inside a non-translation transformation (document ABI 37) a text is rasterized at three times its size.
+            let mut turn_stack: Vec<bool> = Vec::new();
             for (c, owner) in commands.iter().zip(owners) {
                 match c.kind {
-                    core::PAINT_PUSH_TRANSFORM => depth += 1,
-                    core::PAINT_POP_TRANSFORM => depth = depth.saturating_sub(1),
+                    core::PAINT_PUSH_TRANSFORM => {
+                        let non_translate = (c.radii[0] - 1.0).abs() > 1e-4
+                            || c.radii[1].abs() > 1e-4
+                            || c.radii[2].abs() > 1e-4
+                            || (c.radii[3] - 1.0).abs() > 1e-4;
+                        let prev = turn_stack.last().copied().unwrap_or(false);
+                        turn_stack.push(prev || non_translate);
+                    }
+                    core::PAINT_POP_TRANSFORM => {
+                        turn_stack.pop();
+                    }
                     // A text at size 0 draws nothing: no font for it.
                     core::PAINT_TEXT if c.font_size > 0.0 => {
                         let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
-                        if seen.insert((face, c.font, c.font_size.to_bits(), depth > 0)) {
-                            faces_and_fonts.push((face.to_owned(), c.font, c.font_size, depth > 0));
+                        let is_turned = turn_stack.last().copied().unwrap_or(false);
+                        if seen.insert((face, c.font, c.font_size.to_bits(), is_turned)) {
+                            faces_and_fonts.push((face.to_owned(), c.font, c.font_size, is_turned));
                         }
                     }
                     _ => {}
@@ -3596,7 +3720,8 @@ impl View {
         // Turned, skewed or flipped (a matrix pushed, document ABI 37): rasterized finer and not on the grid, which turns
         // with it (a glyph resampled from a finer bitmap is as sharp as one rasterized at its angle), as the C# host draws
         // it: at twice its size when the engine draws text corrected, three times otherwise.
-        let turned = list.has_matrix();
+        let turned = list.is_turned();
+        let (mtx, mty) = if !turned && list.has_matrix() { list.matrix_offset() } else { (0.0, 0.0) };
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
         // On a whole pixel, a half rounded up as Chromium rounds it: a label centred in a box of an odd height has its
         // baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
@@ -3604,13 +3729,13 @@ impl View {
         let baseline = if turned {
             self.bounds.y + c.baseline + dy + field_dy
         } else {
-            crate::draw::round_half_up(self.bounds.y + c.baseline + dy) + field_dy
+            crate::draw::round_half_up(self.bounds.y + c.baseline + dy + mty) - mty + field_dy
         };
         let rgba = if mask { 0xFFFF_FFFF } else { self.doc.text_rgba(c) };
         if !mask && rgba & 0xFF == 1 && self.clip_text_only(owner) {
             return;
         }
-        let current = !mask && self.selection.is_current(self.doc.paint_read(), (self.bounds.x, self.bounds.y));
+        let current = !mask && self.selection.is_command_current(index, self.doc.paint_read(), (self.bounds.x, self.bounds.y));
         let line = if current { self.selection.line_of(index).cloned() } else { None };
         let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
         let mut selected_color = rgba;
@@ -3707,13 +3832,14 @@ impl View {
                 continue;
             } else {
                 // In grayscale inside a filtered layer, as Edge draws it (subpixel text everywhere else).
-                let Some((g, x)) = host.place_glyph_variant(&file, size, placed.codepoint, pen, mask || list.in_filtered_layer()) else {
+                // Snap in screen space (`+ mtx`, `- mtx`) when inside a pure translation matrix so glyphs stay crisp on device pixels.
+                let Some((g, x)) = host.place_glyph_variant(&file, size, placed.codepoint, pen + mtx, mask || list.in_filtered_layer()) else {
                     continue;
                 };
                 if g.width <= 0.0 || g.height <= 0.0 {
                     continue;
                 }
-                (Rect::new(x, host.snap(baseline - g.bearing_y), g.width, g.height), g)
+                (Rect::new(x - mtx, host.snap(baseline + mty - g.bearing_y) - mty, g.width, g.height), g)
             };
             let (rect, g) = rect;
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
@@ -4521,7 +4647,7 @@ fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32
     }
 }
 
-/// A border around rounded corners as shapes (`ItemKind::Shape`), where the renderer draws them and its sides are solid,
+/// A border around rounded corners as shapes (`crate::draw::ItemKind::Shape`), where the renderer draws them and its sides are solid,
 /// dashed or dotted: one shape a colour, drawing the sides of that colour (all of them when they share one), each corner
 /// split between its two sides as Chromium splits it, a dashed or dotted side's pattern along the centre line (UI shader
 /// mode 11, as the rasterizer placed it). A double side is two such rings, a third of the widths outside and a third

@@ -38,6 +38,14 @@ static POST_EMPTY_EVENT: OnceLock<unsafe extern "C" fn()> = OnceLock::new();
 pub fn set_post_empty_event(f: Option<unsafe extern "C" fn()>) {
     if let Some(f) = f {
         let _ = POST_EMPTY_EVENT.set(f);
+        // A shell's output wakes the loop the same way (pty.rs, outside Windows).
+        #[cfg(unix)]
+        lilyframe_host::pty::set_wake(|| {
+            if let Some(f) = POST_EMPTY_EVENT.get() {
+                // SAFETY: the engine's wake, callable from any thread.
+                unsafe { f() };
+            }
+        });
     }
 }
 
@@ -224,6 +232,10 @@ impl JsBridge {
     pub fn set_budget(&mut self, ms: u32) {
         self.0.set_budget(ms);
     }
+
+    pub fn trim(&mut self) {
+        self.0.trim();
+    }
 }
 
 impl JsWorld for JsBridge {
@@ -245,5 +257,9 @@ impl JsWorld for JsBridge {
 
     fn set_budget(&mut self, ms: u32) {
         self.0.set_budget(ms);
+    }
+
+    fn trim(&mut self) {
+        self.0.trim();
     }
 }

@@ -401,7 +401,223 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    // kCGImageAlphaPremultipliedLast (1) | kCGBitmapByteOrder32Big (4 << 12): [R, G, B, A] in memory, top row first.
+    const BITMAP_RGBA_PREMUL: u32 = 1 | (4 << 12);
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const c_void);
+        fn CFDataCreate(allocator: *const c_void, bytes: *const u8, length: isize) -> *const c_void;
+        fn CFStringGetCString(the_string: *const c_void, buffer: *mut u8, buffer_size: isize, encoding: u32) -> bool;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGImageGetWidth(image: *const c_void) -> usize;
+        fn CGImageGetHeight(image: *const c_void) -> usize;
+        fn CGColorSpaceCreateDeviceRGB() -> *const c_void;
+        fn CGBitmapContextCreate(
+            data: *mut c_void,
+            width: usize,
+            height: usize,
+            bits_per_component: usize,
+            bytes_per_row: usize,
+            space: *const c_void,
+            bitmap_info: u32,
+        ) -> *mut c_void;
+        fn CGContextDrawImage(c: *mut c_void, rect: CGRect, image: *const c_void);
+        fn CGContextRelease(c: *mut c_void);
+    }
+
+    #[link(name = "ImageIO", kind = "framework")]
+    unsafe extern "C" {
+        fn CGImageSourceCreateWithData(data: *const c_void, options: *const c_void) -> *const c_void;
+        fn CGImageSourceGetType(isrc: *const c_void) -> *const c_void;
+        fn CGImageSourceGetCount(isrc: *const c_void) -> usize;
+        fn CGImageSourceCreateImageAtIndex(isrc: *const c_void, index: usize, options: *const c_void) -> *const c_void;
+    }
+
+    struct Cf(*const c_void);
+
+    impl Drop for Cf {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: owned CoreFoundation / CGImage / CGColorSpace reference.
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    struct Ctx(*mut c_void);
+
+    impl Drop for Ctx {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: owned CGContext reference.
+                unsafe { CGContextRelease(self.0) };
+            }
+        }
+    }
+
+    fn matches_uti(uti: &str, format: super::Format) -> bool {
+        match format {
+            super::Format::Png => uti.eq_ignore_ascii_case("public.png"),
+            super::Format::Jpeg => uti.eq_ignore_ascii_case("public.jpeg"),
+            super::Format::Gif => uti.eq_ignore_ascii_case("com.compuserve.gif"),
+            super::Format::Bmp => uti.eq_ignore_ascii_case("com.microsoft.bmp"),
+            super::Format::WebP => uti.eq_ignore_ascii_case("org.webmproject.webp") || uti.eq_ignore_ascii_case("public.webp"),
+            super::Format::Ico => uti.eq_ignore_ascii_case("com.microsoft.ico"),
+        }
+    }
+
+    fn cfstring_ascii(cf: *const c_void) -> Option<String> {
+        if cf.is_null() {
+            return None;
+        }
+        let mut buf = [0u8; 128];
+        // SAFETY: cf is a valid CFStringRef from CGImageSourceGetType; buf has space for NUL-terminated UTF-8.
+        if !unsafe { CFStringGetCString(cf, buf.as_mut_ptr(), buf.len() as isize, K_CF_STRING_ENCODING_UTF8) } {
+            return None;
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        std::str::from_utf8(&buf[..end]).ok().map(str::to_owned)
+    }
+
+    #[allow(dead_code)]
+    pub fn decode(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
+        let bytes = bytes.to_vec();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("lilyframe-image-decode".into())
+            .spawn(move || {
+                let _ = send.send(decode_here(&bytes, format));
+            })
+            .ok()?;
+        receive.recv_timeout(super::MAX_TIME).ok()?
+    }
+
+    #[cfg(test)]
+    pub fn has_decoder(format: super::Format) -> bool {
+        match format {
+            super::Format::Png | super::Format::Jpeg | super::Format::Gif | super::Format::Bmp | super::Format::Ico | super::Format::WebP => true,
+        }
+    }
+
+    pub fn decode_here(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
+        let (dw, dh) = super::declared(bytes)?;
+        if !super::allowed(dw, dh) {
+            return None;
+        }
+        if format == super::Format::Ico
+            && let (Some(entry_len), Some(at)) = (super::le32(bytes, 14), super::le32(bytes, 18))
+            && let Some(end) = (at as usize).checked_add(entry_len as usize)
+            && let Some(sub) = bytes.get(at as usize..end)
+            && sub.starts_with(b"\x89PNG\r\n\x1a\n")
+        {
+            return decode_here(sub, super::Format::Png);
+        }
+        let len = isize::try_from(bytes.len()).ok()?;
+        // SAFETY: ImageIO and CoreGraphics calls operate on owned objects checked for null at every step.
+        unsafe {
+            let data = Cf(CFDataCreate(std::ptr::null(), bytes.as_ptr(), len));
+            if data.0.is_null() {
+                return None;
+            }
+            let src = Cf(CGImageSourceCreateWithData(data.0, std::ptr::null()));
+            if src.0.is_null() {
+                return None;
+            }
+            let uti = cfstring_ascii(CGImageSourceGetType(src.0))?;
+            if !matches_uti(&uti, format) {
+                return None;
+            }
+            if CGImageSourceGetCount(src.0) == 0 {
+                return None;
+            }
+            let img = Cf(CGImageSourceCreateImageAtIndex(src.0, 0, std::ptr::null()));
+            if img.0.is_null() {
+                return None;
+            }
+            let fw = u32::try_from(CGImageGetWidth(img.0)).ok()?;
+            let fh = u32::try_from(CGImageGetHeight(img.0)).ok()?;
+            if !super::allowed(fw, fh) || fw > dw || fh > dh {
+                return None;
+            }
+            let stride = (fw as usize).checked_mul(4)?;
+            let total = stride.checked_mul(fh as usize)?;
+            let mut rgba = Vec::new();
+            rgba.try_reserve_exact(total).ok()?;
+            rgba.resize(total, 0u8);
+
+            let space = Cf(CGColorSpaceCreateDeviceRGB());
+            if space.0.is_null() {
+                return None;
+            }
+            let ctx = Ctx(CGBitmapContextCreate(
+                rgba.as_mut_ptr().cast::<c_void>(),
+                fw as usize,
+                fh as usize,
+                8,
+                stride,
+                space.0,
+                BITMAP_RGBA_PREMUL,
+            ));
+            if ctx.0.is_null() {
+                return None;
+            }
+            let rect = CGRect {
+                origin: CGPoint { x: 0.0, y: 0.0 },
+                size: CGSize { width: fw as f64, height: fh as f64 },
+            };
+            CGContextDrawImage(ctx.0, rect, img.0);
+            drop(ctx);
+
+            // Convert premultiplied RGBA back to straight RGBA, as LilyFrame's ImageStore expects.
+            for px in rgba.chunks_exact_mut(4) {
+                let a = px[3];
+                if a == 0 {
+                    px[0] = 0;
+                    px[1] = 0;
+                    px[2] = 0;
+                } else if a < 255 {
+                    let a32 = u32::from(a);
+                    px[0] = ((u32::from(px[0]) * 255 + a32 / 2) / a32).min(255) as u8;
+                    px[1] = ((u32::from(px[1]) * 255 + a32 / 2) / a32).min(255) as u8;
+                    px[2] = ((u32::from(px[2]) * 255 + a32 / 2) / a32).min(255) as u8;
+                }
+            }
+            Some((fw, fh, rgba))
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     #[allow(dead_code)]
     pub fn decode(_: &[u8], _: super::Format) -> Option<(u32, u32, Vec<u8>)> {
@@ -463,7 +679,7 @@ mod tests {
 
     #[test]
     fn a_png_is_decoded_to_straight_rgba() {
-        if !cfg!(windows) {
+        if !cfg!(any(windows, target_os = "macos")) {
             return;
         }
         let (w, h, rgba) = decode(&png()).expect("decoded");
@@ -696,7 +912,7 @@ mod tests {
     /// A BMP and an icon are decoded, each by the system's decoder of its own format (found by the container's name).
     #[test]
     fn a_bmp_and_an_icon_are_decoded_by_their_own_decoders() {
-        if !cfg!(windows) {
+        if !cfg!(any(windows, target_os = "macos")) {
             return;
         }
         // Two pixels, blue then red (BGR), the row padded to 8 bytes.
@@ -718,7 +934,7 @@ mod tests {
     /// An animated GIF: its first frame only (white), not the second (black).
     #[test]
     fn an_animated_gifs_first_frame_only() {
-        if !cfg!(windows) {
+        if !cfg!(any(windows, target_os = "macos")) {
             return;
         }
         let frame = |index_data: u8| -> Vec<u8> {

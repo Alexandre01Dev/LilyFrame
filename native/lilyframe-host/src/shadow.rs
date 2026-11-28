@@ -256,8 +256,8 @@ struct Entry {
 /// The most pixels the shadow textures kept may hold (64 MB of RGBA): past them, the least recently drawn are given
 /// back, but none the frame before drew (what a page shows at once may hold more).
 pub const MAX_CACHED_PIXELS: u64 = 16 << 20;
-/// The frames a shadow texture is kept without being drawn (about 10 s at 60 frames a second).
-pub const MAX_IDLE_FRAMES: u64 = 600;
+/// The frames a shadow texture is kept without being drawn (about 3 s at 60 frames a second).
+pub const MAX_IDLE_FRAMES: u64 = 180;
 
 impl Cache {
     /// A new frame: the textures no frame drew for `MAX_IDLE_FRAMES`, then the least recently drawn while they hold more

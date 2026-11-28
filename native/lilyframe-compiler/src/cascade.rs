@@ -196,6 +196,9 @@ pub struct Cascade {
     /// its next siblings', as before.
     state_reach_unbounded: bool,
     state_reach: HashMap<ElementId, (bool, bool)>,
+    /// Per-element sorted stylesheet declarations and pseudo-element declarations for a given `MatchState`, reused when
+    /// only an element's inline `style` attribute changes (e.g. `row.style.top = "264px"` during virtualized scrolling).
+    matched_rules: HashMap<ElementId, (selector::MatchState, Rc<[Found]>, Rc<[(String, Cascaded)]>)>,
     /// The rules naming each id, class and attribute (kinds 1, 2, 3 at 0, 1, 2) in a compound (`invalidation`); None
     /// until first asked.
     invalidation_index: Option<[HashMap<selector::Name, Vec<u32>>; 3]>,
@@ -623,6 +626,7 @@ impl Cascade {
             state_ancestors: None,
             state_reach_unbounded: false,
             state_reach: HashMap::new(),
+            matched_rules: HashMap::new(),
             invalidation_index: None,
             invalidation_cache: Default::default(),
             positional: None,
@@ -716,6 +720,7 @@ impl Cascade {
         }
         self.viewport = value;
         self.holds.clear();
+        self.matched_rules.clear();
     }
 
     /// Whether every media query list of `lists` holds for the viewport (one that cannot be answered does).
@@ -947,6 +952,7 @@ impl Cascade {
         self.invalidation_index = None;
         self.invalidation_cache = Default::default();
         self.positional = None;
+        self.matched_rules.clear();
     }
 
     fn import(&mut self, prelude: &str, origin: Origin, layer_name: Option<&str>) {
@@ -983,8 +989,43 @@ impl Cascade {
     /// The declarations that apply to `element`, lowest precedence first; rules targeting a pseudo-element of the
     /// element go to `pseudo`, lowest precedence first too.
     pub fn cascade(&mut self, dom: &Dom, element: ElementId, inline_style: Option<&str>, pseudo: &mut Vec<(String, Cascaded)>) -> Vec<Cascaded> {
+        let cur_state = selector::state();
+        if !cur_state.any_state
+            && let Some((st, cached_found, cached_pseudo)) = self.matched_rules.get(&element)
+            && *st == cur_state
+        {
+            if !selector::spend(1, &mut None) {
+                return Vec::new();
+            }
+            pseudo.extend(cached_pseudo.iter().cloned());
+            let Some(inline) = inline_style else {
+                return cached_found.iter().map(|f| f.value.clone()).collect();
+            };
+            let decls = css_parser::parse_declarations(inline);
+            if decls.is_empty() {
+                return cached_found.iter().map(|f| f.value.clone()).collect();
+            }
+            let mut found: Vec<Found> = Vec::with_capacity(cached_found.len() + decls.len());
+            found.extend(cached_found.iter().cloned());
+            let source: Rc<str> = Rc::from("style attribute");
+            for (i, declaration) in decls.into_iter().enumerate() {
+                let important = declaration.important;
+                found.push(Found {
+                    rank: if important { 4 } else { 2 },
+                    layer: unlayered(),
+                    reverse: important,
+                    specificity: Specificity::default(),
+                    order: i32::MAX,
+                    index: i as i32,
+                    value: Cascaded { declaration: Rc::new(declaration), source: source.clone() },
+                });
+            }
+            found.sort_by(precedence);
+            return found.into_iter().map(|f| f.value).collect();
+        }
         let mut found: Vec<Found> = Vec::new();
         let mut generated: Vec<(String, Found)> = Vec::new();
+        let mut exhausted = false;
         if self.index.is_none() {
             self.index = Some(Rc::new(RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
         }
@@ -997,6 +1038,7 @@ impl Cascade {
             // tried.
             let keys = &self.entries[candidate].ancestor_keys;
             if !selector::spend(1 + keys.len() as u64, &mut None) {
+                exhausted = true;
                 break;
             }
             if !keys.is_empty() {
@@ -1050,6 +1092,14 @@ impl Cascade {
                 found.push(item);
             }
         }
+        generated.sort_by(|a, b| precedence(&a.1, &b.1));
+        let pseudo_sorted: Vec<(String, Cascaded)> = generated.into_iter().map(|(n, f)| (n, f.value)).collect();
+        if !exhausted && !cur_state.any_state {
+            found.sort_by(precedence);
+            let sheet_found: Rc<[Found]> = found.clone().into();
+            let sheet_pseudo: Rc<[(String, Cascaded)]> = pseudo_sorted.clone().into();
+            self.matched_rules.insert(element, (cur_state, sheet_found, sheet_pseudo));
+        }
         if let Some(inline) = inline_style {
             let source: Rc<str> = Rc::from("style attribute");
             for (i, declaration) in css_parser::parse_declarations(inline).into_iter().enumerate() {
@@ -1066,8 +1116,7 @@ impl Cascade {
             }
         }
         found.sort_by(precedence);
-        generated.sort_by(|a, b| precedence(&a.1, &b.1));
-        pseudo.extend(generated.into_iter().map(|(n, f)| (n, f.value)));
+        pseudo.extend(pseudo_sorted);
         found.into_iter().map(|f| f.value).collect()
     }
 
@@ -1451,12 +1500,29 @@ impl Cascade {
     /// Forgets what was found about `element` for its states (its attributes changed: what it matches may have).
     pub fn forget(&mut self, element: ElementId) {
         self.state_reach.remove(&element);
+        self.matched_rules.remove(&element);
+    }
+
+    /// Whether any stylesheet rule mentioning `[style...]` has a subject that could match `element`.
+    pub fn style_attr_may_match_subject(&mut self, element: &crate::html::Element) -> bool {
+        let _ = self.invalidation(&[]);
+        let Some(rules) = self.invalidation_index.as_ref().and_then(|idx| idx[2].get("style")) else {
+            return false;
+        };
+        rules.iter().any(|&r| {
+            self.entries[r as usize]
+                .selector
+                .compounds
+                .last()
+                .is_some_and(|subj| keys_of(subj).may_match(element))
+        })
     }
 
     /// The cascade set aside and taken again for the same stylesheets (`Compilation::reload_sheets`): what it remembers
     /// of the elements, which changed meanwhile, forgotten; its rules, their indexes and invalidation sets kept.
     pub fn taken_again(&mut self) {
         self.state_reach.clear();
+        self.matched_rules.clear();
     }
 
     /// Whether a change of `element`'s state (hovered, pressed, focused, or no longer) can restyle what is under it (a rule

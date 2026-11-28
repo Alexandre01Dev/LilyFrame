@@ -22,6 +22,11 @@ pub struct EngineHost<'a> {
     pub scale: f32,
     /// Faces by file and physical size (its f32 bits: fractional sizes are faces of their own).
     pub fonts: HashMap<(String, u32), i32>,
+    /// Zero-allocation lookup by `&str` file path -> `(physical_bits, handle)` pairs, plus a 1-slot hot run cache.
+    fonts_by_file: HashMap<String, Vec<(u32, i32)>>,
+    last_font: Option<(String, u32, i32)>,
+    /// Per-frame cache of `font_texture_is_color` so drawing thousands of glyphs from 1–2 atlas pages avoids FFI locks.
+    color_textures: HashMap<u32, bool>,
     pub glyphs: HashMap<(i32, u32), Option<Glyph>>,
     /// Glyphs at quarter-pixel offsets of their pen (1..3), and whether each face is drawn corrected.
     pub offset_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
@@ -49,6 +54,9 @@ impl<'a> EngineHost<'a> {
             window,
             scale,
             fonts: HashMap::new(),
+            fonts_by_file: HashMap::new(),
+            last_font: None,
+            color_textures: HashMap::new(),
             glyphs: HashMap::new(),
             offset_glyphs: HashMap::new(),
             gray_glyphs: HashMap::new(),
@@ -60,6 +68,25 @@ impl<'a> EngineHost<'a> {
             keep_fonts: false,
             unused_since: HashMap::new(),
             not_loaded: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Starts a new frame: marks raster image textures and resets the per-frame font atlas colour-page cache.
+    pub fn begin_frame(&mut self) {
+        self.images.begin_frame();
+        self.color_textures.clear();
+    }
+
+    /// Updates the device/raster scale, invalidating logical-scaled `Glyph` entries when the scale changes (e.g. moving a
+    /// window between a 2x Retina display and a 1x external monitor, or changing pinch-zoom raster scale).
+    pub fn set_scale(&mut self, scale: f32) {
+        if scale.to_bits() != self.scale.to_bits() {
+            self.scale = scale;
+            self.last_font = None;
+            self.color_textures.clear();
+            self.glyphs.clear();
+            self.offset_glyphs.clear();
+            self.gray_glyphs.clear();
         }
     }
 
@@ -77,9 +104,26 @@ impl<'a> EngineHost<'a> {
         // Exactly the size times the scale, as the C# host's UIFontCache.Get(path, float): a whole size loads as it
         // always did, a fractional one through font_load_px (the nearest whole size with an engine that lacks it).
         let physical = (size * self.scale).max(1.0);
-        let key = (file.to_owned(), physical.to_bits());
-        if let Some(&h) = self.fonts.get(&key) {
-            return h;
+        let bits = physical.to_bits();
+        if let Some((ref last_file, last_bits, handle)) = self.last_font
+            && last_bits == bits
+            && last_file == file
+        {
+            return handle;
+        }
+        if let Some(sizes) = self.fonts_by_file.get(file)
+            && let Some(&(_, handle)) = sizes.iter().find(|&&(b, _)| b == bits)
+        {
+            match &mut self.last_font {
+                Some((last_file, last_bits, last_h)) => {
+                    last_file.clear();
+                    last_file.push_str(file);
+                    *last_bits = bits;
+                    *last_h = handle;
+                }
+                None => self.last_font = Some((file.to_owned(), bits, handle)),
+            }
+            return handle;
         }
         let (e, window) = (self.e, self.window);
         let handle = load_face(file, |name| {
@@ -101,7 +145,10 @@ impl<'a> EngineHost<'a> {
             // heading's face at 210 px would rasterize 95 glyphs, two atlas pages, for the three letters it draws.
             unsafe { (self.e.font_cache_char_range)(handle, 32, 126, self.window) };
         }
-        self.fonts.insert(key, handle);
+        let owned = file.to_owned();
+        self.fonts.insert((owned.clone(), bits), handle);
+        self.fonts_by_file.entry(owned.clone()).or_default().push((bits, handle));
+        self.last_font = Some((owned, bits, handle));
         handle
     }
 
@@ -164,6 +211,52 @@ impl<'a> EngineHost<'a> {
         });
         self.gray_glyphs.insert((font, codepoint, quarter), g);
         g
+    }
+
+    fn glyph_of_font(&mut self, font: i32, codepoint: u32) -> Option<Glyph> {
+        if font < 0 {
+            return None;
+        }
+        if let Some(g) = self.glyphs.get(&(font, codepoint)) {
+            return *g;
+        }
+        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
+        let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
+        // SAFETY: the out pointers are valid.
+        let status = unsafe {
+            (self.e.font_get_glyph_info_uv)(
+                font, codepoint, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1,
+            )
+        };
+        let s = self.scale;
+        // Logical pixels, exactly: the glyph is rasterized at the device's scale, so its bitmap and its bearings are
+        // whole device pixels (rounding them to logical pixels moved and stretched each glyph by up to a device pixel at
+        // 2x: uneven letter spacing). At scale 1 they are whole logical pixels, as before.
+        let g = (status == 0).then(|| Glyph {
+            texture: tex,
+            width: w as f32 / s,
+            height: h as f32 / s,
+            bearing_x: bx as f32 / s,
+            bearing_y: by as f32 / s,
+            uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
+        });
+        self.glyphs.insert((font, codepoint), g);
+        g
+    }
+
+    fn place_glyph_of(&mut self, font: i32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
+        let quarter_pens = self.scale == 1.0 && font >= 0 && self.is_corrected(font);
+        if !quarter_pens {
+            let g = self.glyph_of_font(font, codepoint)?;
+            return Some((g, self.snap(pen_x + g.bearing_x)));
+        }
+        // Skia's rounding, as the C# host's CachedFont.PlaceGlyph: the pen plus an eighth, its quarter picking one of
+        // four rasterisations of the glyph.
+        let shifted = pen_x + 0.125;
+        let whole = shifted.floor();
+        let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3);
+        let g = if quarter == 0 { self.glyph_of_font(font, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }?;
+        Some((g, whole + g.bearing_x))
     }
 
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> u32 {
@@ -297,6 +390,12 @@ impl Host for EngineHost<'_> {
             self.unused_since.remove(key);
         }
         for key in gone {
+            if let Some(sizes) = self.fonts_by_file.get_mut(&key.0) {
+                sizes.retain(|&(b, _)| b != key.1);
+                if sizes.is_empty() {
+                    self.fonts_by_file.remove(&key.0);
+                }
+            }
             if let Some(handle) = self.fonts.remove(&key)
                 && handle >= 0
             {
@@ -305,6 +404,8 @@ impl Host for EngineHost<'_> {
                 self.corrected.remove(&handle);
             }
         }
+        self.last_font = None;
+        self.color_textures.clear();
         // The glyphs of the faces given back (a handle may be given again to another face).
         let live: std::collections::HashSet<i32> = self.fonts.values().copied().collect();
         self.glyphs.retain(|(font, _), _| live.contains(font));
@@ -318,18 +419,7 @@ impl Host for EngineHost<'_> {
 
     fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
         let font = self.font(font_file, size);
-        let quarter_pens = self.scale == 1.0 && font >= 0 && self.is_corrected(font);
-        if !quarter_pens {
-            let g = self.glyph(font_file, size, codepoint)?;
-            return Some((g, self.snap(pen_x + g.bearing_x)));
-        }
-        // Skia's rounding, as the C# host's CachedFont.PlaceGlyph: the pen plus an eighth, its quarter picking one of
-        // four rasterisations of the glyph.
-        let shifted = pen_x + 0.125;
-        let whole = shifted.floor();
-        let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3);
-        let g = if quarter == 0 { self.glyph(font_file, size, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }?;
-        Some((g, whole + g.bearing_x))
+        self.place_glyph_of(font, codepoint, pen_x)
     }
 
     fn round_shapes(&self) -> bool {
@@ -360,9 +450,9 @@ impl Host for EngineHost<'_> {
     fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, grayscale: bool) -> Option<(Glyph, f32)> {
         // In grayscale inside a filtered layer, as Edge draws it (the C# host's CachedFont.PlaceGlyph(c, pen, grayscale));
         // a face not drawn corrected is grayscale already, and an engine without glyph variants gives the glyph itself.
-        let font = if grayscale { self.font(font_file, size) } else { -1 };
-        if font < 0 || !self.is_corrected(font) || self.e.optional.font_get_glyph_info_variant.is_none() {
-            return self.place_glyph(font_file, size, codepoint, pen_x);
+        let font = self.font(font_file, size);
+        if !grayscale || font < 0 || !self.is_corrected(font) || self.e.optional.font_get_glyph_info_variant.is_none() {
+            return self.place_glyph_of(font, codepoint, pen_x);
         }
         let quarter_pens = self.scale == 1.0;
         let (mut pixel, mut offset) = (0f32, 0i32);
@@ -381,42 +471,22 @@ impl Host for EngineHost<'_> {
     }
 
     fn texture_is_color(&mut self, texture: u32) -> bool {
-        // Asked of the engine each time (a lock and a lookup): a coverage page given back may lend its texture to a colour
-        // page later, which a cache would miss.
+        if texture == 0 {
+            return false;
+        }
+        if let Some(&known) = self.color_textures.get(&texture) {
+            return known;
+        }
+        // Cleared at `begin_frame` and whenever `fonts_in_use` unloads faces so recycled atlas textures are re-queried.
         // SAFETY: any texture name may be asked.
-        texture != 0 && self.e.optional.font_texture_is_color.is_some_and(|f| unsafe { f(texture) } == 1)
+        let color = self.e.optional.font_texture_is_color.is_some_and(|f| unsafe { f(texture) } == 1);
+        self.color_textures.insert(texture, color);
+        color
     }
 
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
         let font = self.font(font_file, size);
-        if font < 0 {
-            return None;
-        }
-        if let Some(g) = self.glyphs.get(&(font, codepoint)) {
-            return *g;
-        }
-        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
-        let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
-        // SAFETY: the out pointers are valid.
-        let status = unsafe {
-            (self.e.font_get_glyph_info_uv)(
-                font, codepoint, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1,
-            )
-        };
-        let s = self.scale;
-        // Logical pixels, exactly: the glyph is rasterized at the device's scale, so its bitmap and its bearings are
-        // whole device pixels (rounding them to logical pixels moved and stretched each glyph by up to a device pixel at
-        // 2x: uneven letter spacing). At scale 1 they are whole logical pixels, as before.
-        let g = (status == 0).then(|| Glyph {
-            texture: tex,
-            width: w as f32 / s,
-            height: h as f32 / s,
-            bearing_x: bx as f32 / s,
-            bearing_y: by as f32 / s,
-            uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
-        });
-        self.glyphs.insert((font, codepoint), g);
-        g
+        self.glyph_of_font(font, codepoint)
     }
 
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {

@@ -573,6 +573,12 @@ fn parse() -> Result<Args, String> {
                 let g = lilyframe_host::grants::Grants::parse_option(&value(&mut i)?)?;
                 a.grant.merge(&g);
             }
+            "--plugin" => {
+                let spec = value(&mut i)?;
+                let (name, path) = spec.split_once('=').ok_or("--plugin <name>=<library>")?;
+                lilyframe_host::plugins::load(name.trim(), std::path::Path::new(path.trim()))?;
+                a.grant.plugin = true;
+            }
             // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
             "--allow-clipboard-read" => a.grant.clipboard_read = true,
             "--project" => a.project = Some(value(&mut i)?),
@@ -837,7 +843,9 @@ fn main() {
             eprintln!("froglight: another FrogLight is starting for {bundle}: not kept");
         }
     }
-    if let Err(e) = run(args, &bundle) {
+    let res = run(args, &bundle);
+    lilyframe_host::plugins::shutdown_all();
+    if let Err(e) = res {
         eprintln!("froglight: {e}");
         std::process::exit(1);
     }
@@ -1459,7 +1467,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 } * z;
                 // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
                 // fingers lifted; stretched while they move).
-                host.scale = scale * view.pinch_raster_scale();
+                host.set_scale(scale * view.pinch_raster_scale());
                 let bounds = match viewport {
                     Some((w, h)) => Rect::new(0.0, 0.0, w / z, h / z),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
@@ -1516,8 +1524,18 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 {
                     let _ = snapshot::save(l, &p);
                 }
-                renderer.release();
+                view.trim_idle(&mut host);
+                if let Some(s) = scripts.as_mut() {
+                    s.trim_idle();
+                }
+                if let Some(w) = world.as_mut() {
+                    w.trim();
+                }
+                renderer.release(e);
                 list = DrawList::new();
+                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                    unsafe { trim_ws() };
+                }
                 sys::trim();
                 println!("froglight: window hidden, the page kept (--resident)");
             }
@@ -1555,7 +1573,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             println!("froglight: start-up snapshot shown until {:.2} s (input)", started.elapsed().as_secs_f64());
             splash = None;
         }
-        for (index, &ev) in events.iter().enumerate() {
+        let mut index = 0;
+        while index < events.len() {
+            let ev = events[index];
             if moved && !matches!(ev, Event::Move(..)) {
                 moved = false;
                 script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods));
@@ -1577,6 +1597,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 Event::Char(cp) => {
                     // (After a key the page cancelled: nothing typed.)
                     if std::mem::take(&mut swallow_char) {
+                        index += 1;
                         continue;
                     }
                     if !script_input(&mut world, &mut scripts, &mut view, Input::Text(cp)) {
@@ -1584,15 +1605,27 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     }
                 }
                 Event::Button(button, action, mods) => {
+                    if std::mem::take(&mut moved) {
+                        if script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods)) {
+                            view.cancel_selection_drag();
+                        }
+                        view.pointer(
+                            &mut host,
+                            Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                        );
+                    }
                     held_mods = mods;
                     // Over the start-up snapshot: a press would land on the page being built under it, unseen.
                     if splash.is_some() {
+                        index += 1;
                         continue;
                     }
                     let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
                     let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, pointer, button as u32, mods));
                     // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
-                    if !(cancelled && kind == PointerKind::Down) {
+                    if cancelled && kind == PointerKind::Down {
+                        view.cancel_selection_drag();
+                    } else {
                         view.pointer(
                             &mut host,
                             Pointer {
@@ -1609,22 +1642,25 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 Event::Move(x, y) => {
                     pointer = (x as f32, y as f32);
                     moved = true;
-                    view.pointer(
-                        &mut host,
-                        Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
-                    );
                 }
-                Event::Scroll(dx, dy) => {
+                Event::Scroll(mut dx, mut dy) => {
+                    while let Some(&Event::Scroll(nx, ny)) = events.get(index + 1) {
+                        dx += nx;
+                        dy += ny;
+                        index += 1;
+                    }
                     // A wheel the page cancelled (VS Code scrolls its lists and editors itself) does not scroll the
                     // view, sideways (a tilting wheel, Shift and the wheel on a Mac) or down.
                     let delta = (-dx * WHEEL_PIXELS, -dy * WHEEL_PIXELS);
                     if delta != (0.0, 0.0) && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, delta, held_mods)) {
+                        index += 1;
                         continue;
                     }
                     if dx != 0.0 {
                         view.wheel_sideways(-dx as f32);
                     }
                     if dy == 0.0 {
+                        index += 1;
                         continue;
                     }
                     {
@@ -1641,7 +1677,33 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         );
                     }
                 }
-                Event::Precise(dx, dy, phase, momentum) => {
+                Event::Precise(mut dx, mut dy, phase, momentum) => {
+                    // Coalesce consecutive mid-gesture trackpad deltas so a 120–240 Hz burst runs JS/layout once per frame.
+                    let coalesceable = (phase == lilyframe_host::scroll_phase::CHANGED && momentum == lilyframe_host::scroll_phase::NONE)
+                        || (phase == lilyframe_host::scroll_phase::NONE && momentum == lilyframe_host::scroll_phase::CHANGED);
+                    if coalesceable {
+                        while index + 1 < events.len() {
+                            match events[index + 1] {
+                                Event::Precise(nx, ny, np, nm) if np == phase && nm == momentum => {
+                                    dx += nx;
+                                    dy += ny;
+                                    index += 1;
+                                }
+                                Event::Move(mx, my)
+                                    if matches!(events.get(index + 2), Some(&Event::Precise(_, _, np, nm)) if np == phase && nm == momentum) =>
+                                {
+                                    pointer = (mx as f32, my as f32);
+                                    moved = true;
+                                    view.pointer(
+                                        &mut host,
+                                        Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                                    );
+                                    index += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
                     // A trackpad's scroll is the page's wheel event too, in pixels as a browser gives it (deltaMode 0,
                     // positive down): the view alone was told, so an application that scrolls itself (VS Code's editors
                     // and lists, any page with a wheel handler) never moved under a trackpad, while the wheel's notches
@@ -1652,13 +1714,23 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     let (right, down) = if cancelled { (0.0, 0.0) } else { (dx, dy) };
                     view.precise_scroll(&mut host, pointer.0, pointer.1, right as f32, down as f32, phase, momentum);
                 }
-                Event::Pinch(magnification, x, y, phase) => {
+                Event::Pinch(mut magnification, mut x, mut y, phase) => {
                     use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
                     let bits = match phase {
                         1 | 2 => BEGAN,
                         5 | 6 => ENDED,
                         _ => CHANGED,
                     };
+                    if bits == CHANGED {
+                        while let Some(&Event::Pinch(nm, nx, ny, np)) = events.get(index + 1) {
+                            if matches!(np, 1 | 2 | 5 | 6) {
+                                break;
+                            }
+                            magnification = (1.0 + magnification) * (1.0 + nm) - 1.0;
+                            (x, y) = (nx, ny);
+                            index += 1;
+                        }
+                    }
                     view.pinch((1.0 + magnification) as f32, x as f32, y as f32, bits);
                 }
                 Event::Leave => {
@@ -1669,9 +1741,16 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 Event::Resize => {}
             }
+            index += 1;
         }
         if moved {
-            script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods));
+            if script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods)) {
+                view.cancel_selection_drag();
+            }
+            view.pointer(
+                &mut host,
+                Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+            );
         }
         if view.cursor != cursor_shown {
             cursor_shown = view.cursor;
@@ -1701,7 +1780,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || scripts.as_ref().is_some_and(|s| s.io_pending());
         // The window hidden (--resident): no frame for its animations or its heartbeat (a caret's blink would spin the
         // loop, nothing presented to wait on), only for what the page's scripts are due to do or were given.
-        let heartbeat = now.duration_since(last_frame) >= heartbeat_every && !hidden_window;
+        // Once trimmed at rest (>= 2 s idle), slow the silent-change poll from 500 ms to 5 s so DrawList is not rebuilt at 2 Hz.
+        let active_heartbeat = if trimmed { Duration::from_secs(5) } else { heartbeat_every };
+        let heartbeat = now.duration_since(last_frame) >= active_heartbeat && !hidden_window;
         let asked = if hidden_window {
             woken || dirty
         } else {
@@ -1726,19 +1807,31 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             skipped += 1;
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
                 trimmed = true;
-                // What the next frame rebuilds anyway: its vertices and its draw list.
-                renderer.release();
+                // What the next frame rebuilds anyway: shadows, script startup sources, V8/QuickJS garbage, VBO/layer targets,
+                // Metal spare drawables/retired resources, and malloc free pages.
+                view.trim_idle(&mut host);
+                if let Some(s) = scripts.as_mut() {
+                    s.trim_idle();
+                }
+                if let Some(w) = world.as_mut() {
+                    w.trim();
+                }
+                renderer.release(e);
                 list = DrawList::new();
+                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                    unsafe { trim_ws() };
+                }
                 sys::trim();
             }
+            let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let wake = match (view.wake_at(), script_wake) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
-            let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));
-            let until = until.min(Duration::from_millis(500).saturating_sub(now.duration_since(last_frame)));
+            let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
+            let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             let waiting = Instant::now();
-            wait_for_input(e, until.as_millis().clamp(1, 500) as u32);
+            wait_for_input(e, until.as_millis().clamp(1, 5000) as u32);
             times.waited += ms_since(waiting, Instant::now());
             continue;
         }
@@ -1762,7 +1855,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 } * zoom;
         // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
         // fingers lifted; stretched while they move).
-        host.scale = scale * view.pinch_raster_scale();
+        host.set_scale(scale * view.pinch_raster_scale());
         let bounds = match viewport {
             Some((w, h)) => Rect::new(0.0, 0.0, w / zoom, h / zoom),
             None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
@@ -2045,7 +2138,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             host.set_frames(frames);
         }
         // The magnification as it is now (a pinch handled since the scale was set above).
-        host.scale = scale * view.pinch_raster_scale();
+        host.set_scale(scale * view.pinch_raster_scale());
         // The snapshot and the page both drawn: neither gives back the other's faces.
         host.keep_fonts = splash.is_some();
         // An app's title bar and the window's: regions, buttons' states, title.
@@ -2057,7 +2150,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let view_started = Instant::now();
         times.scripts += ms_since(frame_started, view_started);
         // (A frame of the host's begins: the raster images' textures drawn in it are kept, N5.)
-        host.images.begin_frame();
+        host.begin_frame();
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
@@ -2092,7 +2185,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 snapshot_done = Some((sp.page.nodes.len(), resized));
             } else {
                 list.clear();
-                host.images.begin_frame();
+                host.begin_frame();
                 let _ = sp.frame(&mut host, &mut list, bounds, scale);
             }
         }

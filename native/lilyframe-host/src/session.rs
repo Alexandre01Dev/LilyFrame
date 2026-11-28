@@ -59,7 +59,11 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             let node = view.node_at(at.0, at.1);
             // Shift turns the wheel sideways, as Chromium does; a gesture that is sideways already keeps its own.
             let delta = if dx == 0.0 && mods & keys::MOD_SHIFT != 0 { (dy, 0.0) } else { (dx, dy) };
-            s.pointer_input(w, view, "wheel", node, at, 0, mods, delta)
+            let taken = s.pointer_input(w, view, "wheel", node, at, 0, mods, delta);
+            if taken && delta != (0.0, 0.0) {
+                view.note_scroll_activity();
+            }
+            taken
         }
         Input::Leave(at, mods) => s.pointer_input(w, view, "leave", None, at, 0, mods, (0.0, 0.0)),
         Input::Key(key, action, mods, typed, keyboard) => {
@@ -257,7 +261,9 @@ impl LiveScripts {
                 self.flush_move(view);
                 let cancelled = self.input(view, Input::Button(p.kind, at, p.button, mods));
                 // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
-                if !(cancelled && p.kind == PointerKind::Down) {
+                if cancelled && p.kind == PointerKind::Down {
+                    view.cancel_selection_drag();
+                } else {
                     view.pointer(host, p);
                 }
             }

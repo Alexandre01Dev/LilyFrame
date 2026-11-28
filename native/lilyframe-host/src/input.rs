@@ -985,6 +985,16 @@ impl View {
                 let again = now.duration_since(self.down_at).as_secs_f64() < 0.5 && distance(p, self.down_point) < 5.0;
                 self.presses = if again { self.presses % 3 + 1 } else { 1 };
                 (self.down_at, self.down_point, self.drag_point, self.held) = (now, p, p, false);
+                let hit = self.deepest_at(local.0, local.1).or(over).unwrap_or(self.page.root());
+                if !self.page.nodes[hit].selectable {
+                    if !e.shift {
+                        self.selection.clear();
+                    }
+                    self.selecting = false;
+                    let f = self.focusable_at(local.0, local.1);
+                    self.doc.focus(&self.page, f, false);
+                    return true;
+                }
                 let at = self.selection_at(p);
                 let place = at.map(|a| a.place);
                 match (self.presses, at) {
@@ -1072,6 +1082,11 @@ impl View {
                 self.selection.select_word(at.place, trailing);
             }
         }
+    }
+
+    /// Stops an in-progress pointer text selection drag (e.g. when a page script cancels `mousemove` during its own drag).
+    pub fn cancel_selection_drag(&mut self) {
+        self.selecting = false;
     }
 
     /// A press at the first point and a drag to the second.
@@ -1226,17 +1241,36 @@ impl View {
         true
     }
 
+    fn out_of_flow_root(&self, start: usize) -> Option<usize> {
+        let mut at = Some(start);
+        while let Some(n) = at {
+            if self.page.nodes[n].style.position() == POSITION_ABSOLUTE || self.page.nodes[n].fixed {
+                return Some(n);
+            }
+            at = self.page.nodes[n].parent;
+        }
+        None
+    }
+
     fn place_after(&self, n: usize) -> Option<SelectionPoint> {
         let mut last = None;
         let mut after = false;
         let end = self.page.subtree_end(n);
-        for m in 0..self.page.nodes.len() {
+        let oof = self.out_of_flow_root(n);
+        let (scan_from, scan_to) = match oof {
+            Some(root) => (root, self.page.subtree_end(root) + 1),
+            None => (0, self.page.nodes.len()),
+        };
+        for m in scan_from..scan_to.min(self.page.nodes.len()) {
             if m == n {
                 after = true;
                 continue;
             }
             let node = &self.page.nodes[m];
             if node.text.is_none() || !node.selectable || self.selection.lines_of(m).is_empty() {
+                continue;
+            }
+            if oof.is_none() && self.out_of_flow_root(m).is_some() {
                 continue;
             }
             if after && !(m > n && m <= end) {

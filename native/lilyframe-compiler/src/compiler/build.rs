@@ -376,6 +376,7 @@ impl Compilation {
             };
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
+            node.selectable = c.selectable;
             node.no_pointer = c.pointer_none || !c.visible;
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);

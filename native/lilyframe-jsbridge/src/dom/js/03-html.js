@@ -220,13 +220,20 @@
       if (value === '') return void this.removeProperty(property);
       priority = String(priority);
       if (priority !== '' && priority.toLowerCase() !== 'important') return;
-      const decls = declarations(this).slice();
-      const k = decls.findIndex((x) => x[0] === name);
-      const entry = [name, normalizeValue(name, value), priority !== ''];
-      if (entry[1] === null) return;
-      if (k >= 0) decls[k] = entry;
-      else decls.push(entry);
-      s.decls = decls;
+      const norm = normalizeValue(name, value);
+      if (norm === null) return;
+      const imp = priority !== '';
+      const decls = declarations(this);
+      let k = -1;
+      for (let i = 0; i < decls.length; i++) {
+        if (decls[i][0] === name) { k = i; break; }
+      }
+      if (k >= 0) {
+        if (decls[k][1] === norm && decls[k][2] === imp) return;
+        decls[k] = [name, norm, imp];
+      } else {
+        decls.push([name, norm, imp]);
+      }
       writeStyle(this);
     }
     removeProperty(property) {
@@ -253,7 +260,13 @@
     'animation-iteration-count', 'tab-size', 'scale', 'line-clamp', '-webkit-line-clamp', 'grid-row', 'grid-column', 'grid-row-start',
     'grid-row-end', 'grid-column-start', 'grid-column-end', 'grid-area', 'math-depth', 'shape-image-threshold', 'aspect-ratio']);
   function normalizeValue(name, value) {
-    if (name.startsWith('--')) return value;
+    if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return value;
+    const len = value.length;
+    if (len > 0) {
+      const last = value.charCodeAt(len - 1);
+      // Bare numeric literals must end in '.' (46) or '0'..'9' (48..57); values like '440px', '100%', 'none' skip regex.
+      if (last !== 46 && (last < 48 || last > 57)) return value;
+    }
     if (/^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(value)) {
       if (UNITLESS.has(name)) return String(Number(value));
       return Number(value) === 0 ? '0px' : null;
@@ -302,7 +315,8 @@
   function declarations(decl) {
     const s = styleState.get(decl);
     if (s.computed) return s.computed();
-    if (s.element) {
+    if (s.element && s.dirty) {
+      s.dirty = false;
       const text = getA(s.element, 'style') ?? '';
       if (text !== s.text) {
         s.text = text;
@@ -316,25 +330,47 @@
     if (!s.element) return;
     const text = serializeDeclarations(s.decls);
     s.text = text;
+    s.dirty = false;
     s.writing = true;
     try { setA(s.element, 'style', text); } finally { s.writing = false; }
   }
   const styles = new Map();
+  {
+    const prevStyleAttr = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      if (ns === null && local === 'style') {
+        const decl = styles.get(e);
+        if (decl) {
+          const st = styleState.get(decl);
+          if (st && !st.writing) st.dirty = true;
+        }
+      }
+      prevStyleAttr(e, local, ns, old, value);
+    };
+  }
   function styleOf(id) {
     let decl = styles.get(id);
     if (!decl) {
-      decl = makeDeclaration({ element: id, text: null, decls: [] });
+      decl = makeDeclaration({ element: id, text: null, dirty: true, writing: false, decls: [] });
       styles.set(id, decl);
     }
     return decl;
   }
+  const computedStyles = new Map();
   function computedStyle(id) {
+    let cachedDecl = computedStyles.get(id);
+    if (cachedDecl) return cachedDecl;
     const decl = makeDeclaration({
       readOnly: true,
       computed: () => {
         // What the host's layout resolves (used margins, borders, paddings: the page laid out first, as for the boxes)
         // wins over the element's own style, which says the rest.
         forceLayout();
+        const canCache = layoutCacheOn && shadowIncludingRoot(id) === N.main();
+        if (canCache) {
+          const hit = computedDeclsCache.get(id);
+          if (hit !== undefined) return hit;
+        }
         const answer = hostJson('style', String(N.hostId(id)));
         const own = getA(id, 'style') ? parseDeclarations(getA(id, 'style')) : [];
         if (answer && typeof answer === 'object') {
@@ -368,9 +404,11 @@
           const y = ownValue('overflow-y') ?? both?.[1] ?? both?.[0] ?? laid;
           for (const p of overflow) own.push([p, p === 'overflow-x' ? x : p === 'overflow-y' ? y : x === y ? x : x + ' ' + y, false]);
         }
+        if (canCache) computedDeclsCache.set(id, own);
         return own;
       },
     });
+    computedStyles.set(id, decl);
     return decl;
   }
   const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'dfn', 'em', 'i', 'img', 'kbd', 'label', 'mark', 'q',
@@ -651,6 +689,7 @@
       if (!isFocusable(id)) return;
     }
     if (id === focused) return;
+    invalidateLayoutCache();
     const old = focused;
     if (old) {
       N.setState(old, STATE_FOCUS | STATE_FOCUS_VISIBLE, false);
@@ -831,6 +870,8 @@
   let hostProperty = () => {};
   // A text control's selection (start, end) changed: the host's field shows its caret there.
   let hostSelection = () => {};
+  // A remote or blob <img> whose bytes have arrived in the host's image store: restyled so its picture shows.
+  let hostImageReady = () => {};
   function validityOf(id) {
     void id;
     return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
@@ -1063,7 +1104,92 @@
   // An img element's image (the host draws it; here its events): when its src or srcset is set, or the parser makes
   // it, a load event as a task for a URL, an error event for an empty one; a newer request replaces an older. Images
   // load only in a document with a browsing context (not DOMParser's, a template's or a dropped stream node's).
+  // When `net` is granted (or `src` is a `blob:` URL), remote/blob bytes are fetched and registered in the host's
+  // image cache (`image.put`) before `load` fires so dynamic icons (e.g. Open VSX extension icons) display natively.
   const imageRequests = new Map(); // img id -> its latest request
+  const imageNaturals = new Map(); // img id -> [naturalWidth, naturalHeight]
+  const remoteImageCache = new Map(); // rawSrc -> Promise<[number, number] | null> | [number, number] | null
+  const MAX_REMOTE_IMAGE_BYTES = 8 * 1024 * 1024;
+  const MAX_REMOTE_IMAGE_CACHE = 512;
+  function encodeImageBase64(bytes) {
+    if (nativeBase64) return nativeBase64(bytes);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoaImpl(s);
+  }
+  function putHostImage(rawKey, bytes) {
+    if (!bytes || !bytes.length || bytes.length > MAX_REMOTE_IMAGE_BYTES) return null;
+    const answer = hostCall('image.put', rawKey + '\n' + encodeImageBase64(bytes));
+    if (!answer || answer === '0') return null;
+    try {
+      const sz = JSON.parse(answer);
+      return Array.isArray(sz) && sz.length === 2 ? [sz[0] | 0, sz[1] | 0] : null;
+    } catch {
+      return null;
+    }
+  }
+  function rememberRemoteImage(key, value) {
+    if (!remoteImageCache.has(key) && remoteImageCache.size >= MAX_REMOTE_IMAGE_CACHE) {
+      const oldest = remoteImageCache.keys().next().value;
+      if (oldest !== undefined) remoteImageCache.delete(oldest);
+    }
+    remoteImageCache.set(key, value);
+  }
+  function fetchRemoteImage(rawSrc, href) {
+    const existing = remoteImageCache.get(rawSrc);
+    if (existing !== undefined) return Promise.resolve(existing);
+    const pending = new Promise((resolve) => {
+      let reqId = 0, okStatus = false, aborted = false, loaded = 0;
+      const chunks = [];
+      try {
+        reqId = netRequest(href, 'GET', [['accept', 'image/png,image/svg+xml,image/webp,image/*;q=0.8,*/*;q=0.5']], null, { redirect: 'follow' }, {
+          head(ev) {
+            okStatus = !ev.opaque && ev.status >= 200 && ev.status < 300;
+            if (!okStatus) { aborted = true; netAbort(reqId); remoteImageCache.set(rawSrc, null); resolve(null); }
+          },
+          data(ev, chunk) {
+            if (aborted || !okStatus || !chunk) return;
+            if (loaded + chunk.length > MAX_REMOTE_IMAGE_BYTES) {
+              aborted = true;
+              chunks.length = 0;
+              netAbort(reqId);
+              remoteImageCache.set(rawSrc, null);
+              resolve(null);
+              return;
+            }
+            chunks.push(chunk);
+            loaded += chunk.length;
+          },
+          end() {
+            if (aborted) return;
+            if (!okStatus || loaded === 0) { remoteImageCache.set(rawSrc, null); resolve(null); return; }
+            const out = chunks.length === 1 ? chunks[0] : (() => {
+              const b = new Uint8Array(loaded);
+              let at = 0;
+              for (const c of chunks) { b.set(c, at); at += c.length; }
+              return b;
+            })();
+            chunks.length = 0;
+            const sz = putHostImage(rawSrc, out);
+            remoteImageCache.set(rawSrc, sz);
+            resolve(sz);
+          },
+          error() {
+            if (aborted) return;
+            aborted = true;
+            chunks.length = 0;
+            remoteImageCache.delete(rawSrc);
+            resolve(null);
+          },
+        });
+      } catch {
+        remoteImageCache.delete(rawSrc);
+        resolve(null);
+      }
+    });
+    rememberRemoteImage(rawSrc, pending);
+    return pending;
+  }
   function imageExists(src, doc) {
     let url;
     try { url = new URL(src, documentBaseURL(doc)); } catch { return false; }
@@ -1079,9 +1205,42 @@
     if (doc !== N.main() && !isFrameDocument(doc)) return;
     const src = N.getAttr(id, 'src');
     const srcset = N.getAttr(id, 'srcset');
+    imageNaturals.delete(id);
     if (src === null && srcset === null) return;
     const n = (imageRequests.get(id) || 0) + 1;
     imageRequests.set(id, n);
+    if (doc === N.main() && (srcset === null || srcset.trim() === '') && src !== null && src.trim() !== '') {
+      const rawSrc = src.trim();
+      let parsed = null;
+      try { parsed = new URL(rawSrc, documentBaseURL(doc)); } catch { parsed = null; }
+      if (parsed && parsed.protocol === 'blob:' && blobURLs.has(parsed.href)) {
+        const href = parsed.href;
+        queueTask(() => {
+          if (imageRequests.get(id) !== n) return;
+          imageRequests.delete(id);
+          const blob = blobURLs.get(href);
+          const rec = blob && blobData.get(blob);
+          const sz = rec ? putHostImage(rawSrc, rec.bytes) : null;
+          if (sz) { imageNaturals.set(id, sz); hostImageReady(id); }
+          fireEvent(wrap(id), new Event(sz || rec ? 'load' : 'error'));
+        });
+        return;
+      }
+      if (parsed && netRoute(parsed.href)) {
+        fetchRemoteImage(rawSrc, parsed.href).then((sz) => {
+          queueTask(() => {
+            if (imageRequests.get(id) !== n) return;
+            imageRequests.delete(id);
+            if (sz) {
+              imageNaturals.set(id, sz);
+              hostImageReady(id);
+            }
+            fireEvent(wrap(id), new Event(sz ? 'load' : 'error'));
+          });
+        });
+        return;
+      }
+    }
     queueTask(() => {
       if (imageRequests.get(id) !== n) return;
       imageRequests.delete(id);
@@ -1108,8 +1267,8 @@
       enumerable: true, configurable: true,
     });
     Object.defineProperties(c.prototype, {
-      naturalWidth: { get() { return 0; }, configurable: true },
-      naturalHeight: { get() { return 0; }, configurable: true },
+      naturalWidth: { get() { return imageNaturals.get(this[ID])?.[0] ?? 0; }, configurable: true },
+      naturalHeight: { get() { return imageNaturals.get(this[ID])?.[1] ?? 0; }, configurable: true },
       complete: { get() { return !imageRequests.has(this[ID]); }, configurable: true },
       currentSrc: { get() { return this.src; }, configurable: true },
       x: { get() { return Math.round(boxOf(this[ID]).x); }, configurable: true },

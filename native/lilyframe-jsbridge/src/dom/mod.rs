@@ -587,7 +587,13 @@ impl Dom {
         let name = if self.html_in_html(id) { name.to_ascii_lowercase() } else { name.to_string() };
         let existing = self.attrs(id).iter().position(|a| self.qualified(a) == name);
         match existing {
-            Some(i) => self.attrs_mut(id)[i].value = value.to_string(),
+            Some(i) => {
+                if self.attrs(id)[i].value == value {
+                    return;
+                }
+                self.attrs_mut(id)[i].value.clear();
+                self.attrs_mut(id)[i].value.push_str(value);
+            }
             None => {
                 let local = self.atoms.intern(&name);
                 self.attrs_mut(id).push(Attr { ns: NS_NONE, uri: 0, prefix: 0, local, value: value.to_string() });
@@ -604,7 +610,13 @@ impl Dom {
         let (local_atom, prefix_atom) = (self.atoms.intern(local), self.atoms.intern(prefix));
         let existing = self.attrs(id).iter().position(|a| a.ns == ns && a.uri == uri && a.local == local_atom);
         match existing {
-            Some(i) => self.attrs_mut(id)[i].value = value.to_string(),
+            Some(i) => {
+                if self.attrs(id)[i].prefix == prefix_atom && self.attrs(id)[i].value == value {
+                    return;
+                }
+                self.attrs_mut(id)[i].value.clear();
+                self.attrs_mut(id)[i].value.push_str(value);
+            }
             None => self.attrs_mut(id).push(Attr { ns, uri, prefix: prefix_atom, local: local_atom, value: value.to_string() }),
         }
         let qualified = if prefix.is_empty() { local.to_string() } else { format!("{prefix}:{local}") };
@@ -740,6 +752,7 @@ impl Dom {
                     t
                 };
                 self.record_pause -= 1;
+                self.version += 1;
                 self.changed_text(id, created, text);
                 created
             }
@@ -855,6 +868,7 @@ impl Dom {
     /// `host` gets its shadow root: what the host saw of its own children is no longer shown (the root's are, as they
     /// come).
     pub fn attach_shadow(&mut self, host: Id, root: Id) {
+        self.version += 1;
         if self.in_main(host) && self.record_pause == 0 && !self.muted && self.kind(host) == ELEMENT {
             let shown: Vec<Id> = self.children(host).filter(|&c| matches!(self.kind(c), ELEMENT | TEXT | CDATA)).collect();
             let p = self.host_id(host);

@@ -333,6 +333,7 @@
     return false;
   }
   function layoutChanged() {
+    invalidateLayoutCache();
     if (layoutWatched()) queueRenderingStep();
   }
   // The layout as one frame's observations read it, each element's once (targets share their ancestors): the host's

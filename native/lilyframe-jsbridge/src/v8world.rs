@@ -692,6 +692,49 @@ fn binary_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     }
 }
 
+fn base64_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(0)) else {
+        let m = utf8(scope, b"__lily_base64: not a typed array");
+        let e = v8::Exception::type_error(scope, m);
+        scope.throw_exception(e);
+        return;
+    };
+    let len = view.byte_length();
+    if len == 0 {
+        if let Some(s) = v8::String::new_from_one_byte(scope, b"", v8::NewStringType::Normal) {
+            rv.set(s.into());
+        }
+        return;
+    }
+    let mut bytes = vec![0u8; len];
+    view.copy_contents(&mut bytes);
+    let mut out = vec![0u8; len.div_ceil(3) * 4];
+    let main = len - (len % 3);
+    let (mut i, mut o) = (0usize, 0usize);
+    while i < main {
+        let v = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
+        out[o] = B64[((v >> 18) & 63) as usize];
+        out[o + 1] = B64[((v >> 12) & 63) as usize];
+        out[o + 2] = B64[((v >> 6) & 63) as usize];
+        out[o + 3] = B64[(v & 63) as usize];
+        i += 3;
+        o += 4;
+    }
+    if main < len {
+        let a = bytes[main] as u32;
+        let b = if main + 1 < len { bytes[main + 1] as u32 } else { 0 };
+        let v = (a << 16) | (b << 8);
+        out[o] = B64[((v >> 18) & 63) as usize];
+        out[o + 1] = B64[((v >> 12) & 63) as usize];
+        out[o + 2] = if main + 1 < len { B64[((v >> 6) & 63) as usize] } else { b'=' };
+        out[o + 3] = b'=';
+    }
+    if let Some(s) = v8::String::new_from_one_byte(scope, &out, v8::NewStringType::Normal) {
+        rv.set(s.into());
+    }
+}
+
 fn eval_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     if args.length() < 1 {
         throw_error(scope, "__lily_eval(code, filename, module): no code");
@@ -756,7 +799,7 @@ fn install_globals(scope: &mut v8::PinScope, worker: bool) {
     let global = scope.get_current_context().global(scope);
     put_functions!(scope, global, "__lily_host" => host_call, "__lily_eval" => eval_call, "__lily_microtasks" => microtasks_call,
         "__lily_entries" => entries_call,
-        "__lily_bytes" => bytes_call, "__lily_binary" => binary_call);
+        "__lily_bytes" => bytes_call, "__lily_binary" => binary_call, "__lily_base64" => base64_call);
     if !worker {
         put_functions!(scope, global, "__lily_new_realm" => new_realm_call);
     }
@@ -2276,6 +2319,27 @@ pub unsafe fn lilyjs_free(js: *mut Lfjs) {
 
 pub unsafe fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
     unsafe { (*(js as *mut World)).budget = milliseconds };
+}
+
+pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
+    if js.is_null() {
+        return;
+    }
+    let w = unsafe { &mut *(js as *mut World) };
+    if w.dead || w.depth > 0 {
+        return;
+    }
+    {
+        let isolate = isolate_of(w);
+        if let Some(platform) = PLATFORM.get() {
+            while v8::Platform::pump_message_loop(platform, isolate, false) {}
+        }
+        isolate.low_memory_notification();
+        if let Some(platform) = PLATFORM.get() {
+            while v8::Platform::pump_message_loop(platform, isolate, false) {}
+        }
+    }
+    w.locker = None;
 }
 
 /// Runs `f` in the world's main context under a TryCatch, as an entry point from the host.

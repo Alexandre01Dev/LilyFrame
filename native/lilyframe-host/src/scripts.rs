@@ -91,6 +91,8 @@ pub trait JsWorld {
     }
     /// `lfjs_set_budget`: how long a call may run, in milliseconds (a world that cannot say ignores it).
     fn set_budget(&mut self, _ms: u32) {}
+    /// `lfjs_trim`: hints the JS engine to compact its heap when idle.
+    fn trim(&mut self) {}
 }
 
 /// The page's DOM as the bundle carries it (`DOMS`).
@@ -453,8 +455,41 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             crate::pty::operate(op, arg)
         }
+        // Native host plugins (`--plugin <name>=<library>`, `lilyframe.plugins`): requires `plugin` and main page realm.
+        op if op.starts_with("plugin.") => {
+            if !data.grants.plugin || !page {
+                return None;
+            }
+            crate::plugins::operate(op, arg)
+        }
+        "image.put" => {
+            if !page {
+                return None;
+            }
+            let (url, b64) = arg.split_once('\n')?;
+            let bytes = crate::files::base64_decode(b64)?;
+            let Some((w, h)) = crate::images::put_web_image(url, bytes) else {
+                return Some("0".into());
+            };
+            view.wake_now();
+            Some(format!("[{w},{h}]"))
+        }
+        "resource.exists" => {
+            let root = data.site_root.as_deref()?;
+            let found = crate::files::within_site_granted(root, arg, &granted_fs)
+                .map(|p| std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&p)))
+                .or_else(|| (!granted_fs.is_empty()).then(|| crate::files::in_scope(&granted_fs, arg, true).ok()).flatten());
+            let exists = found.is_some_and(|p| p.is_file());
+            Some(if exists { "1".into() } else { "0".into() })
+        }
         "canvas" => {
+            if !page {
+                return None;
+            }
             // A canvas drawn into: its element's id, its bitmap's width and height, its RGBA pixels in base64.
+            // Kept in `view.canvases` even before its DOM node is laid out (`display: none`, or created in this turn
+            // before `__lily_mutations` applies): `remap_canvases` binds `canvas_at` as soon as its box appears, and
+            // returning `"1"` keeps `09-host.js` from disabling `canvasesShown`.
             let mut parts = arg.splitn(4, ' ');
             let id = parts.next()?.parse::<i32>().ok()?;
             let (w, h) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
@@ -462,7 +497,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if rgba.len() != w as usize * h as usize * 4 {
                 return Some("0".into());
             }
-            let node = *data.element_node.get(&id)?;
+            let node = data.element_node.get(&id).copied();
             view.set_canvas(id, node, w, h, rgba);
             Some("1".into())
         }
@@ -762,6 +797,20 @@ impl Scripts {
             }
             walk(&tree, None, &mut text_parent, &mut styles);
         }
+        let initial_fs: Vec<std::path::PathBuf> = grants.fs.iter().flatten().chain(grants.fs_read.iter()).cloned().collect();
+        crate::images::set_granted_image_roots(&initial_fs);
+        if grants.plugin {
+            let write = grants.fs.clone().unwrap_or_default();
+            let code: Vec<std::path::PathBuf> = live
+                .as_ref()
+                .map(|l| {
+                    let p = lilyframe_compiler::site::os_path(l.root()).into_owned();
+                    std::fs::canonicalize(&p).unwrap_or_else(|_| std::path::PathBuf::from(p))
+                })
+                .into_iter()
+                .collect();
+            crate::plugins::init_world(live.as_ref().map(|l| l.root()), &initial_fs, &write, &code);
+        }
         let element_node: HashMap<i32, usize> = dom.map.iter().map(|&(e, n)| (e, n as usize)).collect();
         let node_element = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
         let mut scripts = Scripts {
@@ -826,6 +875,7 @@ impl Scripts {
     }
 
     fn call(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
+        self.sync_view_rebase(view);
         let started = std::time::Instant::now();
         let me = self as *mut Scripts;
         HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
@@ -885,6 +935,9 @@ impl Scripts {
         if let Some(events) = crate::pty::take_events() {
             self.call(world, view, "__lily_pty", &events);
         }
+        if let Some(events) = crate::plugins::take_events() {
+            self.call(world, view, "__lily_plugin", &events);
+        }
         self.report_scroll(world, view);
         self.report_layout(world, view);
         let now = self.clock(view);
@@ -908,6 +961,7 @@ impl Scripts {
     /// `--scroll` position; the boxes), given to it in one call (`__lily_scrolled`): scrollY and scrollTop follow, and
     /// one scroll event goes out at its next frame (whose turn this frame or the next one is).
     fn report_scroll(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        self.sync_view_rebase(view);
         let mut moved = Vec::new();
         {
             let mut data = self.data.borrow_mut();
@@ -943,7 +997,7 @@ impl Scripts {
 
     /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
     pub fn io_pending(&self) -> bool {
-        crate::pty::pending() || worker_news() != self.seen_news.get()
+        crate::pty::pending() || crate::plugins::pending() || worker_news() != self.seen_news.get()
     }
 
     /// The window resized while the user drags its border (the system's resize loop, where the host's own loop does not
@@ -997,6 +1051,7 @@ impl Scripts {
         y: f32,
         button: u32,
     ) -> bool {
+        self.sync_view_rebase(view);
         let target = {
             let data = self.data.borrow();
             node.and_then(|n| element_of(&view.page, &data.node_element, n))
@@ -1025,6 +1080,7 @@ impl Scripts {
     /// the page (VS Code removes what it faded out at its transitionend) and move the nodes the next events name: a node
     /// 1366 of a page cut down to 894 brought FrogLight down.
     pub fn css_events(&mut self, world: &mut dyn JsWorld, view: &mut View, events: &[crate::motion::CssEvent]) {
+        self.sync_view_rebase(view);
         let targets: Vec<Option<i32>> = {
             let data = self.data.borrow();
             events.iter().map(|e| element_of(&view.page, &data.node_element, e.target)).collect()
@@ -1050,6 +1106,7 @@ impl Scripts {
     /// The user changed a control's value in the view (a date input's field): its value set as by the user, then an input
     /// and a change event, as Chromium sends them (the C# host's `LilyFrameScripts.FormInput`).
     pub fn form_input(&mut self, world: &mut dyn JsWorld, view: &mut View, node: usize, value: &str) {
+        self.sync_view_rebase(view);
         let target = {
             let data = self.data.borrow();
             element_of(&view.page, &data.node_element, node)
@@ -1135,6 +1192,7 @@ impl Scripts {
         mods: i32,
         delta: (f64, f64),
     ) -> bool {
+        self.sync_view_rebase(view);
         let target = {
             let data = self.data.borrow();
             node.and_then(|n| element_of(&view.page, &data.node_element, n))
@@ -1228,7 +1286,9 @@ impl Scripts {
             }
         }
         let Some(before) = view.page.nodes[leaf].text.clone() else { return false };
-        if !simple(&before) || !simple(after) || !before.chars().any(|c| c.to_uppercase().ne(c.to_lowercase())) {
+        let cased = |s: &str| s.chars().any(|c| c.to_uppercase().ne(c.to_lowercase()));
+        let plain_digits = !cased(after) && before.bytes().any(|b| b.is_ascii_graphic());
+        if !simple(&before) || !simple(after) || (!cased(&before) && !plain_digits) {
             return false;
         }
         // As the compiler's text leaf takes it: its Arabic letters in their joined forms.
@@ -1243,11 +1303,13 @@ impl Scripts {
 
     /// A page compiled in the process compiled again, for the window as it is now, and shown in place of the old.
     fn recompile(&mut self, view: &mut View) {
+        self.sync_view_rebase(view);
         let Some(live) = self.live.as_mut() else { return };
         let compiled = crate::live::recompile_into(live, view, &self.data.borrow().node_element);
         match compiled {
             Ok(dom) => {
                 self.compiles += 1;
+                view.pending_element_places = None;
                 if let Some(dom) = dom {
                     self.bind(&dom);
                 }
@@ -1269,7 +1331,7 @@ impl Scripts {
         let Some(live) = self.live.as_ref() else { return false };
         let started = Instant::now();
         let Some(states) = view.page.live_mut() else { return false };
-        let change = match states.restructure(live.dom(), &touched, changes) {
+        let outcome = match states.restructure_dom(live.dom(), &touched, changes) {
             Ok(c) => c,
             Err(why) => {
                 self.structures_compiled += 1;
@@ -1280,32 +1342,67 @@ impl Scripts {
             }
         };
         let compiled = started.elapsed().as_secs_f64() * 1000.0;
-        if let Err(e) = view.rebase(&change) {
-            self.structures_compiled += 1;
-            eprintln!("scripts: the page's changes could not be shown in place ({e}): compiled again");
-            return false;
+        match outcome {
+            crate::live::DomRestructured::InPlace(records) => {
+                let count = records.len();
+                let changed = view.page.patch_records(records);
+                view.restyled(changed);
+                self.structures_in_place += 1;
+                if crate::trace::enabled() {
+                    eprintln!(
+                        "trace: {} patched in place in {:.1} ms (compiled {:.1}): {} records ({:.1} MB)",
+                        batch_kinds(list),
+                        started.elapsed().as_secs_f64() * 1000.0,
+                        compiled,
+                        count,
+                        crate::trace::private_mb()
+                    );
+                }
+                true
+            }
+            crate::live::DomRestructured::Tree(change) => {
+                if let Err(e) = view.rebase(&change) {
+                    self.structures_compiled += 1;
+                    eprintln!("scripts: the page's changes could not be shown in place ({e}): compiled again");
+                    return false;
+                }
+                self.sync_view_rebase(view);
+                self.structures_in_place += 1;
+                if crate::trace::enabled() {
+                    let added = change.was.iter().filter(|w| w.is_none()).count();
+                    eprintln!(
+                        "trace: {} in place in {:.1} ms (compiled {:.1}): {} nodes, {} new, {} sent again ({:.1} MB)",
+                        batch_kinds(list),
+                        started.elapsed().as_secs_f64() * 1000.0,
+                        compiled,
+                        change.was.len(),
+                        added,
+                        change.records.len() - added,
+                        crate::trace::private_mb()
+                    );
+                }
+                true
+            }
         }
-        // The elements' nodes now, for the scripts' questions (a box, the focus).
+    }
+
+    /// Synchronizes `element_node`, `node_element` and `canvas_at` whenever `View::rebase` renumbered `view.page.nodes`
+    /// (whether from `Scripts::restructure` or from a `:hover` / `@media` / theme `View::restructured()`).
+    fn sync_view_rebase(&self, view: &mut View) {
+        let Some(places) = view.pending_element_places.take() else { return };
+        let Some(live) = self.live.as_ref() else { return };
         let mut data = self.data.borrow_mut();
-        data.element_node = change.element_places.iter().filter_map(|&(e, n)| live.js_id(e).map(|id| (id, n))).collect();
-        data.node_element = data.element_node.iter().map(|(&e, &n)| (n, e)).collect();
+        let HostData {
+            ref mut element_node,
+            ref mut node_element,
+            ..
+        } = *data;
+        element_node.clear();
+        element_node.extend(places.iter().filter_map(|&(e, n)| live.js_id(e).map(|id| (id, n))));
+        node_element.clear();
+        node_element.extend(element_node.iter().map(|(&e, &n)| (n, e)));
         drop(data);
         self.remap_canvases(view);
-        self.structures_in_place += 1;
-        if crate::trace::enabled() {
-            let added = change.was.iter().filter(|w| w.is_none()).count();
-            eprintln!(
-                "trace: {} in place in {:.1} ms (compiled {:.1}): {} nodes, {} new, {} sent again ({:.1} MB)",
-                batch_kinds(list),
-                started.elapsed().as_secs_f64() * 1000.0,
-                compiled,
-                change.was.len(),
-                added,
-                change.records.len() - added,
-                crate::trace::private_mb()
-            );
-        }
-        true
     }
 
     /// The canvases' nodes after the page's tree changed (their elements' ids stay).
@@ -1315,6 +1412,17 @@ impl Scripts {
         }
         let data = self.data.borrow();
         view.canvas_at = view.canvases.keys().filter_map(|id| data.element_node.get(id).map(|&n| (n, *id))).collect();
+    }
+
+    /// Releases cached startup `<script src>` strings when the live site folder can serve them on demand, and shrinks maps.
+    pub fn trim_idle(&mut self) {
+        let mut data = self.data.borrow_mut();
+        if data.site_root.is_some() && !data.sources.is_empty() {
+            data.sources.clear();
+            data.sources.shrink_to_fit();
+        }
+        data.element_node.shrink_to_fit();
+        data.node_element.shrink_to_fit();
     }
 
     /// The element and text maps of a DOM (after the page is compiled again).
@@ -1402,7 +1510,7 @@ impl Scripts {
                         self.needs_compile += 1;
                     }
                 }
-                "insert" | "remove" => self.needs_compile += 1,
+                "insert" | "remove" | "img" => self.needs_compile += 1,
                 _ => {}
             }
         }
