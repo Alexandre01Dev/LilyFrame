@@ -57,6 +57,12 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
         }
         Input::Wheel(at, (dx, dy), mods) => {
             let node = view.node_at(at.0, at.1);
+            // Over an iframe showing a page of ours, the wheel is that page's: a browser gives the page around it none
+            // of it, and the view hands it to the frame (its scripts, then its scrolling; the page around it scrolls when
+            // the frame cannot). Given to this page first, VS Code took it and an extension's README never scrolled.
+            if node.is_some_and(|n| view.native_frame(n)) {
+                return false;
+            }
             // Shift turns the wheel sideways, as Chromium does; a gesture that is sideways already keeps its own.
             let delta = if dx == 0.0 && mods & keys::MOD_SHIFT != 0 { (dy, 0.0) } else { (dx, dy) };
             let taken = s.pointer_input(w, view, "wheel", node, at, 0, mods, delta);
