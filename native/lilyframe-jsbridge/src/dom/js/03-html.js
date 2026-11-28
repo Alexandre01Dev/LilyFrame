@@ -235,6 +235,8 @@
         decls.push([name, norm, imp]);
       }
       writeStyle(this);
+      // A lone surrogate is kept by the JS string, not by the attribute (U+FFFD there, wtf8.rs): read back from it.
+      if (!wellFormed(norm)) s.dirty = true;
     }
     removeProperty(property) {
       const s = styleState.get(this);
@@ -259,6 +261,10 @@
     'orphans', 'widows', 'column-count', 'fill-opacity', 'stroke-opacity', 'stop-opacity', 'flood-opacity', 'stroke-miterlimit',
     'animation-iteration-count', 'tab-size', 'scale', 'line-clamp', '-webkit-line-clamp', 'grid-row', 'grid-column', 'grid-row-start',
     'grid-row-end', 'grid-column-start', 'grid-column-end', 'grid-area', 'math-depth', 'shape-image-threshold', 'aspect-ratio']);
+  // (Bound now: a page replacing String.prototype.isWellFormed later changes nothing here.)
+  const wellFormed = typeof String.prototype.isWellFormed === 'function'
+    ? Function.prototype.call.bind(String.prototype.isWellFormed)
+    : (text) => !/[\uD800-\uDFFF]/.test(text);
   function normalizeValue(name, value) {
     if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return value;
     const len = value.length;
