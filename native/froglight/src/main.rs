@@ -811,8 +811,19 @@ fn parse() -> Result<Args, String> {
         i += 1;
     }
     let _ = SCRIPTED_ARGUMENTS.set(scripted);
+    // An Electron window's page is an Electron renderer: the network as Chromium gives it (`--net` says otherwise).
+    if a.electron.is_some() && a.net.is_none() {
+        a.net = Some(ELECTRON_NET.to_owned());
+    }
     Ok(a)
 }
+
+/// The network of an Electron window's page (`--electron`), as an Electron renderer has it: every origin, the user's
+/// machine and local network included (a renderer reaches localhost; its app's main process has Node anyway, so this
+/// gives it nothing it lacked), and none of the limits a web page is held to here, which Chromium has not: no response
+/// size but the bridge's largest (16 GiB), an idle request the bridge's longest (an hour). Its CORS and mixed content
+/// are the bridge's, as a renderer's are Chromium's. `--net` words: `capabilities` makes them one `capability net` line.
+const ELECTRON_NET: &str = "*,localNetwork=true,maxResponseBytes=17179869184,idleTimeoutMs=3600000";
 
 /// The options that script a run (its steps, its capture, its measures) rather than choose the app: a window the page
 /// opens (`open_window`) is the user's, started without them (its steps replayed there would open it again).
@@ -2863,6 +2874,13 @@ mod tests {
         assert_eq!(super::step_wake_at(wait, started, 0.0), wait);
         assert_eq!(super::step_wake_at(wait, started, 1000.0), started + Duration::from_secs(1));
         assert_eq!(super::step_wake_at(started, started, -5.0), started, "no negative delay");
+    }
+
+    /// `--electron`: the page's network an Electron renderer's (every origin, the local network, no web page's limits).
+    #[test]
+    fn an_electron_page_has_the_network_of_a_renderer() {
+        let line = super::capabilities(&lilyframe_host::grants::Grants::default(), Some(super::ELECTRON_NET));
+        assert_eq!(line.trim(), "capability net * localNetwork=true maxResponseBytes=17179869184 idleTimeoutMs=3600000");
     }
 
     /// `--key`/`--chord`: each part a modifier (cmd, option… as macOS names them too) or the one key.
