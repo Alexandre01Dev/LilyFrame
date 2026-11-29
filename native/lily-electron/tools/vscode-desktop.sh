@@ -14,6 +14,10 @@
 #   LILY_VSCODE_ROOT    the app root (~/Library/Caches/lily-electron/vscode-desktop, or $XDG_CACHE_HOME/… elsewhere)
 #   LILY_VSCODE_DATA    the user data, extensions and a folder to open ($TMPDIR/lily-vscode: short, as VS Code's
 #                       socket path in the user data folder must stay under 104 bytes); never ~/.vscode-oss
+#
+# Everything VS Code keeps stays in LILY_VSCODE_DATA: it runs in its own portable mode (VSCODE_PORTABLE), so the paths
+# it otherwise derives from the home folder, which --user-data-dir does not move (the shared storage of
+# ~/.vscode-oss-shared, ~/.vscode-oss/argv.json, the policy file), are folders of LILY_VSCODE_DATA too.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,8 +42,11 @@ run)
   shift
   if [[ ! -f "$root/out/main.js" ]]; then echo "no desktop output in $root: run '$0 build' first" >&2; exit 2; fi
   mkdir -p "$data/user-data" "$data/extensions"
-  export VSCODE_DEV=1 NODE_ENV=development VSCODE_CLI=1 VSCODE_SKIP_PRELAUNCH=1
-  exec node "$here/bin/lily-electron.js" "$root" --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" "$@"
+  # (Portable mode needs its folder to exist, and is ignored by a product.json with a "target": VsCompiled's has none.
+  # --shared-data-dir says the shared one outright as well.)
+  export VSCODE_DEV=1 NODE_ENV=development VSCODE_CLI=1 VSCODE_SKIP_PRELAUNCH=1 VSCODE_PORTABLE="$data"
+  exec node "$here/bin/lily-electron.js" "$root" --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" \
+    --shared-data-dir "$data/shared-data" "$@"
   ;;
 *)
   sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'

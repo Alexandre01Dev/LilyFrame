@@ -48,6 +48,10 @@ own. The default root is `~/Library/Caches/lily-electron/vscode-desktop`.
 - VsCompiled's own `out/` and `lilyframe/out` (the web build in use) are not touched.
 - `run` uses a scratch user data folder, `$TMPDIR/lily-vscode` by default, never `~/.vscode-oss`. It sits under
   `$TMPDIR` because VS Code's IPC socket path inside it must stay under 104 bytes.
+- `run` also starts VS Code in its own portable mode (`VSCODE_PORTABLE` set to that folder) and passes
+  `--shared-data-dir`. Without them, some of VS Code's state ignores `--user-data-dir`: it derives those paths from the
+  home folder. That covers its shared storage (`~/.vscode-oss-shared/sharedStorage/state.vscdb`), `argv.json` and
+  the policy file. With them, the scratch folder holds `user-data/`, `extensions/`, `shared-data/` and `argv.json`.
 
 ## Design
 
@@ -338,6 +342,7 @@ Each fix is outside VS Code's sources:
 | --- | --- |
 | `ERR_UNKNOWN_BUILTIN_MODULE node:original-fs`: VS Code's bootstrap maps `fs` to Electron's `original-fs` | `register.cjs` serves `node:original-fs` as Node's fs |
 | `listen EINVAL`: VS Code's IPC socket in the user data folder exceeded 103 bytes | The scratch data folder lives under `$TMPDIR` (`vscode-desktop.sh`) |
+| Shared storage written to `~/.vscode-oss-shared` in spite of `--user-data-dir`: VS Code joins it to `os.homedir()` | `vscode-desktop.sh` runs VS Code portable (`VSCODE_PORTABLE`) with `--shared-data-dir`, both in the scratch folder |
 | "Failed to fetch the module vscode-file://…/workbench.desktop.main.js": the renderer loads from `<appRoot>/out/` | `vscode-desktop.sh` builds the output into an app root of its own whose `out/` is the desktop build |
 | The same: FrogLight had no loading for an app's own scheme | The window asks its main process for the file (`REQUEST protocol`): host script loader, fetch, compiler resolution |
 | `SyntaxError: Unexpected token '.'`: a style sheet parsed as a module, because the import map VS Code inserts by script was ignored | The bridge registers inserted import maps and loads `blob:` and `data:` modules |
