@@ -734,6 +734,7 @@ Each fix is outside VS Code's sources:
 | The same: FrogLight had no loading for an app's own scheme | The window asks its main process for the file (`REQUEST protocol`): host script loader, fetch, compiler resolution |
 | `SyntaxError: Unexpected token '.'`: a style sheet parsed as a module, because the import map VS Code inserts by script was ignored | The bridge registers inserted import maps and loads `blob:` and `data:` modules |
 | Ports from the main process never reached the workbench: `window.postMessage` dropped its transfer list | The bridge carries the transferred ports as the event's `ports` |
+| The bundled build: the extension host never sent its ready message (no file search, no extensions) and the shared process "did not receive configuration within 30s" | A utility process's `process.parentPort` holds the main process's messages until the module listens for `message`, and again after its last listener goes, as Electron's: VS Code posts the payload right after the fork, before a big bundled module has loaded |
 
 ### Open items
 
