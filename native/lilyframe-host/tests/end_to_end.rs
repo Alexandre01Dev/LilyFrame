@@ -625,6 +625,16 @@ fn the_page_zooms_by_levels_by_ctrl_and_the_wheel_and_by_a_pinch_when_the_option
     // Ctrl 0: back to 100 %.
     view.key(&mut host, 48, keys::PRESS, keys::MOD_CONTROL);
     assert_eq!(view.zoom(), 1.0);
+    // The wheel's zoom off (an Electron app's window, VsCompiled): Ctrl and the wheel scroll, the keys still zoom.
+    view.options.wheel_zoom = false;
+    view.key(&mut host, 341, keys::PRESS, keys::MOD_CONTROL);
+    view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: 1.0, shift: false });
+    assert_eq!(view.zoom(), 1.0);
+    assert!(view.scroll_y() > 0.0, "Ctrl and the wheel scroll when the wheel does not zoom");
+    view.key(&mut host, 341, keys::RELEASE, 0);
+    view.key(&mut host, 61, keys::PRESS, keys::MOD_CONTROL);
+    assert_eq!(view.zoom(), 1.1);
+    view.options.wheel_zoom = true;
     std::fs::remove_file(&path).ok();
 
     // The pinch off (or the zoom off): the fingers do nothing; the zoom off, Ctrl and the wheel scrolls.

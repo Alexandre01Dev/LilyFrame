@@ -345,7 +345,7 @@ impl View {
             e.y = self.bounds.y + (e.y - self.bounds.y * self.zoom) / self.zoom;
         }
         // Ctrl and the wheel: the next zoom level (as Chromium; the page does not scroll).
-        if e.kind == PointerKind::Scroll && self.ctrl && self.options.zoom_enabled && e.notches != 0.0 {
+        if e.kind == PointerKind::Scroll && self.ctrl && self.options.zoom_enabled && self.options.wheel_zoom && e.notches != 0.0 {
             self.zoom_step(if e.notches < 0.0 { 1 } else { -1 });
             return true;
         }
@@ -1473,6 +1473,17 @@ impl View {
             return;
         }
         self.swallow_text = false;
+        // Ctrl + and -, Ctrl 0 (Cmd on a Mac too): the page's zoom, as Chromium: whatever has the focus, a
+        // field being edited too (VS Code's editor is a focused textarea).
+        let zoom_keys = if cfg!(target_os = "macos") { MOD_CONTROL | MOD_SUPER } else { MOD_CONTROL };
+        if self.options.zoom_enabled && mods & zoom_keys != 0 && matches!(key, 61 | 45 | 48 | 334 | 333 | 320) {
+            if matches!(key, 48 | 320) {
+                self.set_zoom(1.0);
+            } else {
+                self.zoom_step(if matches!(key, 61 | 334) { 1 } else { -1 });
+            }
+            return;
+        }
         if self.date_picker_key(key, mods) {
             return;
         }
@@ -1489,16 +1500,6 @@ impl View {
         }
         let shift = mods & MOD_SHIFT != 0;
         let command = mods & (MOD_CONTROL | MOD_SUPER) != 0;
-        // Ctrl + and -, Ctrl 0 (Cmd on a Mac too): the page's zoom, as Chromium.
-        let zoom_keys = if cfg!(target_os = "macos") { MOD_CONTROL | MOD_SUPER } else { MOD_CONTROL };
-        if self.options.zoom_enabled && mods & zoom_keys != 0 && matches!(key, 61 | 45 | 48 | 334 | 333 | 320) {
-            if matches!(key, 48 | 320) {
-                self.set_zoom(1.0);
-            } else {
-                self.zoom_step(if matches!(key, 61 | 334) { 1 } else { -1 });
-            }
-            return;
-        }
         match key {
             TAB => {
                 self.keys_scroll_from = None;

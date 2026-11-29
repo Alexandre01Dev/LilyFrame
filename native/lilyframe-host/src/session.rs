@@ -26,6 +26,10 @@ pub enum Input {
     /// The wheel there, in CSS pixels right and down (a trackpad's gesture has both; a wheel's notches, the second
     /// alone, or the first on a wheel that tilts).
     Wheel((f32, f32), (f64, f64), i32),
+    /// A trackpad's pinch there: the scale the fingers made since the last one (above 1 apart), the modifiers held.
+    /// Chromium gives it to the page as a wheel with Ctrl held (`touchpad_pinch_event_queue.cc`), which a page cancels to
+    /// zoom something of its own (VS Code's editor, maps): the page is magnified only when it did not.
+    Pinch((f32, f32), f64, i32),
     /// A key (GLFW's key, action, modifiers), the character it types when it types one, and whether it is the keyboard's
     /// (on the user's layout; a scripted key is named by its US place).
     Key(i32, i32, i32, Option<char>, bool),
@@ -70,6 +74,14 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
                 view.note_scroll_activity();
             }
             taken
+        }
+        Input::Pinch(at, scale, mods) => {
+            let node = view.node_at(at.0, at.1);
+            if node.is_some_and(|n| view.native_frame(n)) || !(scale > 0.0) || scale == 1.0 {
+                return false;
+            }
+            // Chromium's numbers: deltaY -100 ln(scale) in CSS pixels (negative apart, as the wheel up), Ctrl held.
+            s.pointer_input(w, view, "pinch", node, at, 0, mods | keys::MOD_CONTROL, (0.0, -100.0 * scale.ln()))
         }
         Input::Leave(at, mods) => s.pointer_input(w, view, "leave", None, at, 0, mods, (0.0, 0.0)),
         Input::Key(key, action, mods, typed, keyboard) => {

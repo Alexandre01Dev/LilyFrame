@@ -129,7 +129,13 @@ pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
         fbo
     };
     let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
-    let options = ViewOptions { states: args.states, zoom_enabled: args.page_zoom, pinch_zoom: args.pinch_zoom, ..ViewOptions::default() };
+    let options = ViewOptions {
+        states: args.states,
+        zoom_enabled: args.page_zoom,
+        pinch_zoom: args.pinch_zoom,
+        wheel_zoom: args.wheel_zoom,
+        ..ViewOptions::default()
+    };
     // The faces and glyphs one page made serve the next (the engine's, the same for every page); textures and images
     // are each page's own.
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(Default::default()));

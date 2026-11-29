@@ -170,7 +170,12 @@ pub struct ViewOptions {
     /// trackpad's pinch when `pinch_zoom`. On by default; off, Ctrl and the wheel scrolls.
     pub zoom_enabled: bool,
     /// Whether a trackpad's pinch zooms the page (macOS) as Ctrl and the wheel do, when `zoom_enabled` too. On by default.
+    /// The page hears the pinch first either way (Chromium's wheel with Ctrl held, `session::Input::Pinch`): one that
+    /// cancels it zooms what it likes (VS Code's editor font) and the page is not magnified.
     pub pinch_zoom: bool,
+    /// Whether Ctrl and the wheel zoom the page, when `zoom_enabled` too (the page hears the wheel first). On by default;
+    /// off, as an Electron app's window (VS Code's), the keys still zoom it and the wheel scrolls.
+    pub wheel_zoom: bool,
     /// Whether the window's scrollbars grow with the page's zoom. Off by default, as Edge: the page is zoomed, its bars
     /// keep their size (the page keeps a gutter of their width over the zoom).
     pub scrollbar_zooms: bool,
@@ -187,6 +192,7 @@ impl Default for ViewOptions {
             caret_blink: system_caret_blink(),
             zoom_enabled: true,
             pinch_zoom: true,
+            wheel_zoom: true,
             scrollbar_zooms: false,
         }
     }

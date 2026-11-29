@@ -1097,6 +1097,14 @@
     return out;
   }
   const POINTER = { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1 };
+  // Blink's legacy wheelDeltaX, wheelDeltaY and wheelDelta on an event of the host's (Object.defineProperty as it was
+  // when the DOM started: a page's own does not see the call).
+  const defineWheelDelta = Object.defineProperty;
+  function legacyWheelDelta(ev, x, y) {
+    defineWheelDelta(ev, 'wheelDeltaX', { value: x, enumerable: true, configurable: true });
+    defineWheelDelta(ev, 'wheelDeltaY', { value: y, enumerable: true, configurable: true });
+    defineWheelDelta(ev, 'wheelDelta', { value: y || x, enumerable: true, configurable: true });
+  }
   function pointerInit(m, extra) {
     const i = m.init || {};
     return Object.assign({
@@ -1215,6 +1223,17 @@
       }
       case 'wheel': {
         const ok = fireEvent(wrap(target), new G.WheelEvent('wheel', pointerInit(m, { deltaX: +i.deltaX || 0, deltaY: +i.deltaY || 0, deltaZ: 0, deltaMode: 0 })));
+        return ok ? '' : 'prevented';
+      }
+      case 'pinch': {
+        // A trackpad's pinch as Chromium gives it to the page (touchpad_pinch_event_queue.cc, Blink's WheelEvent): a
+        // wheel with Ctrl held, deltaY -100 ln(scale), and the legacy wheelDelta of one tick in or out over the device
+        // pixel ratio (what VS Code's editor reads to zoom its font: one tick per event, not the size of the step).
+        const deltaY = +i.deltaY || 0;
+        const ev = new G.WheelEvent('wheel', pointerInit(m, { deltaX: 0, deltaY, deltaZ: 0, deltaMode: 0 }));
+        const tick = (deltaY < 0 ? 120 : -120) / (+G.devicePixelRatio || 1);
+        legacyWheelDelta(ev, 0, tick);
+        const ok = fireEvent(wrap(target), ev);
         return ok ? '' : 'prevented';
       }
       case 'leave':

@@ -274,10 +274,13 @@ struct Args {
     redraw_always: bool,
     states: bool,
     /// --page-zoom on|off: the page can be zoomed (Ctrl and the wheel, Ctrl + - 0) and magnified by the pinch;
-    /// --pinch-zoom on|off: the trackpad's pinch magnifies it as a browser's does, its layout kept; --zoom <percent>: the
-    /// zoom it opens at; --pinch-at x,y: where --pinch happens (the window's centre by default).
+    /// --pinch-zoom on|off: the trackpad's pinch magnifies it as a browser's does, its layout kept (the page hears it
+    /// first, as a wheel with Ctrl held); --wheel-zoom on|off: Ctrl and the wheel zoom it (off, as an Electron app's
+    /// window: the keys still do); --zoom <percent>: the zoom it opens at; --pinch-at x,y: where --pinch happens (the
+    /// window's centre by default).
     page_zoom: bool,
     pinch_zoom: bool,
+    wheel_zoom: bool,
     zoom: Option<f32>,
     pinch_at: Option<(f64, f64)>,
     /// --trackpad px,count,x: the gesture is sideways.
@@ -512,6 +515,7 @@ fn parse() -> Result<Args, String> {
         states: true,
         page_zoom: true,
         pinch_zoom: true,
+        wheel_zoom: true,
         zoom: None,
         pinch_at: None,
         trackpad_sideways: false,
@@ -611,6 +615,7 @@ fn parse() -> Result<Args, String> {
             "--states" => a.states = value(&mut i)? != "off",
             "--page-zoom" => a.page_zoom = value(&mut i)? != "off",
             "--pinch-zoom" => a.pinch_zoom = value(&mut i)? != "off",
+            "--wheel-zoom" => a.wheel_zoom = value(&mut i)? != "off",
             "--zoom" => a.zoom = value(&mut i)?.trim_end_matches('%').parse::<f32>().ok().map(|p| p / 100.0),
             "--pinch-at" => match floats(&value(&mut i)?)[..] {
                 [x, y] => a.pinch_at = Some((x as f64, y as f64)),
@@ -1139,7 +1144,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     crate::js::set_post_empty_event(e.optional.window_post_empty_event);
 
     let mut options =
-        ViewOptions { states: args.states, zoom_enabled: args.page_zoom, pinch_zoom: args.pinch_zoom, ..ViewOptions::default() };
+        ViewOptions {
+            states: args.states,
+            zoom_enabled: args.page_zoom,
+            pinch_zoom: args.pinch_zoom,
+            wheel_zoom: args.wheel_zoom,
+            ..ViewOptions::default()
+        };
     if let Some(w) = args.wheel.clone() {
         options.behavior = w;
     }
@@ -1465,6 +1476,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     // The modifiers last held (a pointer event gets them), and a character to drop (its key was cancelled by the page).
     let mut held_mods = 0i32;
+    // Whether the page took the trackpad's pinch under way (decided at its first step, as Chromium: the page's wheel
+    // cancelled or not), None between pinches.
+    let mut pinch_taken: Option<bool> = None;
     let mut swallow_char = false;
     // A capture draws off screen: a render target the size of the window (or of the largest it is resized to), read
     // back at the end.
@@ -1869,7 +1883,22 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             index += 1;
                         }
                     }
-                    view.pinch((1.0 + magnification) as f32, x as f32, y as f32, bits);
+                    // The page hears it first (Chromium's wheel with Ctrl held): one that cancels the first step zooms
+                    // what it likes (VS Code's editor font) for the whole pinch, and the page is not magnified.
+                    if bits == BEGAN {
+                        pinch_taken = None;
+                    }
+                    let scale = 1.0 + magnification;
+                    if bits == CHANGED {
+                        let taken = script_input(&mut world, &mut scripts, &mut view, Input::Pinch((x as f32, y as f32), scale, held_mods));
+                        pinch_taken.get_or_insert(taken);
+                    }
+                    if pinch_taken != Some(true) {
+                        view.pinch(scale as f32, x as f32, y as f32, bits);
+                    }
+                    if bits == ENDED {
+                        pinch_taken = None;
+                    }
                 }
                 Event::Leave => {
                     // The pointer is gone: the page hears of it (VS Code's hover waits on it, a :hover rule holds
