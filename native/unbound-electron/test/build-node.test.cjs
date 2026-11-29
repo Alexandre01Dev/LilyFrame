@@ -65,6 +65,17 @@ test("the options asked of Node's configure: English ICU and no npm by default, 
     assert.deepEqual(configureLine(['--source', src, '--no-inspector']), ['--with-intl=small-icu', '--without-npm', '--without-corepack', '--without-inspector', '--without-amaro']);
     assert.deepEqual(configureLine(['--source', src, '--intl', 'none', '--shared']), ['--with-intl=none', '--without-npm', '--without-corepack', '--shared']);
     assert.deepEqual(configureLine(['--source', src, '--intl', 'full-icu']).slice(0, 1), ['--with-intl=full-icu']);
+    // Node 26's configure has no --without-corepack (corepack is left out unless asked): not passed to it.
+    const node26 = fakeSource(path.join(dir, 'node-src-26'), ['--with-corepack']);
+    fs.writeFileSync(path.join(node26, 'configure'), fs.readFileSync(path.join(node26, 'configure'), 'utf8').replace(" '--without-corepack'", ''));
+    assert.deepEqual(configureLine(['--source', node26]), ['--with-intl=small-icu', '--without-npm']);
+    // Pointer compression, where this configure offers it; asked of one that does not, the build stops.
+    const compressing = fakeSource(path.join(dir, 'node-src-compressing'), ['--experimental-enable-pointer-compression']);
+    assert.deepEqual(configureLine(['--source', compressing, '--pointer-compression']).slice(-1), ['--experimental-enable-pointer-compression']);
+    assert.equal(configureLine(['--source', compressing]).includes('--experimental-enable-pointer-compression'), false, 'off unless asked');
+    const refused = build(['--source', src, '--pointer-compression', '--dry-run']);
+    assert.equal(refused.status, 2);
+    assert.match(refused.err, /no --experimental-enable-pointer-compression/);
     // A download is fetched and checked before anything else (nothing is fetched on a dry run).
     const r = build(['--download', 'v26.5.0', '--out', path.join(dir, 'out'), '--dry-run']);
     assert.equal(r.status, 0, r.err);
