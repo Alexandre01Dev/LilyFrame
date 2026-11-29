@@ -38,6 +38,7 @@ pub mod plugins;
 pub mod project;
 pub mod pty;
 pub mod raster;
+pub mod remembered;
 pub mod rounded;
 pub mod scripts;
 pub mod scroll;

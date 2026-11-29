@@ -291,8 +291,9 @@ pub fn in_scope(roots: &[PathBuf], text: &str, follow: bool) -> Result<PathBuf, 
 /// The folders of LilyFrame's own on this computer, which no grant reaches (a grant of the user's whole folder
 /// included): the JS bridge's private folder (its code cache and the key that seals it, FrogLight's start-up snapshots:
 /// the bridge's `private_dir.rs`, `code_cache::dir`'s rule, `LFJS_CODE_CACHE` and `LILYFRAME_CACHE` in its place) and
-/// the user's decisions on what applications may do (`approvals.rs`). A page that could write there would run code of
-/// its own at the next start, or grant itself capabilities. LilyFrame's usual folders are protected whatever
+/// the user's decisions on what applications may do (`approvals.rs`) and the folders they chose in an app's dialogs
+/// (`remembered.rs`). A page that could write there would run code of its own at the next start, or grant itself
+/// capabilities or folders. LilyFrame's usual folders are protected whatever
 /// `LILYFRAME_CACHE` says (the counter-check 2 of 2026-11-25, R3-bis: with it set, the user's decisions, which stay in
 /// `%LOCALAPPDATA%\LilyFrame` or `~/.local/share/lilyframe`, were in reach), and so is the folder of the decisions' file
 /// as `approvals.rs` finds it.
@@ -319,6 +320,10 @@ pub fn protected_folders() -> Vec<PathBuf> {
         && let Some(dir) = Path::new(&p).parent()
     {
         out.push(dir.to_path_buf());
+    }
+    // (The folders the user chose, granted again at the app's next start: a page writing there would grant itself any.)
+    if let Some(dir) = crate::remembered::file().and_then(|f| f.parent().map(Path::to_path_buf)) {
+        out.push(dir);
     }
     if let Some(data) = variable("XDG_DATA_HOME") {
         out.push(Path::new(&data).join("lilyframe"));

@@ -1289,6 +1289,22 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if approved {
         grants.merge(&requested);
     }
+    // What the user chose in this app's system dialogs in its earlier runs (lilyframe-host's remembered.rs), granted
+    // again to a page with `fs`: a folder opened from the dialog last time, in the app's Open Recent, is still the
+    // app's in limited access. Kept and given in a window the user sees (or with LILYFRAME_CHOSEN named: a test); the
+    // app is its project's folder, else its site's.
+    let remembering = interactive || std::env::var_os("LILYFRAME_CHOSEN").is_some_and(|v| !v.is_empty());
+    let app_folder = modules.project.clone().or_else(|| args.site.as_ref().map(std::path::PathBuf::from));
+    if remembering && let Some(app) = &app_folder {
+        lilyframe_host::remembered::keep_for(app);
+        if let Some(fs) = grants.fs.as_mut() {
+            for chosen in lilyframe_host::remembered::remembered(app) {
+                if !fs.contains(&chosen) {
+                    fs.push(chosen);
+                }
+            }
+        }
+    }
     if !grants.is_empty() {
         eprintln!("froglight: the page is granted {}", grants.names().join(", "));
     }

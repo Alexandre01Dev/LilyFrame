@@ -1,7 +1,8 @@
 //! The system's dialogs through the built froglight (a hidden window, scripted input), answered by
 //! `LILYFRAME_DIALOG_ANSWER` as the user would answer them: shown on the user's gesture only, one a gesture, and what is
-//! chosen there is the page's (granted: it writes the file it was given). Needs the bridge in FROG_JSBRIDGE and the
-//! engine in FROG_ENGINE; without them it says so and passes.
+//! chosen there is the page's (granted: it writes the file it was given), and the app's again at its next start
+//! (`remembered.rs`). Needs the bridge in FROG_JSBRIDGE and the engine in FROG_ENGINE; without them it says so and
+//! passes.
 use std::process::Command;
 
 /// A page that asks for the save dialog once loaded (no gesture: refused; the host's powers are the page's once it is
@@ -72,4 +73,72 @@ fn a_cancelled_save_dialog_gives_nothing() {
     let Some(text) = run("cancel", "") else { return };
     assert!(text.contains("PROBE press canceled=true path="), "{text}");
     assert!(!text.contains("PROBE wrote"), "{text}");
+}
+
+/// A page that reads `note.txt` in `folder` once loaded (refused unless that folder is the page's) and asks for a
+/// folder at each press.
+fn reading_page(folder: &std::path::Path) -> String {
+    format!(
+        "<!DOCTYPE html><html><body style=\"margin:0\"><div id=\"b\" style=\"width:600px;height:400px\"></div><script>
+var powers;
+addEventListener('load', function () {{
+  powers = globalThis.lilyframe;
+  try {{ console.log('PROBE read ' + new TextDecoder().decode(powers.fs.readFile({:?} + '/note.txt'))); }}
+  catch (e) {{ console.log('PROBE read refused ' + e); }}
+}});
+document.getElementById('b').addEventListener('mousedown', function () {{
+  powers.dialog.showOpenDialog({{ properties: ['openDirectory'] }}).then(function (r) {{ console.log('PROBE chose ' + r.filePaths); }});
+}});
+</script></body></html>",
+        folder.to_string_lossy()
+    )
+}
+
+/// froglight on `site` (made with `page`), its choices kept in `chosen` (LILYFRAME_CHOSEN), the dialog answered by
+/// `answer` when there is one.
+fn run_site(site: &std::path::Path, page: &str, chosen: &std::path::Path, answer: Option<&std::path::Path>) -> Option<String> {
+    let (Some(bridge), Some(engine)) = (std::env::var_os("FROG_JSBRIDGE"), std::env::var_os("FROG_ENGINE")) else {
+        eprintln!("FROG_JSBRIDGE and FROG_ENGINE not both set: froglight not run");
+        return None;
+    };
+    std::fs::create_dir_all(site).unwrap();
+    std::fs::write(site.join("index.html"), page).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_froglight"));
+    command
+        .arg("--site")
+        .arg(site)
+        .args(["--page", "index.html", "--size", "600x400", "--app", "--hidden", "--exit-after", "8"])
+        .arg("--grant")
+        .arg(format!("fs={}", site.display()))
+        .args(["--wait", "500", "--click", "300,200", "--wait", "500"])
+        .env("FROG_JSBRIDGE", bridge)
+        .env("FROG_ENGINE", engine)
+        .env("LILYFRAME_CHOSEN", chosen);
+    match answer {
+        Some(a) => command.env("LILYFRAME_DIALOG_ANSWER", a),
+        None => command.env("LILYFRAME_DIALOG_ANSWER", ""),
+    };
+    let out = command.output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{:?}: {text}", out.status);
+    Some(text)
+}
+
+#[test]
+fn a_folder_chosen_is_the_apps_again_at_its_next_start_and_no_other_apps() {
+    let root = std::env::temp_dir().join(format!("froglight-dialogs-remembered-{}", std::process::id()));
+    let (picked, chosen) = (root.join("picked"), root.join("data").join("chosen.txt"));
+    std::fs::create_dir_all(&picked).unwrap();
+    std::fs::write(picked.join("note.txt"), "kept from last time").unwrap();
+    let picked = std::fs::canonicalize(&picked).unwrap();
+    let page = reading_page(&picked);
+
+    let Some(first) = run_site(&root.join("app"), &page, &chosen, Some(&picked)) else { return };
+    assert!(first.contains("PROBE read refused"), "not the page's before it is chosen: {first}");
+    assert!(first.contains(&format!("PROBE chose {}", picked.display())), "{first}");
+    let Some(again) = run_site(&root.join("app"), &page, &chosen, None) else { return };
+    assert!(again.contains("PROBE read kept from last time"), "chosen last time: the app's again {again}");
+    let Some(other) = run_site(&root.join("another app"), &page, &chosen, None) else { return };
+    assert!(other.contains("PROBE read refused"), "another app's choice is not this one's: {other}");
+    let _ = std::fs::remove_dir_all(&root);
 }

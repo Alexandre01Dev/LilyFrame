@@ -147,13 +147,15 @@ pub fn chosen() -> Vec<PathBuf> {
     CHOSEN.lock().map(|c| c.clone()).unwrap_or_default()
 }
 
-/// A path the user chose in a system dialog, kept (`chosen`).
+/// A path the user chose in a system dialog, kept (`chosen`), and for the app's next start once the host named the app
+/// (`remembered::keep_for`).
 pub fn note_chosen(path: &Path) {
     if let Ok(mut c) = CHOSEN.lock()
         && !c.iter().any(|p| p == path)
     {
         c.push(path.to_path_buf());
     }
+    crate::remembered::remember(path);
 }
 
 static CHOSEN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());

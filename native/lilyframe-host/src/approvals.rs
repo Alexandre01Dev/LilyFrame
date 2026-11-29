@@ -14,19 +14,30 @@ pub(crate) fn file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("LILYFRAME_APPROVALS").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-    }?;
-    Some(base.join(if cfg!(windows) { "LilyFrame" } else { "lilyframe" }).join("approvals.txt"))
+    Some(data_folder()?.join("approvals.txt"))
 }
 
-/// The key of a request: the application's folder (resolved) and what it asks for, in words.
-fn key(app: &Path, request: &str) -> String {
+/// LilyFrame's folder of what it keeps for the user (the decisions, the folders chosen in the system's dialogs:
+/// `remembered.rs`): `%LOCALAPPDATA%\LilyFrame` on Windows, `$XDG_DATA_HOME/lilyframe` or `~/.local/share/lilyframe`
+/// elsewhere. No page reaches it (`files::protected_folders`).
+pub(crate) fn data_folder() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").filter(|p| !p.is_empty()).map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+    }?;
+    Some(base.join(if cfg!(windows) { "LilyFrame" } else { "lilyframe" }))
+}
+
+/// A digest of an application's folder (resolved, its case ignored) and words of its own: the key its lines are kept
+/// by in LilyFrame's files (approvals.txt, chosen.txt).
+pub(crate) fn app_key(app: &Path, words: &str) -> String {
     let folder = std::fs::canonicalize(app).unwrap_or_else(|_| app.to_path_buf());
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in folder.to_string_lossy().to_lowercase().bytes().chain([0u8]).chain(request.bytes()) {
+    for b in folder.to_string_lossy().to_lowercase().bytes().chain([0u8]).chain(words.bytes()) {
         h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
     }
     format!("{h:016x}")
@@ -35,7 +46,7 @@ fn key(app: &Path, request: &str) -> String {
 /// What the user decided for this application and this request: Some(true) allowed, Some(false) refused, None not asked.
 pub fn decision(app: &Path, request: &str) -> Option<bool> {
     let text = std::fs::read_to_string(file()?).ok()?;
-    let k = key(app, request);
+    let k = app_key(app, request);
     text.lines().rev().find_map(|line| {
         let mut words = line.split(' ');
         (words.next() == Some(k.as_str())).then(|| words.next() == Some("allow"))
@@ -50,7 +61,7 @@ pub fn remember(app: &Path, request: &str, allow: bool) -> Result<(), String> {
     }
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| e.to_string())?;
-    writeln!(f, "{} {} {}", key(app, request), if allow { "allow" } else { "deny" }, app.display()).map_err(|e| e.to_string())
+    writeln!(f, "{} {} {}", app_key(app, request), if allow { "allow" } else { "deny" }, app.display()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
