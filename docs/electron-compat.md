@@ -21,13 +21,14 @@ unbound-electron as a Frog package, `frog add unbound_electron`, the way a proje
 | Design | Done: this document |
 | M1: a minimal Electron app works, tested | **Done.** `examples/hello` runs (IPC, invoke, sendSync, contextBridge, a MessagePort, a file dialog, the menu), with 32 tests |
 | M2: VS Code's desktop main process boots and shows its workbench in a FrogLight window | **Reached.** The workbench renders: Explorer with the folder, Welcome page, activity bar, status bar. The extension host and agent host start. The open items are [below](#m2-vs-code-desktop) |
-| Any Electron app installs it as a Frog package | **Done on macOS.** `frog add unbound_electron` in the app's folder, then `node .frog/packages/unbound_electron/cli/unbound-electron.js .`. The package carries its own FrogLight, engine and bridge. The whole loop is tested: publish, add, and run the hello app |
+| Any Electron app installs it as a Frog package | **Done on macOS.** `frog add unbound_electron` in the app's folder, then `sh .frog/packages/unbound_electron/cli/unbound-electron .`. The package carries its own FrogLight, engine, bridge and Node, so the machine needs no Node. The whole loop is tested: publish, add, and run the hello app on a `PATH` without `node` |
 
 Everything here is outside VS Code's sources: VsCompiled's `src/` is built as it is, never edited.
 
 ## Running it
 
-Node 22.15 or later is needed (`module.registerHooks`); it was developed on Node 26.5.0, macOS 27 (Apple silicon).
+From a checkout, Node 22.15 or later is needed (`module.registerHooks`). It was developed on Node 26.5.0 and macOS 27
+(Apple silicon). An installed package brings its own Node ([Without an installed Node](#without-an-installed-node)).
 FrogLight's release build must exist (`native/froglight`: `cargo build --release`), as must the engine
 (FrogEngine-CPP's `cmake-build-release/Engine.dylib` on macOS) and a JS bridge (V8's for VS Code; see
 [Environment](#environment)).
@@ -74,7 +75,7 @@ cd my-electron-app
 printf '# The Frog packages of this Electron app.\n' > froglet.fletproj
 frog add unbound_electron
 printf '.frog/\n' >> .gitignore
-node .frog/packages/unbound_electron/cli/unbound-electron.js .
+sh .frog/packages/unbound_electron/cli/unbound-electron .
 ```
 
 - **The manifest.** `frog add` needs a `froglet.fletproj` in the folder, and a comment line is enough. `frog init`
@@ -83,11 +84,15 @@ node .frog/packages/unbound_electron/cli/unbound-electron.js .
   and unpacks the package into `.frog/packages/unbound_electron/`. Commit the manifest and the lock; on another
   machine, `frog install` recreates `.frog/`.
 - **Running the app.** The last line runs the app the way `electron .` runs it. An npm script does the same:
-  `"start:unbound": "node .frog/packages/unbound_electron/cli/unbound-electron.js ."`.
+  `"start:unbound": "sh .frog/packages/unbound_electron/cli/unbound-electron ."`.
+  - The launcher is run through `sh` because a package keeps no file modes.
+  - On Windows it is `.frog\packages\unbound_electron\cli\unbound-electron.cmd .`.
 - **Electron's own package.** The app keeps its `electron` dev dependency and its `electron .` script. Under
   unbound-electron, `require('electron')` and `import … from 'electron'` resolve to LilyFrame's module before
   `node_modules` is looked at.
-- **What the machine needs.** Node 22.15 or later, and nothing else: the package carries its natives.
+- **What the machine needs.** Nothing. The package carries its natives and a Node, which the launcher uses when the
+  machine has no Node 22.15 or later. That Node is Homebrew's build and needs macOS 26 or later
+  ([Without an installed Node](#without-an-installed-node)).
 
 The package's own README (`package/README.md`, at the package's root once installed) says the same for the app's
 developers.
@@ -98,11 +103,14 @@ developers.
 unbound_electron/
   froglet.fletproj          name, version, and one `native` line per library and platform
   unbound_electron.flet   version(): what `frog publish` compiles (a package must have a .flet)
-  cli/unbound-electron.js      the launcher (bin/ in this repository: frog leaves every folder named bin out)
+  cli/unbound-electron         the launcher (sh): the machine's Node 22.15+, else the package's own
+  cli/unbound-electron.cmd     the same, for Windows
+  cli/unbound-electron.js      the runtime's entry point (bin/ in this repository: frog leaves out folders named bin)
   lib/                      the runtime: register.cjs, the electron module, the link, the codec…
   package.json              the launcher as `bin`, for npm tooling
   README.md, LICENSE
-  native/osx-arm64/         froglight, Engine.dylib, liblilyframe_jsbridge.dylib, and what they link
+  native/osx-arm64/         froglight, Engine.dylib, liblilyframe_jsbridge.dylib, node, and what they link
+                            (libnode, its libraries, ICU's data cut to English…), all stripped
   native/win-x64/ …         another platform's, when it was added
 ```
 
@@ -134,11 +142,18 @@ frog publish                                          # or: frog publish --regis
   engine links Homebrew's libpng and brotli by absolute path. It points every reference at `@loader_path` and signs
   the changed files again (ad hoc), so the package works on a Mac without Homebrew. `--no-bundle` turns it off.
   `DYLD_PRINT_LIBRARIES` showed every library loaded from the package and none from Homebrew.
-- **The executable bit.** A Frog package is a zip archive, which keeps no file modes, so `froglight` comes out of
-  `frog install` without its executable bit. `lib/froglight.cjs` sets it on first use. It changes only a file in
-  the package's own native folder.
-- **Size.** Frog refuses an archive over 50 MB, or 200 MB unpacked. The macOS arm64 package is 25.5 MiB packed (33
-  files), so a second platform still fits; the script warns past 200 MB.
+- **The Node.** The script bundles the Node it runs on, with libnode and its libraries.
+  - `--node <file>` names another Node, and `--no-node` leaves Node out.
+  - `--build-node <source>` builds a smaller one with `tools/build-node.sh`.
+  - `--icu en | lean | full` chooses how much of ICU's data that Node keeps; `en` is the default.
+  - `--no-strip` keeps the debug symbols.
+  - [Without an installed Node](#without-an-installed-node) has the numbers.
+- **The executable bit.** A Frog package is a zip archive, which keeps no file modes. `froglight` and `node` come out
+  of `frog install` without their executable bit. `lib/froglight.cjs` restores FrogLight's on first use, and the
+  launcher restores Node's. Each changes only a file in the package's own native folder.
+- **Size.** Frog refuses an archive over 50 MB, or over 200 MB unpacked. The macOS arm64 package is 118.4 MB unpacked
+  and 43.2 MB zipped. Without a Node it was 77.8 MB unpacked and 24.6 MB zipped, so a second platform with its own
+  Node would not fit in the same archive. The script warns past 200 MB.
 - **Replacing a folder.** The script replaces its output folder only when that folder is empty or is a
   `unbound_electron` package already.
 
@@ -148,8 +163,219 @@ frog publish                                          # or: frog publish --regis
    with no counterpart of the macOS library bundling (`$ORIGIN` rpaths, the DLLs beside the executable).
 2. `frog init --bare` (a manifest and nothing else) would replace the `printf` line. That change belongs in Froglet's
    `frog`, in FrogEngine-Csharp.
-3. `frog run` could start an Electron app. Today the app runs through `node …/cli/unbound-electron.js`.
+3. `frog run` could start an Electron app. Today the app runs through `sh …/cli/unbound-electron`.
 4. Code signing and notarization for distribution: the package is signed ad hoc only.
+
+## Without an installed Node
+
+The package carries a Node of its own, and the launcher uses it only when the machine has none that will do.
+(MB here are MiB, as elsewhere in this document.)
+
+### Which Node
+
+`cli/unbound-electron` (`sh`; `unbound-electron.cmd` on Windows) starts `cli/unbound-electron.js` in the first of
+these that exists:
+1. `UNBOUND_ELECTRON_NODE`, when it is set: a Node's path, or `bundled` for the package's own. A Node named here
+   must still be 22.15 or later.
+2. The `node` on `PATH`, when it is 22.15 or later. Versions 23.0 to 23.4 do not count: they lack
+   `module.registerHooks`.
+3. The package's own `native/<platform>/node`.
+
+If none exists, it stops with an error that says what is missing.
+
+- **The executable bit.** frog's zips keep no file modes, so the launcher makes its Node executable itself.
+- **Links.** The launcher follows links to itself (npm links `bin` scripts).
+- **Tracing.** `UNBOUND_ELECTRON_TRACE_NODE=1` prints the Node chosen and its path.
+- **Windows.** The cmd launcher asks a candidate whether it has `registerHooks` rather than parsing its version. It
+  has not been run on Windows yet.
+
+### The Node the package carries
+
+make-package bundles the Node it runs on. On this machine that is Homebrew's 26.5.0: `bin/node`, `libnode.147.dylib`
+and the libraries libnode links (ICU, OpenSSL, libuv, nghttp2…). The script points each library at `@loader_path`,
+then makes the package smaller in two ways.
+
+**Stripping.** `strip -S -x`, then an ad hoc signature, removes the debug and local symbols and keeps the exported ones
+(N-API modules and FrogLight look those up). It saves 49.3 MB across the package:
+- the bridge, 59.2 → 43.6 MB;
+- libnode, 71.2 → 41.0 MB;
+- the engine, 10.2 → 8.6 MB;
+- FrogLight, 7.8 → 6.8 MB.
+
+Nothing changes at run time. Crash reports lose the names of local functions.
+
+**ICU's data.** Homebrew's Node loads ICU's data from `libicudata.78.dylib`. `tools/slim-icu.cjs` (`--icu`) rebuilds
+that library with fewer items, under the same symbol, install name and versions:
+
+| `--icu` | Data | What JavaScript loses |
+| --- | --- | --- |
+| `full` | 31.7 MB | Nothing |
+| `lean` | 25.4 MB | Nothing. What goes is what Node and V8 never load: transliterators, RBNF, StringPrep, confusables, character names, and the converters no WHATWG encoding uses. An 83-probe report of Intl, `TextDecoder`, `normalize` and `Segmenter` is identical to the full data's |
+| `en`, the default | 4.3 MB | Intl in other languages: other locales resolve to `en-US`, collation is root's (`sv` sorts `aåäoöz`), and words are split by character in Chinese, Japanese, Thai, Lao, Khmer and Burmese. Every `TextDecoder` encoding still decodes |
+
+The profile applies to the main process and to the Node processes it starts: VS Code's extension host, agent host and
+utility processes. The windows' V8 has its own ICU.
+
+**Package sizes, osx-arm64:**
+
+| Package | Unpacked | Zipped |
+| --- | --- | --- |
+| Without a Node (before) | 77.8 MB | 24.6 MB |
+| With Homebrew's Node 26.5, as it comes | 195.5 MB | 60.1 MB: over frog's 50 MB |
+| Stripped | 145.8 MB | 53.9 MB: still over |
+| With ICU's data `en` (the default) | **118.4 MB** | **43.2 MB** |
+
+The Node's share of the default package is about 59 MB, against 118.5 MB as Homebrew installs it.
+
+**Memory, the hello app.** Footprint / RSS, medians of 3 runs × 5 samples (`tools/measure.cjs`):
+
+| Main process on | Main process | Window |
+| --- | --- | --- |
+| Homebrew's Node, from the checkout | 18.0 / 45.5 MB | 56.9 / 115.2 MB |
+| The package, with the machine's Node | 18.0 / 36.6 MB | 57.5 / 111.8 MB |
+| The package, with its own Node | 18.1 / 37.2 MB | 57.3 / 117.3 MB |
+| nodejs.org's 24.22.3, stripped | 17.6 / 36.7 MB | 57.0 / 114.1 MB |
+
+The bundled Node costs no memory. Footprint is the same on every Node. RSS moves with the shared pages of the
+libraries a process maps: the checkout's Homebrew Node maps its unstripped libraries and full ICU data.
+
+**Checked on the package's own Node** (stripped, ICU `en`, no `node` on `PATH`):
+- The hello app passes its 12 checks, and `DYLD_PRINT_LIBRARIES` shows no library loaded from Homebrew.
+- The ICU probe gives the `en` profile's answers.
+- VS Code's desktop renders its workbench, and its extension host and agent host start, as on the machine's Node. It
+  was run with `UNBOUND_ELECTRON_CLI=<package>/cli/unbound-electron tools/vscode-desktop.sh run`.
+- 12 of VS Code's 13 native modules load. `kerberos` fails on the machine's Node too.
+
+**macOS 26 and later only.** Homebrew's bottles are built for macOS 26 (`minos 26.0`), so the package's Node needs
+macOS 26 or later. On an older Mac, the launcher uses the machine's Node, or says that it needs one. What would lift
+this is a Node built for an older macOS (below), or nodejs.org's build (minos 13.5).
+
+### Other Nodes, and a smaller build
+
+| Node | Its files | Runs from macOS | Intl | Run here |
+| --- | --- | --- | --- | --- |
+| Homebrew's 26.5, as it comes | 118.5 MB, 26 files | 26.0 | Every locale | Yes |
+| Homebrew's 26.5, stripped, ICU `en` (the default) | ≈ 59 MB, 26 files | 26.0 | English | Hello and VS Code |
+| nodejs.org's 24.22.3 (static), as it comes | 121.0 MB, one file | 13.5 | Every locale (31.6 MB of data built in) | — |
+| nodejs.org's 24.22.3, stripped | 92.7 MB (33.7 MB zipped) | 13.5 | Every locale | Hello: 12 of 12 |
+| `tools/build-node.sh`, small-icu | Not built. Expected ≈ 65 MB: nodejs.org's stripped size, less 31.6 MB of ICU data, plus about 4 MB | Node's default, 13.5 | English | — |
+
+- **nodejs.org's build.** A package with it would be about 57 MB zipped (an estimate), over frog's limit. Its ICU
+  data is inside the binary, where `slim-icu` cannot reach it.
+- **A build from source.** `tools/build-node.sh` builds Node from a folder, a tarball, or `--download <version>`
+  (the tarball and `SHASUMS256.txt` from nodejs.org, its sum checked). `make-package --build-node <source>` runs it.
+- **Not run here.** A build needs the source, which is a download, and 3–4 GB of disk; this machine had under 1 GB
+  free. Its tests run it against a fake source tree.
+
+The options, and what each loses:
+- **`--with-intl=small-icu`** (the default): English only, as `--icu en`. Node's documentation lists `TextDecoder` as
+  Unicode-only under small-icu. Node 26 decodes the single-byte encodings in JavaScript, so what goes should be the CJK
+  ones (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR); no build has checked this. `NODE_ICU_DATA` can
+  still load the full data at run time.
+- **`--intl none`**: no `Intl`, no `String.prototype.normalize`, no `\p{…}`, no `buffer.transcode`, no IDNA. Not
+  for VS Code: its Node-side code uses `Intl.Collator` (`vs/base/common/comparers`), `Intl.Segmenter`
+  (`vs/editor/common/core/wordCharacterClassifier`) and `Intl.DateTimeFormat` (`vs/base/common/date`).
+- **`--without-npm --without-corepack`**: always passed, and they save nothing. npm and corepack are installed files,
+  not part of the binary, and the package carries only the binary.
+- **`--no-inspector`**: `--without-inspector`, plus `--without-amaro` and `--without-sqlite` where configure offers
+  them. Gone are `node:inspector`, `--inspect`, `--cpu-prof`, test coverage, TypeScript type stripping and
+  `node:sqlite`.
+  - **Not for VS Code.** Its agent host runs `import * as inspector from "inspector"` as it starts
+    (`vs/platform/agentHost/node/agentHostMain.js`), and Node's `inspector` module throws
+    `ERR_INSPECTOR_NOT_AVAILABLE` in a Node built without it (seen in Node 26.5's built-in source).
+  - Fine for an app such as hello.
+- **`--shared`**: libnode beside node, for the next section.
+
+### One V8 for the main process and the windows (studied, not built)
+
+The package carries two V8s: libnode's (V8 14.6.202.34) for the main process, and the JS bridge's (`v8` crate
+152.2.0, V8 15.2) for the windows. The idea is to build the bridge against Node's V8 headers and link it to the
+package's libnode.
+
+**What it would save**, measured on the current builds:
+- **Disk.**
+  - The bridge is 43.8 MB stripped (15.7 MB zipped). Rust is 1.7 MB of its code and constants. V8 and its C++
+    dependencies take 26.7 MB, and ICU 11.8 MB, 10.4 MB of which is its data.
+  - With V8 and ICU taken from libnode, the bridge would be about 3 MB. That saves **≈ 40 MB unpacked and ≈ 14 MB
+    zipped**, bringing the package from 118.4 / 43.2 MB to about 78 / 29 MB.
+- **RAM: little.**
+  - Code pages are clean, and processes that map the same file share them, so no process's footprint changes.
+  - In hello, the window has 14.5 MB of the bridge's `__TEXT` resident, and the main process 16.6 MB of libnode's.
+    Sharing would save at most about 14 MB for the whole machine, once: windows already share the bridge's pages.
+  - The saving applies only when the main process runs on the package's Node.
+  - Each window would also load libnode's other parts and its libraries.
+
+**What has to match.**
+- **The V8 version, to the minor.** The bridge's binding layer (rusty_v8's `binding.cc`, 5,064 lines) is compiled
+  against V8's headers. With `v8` 152.2.0, libnode exports 616 of the 748 symbols its prebuilt `binding.o` needs. Of
+  the 132 others:
+  - 43 are simdutf, which would be compiled in;
+  - 18 are ICU, all exported by Homebrew's `libicuuc` and `libicui18n`;
+  - 22 are libc++ and libc: Chromium's `std::__Cr`, which the system's `std::__1` would replace;
+  - 33 are callbacks into the crate's Rust, resolved when the bridge links, as today;
+  - **16 matter.** 12 are API differences between 15.2 and 14.6: `String::Write*` and `Utf8Length`,
+    `Object::GetPrototype` and `SetPrototype`, `Module::GetModuleNamespace(ModuleImportPhase)`, and overloads taking
+    a `span`. Two are V8 internals, and two belong to cppgc's caged heap (below).
+  - The inspector protocol's `crdtp` (39 symbols in `crdtp_binding.o`) is not exported at all.
+
+  So the bridge would move to `v8` 146.x, the crate for V8 14.6. It exists: 146.0.0 to 146.9.0 are in the local
+  index, but none is downloaded. The bridge's Rust code uses 78 distinct `v8::` names, which would have to be
+  ported back six minor versions.
+- **The flags that shape objects.**
+  - Pointer compression, the sandbox and the external code space are off in both: Node's setting and the crate's
+    default.
+  - cppgc's caged heap is not the same: `binding.o` needs `cppgc::internal::CageBaseGlobal::g_base_`, which libnode
+    does not export. The binding must be compiled with Node's defines.
+  - `V8::Initialize(build_config)`, which libnode exports, aborts at startup on a mismatch: that is the safety net.
+- **The C++ library.** The crate's default feature `use_custom_libcxx`, which uses Chromium's libc++, has to be off.
+- **Two internals.** `binding.cc` includes two V8-internal headers (`src/flags/flags.h` and
+  `src/libplatform/default-platform.h`). It calls `FlagList::SetFlagsFromCommandLine` and
+  `DefaultPlatform::GetZeroSegmentSize`, which libnode does not export. Both have public counterparts that libnode
+  exports: `V8::SetFlagsFromCommandLine`, and `platform::NewDefaultPlatform`. The inspector's entry point,
+  `v8_inspector::V8Inspector::create`, is exported too.
+
+**What it takes.**
+1. Node's source for the bundled version, then `build-node.sh --shared`. The source provides `deps/v8/include`
+   (Node's installed headers lack `v8-inspector.h`), the two internal headers and `crdtp`.
+2. `binding.cc`, `crdtp_binding.cc` and simdutf, compiled with the system's libc++ and Node's defines into an archive,
+   handed to the crate through `RUSTY_V8_ARCHIVE` (the crate's own override).
+3. The bridge on `v8` 146.x, which is a download, linked to `@loader_path/libnode.147.dylib` and to the package's
+   ICU. make-package would then refuse a bridge whose V8 is not the bundled Node's.
+4. What behaves differently, checked:
+   - **Typed arrays.** rusty_v8 builds with `v8_typed_array_max_size_in_heap=0`, so array buffers never move. Node
+     keeps small typed arrays on V8's heap, which breaks code that keeps a pointer into one.
+   - V8's default snapshot, Temporal, and WebAssembly.
+   - **The windows' Intl** would become the package's ICU data, English only by default. `--icu lean` brings the
+     locales back, and costs 21 of the 40 MB saved.
+
+**Not built.** It needs two downloads (Node's source and the 146 crate), about 4 GB of disk, and a port of the bridge.
+After that, every update of the bundled Node is a bridge update too. The package already fits frog's limits (118.4 of
+200 MB unpacked, 43.2 of 50 MB zipped) and memory barely moves, so it pays off only if the package must shrink
+further, for instance to carry a second platform.
+
+### libnode inside FrogLight (later, not started)
+
+After one V8, the main process could run inside FrogLight rather than in a `node` of its own, through Node's embedder
+API: `node::InitializeOncePerProcess`, `CommonEnvironmentSetup` with Node's `MultiIsolatePlatform`, then
+`LoadEnvironment` on `unbound-electron.js`. What that would take:
+
+- **One V8 first** (above). Two V8 builds in one process, each with its own platform, would defeat the point.
+- **One platform.** The bridge would take Node's `MultiIsolatePlatform` instead of making its own:
+  `V8::InitializePlatform` runs once per process.
+- **Node's event loop inside FrogLight's loop.** This is how Electron does it:
+  - a thread watches libuv's backend descriptor (`uv_backend_fd`, a kqueue);
+  - it wakes FrogLight's main loop, which runs `uv_run(UV_RUN_NOWAIT)`.
+
+  If FrogLight's loop cannot be woken from another thread, the engine (FrogEngine-CPP) would need a way, such as
+  `glfwPostEmptyEvent`.
+- **Windows.** They could keep their own FrogLight processes, with the main process living in the first one, or join
+  it. Today's socket protocol could stay at first.
+- **What it would save.** One process: the main process's 18 MB of footprint and about 37 MB of RSS in hello. Also a
+  socket hop for IPC and `sendSync`, and part of Node's startup.
+- **What it would cost.**
+  - A crash in the main process takes its first window down with it.
+  - FrogLight links libnode even for pages that are not Electron apps.
+  - The version lock above.
 
 ## Design
 
@@ -370,6 +596,8 @@ structured clone (`serialization: 'advanced'`).
 
 | Variable | Meaning |
 | --- | --- |
+| `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
+| `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
 | `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LillyFrame checkout's |
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
@@ -386,10 +614,11 @@ structured clone (`serialization: 'advanced'`).
 | `UNBOUND_ELECTRON_TEST_DIALOG` | Tests only: the paths a file dialog answers (separated as `PATH`'s are), or `cancel` |
 | `UNBOUND_ELECTRON_TEST_MESSAGEBOX` | Tests only: the button index a message box answers |
 | `VSCOMPILED`, `UNBOUND_VSCODE_ROOT`, `UNBOUND_VSCODE_DATA` | `tools/vscode-desktop.sh`: VS Code's sources, the app root, the scratch data folder |
+| `UNBOUND_ELECTRON_CLI` | `tools/vscode-desktop.sh`: the launcher that starts VS Code, to run it through a package's `cli/unbound-electron` |
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 39 tests (`node --test test/*.test.cjs`):
+`cd native/unbound-electron && npm test` runs 53 tests (`node --test test/*.test.cjs`):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
@@ -406,7 +635,21 @@ structured clone (`serialization: 'advanced'`).
   - an installed copy finding its own natives, with FrogLight's executable bit restored;
   - a package with no build for this platform, whose error names the platforms it does have;
   - with `FROG=<path to frog>`, the whole loop: `frog publish` to a folder registry, `frog add` in a copy of the
-    hello app, and the app run from `.frog/`. Without `FROG`, this test is skipped.
+    hello app, and the app run from `.frog/` on a `PATH` without `node`, so its own Node runs it. Without `FROG`,
+    this test is skipped.
+- `launcher`: the Node the launcher chooses:
+  - versions on either side of 22.15, with 23.0 to 23.4 refused;
+  - `UNBOUND_ELECTRON_NODE`;
+  - the errors when there is no Node;
+  - a bundled Node without its executable bit, and links to the launcher;
+  - the cmd launcher's line endings.
+- `slim-icu`: the items each ICU profile keeps. When this Node loads ICU's data from a library of its own, it also
+  checks what JavaScript sees with `lean` and `en`, loaded in place of the full data.
+- `build-node`: `tools/build-node.sh`, against a fake Node source tree:
+  - configure's options, and its refusals;
+  - the copy and its record, and no second build;
+  - a tarball, and `--shared`;
+  - `make-package --build-node`.
 
 On the Rust side:
 - `lilyframe-host`'s `electron` tests: frames, endpoints, the app's schemes, and a window and its main process over
