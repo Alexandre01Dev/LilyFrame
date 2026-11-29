@@ -1,5 +1,5 @@
 //! A FrogLight window that is an Electron app's `BrowserWindow` (`--electron <endpoint> --electron-window <id>`, started
-//! by LilyFrame's `electron` module in the app's Node main process: `native/lily-electron`, `docs/electron-compat.md`).
+//! by LilyFrame's `electron` module in the app's Node main process: `native/unbound-electron`, `docs/electron-compat.md`).
 //!
 //! The link itself is lilyframe-host's (`electron.rs`). Here: what the main process asks of the window, applied on the
 //! window's thread with the engine's calls (`setTitle`, `setBounds`, `show`, `focus`, `minimize`, `setZoomLevel`, the
@@ -452,9 +452,9 @@ impl ElectronWindow {
         let id = cmd.get("id").and_then(Json::num).unwrap_or(0.0) as u64;
         let options = cmd.get("options").map(json_text).unwrap_or_else(|| "{}".into());
         let kind = cmd.get("kind").and_then(Json::str).unwrap_or("open");
-        // For tests only (lily-electron's): LILY_ELECTRON_TEST_DIALOG is the answer (paths separated as PATH's are,
+        // For tests only (unbound-electron's): UNBOUND_ELECTRON_TEST_DIALOG is the answer (paths separated as PATH's are,
         // `cancel` or nothing for a cancelled dialog), given without showing the system's panel.
-        let test = std::env::var_os("LILY_ELECTRON_TEST_DIALOG").map(|v| {
+        let test = std::env::var_os("UNBOUND_ELECTRON_TEST_DIALOG").map(|v| {
             if v.is_empty() || v == "cancel" {
                 Vec::new()
             } else {

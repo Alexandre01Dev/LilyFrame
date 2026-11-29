@@ -1,11 +1,11 @@
-//! The window's side of LilyFrame's Electron-compatible runtime (`native/lily-electron`, `docs/electron-compat.md`).
+//! The window's side of LilyFrame's Electron-compatible runtime (`native/unbound-electron`, `docs/electron-compat.md`).
 //!
 //! An Electron app's main process runs in Node with LilyFrame's `electron` module; each of its `BrowserWindow`s is a
 //! FrogLight window started by it with `--electron <endpoint>`. This module is that window's link to the main process:
 //!
 //! - **The connection**: a Unix domain socket on macOS and Linux (`unix:<path>`), loopback TCP on Windows
 //!   (`tcp:127.0.0.1:<port>`), opened by the main process for its windows only. The window says who it is first (the
-//!   one-time token the main process gave it in `LILY_ELECTRON_TOKEN`, its window id), and the main process answers with
+//!   one-time token the main process gave it in `UNBOUND_ELECTRON_TOKEN`, its window id), and the main process answers with
 //!   what the page needs before its first script: the preload.
 //! - **Frames**: `u32` little-endian length of what follows, one byte of kind, the body. The page's messages pass through
 //!   as the JSON text the page wrote (this module never parses them); window commands and events are small JSON objects.
@@ -47,7 +47,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Init {
     /// The whole JSON text.
     pub text: String,
-    /// The preload runtime and the app's preload, one script (`lily-electron/renderer`), run before the page's scripts.
+    /// The preload runtime and the app's preload, one script (`unbound-electron/renderer`), run before the page's scripts.
     pub preload: Option<String>,
 }
 
@@ -165,7 +165,7 @@ pub fn connect_streams(
     });
     LINK.set(link.clone()).map_err(|_| "electron: this window is already connected".to_string())?;
     std::thread::Builder::new()
-        .name("lily-electron".into())
+        .name("unbound-electron".into())
         .spawn(move || read_loop(link, reader))
         .map_err(|e| format!("electron: {e}"))?;
     if !REGISTERED.swap(true, Ordering::SeqCst) {

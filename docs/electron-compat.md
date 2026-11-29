@@ -1,14 +1,18 @@
-# Electron compatibility: lily-electron
+# Electron compatibility: unbound-electron
 
-lily-electron runs an Electron app unchanged:
+unbound-electron runs an Electron app unchanged:
 
 - its **main process** runs in Node;
 - each of its **windows** is a FrogLight process;
 - there is no Chromium.
 
+Unbound is the name of LilyFrame's layers that run apps built for other shells; unbound-electron is the one for
+Electron apps (an `unbound-tauri` would follow the same pattern). "Electron" names the apps it runs, not the layer:
+Electron is a trademark of the OpenJS Foundation.
+
 The layer serves any Electron app. VS Code's desktop workbench is the one it was measured against, and nothing in
 `lib/` knows about VS Code: its launcher script is in `tools/`, which the package leaves out. An Electron app installs
-lily-electron as a Frog package, `frog add lilyframe_electron`, the way a project installs the JS bridge with
+unbound-electron as a Frog package, `frog add unbound_electron`, the way a project installs the JS bridge with
 `frog add lilyframe_jsbridge` ([below](#as-a-frog-package-any-electron-app)).
 
 | Milestone | State |
@@ -17,7 +21,7 @@ lily-electron as a Frog package, `frog add lilyframe_electron`, the way a projec
 | Design | Done: this document |
 | M1: a minimal Electron app works, tested | **Done.** `examples/hello` runs (IPC, invoke, sendSync, contextBridge, a MessagePort, a file dialog, the menu), with 32 tests |
 | M2: VS Code's desktop main process boots and shows its workbench in a FrogLight window | **Reached.** The workbench renders: Explorer with the folder, Welcome page, activity bar, status bar. The extension host and agent host start. The open items are [below](#m2-vs-code-desktop) |
-| Any Electron app installs it as a Frog package | **Done on macOS.** `frog add lilyframe_electron` in the app's folder, then `node .frog/packages/lilyframe_electron/cli/lily-electron.js .`. The package carries its own FrogLight, engine and bridge. The whole loop is tested: publish, add, and run the hello app |
+| Any Electron app installs it as a Frog package | **Done on macOS.** `frog add unbound_electron` in the app's folder, then `node .frog/packages/unbound_electron/cli/unbound-electron.js .`. The package carries its own FrogLight, engine and bridge. The whole loop is tested: publish, add, and run the hello app |
 
 Everything here is outside VS Code's sources: VsCompiled's `src/` is built as it is, never edited.
 
@@ -30,27 +34,27 @@ FrogLight's release build must exist (`native/froglight`: `cargo build --release
 
 ```bash
 # The minimal app (M1)
-node native/lily-electron/bin/lily-electron.js native/lily-electron/examples/hello
+node native/unbound-electron/bin/unbound-electron.js native/unbound-electron/examples/hello
 
 # The tests (unit tests, plus the hello app end to end: it opens a window for a few seconds)
-cd native/lily-electron && npm test
+cd native/unbound-electron && npm test
 
 # VS Code's desktop (M2): build its output once (≈5 s), then run it on a folder
-native/lily-electron/tools/vscode-desktop.sh build
-native/lily-electron/tools/vscode-desktop.sh run ~/some/folder
+native/unbound-electron/tools/vscode-desktop.sh build
+native/unbound-electron/tools/vscode-desktop.sh run ~/some/folder
 ```
 
-`bin/lily-electron.js <app folder | main script> [arguments…]` is the counterpart of `electron <app> [arguments…]`.
+`bin/unbound-electron.js <app folder | main script> [arguments…]` is the counterpart of `electron <app> [arguments…]`.
 The app folder's `package.json` names the main script (`main`, `index.js` by default). The app's `process.argv` is
 Electron's: `[executable, app as given, …arguments]`.
 
 `tools/vscode-desktop.sh` builds VsCompiled's desktop output, from its unchanged sources, into an app root of its
-own. The default root is `~/Library/Caches/lily-electron/vscode-desktop`.
+own. The default root is `~/Library/Caches/unbound-electron/vscode-desktop`.
 - VS Code's renderer loads its modules from `<app root>/out/` (`workbench.js` hardcodes it). So the output must be a
   folder named `out`, beside VS Code's `package.json`, `product.json`, `node_modules`, `extensions` and `resources`;
   those are links to VsCompiled's.
 - VsCompiled's own `out/` and `lilyframe/out` (the web build in use) are not touched.
-- `run` uses a scratch user data folder, `$TMPDIR/lily-vscode` by default, never `~/.vscode-oss`. It sits under
+- `run` uses a scratch user data folder, `$TMPDIR/unbound-vscode` by default, never `~/.vscode-oss`. It sits under
   `$TMPDIR` because VS Code's IPC socket path inside it must stay under 104 bytes.
 - `run` also starts VS Code in its own portable mode (`VSCODE_PORTABLE` set to that folder) and passes
   `--shared-data-dir`. Without them, some of VS Code's state ignores `--user-data-dir`: it derives those paths from the
@@ -59,7 +63,7 @@ own. The default root is `~/Library/Caches/lily-electron/vscode-desktop`.
 
 ## As a Frog package (any Electron app)
 
-lily-electron is published as the Frog package `lilyframe_electron`. The package is lily-electron's runtime plus a
+unbound-electron is published as the Frog package `unbound_electron`. The package is unbound-electron's runtime plus a
 build of FrogLight, the engine and the JS bridge for each platform it carries. An Electron app installs it into its
 own folder and runs on it with nothing changed in its code.
 
@@ -68,20 +72,20 @@ own folder and runs on it with nothing changed in its code.
 ```bash
 cd my-electron-app
 printf '# The Frog packages of this Electron app.\n' > froglet.fletproj
-frog add lilyframe_electron
+frog add unbound_electron
 printf '.frog/\n' >> .gitignore
-node .frog/packages/lilyframe_electron/cli/lily-electron.js .
+node .frog/packages/unbound_electron/cli/unbound-electron.js .
 ```
 
 - **The manifest.** `frog add` needs a `froglet.fletproj` in the folder, and a comment line is enough. `frog init`
   would also write a Froglet program (`main.flet`, `greeting.flet`, a README), which an Electron app does not need.
-- **What `frog add` does.** It writes `dependency lilyframe_electron ^0.1.0` into the manifest, writes `frog.lock`,
-  and unpacks the package into `.frog/packages/lilyframe_electron/`. Commit the manifest and the lock; on another
+- **What `frog add` does.** It writes `dependency unbound_electron ^0.1.0` into the manifest, writes `frog.lock`,
+  and unpacks the package into `.frog/packages/unbound_electron/`. Commit the manifest and the lock; on another
   machine, `frog install` recreates `.frog/`.
 - **Running the app.** The last line runs the app the way `electron .` runs it. An npm script does the same:
-  `"start:lily": "node .frog/packages/lilyframe_electron/cli/lily-electron.js ."`.
+  `"start:unbound": "node .frog/packages/unbound_electron/cli/unbound-electron.js ."`.
 - **Electron's own package.** The app keeps its `electron` dev dependency and its `electron .` script. Under
-  lily-electron, `require('electron')` and `import … from 'electron'` resolve to LilyFrame's module before
+  unbound-electron, `require('electron')` and `import … from 'electron'` resolve to LilyFrame's module before
   `node_modules` is looked at.
 - **What the machine needs.** Node 22.15 or later, and nothing else: the package carries its natives.
 
@@ -91,10 +95,10 @@ developers.
 ### What the package holds
 
 ```
-lilyframe_electron/
+unbound_electron/
   froglet.fletproj          name, version, and one `native` line per library and platform
-  lilyframe_electron.flet   version(): what `frog publish` compiles (a package must have a .flet)
-  cli/lily-electron.js      the launcher (bin/ in this repository: frog leaves every folder named bin out)
+  unbound_electron.flet   version(): what `frog publish` compiles (a package must have a .flet)
+  cli/unbound-electron.js      the launcher (bin/ in this repository: frog leaves every folder named bin out)
   lib/                      the runtime: register.cjs, the electron module, the link, the codec…
   package.json              the launcher as `bin`, for npm tooling
   README.md, LICENSE
@@ -103,7 +107,7 @@ lilyframe_electron/
 ```
 
 `lib/froglight.cjs` finds the natives in this order:
-1. `LILY_FROGLIGHT`, `FROG_ENGINE` and `FROG_JSBRIDGE`;
+1. `UNBOUND_ELECTRON_FROGLIGHT`, `FROG_ENGINE` and `FROG_JSBRIDGE`;
 2. the package's own: the folder that the manifest's `native` lines name for this platform. A line whose path leaves
    the package is skipped;
 3. in a LillyFrame checkout, the development builds (as before).
@@ -117,8 +121,8 @@ since the manifest it would find is the app's own.
 In a LillyFrame checkout, once FrogLight, the engine and the JS bridge (V8's) are built:
 
 ```bash
-node native/lily-electron/tools/make-package.cjs     # → native/lily-electron/target/lilyframe_electron
-cd native/lily-electron/target/lilyframe_electron
+node native/unbound-electron/tools/make-package.cjs     # → native/unbound-electron/target/unbound_electron
+cd native/unbound-electron/target/unbound_electron
 frog publish                                          # or: frog publish --registry <url | folder>
 ```
 
@@ -136,7 +140,7 @@ frog publish                                          # or: frog publish --regis
 - **Size.** Frog refuses an archive over 50 MB, or 200 MB unpacked. The macOS arm64 package is 25.5 MiB packed (33
   files), so a second platform still fits; the script warns past 200 MB.
 - **Replacing a folder.** The script replaces its output folder only when that folder is empty or is a
-  `lilyframe_electron` package already.
+  `unbound_electron` package already.
 
 ### Open items
 
@@ -144,7 +148,7 @@ frog publish                                          # or: frog publish --regis
    with no counterpart of the macOS library bundling (`$ORIGIN` rpaths, the DLLs beside the executable).
 2. `frog init --bare` (a manifest and nothing else) would replace the `printf` line. That change belongs in Froglet's
    `frog`, in FrogEngine-Csharp.
-3. `frog run` could start an Electron app. Today the app runs through `node …/cli/lily-electron.js`.
+3. `frog run` could start an Electron app. Today the app runs through `node …/cli/unbound-electron.js`.
 4. Code signing and notarization for distribution: the package is signed ad hoc only.
 
 ## Design
@@ -154,7 +158,7 @@ frog publish                                          # or: frog publish --regis
 ```
  Node: the app's main process                  FrogLight: one process per window
  ┌──────────────────────────────────┐   link   ┌───────────────────────────────────┐
- │ bin/lily-electron.js             │◄────────►│ froglight (lilyframe-host, desktop)│
+ │ bin/unbound-electron.js             │◄────────►│ froglight (lilyframe-host, desktop)│
  │  register.cjs: `electron` module │  frames  │  page: the app's HTML/CSS/JS       │
  │  the app's main script           │          │  preload: renderer runtime + app's │
  │  lib/electron/*: app, windows,   │          └───────────────────────────────────┘
@@ -166,14 +170,14 @@ frog publish                                          # or: frog publish --regis
 - **One FrogLight process per window**, started by the window's first `loadURL` / `loadFile`. It is not an
   Electron renderer process: it renders as well (LilyFrame's layout and paint, the engine's Metal or OpenGL backend).
 - **The main process is Node itself**: Node's own `fs`, `child_process`, `net`, native modules (N-API).
-- **Utility processes** (`utilityProcess.fork`) are Node children with lily-electron's `electron` module and
+- **Utility processes** (`utilityProcess.fork`) are Node children with unbound-electron's `electron` module and
   `process.parentPort`.
 
 ### How a Node process becomes an Electron main process
 
 `lib/register.cjs` is loaded before the app. It installs a module resolution hook (`module.registerHooks`, for
 `require` and `import` alike). The hook answers `electron`, `electron/main`, `electron/common` and `electron/utility`
-with lily-electron's module (`lib/electron/index.cjs`, `index.mjs`), loading each member when first used, as
+with unbound-electron's module (`lib/electron/index.cjs`, `index.mjs`), loading each member when first used, as
 Electron's getters do.
 
 It also answers Electron's `original-fs` with Node's `fs`. Electron's `fs` reads asar archives and `original-fs` does
@@ -183,7 +187,7 @@ bootstrap does when it sees `process.versions.electron`; the load hook then serv
 
 It adds the `process` members Electron adds:
 - `process.type`, `resourcesPath`, `defaultApp`, `getCreationTime`, `getSystemVersion`…;
-- `process.versions.electron` (43.8.3: what VS Code is built against; `LILY_ELECTRON_VERSION` changes it),
+- `process.versions.electron` (43.8.3: what VS Code is built against; `UNBOUND_ELECTRON_VERSION` changes it),
   `process.versions.chrome` `0.0.0.0` (none, but it parses), and `process.versions.lilyframe`.
 
 The launcher sets `process.argv` as Electron's, loads the main script (CommonJS or ES module), and emits `ready`
@@ -196,7 +200,7 @@ gets it at once, since it would otherwise wait for itself.
 - The server is a Unix domain socket in a folder of its own (mode 0700) on macOS and Linux, and loopback TCP on
   Windows.
 - Each window's FrogLight is started with the endpoint and a one-time token in its environment
-  (`LILY_ELECTRON_TOKEN`). It must say who it is first (`HELLO` with the token); a connection that does not is closed.
+  (`UNBOUND_ELECTRON_TOKEN`). It must say who it is first (`HELLO` with the token); a connection that does not is closed.
 
 A frame is a `u32` little-endian length (the kind byte and the body), one kind byte, then the body:
 
@@ -220,7 +224,7 @@ runtime holds it: the runtime takes the page's `lilyframe` object before the pag
 
 A page is loaded from a `file:` URL, or from a URL of a custom scheme whose handler gives a file (see
 [Custom schemes](#custom-schemes)).
-- The window serves a folder: `LILY_ELECTRON_SITE`, else the app's folder when the page is in it, else the page's
+- The window serves a folder: `UNBOUND_ELECTRON_SITE`, else the app's folder when the page is in it, else the page's
   folder.
 - `titleBarStyle`, `trafficLightPosition` and `frame: false` are not applied yet: the window keeps the system's
   title bar, and `setWindowButtonPosition` is accepted but does nothing. FrogLight's app window is what they map to:
@@ -336,9 +340,9 @@ structured clone (`serialization: 'advanced'`).
 | `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent. Accepted: cookies, cache, proxy (empty answers) |
 | `Menu`, `MenuItem` | Real for the application menu and its roles. `Menu.popup` shows nothing (only its events) |
 | `dialog` | Real: `showOpenDialog`, `showSaveDialog` (and the sync forms), `showMessageBox`, `showErrorBox`. Partial: no `filters`, at most three message-box buttons |
-| `screen` | Real on macOS (`system_profiler`): displays, scale factor, work area. `LILY_ELECTRON_SCREEN` overrides it |
+| `screen` | Real on macOS (`system_profiler`): displays, scale factor, work area. `UNBOUND_ELECTRON_SCREEN` overrides it |
 | `shell` | Real: `openExternal`, `openPath`, `showItemInFolder`, `trashItem` (the system's commands) |
-| `nativeTheme`, `systemPreferences` | Real: dark mode read from the system (`LILY_ELECTRON_DARK` overrides it), accent colour, user defaults on macOS |
+| `nativeTheme`, `systemPreferences` | Real: dark mode read from the system (`UNBOUND_ELECTRON_DARK` overrides it), accent colour, user defaults on macOS |
 | `clipboard` | Real for text (`pbcopy`/`pbpaste`, PowerShell, `wl-copy`/`xclip`). Other formats are kept in the process |
 | `nativeImage` | Images from files and buffers (a PNG's size read), `toPNG` / `toJPEG` of the bytes given, data URLs, empty images; no resizing or conversion |
 | `net` | `net.fetch` (`file:` and the network through Node's fetch); `isOnline` is always `true` |
@@ -366,26 +370,26 @@ structured clone (`serialization: 'advanced'`).
 
 | Variable | Meaning |
 | --- | --- |
-| `LILY_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LillyFrame checkout's |
+| `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LillyFrame checkout's |
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
-| `LILY_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
-| `LILY_ELECTRON_QUIET=1` | Only the windows' errors in the output |
-| `LILY_ELECTRON_SITE` | The folder the windows serve |
-| `LILY_ELECTRON_MAIN` | The main script of an app folder, instead of its `package.json`'s |
-| `LILY_ELECTRON_MARK_VERSIONS=0` | Leaves `process.versions.electron` out of the main process |
-| `LILY_ELECTRON_VERSION` | The Electron version claimed (43.8.3) |
-| `LILY_ELECTRON_LOCALE` | `app.getLocale()` |
-| `LILY_ELECTRON_SCREEN` | The display, as `1512x982@2` |
-| `LILY_ELECTRON_DARK` | `1` or `0`: dark mode |
-| `LILY_ELECTRON_RESOURCES` | `process.resourcesPath` |
-| `LILY_ELECTRON_TEST_DIALOG` | Tests only: the paths a file dialog answers (separated as `PATH`'s are), or `cancel` |
-| `LILY_ELECTRON_TEST_MESSAGEBOX` | Tests only: the button index a message box answers |
-| `VSCOMPILED`, `LILY_VSCODE_ROOT`, `LILY_VSCODE_DATA` | `tools/vscode-desktop.sh`: VS Code's sources, the app root, the scratch data folder |
+| `UNBOUND_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
+| `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output |
+| `UNBOUND_ELECTRON_SITE` | The folder the windows serve |
+| `UNBOUND_ELECTRON_MAIN` | The main script of an app folder, instead of its `package.json`'s |
+| `UNBOUND_ELECTRON_MARK_VERSIONS=0` | Leaves `process.versions.electron` out of the main process |
+| `UNBOUND_ELECTRON_VERSION` | The Electron version claimed (43.8.3) |
+| `UNBOUND_ELECTRON_LOCALE` | `app.getLocale()` |
+| `UNBOUND_ELECTRON_SCREEN` | The display, as `1512x982@2` |
+| `UNBOUND_ELECTRON_DARK` | `1` or `0`: dark mode |
+| `UNBOUND_ELECTRON_RESOURCES` | `process.resourcesPath` |
+| `UNBOUND_ELECTRON_TEST_DIALOG` | Tests only: the paths a file dialog answers (separated as `PATH`'s are), or `cancel` |
+| `UNBOUND_ELECTRON_TEST_MESSAGEBOX` | Tests only: the button index a message box answers |
+| `VSCOMPILED`, `UNBOUND_VSCODE_ROOT`, `UNBOUND_VSCODE_DATA` | `tools/vscode-desktop.sh`: VS Code's sources, the app root, the scratch data folder |
 
 ## Tests
 
-`cd native/lily-electron && npm test` runs 39 tests (`node --test test/*.test.cjs`):
+`cd native/unbound-electron && npm test` runs 39 tests (`node --test test/*.test.cjs`):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
@@ -393,7 +397,7 @@ structured clone (`serialization: 'advanced'`).
 - `menu`: templates, roles, the quit role, checkbox and radio clicks;
 - `register`: resolution of `electron` for `require` and `import`, `node:original-fs` behind an app's own hook;
 - `utility`: a utility process, its parent port, a port given to it, its exit;
-- `hello`: the example app end to end in a real FrogLight window (`LILY_ELECTRON_TEST_DIALOG`). It checks 12 things
+- `hello`: the example app end to end in a real FrogLight window (`UNBOUND_ELECTRON_TEST_DIALOG`). It checks 12 things
   in the page, a menu click and a clean exit.
 - `package`:
   - platform names, and how a package's manifest names its native folder;
@@ -419,7 +423,7 @@ On the Rust side:
 `tools/vscode-desktop.sh run <folder>` runs VsCompiled (Code - OSS 1.145.2, branch `vscompiled/no-chat`), built from
 unchanged sources. The run goes like this:
 
-1. VS Code's `main.js` runs under lily-electron: node-compile-cache, storage, the CSS development loader
+1. VS Code's `main.js` runs under unbound-electron: node-compile-cache, storage, the CSS development loader
    (500 modules), shared storage, every IPC channel, the update service (disabled), the window's configuration.
 2. Its first window opens: a FrogLight process on Metal, `vscode-file://vscode-app/…/workbench.html`. The preload
    runs (`vscode.ipcRenderer`, `vscode.process`, `vscode.context`, `vscode.webFrame`) and the window configuration
@@ -467,7 +471,7 @@ These are precise; each says whose it is.
    - Desktop contributions (`electron-browser/*`: canvases, agent sessions, tunnel host, native builtin tools)
      therefore throw at startup. The workbench survives them; the web build never instantiates them.
 3. **The title bar draws empty, and the window keeps the system's title bar** (runtime, then FrogLight). VS Code
-   asks for `titleBarStyle: 'hidden'` and draws its own title bar. lily-electron does not apply the title bar options
+   asks for `titleBarStyle: 'hidden'` and draws its own title bar. unbound-electron does not apply the title bar options
    yet (see [Windows](#windows)): the window has the system's title bar above VS Code's band, and the band shows
    neither the window title nor the command center. Next step: map the options to FrogLight's app window
    (undecorated, the system's buttons over the page, `app-region` drags), then check what the band is missing.
@@ -500,7 +504,7 @@ Sampled 45 s after `vscode-desktop.sh run` with a folder open (macOS; RSS from `
 
 | Process | RSS | Footprint |
 | --- | --- | --- |
-| Main process (Node, lily-electron + VS Code's main) | 71 MB | 61 MB |
+| Main process (Node, unbound-electron + VS Code's main) | 71 MB | 61 MB |
 | The window (FrogLight: layout, paint, Metal, V8 with the workbench) | 213 MB | 616 MB |
 | Four VS Code utility processes (`bootstrap-fork.js`: the extension host, the agent host and its services) | 198 MB | 579 MB |
 | The agent host's Copilot runtime (a native child) | 19 MB | 43 MB |

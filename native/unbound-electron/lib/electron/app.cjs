@@ -1,0 +1,472 @@
+'use strict';
+// app: the main process's life (ready, quit), its paths, its name, and the command line Chromium would have read.
+//
+// `ready` is emitted once the app's main module has run (its top level, an ES module's awaits included), as Electron
+// emits it after the main script's first turn; an ES module that awaits `app.whenReady()` at its top level gets it at
+// once instead (it would wait for itself otherwise). The process stays alive until `app.quit()` or `app.exit()`, as
+// Electron's does, even with no window.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+
+const lazy = {
+  get windows() {
+    return require('./windows.cjs');
+  },
+  get menu() {
+    return require('./menu.cjs');
+  },
+  get system() {
+    return require('./system.cjs');
+  },
+};
+
+function cancelable() {
+  const e = {
+    defaultPrevented: false,
+    preventDefault() {
+      e.defaultPrevented = true;
+    },
+  };
+  return e;
+}
+
+function appDataFolder() {
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support');
+  if (process.platform === 'win32') return process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  return process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+}
+
+function readPackage(folder) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+class CommandLine {
+  constructor() {
+    this._switches = new Map();
+    this._args = [];
+  }
+  appendSwitch(name, value) {
+    this._switches.set(String(name), value === undefined ? '' : String(value));
+  }
+  appendArgument(arg) {
+    this._args.push(String(arg));
+  }
+  hasSwitch(name) {
+    return this._switches.has(String(name)) || process.argv.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+  }
+  getSwitchValue(name) {
+    if (this._switches.has(String(name))) return this._switches.get(String(name));
+    const arg = process.argv.find((a) => a.startsWith(`--${name}=`));
+    return arg ? arg.slice(name.length + 3) : '';
+  }
+  removeSwitch(name) {
+    this._switches.delete(String(name));
+  }
+}
+
+class Dock {
+  constructor() {
+    this._badge = '';
+    this._visible = true;
+    this._menu = null;
+  }
+  bounce() {
+    return 0;
+  }
+  cancelBounce() {}
+  downloadFinished() {}
+  setBadge(text) {
+    this._badge = String(text);
+  }
+  getBadge() {
+    return this._badge;
+  }
+  hide() {
+    this._visible = false;
+  }
+  show() {
+    this._visible = true;
+    return Promise.resolve();
+  }
+  isVisible() {
+    return this._visible;
+  }
+  setMenu(menu) {
+    this._menu = menu;
+  }
+  getMenu() {
+    return this._menu;
+  }
+  setIcon() {}
+}
+
+class App extends EventEmitter {
+  constructor() {
+    super();
+    this._appPath = process.cwd();
+    this._package = {};
+    this._name = null;
+    this._version = null;
+    this._paths = new Map();
+    this._ready = false;
+    this._readyWaiters = [];
+    this._mainLoading = false;
+    this._quitting = false;
+    this._finished = false;
+    this._exitCode = 0;
+    this._keepAlive = null;
+    this._hidden = false;
+    this._badgeCount = 0;
+    this._aboutOptions = {};
+    this._loginItem = { openAtLogin: false, openAsHidden: false, wasOpenedAtLogin: false, wasOpenedAsHidden: false, restoreState: false, status: 'not-registered', executableWillLaunchAtLogin: false, launchItems: [] };
+    this._accessibility = false;
+    this._singleInstance = false;
+    this.commandLine = new CommandLine();
+    this.isPackaged = false;
+    this.userAgentFallback = '';
+    this.runningUnderARM64Translation = false;
+    this.runningUnderRosettaTranslation = false;
+    this.allowRendererProcessReuse = true;
+    if (process.platform === 'darwin') this.dock = new Dock();
+  }
+
+  // ---- The launcher's ----
+  _setAppPath(folder) {
+    this._appPath = path.resolve(folder);
+    this._package = readPackage(this._appPath);
+  }
+  /** The main module is being loaded: `ready` waits for it. */
+  _mainStarted() {
+    this._mainLoading = true;
+    // An Electron app lives until it quits, windows or not (a test that only requires the module does not).
+    if (!this._keepAlive) this._keepAlive = setInterval(() => {}, 1 << 30);
+  }
+  /** The main module ran: `ready`. */
+  _mainLoaded() {
+    this._mainLoading = false;
+    setImmediate(() => this._emitReady());
+  }
+  _emitReady() {
+    if (this._ready) return;
+    this._ready = true;
+    const launchInfo = {};
+    this.emit('will-finish-launching');
+    this.emit('ready', cancelable(), launchInfo);
+    for (const resolve of this._readyWaiters.splice(0)) resolve(launchInfo);
+  }
+
+  // ---- Ready ----
+  isReady() {
+    return this._ready;
+  }
+  whenReady() {
+    if (this._ready) return Promise.resolve({});
+    // (Awaited by the main module's own top level: ready now, or it would wait for itself.)
+    if (this._mainLoading) setImmediate(() => this._emitReady());
+    return new Promise((resolve) => this._readyWaiters.push(resolve));
+  }
+
+  // ---- Name, version, paths ----
+  getName() {
+    return this._name || this._package.productName || this._package.name || 'Electron';
+  }
+  setName(name) {
+    this._name = String(name);
+  }
+  get name() {
+    return this.getName();
+  }
+  set name(v) {
+    this.setName(v);
+  }
+  getVersion() {
+    return this._version || this._package.version || '0.0.0';
+  }
+  setVersion(v) {
+    this._version = String(v);
+  }
+  getAppPath() {
+    return this._appPath;
+  }
+  getPath(name) {
+    if (this._paths.has(name)) return this._paths.get(name);
+    const home = os.homedir();
+    switch (name) {
+      case 'home':
+        return home;
+      case 'appData':
+        return appDataFolder();
+      case 'userData':
+        return path.join(this.getPath('appData'), this.getName());
+      case 'sessionData':
+        return this.getPath('userData');
+      case 'temp':
+        return os.tmpdir();
+      case 'exe':
+        return process.execPath;
+      case 'module':
+        return process.execPath;
+      case 'desktop':
+        return path.join(home, 'Desktop');
+      case 'documents':
+        return path.join(home, 'Documents');
+      case 'downloads':
+        return path.join(home, 'Downloads');
+      case 'music':
+        return path.join(home, 'Music');
+      case 'pictures':
+        return path.join(home, 'Pictures');
+      case 'videos':
+        return path.join(home, process.platform === 'darwin' ? 'Movies' : 'Videos');
+      case 'recent':
+        if (process.platform === 'win32') return path.join(this.getPath('appData'), 'Microsoft', 'Windows', 'Recent');
+        break;
+      case 'logs':
+        return process.platform === 'darwin' ? path.join(home, 'Library', 'Logs', this.getName()) : path.join(this.getPath('userData'), 'logs');
+      case 'crashDumps':
+        return path.join(this.getPath('userData'), 'Crashpad');
+      case 'assets':
+        return this._appPath;
+    }
+    throw new Error(`Failed to get '${name}' path`);
+  }
+  setPath(name, value) {
+    if (!path.isAbsolute(String(value))) throw new Error(`Path must be absolute: ${value}`);
+    this._paths.set(name, String(value));
+  }
+  setAppLogsPath(p) {
+    this._paths.set('logs', p || this.getPath('logs'));
+  }
+  getLocale() {
+    return (process.env.UNBOUND_ELECTRON_LOCALE || Intl.DateTimeFormat().resolvedOptions().locale || 'en-US');
+  }
+  getSystemLocale() {
+    return this.getLocale();
+  }
+  getPreferredSystemLanguages() {
+    return [this.getLocale()];
+  }
+  getLocaleCountryCode() {
+    const parts = this.getLocale().split('-');
+    return parts.length > 1 ? parts[parts.length - 1].toUpperCase() : '';
+  }
+  getFileIcon() {
+    return Promise.resolve(lazy.system.nativeImage.createEmpty());
+  }
+
+  // ---- Quitting ----
+  quit() {
+    if (this._finished) return;
+    const e = cancelable();
+    this.emit('before-quit', e);
+    if (e.defaultPrevented) return;
+    this._quitting = true;
+    for (const win of lazy.windows.BrowserWindow.getAllWindows()) {
+      win.close();
+      if (!this._quitting) return; // a window kept itself open: no quitting
+    }
+    if (lazy.windows.BrowserWindow.getAllWindows().length === 0) this._finishQuit();
+  }
+  /** A window's `close` was prevented: a quit under way stops. */
+  _closePrevented() {
+    this._quitting = false;
+  }
+  /** A window went. */
+  _windowGone() {
+    if (lazy.windows.BrowserWindow.getAllWindows().length > 0) return;
+    if (this._quitting) {
+      setImmediate(() => this._finishQuit());
+      return;
+    }
+    if (this.listenerCount('window-all-closed') > 0) this.emit('window-all-closed');
+    else this.quit();
+  }
+  _finishQuit() {
+    if (this._finished || !this._quitting) return;
+    const e = cancelable();
+    this.emit('will-quit', e);
+    if (e.defaultPrevented) {
+      this._quitting = false;
+      return;
+    }
+    this._finished = true;
+    this.emit('quit', cancelable(), this._exitCode);
+    this._end(this._exitCode);
+  }
+  exit(code = 0) {
+    this._finished = true;
+    for (const win of lazy.windows.BrowserWindow.getAllWindows()) win.destroy();
+    this._end(code);
+  }
+  _end(code) {
+    clearInterval(this._keepAlive);
+    // (The windows' FrogLights end with their link.)
+    setImmediate(() => process.exit(code));
+  }
+  relaunch(options = {}) {
+    const { spawn } = require('node:child_process');
+    const args = options.args || process.argv.slice(1);
+    spawn(options.execPath || process.execPath, [...process.execArgv, ...args], { detached: true, stdio: 'ignore' }).unref();
+  }
+
+  // ---- The rest ----
+  focus() {
+    const w = lazy.windows.BrowserWindow.getAllWindows()[0];
+    if (w) w.focus();
+  }
+  hide() {
+    this._hidden = true;
+    for (const w of lazy.windows.BrowserWindow.getAllWindows()) w.hide();
+  }
+  show() {
+    this._hidden = false;
+    for (const w of lazy.windows.BrowserWindow.getAllWindows()) w.show();
+  }
+  isHidden() {
+    return this._hidden;
+  }
+  isActive() {
+    return lazy.windows.BrowserWindow.getFocusedWindow() !== null;
+  }
+  get applicationMenu() {
+    return lazy.menu.Menu.getApplicationMenu();
+  }
+  set applicationMenu(menu) {
+    lazy.menu.Menu.setApplicationMenu(menu);
+  }
+  get badgeCount() {
+    return this._badgeCount;
+  }
+  set badgeCount(n) {
+    this._badgeCount = n;
+  }
+  setBadgeCount(n) {
+    this._badgeCount = n || 0;
+    return true;
+  }
+  getBadgeCount() {
+    return this._badgeCount;
+  }
+  get accessibilitySupportEnabled() {
+    return this._accessibility;
+  }
+  set accessibilitySupportEnabled(v) {
+    this._accessibility = !!v;
+  }
+  isAccessibilitySupportEnabled() {
+    return this._accessibility;
+  }
+  setAccessibilitySupportEnabled(v) {
+    this._accessibility = !!v;
+  }
+  requestSingleInstanceLock() {
+    this._singleInstance = true;
+    return true;
+  }
+  hasSingleInstanceLock() {
+    return this._singleInstance;
+  }
+  releaseSingleInstanceLock() {
+    this._singleInstance = false;
+  }
+  setAppUserModelId() {}
+  setActivationPolicy() {}
+  setAsDefaultProtocolClient() {
+    return false;
+  }
+  removeAsDefaultProtocolClient() {
+    return false;
+  }
+  isDefaultProtocolClient() {
+    return false;
+  }
+  getApplicationNameForProtocol() {
+    return '';
+  }
+  getApplicationInfoForProtocol() {
+    return Promise.reject(new Error('unbound-electron: not supported'));
+  }
+  addRecentDocument() {}
+  clearRecentDocuments() {}
+  setUserTasks() {
+    return false;
+  }
+  getJumpListSettings() {
+    return { minItems: 0, removedItems: [] };
+  }
+  setJumpList() {}
+  getLoginItemSettings() {
+    return { ...this._loginItem };
+  }
+  setLoginItemSettings(s) {
+    Object.assign(this._loginItem, s);
+  }
+  showAboutPanel() {}
+  setAboutPanelOptions(o) {
+    this._aboutOptions = { ...o };
+  }
+  isEmojiPanelSupported() {
+    return false;
+  }
+  showEmojiPanel() {}
+  isInApplicationsFolder() {
+    return false;
+  }
+  moveToApplicationsFolder() {
+    return false;
+  }
+  disableHardwareAcceleration() {}
+  disableDomainBlockingFor3DAPIs() {}
+  enableSandbox() {}
+  getGPUFeatureStatus() {
+    return {};
+  }
+  getGPUInfo() {
+    return Promise.resolve({ auxAttributes: {}, gpuDevice: [], machineModelName: '', machineModelVersion: '' });
+  }
+  getAppMetrics() {
+    const metrics = [{ pid: process.pid, type: 'Browser', creationTime: Date.now() - process.uptime() * 1000, cpu: { percentCPUUsage: 0, idleWakeupsPerSecond: 0 }, memory: { workingSetSize: Math.round(process.memoryUsage().rss / 1024), peakWorkingSetSize: 0 }, sandboxed: false }];
+    for (const w of lazy.windows.BrowserWindow.getAllWindows()) {
+      const pid = w.webContents.getOSProcessId();
+      if (pid) metrics.push({ pid, type: 'Tab', creationTime: Date.now(), cpu: { percentCPUUsage: 0, idleWakeupsPerSecond: 0 }, memory: { workingSetSize: 0, peakWorkingSetSize: 0 }, sandboxed: true });
+    }
+    return metrics;
+  }
+  importCertificate(_o, cb) {
+    if (typeof cb === 'function') cb(-1);
+  }
+  configureHostResolver() {}
+  setProxy() {
+    return Promise.resolve();
+  }
+  resolveProxy() {
+    return Promise.resolve('DIRECT');
+  }
+  setSecureKeyboardEntryEnabled() {}
+  isSecureKeyboardEntryEnabled() {
+    return false;
+  }
+  startAccessingSecurityScopedResource() {
+    return () => {};
+  }
+  setUserActivity() {}
+  getCurrentActivityType() {
+    return '';
+  }
+  invalidateCurrentActivity() {}
+  resignCurrentActivity() {}
+  updateCurrentActivity() {}
+  setClientCertRequestPasswordHandler() {}
+  setToastActivatorCLSID() {}
+}
+
+const app = new App();
+
+module.exports = { app, App };

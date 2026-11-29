@@ -1,7 +1,0 @@
-{
-  "name": "lily-electron-hello",
-  "productName": "Lily Hello",
-  "version": "1.0.0",
-  "private": true,
-  "main": "main.js"
-}

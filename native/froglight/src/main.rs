@@ -322,7 +322,7 @@ struct Args {
     /// `--batch <plan>`: the fidelity bench's fast mode (batch.rs).
     batch: Option<String>,
     /// `--electron <endpoint>` and `--electron-window <id>`: this window is an Electron app's BrowserWindow, driven by
-    /// its main process over that link (electron.rs; the token in LILY_ELECTRON_TOKEN).
+    /// its main process over that link (electron.rs; the token in UNBOUND_ELECTRON_TOKEN).
     electron: Option<String>,
     electron_window: u64,
 }
@@ -1166,7 +1166,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // or not, its title, its menu), before the window exists.
     let electron_start = match &args.electron {
         Some(endpoint) => {
-            let token = std::env::var("LILY_ELECTRON_TOKEN").unwrap_or_default();
+            let token = std::env::var("UNBOUND_ELECTRON_TOKEN").unwrap_or_default();
             let init = lilyframe_host::electron::connect(endpoint, &token, args.electron_window)?;
             Some(electron::StartOptions::from_init(&init.text))
         }
@@ -1280,7 +1280,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // never one found beside the content or above it (C4, audit 2026-11-25: a manifest put next to a downloaded page,
     // or in Downloads, named the library FrogLight loaded). Without a project, the bridge is FROG_JSBRIDGE's or the one
     // beside froglight. (An Electron app's window says nothing of one: its main process chooses the bridge and the
-    // engine, and the manifest in the app's folder is the one `frog add lilyframe_electron` installed lily-electron with.)
+    // engine, and the manifest in the app's folder is the one `frog add unbound_electron` installed unbound-electron with.)
     if args.project.is_none() && electron_start.is_none() {
         let content = args.site.clone().or_else(|| std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()));
         if let Some(found) = content.and_then(|c| lilyframe_host::project::find_root(std::path::Path::new(&c))) {
@@ -2334,7 +2334,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         live.take(),
                         "",
                         grants.clone(),
-                        preload.as_deref().map(|p| ("lily-electron-preload.js", p)),
+                        preload.as_deref().map(|p| ("unbound-electron-preload.js", p)),
                     );
                     if let Some(ew) = electron_window.as_mut() {
                         ew.page_loaded();

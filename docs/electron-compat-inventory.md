@@ -1,6 +1,6 @@
 # Electron API inventory: Code - OSS 1.145.2 desktop (VsCompiled)
 
-The appendix of [electron-compat.md](electron-compat.md): what VS Code's desktop asks of Electron, file by file. lily-electron's design and status are in that document.
+The appendix of [electron-compat.md](electron-compat.md): what VS Code's desktop asks of Electron, file by file. unbound-electron's design and status are in that document.
 
 Source tree: `~/RiderProjects/VsCompiled` (branch `vscompiled/main`, upstream base `c4453f8e` = 1.145.2). Every path below is relative to `src/` unless it starts with `build/`, `node_modules/` or `~`. Line numbers come from the tree as it is now.
 
@@ -10,7 +10,7 @@ Source tree: `~/RiderProjects/VsCompiled` (branch `vscompiled/main`, upstream ba
 - **No Electron binary is installed.** `.build/electron` is missing (`.build/` holds only `typings/`, `web/`) and so is `node_modules/electron`. Nothing here was run under Electron.
 
 Method:
-- `native/lily-electron/tools/scan-electron-uses.mjs` parses every `import … from 'electron'` and records each `Export.member` use with file:line.
+- `native/unbound-electron/tools/scan-electron-uses.mjs` parses every `import … from 'electron'` and records each `Export.member` use with file:line.
 - Event names come from greps for `.on/.once/addListener('…')` and `Event.fromNodeEventEmitter(…, '…')`.
 - The key files were then read by hand.
 - In the tables, **W** means Windows-only, **L** Linux-only, **M** macOS-only.
@@ -564,7 +564,7 @@ Globals the page needs: `window.vscode` (above). Globals it sets: `_VSCODE_FILE_
 - None exports `node_register_module_v<N>`.
 - None imports V8 or `node::` C++ symbols (`nm -u` shows only `napi_*` and, for some, `uv_*`).
 
-So the 148 vs 147 mismatch does not matter. I confirmed this by `process.dlopen`ing each binary under Homebrew Node 26.5.0 (`native/lily-electron/tools/dlopen-natives.cjs`). The result is below.
+So the 148 vs 147 mismatch does not matter. I confirmed this by `process.dlopen`ing each binary under Homebrew Node 26.5.0 (`native/unbound-electron/tools/dlopen-natives.cjs`). The result is below.
 
 ### 3.2 Per-module table
 

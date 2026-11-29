@@ -412,7 +412,7 @@ pub fn site_root(root: &str) -> Option<String> {
 }
 
 /// An application's own URL schemes (an Electron app's `vscode-file://vscode-app/…`): the file each address names, as
-/// the one authority on them says (lily-electron's main process, over the host's link to it). Installed once, by that
+/// the one authority on them says (unbound-electron's main process, over the host's link to it). Installed once, by that
 /// host; anywhere else no scheme names a file.
 static SCHEME_FILES: std::sync::OnceLock<fn(&str) -> Option<String>> = std::sync::OnceLock::new();
 

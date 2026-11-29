@@ -1,0 +1,16 @@
+{
+  "name": "unbound-electron",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An Electron-compatible runtime: an app's main process in Node, its windows in FrogLight.",
+  "bin": {
+    "unbound-electron": "bin/unbound-electron.js"
+  },
+  "main": "lib/electron/index.cjs",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.cjs"
+  }
+}
