@@ -1,0 +1,7 @@
+{
+  "name": "unbound-electron-hello",
+  "productName": "Unbound Hello",
+  "version": "1.0.0",
+  "private": true,
+  "main": "main.js"
+}

@@ -1,0 +1,6 @@
+glfw_debug.log
+node_modules/
+# The launcher (the repository ignores every bin/ folder, for .NET builds).
+!/bin/
+# What tools/make-package.cjs assembles.
+/target/

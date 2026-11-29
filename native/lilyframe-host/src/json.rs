@@ -241,9 +241,58 @@ pub fn quote(s: &str) -> String {
     out
 }
 
+/// A value written back as JSON text (numbers that are not finite as `null`, as JSON.stringify writes them).
+pub fn stringify(v: &Json) -> String {
+    let mut out = String::new();
+    write(v, &mut out);
+    out
+}
+
+fn write(v: &Json, out: &mut String) {
+    match v {
+        Json::Null => out.push_str("null"),
+        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Json::Number(n) if !n.is_finite() => out.push_str("null"),
+        Json::Number(n) if n.fract() == 0.0 && n.abs() < 1e15 => out.push_str(&format!("{}", *n as i64)),
+        Json::Number(n) => out.push_str(&format!("{n}")),
+        Json::String(s) => out.push_str(&quote(s)),
+        Json::Array(a) => {
+            out.push('[');
+            for (i, item) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write(item, out);
+            }
+            out.push(']');
+        }
+        Json::Object(m) => {
+            out.push('{');
+            for (i, (k, item)) in m.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&quote(k));
+                out.push(':');
+                write(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stringify_writes_back_what_parse_read() {
+        for text in ["null", "true", "[1,2.5,-3]", "{\"a\":[{\"b\":\"x\\ny\"}],\"c\":false}", "\"\\u0001\"", "[]", "{}"] {
+            let v = parse(text).unwrap();
+            assert_eq!(parse(&stringify(&v)).unwrap(), v, "{text}");
+        }
+        assert_eq!(stringify(&parse("[1,2.5]").unwrap()), "[1,2.5]");
+    }
 
     /// JSON nested deeper than the host takes is refused, not parsed until the stack runs out (a manifest of 8 KB nested
     /// 3 500 times overflowed it): the parser stops at its bound before it recurses further, so 100 000 levels cost no

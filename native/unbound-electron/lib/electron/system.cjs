@@ -1,0 +1,768 @@
+'use strict';
+// The rest of Electron's main-process modules: the system's (screen, shell, nativeTheme, clipboard, powerMonitor…),
+// net, nativeImage, and those LilyFrame has no counterpart for yet, accepted and answering as a system without them
+// would (a tray that shows nothing, no global shortcuts, no encryption for safeStorage). docs/electron-compat.md says
+// which is which.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { spawn, spawnSync } = require('node:child_process');
+const { pathToFileURL, fileURLToPath } = require('node:url');
+
+const MAC = process.platform === 'darwin';
+const WIN = process.platform === 'win32';
+
+function run(cmd, args, input) {
+  try {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', input, timeout: 5000 });
+    return r.status === 0 ? r.stdout : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// screen
+// ---------------------------------------------------------------------------------------------------------------
+
+let displays = null;
+function readDisplays() {
+  if (displays) return displays;
+  let list = [];
+  const env = process.env.UNBOUND_ELECTRON_SCREEN; // "1512x982@2"
+  if (env) {
+    const m = /^(\d+)x(\d+)(?:@([\d.]+))?$/.exec(env);
+    if (m) list.push({ width: +m[1], height: +m[2], scale: +(m[3] || 1), hz: 60 });
+  }
+  if (!list.length && MAC) {
+    const out = run('/usr/sbin/system_profiler', ['SPDisplaysDataType', '-json']);
+    try {
+      const gpus = JSON.parse(out).SPDisplaysDataType || [];
+      for (const gpu of gpus) {
+        for (const d of gpu.spdisplays_ndrvs || []) {
+          const res = /(\d+)\s*x\s*(\d+)(?:.*@\s*([\d.]+)Hz)?/.exec(d._spdisplays_resolution || '');
+          const px = /(\d+)\s*x\s*(\d+)/.exec(d._spdisplays_pixels || '');
+          if (!res) continue;
+          const width = +res[1];
+          const entry = { width, height: +res[2], scale: px ? Math.round((+px[1] / width) * 100) / 100 : 1, hz: +(res[3] || 60), main: d.spdisplays_main === 'spdisplays_yes', name: d._name || '' };
+          if (entry.main) list.unshift(entry);
+          else list.push(entry);
+        }
+      }
+    } catch {}
+  }
+  if (!list.length) list.push({ width: 1920, height: 1080, scale: 1, hz: 60 });
+  let x = 0;
+  displays = list.map((d, i) => {
+    const top = MAC && i === 0 ? 25 : 0; // (macOS's menu bar)
+    const display = {
+      id: i + 1,
+      label: d.name || '',
+      bounds: { x, y: 0, width: d.width, height: d.height },
+      workArea: { x, y: top, width: d.width, height: d.height - top },
+      size: { width: d.width, height: d.height },
+      workAreaSize: { width: d.width, height: d.height - top },
+      scaleFactor: d.scale,
+      rotation: 0,
+      internal: i === 0,
+      monochrome: false,
+      colorDepth: 24,
+      colorSpace: '{primaries:"BT709", transfer:"SRGB", matrix:"RGB", range:"FULL"}',
+      depthPerComponent: 8,
+      displayFrequency: d.hz,
+      accelerometerSupport: 'unknown',
+      touchSupport: 'unknown',
+      detected: true,
+      maximumCursorSize: { width: 0, height: 0 },
+      nativeOrigin: { x, y: 0 },
+    };
+    x += d.width;
+    return display;
+  });
+  return displays;
+}
+
+const screen = Object.assign(new EventEmitter(), {
+  getPrimaryDisplay: () => readDisplays()[0],
+  getAllDisplays: () => readDisplays().slice(),
+  getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+  getDisplayNearestPoint(point) {
+    return readDisplays().find((d) => point.x >= d.bounds.x && point.x < d.bounds.x + d.bounds.width) || readDisplays()[0];
+  },
+  getDisplayMatching(rect) {
+    let best = readDisplays()[0];
+    let area = -1;
+    for (const d of readDisplays()) {
+      const w = Math.max(0, Math.min(rect.x + rect.width, d.bounds.x + d.bounds.width) - Math.max(rect.x, d.bounds.x));
+      const h = Math.max(0, Math.min(rect.y + rect.height, d.bounds.y + d.bounds.height) - Math.max(rect.y, d.bounds.y));
+      if (w * h > area) {
+        area = w * h;
+        best = d;
+      }
+    }
+    return best;
+  },
+  screenToDipPoint: (p) => p,
+  dipToScreenPoint: (p) => p,
+  screenToDipRect: (_w, r) => r,
+  dipToScreenRect: (_w, r) => r,
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// shell
+// ---------------------------------------------------------------------------------------------------------------
+
+function openWithSystem(target) {
+  return new Promise((resolve, reject) => {
+    const [cmd, args] = MAC ? ['/usr/bin/open', [target]] : WIN ? ['cmd.exe', ['/c', 'start', '""', target]] : ['xdg-open', [target]];
+    const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
+    child.on('error', reject);
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} exited with ${code}`))));
+    child.unref();
+  });
+}
+
+function uniqueIn(folder, name) {
+  let candidate = path.join(folder, name);
+  const ext = path.extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  for (let i = 2; fs.existsSync(candidate); i++) candidate = path.join(folder, `${stem} ${i}${ext}`);
+  return candidate;
+}
+
+const shell = {
+  openExternal(url) {
+    return openWithSystem(String(url));
+  },
+  openPath(p) {
+    return openWithSystem(String(p)).then(
+      () => '',
+      (e) => e.message,
+    );
+  },
+  showItemInFolder(p) {
+    if (MAC) spawn('/usr/bin/open', ['-R', String(p)], { stdio: 'ignore', detached: true }).unref();
+    else if (WIN) spawn('explorer.exe', [`/select,${p}`], { stdio: 'ignore', detached: true }).unref();
+    else openWithSystem(path.dirname(String(p))).catch(() => {});
+  },
+  async trashItem(p) {
+    const file = path.resolve(String(p));
+    if (MAC) {
+      // (Moved to the user's Trash; Finder's own "Put Back" does not know it came from here.)
+      const trash = path.join(os.homedir(), '.Trash');
+      await fs.promises.rename(file, uniqueIn(trash, path.basename(file)));
+      return;
+    }
+    if (WIN) {
+      const ps = `Add-Type -AssemblyName Microsoft.VisualBasic; $p = ${JSON.stringify(file)}; if (Test-Path -LiteralPath $p -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') }`;
+      if (run('powershell.exe', ['-NoProfile', '-Command', ps]) === null) throw new Error(`Failed to move item "${file}" to trash`);
+      return;
+    }
+    if (run('gio', ['trash', file]) === null) throw new Error(`Failed to move item "${file}" to trash`);
+  },
+  beep() {
+    process.stderr.write('\x07');
+  },
+  writeShortcutLink: () => false,
+  readShortcutLink() {
+    throw new Error('unbound-electron: shortcut links are Windows only');
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// nativeTheme, systemPreferences
+// ---------------------------------------------------------------------------------------------------------------
+
+function systemDark() {
+  if (process.env.UNBOUND_ELECTRON_DARK !== undefined) return process.env.UNBOUND_ELECTRON_DARK === '1';
+  if (MAC) return (run('/usr/bin/defaults', ['read', '-g', 'AppleInterfaceStyle']) || '').trim() === 'Dark';
+  if (WIN) {
+    const out = run('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'AppsUseLightTheme']) || '';
+    return /0x0\b/.test(out);
+  }
+  const out = run('gsettings', ['get', 'org.gnome.desktop.interface', 'color-scheme']) || '';
+  return out.includes('dark');
+}
+
+let themeSource = 'system';
+let dark = null;
+const nativeTheme = Object.assign(new EventEmitter(), {
+  get shouldUseDarkColors() {
+    if (themeSource === 'dark') return true;
+    if (themeSource === 'light') return false;
+    if (dark === null) dark = systemDark();
+    return dark;
+  },
+  get themeSource() {
+    return themeSource;
+  },
+  set themeSource(v) {
+    themeSource = ['dark', 'light'].includes(v) ? v : 'system';
+    nativeTheme.emit('updated');
+  },
+  shouldUseHighContrastColors: false,
+  shouldUseDarkColorsForSystemIntegratedUI: false,
+  shouldUseInvertedColorScheme: false,
+  inForcedColorsMode: false,
+  prefersReducedTransparency: false,
+});
+
+const systemPreferences = Object.assign(new EventEmitter(), {
+  getUserDefault(key, type) {
+    if (!MAC) return undefined;
+    const out = run('/usr/bin/defaults', ['read', '-g', String(key)]);
+    if (out === null) return type === 'boolean' ? false : type === 'integer' || type === 'float' || type === 'double' ? 0 : type === 'array' ? [] : type === 'dictionary' ? {} : '';
+    const t = out.trim();
+    if (type === 'boolean') return t === '1' || t === 'true';
+    if (type === 'integer') return parseInt(t, 10) || 0;
+    if (type === 'float' || type === 'double') return parseFloat(t) || 0;
+    return t;
+  },
+  setUserDefault() {},
+  removeUserDefault() {},
+  isAeroGlassEnabled: () => false,
+  getAccentColor: () => '0a84ffff',
+  getColor: () => '#000000',
+  getSystemColor: () => '#007AFF',
+  getEffectiveAppearance: () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light'),
+  getMediaAccessStatus: () => 'not-determined',
+  askForMediaAccess: () => Promise.resolve(false),
+  isTrustedAccessibilityClient: () => false,
+  canPromptTouchID: () => false,
+  promptTouchID: () => Promise.reject(new Error('unbound-electron: no Touch ID')),
+  subscribeNotification: () => 0,
+  subscribeLocalNotification: () => 0,
+  subscribeWorkspaceNotification: () => 0,
+  unsubscribeNotification() {},
+  unsubscribeLocalNotification() {},
+  unsubscribeWorkspaceNotification() {},
+  postNotification() {},
+  postLocalNotification() {},
+  postWorkspaceNotification() {},
+  registerDefaults() {},
+  isSwipeTrackingFromScrollEventsEnabled: () => false,
+  getAnimationSettings: () => ({ shouldRenderRichAnimation: true, scrollAnimationsEnabledBySystem: true, prefersReducedMotion: false }),
+  accessibilityDisplayShouldReduceTransparency: false,
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// clipboard
+// ---------------------------------------------------------------------------------------------------------------
+
+const held = { html: '', rtf: '', bookmark: null, findText: '', buffers: new Map(), image: null };
+function readSystemText() {
+  if (MAC) return run('/usr/bin/pbpaste', []) ?? '';
+  if (WIN) return (run('powershell.exe', ['-NoProfile', '-Command', 'Get-Clipboard -Raw']) ?? '').replace(/\r?\n$/, '');
+  return run('wl-paste', ['--no-newline']) ?? run('xclip', ['-selection', 'clipboard', '-o']) ?? '';
+}
+function writeSystemText(text) {
+  if (MAC) return run('/usr/bin/pbcopy', [], text) !== null;
+  if (WIN) return run('powershell.exe', ['-NoProfile', '-Command', '$input | Set-Clipboard'], text) !== null;
+  return run('wl-copy', [], text) !== null || run('xclip', ['-selection', 'clipboard'], text) !== null;
+}
+const clipboard = {
+  readText: () => readSystemText(),
+  writeText: (text) => {
+    writeSystemText(String(text));
+  },
+  readHTML: () => held.html,
+  writeHTML: (html) => {
+    held.html = String(html);
+  },
+  readRTF: () => held.rtf,
+  writeRTF: (rtf) => {
+    held.rtf = String(rtf);
+  },
+  readImage: () => held.image || nativeImage.createEmpty(),
+  writeImage: (image) => {
+    held.image = image;
+  },
+  readBookmark: () => held.bookmark || { title: '', url: '' },
+  writeBookmark: (title, url) => {
+    held.bookmark = { title, url };
+  },
+  readFindText: () => held.findText,
+  writeFindText: (t) => {
+    held.findText = String(t);
+  },
+  clear: () => {
+    writeSystemText('');
+    held.html = held.rtf = held.findText = '';
+    held.image = held.bookmark = null;
+    held.buffers.clear();
+  },
+  availableFormats: () => ['text/plain', ...(held.html ? ['text/html'] : [])],
+  has: (format) => format === 'text/plain' || held.buffers.has(format),
+  read: (format) => (format === 'text/plain' ? readSystemText() : held.buffers.has(format) ? held.buffers.get(format).toString('utf8') : ''),
+  readBuffer: (format) => held.buffers.get(format) || Buffer.alloc(0),
+  writeBuffer: (format, buffer) => {
+    held.buffers.set(format, Buffer.from(buffer));
+  },
+  write: (data) => {
+    if (data.text != null) clipboard.writeText(data.text);
+    if (data.html != null) clipboard.writeHTML(data.html);
+    if (data.rtf != null) clipboard.writeRTF(data.rtf);
+    if (data.image) clipboard.writeImage(data.image);
+    if (data.bookmark) clipboard.writeBookmark(data.bookmark, data.text || '');
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// nativeImage
+// ---------------------------------------------------------------------------------------------------------------
+
+function pngSize(buf) {
+  if (buf && buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47) return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  return { width: 0, height: 0 };
+}
+
+class NativeImage {
+  constructor(bytes, mime = 'image/png', size) {
+    this._bytes = bytes && bytes.length ? Buffer.from(bytes) : null;
+    this._mime = mime;
+    this._size = size || pngSize(this._bytes);
+    this._template = false;
+    this.isMacTemplateImage = false;
+  }
+  isEmpty() {
+    return !this._bytes;
+  }
+  getSize() {
+    return { ...this._size };
+  }
+  getAspectRatio() {
+    return this._size.height ? this._size.width / this._size.height : 1;
+  }
+  getScaleFactors() {
+    return [1];
+  }
+  toPNG() {
+    return this._bytes && this._mime === 'image/png' ? Buffer.from(this._bytes) : Buffer.alloc(0);
+  }
+  toJPEG() {
+    return this._bytes && this._mime === 'image/jpeg' ? Buffer.from(this._bytes) : Buffer.alloc(0);
+  }
+  toBitmap() {
+    return Buffer.alloc(0);
+  }
+  getBitmap() {
+    return Buffer.alloc(0);
+  }
+  getNativeHandle() {
+    return Buffer.alloc(8);
+  }
+  toDataURL() {
+    return this._bytes ? `data:${this._mime};base64,${this._bytes.toString('base64')}` : 'data:image/png;base64,';
+  }
+  resize() {
+    return this;
+  }
+  crop() {
+    return this;
+  }
+  addRepresentation() {}
+  setTemplateImage(v) {
+    this._template = !!v;
+  }
+  isTemplateImage() {
+    return this._template;
+  }
+}
+
+const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.ico': 'image/x-icon', '.icns': 'image/icns', '.svg': 'image/svg+xml', '.webp': 'image/webp' };
+const nativeImage = {
+  createEmpty: () => new NativeImage(null),
+  createFromPath(p) {
+    try {
+      return new NativeImage(fs.readFileSync(p), MIME[path.extname(p).toLowerCase()] || 'application/octet-stream');
+    } catch {
+      return new NativeImage(null);
+    }
+  },
+  createFromBuffer: (buf, options = {}) => new NativeImage(buf, 'image/png', options.width ? { width: options.width, height: options.height || 0 } : undefined),
+  createFromBitmap: (buf, options = {}) => new NativeImage(buf, 'application/x-bitmap', { width: options.width || 0, height: options.height || 0 }),
+  createFromDataURL(url) {
+    const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(String(url));
+    if (!m) return new NativeImage(null);
+    return new NativeImage(m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3])), m[1] || 'image/png');
+  },
+  createFromNamedImage: () => new NativeImage(null),
+  createThumbnailFromPath: (p) => Promise.resolve(nativeImage.createFromPath(p)),
+  NativeImage,
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// net
+// ---------------------------------------------------------------------------------------------------------------
+
+const MIME_TEXT = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.ttf': 'font/ttf', '.woff': 'font/woff', '.woff2': 'font/woff2' };
+
+async function netFetch(input, init) {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  if (url.startsWith('file:')) {
+    const file = fileURLToPath(url);
+    let body;
+    try {
+      body = await fs.promises.readFile(file);
+    } catch (e) {
+      const r = new Response(null, { status: e.code === 'ENOENT' ? 404 : 500 });
+      Object.defineProperty(r, 'url', { value: url });
+      return r;
+    }
+    const response = new Response(body, { status: 200, headers: { 'content-type': MIME_TEXT[path.extname(file).toLowerCase()] || 'application/octet-stream' } });
+    Object.defineProperty(response, 'url', { value: url });
+    // (A protocol handler answering with this response gives the window the file itself.)
+    Object.defineProperty(response, 'unboundFilePath', { value: file });
+    return response;
+  }
+  if (!/^(https?|data|blob):/.test(url)) {
+    const scheme = url.split(':')[0];
+    const protocolModule = require('./protocol.cjs');
+    const file = await protocolModule.resolveToFile(url);
+    if (file) return netFetch(pathToFileURL(file).href, init);
+    throw new TypeError(`net::ERR_UNKNOWN_URL_SCHEME (${scheme})`);
+  }
+  return fetch(input, init);
+}
+
+class ClientRequest extends EventEmitter {
+  constructor(options) {
+    super();
+    if (typeof options === 'string') options = { url: options };
+    this._options = { ...options };
+    this._headers = { ...(options.headers || {}) };
+    this._chunks = [];
+    this._aborted = false;
+    this.chunkedEncoding = false;
+    const url = options.url || `${options.protocol || 'https:'}//${options.hostname || options.host}${options.port ? `:${options.port}` : ''}${options.path || '/'}`;
+    this._url = url;
+    this._method = options.method || 'GET';
+    this._controller = new AbortController();
+  }
+  setHeader(name, value) {
+    this._headers[name] = value;
+  }
+  getHeader(name) {
+    return this._headers[name];
+  }
+  removeHeader(name) {
+    delete this._headers[name];
+  }
+  write(chunk, encoding, cb) {
+    this._chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), encoding || 'utf8'));
+    if (typeof cb === 'function') cb();
+    return true;
+  }
+  end(chunk, encoding, cb) {
+    if (typeof chunk === 'function') [cb, chunk] = [chunk, undefined];
+    if (chunk != null) this.write(chunk, encoding);
+    const body = this._chunks.length ? Buffer.concat(this._chunks) : undefined;
+    netFetch(this._url, {
+      method: this._method,
+      headers: this._headers,
+      body: this._method === 'GET' || this._method === 'HEAD' ? undefined : body,
+      redirect: this._options.redirect === 'manual' ? 'manual' : 'follow',
+      signal: this._controller.signal,
+    }).then(
+      async (r) => {
+        const response = new EventEmitter();
+        response.statusCode = r.status;
+        response.statusMessage = r.statusText;
+        response.headers = {};
+        r.headers.forEach((v, k) => {
+          response.headers[k] = v;
+        });
+        response.rawHeaders = Object.entries(response.headers).flat();
+        response.httpVersion = '1.1';
+        response.httpVersionMajor = 1;
+        response.httpVersionMinor = 1;
+        this.emit('response', response);
+        try {
+          if (r.body) for await (const chunk of r.body) response.emit('data', Buffer.from(chunk));
+          response.emit('end');
+          this.emit('close');
+        } catch (e) {
+          response.emit('error', e);
+          this.emit('error', e);
+        }
+      },
+      (e) => {
+        if (!this._aborted) this.emit('error', e);
+      },
+    );
+    if (typeof cb === 'function') cb();
+  }
+  abort() {
+    this._aborted = true;
+    this._controller.abort();
+    this.emit('abort');
+  }
+  followRedirect() {}
+  getUploadProgress() {
+    return { active: false, started: false, current: 0, total: 0 };
+  }
+}
+
+const net = {
+  fetch: netFetch,
+  request: (options) => new ClientRequest(options),
+  isOnline: () => true,
+  get online() {
+    return true;
+  },
+  resolveHost: (host) => require('./protocol.cjs').session.defaultSession.resolveHost(host),
+  ClientRequest,
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// What has no counterpart yet: accepted, answering as a system without it.
+// ---------------------------------------------------------------------------------------------------------------
+
+const powerMonitor = Object.assign(new EventEmitter(), {
+  getSystemIdleState: () => 'active',
+  getSystemIdleTime: () => 0,
+  getCurrentThermalState: () => 'unknown',
+  isOnBatteryPower: () => false,
+  onBatteryPower: false,
+});
+
+let nextBlocker = 1;
+const blockers = new Set();
+const powerSaveBlocker = {
+  start: () => {
+    const id = nextBlocker++;
+    blockers.add(id);
+    return id;
+  },
+  stop: (id) => blockers.delete(id),
+  isStarted: (id) => blockers.has(id),
+};
+
+const crashParams = {};
+const crashReporter = {
+  start() {},
+  getLastCrashReport: () => null,
+  getUploadedReports: () => [],
+  getUploadToServer: () => false,
+  setUploadToServer() {},
+  addExtraParameter: (k, v) => {
+    crashParams[k] = v;
+  },
+  removeExtraParameter: (k) => {
+    delete crashParams[k];
+  },
+  getParameters: () => ({ ...crashParams }),
+};
+
+const contentTracing = {
+  getCategories: () => Promise.resolve([]),
+  startRecording: () => Promise.resolve(),
+  stopRecording: () => Promise.resolve(''),
+  getTraceBufferUsage: () => Promise.resolve({ value: 0, percentage: 0 }),
+};
+
+class Notification extends EventEmitter {
+  constructor(options = {}) {
+    super();
+    Object.assign(this, { title: '', subtitle: '', body: '', silent: false }, options);
+  }
+  static isSupported() {
+    return MAC;
+  }
+  show() {
+    if (MAC && process.env.UNBOUND_ELECTRON_TEST_MESSAGEBOX === undefined) {
+      const q = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+      spawn('/usr/bin/osascript', ['-e', `display notification ${q(this.body)} with title ${q(this.title)}${this.subtitle ? ` subtitle ${q(this.subtitle)}` : ''}`], { stdio: 'ignore' }).unref();
+    }
+    setImmediate(() => this.emit('show', { preventDefault() {} }));
+  }
+  close() {
+    this.emit('close', { preventDefault() {} });
+  }
+}
+
+const shortcuts = new Set();
+const globalShortcut = {
+  register: () => false,
+  registerAll() {},
+  isRegistered: (a) => shortcuts.has(a),
+  unregister: (a) => shortcuts.delete(a),
+  unregisterAll: () => shortcuts.clear(),
+};
+
+let feedURL = '';
+const autoUpdater = Object.assign(new EventEmitter(), {
+  setFeedURL(options) {
+    feedURL = typeof options === 'string' ? options : (options && options.url) || '';
+  },
+  getFeedURL: () => feedURL,
+  checkForUpdates() {
+    setImmediate(() => autoUpdater.emit('update-not-available'));
+  },
+  quitAndInstall() {},
+});
+
+const safeStorage = {
+  isEncryptionAvailable: () => false,
+  isAsyncEncryptionAvailable: () => Promise.resolve(false),
+  encryptString() {
+    throw new Error('Error while encrypting the text provided to safeStorage.encryptString. Encryption is not available.');
+  },
+  decryptString() {
+    throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString. Decryption is not available.');
+  },
+  encryptStringAsync() {
+    return Promise.reject(new Error('Encryption is not available.'));
+  },
+  decryptStringAsync() {
+    return Promise.reject(new Error('Decryption is not available.'));
+  },
+  setUsePlainTextEncryption() {},
+  getSelectedStorageBackend: () => 'basic_text',
+};
+
+const desktopCapturer = { getSources: () => Promise.resolve([]) };
+
+class Tray extends EventEmitter {
+  constructor(image) {
+    super();
+    this._image = image;
+    this._destroyed = false;
+    this._title = '';
+    this._tooltip = '';
+  }
+  destroy() {
+    this._destroyed = true;
+  }
+  isDestroyed() {
+    return this._destroyed;
+  }
+  setImage(i) {
+    this._image = i;
+  }
+  setPressedImage() {}
+  setToolTip(t) {
+    this._tooltip = t;
+  }
+  setTitle(t) {
+    this._title = t;
+  }
+  getTitle() {
+    return this._title;
+  }
+  setIgnoreDoubleClickEvents() {}
+  getIgnoreDoubleClickEvents() {
+    return false;
+  }
+  displayBalloon() {}
+  removeBalloon() {}
+  focus() {}
+  popUpContextMenu() {}
+  closeContextMenu() {}
+  setContextMenu() {}
+  getBounds() {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+}
+
+class TouchBarItem extends EventEmitter {
+  constructor(options = {}) {
+    super();
+    Object.assign(this, options);
+  }
+}
+class TouchBar {
+  constructor(options = {}) {
+    this.items = options.items || [];
+    this.escapeItem = options.escapeItem || null;
+  }
+}
+for (const name of ['TouchBarButton', 'TouchBarColorPicker', 'TouchBarGroup', 'TouchBarLabel', 'TouchBarPopover', 'TouchBarScrubber', 'TouchBarSegmentedControl', 'TouchBarSlider', 'TouchBarSpacer', 'TouchBarOtherItemsProxy']) {
+  TouchBar[name] = class extends TouchBarItem {};
+}
+
+class ShareMenu extends EventEmitter {
+  popup() {}
+  closePopup() {}
+}
+
+/** Views and windows without a page of their own (WebContentsView, BaseWindow…): not supported yet. */
+class View extends EventEmitter {
+  constructor() {
+    super();
+    this.children = [];
+    this._bounds = { x: 0, y: 0, width: 0, height: 0 };
+  }
+  addChildView(v) {
+    this.children.push(v);
+  }
+  removeChildView(v) {
+    this.children = this.children.filter((c) => c !== v);
+  }
+  setBounds(b) {
+    this._bounds = { ...b };
+  }
+  getBounds() {
+    return { ...this._bounds };
+  }
+  setBackgroundColor() {}
+  setVisible() {}
+  getVisible() {
+    return false;
+  }
+  setBorderRadius() {}
+}
+class WebContentsView extends View {
+  constructor() {
+    super();
+    process.emitWarning('unbound-electron: WebContentsView shows nothing yet (docs/electron-compat.md)');
+    this.webContents = null;
+  }
+}
+class ImageView extends View {
+  setImage() {}
+}
+
+const inAppPurchase = Object.assign(new EventEmitter(), {
+  purchaseProduct: () => Promise.resolve(false),
+  getProducts: () => Promise.resolve([]),
+  canMakePayments: () => false,
+  restoreCompletedTransactions() {},
+  getReceiptURL: () => '',
+  finishAllTransactions() {},
+  finishTransactionByDate() {},
+});
+const pushNotifications = Object.assign(new EventEmitter(), {
+  registerForAPNSNotifications: () => Promise.reject(new Error('unbound-electron: no push notifications')),
+  unregisterForAPNSNotifications() {},
+});
+
+module.exports = {
+  screen,
+  shell,
+  nativeTheme,
+  systemPreferences,
+  clipboard,
+  nativeImage,
+  NativeImage,
+  net,
+  powerMonitor,
+  powerSaveBlocker,
+  crashReporter,
+  contentTracing,
+  Notification,
+  globalShortcut,
+  autoUpdater,
+  safeStorage,
+  desktopCapturer,
+  Tray,
+  TouchBar,
+  ShareMenu,
+  View,
+  WebContentsView,
+  ImageView,
+  inAppPurchase,
+  pushNotifications,
+};

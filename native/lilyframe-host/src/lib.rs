@@ -18,6 +18,7 @@ mod dates;
 pub mod document;
 pub mod external;
 pub mod draw;
+pub mod electron;
 pub mod ffi;
 pub mod field;
 pub mod files;

@@ -1,0 +1,498 @@
+//! The window's side of LilyFrame's Electron-compatible runtime (`native/unbound-electron`, `docs/electron-compat.md`).
+//!
+//! An Electron app's main process runs in Node with LilyFrame's `electron` module; each of its `BrowserWindow`s is a
+//! FrogLight window started by it with `--electron <endpoint>`. This module is that window's link to the main process:
+//!
+//! - **The connection**: a Unix domain socket on macOS and Linux (`unix:<path>`), loopback TCP on Windows
+//!   (`tcp:127.0.0.1:<port>`), opened by the main process for its windows only. The window says who it is first (the
+//!   one-time token the main process gave it in `UNBOUND_ELECTRON_TOKEN`, its window id), and the main process answers with
+//!   what the page needs before its first script: the preload.
+//! - **Frames**: `u32` little-endian length of what follows, one byte of kind, the body. The page's messages pass through
+//!   as the JSON text the page wrote (this module never parses them); window commands and events are small JSON objects.
+//! - **The page's surface**: the built-in plugin `electron` (`plugins::BuiltinPlugin`), reached by the preload runtime
+//!   through `lilyframe.plugins.electron` (the `plugin` grant, the page's realm only): `send` (to the main process),
+//!   `sendSync` (an answer awaited, as Electron's `ipcRenderer.sendSync` blocks the renderer), `window` (a command for
+//!   this window from the page, such as webFrame's zoom), and the main process's messages as its events.
+//! - **The host's surface**: `take_commands` (what the main process asks of the window: title, bounds, show, zoom, the
+//!   menu bar, dialogs…), `send_event` (what happened to it: the user's close, a resize, focus, a menu item chosen).
+//!
+//! Nothing here trusts the page more than its grants do: the preload runtime runs in the page's realm (LilyFrame has no
+//! isolated worlds yet), takes `lilyframe` before the page's own scripts and keeps it to itself; what it gives the page
+//! is what the app's preload exposes with `contextBridge`.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+/// Frame kinds, main process to window.
+pub const TO_PAGE: u8 = 1;
+pub const COMMAND: u8 = 2;
+pub const REPLY: u8 = 3;
+pub const INIT: u8 = 4;
+/// Frame kinds, window to main process.
+pub const HELLO: u8 = 0;
+pub const FROM_PAGE: u8 = 1;
+pub const EVENT: u8 = 2;
+pub const REQUEST: u8 = 3;
+
+/// The longest frame either side accepts (a message carrying a file's bytes, base64).
+pub const MAX_FRAME: usize = 512 * 1024 * 1024;
+/// How long a synchronous request (sendSync, a custom scheme's file) waits for the main process.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What the main process said about this window when it connected (`INIT`).
+#[derive(Clone, Debug, Default)]
+pub struct Init {
+    /// The whole JSON text.
+    pub text: String,
+    /// The preload runtime and the app's preload, one script (`unbound-electron/renderer`), run before the page's scripts.
+    pub preload: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    /// The page's messages from the main process, each a JSON value as the main process wrote it.
+    to_page: Vec<String>,
+    /// Commands for the window, each a JSON object.
+    commands: VecDeque<String>,
+    /// Answers to synchronous requests, by id.
+    replies: HashMap<u64, String>,
+    /// The connection ended (the main process went): the window closes.
+    closed: bool,
+}
+
+struct Link {
+    writer: Mutex<Box<dyn Write + Send>>,
+    state: Mutex<State>,
+    answered: Condvar,
+    init: Init,
+    next_request: AtomicU64,
+}
+
+static LINK: OnceLock<Arc<Link>> = OnceLock::new();
+static REGISTERED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this window belongs to an Electron app's main process.
+pub fn active() -> bool {
+    LINK.get().is_some()
+}
+
+/// What the main process said when the window connected.
+pub fn init() -> Option<Init> {
+    LINK.get().map(|l| l.init.clone())
+}
+
+/// The preload the main process gave this window, if any.
+pub fn preload() -> Option<String> {
+    LINK.get().and_then(|l| l.init.preload.clone())
+}
+
+/// Whether the connection to the main process ended.
+pub fn closed() -> bool {
+    LINK.get().is_some_and(|l| l.state.lock().unwrap_or_else(|e| e.into_inner()).closed)
+}
+
+/// Writes one frame.
+pub fn write_frame(out: &mut dyn Write, kind: u8, body: &[u8]) -> std::io::Result<()> {
+    let len = u32::try_from(body.len() + 1).map_err(|_| std::io::Error::other("frame too long"))?;
+    let mut head = [0u8; 5];
+    head[..4].copy_from_slice(&len.to_le_bytes());
+    head[4] = kind;
+    out.write_all(&head)?;
+    out.write_all(body)?;
+    out.flush()
+}
+
+/// Reads one frame: its kind and body; None at the end of the stream.
+pub fn read_frame(input: &mut dyn Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+    let mut len = [0u8; 4];
+    match input.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_le_bytes(len) as usize;
+    if len == 0 || len > MAX_FRAME {
+        return Err(std::io::Error::other(format!("electron: a frame of {len} bytes")));
+    }
+    let mut body = vec![0u8; len];
+    input.read_exact(&mut body)?;
+    let kind = body[0];
+    body.remove(0);
+    Ok(Some((kind, body)))
+}
+
+/// Connects this window to its main process at `endpoint` (`unix:<path>` or `tcp:<host>:<port>`), says who it is
+/// (`token`, `window`), and waits for its `INIT`. Afterwards the page's `electron` plugin is registered and frames are
+/// read on a thread of their own.
+pub fn connect(endpoint: &str, token: &str, window: u64) -> Result<Init, String> {
+    if LINK.get().is_some() {
+        return Err("electron: this window is already connected".into());
+    }
+    let (reader, writer) = open(endpoint)?;
+    connect_streams(reader, writer, token, window)
+}
+
+/// `connect` over streams already open (tests use a pair of sockets).
+pub fn connect_streams(
+    mut reader: Box<dyn Read + Send>,
+    mut writer: Box<dyn Write + Send>,
+    token: &str,
+    window: u64,
+) -> Result<Init, String> {
+    let hello = format!("{{\"token\":{},\"window\":{window},\"pid\":{}}}", crate::json::quote(token), std::process::id());
+    write_frame(&mut *writer, HELLO, hello.as_bytes()).map_err(|e| format!("electron: hello: {e}"))?;
+    let init = loop {
+        match read_frame(&mut *reader).map_err(|e| format!("electron: {e}"))? {
+            Some((INIT, body)) => {
+                let text = String::from_utf8(body).map_err(|_| "electron: INIT is not UTF-8")?;
+                let json = crate::json::parse(&text).ok_or("electron: INIT is not JSON")?;
+                let preload = json.get("preload").and_then(|p| p.str()).map(str::to_owned);
+                break Init { text, preload };
+            }
+            Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
+            None => return Err("electron: the main process closed the connection before INIT".into()),
+        }
+    };
+    let link = Arc::new(Link {
+        writer: Mutex::new(writer),
+        state: Mutex::new(State::default()),
+        answered: Condvar::new(),
+        init: init.clone(),
+        next_request: AtomicU64::new(1),
+    });
+    LINK.set(link.clone()).map_err(|_| "electron: this window is already connected".to_string())?;
+    std::thread::Builder::new()
+        .name("unbound-electron".into())
+        .spawn(move || read_loop(link, reader))
+        .map_err(|e| format!("electron: {e}"))?;
+    if !REGISTERED.swap(true, Ordering::SeqCst) {
+        crate::plugins::register_builtin("electron", &PAGE_PLUGIN)?;
+        lilyframe_compiler::site::set_scheme_files(scheme_file);
+    }
+    Ok(init)
+}
+
+/// Schemes the page itself, the host or the network answers: never asked of the main process.
+const WEB_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "file", "data", "blob", "about", "javascript", "mailto", "lily"];
+
+/// Whether `url` is of a scheme of the app's own (`vscode-file:`), which its main process's protocol handlers answer.
+pub fn own_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.trim().split_once(':') else { return false };
+    // (A scheme of one letter is a Windows drive, `C:\a\b.js`: a path, never the app's.)
+    scheme.len() >= 2
+        && scheme.as_bytes()[0].is_ascii_alphabetic()
+        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        && !WEB_SCHEMES.iter().any(|w| w.eq_ignore_ascii_case(scheme))
+}
+
+/// The file an address of the app's own scheme is, as its main process's handler says (`protocol.registerFileProtocol`,
+/// `protocol.handle` answering with a file): the main process is the authority on its schemes, as in Electron, so the
+/// file may be anywhere it allows. Each address asked once (a module graph names thousands); None for a web scheme, a
+/// file the handler does not give, and when the main process does not answer.
+pub fn scheme_file(url: &str) -> Option<String> {
+    if !active() || !own_scheme(url) {
+        return None;
+    }
+    // (Its query and fragment are the handler's to read; the cache keeps the address as asked.)
+    static FILES: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let cache = FILES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
+        return known.clone();
+    }
+    let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{}}}", crate::json::quote(url)))?;
+    let file = crate::json::parse(&answer).and_then(|j| j.get("path").and_then(|p| p.str()).map(str::to_owned));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 65536 {
+        cache.clear();
+    }
+    cache.insert(url.to_owned(), file.clone());
+    file
+}
+
+fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
+    loop {
+        let frame = read_frame(&mut *reader);
+        let (kind, body) = match frame {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(e) => {
+                eprintln!("{e}");
+                break;
+            }
+        };
+        let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+        match kind {
+            TO_PAGE => state.to_page.push(String::from_utf8_lossy(&body).into_owned()),
+            COMMAND => state.commands.push_back(String::from_utf8_lossy(&body).into_owned()),
+            REPLY if body.len() >= 8 => {
+                let id = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
+                state.replies.insert(id, String::from_utf8_lossy(&body[8..]).into_owned());
+                link.answered.notify_all();
+            }
+            other => eprintln!("electron: frame of kind {other} ignored"),
+        }
+        drop(state);
+        crate::plugins::wake();
+    }
+    let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.closed = true;
+    link.answered.notify_all();
+    drop(state);
+    crate::plugins::wake();
+}
+
+fn send(kind: u8, body: &[u8]) -> bool {
+    let Some(link) = LINK.get() else { return false };
+    let mut w = link.writer.lock().unwrap_or_else(|e| e.into_inner());
+    write_frame(&mut **w, kind, body).is_ok()
+}
+
+/// A message from the page to the main process (its JSON text, passed through).
+pub fn send_from_page(json: &str) -> bool {
+    send(FROM_PAGE, json.as_bytes())
+}
+
+/// Something that happened to the window, for the main process (`{"ev":"close"}`, `{"ev":"resize",…}`).
+pub fn send_event(json: &str) -> bool {
+    send(EVENT, json.as_bytes())
+}
+
+/// A request the main process answers before the window goes on (sendSync, a custom scheme's file): the answer's text,
+/// None when the connection ended or the main process did not answer in time.
+pub fn request(json: &str) -> Option<String> {
+    let link = LINK.get()?;
+    let id = link.next_request.fetch_add(1, Ordering::Relaxed);
+    let mut body = Vec::with_capacity(8 + json.len());
+    body.extend_from_slice(&id.to_le_bytes());
+    body.extend_from_slice(json.as_bytes());
+    if !send(REQUEST, &body) {
+        return None;
+    }
+    let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
+    let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some(answer) = state.replies.remove(&id) {
+            return Some(answer);
+        }
+        if state.closed {
+            return None;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            eprintln!("electron: the main process did not answer request {id} in {} s", REQUEST_TIMEOUT.as_secs());
+            return None;
+        }
+        state = link.answered.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
+/// The main process's commands for the window since the last call, in order.
+pub fn take_commands() -> Vec<String> {
+    let Some(link) = LINK.get() else { return Vec::new() };
+    link.state.lock().unwrap_or_else(|e| e.into_inner()).commands.drain(..).collect()
+}
+
+/// Whether the main process sent anything the window has not taken.
+pub fn pending() -> bool {
+    LINK.get().is_some_and(|l| {
+        let s = l.state.lock().unwrap_or_else(|e| e.into_inner());
+        !s.commands.is_empty() || !s.to_page.is_empty() || s.closed
+    })
+}
+
+/// The page's `electron` plugin: `lilyframe.plugins.electron`.
+struct PagePlugin;
+
+static PAGE_PLUGIN: PagePlugin = PagePlugin;
+
+/// What the page asked of its window (`window` op): applied by the host's loop with the main process's commands.
+fn page_command(arg: &str) {
+    if let Some(link) = LINK.get() {
+        link.state.lock().unwrap_or_else(|e| e.into_inner()).commands.push_back(arg.to_owned());
+        crate::plugins::wake();
+    }
+}
+
+impl crate::plugins::BuiltinPlugin for PagePlugin {
+    fn call(&self, op: &str, arg: &str) -> String {
+        match op {
+            "send" => (if send_from_page(arg) { "1" } else { "0" }).into(),
+            "sendSync" => request(arg).unwrap_or_else(|| "{\"error\":\"the main process did not answer\"}".into()),
+            "window" => {
+                page_command(arg);
+                String::new()
+            }
+            "init" => init().map(|i| i.text).unwrap_or_default(),
+            _ => "{\"e\":\"ENOTSUP\"}".into(),
+        }
+    }
+
+    fn poll(&self) -> Option<String> {
+        let link = LINK.get()?;
+        let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.to_page.is_empty() {
+            return None;
+        }
+        let messages = std::mem::take(&mut state.to_page);
+        Some(format!("[{}]", messages.join(",")))
+    }
+}
+
+type Streams = (Box<dyn Read + Send>, Box<dyn Write + Send>);
+
+fn open(endpoint: &str) -> Result<Streams, String> {
+    if let Some(path) = endpoint.strip_prefix("unix:") {
+        #[cfg(unix)]
+        {
+            let stream = std::os::unix::net::UnixStream::connect(path).map_err(|e| format!("electron: {path}: {e}"))?;
+            let reader = stream.try_clone().map_err(|e| format!("electron: {e}"))?;
+            return Ok((Box::new(reader), Box::new(stream)));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            return Err("electron: unix sockets are not available here (tcp:<host>:<port>)".into());
+        }
+    }
+    if let Some(address) = endpoint.strip_prefix("tcp:") {
+        // Loopback only: the main process listens on this machine for its own windows.
+        let parsed: std::net::SocketAddr = address.parse().map_err(|_| format!("electron: {address} is no address"))?;
+        if !parsed.ip().is_loopback() {
+            return Err(format!("electron: {address} is not a loopback address"));
+        }
+        let stream = std::net::TcpStream::connect(parsed).map_err(|e| format!("electron: {address}: {e}"))?;
+        let _ = stream.set_nodelay(true);
+        let reader = stream.try_clone().map_err(|e| format!("electron: {e}"))?;
+        return Ok((Box::new(reader), Box::new(stream)));
+    }
+    Err(format!("electron: {endpoint}: an endpoint is unix:<path> or tcp:<host>:<port>"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip() {
+        let mut out = Vec::new();
+        write_frame(&mut out, COMMAND, b"{\"op\":\"show\"}").unwrap();
+        write_frame(&mut out, TO_PAGE, b"[1,2]").unwrap();
+        let mut input = std::io::Cursor::new(out);
+        assert_eq!(read_frame(&mut input).unwrap(), Some((COMMAND, b"{\"op\":\"show\"}".to_vec())));
+        assert_eq!(read_frame(&mut input).unwrap(), Some((TO_PAGE, b"[1,2]".to_vec())));
+        assert_eq!(read_frame(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn a_frame_too_long_or_empty_is_refused() {
+        let mut input = std::io::Cursor::new(0u32.to_le_bytes().to_vec());
+        assert!(read_frame(&mut input).is_err());
+        let mut input = std::io::Cursor::new(((MAX_FRAME + 1) as u32).to_le_bytes().to_vec());
+        assert!(read_frame(&mut input).is_err());
+    }
+
+    #[test]
+    fn the_apps_own_schemes() {
+        for own in ["vscode-file://vscode-app/a/b.js", "app://x", "my.app+v2:thing"] {
+            assert!(own_scheme(own), "{own}");
+        }
+        for web in ["https://x", "HTTP://x", "file:///a", "data:,x", "blob:x", "about:blank", "lily://x", "/a/b.js", "a.js", ":x", "a b:x", "C:\\a\\b.js", "c:/a/b.js", "1x:y"] {
+            assert!(!own_scheme(web), "{web}");
+        }
+    }
+
+    #[test]
+    fn only_loopback_tcp_endpoints() {
+        assert!(open("tcp:10.0.0.1:80").err().unwrap().contains("loopback"));
+        assert!(open("ws://x").err().unwrap().contains("endpoint"));
+    }
+
+    /// The whole link over a pair of sockets, the test playing the main process: HELLO with the token, INIT with the
+    /// preload, a message to the page (the `electron` plugin's poll), a command for the window, a message from the page,
+    /// an event, a request answered, and the end of the connection. (The only test that connects: the link is the
+    /// process's.)
+    #[cfg(unix)]
+    #[test]
+    fn a_window_and_its_main_process() {
+        use crate::plugins::BuiltinPlugin;
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main_side) = UnixStream::pair().unwrap();
+        let main = std::thread::spawn(move || {
+            let (kind, hello) = read_frame(&mut main_side).unwrap().unwrap();
+            assert_eq!(kind, HELLO);
+            let hello = crate::json::parse(std::str::from_utf8(&hello).unwrap()).unwrap();
+            assert_eq!(hello.get("token").and_then(|t| t.str()), Some("s3cret"));
+            assert_eq!(hello.get("window").and_then(|t| t.num()), Some(7.0));
+            write_frame(&mut main_side, INIT, br#"{"preload":"globalThis.x = 1","show":false}"#).unwrap();
+            write_frame(&mut main_side, TO_PAGE, br#"{"channel":"ping","args":[1]}"#).unwrap();
+            write_frame(&mut main_side, COMMAND, br#"{"op":"setTitle","title":"Hi"}"#).unwrap();
+            // The page's message, the window's event, then a request to answer.
+            let (kind, body) = read_frame(&mut main_side).unwrap().unwrap();
+            assert_eq!((kind, body.as_slice()), (FROM_PAGE, br#"{"channel":"pong"}"#.as_slice()));
+            let (kind, body) = read_frame(&mut main_side).unwrap().unwrap();
+            assert_eq!((kind, body.as_slice()), (EVENT, br#"{"ev":"close"}"#.as_slice()));
+            let (kind, body) = read_frame(&mut main_side).unwrap().unwrap();
+            assert_eq!(kind, REQUEST);
+            assert_eq!(&body[8..], br#"{"channel":"sync"}"#);
+            let mut reply = body[..8].to_vec();
+            reply.extend_from_slice(br#"{"result":42}"#);
+            write_frame(&mut main_side, REPLY, &reply).unwrap();
+            // Files of the app's own scheme: each address asked once, one the handler does not give included.
+            for (url, answer) in [
+                (r#"app-x://host/a.js?v=1"#, r#"{"path":"/srv/app/a.js"}"#),
+                (r#"app-x://host/missing.js"#, r#"{"error":"not found"}"#),
+            ] {
+                let (kind, body) = read_frame(&mut main_side).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                assert_eq!(std::str::from_utf8(&body[8..]).unwrap(), format!(r#"{{"t":"protocol","url":"{url}"}}"#));
+                let mut reply = body[..8].to_vec();
+                reply.extend_from_slice(answer.as_bytes());
+                write_frame(&mut main_side, REPLY, &reply).unwrap();
+            }
+            main_side
+        });
+        let reader = window_side.try_clone().unwrap();
+        let init = connect_streams(Box::new(reader), Box::new(window_side), "s3cret", 7).unwrap();
+        assert_eq!(init.preload.as_deref(), Some("globalThis.x = 1"));
+        assert_eq!(preload().as_deref(), Some("globalThis.x = 1"));
+        assert!(active());
+        // (The reading thread takes the frames in: wait for both.)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut commands = Vec::new();
+        let mut to_page = None;
+        while (commands.is_empty() || to_page.is_none()) && std::time::Instant::now() < deadline {
+            commands.extend(take_commands());
+            if to_page.is_none() {
+                to_page = PAGE_PLUGIN.poll();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(commands, vec![r#"{"op":"setTitle","title":"Hi"}"#.to_string()]);
+        assert_eq!(to_page.as_deref(), Some(r#"[{"channel":"ping","args":[1]}]"#));
+        assert_eq!(PAGE_PLUGIN.call("send", r#"{"channel":"pong"}"#), "1");
+        assert!(send_event(r#"{"ev":"close"}"#));
+        assert_eq!(PAGE_PLUGIN.call("sendSync", r#"{"channel":"sync"}"#), r#"{"result":42}"#);
+        // A web address is never the main process's; the app's own scheme is, through the compiler's hook too (style
+        // sheets, images, fonts), and asked once (the main process reads no second request for it).
+        assert_eq!(scheme_file("https://example.com/a.js"), None);
+        assert_eq!(lilyframe_compiler::site::scheme_file("app-x://host/a.js?v=1"), Some(lilyframe_compiler::site::full_path("/srv/app/a.js")));
+        assert_eq!(scheme_file("app-x://host/a.js?v=1").as_deref(), Some("/srv/app/a.js"));
+        assert_eq!(scheme_file("app-x://host/missing.js"), None);
+        assert_eq!(PAGE_PLUGIN.call("nope", ""), r#"{"e":"ENOTSUP"}"#);
+        // The page's own window commands go with the main process's.
+        PAGE_PLUGIN.call("window", r#"{"op":"focus"}"#);
+        assert_eq!(take_commands(), vec![r#"{"op":"focus"}"#.to_string()]);
+        // The main process ends: the window knows, and a request no longer waits.
+        drop(main.join().unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !closed() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(closed());
+        assert_eq!(request("{}"), None);
+        assert!(connect("unix:/nonexistent", "", 1).is_err(), "connected once only");
+    }
+}

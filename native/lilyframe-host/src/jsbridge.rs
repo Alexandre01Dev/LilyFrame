@@ -102,7 +102,11 @@ pub struct Api {
     set_wake: Option<WakeSetter>,
     /// `lfjs_trim`, optional idle memory compaction / GC hint.
     trim: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// `lfjs_eval` (every bridge has it; optional so that a host's script is the only thing it is needed for).
+    eval: Option<EvalFn>,
 }
+
+type EvalFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_char, i32) -> i32;
 
 /// A wake the bridge calls from a worker's thread when it has news for the page (`lfjs_set_wake`).
 pub type WakeFn = unsafe extern "C" fn(*mut c_void);
@@ -232,6 +236,7 @@ fn open(path: &Path) -> Result<Api, String> {
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
         trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
+        eval: sym(b"lfjs_eval\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, EvalFn>(p) }),
     };
     if api.calling_realm.is_none() {
         eprintln!("scripts: {} does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted", path.display());
@@ -479,6 +484,26 @@ impl JsWorld for World {
 
     fn trim(&mut self) {
         World::trim(self);
+    }
+
+    fn eval(&mut self, code: &str, filename: &str) -> Result<(), String> {
+        if self.js.is_null() {
+            return Err(Self::gone());
+        }
+        let Some(eval) = self.api.eval else { return Err("the JS bridge has no lfjs_eval".into()) };
+        let name = CString::new(filename).map_err(|e| e.to_string())?;
+        // NUL-terminated: QuickJS reads one byte past what it is given.
+        let mut buffer = Vec::with_capacity(code.len() + 1);
+        buffer.extend_from_slice(code.as_bytes());
+        buffer.push(0);
+        // SAFETY: both strings live through the call; a classic script (module 0).
+        let status = unsafe { eval(self.js, buffer.as_ptr().cast(), code.len(), name.as_ptr(), 0) };
+        if status == 0 {
+            return Ok(());
+        }
+        let error = self.string(self.api.error);
+        self.finished(status, &error);
+        Err(error)
     }
 }
 

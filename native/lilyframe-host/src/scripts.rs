@@ -93,6 +93,11 @@ pub trait JsWorld {
     fn set_budget(&mut self, _ms: u32) {}
     /// `lfjs_trim`: hints the JS engine to compact its heap when idle.
     fn trim(&mut self) {}
+    /// `lfjs_eval`: a classic script run in the page's realm (`filename` names it in stack traces); its error otherwise.
+    /// A world that cannot evaluate a host's script says so.
+    fn eval(&mut self, _code: &str, _filename: &str) -> Result<(), String> {
+        Err("this JS world cannot run a host's script".into())
+    }
 }
 
 /// The page's DOM as the bundle carries it (`DOMS`).
@@ -585,8 +590,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // another file of this machine is not found, whether it exists or not.
             let request = json::parse(arg)?;
             let url = request.get("url")?.str()?;
+            // (An Electron app's own scheme, `vscode-file://…`: the file its main process says, wherever it is.)
             if !url.starts_with("file:") {
-                return None;
+                let file = crate::electron::active().then(|| lilyframe_compiler::site::scheme_file(url)).flatten();
+                return Some(match file {
+                    Some(f) => crate::files::fetch_path(&lilyframe_compiler::site::os_path(&f)),
+                    None if crate::electron::active() && crate::electron::own_scheme(url) => "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into(),
+                    None => return None,
+                });
             }
             // The path checked is the one read (not the address parsed again another way): the site's (by component,
             // links resolved, one leading out of it only into a granted folder), or one of the `fs` folders'.
@@ -884,7 +895,7 @@ impl Scripts {
         live: Option<crate::live::LiveSite>,
         name: &str,
     ) -> Scripts {
-        Self::start_world(world, view, dom, bytecode, viewport, live, name, crate::grants::Grants::none(), true)
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, crate::grants::Grants::none(), true, None)
     }
 
     /// As `start_named`, with what the host granted this world on the user's decision (`grants.rs`); the world must have
@@ -902,7 +913,25 @@ impl Scripts {
         name: &str,
         grants: crate::grants::Grants,
     ) -> Scripts {
-        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false)
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, None)
+    }
+
+    /// `start_granted`, with a host's script run in the page's realm after its document is made and before any of its
+    /// own scripts (Electron's preload: LilyFrame's Electron-compatible runtime, `electron.rs`). Its error is reported,
+    /// and the page's scripts run all the same, as Electron runs a page whose preload threw.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_preload(
+        world: &mut dyn JsWorld,
+        view: &mut View,
+        dom: &Dom,
+        bytecode: &[Bytecode],
+        viewport: (f64, f64),
+        live: Option<crate::live::LiveSite>,
+        name: &str,
+        grants: crate::grants::Grants,
+        preload: Option<(&str, &str)>,
+    ) -> Scripts {
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, preload)
     }
 
     /// The scripts started, in an iframe's world (`frame`: messages to and from the page around it) or a page's.
@@ -917,6 +946,7 @@ impl Scripts {
         name: &str,
         grants: crate::grants::Grants,
         frame: bool,
+        preload: Option<(&str, &str)>,
     ) -> Scripts {
         let trusted_bytecode = grants.trusted_bytecode;
         let mut text_parent = HashMap::new();
@@ -1023,8 +1053,34 @@ impl Scripts {
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);
+        if let Some((filename, code)) = preload {
+            scripts.eval(world, view, code, filename);
+        }
         scripts.call(world, view, "__lily_run", "");
         scripts
+    }
+
+    /// A host's script run in the page's realm with the host's answers in place (as `call` does), then its promise jobs
+    /// and its DOM changes.
+    fn eval(&mut self, world: &mut dyn JsWorld, view: &mut View, code: &str, filename: &str) {
+        self.sync_view_rebase(view);
+        let me = self as *mut Scripts;
+        HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
+        let result = world.eval(code, filename);
+        let jobs = world.run_jobs();
+        let changes = world.call("__lily_mutations", "");
+        HOST.with(|h| *h.borrow_mut() = None);
+        if let Err(e) = &result {
+            eprintln!("script: Uncaught {e} ({filename})");
+        }
+        if let Err(e) = jobs {
+            eprintln!("script: Uncaught (in promise) {e}");
+        }
+        if let Ok(records) = changes
+            && records.len() > 2
+        {
+            self.apply(view, &records);
+        }
     }
 
     fn call(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
@@ -1111,7 +1167,8 @@ impl Scripts {
                 let answer = self.run_dialog(id, &dialog);
                 self.call(world, view, "__lily_dialog", &answer);
             }
-            let clicks = crate::desktop::take_clicks();
+            // (An Electron app's window: its menu bar is its main process's, which gets the items chosen instead.)
+            let clicks = if crate::electron::active() { Vec::new() } else { crate::desktop::take_clicks() };
             if !clicks.is_empty() {
                 self.data.borrow_mut().activate();
                 let ids: Vec<String> = clicks.iter().map(|c| json::quote(c)).collect();
@@ -1187,7 +1244,7 @@ impl Scripts {
         crate::pty::pending()
             || crate::plugins::pending()
             || worker_news() != self.seen_news.get()
-            || (!self.data.borrow().frame && (crate::desktop::clicks_pending() || !self.data.borrow().dialogs.is_empty()))
+            || (!self.data.borrow().frame && ((crate::desktop::clicks_pending() && !crate::electron::active()) || !self.data.borrow().dialogs.is_empty()))
     }
 
     /// The window resized while the user drags its border (the system's resize loop, where the host's own loop does not

@@ -59,6 +59,44 @@ struct LoadedPlugin {
 static PLUGINS: OnceLock<Mutex<Vec<LoadedPlugin>>> = OnceLock::new();
 static NEWS: AtomicBool = AtomicBool::new(false);
 
+/// A plugin the host itself provides (no library): the same `lilyframe.plugins.<name>` surface, the same grant
+/// (`plugin`) and realm rule, answered by Rust code of the host (LilyFrame's Electron-compatible runtime, `electron.rs`).
+pub trait BuiltinPlugin: Send + Sync {
+    /// `call(op, arg)`: the answer's text ("" for none).
+    fn call(&self, op: &str, arg: &str) -> String;
+    /// The plugin's news since the last poll, as one JSON value the page's listener is given; None for none.
+    fn poll(&self) -> Option<String>;
+}
+
+static BUILTINS: OnceLock<Mutex<Vec<(String, &'static dyn BuiltinPlugin)>>> = OnceLock::new();
+
+fn builtins() -> &'static Mutex<Vec<(String, &'static dyn BuiltinPlugin)>> {
+    BUILTINS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registers a built-in plugin under `name` for the process's life (a name already taken, by a library or another
+/// built-in, is refused).
+pub fn register_builtin(name: &str, plugin: &'static dyn BuiltinPlugin) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err(format!("plugin: invalid plugin name '{name}'"));
+    }
+    if registry().lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p.name == name) {
+        return Err(format!("plugin '{name}' is already loaded from a library"));
+    }
+    let mut list = builtins().lock().unwrap_or_else(|e| e.into_inner());
+    if list.iter().any(|(n, _)| n == name) {
+        return Err(format!("plugin '{name}' is already registered"));
+    }
+    list.push((name.to_owned(), plugin));
+    Ok(())
+}
+
+/// Tells the host's loop a plugin has news (callable from any thread): what a library's wake callback does.
+pub fn wake() {
+    // SAFETY: the callback takes no arguments and only touches atomics and the host's wake.
+    unsafe { on_plugin_wake() };
+}
+
 fn registry() -> &'static Mutex<Vec<LoadedPlugin>> {
     PLUGINS.get_or_init(|| Mutex::new(Vec::new()))
 }
@@ -132,6 +170,7 @@ pub fn folders() -> Vec<PathBuf> {
 
 pub fn has_any() -> bool {
     PLUGINS.get().is_some_and(|r| !r.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
+        || BUILTINS.get().is_some_and(|b| !b.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
 }
 
 fn paths_json(paths: &[PathBuf]) -> String {
@@ -196,12 +235,22 @@ pub fn operate(op: &str, arg: &str) -> Option<String> {
     let list = registry().lock().unwrap_or_else(|e| e.into_inner());
     match op {
         "plugin.list" => {
-            let names: Vec<String> = list.iter().map(|p| json::quote(&p.name)).collect();
+            let mut names: Vec<String> = list.iter().map(|p| json::quote(&p.name)).collect();
+            if let Some(b) = BUILTINS.get() {
+                names.extend(b.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(n, _)| json::quote(n)));
+            }
             Some(format!("[{}]", names.join(",")))
         }
         "plugin.call" => {
             let (name, rest) = arg.split_once('\n')?;
             let (sub_op, payload) = rest.split_once('\n')?;
+            let builtin = BUILTINS
+                .get()
+                .and_then(|b| b.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(n, _)| n == name).map(|(_, p)| *p));
+            if let Some(plugin) = builtin {
+                drop(list);
+                return Some(plugin.call(sub_op, payload));
+            }
             let plugin = list.iter().find(|p| p.name == name)?;
             let call = plugin.call;
             let free = plugin.free;
@@ -247,13 +296,18 @@ pub fn pending() -> bool {
 
 /// Polls loaded plugins for asynchronous batches: `[["<pluginName>", <eventsJson>], ...]`.
 pub fn take_events() -> Option<String> {
-    let Some(reg) = PLUGINS.get() else { return None };
     NEWS.store(false, Ordering::Release);
-    let list = reg.lock().unwrap_or_else(|e| e.into_inner());
-    if list.is_empty() {
-        return None;
-    }
     let mut batches: Vec<String> = Vec::new();
+    if let Some(b) = BUILTINS.get() {
+        let list: Vec<(String, &'static dyn BuiltinPlugin)> = b.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (name, plugin) in list {
+            if let Some(news) = plugin.poll() {
+                batches.push(format!("[{},{}]", json::quote(&name), news));
+            }
+        }
+    }
+    let Some(reg) = PLUGINS.get() else { return if batches.is_empty() { None } else { Some(format!("[{}]", batches.join(","))) } };
+    let list = reg.lock().unwrap_or_else(|e| e.into_inner());
     for plugin in list.iter() {
         let Some(poll) = plugin.poll else { continue };
         let mut out_ptr: *mut u8 = std::ptr::null_mut();

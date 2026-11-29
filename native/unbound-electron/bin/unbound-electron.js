@@ -1,0 +1,72 @@
+#!/usr/bin/env node
+'use strict';
+// unbound-electron <app folder | main script> [arguments…]
+//
+// Runs an Electron app's main process in this Node, its windows in FrogLight: as `electron <app> [arguments…]` does.
+// The app folder's package.json names its main script (`main`, index.js by default); a script given directly is the
+// main script, its folder the app's. The app's `process.argv` is Electron's: [executable, the app as given, …arguments].
+//
+// Environment (docs/electron-compat.md): UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE, FROG_JSBRIDGE (where FrogLight, the engine and
+// the JS bridge are), UNBOUND_ELECTRON_FROGLIGHT_ARGS (more FrogLight arguments for every window), UNBOUND_ELECTRON_QUIET=1
+// (only the windows' errors in the output), UNBOUND_ELECTRON_SITE (the folder the windows serve), UNBOUND_ELECTRON_MAIN (the
+// main script of an app folder, instead of its package.json's).
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+function usage(code) {
+  process.stderr.write('usage: unbound-electron <app folder | main script> [arguments...]\n');
+  process.exit(code);
+}
+
+const argv = process.argv.slice(2);
+if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') usage(argv.length === 0 ? 2 : 0);
+const given = argv[0];
+const target = path.resolve(given);
+if (!fs.existsSync(target)) {
+  process.stderr.write(`unbound-electron: ${given} does not exist\n`);
+  process.exit(2);
+}
+
+let appPath;
+let main;
+if (fs.statSync(target).isDirectory()) {
+  appPath = target;
+  let pkg = {};
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(appPath, 'package.json'), 'utf8'));
+  } catch {}
+  // (UNBOUND_ELECTRON_MAIN: another main script for this app folder, as an app built into another folder needs.)
+  main = process.env.UNBOUND_ELECTRON_MAIN ? path.resolve(process.env.UNBOUND_ELECTRON_MAIN) : path.resolve(appPath, pkg.main || 'index.js');
+  if (!fs.existsSync(main) && fs.existsSync(`${main}.js`)) main = `${main}.js`;
+} else {
+  main = target;
+  appPath = path.dirname(target);
+}
+if (!fs.existsSync(main)) {
+  process.stderr.write(`unbound-electron: the app's main script ${main} does not exist\n`);
+  process.exit(2);
+}
+
+process.argv = [process.execPath, given, ...argv.slice(1)];
+
+require('../lib/register.cjs').register({ kind: 'main' });
+const { app } = require('../lib/electron/app.cjs');
+app._setAppPath(appPath);
+
+// An error nobody catches is said, and the app goes on (Electron shows it in a dialog); an app with its own listener
+// handles it itself.
+process.on('uncaughtException', (e) => {
+  if (process.listenerCount('uncaughtException') > 1) return;
+  process.stderr.write(`Uncaught Exception:\n${e && e.stack ? e.stack : e}\n`);
+});
+
+app._mainStarted();
+import(pathToFileURL(main).href).then(
+  () => app._mainLoaded(),
+  (e) => {
+    process.stderr.write(`App threw an error during load\n${e && e.stack ? e.stack : e}\n`);
+    process.exit(1);
+  },
+);
