@@ -3500,3 +3500,29 @@ fn a_workers_global_is_a_dedicated_worker_global_scope() {
     // The page's own global is still a Window.
     assert_eq!(w.eval("[self.constructor.name, typeof WorkerGlobalScope].join()"), "Window,undefined");
 }
+
+/// devicePixelRatio is the host's (the screen's scale times the page's zoom), and the resolution media features answer
+/// by it: exact `resolution` (VS Code follows its ratio by `(resolution: <ratio>dppx)`'s change event), dppx, x, dpi and
+/// dpcm, `-webkit-device-pixel-ratio`; a list whose answer changes when the host gives another ratio hears a change.
+#[test]
+fn device_pixel_ratio_and_resolution_media_queries_follow_the_host() {
+    let w = World::new();
+    w.call("__lily_load", &PAGE.replacen("\"viewport\":[400,300,1],", "\"viewport\":[400,300,2],", 1));
+    w.call("__lily_run", "");
+    assert_eq!(
+        w.eval("[devicePixelRatio, ...['(resolution: 2dppx)', '(resolution: 2x)', '(resolution: 192dpi)', '(resolution: 1dppx)',
+                 '(min-resolution: 1.5dppx)', '(max-resolution: 1.5dppx)', '(min-resolution: 75.59dpcm)', '(resolution)',
+                 '(-webkit-device-pixel-ratio: 2)', '(-webkit-min-device-pixel-ratio: 2)', '(resolution: 2px)', '(resolution: dppx)']
+                 .map((q) => matchMedia(q).matches)].join()"),
+        "2,true,true,true,false,true,false,true,true,true,true,false,false"
+    );
+    w.eval("var heard = []; const two = matchMedia('(resolution: 2dppx)'); two.addEventListener('change', (e) => heard.push('2x ' + e.matches));
+            matchMedia('(resolution: 1dppx)').onchange = (e) => heard.push('1x ' + e.matches);
+            matchMedia('(min-width: 100px)').onchange = (e) => heard.push('width ' + e.matches);");
+    w.call("__lily_viewport", "[400,300,1]");
+    w.call("__lily_pump", "0");
+    assert_eq!(w.eval("[devicePixelRatio, two.matches, heard.join('; ')].join()"), "1,false,2x false; 1x true");
+    // A zoomed page: its ratio is the screen's times the zoom, not a whole number.
+    w.call("__lily_viewport", "[400,300,2.2]");
+    assert_eq!(w.eval("[devicePixelRatio, matchMedia('(resolution: 2.2dppx)').matches, matchMedia('(min-resolution: 2dppx)').matches].join()"), "2.2,true,true");
+}

@@ -416,6 +416,9 @@ pub struct View {
     /// `bounds` on screen, where the draw list puts them as this frame starts (through the transformations around this
     /// view, not its elements' own): what its iframes' places are measured in.
     pub(crate) screen_bounds: Rect,
+    /// The device pixels a CSS pixel covered at the last frame (the host's `pixel_scale`: the screen's scale times the
+    /// page's zoom, as a browser's `devicePixelRatio`). 1 until the first frame.
+    pixel_ratio: f32,
     pub frames: u64,
     wake: Option<Instant>,
     fonts_for_faces: HashMap<String, String>,
@@ -821,6 +824,7 @@ impl View {
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),
             screen_bounds: Rect::default(),
+            pixel_ratio: 1.0,
             frames: 0,
             wake: None,
             fonts_for_faces: HashMap::new(),
@@ -1288,6 +1292,13 @@ impl View {
     /// draws it that much larger: FrogLight passes `frame` bounds divided by it and a pixel scale multiplied by it.
     pub fn zoom(&self) -> f32 {
         self.zoom
+    }
+
+    /// The page's `devicePixelRatio`: the device pixels a CSS pixel covered at the last frame (the screen's scale times
+    /// the page's zoom; a pinch magnifies without changing it, as in a browser), to two decimals' precision beyond. Its
+    /// scripts are told it (`Scripts::frame`): a canvas sized by it is drawn at the screen's resolution, not stretched.
+    pub fn device_pixel_ratio(&self) -> f64 {
+        (self.pixel_ratio as f64 * 10_000.0).round() / 10_000.0
     }
 
     /// Sets the page's zoom, within Chromium's levels' range (25 to 500 %).
@@ -2219,6 +2230,7 @@ impl View {
         list.cut_shapes = list.round_shapes && host.cut_shapes();
         list.round_clips = host.round_clips();
         list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };
+        self.pixel_ratio = list.pixel_scale;
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;

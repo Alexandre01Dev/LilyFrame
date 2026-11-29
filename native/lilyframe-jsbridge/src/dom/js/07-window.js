@@ -2310,6 +2310,14 @@
         const value = raw && raw.trim();
         const [w, h, dpr] = viewport;
         const px = (v) => { const n = mediaLength(v, w, h); if (n === null) invalid = true; return n === null ? NaN : n; };
+        // A <resolution> in dppx: dppx and x as they are, dpi over 96, dpcm over 96 / 2.54 (CSS Values 4 §7.4).
+        const dppx = (v) => {
+          const r = /^(\d*\.?\d+(?:e[+-]?\d+)?)(dppx|x|dpi|dpcm)$/i.exec(v || '');
+          if (!r) { invalid = true; return NaN; }
+          const unit = r[2].toLowerCase();
+          return +r[1] / (unit === 'dpi' ? 96 : unit === 'dpcm' ? 96 / 2.54 : 1);
+        };
+        const sameRatio = (a, b) => Math.abs(a - b) < 1e-6;
         switch (feature) {
           case 'min-width': return w >= px(value);
           case 'max-width': return w <= px(value);
@@ -2325,8 +2333,11 @@
           case 'forced-colors': return value === undefined ? forcedColors : value === (forcedColors ? 'active' : 'none');
           case 'hover': case 'any-hover': return value === undefined || value === 'hover';
           case 'pointer': case 'any-pointer': return value === undefined || value === 'fine';
-          case 'min-resolution': return dpr >= parseFloat(value) / (/dpi$/.test(value) ? 96 : 1);
-          case 'max-resolution': return dpr <= parseFloat(value) / (/dpi$/.test(value) ? 96 : 1);
+          // (VS Code follows its devicePixelRatio by `(resolution: <ratio>dppx)`'s change event.)
+          case 'resolution': return value === undefined ? dpr > 0 : sameRatio(dpr, dppx(value));
+          case 'min-resolution': return dpr >= dppx(value);
+          case 'max-resolution': return dpr <= dppx(value);
+          case '-webkit-device-pixel-ratio': case 'device-pixel-ratio': return value === undefined ? dpr > 0 : sameRatio(dpr, parseFloat(value));
           case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dpr >= parseFloat(value);
           case '-webkit-max-device-pixel-ratio': case 'max-device-pixel-ratio': return dpr <= parseFloat(value);
           case 'display-mode': return value === displayMode;

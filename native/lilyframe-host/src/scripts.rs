@@ -748,6 +748,9 @@ pub struct Scripts {
     pub live: Option<crate::live::LiveSite>,
     /// How many times scripts' changes compiled the page again.
     pub compiles: u32,
+    /// The viewport the page's scripts were last told of (`__lily_viewport`): its size in CSS pixels and its
+    /// `devicePixelRatio`, which follows the view's (`View::device_pixel_ratio`) at each frame.
+    viewport: (f64, f64, f64),
 }
 
 /// A text nothing collapses or trims: no white space but single spaces between words.
@@ -898,6 +901,7 @@ impl Scripts {
             placed: None,
             live,
             compiles: 0,
+            viewport: (viewport.0, viewport.1, view.device_pixel_ratio()),
         };
         // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
         if trusted_bytecode {
@@ -914,11 +918,12 @@ impl Scripts {
         // The window (an app's display mode and Window Controls Overlay, the screen it is on), for the page's first scripts.
         let window = window_state(view, viewport.0 as f32).map(|w| format!(",\"window\":{w}")).unwrap_or_default();
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\"{window}{},\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\"{window}{},\"document\":{}}}",
             json::quote(&dom.href),
             json::quote(name),
             viewport.0,
             viewport.1,
+            scripts.viewport.2,
             if dark { "dark" } else { "light" },
             if frame { ",\"frame\":true" } else { "" },
             dom.document
@@ -980,6 +985,12 @@ impl Scripts {
 
     /// The frame's turn: the timers due by now (requestAnimationFrame among them), what they changed applied.
     pub fn frame(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        // The screen's scale or the page's zoom changed (the window moved to another screen, a zoom step): its
+        // devicePixelRatio, its resolution media queries and a resize event, as a browser's.
+        if view.device_pixel_ratio() != self.viewport.2 {
+            let (width, height, _) = self.viewport;
+            self.viewport(world, view, width, height);
+        }
         // A window resized across a breakpoint that adds or removes boxes: the page compiled again for its size.
         if view.recompile_wanted && self.live.is_some() {
             view.recompile_wanted = false;
@@ -1291,7 +1302,9 @@ impl Scripts {
 
     /// The window resized: the DOM's viewport (media queries and innerWidth in scripts).
     pub fn viewport(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
-        self.call(world, view, "__lily_viewport", &format!("[{width},{height},1]"));
+        let ratio = view.device_pixel_ratio();
+        self.viewport = (width, height, ratio);
+        self.call(world, view, "__lily_viewport", &format!("[{width},{height},{ratio}]"));
         // An app's title bar area follows the window's width (geometrychange).
         if let Some(window) = window_state(view, width as f32) {
             self.call(world, view, "__lily_window", &window);
