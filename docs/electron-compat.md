@@ -786,23 +786,50 @@ These are precise; each says whose it is.
 
 ### Memory
 
-Sampled 45 s after `vscode-desktop.sh run` with a folder open (macOS; RSS from `ps`, footprint from `footprint`):
+Measured with `tools/measure-tree.cjs` (macOS 27, Apple silicon, 2026-11-29): VS Code 1.148 (Electron 43) from
+`/Applications`, VS Code's desktop on unbound-electron transpiled (`run`) and bundled (`run --min`), each with a fresh
+profile of its own (`VSCODE_PORTABLE` and `--user-data-dir`, `--extensions-dir`, `--shared-data-dir` in `$TMPDIR`; the
+user's own VS Code and its profile untouched), the same folder (`native/unbound-electron`) opened, the same settings
+(no start editor, no secondary side bar, no tips, AI features off, updates and telemetry off). Each case was started
+once to warm the disk cache, then 3 runs in turn, each sampled 3 times from 50 s after start, 3 s apart. Footprint is
+macOS's `footprint` per process (what the process costs the system, compressed pages included), summed; RSS counts a
+shared mapping in each process that maps it. The load average was 5–13, another session working.
 
-| Process | RSS | Footprint |
-| --- | --- | --- |
-| Main process (Node, unbound-electron + VS Code's main) | 71 MB | 61 MB |
-| The window (FrogLight: layout, paint, Metal, V8 with the workbench) | 213 MB | 616 MB |
-| Four VS Code utility processes (`bootstrap-fork.js`: the extension host, the agent host and its services) | 198 MB | 579 MB |
-| The agent host's Copilot runtime (a native child) | 19 MB | 43 MB |
-| **Total, 7 processes** | **504 MB** | **1.3 GB** |
+| | processes | footprint (median, range) | RSS sum |
+| --- | --- | --- | --- |
+| VS Code 1.148 | 8 | 518 MB (515–541) | 1265 MB |
+| unbound, transpiled (development mode) | 5 | 769 MB (725–874) | 1062 MB |
+| unbound, bundled and minified (packaged) | 5 | **461 MB** (399–777) | 705 MB |
 
-Three samples gave 595, 660 and 504 MB of RSS in total. They are not a measurement yet: the machine had 9 GB of
-10 GB of swap in use, so RSS is held down by compression and swap, and footprint counts the compressed and swapped
-pages.
+By process (median footprint):
 
-The first window has not loaded any extension (open item 1), and this is a development build: one module per source
-file, inspector ports open on the extension host and the agent host. VsCompiled on the web workbench was ~510 MB in
-2 processes; VS Code's desktop ~570–640 MB in 7–8.
+| Role | VS Code 1.148 | unbound, bundled | unbound, transpiled |
+| --- | --- | --- | --- |
+| The page: renderer (Chromium) / window (FrogLight) | 188 MB | 253 MB | 395 MB |
+| GPU process (Chromium) | 68 MB | — (the window draws) | — |
+| Network service (Chromium) | 8 MB | — (the main process's Node) | — |
+| Main process | 82 MB | 61 MB | 76 MB |
+| Extension host | 79 MB | 71 MB | 138 MB |
+| Shared process | 44 MB | 44 MB | 135 MB |
+| File watcher | 28 MB | 30 MB | 26 MB |
+| JSON language server | 19 MB | — (open item 1) | — |
+
+What it says:
+
+- **Chromium's own processes** are the structural difference: the GPU process and the network service, 76 MB, have no
+  counterpart (FrogLight's window draws with Metal itself; the main process's Node does the network). The page costs
+  the renderer + GPU + network, 264 MB, in VS Code, and the one window, 253 MB median, on unbound. The window's
+  footprint varies the most: 195, 253 and 551 MB in the three runs (a V8 heap not collected yet; VS Code's renderer
+  was 188 MB in all three).
+- **VS Code's own JS** costs the same on either once it is bundled: main 61 vs 82 MB, extension host 71 vs 79, shared
+  process 44 vs 44, file watcher 30 vs 28. They are Node processes on unbound and Electron's utility processes in VS
+  Code, running the same bundles.
+- **The development build** costs 300 MB more: one module per source file (thousands of scripts, each with its own
+  source and function data), `--nolazy` (every function compiled at once) and `--inspect` on the extension host and
+  the shared process (not measured apart). Measure the bundled build.
+- RSS sums overstate VS Code: each of its Chromium processes maps the Electron framework, counted again in each.
+- Not compared yet: unbound's window has no built-in extension built for the desktop (open item 1), so no JSON
+  language server runs there; with AI features on, both start the agent host (VS Code's Copilot runtime as well).
 
 ## Next steps
 
@@ -812,8 +839,7 @@ file, inspector ports open on the extension host and the agent host. VsCompiled 
    `did-create-window`).
 3. The buttons' x (open item 3): an x in the engine's `window_install_system_buttons`, then
    `trafficLightPosition` and `setWindowButtonPosition` honoured whole.
-4. A production-like bundle (`build/next … --minify`, without `VSCODE_DEV`) to measure memory and startup against
-   VsCompiled's web build and VS Code's desktop.
+4. Startup time against VS Code's desktop and VsCompiled's web build (memory: above, with the bundled build).
 5. Handlers answering with bytes (`protocol.handle` returning a `Response` with a body), for apps that serve generated
    content.
 6. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
