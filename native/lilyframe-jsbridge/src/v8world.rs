@@ -427,6 +427,10 @@ static PLATFORM: std::sync::OnceLock<v8::SharedRef<v8::Platform>> = std::sync::O
 
 fn initialize() {
     INIT.call_once(|| {
+        // LFJS_V8_FLAGS: V8's own flags, for measuring (`--max-semi-space-size=4 --optimize-for-size`, ...).
+        if let Some(flags) = std::env::var("LFJS_V8_FLAGS").ok().filter(|f| !f.trim().is_empty()) {
+            v8::V8::set_flags_from_string(&flags);
+        }
         let platform = v8::new_default_platform(0, false).make_shared();
         let _ = PLATFORM.set(platform.clone());
         v8::V8::initialize_platform(platform);
@@ -507,6 +511,22 @@ fn set_text(buffer: &mut Vec<u8>, text: &[u8]) {
 
 fn utf8<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> v8::Local<'s, v8::String> {
     v8::String::new_from_utf8(scope, text, v8::NewStringType::Normal).unwrap_or_else(|| v8::String::empty(scope))
+}
+
+/// A script's or a module's source (UTF-8) as V8 is given it: Latin-1 with its characters above U+00FF escaped where an
+/// escape means the same (latin1.rs), so that V8 keeps it one byte a character for as long as the page lives instead of
+/// two (VsCompiled's workbench: 59 MB -> 29.5 MB); as it is otherwise, or with LFJS_ESCAPE_SOURCES=0. With the Latin-1
+/// bytes when it was escaped: the code cache is keyed by the text compiled (a bridge that does not escape, sharing the
+/// cache's folder, then has files of its own instead of having each other's refused by V8).
+fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
+    static ESCAPE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ESCAPE.get_or_init(|| std::env::var("LFJS_ESCAPE_SOURCES").map_or(true, |v| v != "0"))
+        && let Some(latin1) = crate::latin1::escaped(text)
+        && let Some(s) = v8::String::new_from_one_byte(scope, &latin1, v8::NewStringType::Normal)
+    {
+        return (s, Some(latin1));
+    }
+    (utf8(scope, text), None)
 }
 
 fn throw_error(scope: &v8::PinScope, message: &str) {
@@ -1322,7 +1342,8 @@ fn engine_tag() -> &'static str {
     TAG.get_or_init(|| format!("v8-{}", v8::V8::get_version()))
 }
 
-/// The code cache file of a source (its UTF-8 bytes when the caller has them) and what its seal names the source by;
+/// The code cache file of a source (the bytes of the text V8 compiles, when the caller has them: a module's UTF-8, or its
+/// Latin-1 once escaped) and what its seal names the source by;
 /// None when the cache is off, the source is too small for one, or `name`s one a page makes up (code_cache::cacheable).
 fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool, name: &str) -> Option<(std::path::PathBuf, crate::code_cache::SourceId)> {
     // (A string of fewer UTF-16 units than a third of the threshold cannot have its bytes.)
@@ -1504,8 +1525,8 @@ fn load_module<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::L
         throw_reference_error(scope, &format!("could not load the module '{name}'"));
         return None;
     };
-    let code = utf8(scope, source.as_bytes());
-    compile_module(scope, code, name, Some(source.as_bytes()))
+    let (code, latin1) = source_text(scope, source.as_bytes());
+    compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())))
 }
 
 fn throw_reference_error(scope: &v8::PinScope, message: &str) {
@@ -2331,6 +2352,7 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
     }
     {
         let isolate = isolate_of(w);
+        let before = trace_heap().then(|| isolate.get_heap_statistics().total_physical_size());
         if let Some(platform) = PLATFORM.get() {
             while v8::Platform::pump_message_loop(platform, isolate, false) {}
         }
@@ -2338,8 +2360,52 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
         if let Some(platform) = PLATFORM.get() {
             while v8::Platform::pump_message_loop(platform, isolate, false) {}
         }
+        if let Some(before) = before {
+            eprintln!("{}", heap_report(isolate, js as usize, before));
+        }
     }
     w.locker = None;
+}
+
+/// Whether LFJS_TRACE_HEAP asks for each world's heap on the error output at each trim.
+fn trace_heap() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LFJS_TRACE_HEAP").is_some())
+}
+
+/// One line on a world's heap: its physical size before the trim and after, what is used, what V8 mallocs, what lies
+/// outside it (ArrayBuffers), its code, bytecode and script sources, and each space's physical size.
+fn heap_report(isolate: &mut v8::Isolate, id: usize, before: usize) -> String {
+    let mb = |b: usize| b as f64 / 1048576.0;
+    let s = isolate.get_heap_statistics();
+    let mut line = format!(
+        "lfjs heap {id:x}: physical {:.1} -> {:.1} MB (total {:.1}, used {:.1}, malloced {:.1}, external {:.1}, contexts {} + {} detached)",
+        mb(before),
+        mb(s.total_physical_size()),
+        mb(s.total_heap_size()),
+        mb(s.used_heap_size()),
+        mb(s.malloced_memory()),
+        mb(s.external_memory()),
+        s.number_of_native_contexts(),
+        s.number_of_detached_contexts()
+    );
+    if let Some(c) = isolate.get_heap_code_and_metadata_statistics() {
+        line += &format!(
+            "; code {:.1}, bytecode {:.1}, external sources {:.1}",
+            mb(c.code_and_metadata_size()),
+            mb(c.bytecode_and_metadata_size()),
+            mb(c.external_script_source_size())
+        );
+    }
+    line += ";";
+    for i in 0..isolate.number_of_heap_spaces() {
+        if let Some(space) = isolate.get_heap_space_statistics(i) {
+            if space.physical_space_size() >= 64 * 1024 {
+                line += &format!(" {} {:.1}/{:.1}", space.space_name().to_string_lossy(), mb(space.space_used_size()), mb(space.physical_space_size()));
+            }
+        }
+    }
+    line
 }
 
 /// Runs `f` in the world's main context under a TryCatch, as an entry point from the host.
@@ -2397,7 +2463,7 @@ pub unsafe fn lilyjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, fil
     let code = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
     let name = if filename.is_null() { "<script>".to_string() } else { unsafe { CStr::from_ptr(filename) }.to_string_lossy().into_owned() };
     entry(js, |w, tc| {
-        let source = utf8(tc, code);
+        let (source, _) = source_text(tc, code);
         match evaluate(tc, source, &name, module != 0) {
             None => take_exception(w, tc),
             Some(value) if module != 0 => {

@@ -13,6 +13,7 @@ pub mod image;
 /// What the V8 bridge checks and changes in a WebAssembly module before compiling it (its size, its memories' maximum).
 pub mod wasm;
 mod json;
+pub mod latin1;
 mod net;
 mod world;
 /// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.

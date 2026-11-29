@@ -509,6 +509,51 @@ fn a_big_script_compiled_once_runs_from_the_code_cache_in_the_next_world() {
     let _ = std::fs::remove_file(file);
 }
 
+/// A source with characters above U+00FF in its comments, strings, templates, regular expressions and names, which V8 is
+/// given escaped (latin1.rs): it computes the same; and one with a tagged template, which is left as it is.
+#[test]
+fn a_source_with_characters_above_latin1_computes_the_same() {
+    let w = World::new();
+    let code = r#"// box ─ drawing
+/* ─┼─ */
+var ü = 1, π = 2, ꝏ = 3;
+var s = 'a→b' + "\→" + `t→${π}`;
+var r = /[→←]+/u.test('→←') && /\→/.test('→') && /😀/u.test('😀');
+var n = 6 / 2 / 1; // → a division, not a regular expression
+[ü + π + ꝏ, s, s.length, r, n, 'é'.charCodeAt(0), '😀'.length].join('|')"#;
+    assert_eq!(w.eval(code), "6|a→b→t→2|7|true|3|233|2");
+    assert_eq!(w.eval(r#"var raw = String.raw`x→\u2192`; raw + '|' + raw.length"#), r"x→\u2192|8");
+}
+
+/// What a page can tell of the escapes (latin1.rs): a function's text shows them; and a big source holding characters
+/// above U+00FF runs from the code cache in the next world, its file named after the text compiled.
+#[cfg(feature = "v8")]
+#[test]
+fn an_escaped_source_shows_its_escapes_and_runs_from_the_code_cache() {
+    let w = World::new();
+    assert_eq!(w.eval("(function () { return '→'; }).toString()"), r"function () { return '\u2192'; }");
+    drop(w);
+    let mut source = String::from("var total = 0; // ── cached ──\n");
+    for i in 0..1200 {
+        source.push_str(&format!("function arrow{i}(x) {{ return x + '→'.length + {i}; }} total += arrow{i}(-1);\n"));
+    }
+    source.push_str("String(total)");
+    let compiled = String::from_utf8(crate::latin1::escaped(source.as_bytes()).expect("escaped")).unwrap();
+    let first = World::new();
+    assert_eq!(first.eval(&source), "719400");
+    // (V8 writes its cache some seconds after the compile, or as the world ends.)
+    drop(first);
+    let written = cache_files_of(&compiled, false);
+    assert_eq!(written.len(), 1, "the script's cache file in {:?}", test_code_cache());
+    assert!(cache_files_of(&source, false).is_empty(), "a cache file named after the source as it was");
+    let second = World::new();
+    let before = unsafe { lfjs_bytecode_hits(second.js) };
+    assert_eq!(second.eval(&source), "719400");
+    assert_eq!(unsafe { lfjs_bytecode_hits(second.js) }, before + 1, "the second world compiled it again");
+    drop(second);
+    let _ = std::fs::remove_file(&written[0]);
+}
+
 /// The cache files of a source in the tests' cache folder (its FNV, length and kind in their names).
 fn cache_files_of(source: &str, module: bool) -> Vec<std::path::PathBuf> {
     let suffix = format!("-{:016x}-{}-{}.bin", crate::code_cache::fnv1a(source.as_bytes()), source.len(), if module { 'm' } else { 's' });
