@@ -336,6 +336,8 @@ pub struct Compilation {
     pub(crate) pass: Option<states::RestylePass>,
     pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
     pub(crate) page_state: states::PageState,
+    /// What each of `page_state`'s states (the pointer's, the press's, the focus's) is on as the page was last built.
+    pub(crate) state_chains: [states::StateChain; 3],
     pub(crate) conditions_of: HashMap<ElementId, Vec<Rc<[String]>>>,
     pub(crate) unapplied: u32,
     /// How many times a change took a box out of the layout (`states::withdraw`, the C# Withdrawn).
@@ -485,6 +487,7 @@ impl Compilation {
             pass: None,
             state_rules: HashMap::new(),
             page_state: (None, None, None, false),
+            state_chains: Default::default(),
             conditions_of: HashMap::new(),
             unapplied: 0,
             withdrawn: 0,

@@ -464,6 +464,13 @@ impl Compilation {
             region.insert(d);
             reached.insert(d);
         }
+        // The page's states where the change left them (`states_moved`), and the elements they left or came to built
+        // again, their rules matched again: Monaco's `.lines-content:hover` stayed on the lines' container when the line
+        // under the pointer was replaced, until the pointer came back to it.
+        for d in self.states_moved() {
+            region.insert(d);
+            reached.insert(d);
+        }
         self.elements_by_id = None;
         for &e in &region {
             self.state_rules.remove(&e);
@@ -513,6 +520,47 @@ impl Compilation {
             self.verify_restyle(&restyled)?;
         }
         Ok(r)
+    }
+
+    /// The page's states after its DOM changed, and the drawn elements a rule naming a state may now apply to otherwise.
+    /// The pointer's element and the press's, taken out of the document, give their states to the nearest element that
+    /// was above them and still is in it, as Blink's (`Document::HoveredElementDetached`, `ActiveChainNodeDetached`):
+    /// what was hovered stays so until the host finds what is under the pointer again (Monaco replaces the line under
+    /// it at each key; the lines' container, hovered, stays); the focus taken out goes (`:focus-within` leaves what
+    /// was above it). Each state then on other elements than those it was on as the page was last built
+    /// (`state_chains`: one taken out, moved, or under an element moved), those it left or came to, and what a rule
+    /// naming the state reaches from them (`Cascade::state_reach`), are the elements some such rule may apply to
+    /// otherwise: those with a node and a state rule are returned. None when the states are where they were.
+    fn states_moved(&mut self) -> Vec<ElementId> {
+        let before = self.page_state;
+        let up = |c: &Compilation, slot: usize, e: Option<ElementId>| {
+            let e = e?;
+            if c.in_document(e) {
+                return Some(e);
+            }
+            c.state_chains[slot].above.iter().copied().find(|&x| c.in_document(x))
+        };
+        let focused = before.2.filter(|&e| self.in_document(e));
+        let next = (up(self, 0, before.0), up(self, 1, before.1), focused, focused.is_some() && before.3);
+        let mut changed = self.move_states(next);
+        changed.retain(|&e| self.in_document(e));
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        let mut around: HashSet<ElementId> = HashSet::new();
+        for &element in &changed {
+            around.insert(element);
+            let (subtree, siblings) = self.cascade.state_reach(&self.dom, element);
+            if subtree {
+                around.extend(self.dom.descendants_and_self(element));
+            }
+            if siblings {
+                for sibling in self.dom.next_elements(element) {
+                    around.extend(self.dom.descendants_and_self(sibling));
+                }
+            }
+        }
+        around.into_iter().filter(|&e| self.node_of.contains_key(&e) && !self.cascade.state_rules_for(&self.dom, e).is_empty()).collect()
     }
 
     /// The elements whose `:has()` looks at what changed, added to the region built again (the audit of 2026-11-25,

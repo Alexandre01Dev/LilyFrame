@@ -1651,3 +1651,117 @@ fn an_element_empty_as_before_keeps_its_rules_whatever_empty_rule_there_is() {
     });
     assert!(kept * 4 < matched, "{kept} steps with the rules kept, {matched} matched again");
 }
+
+/// The page's states in it: the pointer on `hover`, a press on `active`, the focus on `focus` (from the keyboard).
+fn put_states(page: &mut CompiledPage, hover: Option<&str>, active: Option<&str>, focus: Option<&str>) {
+    let node = |page: &CompiledPage, name: Option<&str>| name.map(|name| page.element_nodes().expect("a page kept for its states")[&id(&page.dom, name)]);
+    let (h, a, f) = (node(page, hover), node(page, active), node(page, focus));
+    page.apply_states(h, a, f, f.is_some());
+}
+
+/// Two pages' records node for node, what differs said before the assertion fails.
+#[track_caller]
+fn same_records(page: &CompiledPage, fresh: &CompiledPage, what: &str) {
+    let (here, there) = (records(page), records(fresh));
+    if here != there {
+        let a = lilyframe_compiler::record::node_section(&page.tree, page.root.unwrap());
+        let b = lilyframe_compiler::record::node_section(&fresh.tree, fresh.root.unwrap());
+        for line in lilyframe_compiler::record::describe_differences(&a, &b, 12) {
+            eprintln!("differs ({what}): {line}");
+        }
+    }
+    assert!(here == there, "{what}: in place differs from the page compiled again");
+}
+
+/// A page with states the tests below move: an editor whose lines' container is selectable while hovered (Monaco's
+/// `.monaco-editor.no-user-select .lines-content` and `.mac .lines-content:hover`), what that hover and a press
+/// restyle under it, and a field whose container shows the focus in it.
+fn editor_with_states() -> String {
+    let css = "<style>
+        .ed.nus .lc { user-select: none }
+        .ed .lc:hover { user-select: text }
+        .lc:hover .ov { color: teal }
+        .vl > div:hover { background: #eee }
+        .lc:active { padding-left: 2px }
+        .fw:focus-within { outline: 2px solid red }
+        input:focus { color: green }
+        </style>";
+    format!(
+        "{css}<div class='ed nus' id=ed><div class=lc id=lc><div class=ov id=ov><div>overlay</div></div>\
+         <div class=vl id=vl><div id=l1><span id=s1>line one</span></div><div id=l2><span id=s2>line two</span></div></div>\
+         <div class=cur>cursor</div></div></div><div id=other>other</div><div class=fw id=fw>field <input id=in></div><p id=out>out</p>"
+    )
+}
+
+/// The pointer's and the press's element taken out of the document by a change: their states go to the nearest
+/// element above it still in the document, as Blink's (`Document::HoveredElementDetached`), which restyles nothing
+/// more. Monaco replaces the line under the pointer at each key: its `.lines-content:hover { user-select: text }` was
+/// left on the lines' container, a page compiled again said `none` (LF_VERIFY_RESTYLE: `selectable`), and stayed once
+/// the pointer left. The same records as the page compiled again in that state, then as the states move on.
+#[test]
+fn the_line_under_the_pointer_replaced_leaves_its_hover_and_press_to_what_was_above_it() {
+    let body = editor_with_states();
+    // Monaco's key: the line under the pointer replaced by a new one.
+    let replace_line = |page: &mut CompiledPage| {
+        let dom = &mut page.dom;
+        let (vl, l1) = (id(dom, "vl"), id(dom, "l1"));
+        let line = element(dom, "div", &[("id", "l1b")], None);
+        let span = element(dom, "span", &[("id", "s1b")], Some("line one!"));
+        dom.add(line, span);
+        dom.insert_before(vl, line, Some(l1));
+        dom.detach(l1);
+        page.restructure(&parents(&[vl])).expect("compiled in place")
+    };
+    let unhovered = replace_line(&mut page_of(&body)).restyled;
+    let mut page = page_of(&body);
+    put_states(&mut page, Some("s1"), Some("s1"), None);
+    let r = replace_line(&mut page);
+    assert_eq!(r.restyled, unhovered, "the pointer's and the press's states gone up restyle nothing more");
+    let mut fresh = compile_dom(page.dom.clone(), options());
+    put_states(&mut fresh, Some("vl"), Some("vl"), None);
+    same_records(&page, &fresh, "the line under the pointer replaced");
+    for (hover, active) in [(None, None), (Some("s1b"), None), (Some("out"), Some("out")), (Some("s2"), None)] {
+        put_states(&mut page, hover, active, None);
+        put_states(&mut fresh, hover, active, None);
+        same_records(&page, &fresh, &format!("then the pointer on {hover:?}, the press on {active:?}"));
+    }
+}
+
+/// The element under the pointer moved elsewhere by a change: what was above it and no longer is matches `:hover` no
+/// more, what is above it now does (the editor's elements, which the change did not touch, hovered no more).
+#[test]
+fn the_line_under_the_pointer_moved_takes_its_hover_where_it_goes() {
+    let mut page = page_of(&editor_with_states());
+    put_states(&mut page, Some("s2"), None, None);
+    let (vl, other, l2) = (id(&page.dom, "vl"), id(&page.dom, "other"), id(&page.dom, "l2"));
+    page.dom.insert_before(other, l2, None);
+    page.restructure(&parents(&[vl, other])).expect("compiled in place");
+    let mut fresh = compile_dom(page.dom.clone(), options());
+    put_states(&mut fresh, Some("s2"), None, None);
+    same_records(&page, &fresh, "the line under the pointer moved out of the editor");
+    for hover in [None, Some("s1")] {
+        put_states(&mut page, hover, None, None);
+        put_states(&mut fresh, hover, None, None);
+        same_records(&page, &fresh, &format!("then the pointer on {hover:?}"));
+    }
+}
+
+/// The focused element taken out of the document by a change: the focus goes, its container's `:focus-within` with
+/// it; put back, the element is focused again only when the focus comes to it.
+#[test]
+fn the_focused_field_taken_out_takes_the_focus_with_it() {
+    let mut page = page_of(&editor_with_states());
+    put_states(&mut page, None, None, Some("in"));
+    let (fw, input) = (id(&page.dom, "fw"), id(&page.dom, "in"));
+    page.dom.detach(input);
+    page.restructure(&parents(&[fw])).expect("compiled in place");
+    let mut fresh = compile_dom(page.dom.clone(), options());
+    same_records(&page, &fresh, "the focused field taken out");
+    page.dom.add(fw, input);
+    page.restructure(&parents(&[fw])).expect("compiled in place");
+    fresh = compile_dom(page.dom.clone(), options());
+    same_records(&page, &fresh, "the field put back");
+    put_states(&mut page, None, None, Some("in"));
+    put_states(&mut fresh, None, None, Some("in"));
+    same_records(&page, &fresh, "the field focused again");
+}
