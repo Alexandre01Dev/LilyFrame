@@ -450,12 +450,16 @@ impl LiveSite {
 
     /// The page an iframe shows, for a frame of `width` by `height` (`LilyIframePages.Compile`): its `srcdoc`, in
     /// standards mode, its addresses starting in its parent page's folder `directory`; else the site's file `file`
-    /// names (absolute); None for neither (an empty frame, as `about:blank`). `root` is the site's folder.
+    /// names (absolute); None for neither (an empty frame, as `about:blank`). `root` is the site's folder. `rest` is
+    /// the query and the fragment its `src` gives the file (`?id=1#top`, `""` for none): they stay in its address, as a
+    /// top page's (`open`), for its scripts' `location`.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_frame(
         root: &str,
         directory: &str,
         srcdoc: Option<&str>,
         file: Option<&str>,
+        rest: &str,
         no_scrolling: bool,
         width: f64,
         height: f64,
@@ -477,7 +481,7 @@ impl LiveSite {
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
         let options = CompileOptions { xhtml, math_budget, ..page_options(&root, &directory, base) };
-        let href = file_href(&file);
+        let href = format!("{}{rest}", file_href(&file));
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
     }
 

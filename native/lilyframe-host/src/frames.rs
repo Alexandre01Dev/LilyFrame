@@ -287,11 +287,15 @@ impl View {
         // Its share of the page's MathML assembly glyphs, under the key it keeps.
         let budget = f.budget.get_or_insert_with(|| (self.math_budget.clone(), self.math_budget.key())).clone();
         let iframe = &f.iframe;
+        // The query and fragment its src gives its file, kept in its address: VS Code's extension host iframe reads its
+        // id and its parent's origin from its query (`location.search` was '').
+        let rest = iframe.source.as_deref().and_then(|s| s.find(['?', '#']).map(|i| &s[i..])).unwrap_or("");
         let live = crate::live::LiveSite::open_frame(
             &site.root,
             &site.directory,
             iframe.srcdoc.as_deref(),
             iframe.file.as_deref(),
+            rest,
             iframe.no_scrolling,
             w,
             h,
