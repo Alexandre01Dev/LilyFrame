@@ -584,6 +584,23 @@ structured clone (`serialization: 'advanced'`).
   `systemPreferences`…
 - Messages and MessagePorts cross its channel. A port whose peer is a window's page is relayed by the main process.
 - `stdio: 'pipe'`, `env`, `execArgv`, `cwd`, `serviceName`, `exit` and `kill` are supported.
+- **V8 flags** (`lib/js-flags.cjs`). A Node does not know Electron's `--js-flags` switch ("bad option"). VS Code passes
+  the main process's `--js-flags` to its utility processes that way, from its `argv.json` or its command line. Each
+  `--js-flags=…` in an `execArgv` is therefore split into the V8 flags it holds. unbound-electron's own flags
+  (`UNBOUND_ELECTRON_JS_FLAGS`) come before the app's, so the app's win.
+  - The main process takes the flags of a `--js-flags=…` among its arguments, as Electron's does.
+  - Each window's page gets the app's `--js-flags`: those it was started with, or appended with
+    `app.commandLine.appendSwitch('js-flags', …)`. They reach the bridge's V8 as `LFJS_V8_FLAGS`.
+- **On an Electron's own Node.** When unbound-electron itself runs as `ELECTRON_RUN_AS_NODE=1` on an Electron
+  binary, a utility process keeps `ELECTRON_RUN_AS_NODE`, whatever `env` the app gives it. Without it, the fork would
+  start that Electron's own app.
+- **As threads.** `UNBOUND_ELECTRON_UTILITY_THREADS` runs them as threads of the main process (`worker_threads`), with
+  the same `parentPort`, ports and exit codes. What a thread gives up:
+  - its own process id (`pid` is the main process's);
+  - its own working folder;
+  - process-wide flags. The young and old generations' sizes become the thread's `resourceLimits`, and the other flags
+    are left out, with a note on stderr;
+  - its isolation: a native crash in it ends the main process.
 
 ## API coverage
 
@@ -635,6 +652,8 @@ structured clone (`serialization: 'advanced'`).
 | --- | --- |
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
+| `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`). Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
+| `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). Off by default ([Memory](#memory)) |
 | `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LillyFrame checkout's |
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
@@ -656,15 +675,18 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 90 tests (`node --test test/*.test.cjs`; 89 passed and 1 skipped, the
-`frog` loop, on 2026-11-29):
+`cd native/unbound-electron && npm test` runs 100 tests (`node --test test/*.test.cjs`; 99 passed and 1 skipped, the
+`frog` loop, on 2026-11-30):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
 - `ports`: channels in one process, a port given to another, relayed between two, closed when its process goes;
 - `menu`: templates, roles, the quit role, checkbox and radio clicks;
 - `register`: resolution of `electron` for `require` and `import`, `node:original-fs` behind an app's own hook;
-- `utility`: a utility process, its parent port, a port given to it, its exit;
+- `utility`: a utility process, its parent port, a port given to it, its exit; the same as a thread
+  (`UNBOUND_ELECTRON_UTILITY_THREADS`: which service names, its execArgv as resourceLimits, its pid, its exit code);
+- `js-flags`: Electron's `--js-flags` split into V8's flags, unbound-electron's own before the app's, a utility process
+  started with them (its young generation's size checked), the main process started again in place with them;
 - `hello`: the example app end to end in a real FrogLight window (`UNBOUND_ELECTRON_TEST_DIALOG`). It checks 12 things
   in the page, a menu click and a clean exit.
 - `package`:
@@ -685,7 +707,8 @@ structured clone (`serialization: 'advanced'`).
 - `slim-icu`: the items each ICU profile keeps. When this Node loads ICU's data from a library of its own, it also
   checks what JavaScript sees with `lean` and `en`, loaded in place of the full data.
 - `build-node`: `tools/build-node.sh`, against a fake Node source tree:
-  - configure's options, and its refusals;
+  - configure's options (`--pointer-compression` among them, and none that this Node's configure lacks: Node 26's has
+    no `--without-corepack`), and its refusals;
   - the copy and its record, and no second build;
   - a tarball, and `--shared`;
   - `make-package --build-node`.
@@ -885,131 +908,167 @@ in it (see [Fixed on the way](#fixed-on-the-way)), or configuration (the same se
 
 ### Memory
 
-Measured with `tools/measure-tree.cjs` on 2026-11-29 (macOS 27, Apple silicon). It counts every process in each tree,
-language servers included. Both sides ran the same scenario:
+Measured with `tools/measure-tree.cjs` on the night of 2026-11-29 to 30 (macOS 27, Apple M1 Pro). It counts every
+process in each tree, language servers included. Every case ran the same scenario:
 
 - **What ran.** VS Code 1.148 (Electron 43.8.10) from `/Applications`, against VS Code's desktop on
   unbound-electron, bundled and minified (`vscode-desktop.sh run --min`, packaged as VS Code's own builds run).
-- **Profiles.** Each side had a fresh profile of its own in `$TMPDIR`:
+- **Profiles.** Each case had a fresh profile of its own in `$TMPDIR`:
   - VS Code: `VSCODE_PORTABLE`, with `--user-data-dir`, `--extensions-dir` and `--shared-data-dir`;
-  - the desktop: `UNBOUND_VSCODE_DATA`.
+  - the desktop: `UNBOUND_VSCODE_DATA`, and `VSCODE_PORTABLE` in case it ever started VS Code's own app.
 
   The user's own VS Code and its profile were not touched.
 - **The folder.** A scratch folder holding `hello.ts`, `hello.py`, `package.json` and `tsconfig.json`, opened with the
   first three files on the command line.
-  - On both sides, TypeScript's two servers, its typings installer and the JSON language server run.
-  - Only built-in extensions are installed, so `hello.py` has no language server on either side.
-- **Settings.** The same on both sides:
+  - In every case, TypeScript's two servers, its typings installer and the JSON language server run.
+  - Only built-in extensions are installed, so `hello.py` has no language server in any case.
+- **Settings.** The same everywhere:
   - no start editor, no secondary side bar, no tips;
   - AI features off;
   - updates, telemetry, extension updates and experiments off;
   - workspace trust off.
-- **Runs.** Each side was first started once for 40 s, to warm the disk cache. Then came 3 runs in turn, each sampled
-  3 times from 45 s after start, 3 s apart.
-- **Load.** The load average was 2.0 at the warm-up, 8.1 when the runs began and 24.6 at the end: another session was
-  measuring.
+- **Runs.** A warm-up of 40 s for each runtime, to warm the disk cache. Then the cases of a series in turn, twice,
+  each sampled 3 times from 45 s after start, 3 s apart. Compare cases within a series: between two series the same
+  case moved by up to 40 MB.
+- **Load.** The load average was 8.0 when the first series began and 1.6 to 6.3 at the start of the others. 5.6 to
+  6.0 GB of the 7 GB of swap were in use. Other sessions were working.
 
-| | Processes | Footprint (median, range) | RSS sum |
-| --- | --- | --- | --- |
-| VS Code 1.148 | 11 | **1033 MB** (1031–1086) | 1283 MB |
-| unbound, bundled | 9 | **1655 MB** (1636–1669) | 1356 MB |
+#### The Node processes' V8
 
-unbound's tree uses **60% more** than VS Code's (160%). The goal is at most 40% of VS Code's, so 413 MB.
+On unbound, the main process, VS Code's utility processes and the language servers are Node processes. In VS Code they
+are Electron's, running the same bundles. What differs most is how each V8 is built:
 
-By role (median footprint):
-
-| Role | VS Code 1.148 | unbound, bundled |
+| V8 | Version | Pointer compression |
 | --- | --- | --- |
-| The page: Chromium's renderer, GPU process and network service / FrogLight's window | 287 + 171 + 8 = 466 MB | 684 MB |
-| TypeScript's servers (2) | 172 MB | 386 MB |
-| Extension host | 119 MB | 230 MB |
-| Shared process | 56 MB | 93 MB |
-| Main process | 85 MB | 71 MB |
-| JSON language server | 73 MB | 84 MB |
-| TypeScript's typings installer | 35 MB | 68 MB |
-| File watcher | 29 MB | 32 MB |
+| Electron 43.8.10 (VS Code's processes) | 15.0.245.31 | On |
+| Homebrew's Node 26.5.0 | 14.6.202.34 | Off |
+| Electron 44.10.0, run as Node (Node 24.22.1) | 15.2.124.45 | On |
+| The `v8` crate 152.2.0 (the bridge: unbound's windows) | 15.2 | Off here. On in `lily/vscompiled-web-memory` (1f340c24) |
 
-This replaces an earlier measurement (461 against 518 MB). That run had no language server, and the bundled build's
-extension host had not finished starting (before the `parentPort` fix).
+With pointer compression, a reference on V8's heap takes 4 bytes rather than 8.
 
-#### Where the 620 MB go
+unbound should run on a Node built with pointer compression: `build-node.sh --pointer-compression` builds one. It could
+not be built on this machine: the build needs about 8 GB of free disk (its `out/` was past 4 GB before V8 was done),
+and there were 4.5 GB. An Electron's own Node stands in for it here:
+- **Which.** The Electron 44.10.0 of an app installed on the machine (Fluxer), run with `ELECTRON_RUN_AS_NODE=1` and
+  named by `UNBOUND_ELECTRON_NODE`. Its V8 is configured as Chromium's.
+- **Native modules.** Every one of VS Code's loads on it but kerberos (`libgssapi_krb5.so.2` is missing), which fails
+  on Homebrew's Node too.
+- **Why not VS Code's own Electron.** It refuses native modules that Microsoft did not sign (library validation).
 
-**The Node processes: +395 MB, from V8's pointer compression.** On unbound, VS Code's utility processes and the
-language servers are Node processes. In VS Code they are Electron's, running the same bundles. What differs is how
-each V8 is built:
+#### Series 1: each Node, with and without a small young generation
 
-| V8 | Version | Pointer compression | Sandbox |
+`--max-semi-space-size=1` caps the young generation at 1 MB a semi-space. V8's default cap is 16 MB without pointer
+compression and 8 MB with it, and a busy process grows to it. The flag is `UNBOUND_ELECTRON_JS_FLAGS`'s default.
+
+| | Processes | Footprint (median, range) | / VS Code |
 | --- | --- | --- | --- |
-| Electron 43.8.10 (VS Code's processes) | 15.0.245.31 | On | On |
-| Homebrew's Node 26.5.0 (unbound's processes) | 14.6.202.34 | Off | Off |
-| The `v8` crate 152.2.0 (the bridge: unbound's windows) | 15.2 | Off (the crate's default) | Off |
+| VS Code 1.148 | 11 | **976 MB** (965–987) | 100% |
+| unbound, Homebrew's Node, no V8 flag | 9 | 1666 MB (1633–1699) | 171% |
+| unbound, Homebrew's Node, `--max-semi-space-size=1` | 9 | 1566 MB (1560–1570) | 160% |
+| unbound, pointer compression, no V8 flag | 9 | 1046 MB (1010–1081) | 107% |
+| unbound, pointer compression, `--max-semi-space-size=1` | 9 | 1038 MB (1034–1041) | 106% |
 
-With pointer compression, a reference on V8's heap takes 4 bytes rather than 8. The same work was run on both runtimes:
-TypeScript 6.0.3 type-checks `hello.ts` (`ts.createProgram`, then its diagnostics), and a GC follows. On Electron, the
-script ran as Node (`ELECTRON_RUN_AS_NODE=1`), with no profile.
+By role (median footprint, MB; "pc" is pointer compression):
 
-| Runtime | heapUsed | Footprint | Footprint with `--optimize-for-size` |
-| --- | --- | --- | --- |
-| Homebrew's Node 26.5.0 | 96 MB | 256 MB | 189 MB |
-| Electron 43.8.10, as Node | 63 MB | 153 MB | 93 MB |
+| Role | VS Code | Homebrew | Homebrew, flag | pc | pc, flag |
+| --- | --- | --- | --- | --- | --- |
+| The page: Chromium's renderer + GPU process + network service / FrogLight's window | 267 + 172 + 8 | 699 | 710 | 680 | 689 |
+| TypeScript's servers (2) | 175 | 393 | 410 | 143 | 144 |
+| Extension host | 99 | 225 | 131 | 72 | 58 |
+| JSON language server | 74 | 84 | 80 | 27 | 33 |
+| Main process | 74 | 78 | 68 | 40 | 34 |
+| Shared process | 45 | 95 | 77 | 28 | 27 |
+| TypeScript's typings installer | 35 | 61 | 61 | 34 | 33 |
+| File watcher | 28 | 32 | 30 | 21 | 20 |
 
-- **Idle, the two cost the same:** 13 MB of footprint each. The whole difference is in the heap.
-- **By category, in the measured trees** (`footprint -p`):
-  - TypeScript's servers: V8's pages (VM tag 255) take 103 and 115 MB on unbound, against 71 and 66 MB in VS Code.
-  - Their malloc: 49 and 28 MB, against 17 and 16 MB of PartitionAlloc in Electron.
-  - The extension host: 132 MB of V8 pages, against 92 MB.
-- **Processes that hold little JS cost the same.** The main process takes 71 MB, against 85 MB in VS Code. The file
-  watcher takes 32 MB, against 29 MB.
-- **The Node side in all:** 964 MB on unbound, against 569 MB for the same processes in VS Code.
+- **Pointer compression settles the Node side.** Those processes take 349 MB, against 530 MB for the same ones in VS
+  Code, and 968 MB on Homebrew's Node (34% less than VS Code, where Homebrew's Node was 83% more).
+- **The young generation's flag** saves 100 MB on Homebrew's Node, mostly in the extension host (225 → 131 MB). With
+  pointer compression it saves 8 MB, within the noise.
+- **What it costs.** It was timed with TypeScript checking `hello.ts` three times in one process, three rounds each:
+  - on Homebrew's Node, 13% slower (1.47 → 1.66 s; 37 scavenges, then 1100), and 31% smaller (498 → 345 MB);
+  - on the Electron's Node, about the same time (1.32 → 1.33 s, within the noise), and 36% smaller (246 → 158 MB).
 
-**The window: +218 MB, from graphics.** One FrogLight window stands in for Chromium's renderer, GPU process and
-network service. Their footprints by category come from a shorter run at 22:56. At the time, the load was 21, the
-window took 693 MB, the renderer 321 MB and the GPU process 170 MB.
+  It stays on by default. `UNBOUND_ELECTRON_JS_FLAGS=` turns it off.
+- **The language servers do not get it.** Extensions fork them with an `execArgv` of their own, so only `NODE_OPTIONS`
+  would reach them. `NODE_OPTIONS` would also reach every Node run from the terminal and every program debugged, so
+  it is not set. Electron does not pass its V8 flags to those processes either.
 
-| Category | FrogLight's window | Chromium's renderer | Chromium's GPU process |
-| --- | --- | --- | --- |
-| V8's pages (tag 255) | 195 MB | 200 MB | — |
-| The DOM and the rest: malloc / PartitionAlloc (tag 253) | 92 MB | 97 MB | 14 MB |
-| Graphics (Metal-owned + IOSurface + IOAccelerator) | 276 + 56 + 19 = **351 MB** | — | 30 + 98 + 14 = **142 MB** |
+#### Series 2: utility processes as threads
 
-- **JS and DOM cost what Chromium's do,** even without pointer compression in the bridge.
-- **The excess is graphics,** about 210 MB.
-- **The first suspect is FrogLight's pool of layer targets** (`renderer.rs`, `acquire_target`):
-  - it keeps up to 24 RGBA8 targets between frames;
-  - a layer drawn into a target takes three of them;
-  - sizes are rounded up to 64 pixels;
-  - a target is reused for a layer up to four times smaller.
+With pointer compression and the flag, and utility processes run as processes or as threads
+(`UNBOUND_ELECTRON_UTILITY_THREADS=1`):
+- **As processes:** 1072 MB (1060–1080), 9 processes.
+- **As threads:** 1032 MB (1032–1033), 6 processes.
 
-  The pool has not been broken down target by target yet.
+The main process grows from 37 to 126 MB. The extension host (72 MB), the shared process (32 MB) and the file watcher
+(20 MB) are no longer processes of their own. That saves 40 MB, as estimated. It stays opt-in: a native crash in one
+thread ends them all.
+
+#### Series 3: the window
+
+FrogLight's window was 680 to 710 MB, against 447 MB for Chromium's renderer, GPU process and network service. Another
+session's branch, `lily/vscompiled-web-memory`, already cuts VsCompiled web's window. It was measured here without
+merging it, on pointer compression with the flag:
+- **Its FrogLight.** It was built in a scratch folder: this branch's sources, with that branch's `renderer.rs`.
+- **Its bridge.** That branch's own build was used as it is.
+
+| | Window | Tree (median, range) |
+| --- | --- | --- |
+| This branch's FrogLight and bridge | 703 MB | 1076 MB (1067–1086) |
+| Layer targets shared between layers never open at once (bfa4fab5) | 443 MB | 810 MB (795–825) |
+| Also that branch's bridge (pointer compression 1f340c24, Latin-1 sources 5a0ef849, mapped sources 18c53e8e) | 363 MB | 718 MB (701–736) |
+| Also the utility processes as threads | 360 MB | **697 MB** (684–711) |
+
+**The best tree, 697 MB, is 71% of VS Code's 976 MB: 29% less.** That branch merges into this one without a
+conflict. Merging it is the user's call.
+
+The window's V8 flags (`LFJS_V8_FLAGS`, series 4, on the best tree) gain nothing:
+- `--max-semi-space-size=1` measured 723 MB, against 705 MB without.
+- `--optimize-for-size`, in the Node processes too, measured 693 MB. In VsCompiled web it has also been seen to end
+  FrogLight silently 40 to 95 s in.
+
+#### Where it stands
+
+| | VS Code 1.148 | unbound, best |
+| --- | --- | --- |
+| The page / the window | 447 MB | 360 MB |
+| The Node side: main and utility processes, language servers | 530 MB | 337 MB |
+| **Total** | **976 MB** | **697 MB** |
+
+The window by category, in the best tree (`footprint -p`). In the 22:56 run, Chromium's renderer and GPU process gave:
+
+| Category | FrogLight's window | Chromium |
+| --- | --- | --- |
+| V8's pages (VM tag 255) | 132 MB | 200 MB (renderer) |
+| Malloc / PartitionAlloc | 86 MB | 97 + 14 MB |
+| Graphics: IOSurface, owned (unmapped), IOAccelerator | 56 + 33 + 16 = 105 MB | 142 MB (GPU process) |
+
+The Node side: TypeScript's servers take 143 MB, the typings installer 34 MB, the JSON server 34 MB, and the main
+process with its three threads 126 MB.
 
 #### What 60% would take
 
-| Lever | Saving (estimate) | What it needs |
+60% less than VS Code's 976 MB is 391 MB. The language servers (211 MB) and the window (360 MB) already make 571 MB
+before the main process is counted.
+
+| Lever | Saving | What it needs |
 | --- | --- | --- |
-| A Node built with pointer compression, for the main process and the Node processes it starts | About 395 MB: the Node side from 964 MB to VS Code's 569 MB | `configure --experimental-enable-pointer-compression`, which `build-node.sh` does not offer yet. The rest is in the notes below |
-| The window's graphics brought down to Chromium's | About 210 MB | Work in FrogLight: let layer targets go once frames stop using them, cap the pool in bytes, and take the second and third targets only for layers that need them |
-| A smaller young generation (`--max-semi-space-size`, `--optimize-for-size`) wherever unbound starts a Node process | About a quarter of each such process. The TypeScript check went from 256 MB to 197 or 189 MB | More scavenges, so a slower GC. Electron gains as much from these flags (153 MB, then 100 or 93 MB), so this goes beyond what Electron does |
-| VS Code's utility processes (extension host, shared process, file watcher) as worker threads in the main process's Node | At most about 40 MB (13 MB idle each) | Isolation goes: one crash takes the others. The language servers stay processes, because extensions fork them with `child_process` |
-| The bridge's V8 with pointer compression | Little for the window, whose V8 pages are already Chromium's size | The crate's `v8_enable_pointer_compression` feature, and its `_ptrcomp` prebuilt (a download) |
+| Merge `lily/vscompiled-web-memory` (layer targets, the bridge's pointer compression, its sources) | Measured: 358 MB (1076 → 718) | The user's go-ahead: it is another session's branch. It merges without a conflict |
+| A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
+| Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
+| The young generation's flag in the language servers | About a third of each: 36% for the TypeScript check | Only `NODE_OPTIONS` reaches them, and it would reach the terminal's and debugged programs' Node too. Not done |
+| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight: Malloc's low state, one drawable at rest, textures released at rest (`docs/vscompiled-web-memory.md` in that branch, "What 80 % would take") |
 
-About the Node with pointer compression:
-- **The build.** It needs Node's source, which is a download (the user's go-ahead), and 3–4 GB of disk.
-- **The heap.** Each heap is then capped at 4 GB, as in Electron.
-- **Native modules.** Those built on V8's C++ API, rather than on N-API, must be rebuilt and checked.
-
-The first two levers would bring the tree to about 1050 MB, VS Code's level. All of them together would reach about
-860 MB, some 17% less than VS Code.
-
-**60% is out of reach in this scenario,** for any runtime that runs VS Code's processes as VS Code starts them:
-- **VS Code's own JS fills the budget alone.** At Electron's density, TypeScript's servers, the extension host, the JSON
-  server and the typings installer take 172 + 119 + 73 + 35 = 399 MB.
-- **The page adds about 300 MB.** That is its V8 and its DOM, on either runtime.
-- **About 700 MB before anything else.** That is about 68% of VS Code's tree, before the main process, the shared
-  process, the file watcher and any graphics are counted. No runtime can save more than about 30% here.
-- **`--optimize-for-size` on every V8 does not close the gap.** It takes about 40% off a heap, at a cost in speed, and
-  the tree would still be about 650 MB (a rough estimate).
-- **What 413 MB would need.** Either VS Code's JS would have to live at under half of V8's compressed density, or
+**60% is out of reach in this scenario.** The best measured is 29% less than VS Code:
+- **The language servers alone** take more than half the budget, at Electron's density.
+- **The window** would have to fall to about a third of what Chromium's renderer and GPU process take together.
+- **What 391 MB would need.** Either VS Code's JS would have to live at well under half of V8's compressed density, or
   fewer processes would run. How many processes run is VS Code's choice, not the runtime's.
+
+These figures replace an earlier measurement of the same scenario (VS Code 1033 MB, unbound 1655 MB on Homebrew's Node
+with the bridge and FrogLight of this branch).
 
 The development (transpiled) build was not measured again. In the earlier run it cost about 300 MB more than the
 bundled one: one module per source file, `--nolazy`, and `--inspect` on two of its processes. Measure the bundled
@@ -1020,9 +1079,10 @@ build.
 1. Done: the built-in extensions, the editor's colours, the terminal, the Extensions view and an install, Save As and
    Open Recent ([Parity with the web edition](#parity-with-the-web-edition)). Next: the SCM view, a debug launch
    (debugpy activates), and an install from the gallery (a download: it needs the user's go-ahead).
-2. Memory ([What 60% would take](#what-60-would-take)): the window's graphics first (FrogLight's layer targets, no
-   download needed), then a Node built with pointer compression (Node's source is a download: it needs the user's
-   go-ahead).
+2. Memory ([What 60% would take](#what-60-would-take)), about 29% less than VS Code once both are done: merge
+   `lily/vscompiled-web-memory` (the window: 703 → 363 MB), then build a Node with pointer compression and bundle it
+   (`build-node.sh --pointer-compression`, about 8 GB of free disk; Node 26.5's source is already downloaded, in
+   `native/unbound-electron/target/node-ptrcomp/download/`).
 3. Route page navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
    `did-create-window`).
 4. The buttons' x (open item 3): an x in the engine's `window_install_system_buttons`, then
