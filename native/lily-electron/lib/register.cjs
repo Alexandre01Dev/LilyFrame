@@ -16,6 +16,10 @@ const MAIN = { cjs: path.join(__dirname, 'electron', 'index.cjs'), mjs: path.joi
 const UTILITY = { cjs: path.join(__dirname, 'electron', 'utility-index.cjs'), mjs: path.join(__dirname, 'electron', 'utility-index.mjs') };
 const NAMES = new Set(['electron', 'electron/main', 'electron/common', 'electron/utility', 'electron/renderer']);
 const ORIGINAL_FS = new Set(['original-fs', 'node:original-fs', 'original-fs/promises', 'node:original-fs/promises']);
+const ORIGINAL_FS_URLS = new Map([
+  ['node:original-fs', 'node:fs'],
+  ['node:original-fs/promises', 'node:fs/promises'],
+]);
 
 let registered = null;
 
@@ -35,6 +39,13 @@ function register({ kind = 'main' } = {}) {
         return nextResolve(specifier.endsWith('/promises') ? 'node:fs/promises' : 'node:fs', context);
       }
       return nextResolve(specifier, context);
+    },
+    // (An app's own hook may resolve to `node:original-fs` itself, as VS Code's bootstrap-esm does for every ESM `fs`
+    // once `process.versions.electron` is set: Node has no such builtin, so it is served here as Node's fs.)
+    load(url, context, nextLoad) {
+      const fs = ORIGINAL_FS_URLS.get(url);
+      if (fs) return { format: 'module', source: `export * from '${fs}'; import fs from '${fs}'; export default fs;`, shortCircuit: true };
+      return nextLoad(url, context);
     },
   });
   patchProcess(kind);

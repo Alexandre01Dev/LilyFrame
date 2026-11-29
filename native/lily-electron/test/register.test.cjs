@@ -25,3 +25,9 @@ test('LILY_ELECTRON_MARK_VERSIONS=0 leaves process.versions.electron out', () =>
   assert.equal(out.electronVersion, undefined);
   assert.equal(out.cjsApp, 'function');
 });
+
+test('`node:original-fs`, when an app’s own hook resolves to it, is Node’s fs', () => {
+  const script = `require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'register.cjs'))}).register({ kind: 'main' }); import(${JSON.stringify(require('node:url').pathToFileURL(path.join(__dirname, 'fixtures', 'original-fs-hook.mjs')).href)});`;
+  const out = JSON.parse(execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' }));
+  assert.deepEqual(out, { same: true, named: 'function' });
+});
