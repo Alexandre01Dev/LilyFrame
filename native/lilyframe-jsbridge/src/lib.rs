@@ -41,35 +41,45 @@ pub const LFJS_NO_FUNCTION: c_int = 3;
 pub const LFJS_DOM: u32 = 1;
 
 /// The emulated DOM, run first in a world created with `LFJS_DOM`: its JavaScript surface (src/dom/js, one scope) over
-/// the native DOM (src/dom, reached through `__dom`).
-pub static DOM_SOURCE: &str = concat!(
-    include_str!("dom/js/01-core.js"),
-    include_str!("dom/js/02-element.js"),
-    include_str!("dom/js/03-html.js"),
-    include_str!("dom/js/04-document.js"),
-    include_str!("dom/js/05-events.js"),
-    include_str!("dom/js/06-observers.js"),
-    // The machine the bridge was built for, as navigator says it (a page's scripts pick their keys and fonts by it).
-    "  const lilyMacintosh = ",
-    cfg!(target_os = "macos"),
-    ";\n",
-    include_str!("dom/js/07-window.js"),
-    include_str!("dom/js/075-streams.js"),
-    include_str!("dom/js/076-crypto.js"),
-    include_str!("dom/js/076-net.js"),
-    include_str!("dom/js/08-range.js"),
-    include_str!("dom/js/085-insertion.js"),
-    include_str!("dom/js/086-frames.js"),
-    include_str!("dom/js/0864-canvas.js"),
-    include_str!("dom/js/0865-workers.js"),
-    include_str!("dom/js/0866-indexeddb.js"),
-    include_str!("dom/js/087-observable.js"),
-    include_str!("dom/js/088-xpath.js"),
-    include_str!("dom/js/089-opaque-range.js"),
-    include_str!("dom/js/09-host.js"),
-    include_str!("dom/js/99-end.js"),
-    "\0"
-);
+/// the native DOM (src/dom, reached through `__dom`). QuickJS's has the Intl of 015-intl.js (QuickJS has none; V8 has
+/// ICU's).
+macro_rules! dom_source {
+    ($($intl:tt)*) => {
+        concat!(
+            include_str!("dom/js/01-core.js"),
+            $($intl)*
+            include_str!("dom/js/02-element.js"),
+            include_str!("dom/js/03-html.js"),
+            include_str!("dom/js/04-document.js"),
+            include_str!("dom/js/05-events.js"),
+            include_str!("dom/js/06-observers.js"),
+            // The machine the bridge was built for, as navigator says it (a page's scripts pick their keys and fonts by it).
+            "  const lilyMacintosh = ",
+            cfg!(target_os = "macos"),
+            ";\n",
+            include_str!("dom/js/07-window.js"),
+            include_str!("dom/js/075-streams.js"),
+            include_str!("dom/js/076-crypto.js"),
+            include_str!("dom/js/076-net.js"),
+            include_str!("dom/js/08-range.js"),
+            include_str!("dom/js/085-insertion.js"),
+            include_str!("dom/js/086-frames.js"),
+            include_str!("dom/js/0864-canvas.js"),
+            include_str!("dom/js/0865-workers.js"),
+            include_str!("dom/js/0866-indexeddb.js"),
+            include_str!("dom/js/087-observable.js"),
+            include_str!("dom/js/088-xpath.js"),
+            include_str!("dom/js/089-opaque-range.js"),
+            include_str!("dom/js/09-host.js"),
+            include_str!("dom/js/99-end.js"),
+            "\0"
+        )
+    };
+}
+#[cfg(not(feature = "v8"))]
+pub static DOM_SOURCE: &str = dom_source!(include_str!("dom/js/015-intl.js"),);
+#[cfg(feature = "v8")]
+pub static DOM_SOURCE: &str = dom_source!();
 
 // The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.
 #[cfg(feature = "v8")]

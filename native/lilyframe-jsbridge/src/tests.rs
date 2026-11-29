@@ -9,6 +9,10 @@ mod wtf8;
 /// Messages between a page and an iframe's page in a world of the host's.
 mod frame_messages;
 
+/// The Intl of QuickJS's DOM (V8 has ICU's).
+#[cfg(not(feature = "v8"))]
+mod intl;
+
 /// A world with the DOM and a host that keeps the console and answers boxes.
 struct World {
     js: *mut Lfjs,
