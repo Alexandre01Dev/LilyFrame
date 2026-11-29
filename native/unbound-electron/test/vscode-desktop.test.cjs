@@ -102,9 +102,13 @@ test("build: a transpiled root links VsCompiled's node_modules, a bundled one co
     const d = run(['build'], env(dev));
     assert.equal(d.status, 0, d.stderr);
     assert.match(d.stdout, /^asked: transpile --out \.\.\/dev\/out --exclude-tests$/m);
-    for (const entry of ['package.json', 'product.json', 'node_modules', 'extensions', 'resources']) {
+    for (const entry of ['package.json', 'product.json', 'node_modules', 'resources']) {
       assert.equal(fs.readlinkSync(path.join(dev, entry)), path.join(vsc, entry), entry);
     }
+    // (The built-in extensions: a folder of the root's, each a link to VsCompiled's unless bundled: vscode-builtin-extensions.test.cjs.)
+    assert.equal(fs.lstatSync(path.join(dev, 'extensions')).isDirectory(), true);
+    assert.equal(fs.readlinkSync(path.join(dev, 'extensions', 'e')), path.join(vsc, 'extensions', 'e'));
+    assert.match(d.stdout, /^built-in extensions: 0 bundled, 1 linked/m);
     assert.equal(fs.readFileSync(path.join(dev, 'unbound-build.txt'), 'utf8'), 'transpile\n');
 
     const min = path.join(dir, 'min');
@@ -117,7 +121,7 @@ test("build: a transpiled root links VsCompiled's node_modules, a bundled one co
     const modules = path.join(min, 'node_modules');
     assert.equal(fs.lstatSync(modules).isDirectory(), true);
     assert.equal(fs.realpathSync(path.join(modules, 'a', 'package.json')), path.join(min, 'node_modules', 'a', 'package.json'));
-    assert.equal(fs.readlinkSync(path.join(min, 'extensions')), path.join(vsc, 'extensions'));
+    assert.equal(fs.readlinkSync(path.join(min, 'extensions', 'e')), path.join(vsc, 'extensions', 'e'));
     // (A packaged VS Code's node_modules.asar and node_modules.asar.unpacked: links into the root's own copy.)
     for (const packed of ['node_modules.asar', 'node_modules.asar.unpacked']) {
       assert.equal(fs.readlinkSync(path.join(min, packed)), 'node_modules', packed);

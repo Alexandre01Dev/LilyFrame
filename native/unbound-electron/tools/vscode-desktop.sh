@@ -44,7 +44,7 @@ data="${data%/}"
 case "$command" in
 build)
   mkdir -p "$root"
-  for entry in package.json product.json extensions resources; do
+  for entry in package.json product.json resources; do
     ln -sfn "$vsc/$entry" "$root/$entry"
   done
   if [[ -z $suffix ]]; then
@@ -77,6 +77,11 @@ build)
     (cd "$vsc" && node build/next/index.ts transpile --out "$rel" --exclude-tests)
     echo "transpile" >"$root/unbound-build.txt"
   fi
+  # Configuration (the app's packaging, as VS Code's product build packages its built-in extensions): each one whose Node
+  # entry VS Code's build bundles (esbuild.mts, a main under out/) bundled into <app root>/extensions, its main
+  # rewritten to dist/; the others links to VsCompiled's. VsCompiled's tree is never written (tools/vscode-builtin-extensions.cjs).
+  # One that fails stays a link, as before, and the build goes on.
+  node "$here/tools/vscode-builtin-extensions.cjs" "$vsc" "$root" | tail -n 1 || echo "warning: some built-in extensions were not bundled (above): left as links" >&2
   echo "built: $root/out ($(cat "$root/unbound-build.txt"))"
   ;;
 run)
