@@ -309,6 +309,35 @@ pub fn take_clicks() -> Vec<String> {
     }
 }
 
+/// The menu bar as the system has it, one item a line (submenus indented, `---` a separator, the item's key after a
+/// tab, `(off)` when it is disabled): for checking it without a person (FrogLight's `FROGLIGHT_TRACE_MENU`). Empty off
+/// macOS. On the main thread.
+pub fn menu_outline() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        mac::menu_outline()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        String::new()
+    }
+}
+
+/// Chooses the menu bar's item at this path of titles, `>` between them (`File>Open...`), as a click on it would (its
+/// action, its validation first): for checking a menu without a person (FrogLight's `--menu`). False when there is no
+/// such item, it is disabled, or off macOS. On the main thread.
+pub fn choose_menu_item(path: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::choose_menu_item(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// One item of a menu template (Electron's MenuItemConstructorOptions, the part a menu bar shows).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuItem {
@@ -927,6 +956,7 @@ mod mac {
     const CONTROL: usize = 1 << 18;
     const OPTION: usize = 1 << 19;
     const COMMAND: usize = 1 << 20;
+    const FUNCTION: usize = 1 << 23;
 
     /// The window the keys go to: the key window, else the main one.
     fn key_window() -> Id {
@@ -1168,6 +1198,84 @@ mod mac {
         // No "Show Tab Bar" in the View menu: an app's window is one page, never a tab of another.
         msg![(); class!("NSWindow"), "setAllowsAutomaticWindowTabbing:", false => bool];
         msg![(); app(), "setMainMenu:", bar => Id];
+    }
+
+    pub fn menu_outline() -> String {
+        let _pool = Pool::new();
+        let mut out = String::new();
+        let bar = msg![Id; app(), "mainMenu"];
+        if !bar.is_null() {
+            outline(bar, 0, &mut out);
+        }
+        out
+    }
+
+    pub fn choose_menu_item(path: &str) -> bool {
+        let _pool = Pool::new();
+        let mut menu = msg![Id; app(), "mainMenu"];
+        let titles: Vec<&str> = path.split('>').map(str::trim).collect();
+        for (depth, wanted) in titles.iter().enumerate() {
+            if menu.is_null() {
+                return false;
+            }
+            let index = msg![isize; menu, "indexOfItemWithTitle:", ns_string(wanted) => Id];
+            if index < 0 {
+                return false;
+            }
+            if depth + 1 == titles.len() {
+                msg![(); menu, "update"];
+                let item = msg![Id; menu, "itemAtIndex:", index => isize];
+                if item.is_null() || !msg![bool; item, "isEnabled"] {
+                    return false;
+                }
+                msg![(); menu, "performActionForItemAtIndex:", index => isize];
+                return true;
+            }
+            menu = msg![Id; msg![Id; menu, "itemAtIndex:", index => isize], "submenu"];
+        }
+        false
+    }
+
+    fn outline(menu: Id, depth: usize, out: &mut String) {
+        let indent = "  ".repeat(depth);
+        for i in 0..msg![isize; menu, "numberOfItems"] {
+            let item = msg![Id; menu, "itemAtIndex:", i => isize];
+            if item.is_null() {
+                continue;
+            }
+            if msg![bool; item, "isSeparatorItem"] {
+                out.push_str(&format!("{indent}---\n"));
+                continue;
+            }
+            let title = rust_string(msg![Id; item, "title"]).unwrap_or_default();
+            let key = rust_string(msg![Id; item, "keyEquivalent"]).unwrap_or_default();
+            let mask = msg![usize; item, "keyEquivalentModifierMask"];
+            let mut shown = String::new();
+            if !key.is_empty() {
+                for (flag, sign) in [(FUNCTION, "fn "), (CONTROL, "⌃"), (OPTION, "⌥"), (SHIFT, "⇧"), (COMMAND, "⌘")] {
+                    if mask & flag != 0 {
+                        shown.push_str(sign);
+                    }
+                }
+                shown.push_str(&key.escape_default().to_string());
+            }
+            let sub = msg![Id; item, "submenu"];
+            // (Enabled as the menu would show it now: its target's validation, else the responder chain's.)
+            let enabled = msg![bool; item, "isEnabled"];
+            // (An alternate shows in its item's place while its modifiers are held; a hidden one never.)
+            let hidden = msg![bool; item, "isHidden"];
+            let alternate = msg![bool; item, "isAlternate"];
+            out.push_str(&format!(
+                "{indent}{title}{}{}{}{}\n",
+                if shown.is_empty() { String::new() } else { format!("\t{shown}") },
+                if enabled { "" } else { " (off)" },
+                if alternate { " (alternate)" } else { "" },
+                if hidden { " (hidden)" } else { "" }
+            ));
+            if !sub.is_null() {
+                outline(sub, depth + 1, out);
+            }
+        }
     }
 
     fn new_menu(title: &str) -> Id {

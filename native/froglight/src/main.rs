@@ -244,6 +244,8 @@ enum Step {
     Window(i32, i32),
     /// The next step waits this many milliseconds (what a person takes between two actions).
     Wait(f64),
+    /// The menu bar's item at this path of titles (`View>Command Palette...`), chosen as with the mouse (macOS).
+    Menu(String),
 }
 
 struct Args {
@@ -681,6 +683,7 @@ fn parse() -> Result<Args, String> {
                 a.steps.push(Step::Key(key.ok_or("--key: an unknown key")?, mods));
             }
             "--type-text" => a.steps.push(Step::Type(value(&mut i)?)),
+            "--menu" => a.steps.push(Step::Menu(value(&mut i)?)),
             "--wait" => a.steps.push(Step::Wait(value(&mut i)?.parse().map_err(|_| "--wait ms")?)),
             "--dblclick" => {
                 if let [x, y] = floats(&value(&mut i)?)[..] {
@@ -787,7 +790,7 @@ fn parse() -> Result<Args, String> {
 /// opens (`open_window`) is the user's, started without them (its steps replayed there would open it again).
 const SCRIPTED_OPTIONS: &[&str] = &[
     "--viewport", "--resize-window", "--capture", "--batch", "--eval", "--capture-steps", "--frames", "--pinch-at",
-    "--pinch", "--tab", "--click", "--trackpad", "--wheel-at", "--key", "--chord", "--type-text", "--wait", "--dblclick",
+    "--pinch", "--tab", "--click", "--trackpad", "--wheel-at", "--key", "--chord", "--type-text", "--menu", "--wait", "--dblclick",
     "--rclick", "--drag", "--move", "--hover", "--press", "--select-all", "--select-word-at", "--select", "--edit",
     "--type", "--stats", "--steps-after", "--self-test", "--exit-after", "--bench", "--memory-profile",
 ];
@@ -1335,6 +1338,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
     };
     trace("window created");
+    // macOS: the app's menu bar, as Electron and Tauri give every app's window one until its page sets its own (the
+    // app's menu with About, Hide and Quit, then File, Edit, View, Window and Help). Put in place once the window is,
+    // after GLFW's own; the page of an app's window (`--app`) may replace it (`lilyframe.menu`), a page browsed to never.
+    if lilyframe_host::desktop::menu_available() {
+        let name = opened.view.app_window.as_ref().and_then(|a| a.manifest.name.clone()).unwrap_or_else(|| "FrogLight".into());
+        lilyframe_host::desktop::set_app_name(&name);
+        lilyframe_host::desktop::allow_page_menus(args.app);
+        if let Err(why) = lilyframe_host::desktop::set_menu(lilyframe_host::desktop::DEFAULT_MENU) {
+            eprintln!("froglight: no menu bar: {why}");
+        }
+    }
     let mut renderer = renderer::Renderer::new(e, window)?;
     trace("renderer created");
     // A frame drawn anyway every half second at rest, for anything that changes without saying so; presented only if
@@ -1513,6 +1527,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut test = SelfTest::default();
     // FROGLIGHT_TRACE_TIMES=1: where each frame's time went, since the previous frame (see FrameTimes).
     let trace_times = std::env::var_os("FROGLIGHT_TRACE_TIMES").is_some();
+    let (trace_menu, mut menu_checked, mut menu_printed) = (std::env::var_os("FROGLIGHT_TRACE_MENU").is_some(), Instant::now(), String::new());
     let mut times = FrameTimes::default();
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
@@ -2109,6 +2124,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
                         }
                     }
+                    Step::Menu(path) => {
+                        let chosen = lilyframe_host::desktop::choose_menu_item(&path);
+                        println!("menu: {path}: {}", if chosen { "chosen" } else { "no such item" });
+                    }
                     Step::Key(k, mods) => {
                         let name = keys::name(k, mods);
                         let typed = (keys::printable(k) && mods & (keys::MOD_CONTROL | keys::MOD_ALT | keys::MOD_SUPER) == 0)
@@ -2272,6 +2291,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         host.set_scale(scale * view.pinch_raster_scale());
         // The snapshot and the page both drawn: neither gives back the other's faces.
         host.keep_fonts = splash.is_some();
+        // A menu the page set from another thread, put in place on this one (macOS: AppKit's menus are the main thread's).
+        lilyframe_host::desktop::apply_pending_menu();
+        // FROGLIGHT_TRACE_MENU=1: the menu bar as the system has it, printed each time it changes (checked twice a second).
+        if trace_menu && menu_checked.elapsed() >= Duration::from_millis(500) {
+            menu_checked = Instant::now();
+            let outline = lilyframe_host::desktop::menu_outline();
+            if outline != menu_printed {
+                println!("menu bar:\n{outline}");
+                menu_printed = outline;
+            }
+        }
         // An app's title bar and the window's: regions, buttons' states, title.
         if app_chrome.sync(e, window, &mut view, scale)
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
