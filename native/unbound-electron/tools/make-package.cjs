@@ -38,6 +38,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { froglightPath, enginePath, bridgePath, platform, filesFor } = require('../lib/froglight.cjs');
 const slimIcu = require('./slim-icu.cjs');
+const { bridgeProblem } = require('../lib/bridge-check.cjs');
 
 const NAME = 'unbound_electron';
 const ROOT = path.resolve(__dirname, '..');
@@ -213,6 +214,19 @@ function isMachO(file) {
   return [0xcffaedfe, 0xcefaedfe, 0xfeedfacf, 0xfeedface, 0xcafebabe].includes(magic);
 }
 
+/** Whether `file` is a library or an executable of some platform: Mach-O, ELF, or PE. */
+function isLibrary(file) {
+  if (isMachO(file)) return true;
+  const head = Buffer.alloc(4);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, head, 0, 4, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return head.readUInt32BE(0) === 0x7f454c46 || head.readUInt16BE(0) === 0x4d5a;
+}
+
 /** Strips the Mach-O files of `folder` of their debug and local symbols, and signs them again. Returns the bytes saved. */
 function stripMac(folder) {
   let saved = 0;
@@ -346,6 +360,11 @@ function main() {
     };
     for (const kind of ['froglight', 'bridge']) {
       if (!given[kind]) throw new Error(`no ${kind} built for ${rid}: build it, or name it with --${kind}`);
+    }
+    // A bridge older than this runtime would make a package whose windows fail (a library only: not a test's stand-in).
+    if (isLibrary(given.bridge) && process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
+      const problem = bridgeProblem(given.bridge, { instead: 'name another with --bridge' });
+      if (problem) throw new Error(problem);
     }
     const { copied, saved, slimmed } = addPlatform(options.out, rid, given, { bundle: options.bundle, strip: options.strip, icu: options.icu });
     const notes = [given.node ? 'its own Node' : 'no Node of its own'];

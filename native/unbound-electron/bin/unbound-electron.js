@@ -49,6 +49,15 @@ if (!fs.existsSync(main)) {
   process.exit(2);
 }
 
+// A JS bridge older than this unbound-electron is said now, rather than as an error deep in the app's first window.
+if (process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
+  const problem = require('../lib/bridge-check.cjs').bridgeProblem(require('../lib/froglight.cjs').bridgePath());
+  if (problem) {
+    process.stderr.write(`unbound-electron: ${problem}\n`);
+    process.exit(1);
+  }
+}
+
 process.argv = [process.execPath, given, ...argv.slice(1)];
 
 require('../lib/register.cjs').register({ kind: 'main' });
