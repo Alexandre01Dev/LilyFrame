@@ -7,7 +7,7 @@
 #
 # A transpiled output is one module per file and runs in VS Code's development mode (VSCODE_DEV: its utility processes
 # and extension host started with --inspect and --nolazy, the workbench's style sheets one file each); a bundled one is
-# what VS Code's own builds are (out/ of its product: a few bundles, minified), and runs as they do, not in
+# what VS Code's own builds are (out/ of its product: a few bundles, minified), and runs as they do (packaged), not in
 # development mode. The app root says which it holds in unbound-build.txt; a bundled one is built into its own app root
 # by default (…/vscode-desktop-min).
 #
@@ -79,8 +79,14 @@ run)
   # (Portable mode needs its folder to exist, and is ignored by a product.json with a "target": VsCompiled's has none.
   # --shared-data-dir says the shared one outright as well.)
   export VSCODE_CLI=1 VSCODE_SKIP_PRELAUNCH=1 VSCODE_PORTABLE="$data"
-  # (A transpiled output runs in development mode only; a root built before unbound-build.txt was transpiled.)
-  if [[ "$(cat "$root/unbound-build.txt" 2>/dev/null || echo transpile)" == transpile ]]; then export VSCODE_DEV=1 NODE_ENV=development; fi
+  # (A transpiled output runs in development mode only; a root built before unbound-build.txt was transpiled. A bundled
+  # one runs as VS Code's builds run, packaged: its app root is not an argument, which a built VS Code would open as a
+  # folder.)
+  if [[ "$(cat "$root/unbound-build.txt" 2>/dev/null || echo transpile)" == transpile ]]; then
+    export VSCODE_DEV=1 NODE_ENV=development
+  else
+    export UNBOUND_ELECTRON_PACKAGED=1
+  fi
   exec sh "${UNBOUND_ELECTRON_CLI:-$here/bin/unbound-electron}" "$root" --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" \
     --shared-data-dir "$data/shared-data" "$@"
   ;;

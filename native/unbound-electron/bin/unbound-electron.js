@@ -5,6 +5,8 @@
 // Runs an Electron app's main process in this Node, its windows in FrogLight: as `electron <app> [arguments…]` does.
 // The app folder's package.json names its main script (`main`, index.js by default); a script given directly is the
 // main script, its folder the app's. The app's `process.argv` is Electron's: [executable, the app as given, …arguments].
+// UNBOUND_ELECTRON_PACKAGED=1 runs it as a packaged app runs instead (a built VS Code: the app is the executable's own):
+// `process.argv` [executable, …arguments], app.isPackaged true, process.defaultApp undefined.
 //
 // Environment (docs/electron-compat.md): UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE, FROG_JSBRIDGE (where FrogLight, the engine and
 // the JS bridge are), UNBOUND_ELECTRON_FROGLIGHT_ARGS (more FrogLight arguments for every window), UNBOUND_ELECTRON_QUIET=1
@@ -58,7 +60,9 @@ if (process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
   }
 }
 
-process.argv = [process.execPath, given, ...argv.slice(1)];
+// (Packaged: the app is not an argument. An app that takes its first argument for a file to open, as a built VS Code
+// does, would open its own folder.)
+process.argv = require('../lib/register.cjs').packaged() ? [process.execPath, ...argv.slice(1)] : [process.execPath, given, ...argv.slice(1)];
 
 require('../lib/register.cjs').register({ kind: 'main' });
 const { app } = require('../lib/electron/app.cjs');

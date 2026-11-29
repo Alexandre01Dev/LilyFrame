@@ -1,7 +1,7 @@
 'use strict';
 // tools/vscode-desktop.sh: the app root it builds (links to VsCompiled's tree, node_modules a copy in a bundled one),
 // and what it starts VS Code's desktop with. A transpiled app root runs in VS Code's development mode, a bundled (--min)
-// one as VS Code's own builds run; both keep everything in UNBOUND_VSCODE_DATA. UNBOUND_ELECTRON_CLI stands for
+// one as VS Code's own builds run (packaged: UNBOUND_ELECTRON_PACKAGED); both keep everything in UNBOUND_VSCODE_DATA. UNBOUND_ELECTRON_CLI stands for
 // unbound-electron here, and a fake VsCompiled's build/next/index.ts for VS Code's build: each prints what it was given.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -16,7 +16,7 @@ const skip = process.platform === 'win32' ? 'a bash script' : false;
 function setUp() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-vscode-desktop-')));
   const cli = path.join(dir, 'cli');
-  fs.writeFileSync(cli, 'echo "dev=${VSCODE_DEV-} env=${NODE_ENV-} portable=${VSCODE_PORTABLE-}"; for a in "$@"; do echo "arg $a"; done\n');
+  fs.writeFileSync(cli, 'echo "dev=${VSCODE_DEV-} env=${NODE_ENV-} packaged=${UNBOUND_ELECTRON_PACKAGED-} portable=${VSCODE_PORTABLE-}"; for a in "$@"; do echo "arg $a"; done\n');
   const root = (name, build) => {
     const r = path.join(dir, name);
     fs.mkdirSync(path.join(r, 'out'), { recursive: true });
@@ -28,12 +28,13 @@ function setUp() {
     const environment = { ...process.env, UNBOUND_ELECTRON_CLI: cli, UNBOUND_VSCODE_DATA: path.join(dir, 'data'), ...env };
     delete environment.VSCODE_DEV;
     delete environment.NODE_ENV;
+    delete environment.UNBOUND_ELECTRON_PACKAGED;
     return spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', env: environment });
   };
   return { dir, root, run };
 }
 
-test('a transpiled root runs in development mode, a bundled one not; the data stays in UNBOUND_VSCODE_DATA', { skip }, () => {
+test('a transpiled root runs in development mode, a bundled one packaged; the data stays in UNBOUND_VSCODE_DATA', { skip }, () => {
   const { dir, root, run } = setUp();
   try {
     for (const [name, build, dev] of [
@@ -44,7 +45,7 @@ test('a transpiled root runs in development mode, a bundled one not; the data st
       const r = run(['run', '--disable-telemetry', '/some/folder'], { UNBOUND_VSCODE_ROOT: root(name, build) });
       assert.equal(r.status, 0, r.stderr);
       const lines = r.stdout.trim().split('\n');
-      assert.equal(lines[0], dev ? `dev=1 env=development portable=${dir}/data` : `dev= env= portable=${dir}/data`, name);
+      assert.equal(lines[0], dev ? `dev=1 env=development packaged= portable=${dir}/data` : `dev= env= packaged=1 portable=${dir}/data`, name);
       assert.deepEqual(lines.slice(1), [
         `arg ${dir}/${name}`,
         'arg --user-data-dir', `arg ${dir}/data/user-data`,
@@ -70,7 +71,7 @@ test('run --min uses the bundled app root beside the transpiled one; no command 
     root(path.join('home', '.cache', 'unbound-electron', 'vscode-desktop-min'), 'bundle --minify --nls');
     const r = run(['run', '--min'], { HOME: home, XDG_CACHE_HOME: path.join(home, '.cache') });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /^dev= /);
+    assert.match(r.stdout, /^dev= env= packaged=1 /);
     assert.match(r.stdout, /arg .*\/unbound-electron\/vscode-desktop-min$/m);
     const usage = run([], {});
     assert.equal(usage.status, 2);
