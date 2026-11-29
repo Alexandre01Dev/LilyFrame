@@ -656,7 +656,8 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 53 tests (`node --test test/*.test.cjs`):
+`cd native/unbound-electron && npm test` runs 90 tests (`node --test test/*.test.cjs`; 89 passed and 1 skipped, the
+`frog` loop, on 2026-11-29):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
@@ -688,6 +689,20 @@ structured clone (`serialization: 'advanced'`).
   - the copy and its record, and no second build;
   - a tarball, and `--shared`;
   - `make-package --build-node`.
+- `unprompted-port`: a utility process posting to a window's page on a timer of its own (VS Code's pty host and a
+  shell's output), with nothing on the page's side to wake it: each message reaches the preload's port and the page's
+  promptly, as objects and as bytes (`test/fixtures/unprompted-port`).
+- `page-fetch`: a window's page fetching from its main process's HTTP server, as VS Code's workbench fetches its
+  gallery: an Electron renderer's network, the local network included; FrogLight's `--net off` still takes it away
+  (`test/fixtures/page-fetch`).
+- `vscode-builtin-extensions`, `vscode-desktop`: the built-in extensions packaged into the app root from sources left
+  unchanged, and the app root `tools/vscode-desktop.sh` builds and runs.
+- `vscode-parity`: what `tools/vscode-parity.cjs` reads from its runs (a shot's token colours and buttons, the menu
+  bar's Open Recent), the probe extension it packs, its table, the steps (the web's in-page dialog typed into), why an
+  install did not activate.
+
+`tools/vscode-parity.cjs` runs one scenario on VsCompiled's web and desktop editions and prints one table (see
+[Parity with the web edition](#parity-with-the-web-edition)); it needs both built.
 
 On the Rust side:
 - `lilyframe-host`'s `electron` tests: frames, endpoints, the app's schemes, and a window and its main process over
@@ -696,6 +711,8 @@ On the Rust side:
 - `lilyframe-jsbridge`'s tests:
   - `window_post_message_hands_over_the_ports_it_transfers`;
   - `an_import_map_a_script_inserts_maps_the_imports_after_it`.
+- FrogLight's: `an_electron_page_has_the_network_of_a_renderer`, the scripted steps (`a_last_wait_ends_the_steps_when_it_is_over`,
+  `a_chord_names_its_modifiers_and_one_key`), and `tests/shots.rs` (a `--shot` mid-run, read back by pixel).
 
 ## M2: VS Code desktop
 
@@ -735,23 +752,41 @@ Each fix is outside VS Code's sources:
 | `SyntaxError: Unexpected token '.'`: a style sheet parsed as a module, because the import map VS Code inserts by script was ignored | The bridge registers inserted import maps and loads `blob:` and `data:` modules |
 | Ports from the main process never reached the workbench: `window.postMessage` dropped its transfer list | The bridge carries the transferred ports as the event's `ports` |
 | The bundled build: the extension host never sent its ready message (no file search, no extensions) and the shared process "did not receive configuration within 30s" | A utility process's `process.parentPort` holds the main process's messages until the module listens for `message`, and again after its last listener goes, as Electron's: VS Code posts the payload right after the fork, before a big bundled module has loaded |
+| The Extensions view: "Failed to fetch https://open-vsx.org: the host did not grant the 'net' capability" (the workbench fetches its gallery from the renderer) | Runtime: FrogLight's `--electron` gives the page an Electron renderer's network (every origin, the local network, no web page's limits; `--net` still decides). Repro without VS Code: `test/fixtures/page-fetch` (9ef94c50) |
+
+Configuration, not runtime (VsCompiled's own product settings and build, outside `src/`):
+
+| Blocker | Fix |
+| --- | --- |
+| Built-in extensions failed to activate ("Cannot find module …/out/extension.js"): VsCompiled's tree has only their web build | `tools/vscode-builtin-extensions.cjs` packages them into the app root as VS Code's product build does (each one's `esbuild.mts`, `main` from `/out/` to `/dist/`), from unchanged sources: 29 bundled, 74 linked, 5 left out as the product leaves them (d4833327) |
+| No extension gallery (Code - OSS ships none) | `product.json`'s `extensionsGallery`: open-vsx, as the web edition (VsCompiled bfe43b05) |
+| "Extension 'ms-python.python' CANNOT use API proposal: testObserver" (debugpy: `portsAttributes`) | `product.json`'s `extensionEnabledApiProposals`, the list the web edition already grants (VS Code 1.148.0's; VsCompiled 584361bb) |
+| The Extensions view offered "Install Pre-Release" (Red Hat's YAML) where the web edition offers "Install": VS Code reads a missing `quality` as not stable and then prefers pre-releases | `product.json`'s `"quality": "stable"`, as the web edition's `productConfiguration` declares it (VsCompiled 751b6f65) |
+
+The harness, not the app (FrogLight's scripted runs):
+
+| What it looked like | What it was |
+| --- | --- |
+| The terminal's output one input late | FrogLight captured as soon as its last step was read, before a trailing `--wait` (cf9003e0). The pty host's output reaches the page within 1–15 ms (`test/unprompted-port`, 63b9dafa) |
+| `cmd+p` typed a bare `p` | `--key`/`--chord` knew no `cmd` and dropped unknown names (357b8368) |
 
 ### Open items
 
 These are precise; each says whose it is.
 
-1. **Built-in extensions are not built for the desktop** (a VsCompiled build step, not the runtime). VsCompiled
-   compiled them for the web (`extensions/*/dist`); the desktop extension host loads `extensions/*/out`.
-   `git-base`, `github-authentication`, `merge-conflict` and `debug-auto-launch` therefore fail with "Cannot find
-   module …/out/extension.js".
-   - Next step: compile them into the app root, not into VsCompiled's folder, which the web build uses. That means
-     `extensions` becomes a real folder there, with `out/` built from the unchanged sources.
-2. **VsCompiled's no-chat branch breaks its desktop-only contributions** (VsCompiled's sources, not the runtime).
-   - `IChatService.chatModels`, `requestInProgressObs` and `ILanguageModelToolsService.createToolSet` are stubs.
-   - Services removed with chat are missing: `missionControlSharingService`, `computerUseSetupService`,
-     `ILanguageModelToolsConfirmationService`, `agentHostAdvertisedAuthenticationResolver`, `agentHostByokLmHandler`.
-   - Desktop contributions (`electron-browser/*`: canvases, agent sessions, tunnel host, native builtin tools)
-     therefore throw at startup. The workbench survives them; the web build never instantiates them.
+1. **Installed extensions show no icon** (runtime, not investigated yet). The gallery's icons (https) are drawn in
+   the Extensions view; an installed extension's (a `vscode-file://` image of its own folder, outside the app root)
+   is blank. VS Code's protocol handler serves images from any folder, so the request probably never reaches it, or
+   FrogLight's image loading does not go through the window's `REQUEST protocol`. Next step: a fixture whose page
+   shows an `<img>` of a custom scheme outside its app folder.
+2. **VsCompiled's no-chat branch breaks its desktop-only contributions** (VsCompiled's sources, not the runtime; not
+   patched here). What the bundled desktop logs at startup:
+   - `IChatService.chatModels.read` and `requestInProgressObs.read` are not functions (stubs), several times;
+   - `browserView.chatAgentTools`: "Cannot read properties of undefined (reading 'addTool')" (`createToolSet`);
+   - missing services: `missionControlSharingService` (`workbench.contrib.tunnelHost`), `computerUseSetupService`
+     (`workbench.contrib.chat.computerUseHelperApp`), `ILanguageModelToolsConfirmationService`
+     (`chat.nativeBuiltinTools`), and earlier `agentHostAdvertisedAuthenticationResolver`, `agentHostByokLmHandler`.
+   The workbench survives them; the web build never instantiates them.
 3. **The title bar: the buttons' x** (C++). The options are applied ([the title bar](#the-title-bar)): VS Code's
    desktop draws its own title bar, command center and layout buttons included, at the top of an undecorated window,
    with the system's buttons in its top left (FrogLight's log: "the system's window buttons in the page's title bar
@@ -779,13 +814,79 @@ These are precise; each says whose it is.
 10. **Each scheme address is one round trip to the main process** (performance). It is cached per window. A module
     graph of thousands of files pays one Unix-socket round trip each on first load. Serving the app root as the
     window's site, with the scheme mapped to it, would remove most of them.
-11. **A FrogLight restyle bug, found while building M1** (FrogLight, not this layer). Removing a class whose rule set
+11. **Glyphs missing from the system's fonts are boxes** (FrogLight's font fallback). The user's zsh prompt (Nerd
+    Font symbols) in the terminal, and "⇔" in an extension's name in the Extensions view.
+12. **Shared extensions with the web edition: not by default** (a proposal; `vscode-desktop.sh`'s `--extensions-dir`).
+    Pointed at a copy of `~/.vscompiled/extensions` (APFS clone), the desktop lists all six of the web's extensions as
+    installed, and Python, its debugger and its environments activate on a `.py` file (their darwin-arm64 builds suit
+    both editions). But on its first start it wrote its own `extensions.json` into that folder, a manifest the web
+    edition does not keep. The two editions would write one folder with two bookkeepings, and nothing serializes an
+    install in one against the other running. Proposed: the desktop keeps its own folder, seeded on its first start
+    with a copy-on-write clone of `~/.vscompiled/extensions` (no space, nothing written into the web's folder), and
+    an explicit option to share it for whoever wants one set.
+13. **The web edition's copies of the configuration** (VsCompiled). `lilyframe/workbench.html` keeps its own
+    `extensionsGallery` and `quality`, and `lilyframe/extension-api-proposals.js` its proposals. Both now live in `product.json`;
+    the copies can go once the web bundle is rebuilt from it.
+14. **A utility process exits with 1 when the window is killed** (runtime, to check on a normal quit). VS Code's main
+    process logs "[UtilityProcessWorker]: terminated unexpectedly with code 1" when the harness kills the window's
+    FrogLight. Electron's main process ends its utility processes first on a normal close.
+15. **A FrogLight restyle bug, found while building M1** (FrogLight, not this layer). Removing a class whose rule set
     `font-family` (for example `p.x { font-family: inherit }` over `p { font-family: monospace }`) renders the
     initial serif instead of the restored family. A reproduction is in the session notes
     (`froglight-restyle-type-selector-font-repro.html`). `examples/hello` avoids it: its `.idle` state changes only
     the colour.
 
+### Parity with the web edition
+
+`node tools/vscode-parity.cjs [--only web|desktop] [--out <folder>] [--keep]` runs one scenario on VsCompiled's web
+edition (LillyFrame: `lilyframe/workbench.html` in FrogLight, with `launch.sh`'s arguments) and on its desktop edition
+(the bundled build on unbound-electron), and prints one table. The keys are FrogLight's scripted steps (`--chord`,
+`--type-text`, `--key`), as a person would type them; nothing is injected into either edition. Each check reads a
+shot (`--shot`) or a file the editions write:
+
+| Check | What is done | What counts |
+| --- | --- | --- |
+| colours .ts, .py | Quick Open on each file | Three or more token hues in the editor's region (all `mtk1` gives none) |
+| terminal echo | "Terminal: Create New Terminal", then ` echo parity-terminal-ok \| tee <file>` typed | The shell wrote the file |
+| extensions search | The Extensions view, "yaml" typed | The gallery's Install buttons in the view (open-vsx answered) |
+| install (VSIX) | "Extensions: Install from VSIX" with a VSIX packed by the script (no download) | The probe extension activated and wrote a file into the folder |
+| Save As | hello.ts, then ⇧⌘S, the dialog answered | The new file holds hello.ts's text |
+| Open Recent | A second run: ⌃R, the folder's name typed | A row's highlighted match in the Quick Pick (and, on the desktop, the folder in File > Open Recent) |
+
+Everything is scratch: the folder, each edition's data (the web's `HOME`, so its `~/.vscompiled`; the desktop's
+`UNBOUND_VSCODE_DATA`), the shell's history (`HISTFILE`, an empty `.zshrc`, a leading space on the command).
+
+The run of 2026-11-29, 22:38 (load average 14.4 / 19.1 / 15.9 at the web's start, 5.1 / 14.2 / 14.4 at the
+desktop's; each edition two runs, 73 s and 35–36 s):
+
+| Check | Web edition | Desktop on unbound-electron |
+| --- | --- | --- |
+| colours .ts | ok (9 token hues) | ok (9 token hues) |
+| colours .py | ok (9 token hues) | ok (9 token hues) |
+| terminal echo | ok (echo came back) | ok (echo came back) |
+| extensions search | ok (open-vsx's Install buttons) | ok (open-vsx's Install buttons; "Install", not "Install Pre-Release", since 751b6f65) |
+| install (VSIX) | FAIL (in-page dialog: `EACCES` on the folder above the VSIX) | ok (installed, activated) |
+| Save As | ok (hello.ts's text) | ok (hello.ts's text) |
+| Open Recent | FAIL ("Nothing opened recently") | ok (the folder matched in the Quick Pick, and listed in File > Open Recent) |
+
+The web edition's two failures are its own (VsCompiled's web edition, not this runtime):
+
+- **Open Recent**: "Nothing opened recently". VS Code's browser build drops `file:` folders from its recent list
+  (`src/vs/workbench/services/workspaces/browser/workspacesService.ts`: "we cannot support to switch to local
+  folders"), although the web edition opens local folders. The folder is in its storage (`recently.opened`).
+- **Install from VSIX**: the web edition's open dialog is VS Code's in-page simple file dialog (no system dialog
+  answers it, so the script types the path there). As the path is typed, the dialog lists each folder it passes
+  through, and `--folder-access limited` refuses the scratch folder above the opened one (`EACCES`). The dialog then
+  says "The path does not exist" and does not accept the path, although it lists the VSIX. Putting the VSIX inside
+  the opened folder made no difference (tried).
+
+The desktop's were runtime gaps, each fixed in unbound-electron or FrogLight with a reproduction that has no VS Code
+in it (see [Fixed on the way](#fixed-on-the-way)), or configuration (the same section's second table).
+
 ### Memory
+
+**These numbers are to be redone**: the bundled build was measured before the `parentPort` fix (its extension host
+and shared process had not finished starting) and before the built-in extensions were packaged (no language server).
 
 Measured with `tools/measure-tree.cjs` (macOS 27, Apple silicon, 2026-11-29): VS Code 1.148 (Electron 43) from
 `/Applications`, VS Code's desktop on unbound-electron transpiled (`run`) and bundled (`run --min`), each with a fresh
@@ -834,8 +935,9 @@ What it says:
 
 ## Next steps
 
-1. Build the built-in extensions for the desktop into the app root (open item 1), then exercise the editor: open a
-   file, type, search, the terminal (pty host), the SCM view.
+1. Done: the built-in extensions, the editor's colours, the terminal, the Extensions view and an install, Save As and
+   Open Recent ([Parity with the web edition](#parity-with-the-web-edition)). Next: the SCM view, a debug launch
+   (debugpy activates), and an install from the gallery (a download: it needs the user's go-ahead).
 2. Route page navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
    `did-create-window`).
 3. The buttons' x (open item 3): an x in the engine's `window_install_system_buttons`, then
