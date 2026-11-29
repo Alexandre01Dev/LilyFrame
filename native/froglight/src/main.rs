@@ -1631,6 +1631,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut tabs = args.tabs;
     let mut trimmed_at: Option<u64> = None;
     let (mut drawn, mut skipped) = (0u64, 0u64);
+    // Since the start: the frames presented, and the frames laid out that came out as the picture on screen (not drawn
+    // again), said at --exit-after.
+    let (mut presented_frames, mut unchanged_frames) = (0u64, 0u64);
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut app_chrome = app::AppChrome::default();
@@ -1661,6 +1664,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 view.pinch_scale().1,
                 view.pinch_scale().2
             );
+            println!("exit: {presented_frames} frames presented, {unchanged_frames} laid out as the picture on screen and not drawn again");
             cpuprof::report();
             break;
         }
@@ -2549,9 +2553,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if view.frames <= 2 || view.frames == 10 {
             trace(&format!("frame {} laid out", view.frames));
         }
-        // A frame drawn only because half a second passed (the heartbeat) that comes out as the picture already on
-        // screen is not drawn again: it would cost the GPU and, on Metal, the window's spare drawable, which rest gives
-        // back (13.6 MB at 2000x1704).
+        // A frame that comes out as the picture already on screen is not drawn again, whatever asked for it: the
+        // heartbeat, a page's timer that changed nothing, the frames that settle a change. Drawing it would cost the GPU
+        // and, on Metal, a drawable: VS Code's window at rest, woken four times a second by timers that change nothing,
+        // presented each time, so the layer kept two or three drawables (19.6 MB each at 2880x1704), and the engine's
+        // at-rest release of its spares (a second without a frame) never came. Its textures are made anew for new
+        // pixels (texture_create_from_pixels: nothing is written into a texture in place), so the same list over the same
+        // textures is the same picture. What is captured, benched or tested still draws every frame.
         let picture = picture_key(&list, fb_w, fb_h, draw_scale);
         // Hidden: laid out for its scripts, not drawn.
         if hidden_window {
@@ -2562,9 +2570,24 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
             continue;
         }
-        if heartbeat_only && target.is_none() && shown == Some(picture) {
+        let drawn_anyway = capture.is_some()
+            || bench.is_some()
+            || args.self_test
+            || args.redraw_always
+            || splash.is_some()
+            || pending_shot.is_some()
+            || args.capture_steps.is_some();
+        if target.is_none() && !drawn_anyway && shown == Some(picture) {
             last_frame = Instant::now();
             skipped += 1;
+            unchanged_frames += 1;
+            if !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
+                eprintln!("frame {}: the picture on screen, not drawn again", view.frames);
+            }
+            // (The picture it would have shown is on screen: what waits for a frame drawn, ready-to-show, has it.)
+            if let Some(w) = electron_window.as_mut() {
+                w.frame_drawn(e, window);
+            }
             continue;
         }
         unsafe {
@@ -2687,6 +2710,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         let present_started = Instant::now();
         unsafe { (e.render_swap_buffers)(window) };
+        presented_frames += 1;
         if trace_times {
             times.report(view.frames, started, Some(ms_since(present_started, Instant::now())));
         }
