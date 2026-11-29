@@ -219,6 +219,29 @@ pub struct TitleRegion {
     pub kind: u8,
 }
 
+/// What an app's own code says of its window's title bar, over its manifest and its page: an Electron app's
+/// BrowserWindow options (`titleBarStyle`, `titleBarOverlay`, `setWindowButtonVisibility`…, through FrogLight).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TitleBarOptions {
+    /// The page sees the overlay (navigator.windowControlsOverlay visible, display-mode window-controls-overlay,
+    /// env(titlebar-area-*)): Electron's `titleBarOverlay`. Else its page is in Chromium's browser display mode, beside
+    /// the title bar it draws all the same (VS Code's desktop on macOS).
+    pub page_overlay: bool,
+    /// macOS: whether the system's buttons are in the window (none in a frameless one, or once hidden).
+    pub system_buttons: bool,
+    /// macOS: the height in points of the bar they are centred in; None, the page's tallest drag region's.
+    pub buttons_bar: Option<f32>,
+    /// The overlay's colour and its symbols' where the host draws its buttons (straight 0xRRGGBBAA), over the page's
+    /// theme colour and the contrasting ink.
+    pub color: Option<u32>,
+    pub symbol_color: Option<u32>,
+}
+
+/// A CSS colour (`#rgb`, `rgb()`, a name…) as straight 0xRRGGBBAA, as a manifest's colours are read.
+pub fn css_color(text: &str) -> Option<u32> {
+    lilyframe_compiler::compiler::parse_color(&text.trim().to_ascii_lowercase())
+}
+
 /// An app's window: what its manifest asked, whether the page draws its title bar under an overlay, and the state the
 /// buttons are drawn in.
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +249,8 @@ pub struct AppWindow {
     pub manifest: AppManifest,
     /// Some while the overlay is shown: the page draws the title bar beside these buttons.
     pub controls: Option<Controls>,
+    /// What the app's code says of its title bar (an Electron window's), None for an installed web app's.
+    pub options: Option<TitleBarOptions>,
     /// The page's theme colour (`theme_color_of`), over the manifest's.
     pub theme_color: Option<u32>,
     /// The button hovered and the one pressed (the engine's `window_title_button_state`), 0 for none.
@@ -240,22 +265,30 @@ impl AppWindow {
     /// The window an app's manifest asks for on this platform.
     pub fn new(manifest: AppManifest) -> AppWindow {
         let controls = (manifest.display_mode() == "window-controls-overlay").then(Controls::platform);
-        AppWindow { manifest, controls, theme_color: None, hovered: 0, pressed: 0, maximized: false, active: true }
+        AppWindow { manifest, controls, options: None, theme_color: None, hovered: 0, pressed: 0, maximized: false, active: true }
+    }
+
+    /// Whether the page sees the overlay its window has (an Electron window's only with `titleBarOverlay`).
+    fn page_sees_overlay(&self) -> bool {
+        self.controls.is_some() && self.options.is_none_or(|o| o.page_overlay)
     }
 
     /// The display mode its page sees (`display-mode` media queries).
     pub fn display_mode(&self) -> &'static str {
-        if self.controls.is_some() { "window-controls-overlay" } else if self.manifest.display_mode() == "window-controls-overlay" { "standalone" } else { self.manifest.display_mode() }
+        if self.options.is_some() && !self.page_sees_overlay() {
+            // (An Electron window's page: Chromium's browser mode, its title bar the page's all the same.)
+            "browser"
+        } else if self.controls.is_some() { "window-controls-overlay" } else if self.manifest.display_mode() == "window-controls-overlay" { "standalone" } else { self.manifest.display_mode() }
     }
 
     /// The title bar area for the compiler (`env(titlebar-area-*)`); None without the overlay.
     pub fn titlebar_area(&self) -> Option<TitlebarArea> {
-        self.controls.map(|c| c.titlebar_area())
+        self.controls.filter(|_| self.page_sees_overlay()).map(|c| c.titlebar_area())
     }
 
     /// The title bar area in a viewport `width` wide (`getTitlebarAreaRect`).
     pub fn titlebar_rect(&self, width: f32) -> Option<Rect> {
-        self.controls.map(|c| Rect::new(c.left, 0.0, (width - c.left - c.right).max(0.0), c.height))
+        self.controls.filter(|_| self.page_sees_overlay()).map(|c| Rect::new(c.left, 0.0, (width - c.left - c.right).max(0.0), c.height))
     }
 
     /// The window as the JS bridge hears it (`__lily_load`'s `window`, `__lily_window`).
@@ -277,9 +310,10 @@ impl AppWindow {
             .collect()
     }
 
-    /// The title bar's colour: the page's theme colour, else the manifest's, else Edge's light frame.
+    /// The title bar's colour: the app's (an Electron overlay's), else the page's theme colour, else the manifest's, else
+    /// Edge's light frame.
     pub fn frame_rgba(&self) -> u32 {
-        self.theme_color.or(self.manifest.theme_color).map_or(0xFFFF_FFFF, |c| c | 0xFF)
+        self.options.and_then(|o| o.color).or(self.theme_color).or(self.manifest.theme_color).map_or(0xFFFF_FFFF, |c| c | 0xFF)
     }
 
     /// The window's title bar regions: the page's (`View::app_regions`), then the buttons over them.
@@ -299,7 +333,7 @@ impl AppWindow {
         let buttons = self.buttons(width);
         let Some(first) = buttons.first() else { return };
         let frame = self.frame_rgba();
-        let symbol = contrasting(frame);
+        let symbol = self.options.and_then(|o| o.symbol_color).map_or_else(|| contrasting(frame), |c| c | 0xFF);
         // The overlay's ground: the title bar's colour under all three buttons.
         let all = Rect::new(first.1.x, 0.0, width - first.1.x, first.1.h);
         list.rect(all, frame, 0.0, None);
@@ -558,6 +592,38 @@ mod tests {
         let plain = AppWindow::new(AppManifest { display: Some("standalone".into()), ..Default::default() });
         assert!(plain.titlebar_area().is_none() && plain.buttons(800.0).is_empty());
         assert_eq!(plain.window_json(800.0), "{\"displayMode\":\"standalone\",\"wco\":{\"visible\":false}}");
+    }
+
+    /// An app's own title bar options (an Electron window's): its page sees the overlay only when they say so, in
+    /// Chromium's browser mode otherwise, and the overlay's colours are the app's over the page's theme colour.
+    #[test]
+    fn an_apps_title_bar_options_say_what_its_page_sees_and_the_overlays_colours() {
+        let wco = AppManifest { display_override: vec!["window-controls-overlay".into()], ..Default::default() };
+        let mut w = AppWindow::new(wco.clone());
+        w.options = Some(TitleBarOptions { page_overlay: false, system_buttons: true, ..Default::default() });
+        assert!(w.controls.is_some(), "the window still has no title bar of the system's");
+        assert_eq!(w.display_mode(), "browser");
+        assert!(w.titlebar_area().is_none() && w.titlebar_rect(800.0).is_none());
+        assert_eq!(w.window_json(800.0), "{\"displayMode\":\"browser\",\"wco\":{\"visible\":false}}");
+        // With titleBarOverlay: as an installed app's.
+        w.options = Some(TitleBarOptions { page_overlay: true, ..Default::default() });
+        assert_eq!(w.display_mode(), "window-controls-overlay");
+        assert!(w.titlebar_area().is_some() && w.window_json(800.0).contains("\"visible\":true"));
+        // Without the overlay (an engine that cannot): the page sees none either way.
+        w.controls = None;
+        assert_eq!((w.display_mode(), w.titlebar_area().is_none()), ("browser", true));
+
+        // The app's colours over the page's theme colour and the contrasting ink.
+        let mut w = AppWindow::new(wco);
+        w.controls = Some(Controls { button_width: 46.0, height: 29.0, left: 0.0, right: 138.0, drawn: true });
+        w.theme_color = Some(0xF3F3_F3FF);
+        assert_eq!(w.frame_rgba(), 0xF3F3_F3FF);
+        w.options = Some(TitleBarOptions { page_overlay: true, color: css_color("#1f1f1f"), symbol_color: css_color(" White "), ..Default::default() });
+        assert_eq!(w.frame_rgba(), 0x1F1F_1FFF);
+        let mut list = DrawList::new();
+        w.draw(&mut list, 800.0);
+        assert!(!list.items.is_empty());
+        assert_eq!((css_color("rgb(255, 0, 0)"), css_color("nonsense")), (Some(0xFF00_00FF), None));
     }
 
     /// The theme colour as Chromium takes it: the first `<meta name="theme-color">` in document order whose media the

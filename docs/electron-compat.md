@@ -47,7 +47,10 @@ native/unbound-electron/tools/vscode-desktop.sh run ~/some/folder
 
 `bin/unbound-electron.js <app folder | main script> [arguments…]` is the counterpart of `electron <app> [arguments…]`.
 The app folder's `package.json` names the main script (`main`, `index.js` by default). The app's `process.argv` is
-Electron's: `[executable, app as given, …arguments]`.
+Electron's: `[executable, app as given, …arguments]`. With `UNBOUND_ELECTRON_PACKAGED=1` the app runs as a packaged
+app runs instead: `process.argv` is `[executable, …arguments]`, `app.isPackaged` is true and `process.defaultApp` is
+undefined. A built VS Code needs that: outside development mode it takes its first argument for a folder to open, so
+as `electron <app>` it would open its own app root beside the folder asked for.
 
 `tools/vscode-desktop.sh` builds VsCompiled's desktop output, from its unchanged sources, into an app root of its
 own. The default root is `~/Library/Caches/unbound-electron/vscode-desktop`.
@@ -61,6 +64,8 @@ own. The default root is `~/Library/Caches/unbound-electron/vscode-desktop`.
   `--shared-data-dir`. Without them, some of VS Code's state ignores `--user-data-dir`: it derives those paths from the
   home folder. That covers its shared storage (`~/.vscode-oss-shared/sharedStorage/state.vscdb`), `argv.json` and
   the policy file. With them, the scratch folder holds `user-data/`, `extensions/`, `shared-data/` and `argv.json`.
+- `build --min` bundles it as VS Code's builds are (a few minified bundles, its strings) into
+  `…/vscode-desktop-min`, and `run --min` runs that one as they run: packaged, not in development mode.
 
 ## As a Frog package (any Electron app)
 
@@ -452,10 +457,8 @@ A page is loaded from a `file:` URL, or from a URL of a custom scheme whose hand
 [Custom schemes](#custom-schemes)).
 - The window serves a folder: `UNBOUND_ELECTRON_SITE`, else the app's folder when the page is in it, else the page's
   folder.
-- `titleBarStyle`, `trafficLightPosition` and `frame: false` are not applied yet: the window keeps the system's
-  title bar, and `setWindowButtonPosition` is accepted but does nothing. FrogLight's app window is what they map to:
-  undecorated with a Window Controls Overlay, `app-region` drag regions, and on macOS the system's buttons over the
-  page (`native/froglight/src/app.rs`).
+- The title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`) make the window
+  FrogLight's app window: see [the title bar](#the-title-bar).
 
 ### The renderer: preload and IPC
 
@@ -526,8 +529,42 @@ and is longer than one letter, since `C:` is a Windows drive.
   With no window, the system's own command is used (macOS `osascript`, Linux `zenity`, Windows PowerShell). Message
   boxes are that command's too.
 - **Zoom**: `webContents.setZoomFactor` / `setZoomLevel` and `webFrame`'s zoom go to FrogLight's page zoom.
-- **Title bar**: `setTitle` sets the window's title. The title bar options are not applied yet (see
-  [Windows](#windows)).
+- **Title bar**: `setTitle` sets the window's title; the options are below.
+
+### The title bar
+
+A window keeps the system's title bar unless its `titleBarStyle` is another than `'default'` or its `frame` is
+`false`, as in Electron. Without it, the page draws its own title bar (VS Code's custom one) and the window is
+FrogLight's app window, as `--app` opens an installed web app: undecorated, its page's `app-region` (or
+`-webkit-app-region`) boxes dragging it, a double click there zooming or minimising it as the user's settings say.
+
+- `lib/electron/title-bar.cjs` works out what the options ask on this platform and sends it in the window's `INIT`
+  (`titleBar`), then again at each `setWindowButtonVisibility`, `setWindowButtonPosition` (and the older
+  `setTrafficLightPosition`) and `setTitleBarOverlay`.
+- `native/froglight/src/electron.rs` (`TitleBar`) turns it into the app window's controls and options
+  (`lilyframe_host::app_window::TitleBarOptions`); `native/froglight/src/app.rs` places the buttons.
+
+| Option | macOS | Windows, Linux |
+| --- | --- | --- |
+| `titleBarStyle: 'hidden'` | No title bar; the system's own buttons in the page's top left, centred where the system centres them (a bar of 28 points, 32 from macOS 26) | No title bar and no buttons unless there is an overlay |
+| `'hiddenInset'` | As `'hidden'`, the buttons' margin 12, 11 (Electron's) | As `'hidden'` |
+| `'customButtonsOnMac'` | As `'hidden'` (the system's buttons, not drawn ones) | As `'hidden'` |
+| `frame: false` alone | No title bar, no buttons | No title bar, no buttons |
+| `trafficLightPosition`, `setWindowButtonPosition` | The buttons centred in a bar twice their top margin plus their height (the y honoured); see below for the x | Nothing (macOS only, as in Electron) |
+| `titleBarOverlay` (`true` or `{color, symbolColor, height}`) | The page sees a Window Controls Overlay (`navigator.windowControlsOverlay`, `env(titlebar-area-*)`); its height centres the buttons when it is the taller | The overlay: the host draws the three buttons in the page's top right, in `color` and `symbolColor`, `height` tall |
+| `setWindowButtonVisibility(false)` | The buttons taken out; the page's title bar still drags | Nothing (macOS only) |
+| `setTitleBarOverlay` | Changes the overlay's height (and the buttons' bar) | Changes the overlay's colours and height |
+
+- **The page's display mode.** Without `titleBarOverlay` the page sees no overlay and is in Chromium's `browser`
+  display mode, as Electron's pages are; it draws its title bar all the same. VS Code's desktop reads the overlay
+  only on the web.
+- **The buttons' x is the system's.** The engine places the leading button 7 points in (`window_install_system_buttons`
+  takes a bar's height, not an origin), where an app may ask for another: VS Code asks for 11 on macOS 26 (10 before),
+  so its buttons sit 3 or 4 points left of where Electron would put them. Honouring it needs an x in that export (C++).
+- **An engine that cannot** (`window_set_decorated` and the macOS button calls missing, or Linux) leaves the window
+  the system's title bar, and says so; the page then draws its own below it.
+- Electron's style is chosen when the window is made: a window made with the system's title bar keeps it, and its
+  setters do nothing, as in Electron (`setTitleBarOverlay` throws "Titlebar overlay is not enabled").
 
 ### Lifecycle and quit
 
@@ -556,7 +593,7 @@ structured clone (`serialization: 'advanced'`).
 | Module | State |
 | --- | --- |
 | `app` | Real: lifecycle, quit sequence, paths (`getPath`, `setPath`), name, version, locale, command-line switches, `whenReady`, `focus`, `relaunch` (a new main process). Accepted: the single-instance lock (always granted), badge, Dock menu, jump lists, login items |
-| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events. Not yet: `titleBarStyle`, `trafficLightPosition`, `frame: false`, navigation, child windows (see below) |
+| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)). Not yet: navigation, child windows (see below) |
 | `webContents` | Real: `send`, `postMessage`, `ipc`, `loadURL`, `loadFile`, `executeJavaScript`, `insertCSS`, zoom, `getURL`, `getTitle`, `isLoading`, the load events. Accepted: devtools, printing, `capturePage` (an empty image) |
 | `ipcMain` / `ipcRenderer` | Real: `send`, `on`, `once`, `invoke`, `handle`, `sendSync`, `postMessage` with ports, `sendTo` |
 | `contextBridge` | Partial: `exposeInMainWorld` defines the API on the page's window (no isolated world; see below) |
@@ -605,6 +642,7 @@ structured clone (`serialization: 'advanced'`).
 | `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output |
 | `UNBOUND_ELECTRON_SITE` | The folder the windows serve |
 | `UNBOUND_ELECTRON_MAIN` | The main script of an app folder, instead of its `package.json`'s |
+| `UNBOUND_ELECTRON_PACKAGED=1` | Runs the app as a packaged app: the app out of `process.argv`, `app.isPackaged` true, no `process.defaultApp` (`vscode-desktop.sh run --min` sets it) |
 | `UNBOUND_ELECTRON_MARK_VERSIONS=0` | Leaves `process.versions.electron` out of the main process |
 | `UNBOUND_ELECTRON_VERSION` | The Electron version claimed (43.8.3) |
 | `UNBOUND_ELECTRON_LOCALE` | `app.getLocale()` |
@@ -713,11 +751,16 @@ These are precise; each says whose it is.
      `ILanguageModelToolsConfirmationService`, `agentHostAdvertisedAuthenticationResolver`, `agentHostByokLmHandler`.
    - Desktop contributions (`electron-browser/*`: canvases, agent sessions, tunnel host, native builtin tools)
      therefore throw at startup. The workbench survives them; the web build never instantiates them.
-3. **The title bar draws empty, and the window keeps the system's title bar** (runtime, then FrogLight). VS Code
-   asks for `titleBarStyle: 'hidden'` and draws its own title bar. unbound-electron does not apply the title bar options
-   yet (see [Windows](#windows)): the window has the system's title bar above VS Code's band, and the band shows
-   neither the window title nor the command center. Next step: map the options to FrogLight's app window
-   (undecorated, the system's buttons over the page, `app-region` drags), then check what the band is missing.
+3. **The title bar: the buttons' x** (C++). The options are applied ([the title bar](#the-title-bar)): VS Code's
+   desktop draws its own title bar, command center and layout buttons included, at the top of an undecorated window,
+   with the system's buttons in its top left (FrogLight's log: "the system's window buttons in the page's title bar
+   (34 points)"). What is left: the engine places the buttons 7 points in, as the system does, so VS Code's
+   `setWindowButtonPosition({x: 11, y: 10})` moves them vertically only. Honouring x needs an x in
+   `window_install_system_buttons`, a FrogEngine-CPP export.
+   - Checked by FrogLight's frame captures (dev and `--min`): the page fills the window (1440 × 852 points, as the
+     window's bounds), so there is no second bar. AppKit's buttons are not in those captures, and a capture of the
+     real window (`screencapture -l`) and a drag by hand need Screen Recording and Accessibility permissions this
+     check did not have; the drag is covered by FrogLight's tests (`drags_at`).
 4. **`window.queryLocalFonts` is missing** (LilyFrame bridge). VS Code catches it ("Failed to query fonts"); its
    font picker has no local fonts.
 5. **In-page navigation and `window.open`** are not routed to the main process (runtime and host). VS Code opens
@@ -767,8 +810,8 @@ file, inspector ports open on the extension host and the agent host. VsCompiled 
    file, type, search, the terminal (pty host), the SCM view.
 2. Route page navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
    `did-create-window`).
-3. Apply the title bar options (`titleBarStyle`, `trafficLightPosition`, `frame: false`) through FrogLight's app
-   window, then check VS Code's title bar.
+3. The buttons' x (open item 3): an x in the engine's `window_install_system_buttons`, then
+   `trafficLightPosition` and `setWindowButtonPosition` honoured whole.
 4. A production-like bundle (`build/next … --minify`, without `VSCODE_DEV`) to measure memory and startup against
    VsCompiled's web build and VS Code's desktop.
 5. Handlers answering with bytes (`protocol.handle` returning a `Response` with a body), for apps that serve generated

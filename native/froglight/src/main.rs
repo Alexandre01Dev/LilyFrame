@@ -1224,11 +1224,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     trace("engine set up");
     let snapshot_options = options.clone();
+    // An Electron window without the system's title bar (titleBarStyle, frame: false): an app window whose page draws
+    // its title bar, as `--app` opens an installed app's, its buttons and overlay as its options say (electron.rs).
+    let electron_title_bar = electron_start.as_ref().and_then(|s| s.title_bar.clone());
     let mut opened = match &args.site {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
-            let opened = if args.app {
+            let opened = if args.app || electron_title_bar.is_some() {
                 // The overlay where the engine gives the window's title bar to the page: Windows, the system hit-testing
                 // the regions the page draws (window_set_title_regions); macOS, the system's own buttons put in the
                 // page's bar and its drag handed to the window server (app.rs). Elsewhere the window keeps its system
@@ -1242,7 +1245,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     } else {
                         false
                     };
-                lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?
+                match &electron_title_bar {
+                    Some(bar) => {
+                        if !overlay {
+                            eprintln!("froglight: this engine cannot give the window's title bar to the page: the window keeps the system's");
+                        }
+                        lilyframe_host::open_app_as(site, &args.page, w as f64, h as f64, Some(options), overlay, |_| Some(bar.app_window()))?
+                    }
+                    None => lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?,
+                }
             } else {
                 lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?
             };
@@ -1596,6 +1607,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut app_chrome = app::AppChrome::default();
+    app_chrome.title_from_main = electron_start.is_some();
     // macOS: the last press on the page's title bar (a second one soon after is a double click), and whether the release
     // of a press the window took (the engine posts one after the window server's drag) is still to come.
     let mut title_press: Option<Instant> = None;
@@ -1689,12 +1701,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let mut electron_redraw = false;
         if let Some(w) = electron_window.as_mut() {
-            let out = w.apply(e, window);
+            let out = w.apply(e, window, view.app_window.as_mut());
             if out.close {
                 break;
             }
             if let Some(z) = out.zoom {
                 view.set_zoom(z);
+            }
+            if out.window_changed
+                && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+            {
+                s.window_changed(w, &mut view);
             }
             electron_redraw = out.redraw;
             w.watch(e, window);

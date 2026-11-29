@@ -8,6 +8,10 @@
 //! the page's title bar: `window_install_system_buttons`) and its rounded corners, and FrogLight hands a press on the
 //! page's title bar (`drags_at`) to the window server as a drag, or zooms or minimises the window on a double click as
 //! the user's settings say (main.rs).
+//!
+//! An Electron window without the system's title bar (electron.rs's `TitleBar`) is such a window too: its buttons where
+//! its options put them (or none), its page seeing the overlay only when they ask for one, its title its main
+//! process's.
 
 use crate::engine::{c, Engine};
 use lilyframe_host::app_window::{AppWindow, TitleRegion};
@@ -15,6 +19,9 @@ use lilyframe_host::view::View;
 
 #[derive(Default)]
 pub struct AppChrome {
+    /// The window's title is its main process's (an Electron window's: `setTitle`, and the page's through its
+    /// `page-title-updated`), not set here from the page's.
+    pub title_from_main: bool,
     title: Option<String>,
     undecorated: bool,
     /// The regions last given to the engine, in client pixels (x, y, width, height each), and their kinds.
@@ -30,6 +37,8 @@ pub struct AppChrome {
     regions: Vec<TitleRegion>,
     buttons_bar: Option<f32>,
     pumped: bool,
+    /// macOS: the page's title bar is the window's (the system's buttons in it, or none wanted): it drags the window.
+    placed: bool,
 }
 
 /// What FrogLight does with the engine's answer to the page's title bar regions.
@@ -101,7 +110,7 @@ impl AppChrome {
         }
         let Some(app) = view.app_window.as_ref() else { return screen_changed };
         let title = view.document_title.clone().filter(|t| !t.trim().is_empty()).or_else(|| app.manifest.name.clone());
-        if title.is_some() && title != self.title {
+        if !self.title_from_main && title.is_some() && title != self.title {
             if let Some(t) = &title {
                 unsafe { (e.window_set_title)(window, c(t).as_ptr()) };
             }
@@ -153,30 +162,46 @@ impl AppChrome {
         screen_changed
     }
 
-    /// macOS, each frame of an overlay: the system's own buttons centred in the bar the page draws (its tallest drag
-    /// region from the window's top, else the overlay's height), placed again when that bar's height changes, and the
-    /// window's corners rounded as the system rounds them. An engine that places no buttons (a window it did not
-    /// undecorate) is asked again for three frames, then the window takes its frame back and the overlay goes (as
-    /// `take_answer`). Returns true when the page is to hear of that.
+    /// macOS, each frame of an overlay: the system's own buttons centred in their bar (the app's when it says one, an
+    /// Electron window's; else the page's tallest drag region from the window's top, else the overlay's height), placed
+    /// again when that bar changes, taken out when the app wants none, and the window's corners rounded as the system
+    /// rounds them. An engine that places no buttons (a window it did not undecorate) is asked again for three frames,
+    /// then the window takes its frame back and the overlay goes (as `take_answer`). Returns true when the page is to
+    /// hear of that.
     fn sync_macos(&mut self, e: &Engine, window: i32, view: &mut View, regions: Vec<TitleRegion>) -> bool {
-        let Some(height) = view.app_window.as_ref().and_then(|a| a.controls).map(|c| c.height) else { return false };
+        let Some(app) = view.app_window.as_ref() else { return false };
+        let Some(height) = app.controls.map(|c| c.height) else { return false };
         let drawn = regions.iter().filter(|r| r.kind == 1 && r.rect.y <= 1.0).map(|r| r.rect.y + r.rect.h).fold(0.0f32, f32::max);
-        let bar = ((if drawn > 0.0 { drawn } else { height }) * view.zoom()).round();
+        let wanted = Self::buttons_wanted(app.options, drawn, height, view.zoom());
         self.regions = regions;
-        if self.buttons_bar != Some(bar) && std::mem::replace(&mut self.pumped, true) {
+        if (!self.placed || self.buttons_bar != wanted) && std::mem::replace(&mut self.pumped, true) {
+            let round = |chrome: &mut AppChrome| {
+                if !chrome.placed
+                    && let (Some(set), Some(default)) = (e.optional.window_set_corner_radius, e.optional.window_default_corner_radius)
+                {
+                    let radius = unsafe { default(window) };
+                    if radius > 0.0 {
+                        unsafe { set(window, radius) };
+                    }
+                }
+                chrome.placed = true;
+            };
+            let Some(bar) = wanted else {
+                // (None wanted: ours taken out, if they were in.)
+                if self.buttons_bar.take().is_some()
+                    && let Some(install) = e.optional.window_install_system_buttons
+                {
+                    unsafe { install(window, 0, 0.0) };
+                }
+                round(self);
+                return false;
+            };
             let placed = e.optional.window_install_system_buttons.map_or(0, |install| unsafe { install(window, 1, bar) });
             if placed == 3 {
                 eprintln!("froglight: the system's window buttons in the page's title bar ({bar} points)");
-                if self.buttons_bar.is_none() {
-                    if let (Some(set), Some(default)) = (e.optional.window_set_corner_radius, e.optional.window_default_corner_radius) {
-                        let radius = unsafe { default(window) };
-                        if radius > 0.0 {
-                            unsafe { set(window, radius) };
-                        }
-                    }
-                }
+                round(self);
                 self.buttons_bar = Some(bar);
-            } else if self.buttons_bar.is_none() {
+            } else if !self.placed {
                 let decorated = e.optional.window_set_decorated;
                 let decorate = || {
                     if let Some(decorate) = decorated {
@@ -201,11 +226,22 @@ impl AppChrome {
         false
     }
 
+    /// macOS: the bar (points) the system's buttons are to be centred in, or None for no buttons: an app's own options
+    /// first (its buttons hidden, or their bar, which is points already), else the page's tallest drag region `drawn`
+    /// from the window's top, else the overlay's `height` (both CSS pixels, at the page's `zoom`).
+    fn buttons_wanted(options: Option<lilyframe_host::app_window::TitleBarOptions>, drawn: f32, height: f32, zoom: f32) -> Option<f32> {
+        match options {
+            Some(o) if !o.system_buttons => None,
+            Some(lilyframe_host::app_window::TitleBarOptions { buttons_bar: Some(points), .. }) => Some(points.round()),
+            _ => Some(((if drawn > 0.0 { drawn } else { height }) * zoom).round()),
+        }
+    }
+
     /// macOS: whether a press at this point of the page (CSS pixels) is on its title bar, the window's to drag: the last
-    /// of the page's regions there (a later one over an earlier, Chromium's draggable regions) is a drag one, while the
-    /// system's buttons are in the bar.
+    /// of the page's regions there (a later one over an earlier, Chromium's draggable regions) is a drag one, once the
+    /// page's title bar is the window's (the system's buttons in it, or none wanted).
     pub fn drags_at(&self, x: f32, y: f32) -> bool {
-        self.buttons_bar.is_some()
+        self.placed
             && self
                 .regions
                 .iter()
@@ -246,11 +282,27 @@ mod tests {
             ..AppChrome::default()
         };
         assert!(!chrome.drags_at(100.0, 10.0), "not before the system's buttons are in the bar");
-        chrome.buttons_bar = Some(35.0);
+        (chrome.buttons_bar, chrome.placed) = (Some(35.0), true);
         assert!(chrome.drags_at(100.0, 10.0));
         assert!(!chrome.drags_at(400.0, 10.0), "the search box over the bar is the page's");
         assert!(!chrome.drags_at(100.0, 40.0), "below the bar");
         assert!(chrome.drags_at(799.0, 34.0) && !chrome.drags_at(800.0, 34.0));
+    }
+
+    /// macOS: the buttons' bar: an Electron window's own (in points, whatever the page's zoom), none when it hides them,
+    /// else the page's tallest drag region (the overlay's height without one), at the page's zoom.
+    #[test]
+    fn the_buttons_bar_is_the_apps_else_the_pages() {
+        use lilyframe_host::app_window::TitleBarOptions;
+        let shown = |bar| Some(TitleBarOptions { system_buttons: true, buttons_bar: bar, ..TitleBarOptions::default() });
+        assert_eq!(AppChrome::buttons_wanted(shown(Some(34.0)), 35.0, 28.0, 1.5), Some(34.0));
+        assert_eq!(AppChrome::buttons_wanted(Some(TitleBarOptions { system_buttons: false, buttons_bar: Some(34.0), ..TitleBarOptions::default() }), 35.0, 28.0, 1.0), None);
+        assert_eq!(AppChrome::buttons_wanted(shown(None), 35.0, 28.0, 1.5), Some(53.0));
+        assert_eq!(AppChrome::buttons_wanted(None, 35.0, 28.0, 1.0), Some(35.0));
+        assert_eq!(AppChrome::buttons_wanted(None, 0.0, 28.0, 1.0), Some(28.0));
+        // A window with no buttons drags by its page's title bar as well, once it is the window's.
+        let chrome = AppChrome { regions: vec![lilyframe_host::app_window::TitleRegion { rect: lilyframe_host::draw::Rect { x: 0.0, y: 0.0, w: 800.0, h: 35.0 }, kind: 1 }], placed: true, ..AppChrome::default() };
+        assert!(chrome.buttons_bar.is_none() && chrome.drags_at(10.0, 10.0));
     }
 
     /// Given up, the window takes its frame back and the page is told its overlay is gone (the audit's mutant F2: the

@@ -20,6 +20,7 @@ const { buildPreload } = require('../preload.cjs');
 const { IpcMain, ipcMain } = require('./ipc.cjs');
 const ports = require('./ports.cjs');
 const versions = require('./versions.cjs');
+const titleBar = require('./title-bar.cjs');
 
 const lazy = {
   get app() {
@@ -555,6 +556,7 @@ class BrowserWindow extends EventEmitter {
     this._minimized = false;
     this._maximized = false;
     this._fullscreen = !!options.fullscreen;
+    this._titleBar = titleBar.titleBarState(options);
     this._destroyed = false;
     this._resizable = options.resizable !== false;
     this._movable = options.movable !== false;
@@ -731,6 +733,7 @@ class BrowserWindow extends EventEmitter {
       maxWidth: this._max.width,
       maxHeight: this._max.height,
       zoomFactor: wc.getZoomFactor(),
+      titleBar: titleBar.describe(this._titleBar),
       menu: menu ? menu._template() : null,
       appName: lazy.app.getName(),
       url: wc._url,
@@ -1192,16 +1195,38 @@ class BrowserWindow extends EventEmitter {
   }
   setVibrancy() {}
   setBackgroundMaterial() {}
-  setTrafficLightPosition() {}
-  getTrafficLightPosition() {
-    return { x: 0, y: 0 };
+  // The title bar (title-bar.cjs): the window is told each change; a window that keeps the system's title bar has
+  // nothing to change. The buttons' are macOS's, as in Electron.
+  setWindowButtonVisibility(visible) {
+    if (process.platform !== 'darwin') return;
+    this._titleBar.buttons = !!visible;
+    this._titleBarChanged();
   }
-  setWindowButtonPosition() {}
+  setWindowButtonPosition(position) {
+    if (process.platform !== 'darwin') return;
+    this._titleBar.position = titleBar.point(position);
+    this._titleBarChanged();
+  }
   getWindowButtonPosition() {
-    return null;
+    return this._titleBar.position ? { ...this._titleBar.position } : null;
   }
-  setWindowButtonVisibility() {}
-  setTitleBarOverlay() {}
+  // (Electron's older names: {x: 0, y: 0} for where the system puts them.)
+  setTrafficLightPosition(position) {
+    this.setWindowButtonPosition(position && (position.x || position.y) ? position : null);
+  }
+  getTrafficLightPosition() {
+    return this.getWindowButtonPosition() || { x: 0, y: 0 };
+  }
+  setTitleBarOverlay(options) {
+    if (!this._titleBar.overlay) throw new Error('Titlebar overlay is not enabled');
+    this._titleBar.overlay = titleBar.overlayOf(options || {}, this._titleBar.overlay) || this._titleBar.overlay;
+    this._titleBarChanged();
+  }
+  _titleBarChanged() {
+    // (Before the window is linked its INIT says the title bar as it is then.)
+    const now = titleBar.describe(this._titleBar);
+    if (now && this._link) this._command({ op: 'titleBar', titleBar: now });
+  }
   setTouchBar() {}
   setSheetOffset() {}
   flashFrame() {}
