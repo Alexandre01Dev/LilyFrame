@@ -34,16 +34,19 @@ function enginePath() {
 
 function bridgePath() {
   if (process.env.FROG_JSBRIDGE) return process.env.FROG_JSBRIDGE;
-  const names = [`${LIB[0]}lilyframe_jsbridge_v8${LIB[1]}`, `${LIB[0]}lilyframe_jsbridge${LIB[1]}`];
-  const roots = [
-    path.join(REPO, 'native', 'lilyframe-jsbridge', 'target', 'release'),
-    path.join(os.homedir(), 'RiderProjects', 'LillyFrame', 'native', 'lilyframe-jsbridge', 'target', 'release'),
-  ];
-  for (const name of names) {
-    const found = first(roots.map((r) => path.join(r, name)));
-    if (found) return found;
-  }
-  return null;
+  const v8 = `${LIB[0]}lilyframe_jsbridge_v8${LIB[1]}`;
+  const plain = `${LIB[0]}lilyframe_jsbridge${LIB[1]}`;
+  const here = path.join(REPO, 'native', 'lilyframe-jsbridge', 'target');
+  const main = path.join(os.homedir(), 'RiderProjects', 'LillyFrame', 'native', 'lilyframe-jsbridge', 'target', 'release');
+  return first([
+    // V8's first: this repository's (built with `--features v8 --target-dir target/v8`, or copied as `…_v8`), then the
+    // main checkout's; QuickJS's after them.
+    path.join(here, 'v8', 'release', plain),
+    path.join(here, 'release', v8),
+    path.join(main, v8),
+    path.join(here, 'release', plain),
+    path.join(main, plain),
+  ]);
 }
 
 /** Extra FrogLight arguments for every window (LILY_ELECTRON_FROGLIGHT_ARGS, split on spaces): `--hidden`, `--stats`. */
