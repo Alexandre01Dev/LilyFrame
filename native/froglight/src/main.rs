@@ -330,6 +330,27 @@ struct Args {
     electron_window: u64,
 }
 
+/// A `--key` / `--chord` value (`enter`, `ctrl+backquote`, `cmd+p`): its key and modifiers. Every part must be a
+/// modifier or a key: `cmd+p` was read as a bare `p` while `cmd` was no modifier's name, and typed a `p` in the page.
+fn chord_of(value: &str) -> Result<(i32, i32), String> {
+    let mut mods = 0;
+    let mut key = None;
+    for part in value.split('+') {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => mods |= keys::MOD_CONTROL,
+            "shift" => mods |= keys::MOD_SHIFT,
+            "alt" | "option" | "opt" => mods |= keys::MOD_ALT,
+            "meta" | "super" | "win" | "cmd" | "command" => mods |= keys::MOD_SUPER,
+            _ => match (key, key_code(part)) {
+                (None, Some(k)) => key = Some(k),
+                (Some(_), Some(_)) => return Err(format!("--key {value}: two keys")),
+                (_, None) => return Err(format!("--key {value}: no key or modifier is called '{part}'")),
+            },
+        }
+    }
+    Ok((key.ok_or_else(|| format!("--key {value}: no key"))?, mods))
+}
+
 fn key_code(name: &str) -> Option<i32> {
     Some(match name.to_ascii_lowercase().as_str() {
         "escape" => keys::ESCAPE,
@@ -686,19 +707,8 @@ fn parse() -> Result<Args, String> {
             }
             // A key or a chord: ESCAPE, ctrl+shift+p, alt+F4, f1
             "--key" | "--chord" => {
-                let v = value(&mut i)?;
-                let mut mods = 0;
-                let mut key = None;
-                for part in v.split('+') {
-                    match part.to_ascii_lowercase().as_str() {
-                        "ctrl" | "control" => mods |= keys::MOD_CONTROL,
-                        "shift" => mods |= keys::MOD_SHIFT,
-                        "alt" => mods |= keys::MOD_ALT,
-                        "meta" | "super" | "win" => mods |= keys::MOD_SUPER,
-                        _ => key = key_code(part),
-                    }
-                }
-                a.steps.push(Step::Key(key.ok_or("--key: an unknown key")?, mods));
+                let (key, mods) = chord_of(&value(&mut i)?)?;
+                a.steps.push(Step::Key(key, mods));
             }
             "--type-text" => a.steps.push(Step::Type(value(&mut i)?)),
             "--menu" => a.steps.push(Step::Menu(value(&mut i)?)),
@@ -2853,6 +2863,21 @@ mod tests {
         assert_eq!(super::step_wake_at(wait, started, 0.0), wait);
         assert_eq!(super::step_wake_at(wait, started, 1000.0), started + Duration::from_secs(1));
         assert_eq!(super::step_wake_at(started, started, -5.0), started, "no negative delay");
+    }
+
+    /// `--key`/`--chord`: each part a modifier (cmd, option… as macOS names them too) or the one key.
+    #[test]
+    fn a_chord_names_its_modifiers_and_one_key() {
+        use super::{chord_of, key_code, keys};
+        let p = key_code("p").unwrap();
+        assert_eq!(chord_of("cmd+p"), Ok((p, keys::MOD_SUPER)));
+        assert_eq!(chord_of("meta+p"), Ok((p, keys::MOD_SUPER)));
+        assert_eq!(chord_of("Ctrl+Shift+P"), Ok((p, keys::MOD_CONTROL | keys::MOD_SHIFT)));
+        assert_eq!(chord_of("option+p"), Ok((p, keys::MOD_ALT)));
+        assert_eq!(chord_of("enter"), Ok((key_code("enter").unwrap(), 0)));
+        assert!(chord_of("hyper+p").unwrap_err().contains("'hyper'"), "an unknown name is an error, not dropped");
+        assert!(chord_of("a+b").is_err(), "two keys");
+        assert!(chord_of("cmd+shift").is_err(), "no key");
     }
 
     /// A scenario's last `--wait` is part of it: the steps are over only once it has passed (a capture after
