@@ -1460,55 +1460,104 @@ impl Page {
         self.live.as_mut()
     }
 
+    pub fn live(&self) -> Option<&crate::live::LiveStates> {
+        self.live.as_ref()
+    }
+
     /// The page's nodes after its tree changed (its scripts' changes compiled into it, `LiveStates::restructure`), in
-    /// their new places (pre-order): a kept node moved there with what the host keeps in it (a field's typed text), a new
-    /// or changed one made from its record. Returns each old place's new one (None: taken out).
-    pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<Vec<Option<usize>>, String> {
-        let count = change.was.len();
-        let mut old: Vec<Option<Node>> = std::mem::take(&mut self.nodes).into_iter().map(Some).collect();
-        let mut old_to_new = vec![None; old.len()];
-        let mut nodes: Vec<Node> = Vec::with_capacity(count);
+    /// their new places (pre-order): the runs of places taken out dropped and the new nodes, made from their records,
+    /// put there (`TreeChange::splices`); the kept nodes' parents and children numbered again where places moved (those
+    /// before the first splice keep theirs, but for its ancestors' children); a kept node whose content changed made
+    /// again from its record, with what the host keeps in it (a field's typed text).
+    pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
+        if change.old_count != self.nodes.len() {
+            return Err(format!("a change of {} places for a page of {}", change.old_count, self.nodes.len()));
+        }
+        let mut fresh: Vec<Node> = Vec::with_capacity(change.added());
+        for (p, &parent) in change.inserted().zip(&change.inserted_parents) {
+            let record = change.record(p).ok_or_else(|| format!("node {p}: neither kept nor recorded"))?;
+            let mut node = Node::from_record(record).ok_or_else(|| format!("node {p}: a malformed record"))?;
+            if parent >= p {
+                return Err(format!("node {p}: its parent is not before it"));
+            }
+            (node.parent, node.children) = (Some(parent), Vec::new());
+            fresh.push(node);
+        }
+        // The nodes before the first splice whose children reach past it: the ancestors of the node there.
+        let first = change.splices.first().map_or(self.nodes.len(), |s| s.at);
+        let mut ancestors = Vec::new();
+        let mut up = self.nodes.get(first).and_then(|n| n.parent);
+        while let Some(a) = up {
+            ancestors.push(a);
+            up = self.nodes[a].parent;
+        }
+        // Spliced, from the last splice back (the earlier ones' places still hold).
+        let mut k = fresh.len();
+        for s in change.splices.iter().rev() {
+            self.nodes.splice(s.at..s.at + s.removed, fresh.drain(k - s.inserted..k));
+            k -= s.inserted;
+        }
+        if self.nodes.len() != change.count {
+            return Err(format!("{} places spliced for {}", self.nodes.len(), change.count));
+        }
+        let place = |o: usize| change.place(o);
+        let renumber = |children: &mut Vec<usize>| {
+            children.retain_mut(|c| match place(*c) {
+                Some(m) => {
+                    *c = m;
+                    true
+                }
+                None => false,
+            })
+        };
+        for &a in &ancestors {
+            renumber(&mut self.nodes[a].children);
+        }
+        for (i, s) in change.splices.iter().enumerate() {
+            let upto = change.splices.get(i + 1).map_or(change.count, |t| t.to);
+            for p in s.to + s.inserted..upto {
+                let node = &mut self.nodes[p];
+                if let Some(q) = node.parent.filter(|&q| q >= first) {
+                    node.parent = Some(place(q).ok_or_else(|| format!("node {p}: kept under node {q} taken out"))?);
+                }
+                renumber(&mut node.children);
+            }
+        }
+        // The new nodes under their parents, after the kept siblings before them.
+        for p in change.inserted() {
+            let q = self.nodes[p].parent.unwrap_or_default();
+            let siblings = &mut self.nodes[q].children;
+            match siblings.last() {
+                Some(&last) if last > p => {
+                    let at = siblings.partition_point(|&c| c < p);
+                    siblings.insert(at, p);
+                }
+                _ => siblings.push(p),
+            }
+        }
+        // The kept nodes whose content changed, made again from their records (in order: a parent before its children).
         // The iframes whose page a change made another (a new src or srcdoc: a navigation).
         let mut navigated = std::collections::HashSet::new();
         let address = |n: &Node| n.iframe.as_deref().map(|i| (i.source.clone(), i.file.clone(), i.url.clone(), i.srcdoc.clone()));
-        for p in 0..count {
-            let kept = change.was[p].and_then(|o| {
-                old_to_new[o] = Some(p);
-                old.get_mut(o).and_then(Option::take)
-            });
-            let parent = change.parents[p];
-            let mut node = match change.records.get(&p) {
-                Some(record) => {
-                    let mut fresh = Node::from_record(record).ok_or_else(|| format!("node {p}: a malformed record"))?;
-                    // What the host keeps for itself: a field's text as typed, and its colour (`View::rebase` shows
-                    // them in the field's new colours); its font as restyled.
-                    if let Some(k) = &kept
-                        && k.text.is_some()
-                        && parent.is_some_and(|q| nodes[q].field.is_some())
-                    {
-                        (fresh.text, fresh.text_style.rgba) = (k.text.clone(), k.text_style.rgba);
-                    }
-                    if kept.as_ref().is_some_and(|k| address(k) != address(&fresh)) {
-                        navigated.insert(p);
-                    }
-                    fresh
-                }
-                None => kept.ok_or_else(|| format!("node {p}: neither kept nor recorded"))?,
-            };
-            if parent.is_some_and(|q| q >= p) {
-                return Err(format!("node {p}: its parent is not before it"));
+        for (p, record) in &change.records {
+            let p = *p;
+            if change.is_new(p) {
+                continue;
             }
-            node.parent = parent;
-            node.children = Vec::new();
-            nodes.push(node);
-        }
-        for p in 0..count {
-            if let Some(q) = nodes[p].parent {
-                nodes[q].children.push(p);
+            let mut fresh = Node::from_record(record).ok_or_else(|| format!("node {p}: a malformed record"))?;
+            let kept = &self.nodes[p];
+            // What the host keeps for itself: a field's text as typed, and its colour (`View::rebase` shows them in the
+            // field's new colours); its font as restyled.
+            if kept.text.is_some() && kept.parent.is_some_and(|q| self.nodes[q].field.is_some()) {
+                (fresh.text, fresh.text_style.rgba) = (kept.text.clone(), kept.text_style.rgba);
             }
+            if address(kept) != address(&fresh) {
+                navigated.insert(p);
+            }
+            fresh.parent = kept.parent;
+            fresh.children = std::mem::take(&mut self.nodes[p].children);
+            self.nodes[p] = fresh;
         }
-        self.nodes = nodes;
-        let place = |o: usize| old_to_new.get(o).copied().flatten();
         self.rest = std::mem::take(&mut self.rest).into_iter().filter_map(|(n, v)| place(n).map(|m| (m, v))).collect();
         // A kept iframe keeps whether it has a sandbox, at its new place, as a browser keeps a frame's until it
         // navigates; a new one, or one given another page (a new src or srcdoc: it navigates, and its sandbox may have
@@ -1527,9 +1576,9 @@ impl Page {
         // A bundle's states by node (a live page has none): as many places as nodes.
         for map in [&mut self.hover, &mut self.active, &mut self.focus_visible, &mut self.focus_hidden] {
             map.clear();
-            map.resize(count, -1);
+            map.resize(change.count, -1);
         }
-        Ok(old_to_new)
+        Ok(())
     }
 
     /// The boxes the compilation's states and resizes should have added or removed, which are not.

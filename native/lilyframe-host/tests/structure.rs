@@ -387,8 +387,7 @@ fn past_the_cores_depth_a_hidden_element_hides_what_flattening_put_beside_and_a_
     let order = page.tree.descendants_and_self(root);
     let x = order.iter().position(|&n| page.tree[n].name.as_deref() == Some("x")).unwrap();
     let secret = order.iter().position(|&n| page.tree[n].text.as_deref() == Some("SECRET")).unwrap();
-    let index = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-    let mut live = LiveStates::new(page, order, index, 0);
+    let mut live = LiveStates::new(page, order, 0);
     let display = |record: &[u8]| {
         // The record's first property is its style (tag 1), whose first member is the display.
         assert_eq!(u16::from_le_bytes([record[2], record[3]]), 1);
@@ -396,7 +395,7 @@ fn past_the_cores_depth_a_hidden_element_hides_what_flattening_put_beside_and_a_
     };
     let sent: Option<u32> = match live.apply(Some(x), None, None) {
         Restyled::Records(records) => records.iter().find(|r| r.0 == secret).map(|r| display(&r.1)),
-        Restyled::Tree(change) => change.was.iter().position(|w| *w == Some(secret)).and_then(|now| change.records.get(&now)).map(|r| display(r)),
+        Restyled::Tree(change) => change.place(secret).and_then(|now| change.record(now)).map(|r| display(r)),
         Restyled::Refused(why) => panic!("refused: {why}"),
     };
     assert_eq!(sent, Some(2), "SECRET not re-sent hidden");
