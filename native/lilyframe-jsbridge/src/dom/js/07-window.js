@@ -452,15 +452,16 @@
     get onmessage() { return handlerOf(this, 'message'); }
     set onmessage(v) { setHandler(this, 'message', v); }
   }
+  // (`postMessage(message, targetOrigin, transfer)` or `postMessage(message, { targetOrigin, transfer })`: the ports the
+  // transfer list names arrive as the event's `ports`, as an Electron preload hands a page its MessagePorts.)
   function postMessage(message, targetOrigin, transfer) {
-    void transfer;
-    const options = typeof targetOrigin === 'object' && targetOrigin !== null ? targetOrigin : { targetOrigin };
+    const options = typeof targetOrigin === 'object' && targetOrigin !== null ? targetOrigin : { targetOrigin, transfer };
     const origin = options.targetOrigin === undefined ? '/' : String(options.targetOrigin);
     if (origin !== '*' && origin !== '/' && origin !== G.location.origin) {
       try { if (new URL(origin).origin !== G.location.origin) return; } catch { throw fail('SyntaxError', `'${origin}' is not a valid origin.`); }
     }
-    const data = structuredCloneValue(message);
-    const task = () => fireEvent(G, new MessageEvent('message', { data, origin: G.location.origin, source: G }));
+    const { data, ports } = messageInto(message, options.transfer);
+    const task = () => fireEvent(G, new MessageEvent('message', { data, origin: G.location.origin, source: G, ports }));
     task.lilyMessage = true;
     queueTask(task);
     hostCall('post', JSON.stringify(typeof data === 'string' ? data : (() => { try { return JSON.stringify(data); } catch { return String(data); } })()));

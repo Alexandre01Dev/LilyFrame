@@ -829,7 +829,9 @@
     return url;
   }
   const moduleSources = (url) => {
-    const code = hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
+    // (A blob: module is the page's own bytes, a data: one its URL's: VS Code's import map of its style sheets gives
+    // each one a blob: module that adds its <link>.)
+    const code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
     if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
     return code;
   };
@@ -870,7 +872,15 @@
       previous(id);
       if (!isHtml(id, 'script') || alreadyStarted.has(id) || parserInserted.has(id) || inDocument(id) !== mainDocument) return;
       const kind = scriptKind(id);
-      if (!kind || kind === 'importmap') return;
+      if (!kind) return;
+      // An import map a script inserts is registered then, as HTML's are, merged with those before it (VS Code's
+      // workbench maps each style sheet it imports so); one with src is an error, as in a browser.
+      if (kind === 'importmap') {
+        alreadyStarted.add(id);
+        if (N.getAttr(id, 'src') !== null) queueTask(() => fireEvent(wrap(id), new Event('error')));
+        else addImportMap(N.string(id, 4));
+        return;
+      }
       if (N.getAttr(id, 'src') === null && N.string(id, 4) === '') return;
       alreadyStarted.add(id);
       if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) return;

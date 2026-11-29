@@ -2713,6 +2713,55 @@ fn settle(w: &World, body: &str) -> String {
     panic!("the script never settled");
 }
 
+/// An import map a script inserts resolves the imports after it, and a blob: module's source is the page's own bytes:
+/// VS Code's workbench (in development) maps each style sheet it imports to a blob: module that adds its <link> so.
+/// One with src is not registered.
+#[test]
+fn an_import_map_a_script_inserts_maps_the_imports_after_it() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"http://site.test/m.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.blobURL = URL.createObjectURL(new Blob([\"globalThis.cssLoaded = 'yes';\"], { type: 'application/javascript' }));
+         const external = document.createElement('script'); external.type = 'importmap'; external.src = '/map.json';
+         document.body.appendChild(external);
+         const s = document.createElement('script'); s.type = 'importmap';
+         s.textContent = JSON.stringify({ imports: { 'http://site.test/lib/a.css': blobURL } });
+         document.body.appendChild(s);",
+    );
+    let blob = w.eval("blobURL");
+    assert!(blob.starts_with("blob:"), "{blob}");
+    assert_eq!(w.call("__lily_resolve_pair", r#"["./a.css","/lib/x.js"]"#), blob, "{:?}", w.host.console);
+    assert_eq!(w.call("__lily_resolve_pair", r#"["./b.css","/lib/x.js"]"#), "/lib/b.css");
+    assert_eq!(w.call("__lily_module_source", &blob), "globalThis.cssLoaded = 'yes';");
+    assert_eq!(settle(&w, "await import(blobURL); return globalThis.cssLoaded;"), r#""yes""#);
+}
+
+/// window.postMessage hands the page's listener the ports its transfer list names (`e.ports`), in either form
+/// (`(message, origin, transfer)`, `(message, { targetOrigin, transfer })`): an Electron preload gives its page the
+/// MessagePorts the main process sent so (VS Code's ipcMessagePort.acquire). Each port is itself, still entangled.
+#[test]
+fn window_post_message_hands_over_the_ports_it_transfers() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let r = settle(
+        &w,
+        "const a = new MessageChannel(), b = new MessageChannel(), got = [];
+         const both = new Promise((r) => window.addEventListener('message', (e) => {
+           got.push([e.data, e.ports.length, e.ports[0] === a.port2 || e.ports[0] === b.port2]);
+           if (got.length === 2) r();
+         }));
+         window.postMessage('first', '*', [a.port2]);
+         window.postMessage({ n: 2 }, { targetOrigin: '*', transfer: [b.port2] });
+         await both;
+         const plain = await new Promise((r) => { window.addEventListener('message', (e) => r(e.ports.length), { once: true }); window.postMessage('none', '*'); });
+         const echoed = await new Promise((r) => { a.port2.onmessage = (e) => r(e.data); a.port1.postMessage('through'); });
+         return [got, plain, echoed];",
+    );
+    // (The first listener hears the third message too: no ports.)
+    assert_eq!(r, r#"[[["first",1,true],[{"n":2},1,true],["none",0,false]],0,"through"]"#);
+}
+
 /// The audit's probes (2026-11-25): a page replaces built-ins after a library took getRandomValues and randomUUID
 /// (as the uuid package does); they still give the system's bytes, keep the quota, and a version 4 UUID.
 #[test]
