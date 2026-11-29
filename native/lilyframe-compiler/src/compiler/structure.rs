@@ -40,11 +40,22 @@ impl DomChanges {
             list.push((name.to_ascii_lowercase(), value.map(str::to_string)));
         }
     }
+
+    /// Notes a textarea's value set by a script, which the compiler reads as the textarea's text (no attribute holds
+    /// it): what is restyled is what `:empty` can reach from it, as for an attribute.
+    pub fn note_textarea_value(&mut self, element: ElementId) {
+        self.attributes.insert(element);
+        self.note_previous(element, TEXTAREA_VALUE, None);
+    }
 }
 
+/// What a textarea's value set by a script is noted as (`DomChanges::previous`): the compiler reads that value as the
+/// textarea's text, which no attribute holds.
+pub const TEXTAREA_VALUE: &str = "\0value";
+
 /// What an element's attribute changes can be matched by in a selector (kind 1 an id, 2 a class, 3 an attribute's
-/// name), when they are all of the kinds the invalidation knows; None otherwise (a field's `checked`, a `lang`, a `dir`,
-/// an `href`: pseudo-classes read them).
+/// name, 4 a pseudo-class), when they are all of the kinds the invalidation knows; None otherwise (a `lang`, a `dir`,
+/// an `href`: pseudo-classes read them; a list item's `value`, which numbers the items after it).
 fn changed_features(element: &crate::html::Element, previous: &[(String, Option<String>)]) -> Option<Vec<(u8, String)>> {
     let mut features = Vec::new();
     for (name, before) in previous {
@@ -58,6 +69,19 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             "id" => features.extend(before.as_deref().into_iter().chain(now).map(|i| (1, i.to_string()))),
             "style" | "role" | "title" | "tabindex" | "draggable" => {}
             n if n.starts_with("data-") || n.starts_with("aria-") => {}
+            // A field's value and checkedness, which the compiler reads from its attributes (`selector::matches`:
+            // `:checked` is an input's `checked`, an option's `selected`; the other pseudo-classes of a form control's
+            // value, `:placeholder-shown`, `:valid`…, are not known whatever it is): the element and what the rules
+            // naming them reach. Monaco sets its textarea's value at each key, which built every element after it, the
+            // whole editor, again (691 elements, some 80 ms a key).
+            "value" if element.tag == "input" => {}
+            "checked" if element.tag == "input" => features.push((4, "checked".to_string())),
+            "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
+            // A textarea's value is its text: what `:empty` says of it.
+            TEXTAREA_VALUE if element.tag == "textarea" => {
+                features.push((4, "empty".to_string()));
+                continue;
+            }
             _ => return None,
         }
         features.push((3, name.clone()));

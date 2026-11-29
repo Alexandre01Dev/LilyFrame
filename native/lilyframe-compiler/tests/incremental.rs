@@ -1428,3 +1428,81 @@ fn reordering_list_rows_keeps_parent_computed_values_for_subsequent_child_update
     page.restructure(&changes).expect("child update inside reordered row compiled in place");
     assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())), "after nested child update");
 }
+
+/// A textarea's value set by a script, as FrogLight's live DOM applies it (its text replaced, the change noted as the
+/// textarea's value: `DomChanges::note_textarea_value`).
+fn textarea_value(dom: &mut Dom, name: &str, value: &str) -> DomChanges {
+    let t = id(dom, name);
+    for c in std::mem::take(&mut dom[t].children) {
+        dom[c].parent = None;
+    }
+    let text = dom.create(Element { tag: "#text".into(), text: Some(value.into()), ..Default::default() });
+    dom.add(t, text);
+    let mut changes = DomChanges::default();
+    changes.note_textarea_value(t);
+    changes
+}
+
+/// A field's value or checkedness set by a script, noted as FrogLight's live DOM notes it (the attribute the compiler
+/// reads it from, with its value before; a textarea's as its text): the same records as the page compiled again, with
+/// the rules that name `[value]`, `:checked` and `:empty` before a combinator, and in `:has()`.
+#[test]
+fn a_fields_value_or_checkedness_compiles_as_the_page_compiled_again() {
+    let css = "<style>
+        input:checked + label { color: green }
+        .box :checked ~ b { text-decoration: underline }
+        input[value=on] ~ .v { font-weight: bold }
+        textarea:empty ~ .e { color: gray }
+        .card:has(input:checked) { background: pink }
+        .tbox:has(textarea:empty) .e2 { padding: 2px }
+        </style>";
+    let page = |body: &str| format!("{css}{body}");
+    // Checked and no longer: the label after it, the b after it in a .box, the .card above it.
+    same(&page("<div class=card><input type=checkbox id=c><label>l</label></div>"), |dom| noted(dom, "c", "checked", Some("")));
+    same(&page("<div class=card><input type=checkbox id=c checked><label>l</label></div>"), |dom| noted(dom, "c", "checked", None));
+    same(&page("<div class=box><input type=radio id=c><i>i</i><b>b</b></div>"), |dom| noted(dom, "c", "checked", Some("")));
+    // An input's value: `[value=on] ~ .v`.
+    same(&page("<div><input id=v value=off><span class=v>v</span></div>"), |dom| noted(dom, "v", "value", Some("on")));
+    same(&page("<div><input id=v value=on><span class=v>v</span></div>"), |dom| noted(dom, "v", "value", Some("off")));
+    // A textarea's value: empty no longer, empty again (`textarea:empty ~ .e`, `:has(textarea:empty)`).
+    same(&page("<div class=tbox><textarea id=t></textarea><span class=e>e</span><p><b class=e2>e2</b></p></div>"), |dom| {
+        textarea_value(dom, "t", "typed")
+    });
+    same(&page("<div class=tbox><textarea id=t>typed</textarea><span class=e>e</span><p><b class=e2>e2</b></p></div>"), |dom| {
+        textarea_value(dom, "t", "")
+    });
+    // An option selected: the select that shows it.
+    same(&page("<select id=s><option id=o1>one</option><option id=o2>two</option></select><p>p</p>"), |dom| {
+        let mut changes = noted(dom, "o1", "selected", None);
+        let more = noted(dom, "o2", "selected", Some(""));
+        changes.attributes.extend(more.attributes);
+        changes.previous.extend(more.previous);
+        changes
+    });
+}
+
+/// Monaco sets its textarea's value at each key: the textarea alone is restyled, not what comes after it (the whole
+/// editor, 691 elements, was built again at each key). Likewise an input's value and a checkbox's checkedness that no
+/// rule after them names.
+#[test]
+fn a_fields_value_restyles_the_field_not_what_comes_after_it() {
+    let after = "<div class=lines><p>one <b>two</b></p><p>three</p></div>".repeat(20);
+    let restyled = same_restyled(&format!("<section><textarea id=t>a</textarea>{after}</section>"), |dom| textarea_value(dom, "t", "ab"));
+    assert_eq!(restyled, 1, "the textarea alone");
+    let restyled = same_restyled(&format!("<section><input id=i value=a>{after}</section>"), |dom| noted(dom, "i", "value", Some("ab")));
+    assert_eq!(restyled, 1, "the input alone");
+    let restyled =
+        same_restyled(&format!("<section><input type=checkbox id=i>{after}</section>"), |dom| noted(dom, "i", "checked", Some("")));
+    assert_eq!(restyled, 1, "the checkbox alone");
+    // A list item's value numbers the items after it: not the item alone (here the change is refused in place, the
+    // page compiled again, as a counter shown after it moves).
+    let mut page = page_of("<ol><li id=l>a</li><li>b</li><li>c</li></ol>");
+    let changes = noted(&mut page.dom, "l", "value", Some("7"));
+    match page.restructure(&changes) {
+        Ok(r) => {
+            assert!(r.restyled >= 3, "{}: the item and those after it", r.restyled);
+            assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
+        }
+        Err(why) => assert!(why.contains("counter"), "{why}"),
+    }
+}

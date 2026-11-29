@@ -777,9 +777,19 @@ impl LiveSite {
             "prop" => {
                 let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
                 self.changes.attributes.insert(e);
-                // (A property the invalidation does not know: its subtree and next siblings are restyled.)
-                self.changes.note_previous(e, "\0prop", None);
                 let value = m.get("v");
+                // Noted as the attribute the compiler reads it from, with its value before (a textarea's value, its
+                // text): what a rule naming it can reach is restyled, no more (`[value]`, `:checked`, `:empty`). Monaco
+                // sets its textarea's value at each key.
+                match name {
+                    "value" | "checked" | "selected" if self.dom[e].tag != "textarea" => {
+                        let before = self.dom[e].attr(name).map(str::to_string);
+                        self.changes.note_previous(e, name, before.as_deref());
+                    }
+                    "value" => self.changes.note_textarea_value(e),
+                    // (A property the invalidation does not know: its subtree and next siblings are restyled.)
+                    _ => self.changes.note_previous(e, "\0prop", None),
+                }
                 match name {
                     "value" => {
                         let v = value.and_then(Json::str).unwrap_or("").to_string();
@@ -1252,6 +1262,41 @@ mod tests {
         let a_now = live.element(a).unwrap();
         assert_ne!(live.dom()[a_now].parent, Some(a_now));
         assert!(live.compile().is_ok());
+    }
+
+    /// A field's value or checkedness set by a script is noted as the attribute the compiler reads it from, with its
+    /// value before (a textarea's as its value: its text), so that the change restyles what a rule naming it reaches
+    /// and not the field's next siblings (Monaco sets its textarea's value at each key); a property the invalidation
+    /// does not know is noted as any attribute.
+    #[test]
+    fn a_fields_value_and_checkedness_are_noted_as_what_the_compiler_reads() {
+        let html = "<!doctype html><style>p:hover{color:red}</style><body><textarea id=t>old</textarea><input id=i value=a>\
+                    <input type=checkbox id=c><select><option id=o>x</option></select></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let id = |live: &LiveSite, name: &str| live.js_id(live.dom().find_by_id(DOCUMENT, name).unwrap()).unwrap();
+        let (t, i, c, o) = (id(&live, "t"), id(&live, "i"), id(&live, "c"), id(&live, "o"));
+        let records = [
+            format!(r#"{{"o":"prop","i":{t},"n":"value","v":"typed"}}"#),
+            format!(r#"{{"o":"prop","i":{i},"n":"value","v":"b"}}"#),
+            format!(r#"{{"o":"prop","i":{c},"n":"checked","v":true}}"#),
+            format!(r#"{{"o":"prop","i":{o},"n":"selected","v":true}}"#),
+            format!(r#"{{"o":"prop","i":{t},"n":"checked","v":true}}"#),
+        ];
+        for r in &records {
+            live.apply(&record_of(r));
+        }
+        let changes = live.take_changes();
+        let noted = |js: i32| changes.previous[&live.element(js).unwrap()].clone();
+        let textarea = vec![("\0value".to_string(), None), ("\0prop".to_string(), None)];
+        assert_eq!(noted(t), textarea, "a textarea's value, and a property no rule reads");
+        assert_eq!(noted(i), vec![("value".to_string(), Some("a".to_string()))]);
+        assert_eq!(noted(c), vec![("checked".to_string(), None)]);
+        assert_eq!(noted(o), vec![("selected".to_string(), None)]);
+        let dom = live.dom();
+        assert_eq!(dom[live.element(i).unwrap()].attr("value"), Some("b"));
+        assert!(dom[live.element(c).unwrap()].has_attr("checked"));
+        let text = dom[live.element(t).unwrap()].children[0];
+        assert_eq!(dom[text].text.as_deref(), Some("typed"));
     }
 
     #[test]

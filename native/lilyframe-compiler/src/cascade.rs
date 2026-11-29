@@ -199,11 +199,11 @@ pub struct Cascade {
     /// Per-element sorted stylesheet declarations and pseudo-element declarations for a given `MatchState`, reused when
     /// only an element's inline `style` attribute changes (e.g. `row.style.top = "264px"` during virtualized scrolling).
     matched_rules: HashMap<ElementId, (selector::MatchState, Rc<[Found]>, Rc<[(String, Cascaded)]>)>,
-    /// The rules naming each id, class and attribute (kinds 1, 2, 3 at 0, 1, 2) in a compound (`invalidation`); None
-    /// until first asked.
-    invalidation_index: Option<[HashMap<selector::Name, Vec<u32>>; 3]>,
+    /// The rules naming each id, class, attribute and pseudo-class (kinds 1, 2, 3, 4 at 0, 1, 2, 3) in a compound
+    /// (`invalidation`); None until first asked.
+    invalidation_index: Option<[HashMap<selector::Name, Vec<u32>>; 4]>,
     /// What a change of each reaches, found once asked.
-    invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 3],
+    invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 4],
     /// What a change of an element's children can restyle among its children and next siblings that stay
     /// (`positional_reach`); None until first asked.
     positional: Option<Rc<Positional>>,
@@ -543,10 +543,12 @@ fn content_hash(entry: &Entry) -> u64 {
     h.finish()
 }
 
-/// The ids, classes and attributes' names a compound names (`compiler::structure`'s kinds 1, 2 and 3), those of the
-/// selector lists inside its pseudo-classes included; `unbounded` when one of those lists has a combinator or counts
-/// siblings (what it names may then be anywhere around the element). Not what `:has()`'s list names: a change of it
-/// is seen from the elements `:has()` was asked of, above or before it (`Compilation::has_reach`), not around it.
+/// The ids, classes, attributes' names and pseudo-classes a compound names (`compiler::structure`'s kinds 1, 2, 3 and
+/// 4), those of the selector lists inside its pseudo-classes included; `unbounded` when one of those lists has a
+/// combinator or counts siblings (what it names may then be anywhere around the element). Not what `:has()`'s list
+/// names: a change of it is seen from the elements `:has()` was asked of, above or before it (`Compilation::has_reach`),
+/// not around it. (A pseudo-class is named for what a field's value or checkedness changes: `:checked`, a textarea's
+/// `:empty`; `Compilation::restructure`.)
 fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector::Name)>, unbounded: &mut bool) {
     for part in compound.parts.iter() {
         match part {
@@ -555,6 +557,7 @@ fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector:
             Simple::Attribute(a) => out.push((3, selector::intern(&a.name.to_ascii_lowercase()))),
             Simple::Pseudo(p) if p.name == "has" => {}
             Simple::Pseudo(p) => {
+                out.push((4, selector::intern(&p.name)));
                 if let Some(list) = &p.selectors {
                     for complex in &list.selectors {
                         if complex.compounds.len() > 1 || p.name.starts_with("nth-") {
@@ -1673,15 +1676,15 @@ impl Cascade {
         p
     }
 
-    /// What a change of these (kind 1 an id, 2 a class, 3 an attribute's name, as `compiler::structure` finds them) on an
-    /// element can restyle besides the element itself, as a browser's invalidation sets: for every rule naming one in a
+    /// What a change of these (kind 1 an id, 2 a class, 3 an attribute's name, 4 a pseudo-class whose match it may turn,
+    /// as `compiler::structure` finds them) on an element can restyle besides the element itself, as a browser's invalidation sets: for every rule naming one in a
     /// compound before a descendant or child combinator, the elements under it its subject may be (by its type, id or
     /// class; any of them when it names none); before a sibling combinator, the next siblings and what is under them.
     /// Named in a selector list inside a pseudo-class with a combinator or a sibling count (`:is(.a .b)`,
     /// `:nth-child(2 of .a)`), anything around it.
     pub fn invalidation(&mut self, features: &[(u8, String)]) -> Invalidation {
         if self.invalidation_index.is_none() {
-            let mut index: [HashMap<selector::Name, Vec<u32>>; 3] = Default::default();
+            let mut index: [HashMap<selector::Name, Vec<u32>>; 4] = Default::default();
             let mut found = Vec::new();
             for (i, entry) in self.entries.iter().enumerate() {
                 if entry.unknown.is_some() {
@@ -1811,7 +1814,7 @@ impl Cascade {
         out
     }
 
-    /// What a change of one id, class or attribute reaches, from the rules naming it.
+    /// What a change of one id, class, attribute or pseudo-class reaches, from the rules naming it.
     fn reach_of(&self, kind: u8, name: &str, rules: &[u32]) -> Invalidation {
         let mut out = Invalidation::default();
         let mut found = Vec::new();
