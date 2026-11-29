@@ -1435,6 +1435,12 @@ impl Document {
         self.scene_index.get(id).map(|&i| self.scene[i])
     }
 
+    /// A node's place in the committed scene, which is in tree order (refresh the scene first).
+    pub fn scene_position(&self, n: usize) -> Option<usize> {
+        let id = self.ids.get(n)?;
+        self.scene_index.get(id).copied()
+    }
+
     /// The glyphs of a TEXT command.
     pub fn glyphs_of(&self, c: &core::PaintCommand) -> &[core::PaintGlyph] {
         let start = c.first_glyph as usize;

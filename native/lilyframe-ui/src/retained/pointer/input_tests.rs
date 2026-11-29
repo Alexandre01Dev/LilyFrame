@@ -694,3 +694,30 @@ fn a_hit_test_whose_list_is_held_falls_back_to_the_walks() {
         assert_eq!(while_held, free, "contexts: {contexts}, held for writing");
     }
 }
+
+#[test]
+fn hit_testing_weighs_the_z_indices_of_positioned_siblings() {
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = flex::Display::Block;
+        style
+    };
+    let layer = |left: f64, width: f64, height: f64, z: i32| {
+        let mut style = sized(width, height);
+        style.layout.position = flex::Position::Absolute;
+        style.layout.inset.left = Length::Points(left);
+        style.layout.inset.top = Length::Points(0.0);
+        style.z_index = Some(z);
+        style
+    };
+    let (document, ids) = build(&[
+        insert(None, block(400.0, 400.0)),
+        insert(Some(0), layer(0.0, 200.0, 200.0, 3)),
+        insert(Some(0), layer(0.0, 300.0, 300.0, 1)),
+        insert(Some(0), layer(150.0, 100.0, 100.0, 3)),
+    ]);
+    let (high, low, same) = (ids[1], ids[2], ids[3]);
+    assert_eq!(document.hit_test(50.0, 50.0), Some(high));
+    assert_eq!(document.hit_test(160.0, 50.0), Some(same));
+    assert_eq!(document.hit_test(250.0, 250.0), Some(low));
+}

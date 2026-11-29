@@ -503,6 +503,22 @@ enum Layer {
     Context(usize),
 }
 
+/// The node painted over the others found so far at a point (`View::topmost`): its ancestors from the tree's root, each
+/// one's place among them, and for each the place of the nearest stacking context at or above it and the deepest
+/// positioned box between the two.
+#[derive(Default)]
+struct Topmost {
+    path: Vec<usize>,
+    index: HashMap<usize, usize>,
+    context: Vec<usize>,
+    positioned: Vec<Option<usize>>,
+}
+
+/// One level of a node's place in the paint order (`View::paint_level`): its phase (0 positioned with a negative
+/// z-index, 1 in flow, 2 positioned with z-index auto or 0, 3 with a positive one), z-index and place in tree order, and
+/// the level after it; None is less than any.
+type PaintLevel = (Option<(u8, i32, usize)>, Option<(u8, i32, usize)>);
+
 /// The paint order planned for a display list: the list's revision and the document's order revision it stands at, its
 /// commands' nodes and kinds (a list read again of the same shape keeps it), and the steps.
 struct Plan {
@@ -1012,9 +1028,27 @@ impl View {
             && let Some(n) = self.doc.hit_test(lx as f64, (ly + self.scroll_y) as f64)
             && n != self.page.root()
         {
+            let n = self.over_by_z_index(n, lx, ly).unwrap_or(n);
             return self.over_fixed_behind(Some(n), lx, ly);
         }
         self.deepest_at(lx, ly)
+    }
+
+    /// The node the scene has at a point of the window (not in a box fixed in it) when a z-index paints it over `n`, what
+    /// the core found there: the core weighs no z-index (the compiler leaves the core's at auto, the host keeping them
+    /// for its paint order, `paint_order`), so a box of a higher z-index earlier in the tree was not found over a later
+    /// one. Where no z-index decides, the core's answer stands (it follows rounded corners, the scene's boxes do not).
+    fn over_by_z_index(&self, n: usize, x: f32, y: f32) -> Option<usize> {
+        let fixed = self.fixed.as_ref();
+        let found = self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|m| !fixed.is_some_and(|f| f.contains(&m)))?;
+        if found == n {
+            return None;
+        }
+        let mut top = Topmost::default();
+        self.make_top(n, &mut top);
+        let (mine, theirs) = self.paint_levels(found, &top, &mut Vec::new())?;
+        let by_z_index = |level: PaintLevel| level.0.is_some_and(|(phase, _, _)| phase == 0 || phase == 3);
+        (mine > theirs && mine.0 != theirs.0 && (by_z_index(mine) || by_z_index(theirs))).then_some(found)
     }
 
     /// The fixed box `n` is in (the outermost fixed one around it) when that box has a negative z-index: it is painted
@@ -1653,20 +1687,113 @@ impl View {
     /// The topmost node at a point of the whole page, from the scene's boxes, inside every ancestor that clips.
     pub(crate) fn hit_test_page(&self, x: f32, y: f32, include: &dyn Fn(usize) -> bool) -> Option<usize> {
         let (x, y) = (x as f64, y as f64);
-        for item in self.doc.scene.iter().rev() {
+        let found = self.doc.scene.iter().rev().filter_map(|item| {
             if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
-                continue;
+                return None;
             }
-            let Some(n) = self.doc.node_of(item.id) else { continue };
-            if n == self.page.root() || !include(n) || self.page.nodes[n].no_pointer {
-                continue;
+            let n = self.doc.node_of(item.id)?;
+            (n != self.page.root() && include(n) && !self.page.nodes[n].no_pointer).then_some(n)
+        });
+        self.topmost(found, |n| !self.clipped_at(n, x, y))
+    }
+
+    /// Of the nodes found at a point, the one painted over the others, in the order `paint_order` paints (CSS 2 Appendix
+    /// E); of two it cannot tell apart, the first found.
+    ///
+    /// The scene is in tree order, which is not the paint order: walked from its last item, a box fixed in the window
+    /// with a lower z-index but later in the tree took the pointer from the one painted over it (VS Code's README
+    /// webview, placed again after the dialog asking to trust its publisher: the dialog's buttons clicked the README).
+    /// Each node found is compared with the topmost so far from where their ancestries meet (`paints_over`), and only one
+    /// painted over it is asked whether the point is open to it (`open`: no ancestor clips it out, a walk up the tree):
+    /// siblings cost a look each, the 10,000 leaves of `many_nodes_in_the_box_cost_one_look_each` too.
+    fn topmost(&self, found: impl Iterator<Item = usize>, open: impl Fn(usize) -> bool) -> Option<usize> {
+        let mut top = Topmost::default();
+        let mut below = Vec::new();
+        for n in found {
+            if (top.path.is_empty() || self.paints_over(n, &top, &mut below)) && open(n) {
+                self.make_top(n, &mut top);
             }
-            if self.clipped_at(n, x, y) {
-                continue;
-            }
-            return Some(n);
         }
-        None
+        top.path.last().copied()
+    }
+
+    fn make_top(&self, n: usize, top: &mut Topmost) {
+        top.path.clear();
+        top.index.clear();
+        top.context.clear();
+        top.positioned.clear();
+        let mut at = Some(n);
+        while let Some(p) = at {
+            top.path.push(p);
+            at = self.page.nodes[p].parent;
+        }
+        top.path.reverse();
+        for (i, &p) in top.path.iter().enumerate() {
+            top.index.insert(p, i);
+            // (The tree's root is the page's stacking context.)
+            let (real, positioned) = if i == 0 { (true, false) } else { self.stacking(p) };
+            if real {
+                top.context.push(i);
+                top.positioned.push(None);
+            } else {
+                top.context.push(top.context[i - 1]);
+                top.positioned.push(if positioned { Some(p) } else { top.positioned[i - 1] });
+            }
+        }
+    }
+
+    /// Whether `a` is painted over the topmost node so far. Where their ancestries meet (`c`), in the stacking context
+    /// at or above it, each is painted as the deepest positioned box below `c` whose context that is (its phase, its
+    /// z-index, its place in tree order), else as the positioned box of z-index auto it shares with the other above `c`,
+    /// else as in-flow content in tree order; the context itself (its background) is under all it holds.
+    fn paints_over(&self, a: usize, top: &Topmost, below: &mut Vec<usize>) -> bool {
+        self.paint_levels(a, top, below).is_some_and(|(mine, theirs)| mine > theirs)
+    }
+
+    /// How `a` and the topmost node so far are painted where their ancestries meet (`paints_over`); None for nodes of
+    /// two trees.
+    fn paint_levels(&self, a: usize, top: &Topmost, below: &mut Vec<usize>) -> Option<(PaintLevel, PaintLevel)> {
+        below.clear();
+        let mut at = a;
+        let met = loop {
+            if let Some(&i) = top.index.get(&at) {
+                break i;
+            }
+            below.push(at);
+            at = self.page.nodes[at].parent?;
+        };
+        below.reverse();
+        let context = top.context[met] == met;
+        let shared = top.positioned[met];
+        let theirs = &top.path[met + 1..];
+        Some((self.paint_level(a, below, context, shared), self.paint_level(top.path[top.path.len() - 1], theirs, context, shared)))
+    }
+
+    /// How `x` is painted in the context where its ancestry meets another's (`paints_over`), from its ancestors below the
+    /// meeting point (`below`, the outermost first): the entry deciding there and, when the shared positioned box stands
+    /// for both, the one after it; None where its key ends (the context's own background, a box itself).
+    fn paint_level(&self, x: usize, below: &[usize], context: bool, shared: Option<usize>) -> PaintLevel {
+        let order = |m: usize| self.doc.scene_position(m).unwrap_or(0);
+        let mut entry = None;
+        for &p in below {
+            let (real, positioned) = self.stacking(p);
+            if positioned {
+                entry = Some(p);
+                // (The boxes inside a stacking context are in its own.)
+                if real {
+                    break;
+                }
+            }
+        }
+        if let Some(p) = entry {
+            let z = self.page.nodes[p].z_index.unwrap_or(0);
+            return (Some((if z < 0 { 0 } else if z == 0 { 2 } else { 3 }, z, order(p))), None);
+        }
+        match shared {
+            Some(s) => (Some((2, 0, order(s))), (x != s).then(|| (1, 0, order(x)))),
+            None if context && below.is_empty() => (None, None),
+            None => (Some((1, 0, order(x))), None),
+        }
     }
 
     fn clipped_at(&self, n: usize, x: f64, y: f64) -> bool {
@@ -1701,14 +1828,15 @@ impl View {
     fn fixed_at(&self, x: f32, y: f32) -> Option<usize> {
         let fixed = self.fixed.as_ref().filter(|f| !f.is_empty())?;
         let (x, y) = (x as f64, y as f64);
-        for item in self.doc.scene.iter().rev() {
+        let found = self.doc.scene.iter().rev().filter_map(|item| {
             if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
-                continue;
+                return None;
             }
-            let Some(n) = self.doc.node_of(item.id) else { continue };
-            if !fixed.contains(&n) || self.page.nodes[n].no_pointer {
-                continue;
-            }
+            let n = self.doc.node_of(item.id)?;
+            (fixed.contains(&n) && !self.page.nodes[n].no_pointer).then_some(n)
+        });
+        // The topmost of them as painted (`topmost`), the scene being in tree order.
+        self.topmost(found, |n| {
             // Its fixed box: the outermost fixed one around it.
             let mut root = n;
             let mut at = self.page.nodes[n].parent;
@@ -1718,15 +1846,8 @@ impl View {
                 }
                 at = self.page.nodes[p].parent;
             }
-            if !self.page.nodes[root].fixed || self.transformed_ancestor(root) {
-                continue;
-            }
-            if self.clipped_below(n, Some(root), x, y) {
-                continue;
-            }
-            return Some(n);
-        }
-        None
+            self.page.nodes[root].fixed && !self.transformed_ancestor(root) && !self.clipped_below(n, Some(root), x, y)
+        })
     }
 
     fn transformed_ancestor(&self, n: usize) -> bool {

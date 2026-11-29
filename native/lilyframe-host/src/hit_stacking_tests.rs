@@ -2,7 +2,7 @@
 //! order (`PaintLayer::HitTestLayer`, paint_layer.cc): the box under its stacking context's content, over what is
 //! outside that context and over the context's own background; `node_at` (a script's pointer events), `deepest_at`
 //! (hover, the iframe a pointer goes to) and `hit_at` (the cursor) alike; and its cost. The cases are the audit's of
-//! 7bcff26 (26/11, H1 to H9 and the cost). Needs Windows' fonts.
+//! 7bcff26 (26/11, H1 to H9 and the cost). Most need Arial (Windows' or macOS's); those without text run anywhere.
 
 use crate::draw::{DrawList, Rect};
 use crate::scrollbar::Textures;
@@ -41,7 +41,7 @@ impl Host for FakeHost {
 }
 
 fn fonts() -> bool {
-    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists()
+    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() || std::path::Path::new("/System/Library/Fonts/Supplemental/Arial.ttf").exists()
 }
 
 /// The page with `body`, a fixed box `#block` as large as the window with z-index -1, in a 400 by 300 window, one frame
@@ -235,4 +235,68 @@ fn many_nodes_in_the_box_cost_one_look_each() {
     let each = start.elapsed().as_secs_f64() * 1000.0 / 15.0;
     eprintln!("cost: depth {depth}, leaves {leaves}: {each:.2} ms a hit test");
     assert!(each < 8.0, "{each:.2} ms a hit test");
+}
+
+/// What `node_at` and `deepest_at` (a script's pointer events, the iframe a pointer goes to) find at a point.
+#[track_caller]
+fn both(view: &View, x: f32, y: f32, expected: &str) {
+    let got = [name_of(view, view.node_at(x, y)), name_of(view, view.deepest_at(x, y))];
+    assert_eq!(got, [expected, expected], "node_at, deepest_at at ({x}, {y})");
+}
+
+// The cases below hold no text: they need no font and run everywhere.
+
+#[test]
+fn a_fixed_box_of_a_higher_z_index_earlier_in_the_tree_takes_the_pointer() {
+    // VS Code's: the dialog asking to trust an extension's publisher (fixed, z-index 2575, its block as large as the
+    // window) and, after it in the tree, the README's webview overlay (fixed, z-index 2, letting the pointer through
+    // but over its content): the dialog is painted over the webview, its button and its block take the pointer.
+    let o = open(
+        "trust",
+        "<div id=workbench style='position:relative;z-index:1;width:400px;height:300px'>\
+         <div id=dialog style='position:fixed;left:0;top:0;width:100%;height:100%;z-index:2575'>\
+         <a href=#x id=cancel style='position:absolute;left:100px;top:100px;width:80px;height:30px;background:#06c'></a></div>\
+         <div id=overlay style='position:fixed;left:0;top:0;width:300px;height:200px;z-index:2;pointer-events:none'>\
+         <a href=#x id=webview style='position:absolute;left:50px;top:50px;width:200px;height:120px;z-index:2;pointer-events:auto;background:#357'></a></div></div>",
+    );
+    all(&o.view, 110.0, 110.0, "cancel");
+    both(&o.view, 60.0, 60.0, "dialog");
+    both(&o.view, 350.0, 250.0, "dialog");
+}
+
+#[test]
+fn boxes_are_found_in_the_order_they_are_painted_not_in_tree_order() {
+    // A positioned box over an in-flow box after it in the tree.
+    let o = open(
+        "positioned",
+        "<a href=#x id=over style='position:absolute;left:0;top:0;width:200px;height:100px;background:red'></a><a href=#x id=flow style='height:100px;background:green'></a>",
+    );
+    all(&o.view, 50.0, 50.0, "over");
+    // Of two positioned boxes, the higher z-index, earlier in the tree; of the same, the later.
+    let o = open(
+        "z",
+        "<a href=#x id=high style='position:absolute;z-index:3;left:0;top:0;width:200px;height:200px;background:red'></a>\
+         <a href=#x id=low style='position:absolute;z-index:1;left:0;top:0;width:300px;height:300px;background:green'></a>\
+         <a href=#x id=same style='position:absolute;z-index:3;left:150px;top:0;width:100px;height:100px;background:blue'></a>",
+    );
+    all(&o.view, 50.0, 50.0, "high");
+    all(&o.view, 160.0, 50.0, "same");
+    all(&o.view, 250.0, 250.0, "low");
+    // A box of negative z-index is under the in-flow content of its context, its parent included.
+    let o = open(
+        "negative",
+        "<div id=parent style='height:200px;background:#eee'><a href=#x id=under style='position:absolute;z-index:-1;left:0;top:0;width:300px;height:300px;background:red'></a></div>",
+    );
+    both(&o.view, 50.0, 50.0, "parent");
+    both(&o.view, 50.0, 250.0, "under");
+    // A z-index inside a context is weighed within that context only: the later context of z-index 2 is over all of
+    // the earlier one of z-index 1, whatever the z-indices inside it.
+    let o = open(
+        "contexts",
+        "<div id=first style='position:absolute;z-index:1;left:0;top:0;width:300px;height:300px'><a href=#x id=deep style='position:absolute;z-index:999;left:0;top:0;width:200px;height:200px;background:red'></a></div>\
+         <div id=second style='position:absolute;z-index:2;left:100px;top:100px;width:200px;height:200px;background:green'><a href=#x id=inside style='display:block;width:50px;height:50px;background:blue'></a></div>",
+    );
+    all(&o.view, 50.0, 50.0, "deep");
+    all(&o.view, 120.0, 120.0, "inside");
+    both(&o.view, 180.0, 180.0, "second");
 }
