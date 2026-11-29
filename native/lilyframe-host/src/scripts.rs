@@ -1147,7 +1147,8 @@ impl Scripts {
                 let answer = self.run_dialog(id, &dialog);
                 self.call(world, view, "__lily_dialog", &answer);
             }
-            let clicks = crate::desktop::take_clicks();
+            // (An Electron app's window: its menu bar is its main process's, which gets the items chosen instead.)
+            let clicks = if crate::electron::active() { Vec::new() } else { crate::desktop::take_clicks() };
             if !clicks.is_empty() {
                 self.data.borrow_mut().activate();
                 let ids: Vec<String> = clicks.iter().map(|c| json::quote(c)).collect();
@@ -1223,7 +1224,7 @@ impl Scripts {
         crate::pty::pending()
             || crate::plugins::pending()
             || worker_news() != self.seen_news.get()
-            || (!self.data.borrow().frame && (crate::desktop::clicks_pending() || !self.data.borrow().dialogs.is_empty()))
+            || (!self.data.borrow().frame && ((crate::desktop::clicks_pending() && !crate::electron::active()) || !self.data.borrow().dialogs.is_empty()))
     }
 
     /// The window resized while the user drags its border (the system's resize loop, where the host's own loop does not

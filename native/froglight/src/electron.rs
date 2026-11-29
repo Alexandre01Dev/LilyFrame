@@ -452,7 +452,19 @@ impl ElectronWindow {
         let id = cmd.get("id").and_then(Json::num).unwrap_or(0.0) as u64;
         let options = cmd.get("options").map(json_text).unwrap_or_else(|| "{}".into());
         let kind = cmd.get("kind").and_then(Json::str).unwrap_or("open");
-        let paths: Option<Vec<std::path::PathBuf>> = if !lilyframe_host::desktop::dialogs_available() {
+        // For tests only (lily-electron's): LILY_ELECTRON_TEST_DIALOG is the answer (paths separated as PATH's are,
+        // `cancel` or nothing for a cancelled dialog), given without showing the system's panel.
+        let test = std::env::var_os("LILY_ELECTRON_TEST_DIALOG").map(|v| {
+            if v.is_empty() || v == "cancel" {
+                Vec::new()
+            } else {
+                let all: Vec<std::path::PathBuf> = std::env::split_paths(&v).collect();
+                if kind == "save" { all.into_iter().take(1).collect() } else { all }
+            }
+        });
+        let paths: Option<Vec<std::path::PathBuf>> = if test.is_some() {
+            test
+        } else if !lilyframe_host::desktop::dialogs_available() {
             None
         } else if kind == "save" {
             lilyframe_host::desktop::SaveOptions::parse(&options)
