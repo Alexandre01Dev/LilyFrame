@@ -102,6 +102,22 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   never magnifies the page (the page still hears the pinch), `--wheel-zoom off` leaves Ctrl and the wheel to the page,
   as an Electron window does (VsCompiled passes both, as desktop VS Code).
 - **Drawing and memory**: `--redraw needed|always` (needed by default), `--trim on|off`.
+  - **The picture on screen is not drawn again.** A frame laid out as the picture already on screen is not drawn or
+    presented, whatever asked for it: the half-second heartbeat, a page's timer that changed nothing, the frames that
+    settle a change. The picture is the draw list's items and what they point into: the clips they are cut to (a clip
+    pushed for an element that drew nothing is no part of it), the matrices, the shapes and the filters, and the
+    framebuffer's size and scale.
+  - **VS Code at rest** presented four frames a second before this: its caret's blink, twice a second, and after each
+    blink a frame whose only change was an unused clip. It now presents the blinks only.
+  - **Spare drawables.** On Metal each present takes a drawable, 18.7 MB at 2880x1704. A frame presented soon after
+    another (VS Code presents two 10 to 30 ms apart every five seconds) can find the last one not on screen yet, and
+    the layer's pool grows to three. The engine gives the spares back only after seconds without a frame, which a
+    blinking caret never leaves. So once frames have been at least 100 ms apart for three seconds, FrogLight asks for
+    the engine's at-rest release (`engine_trim_working_set`) once, between two frames. VS Code's window at rest keeps
+    two drawables (37 MB of IOSurface) instead of three (56 MB). An engine whose `engine_trim_working_set` does not
+    run its at-rest listener only gives its allocator's free pages back then.
+  - `--capture`, `--shot`, `--capture-steps`, `--bench`, `--self-test` and `--redraw always` still draw every frame.
+    `--exit-after` says how many frames were presented and how many were not drawn again.
 - **Hidden captures**: `--capture shot.bmp [--frames n]` draws off screen in a hidden window and waits for scroll
   animations to finish before reading the picture; `--memory` prints the working set and private bytes before the
   trim, right after it, and three frames later.
@@ -129,7 +145,11 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   loop in a hidden window, for memory at rest); `--self-test` (Win32 messages posted to the hidden window — the
   pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked);
   `FROGLIGHT_TRACE_MENU=1` prints the macOS menu bar as AppKit holds it (titles, keys, hidden and alternate items)
-  each time it changes, read every 500 ms.
+  each time it changes, read every 500 ms. `FROGLIGHT_TRACE_FRAMES=1` prints each frame something asked for, those
+  not drawn again, and when the spare drawables are given back. `FROGLIGHT_TRACE_CHANGES=1` prints what each frame
+  presented changed in the last one's draw list: how many items differ, the first three as they were and are, and the
+  tables that differ (for the clips: how many there were and are, the first that differs, and whether an item is cut
+  to it). That is how the caret's extra frame was found.
 - **The start-up snapshot** (`snapshot.rs`): a page with scripts (VS Code: 2.6 s of script before its first frame) is
   shown at once as it last was, its DOM compiled into a picture-only bundle once it settled and when the window
   closed, one per site, page (with its query: each folder VS Code opens has its own, a new one none) and window size,
