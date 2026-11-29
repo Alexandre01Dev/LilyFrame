@@ -129,9 +129,22 @@ function missing(root = PACKAGE, rid = platform()) {
   return `this unbound_electron package has no build for ${rid} (${builds.length ? `only ${builds.join(', ')}` : 'none'}); UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE and FROG_JSBRIDGE can name one`;
 }
 
-/** Extra FrogLight arguments for every window (UNBOUND_ELECTRON_FROGLIGHT_ARGS, split on spaces): `--hidden`, `--stats`. */
-function extraArgs() {
-  return (process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS || '').split(' ').filter(Boolean);
+/**
+ * Extra FrogLight arguments for every window (UNBOUND_ELECTRON_FROGLIGHT_ARGS): split on spaces (`--hidden --stats`), or a
+ * JSON array of strings when it starts with `[`, for an argument with a space in it (`["--type-text", "echo hi"]`).
+ */
+function extraArgs(value = process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS || '') {
+  if (value.trimStart().startsWith('[')) {
+    let list;
+    try {
+      list = JSON.parse(value);
+    } catch (e) {
+      throw new Error(`UNBOUND_ELECTRON_FROGLIGHT_ARGS: not a JSON array of strings (${e.message})`);
+    }
+    if (!Array.isArray(list) || !list.every((a) => typeof a === 'string')) throw new Error('UNBOUND_ELECTRON_FROGLIGHT_ARGS: not a JSON array of strings');
+    return list;
+  }
+  return value.split(' ').filter(Boolean);
 }
 
 /**
@@ -179,4 +192,4 @@ function spawnWindow({ site, page, endpoint, token, id, width, height, args = []
   return child;
 }
 
-module.exports = { froglightPath, enginePath, bridgePath, spawnWindow, platform, filesFor, packageNatives, missing, FILES, REPO, PACKAGE };
+module.exports = { froglightPath, enginePath, bridgePath, spawnWindow, extraArgs, platform, filesFor, packageNatives, missing, FILES, REPO, PACKAGE };

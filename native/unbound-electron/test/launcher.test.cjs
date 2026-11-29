@@ -173,3 +173,12 @@ test("Windows's launcher: the same choice, in cmd, with Windows line endings", (
   assert.match(text, /registerHooks/);
   assert.match(text, /"%NODE%" "%HERE%unbound-electron\.js" %\*/);
 });
+
+test('UNBOUND_ELECTRON_FROGLIGHT_ARGS: split on spaces, or a JSON array for arguments with spaces in them', () => {
+  const { extraArgs } = require('../lib/froglight.cjs');
+  assert.deepEqual(extraArgs(''), []);
+  assert.deepEqual(extraArgs('--hidden  --stats'), ['--hidden', '--stats']);
+  assert.deepEqual(extraArgs(' ["--type-text", "echo hi", "--key", "enter"]'), ['--type-text', 'echo hi', '--key', 'enter']);
+  assert.throws(() => extraArgs('[--hidden'), /not a JSON array of strings/);
+  assert.throws(() => extraArgs('["--wait", 5]'), /not a JSON array of strings/);
+});
