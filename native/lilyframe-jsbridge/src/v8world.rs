@@ -518,13 +518,38 @@ fn utf8<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> v8::Local<'s, v8::Stri
 /// two (VsCompiled's workbench: 59 MB -> 29.5 MB); as it is otherwise, or with LFJS_ESCAPE_SOURCES=0. With the Latin-1
 /// bytes when it was escaped: the code cache is keyed by the text compiled (a bridge that does not escape, sharing the
 /// cache's folder, then has files of its own instead of having each other's refused by V8).
+///
+/// A big one (code_cache::MIN_MAPPED), Latin-1 so or ASCII already, is not copied into the heap at all on Unix: V8 reads
+/// it from its file in the code cache's folder, mapped (code_cache::mapped_source), pages the system does not count in
+/// the process's footprint.
 fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
     static ESCAPE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ESCAPE.get_or_init(|| std::env::var("LFJS_ESCAPE_SOURCES").map_or(true, |v| v != "0"))
-        && let Some(latin1) = crate::latin1::escaped(text)
-        && let Some(s) = v8::String::new_from_one_byte(scope, &latin1, v8::NewStringType::Normal)
+    let latin1 = if *ESCAPE.get_or_init(|| std::env::var("LFJS_ESCAPE_SOURCES").map_or(true, |v| v != "0")) {
+        crate::latin1::escaped(text)
+    } else {
+        None
+    };
+    #[cfg(unix)]
     {
-        return (s, Some(latin1));
+        let one_byte = match &latin1 {
+            Some(l) => Some(l.as_slice()),
+            None => (text.len() >= crate::code_cache::MIN_MAPPED && text.is_ascii()).then_some(text),
+        };
+        if let Some(bytes) = one_byte
+            && let Some(m) = crate::code_cache::mapped_source(engine_tag(), bytes)
+        {
+            // SAFETY: `m` is a mapping of `m.length` Latin-1 bytes that stays until V8 calls `unmap` on it, once.
+            match unsafe { v8::String::new_external_onebyte_raw(scope, m.address.cast(), m.length, crate::code_cache::unmap) } {
+                Some(s) => return (s, latin1),
+                // SAFETY: the mapping, which V8 did not take.
+                None => unsafe { crate::code_cache::unmap(m.address.cast(), m.length) },
+            }
+        }
+    }
+    if let Some(l) = &latin1
+        && let Some(s) = v8::String::new_from_one_byte(scope, l, v8::NewStringType::Normal)
+    {
+        return (s, latin1);
     }
     (utf8(scope, text), None)
 }
@@ -802,7 +827,7 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
         let k = utf8(scope, b"__lily_realm_secure");
         let secure = v8::Boolean::new(scope, secure);
         g.set(scope, k.into(), secure.into());
-        let source = utf8(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
+        let (source, _) = source_text(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
         if evaluate(scope, source, "lily-dom.js", false).is_none() {
             return; // its exception goes on to the caller
         }

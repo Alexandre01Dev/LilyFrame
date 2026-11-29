@@ -554,6 +554,44 @@ fn an_escaped_source_shows_its_escapes_and_runs_from_the_code_cache() {
     let _ = std::fs::remove_file(&written[0]);
 }
 
+/// A big source, ASCII or escaped to Latin-1, is read by V8 from its file in the code cache's folder, mapped, rather than
+/// from a copy in the heap (code_cache::mapped_source): the file holds its text, a function's text comes from it, and a
+/// file damaged since (the same length, other bytes) is never used but written again.
+#[cfg(all(unix, feature = "v8"))]
+#[test]
+fn a_big_source_is_read_from_its_mapped_file() {
+    for arrow in ["'→'", "'-'"] {
+        let mut source = String::from("var words = [\n");
+        for i in 0..30000 {
+            source.push_str(&format!("'word{i}',\n"));
+        }
+        source.push_str(&format!("];\nfunction late() {{ return words.length + ':' + words[12345]; }}\nlate() + '|' + {arrow}.length"));
+        assert!(source.len() >= crate::code_cache::MIN_MAPPED);
+        let text = crate::latin1::escaped(source.as_bytes()).unwrap_or_else(|| source.as_bytes().to_vec());
+        let file = test_code_cache().join(format!("latin1-{:016x}-{}-t.bin", crate::code_cache::fnv1a(&text), text.len()));
+        let _ = std::fs::remove_file(&file);
+        let late = "function late() { return words.length + ':' + words[12345]; }";
+        let w = World::new();
+        assert_eq!(w.eval(&source), "30000:word12345|1", "{arrow}");
+        assert_eq!(std::fs::read(&file).ok().as_deref(), Some(text.as_slice()), "{arrow}: the source's file");
+        assert_eq!(w.eval("late.toString()"), late, "{arrow}");
+        drop(w);
+        // Damaged since: the function's text in the file changed, its length kept.
+        let damaged = String::from_utf8_lossy(&text).replace("words[12345]", "words[54321]").into_bytes();
+        assert_eq!(damaged.len(), text.len());
+        std::fs::write(&file, &damaged).unwrap();
+        let w = World::new();
+        assert_eq!(w.eval(&source), "30000:word12345|1", "{arrow}");
+        assert_eq!(w.eval("late.toString()"), late, "{arrow}: the damaged file was used");
+        drop(w);
+        assert_eq!(std::fs::read(&file).ok().as_deref(), Some(text.as_slice()), "{arrow}: the file was not written again");
+        let _ = std::fs::remove_file(&file);
+        for f in cache_files_of(std::str::from_utf8(&text).unwrap(), false) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
 /// The cache files of a source in the tests' cache folder (its FNV, length and kind in their names).
 fn cache_files_of(source: &str, module: bool) -> Vec<std::path::PathBuf> {
     let suffix = format!("-{:016x}-{}-{}.bin", crate::code_cache::fnv1a(source.as_bytes()), source.len(), if module { 'm' } else { 's' });

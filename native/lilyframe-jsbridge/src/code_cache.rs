@@ -518,6 +518,95 @@ pub fn load(path: &Path, engine: &str, module: bool, source: &SourceId) -> Optio
     }
 }
 
+// ---- Sources mapped (V8's, on Unix). ----
+
+/// The smallest source worth mapping rather than copying into V8's heap.
+pub const MIN_MAPPED: usize = 256 * 1024;
+
+/// A big source's Latin-1 text mapped read-only from its file in the cache's folder (`latin1-<FNV-1a>-<length>-t.bin`),
+/// the file written first when it is not there yet: V8 then reads the text from pages the system can drop and read back
+/// from the file, which macOS's phys_footprint does not count, instead of from a copy in its heap, which it does
+/// (VsCompiled's workbench bundle: 29.5 MB for as long as the page lives). The mapping is compared with the text byte for
+/// byte before it is used, and the files are only ever replaced whole (renamed over), so one already mapped keeps the
+/// text it had. None (the caller copies the text into the heap, as before) when the cache is off or its folder is not
+/// the user's own, the text is smaller than `MIN_MAPPED`, LFJS_MAP_SOURCES=0, or the file could not be written or mapped.
+/// The files count in the folder's quota as the cache's own do (a use marks one used).
+#[cfg(all(unix, feature = "v8"))]
+pub fn mapped_source(engine: &str, text: &[u8]) -> Option<Mapped> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if text.len() < MIN_MAPPED || !*ON.get_or_init(|| std::env::var("LFJS_MAP_SOURCES").map_or(true, |v| v != "0")) {
+        return None;
+    }
+    let dir = dir()?;
+    if !crate::private_dir::claim(&dir) {
+        return None;
+    }
+    let name = format!("latin1-{:016x}-{}-t.bin", fnv1a(text), text.len());
+    let path = dir.join(&name);
+    if let Some(m) = Mapped::of(&path, text) {
+        mark_used(&path);
+        trace("source mapped", &path, text.len());
+        return Some(m);
+    }
+    let temporary = dir.join(crate::private_dir::temporary_name(&name));
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary).and_then(|mut f| {
+        use std::io::Write;
+        f.write_all(text)
+    });
+    if written.is_err() || std::fs::rename(&temporary, &path).is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        return None;
+    }
+    trace("source written", &path, text.len());
+    housekeep(&dir, engine);
+    Mapped::of(&path, text)
+}
+
+/// A read-only mapping of a whole file, unmapped by `unmap` (V8's destructor of the external string it holds).
+#[cfg(all(unix, feature = "v8"))]
+pub struct Mapped {
+    pub address: *mut u8,
+    pub length: usize,
+}
+
+#[cfg(all(unix, feature = "v8"))]
+impl Mapped {
+    /// The file mapped when it is a plain file of this user's holding exactly `text`.
+    fn of(path: &Path, text: &[u8]) -> Option<Mapped> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::unix::io::AsRawFd;
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path).ok()?;
+        let m = file.metadata().ok()?;
+        // SAFETY: geteuid has no preconditions.
+        if !m.is_file() || m.len() != text.len() as u64 || m.uid() != unsafe { libc::geteuid() } {
+            return None;
+        }
+        // SAFETY: a read-only private mapping of an open file's first `text.len()` bytes, which it has.
+        let address = unsafe { libc::mmap(std::ptr::null_mut(), text.len(), libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0) };
+        if address == libc::MAP_FAILED {
+            return None;
+        }
+        let mapped = Mapped { address: address.cast(), length: text.len() };
+        // SAFETY: the mapping is `text.len()` readable bytes.
+        if unsafe { std::slice::from_raw_parts(mapped.address, mapped.length) } != text {
+            // SAFETY: the mapping just made.
+            unsafe { unmap(mapped.address.cast(), mapped.length) };
+            return None;
+        }
+        Some(mapped)
+    }
+}
+
+/// Unmaps a `Mapped` (an `extern "C"` function: V8 calls it as the external string's destructor).
+///
+/// # Safety
+/// `address` and `length` must be a `Mapped`'s, unmapped once.
+#[cfg(all(unix, feature = "v8"))]
+pub unsafe extern "C" fn unmap(address: *mut std::os::raw::c_char, length: usize) {
+    // SAFETY: a mapping of `length` bytes at `address`, per the caller.
+    unsafe { libc::munmap(address.cast(), length) };
+}
+
 // ---- Bounds. ----
 
 #[cfg(test)]
