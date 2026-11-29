@@ -76,20 +76,30 @@
   };
 
   // An iframe's page in a world of the host's (`__lily_load`'s `frame`): its parent is the page around the iframe, in
-  // another world, which it reaches only by posting to it (`frame.up`, as JSON), as a page of another origin would.
+  // another world, which it reaches only by posting to it (`frame.up`: the target origin, the message with its ports,
+  // 0865-workers.js's frameMessage), as a page of another origin would; the host gives it to the page around only when
+  // that page's origin is the target's.
   let frameWorld = false;
   const frameParent = {
-    postMessage(message, targetOrigin) {
-      void targetOrigin;
-      let json;
-      try { json = JSON.stringify(structuredCloneValue(message)); } catch { return; }
-      if (json !== undefined) hostCall('frame.up', json);
+    postMessage(message, targetOrigin, transfer) {
+      const target = postTarget(targetOrigin, transfer);
+      const m = frameMessage(message, target.transfer);
+      let answer;
+      try { answer = hostCall('frame.up', target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }
+      m.carried(answer);
     },
     focus() {}, blur() {}, close() {},
     closed: false, length: 0, opener: null, frameElement: null,
   };
   for (const k of ['window', 'self', 'parent', 'top', 'frames']) Object.defineProperty(frameParent, k, { get: () => frameParent, enumerable: true });
   Object.freeze(frameParent);
+  // A message of another world's (the page around this iframe's, or an iframe's page's) as this window's message
+  // event, from `source`, with its ports; a messageerror when it cannot be read.
+  function fireFrameMessage(origin, text, source) {
+    const m = frameReceive(text);
+    if (!m) { fireEvent(G, new MessageEvent('messageerror', { data: null, origin, source })); return; }
+    fireEvent(G, new MessageEvent('message', { data: m.data, origin, source, ports: m.ports }));
+  }
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
     document: documentObject, location, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
@@ -1652,24 +1662,24 @@
     __lily_plugin(text) { deliverPlugin(text); return ''; },
     __lily_dialog(text) { deliverDialog(text); return ''; },
     __lily_menu(text) { deliverMenu(text); return ''; },
-    // A message from the page around this world's iframe (its `contentWindow.postMessage`, through the host).
+    // A message from the page around this world's iframe (its `contentWindow.postMessage`, through the host): the
+    // origin of the page that sent it (the host's word, never the message's), then the message (frameMessage's text).
     __lily_message(text) {
       if (!frameWorld) return '';
-      let data;
-      try { data = JSON.parse(text); } catch { return ''; }
-      fireEvent(G, new MessageEvent('message', { data, origin: 'null', source: frameParent }));
+      const nl = S.apply(S.indexOf, text, ['\n']);
+      if (nl < 0) return '';
+      fireFrameMessage(S.apply(S.slice, text, [0, nl]), S.apply(S.slice, text, [nl + 1]), frameParent);
       return '';
     },
     // A message one of this page's iframes posted (`parent.postMessage` in its world): the iframe element's host id,
-    // then the message as JSON; its source is the iframe's contentWindow.
+    // the origin of its page (the host's word), then the message; its source is the iframe's contentWindow.
     __lily_frame_message(text) {
-      const nl = text.indexOf('\n');
-      if (nl < 0) return '';
-      const element = N.byHostId(+text.slice(0, nl));
-      let data;
-      try { data = JSON.parse(text.slice(nl + 1)); } catch { return ''; }
+      const nl = S.apply(S.indexOf, text, ['\n']);
+      const nl2 = nl < 0 ? -1 : S.apply(S.indexOf, text, ['\n', nl + 1]);
+      if (nl2 < 0) return '';
+      const element = N.byHostId(+S.apply(S.slice, text, [0, nl]));
       const source = element ? frames.get(element)?.window ?? null : null;
-      fireEvent(G, new MessageEvent('message', { data, origin: 'null', source }));
+      fireFrameMessage(S.apply(S.slice, text, [nl + 1, nl2]), S.apply(S.slice, text, [nl2 + 1]), source);
       return '';
     },
     __lily_mutations() {

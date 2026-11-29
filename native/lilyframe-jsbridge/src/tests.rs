@@ -112,6 +112,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None
         }
         "fs.available" => Some("1".to_string()),
+        // (Taken, as lilyframe-host takes them: frames.rs carries them to the other world; dropped, as it drops one
+        // whose target origin is not the other window's.)
+        "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
+        "frame.post" | "frame.up" => Some("1".to_string()),
         "css.supports" => state.supports_answer.map(str::to_owned),
         "desktop.available" => state.desktop.map(str::to_owned),
         "dialog.open" | "dialog.save" | "shell.reveal" => Some("1".to_string()),
@@ -241,6 +245,20 @@ impl World {
         assert!(!js.is_null(), "the DOM did not start");
         unsafe { lfjs_set_budget(js, 2000) };
         World { js, host: state }
+    }
+
+    /// A world made in the ports' hub of another (`lfjs_new_in_port_hub`: an iframe's page's, in its page's); None when
+    /// the bridge refuses it.
+    fn in_port_hub(hub: u64) -> Option<World> {
+        test_code_cache();
+        let mut state = Box::new(HostState::default());
+        let user = (&mut *state) as *mut HostState as *mut c_void;
+        let js = unsafe { lfjs_new_in_port_hub(Some(host), user, 64 << 20, 1 << 20, LFJS_DOM, hub) };
+        if js.is_null() {
+            return None;
+        }
+        unsafe { lfjs_set_budget(js, 2000) };
+        Some(World { js, host: state })
     }
 
     /// A world whose host declared these capabilities (caps.rs) before the page loads.
@@ -2495,6 +2513,26 @@ fn the_workers_a_worker_makes_count_in_its_pages_bound() {
     pump_until(&w, "errs === 1");
     w.eval("k.terminate()");
     wait_for(10, "the workers ended", || live_workers(&w) == 0);
+}
+
+/// Every port transferred with a message reaches the worker in `event.ports`, in the transfer list's order, those that
+/// are not in the message too (they were transferred, and lost: owned by the worker's realm, never given to it).
+#[test]
+fn every_port_transferred_to_a_worker_is_in_its_events_ports() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        const code = "onmessage = (e) => { postMessage(e.ports.length + ' ' + (e.data.p === e.ports[1])); e.ports[0].postMessage('by the first'); };";
+        globalThis.k = new Worker(URL.createObjectURL(new Blob([code])));
+        k.onmessage = (e) => got.push(e.data);
+        const a = new MessageChannel(), b = new MessageChannel();
+        a.port1.onmessage = (e) => got.push(e.data);
+        k.postMessage({ p: b.port2 }, [a.port2, b.port2]);"#,
+    );
+    pump_until(&w, "got.length === 2");
+    assert_eq!(w.eval("got.sort().join('|')"), "2 true|by the first");
 }
 
 /// X11b: a key in transit to a worker (posted, not yet taken: the worker is busy) waits in the store of the page's
