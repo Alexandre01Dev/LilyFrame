@@ -427,6 +427,10 @@ pub struct Compilation {
     /// The elements `:has()` was asked of when they were last built, and how (`selector::HAS_BELOW`, `HAS_AFTER`,
     /// `HAS_WIDE`): a change of the DOM they look at builds them again (`has_reach`).
     pub(crate) has_asked: HashMap<ElementId, u8>,
+    /// The elements around the one `prune_counters` was last asked of, by element: marked with that call's number
+    /// (`around_mark`), so that each call marks them anew without clearing (or hashing) anything.
+    pub(crate) around: Vec<u32>,
+    pub(crate) around_mark: u32,
 }
 
 /// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
@@ -511,6 +515,8 @@ impl Compilation {
             linked_sheets,
             match_window: options_window,
             has_asked: HashMap::new(),
+            around: Vec::new(),
+            around_mark: 0,
         }
     }
 

@@ -41,8 +41,8 @@ pub struct Cascaded {
 
 struct Entry {
     selector: Complex,
-    /// What the selector requires of the subject's ancestors (`selector::ancestor_keys`): the ancestor filter.
-    ancestor_keys: Box<[(u8, selector::Name)]>,
+    /// What the selector requires of the subject's ancestors (`selector::ancestor_keys`): the ancestor filter's keys.
+    ancestor_keys: Box<[u64]>,
     declarations: Rc<Vec<Rc<Declaration>>>,
     origin: Origin,
     layer: Rc<[i32]>,
@@ -1045,8 +1045,8 @@ impl Cascade {
                 break;
             }
             if !keys.is_empty() {
-                let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
-                if keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
+                let filter = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
+                if keys.iter().any(|&key| !filter.may_contain(key)) {
                     continue;
                 }
             }
@@ -2334,8 +2334,8 @@ impl RuleIndex {
                             break;
                         }
                         if !entry.ancestor_keys.is_empty() {
-                            let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
-                            if entry.ancestor_keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
+                            let filter = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
+                            if entry.ancestor_keys.iter().any(|&key| !filter.may_contain(key)) {
                                 continue;
                             }
                         }
