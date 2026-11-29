@@ -1037,6 +1037,9 @@ impl Compilation {
         }
         let before = self.tree[old].clone();
         content.parent = before.parent;
+        if before.children != children {
+            self.reparented.push(old);
+        }
         content.children = children.clone();
         self.tree[old] = content;
         for &c in &children {
@@ -1191,11 +1194,27 @@ impl CompiledPage {
             self.root = self.root.and_then(|n| map[n]);
             self.built = self.built.iter().filter_map(|(&e, &n)| map[n].map(|m| (e, m))).collect();
         }
+        // The nodes it reparented name nothing once the tree is compacted, or half changed.
+        if out.as_ref().map_or(true, |r| r.remap.is_some()) {
+            c.reparented.clear();
+        }
         out
     }
 
     /// Each element's node now (a page kept for its states: the compilation's map, kept current by `restructure`).
     pub fn element_nodes(&self) -> Option<&HashMap<ElementId, NodeId>> {
         self.compilation.as_ref().map(|c| &c.node_of)
+    }
+
+    /// The element whose node `n` is now (None: no element's, or no compilation kept): `element_nodes` read backwards.
+    pub fn element_of_node(&self, n: NodeId) -> Option<ElementId> {
+        let c = self.compilation.as_ref()?;
+        c.element_of.get(&n).copied().filter(|e| c.node_of.get(e) == Some(&n))
+    }
+
+    /// The kept nodes whose child list a restructure or a restyle made another since the last call
+    /// (`Compilation::reparented`): what the host's places follow. Empty after a compaction, whose ids are others.
+    pub fn take_reparented(&mut self) -> Vec<NodeId> {
+        self.compilation.as_mut().map(|c| std::mem::take(&mut c.reparented)).unwrap_or_default()
     }
 }
