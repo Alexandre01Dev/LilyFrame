@@ -101,7 +101,9 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **Scripted input for captures**: `--tab n`, `--click x,y[;x,y…]`, `--wheel-at x,y,n`, `--key NAME`, `--move x,y`,
   `--hover x,y`, `--press x,y`, `--select-all`, `--select-word-at x,y`, `--select x0,y0,x1,y1`, `--edit name=text`,
   `--type text`; `--resize-window WxH` resizes the window itself (its client area, as the system does when the user
-  drags its border; one step each, so several make a drag), `--viewport WxH` lays the page out at that size inside it.
+  drags its border; one step each, so several make a drag), `--viewport WxH` lays the page out at that size inside it;
+  `--menu "Top>Item"` chooses an item of the macOS menu bar as the user would (validated first, refused when off) and
+  prints `menu: Top>Item: chosen` or `no such item`.
 - **Benches**: `--bench scroll[:N]` and `--bench resize[:N]` (LilyFrameDesktop's): every frame drawn, from the fifth
   the pointer at the window's centre, then N frames (300 by default) scrolled 40 px each (back at the ends) or the window
   8 px wider or narrower (700 to 1300 px); printed: the frame's own time (scripts, layout, painting, the draw list
@@ -113,7 +115,9 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   read only while a selection, a field or a drag uses them), and only what is in the window is drawn.
 - **Diagnostics**: `--stats` (frames drawn and skipped, and memory, every second); `--hidden --exit-after s` (the real
   loop in a hidden window, for memory at rest); `--self-test` (Win32 messages posted to the hidden window — the
-  pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked).
+  pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked);
+  `FROGLIGHT_TRACE_MENU=1` prints the macOS menu bar as AppKit holds it (titles, keys, hidden and alternate items)
+  each time it changes, read every 500 ms.
 - **Comparing pictures**: `froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]` compares the engine's BMP
   captures and PNG screenshots over their common area: the share of identical pixels, the share within 8, the mean
   difference, and a picture of where they differ.
@@ -674,6 +678,47 @@ or removed element, a style sheet's text. FrogLight counts those records and rep
 scripts build their own interface (TodoMVC and frameworks) therefore shows only its static part until the cascade
 runs without .NET. A natural base for that is the JS bridge's native DOM (`lfdom_*`: WHATWG parsing and
 Selectors 4 in Rust).
+
+## The desktop around the window (`lilyframe-host` `desktop.rs`)
+
+What an app's page gets from the system it runs on, in Electron's shapes (an app written for Electron's `dialog`,
+`shell` and `Menu` finds the same options and answers). LilyFrame has no Electron or Tauri runtime: these are its own,
+handed in `lilyframe` (the global taken once, "Trust" below) to a page granted `fs`, `pty` or a plugin, or whose host
+offers dialogs or a menu. An iframe's realm and a worker get none.
+
+- **The system's open and save dialogs**: `lilyframe.dialog.showOpenDialog({properties: ['openFile' | 'openDirectory',
+  'multiSelections'], title, message, buttonLabel, defaultPath})` answers `{canceled, filePaths}`,
+  `showSaveDialog({…})` answers `{canceled, filePath}`; on the user's gesture only (else a `NotAllowedError`). macOS:
+  `NSOpenPanel` / `NSSavePanel` on the main thread; Windows: the Common Item Dialog (`IFileOpenDialog`,
+  `IFileSaveDialog`) through COM; Linux: zenity, else kdialog, started without a shell (neither installed: no
+  `dialog`, the page keeps its own). What the user chooses there is granted to the page (`fs`) for the window's life,
+  whatever `--folder-access`, and carried to the windows it opens.
+- **The file manager**: `lilyframe.shell.showItemInFolder(path)`, for a path the page may read: Finder's Reveal
+  (`open -R`), Explorer's `/select,`, the folder in `xdg-open` on Linux.
+- **New windows**: `window.open` of a page of the site, on the user's gesture (VS Code's New Window), starts another
+  FrogLight beside this one, each window its own process: the same arguments with `--page` replaced, the folders
+  picked in the dialogs granted again, without `--resident` and without the scripted options (`--capture`, steps,
+  benches). A navigation to another page of the site restarts this FrogLight on it the same way.
+- **The menu bar (macOS)**: every FrogLight window gets the system's menu bar, named after the app's manifest: the app
+  menu (About, Services, Hide, Hide Others, Show All, Quit), File (Close Window), Edit (Undo, Redo, Cut, Copy, Paste,
+  Paste and Match Style, Delete, Select All, which press the keys the page handles), View (zoom, full screen), Window
+  (Minimize, Zoom, Bring All to Front) and Help, as Electron's default menu; AppKit adds what it adds to every app
+  (AutoFill, Dictation, Emoji & Symbols) and shows the keys in the user's layout. An app
+  (`--app` only) sets its own with `lilyframe.menu.setApplicationMenu(template)`: Electron's templates (`label`, `role`,
+  `type: 'separator' | 'checkbox' | 'radio'`, `accelerator` such as `CmdOrCtrl+Shift+P`, `enabled`, `checked`,
+  `visible`, `submenu`, `click`; the roles `appMenu`, `fileMenu`, `editMenu`, `viewMenu`, `windowMenu`, `help`,
+  `services`, `hide`, `hideOthers`, `unhide`, `quit`, `minimize`, `zoom`, `front`, `togglefullscreen`, `close`, the
+  edit roles and the zoom roles); a `click` is called when the user chooses the item, as the user's gesture (an item
+  with an `id` and no `click` goes to `lilyframe.menu.onClick(fn)`); `registerAccelerator: false` shows the key and
+  leaves it to the page (VsCompiled: VS Code's own keybindings). Windows and Linux: no `menu` (the page keeps its
+  own, as VS Code's custom title bar does).
+- **The page's own title bar**: on Windows, `--app` with a manifest's `display_override: ["window-controls-overlay"]`
+  (the window's frame drawn by the page, the system's buttons over it, `app_window.rs`); on macOS the same: the window
+  undecorated with the system's three buttons installed in the page's title bar (`window_install_system_buttons`, at
+  its height), `env(titlebar-area-x)` past them (72 points), its corners rounded as the system's. FrogLight moves the
+  window when the user presses a drag region (`app-region: drag`, `window_begin_drag`) and a double click there does
+  what the user chose in Desktop & Dock (zoom, minimise or nothing). An engine without those exports keeps the
+  system's frame.
 
 ## Measured (this machine: Windows 11, RX 7800 XT, 2026-11-23)
 
