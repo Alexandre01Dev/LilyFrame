@@ -167,6 +167,17 @@ pub struct Optional {
     /// output then wakes it at once.
     pub window_wait_events_timeout: Option<unsafe extern "C" fn(f64)>,
     pub window_post_empty_event: Option<unsafe extern "C" fn()>,
+    /// macOS's own title bar gestures and buttons for a window the page decorates (FrogEngine-CPP's window chrome): a
+    /// title bar press handed to the window server as a drag (the press being handled, right after the event pump), the
+    /// system's close, minimise and zoom buttons in a bar that tall, the window's corners as the system rounds them,
+    /// and zoom (a double click on the title bar).
+    pub window_begin_drag: Option<unsafe extern "C" fn(i32) -> i32>,
+    pub window_install_system_buttons: Option<unsafe extern "C" fn(i32, i32, f32) -> i32>,
+    pub window_set_corner_radius: Option<unsafe extern "C" fn(i32, f32) -> i32>,
+    pub window_default_corner_radius: Option<unsafe extern "C" fn(i32) -> f32>,
+    pub window_maximize: Option<unsafe extern "C" fn(i32)>,
+    pub window_restore: Option<unsafe extern "C" fn(i32)>,
+    pub window_iconify: Option<unsafe extern "C" fn(i32)>,
 }
 
 /// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
@@ -270,6 +281,17 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(f64)>(p)),
                         window_post_empty_event: find(b"window_post_empty_event\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
+                        window_begin_drag: find(b"window_begin_drag\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> i32>(p)),
+                        window_install_system_buttons: find(b"window_install_system_buttons\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32, f32) -> i32>(p)),
+                        window_set_corner_radius: find(b"window_set_corner_radius\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, f32) -> i32>(p)),
+                        window_default_corner_radius: find(b"window_default_corner_radius\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> f32>(p)),
+                        window_maximize: find(b"window_maximize\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
+                        window_restore: find(b"window_restore\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
+                        window_iconify: find(b"window_iconify\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
                     };
                     // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
                     // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).

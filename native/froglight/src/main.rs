@@ -1192,9 +1192,19 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
             let opened = if args.app {
-                // The overlay only where the engine has the system hit-test the title bar the page draws (Windows):
-                // elsewhere the window keeps its system title bar, and the page is a standalone app's.
-                let overlay = cfg!(windows) && e.optional.window_set_title_regions.is_some() && e.optional.window_set_decorated.is_some();
+                // The overlay where the engine gives the window's title bar to the page: Windows, the system hit-testing
+                // the regions the page draws (window_set_title_regions); macOS, the system's own buttons put in the
+                // page's bar and its drag handed to the window server (app.rs). Elsewhere the window keeps its system
+                // title bar, and the page is a standalone app's.
+                let o = &e.optional;
+                let overlay = o.window_set_decorated.is_some()
+                    && if cfg!(windows) {
+                        o.window_set_title_regions.is_some()
+                    } else if cfg!(target_os = "macos") {
+                        o.window_begin_drag.is_some() && o.window_install_system_buttons.is_some()
+                    } else {
+                        false
+                    };
                 lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?
             } else {
                 lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?
@@ -1495,6 +1505,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut app_chrome = app::AppChrome::default();
+    // macOS: the last press on the page's title bar (a second one soon after is a double click), and whether the release
+    // of a press the window took (the engine posts one after the window server's drag) is still to come.
+    let mut title_press: Option<Instant> = None;
+    let mut swallow_release = false;
     let mut theme = lilyframe_host::app_window::ThemeWatch::default();
     let mut test = SelfTest::default();
     // FROGLIGHT_TRACE_TIMES=1: where each frame's time went, since the previous frame (see FrameTimes).
@@ -1685,6 +1699,47 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     held_mods = mods;
                     // Over the start-up snapshot: a press would land on the page being built under it, unseen.
                     if splash.is_some() {
+                        index += 1;
+                        continue;
+                    }
+                    // macOS: a press on the page's title bar is the window's (the page hears neither it nor its release):
+                    // dragged by the window server (its magnetic edges, Spaces, a drag to the menu bar), or, a second
+                    // press soon after, zoomed or minimised as the user's settings say (System Settings, Desktop & Dock).
+                    if button == 0 && action == 0 && std::mem::take(&mut swallow_release) {
+                        index += 1;
+                        continue;
+                    }
+                    let on_title_bar = cfg!(target_os = "macos") && button == 0 && action == 1 && app_chrome.drags_at(pointer.0 / view.zoom(), pointer.1 / view.zoom());
+                    if button == 0 && action == 1 && !on_title_bar {
+                        title_press = None;
+                    }
+                    if on_title_bar {
+                        swallow_release = true;
+                        let now = Instant::now();
+                        let double = title_press.take().is_some_and(|t| now.duration_since(t).as_secs_f64() <= lilyframe_host::desktop::double_click_seconds());
+                        if double {
+                            let o = &e.optional;
+                            match lilyframe_host::desktop::title_double_click() {
+                                lilyframe_host::desktop::TitleDoubleClick::Zoom => {
+                                    let zoomed = o.window_is_maximized.is_some_and(|f| unsafe { f(window) } != 0);
+                                    if let Some(f) = if zoomed { o.window_restore } else { o.window_maximize } {
+                                        unsafe { f(window) };
+                                    }
+                                }
+                                lilyframe_host::desktop::TitleDoubleClick::Minimize => {
+                                    if let Some(f) = o.window_iconify {
+                                        unsafe { f(window) };
+                                    }
+                                }
+                                lilyframe_host::desktop::TitleDoubleClick::Nothing => {}
+                            }
+                        } else {
+                            title_press = Some(now);
+                            // (Right after the event pump, the press being AppKit's current event; runs until released.)
+                            if let Some(drag) = e.optional.window_begin_drag {
+                                unsafe { drag(window) };
+                            }
+                        }
                         index += 1;
                         continue;
                     }
