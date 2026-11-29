@@ -80,7 +80,7 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start.
   `--folder-access limited|user` chooses how far `fs` reaches, on every system: `limited` (the default) is the folders
   granted plus each one the user picks in the system's own open or save dialog (`lilyframe.dialog`, below), granted
-  for the window's life and carried to the windows it opens; `user` adds the user's own folder (`$HOME`,
+  for the window's life, carried to the windows it opens and kept for the app's next starts; `user` adds the user's own folder (`$HOME`,
   `%USERPROFILE%` on Windows), as desktop VS Code reads every folder its user can. Neither reaches past the rules
   below (LilyFrame's own folders, what runs at the next start).
 - **Network**: by default the page's scripts reach only its own site. The project's `froglet.fletproj` asks for more with
@@ -94,6 +94,13 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
   `--wheel chromium|instant|<px>|<pct>%`, `--states on|off`, `--color-scheme light|dark|system` (prefers-color-scheme;
   system, the platform's theme, by default as Edge; a bench against headless Edge, which answers light, passes light).
+- **Zoom, as Chromium's**: Ctrl (Cmd on a Mac) and `=` `-` `0` zoom the page whatever has the focus (a textarea being
+  edited too: VS Code's editor is one), and so do Ctrl and the wheel; `--zoom 125%` starts there. A trackpad pinch
+  reaches the page first as Chromium sends it, a `wheel` event with Ctrl held, `deltaY` -100 ln(scale) in pixels and
+  the legacy `wheelDeltaY` a notch: a page that calls `preventDefault` on the gesture's first event keeps it (Monaco
+  zooms its own font with `editor.mouseWheelZoom`), and FrogLight magnifies the page only otherwise. `--pinch-zoom off`
+  never magnifies the page (the page still hears the pinch), `--wheel-zoom off` leaves Ctrl and the wheel to the page,
+  as an Electron window does (VsCompiled passes both, as desktop VS Code).
 - **Drawing and memory**: `--redraw needed|always` (needed by default), `--trim on|off`.
 - **Hidden captures**: `--capture shot.bmp [--frames n]` draws off screen in a hidden window and waits for scroll
   animations to finish before reading the picture; `--memory` prints the working set and private bytes before the
@@ -103,7 +110,12 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   `--type text`; `--resize-window WxH` resizes the window itself (its client area, as the system does when the user
   drags its border; one step each, so several make a drag), `--viewport WxH` lays the page out at that size inside it;
   `--menu "Top>Item"` chooses an item of the macOS menu bar as the user would (validated first, refused when off) and
-  prints `menu: Top>Item: chosen` or `no such item`.
+  prints `menu: Top>Item: chosen` or `no such item`; `--chord meta+equal` presses keys together; `--pinch
+  scale,steps[,hold]` (`--pinch-at x,y`) pinches the trackpad through the engine, as the system sends it.
+- **The system's dialogs, answered**: `LILYFRAME_DIALOG_ANSWER` (paths separated as the system's PATH, empty for a
+  cancelled dialog) answers `lilyframe.dialog` as the user would, for tests and headless runs: the user's gesture is
+  still required (one dialog a gesture), and what it gives is granted and kept as a real choice. froglight's
+  `tests/dialogs.rs` uses it; `LILYFRAME_CHOSEN` names the file the choices are kept in (below) in a test's place.
 - **Benches**: `--bench scroll[:N]` and `--bench resize[:N]` (LilyFrameDesktop's): every frame drawn, from the fifth
   the pointer at the window's centre, then N frames (300 by default) scrolled 40 px each (back at the ends) or the window
   8 px wider or narrower (700 to 1300 px); printed: the frame's own time (scripts, layout, painting, the draw list
@@ -118,6 +130,11 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked);
   `FROGLIGHT_TRACE_MENU=1` prints the macOS menu bar as AppKit holds it (titles, keys, hidden and alternate items)
   each time it changes, read every 500 ms.
+- **The start-up snapshot** (`snapshot.rs`): a page with scripts (VS Code: 2.6 s of script before its first frame) is
+  shown at once as it last was, its DOM compiled into a picture-only bundle once it settled and when the window
+  closed, one per site, page (with its query: each folder VS Code opens has its own, a new one none) and window size,
+  the 32 most recently written kept; it gives way when the page has settled, at a key or a press, the window resized,
+  or after 20 s. A capture never uses it; `FROGLIGHT_STARTUP_SNAPSHOT=0` turns it off.
 - **Comparing pictures**: `froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]` compares the engine's BMP
   captures and PNG screenshots over their common area: the share of identical pixels, the share within 8, the mean
   difference, and a picture of where they differ.
@@ -692,7 +709,12 @@ offers dialogs or a menu. An iframe's realm and a worker get none.
   `NSOpenPanel` / `NSSavePanel` on the main thread; Windows: the Common Item Dialog (`IFileOpenDialog`,
   `IFileSaveDialog`) through COM; Linux: zenity, else kdialog, started without a shell (neither installed: no
   `dialog`, the page keeps its own). What the user chooses there is granted to the page (`fs`) for the window's life,
-  whatever `--folder-access`, and carried to the windows it opens.
+  whatever `--folder-access`, and carried to the windows it opens. It is also kept for the app (`remembered.rs`, as a
+  sandboxed macOS app keeps the bookmarks of what its open panel gave it): `chosen.txt` beside the approvals, the 32
+  most recent an app (its project's folder, else its site's), granted again at its next start when they are still
+  there, so a folder opened from the dialog last week (VS Code's Open Recent) is still the app's in limited access.
+  Only a window the user sees keeps or reads them (a capture or a hidden run: with `LILYFRAME_CHOSEN` named only);
+  deleting the file forgets them.
 - **The file manager**: `lilyframe.shell.showItemInFolder(path)`, for a path the page may read: Finder's Reveal
   (`open -R`), Explorer's `/select,`, the folder in `xdg-open` on Linux.
 - **New windows**: `window.open` of a page of the site, on the user's gesture (VS Code's New Window), starts another
@@ -851,6 +873,11 @@ The difference left is the text's rasterization.
   they cover a precomputed hover, the wheel and keys, selection and copy, the C ABI, a refused file, bytecode carried
   with a tampered envelope dropped, and scripts' mutations through a fake world (a text in place, what needs the
   compiler counted).
+- **Through the built froglight** (`native/froglight/tests`, a hidden window and scripted input; they need the bridge
+  in `FROG_JSBRIDGE` and the engine in `FROG_ENGINE`, and say so and pass without them): `page_zoom.rs` (the zoom keys
+  with a field focused, the pinch's wheel kept or taken, `--pinch-zoom off`), `dialogs.rs` (a dialog on the user's
+  gesture only, one a gesture, the chosen file the page's, a cancelled one, a folder chosen kept for the app's next
+  start and no other app's).
 
 ## Not yet (FrogLight debt)
 
@@ -921,7 +948,7 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
   (`site-secret` is not `site`), links, junctions and short names resolved; a link of the site leading out of it is
   followed only into a granted folder (VsCompiled's site, whose `extensions` is a junction: its launcher grants it).
   LilyFrame's own folders (`%LOCALAPPDATA%\LilyFrame`: the code cache and its key, the start-up snapshots, the user's
-  approvals) are in no grant, even a grant of a folder around them.
+  approvals and the folders they chose in the dialogs) are in no grant, even a grant of a folder around them.
 - **Nothing that runs at the next start is changed** through `fs`, whatever the grant (`files::loaded_as_code`): the
   site's own folder (the application's code), FrogLight's folder and those of `FROG_JSBRIDGE` / `FROG_WEBVIEW`, a
   project's `.frog` packages and its `froglet.fletproj`, any native library (`.dll`, `.so`, `.dylib`); nor an `fs-read`
