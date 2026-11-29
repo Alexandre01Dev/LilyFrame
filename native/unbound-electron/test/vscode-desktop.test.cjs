@@ -1,7 +1,8 @@
 'use strict';
-// tools/vscode-desktop.sh run: what it starts VS Code's desktop with. A transpiled app root runs in VS Code's
-// development mode, a bundled (--min) one as VS Code's own builds run; both keep everything in UNBOUND_VSCODE_DATA.
-// UNBOUND_ELECTRON_CLI stands for unbound-electron here: it prints what it was given.
+// tools/vscode-desktop.sh: the app root it builds (links to VsCompiled's tree, node_modules a copy in a bundled one),
+// and what it starts VS Code's desktop with. A transpiled app root runs in VS Code's development mode, a bundled (--min)
+// one as VS Code's own builds run; both keep everything in UNBOUND_VSCODE_DATA. UNBOUND_ELECTRON_CLI stands for
+// unbound-electron here, and a fake VsCompiled's build/next/index.ts for VS Code's build: each prints what it was given.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -74,6 +75,63 @@ test('run --min uses the bundled app root beside the transpiled one; no command 
     const usage = run([], {});
     assert.equal(usage.status, 2);
     assert.match(usage.stdout, /build --min/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("build: a transpiled root links VsCompiled's node_modules, a bundled one copies it (a link's real path leads out of the root)", { skip }, () => {
+  const { dir, run } = setUp();
+  try {
+    const vsc = path.join(dir, 'VsCompiled');
+    for (const f of ['package.json', 'product.json', 'extensions/e/package.json', 'resources/r.txt', 'node_modules/a/package.json', 'node_modules/b/index.js']) {
+      fs.mkdirSync(path.dirname(path.join(vsc, f)), { recursive: true });
+      fs.writeFileSync(path.join(vsc, f), '{}');
+    }
+    // (VS Code's build, called from its tree with --out relative to it: says what it was asked, writes out/main.js.)
+    fs.mkdirSync(path.join(vsc, 'build', 'next'), { recursive: true });
+    fs.writeFileSync(
+      path.join(vsc, 'build', 'next', 'index.ts'),
+      "const fs = require('fs'), path = require('path'); const out = path.resolve(process.argv[process.argv.indexOf('--out') + 1]);\n" +
+        "fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'main.js'), ''); console.log('asked: ' + process.argv.slice(2).join(' '));\n",
+    );
+    const env = (root) => ({ VSCOMPILED: vsc, UNBOUND_VSCODE_ROOT: root });
+
+    const dev = path.join(dir, 'dev');
+    const d = run(['build'], env(dev));
+    assert.equal(d.status, 0, d.stderr);
+    assert.match(d.stdout, /^asked: transpile --out \.\.\/dev\/out --exclude-tests$/m);
+    for (const entry of ['package.json', 'product.json', 'node_modules', 'extensions', 'resources']) {
+      assert.equal(fs.readlinkSync(path.join(dev, entry)), path.join(vsc, entry), entry);
+    }
+    assert.equal(fs.readFileSync(path.join(dev, 'unbound-build.txt'), 'utf8'), 'transpile\n');
+
+    const min = path.join(dir, 'min');
+    fs.mkdirSync(min);
+    fs.symlinkSync(path.join(vsc, 'node_modules'), path.join(min, 'node_modules')); // (as an older build left it)
+    const m = run(['build', '--min'], env(min));
+    assert.equal(m.status, 0, m.stderr);
+    assert.match(m.stdout, /^asked: bundle --minify --nls --target desktop --out \.\.\/min\/out$/m);
+    assert.match(m.stdout, /built: .*\/min\/out \(bundle --minify --nls\)/);
+    const modules = path.join(min, 'node_modules');
+    assert.equal(fs.lstatSync(modules).isDirectory(), true);
+    assert.equal(fs.realpathSync(path.join(modules, 'a', 'package.json')), path.join(min, 'node_modules', 'a', 'package.json'));
+    assert.equal(fs.readlinkSync(path.join(min, 'extensions')), path.join(vsc, 'extensions'));
+
+    // Built again: the copy is VsCompiled's as it is now, and nothing is left beside it.
+    fs.rmSync(path.join(vsc, 'node_modules', 'b'), { recursive: true });
+    fs.mkdirSync(path.join(vsc, 'node_modules', 'c'));
+    fs.writeFileSync(path.join(vsc, 'node_modules', 'c', 'index.js'), '');
+    const again = run(['build', '--min'], env(min));
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(fs.readdirSync(modules).sort(), ['a', 'c']);
+    assert.deepEqual(fs.readdirSync(min).filter((e) => e.startsWith('node_modules')), ['node_modules']);
+
+    // A transpiled build into that root keeps the copy (it works in development mode as well).
+    const back = run(['build'], env(min));
+    assert.equal(back.status, 0, back.stderr);
+    assert.equal(fs.lstatSync(modules).isSymbolicLink(), false);
+    assert.equal(fs.existsSync(path.join(modules, 'node_modules')), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -14,7 +14,7 @@
 # The renderer loads its modules from `<app root>/out/` (workbench.js), so the desktop output must be a folder named
 # `out` beside VS Code's package.json, product.json, node_modules and extensions. VsCompiled's own `out/` is left alone
 # (and `lilyframe/out`, the web build, too): the app root is a folder of its own whose `out/` is built here and whose
-# other entries are links to VsCompiled's.
+# other entries are links to VsCompiled's (node_modules of a bundled one, a clone: see below).
 #
 # Environment:
 #   VSCOMPILED          VS Code's source tree (~/RiderProjects/VsCompiled)
@@ -44,9 +44,23 @@ data="${data%/}"
 case "$command" in
 build)
   mkdir -p "$root"
-  for entry in package.json product.json node_modules extensions resources; do
+  for entry in package.json product.json extensions resources; do
     ln -sfn "$vsc/$entry" "$root/$entry"
   done
+  if [[ -z $suffix ]]; then
+    # (A folder left by an older bundled build works as well: kept.)
+    [[ -d "$root/node_modules" && ! -L "$root/node_modules" ]] || ln -sfn "$vsc/node_modules" "$root/node_modules"
+  else
+    # A built VS Code imports a package only from inside its app root (its node_modules.asar) and refuses one whose real
+    # path leads out of it, as a link's does: node_modules is a copy, a copy-on-write clone where the disk has them
+    # (APFS, Btrfs, XFS), so it costs no space. (--preserve-symlinks would not do: VS Code clears NODE_OPTIONS for the
+    # processes it starts.)
+    rm -rf -- "${root:?}/node_modules.new" "${root:?}/node_modules.old"
+    if [[ "$(uname)" == Darwin ]]; then cp -cR "$vsc/node_modules/" "$root/node_modules.new"; else cp -R --reflink=auto "$vsc/node_modules/." "$root/node_modules.new"; fi
+    if [[ -L "$root/node_modules" ]]; then rm "$root/node_modules"; elif [[ -e "$root/node_modules" ]]; then mv "$root/node_modules" "$root/node_modules.old"; fi
+    mv "$root/node_modules.new" "$root/node_modules"
+    rm -rf -- "${root:?}/node_modules.old"
+  fi
   # (build/next joins --out to the source tree: a relative path. It empties its target first: only `out` of the app root.)
   rel="$(node -e 'console.log(require("path").relative(process.argv[1], process.argv[2]))' "$vsc" "$root/out")"
   rm -f "$root/unbound-build.txt"
