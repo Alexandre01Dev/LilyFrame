@@ -1433,7 +1433,11 @@ impl Scripts {
                     eprintln!("scripts: the page's changes could not be shown in place ({e}): compiled again");
                     return false;
                 }
+                let synced = Instant::now();
                 self.sync_view_rebase(view);
+                if crate::trace::live() {
+                    eprintln!("trace: live: element places synced in {:.2} ms", synced.elapsed().as_secs_f64() * 1000.0);
+                }
                 self.structures_in_place += 1;
                 if crate::trace::enabled() {
                     let added = change.was.iter().filter(|w| w.is_none()).count();

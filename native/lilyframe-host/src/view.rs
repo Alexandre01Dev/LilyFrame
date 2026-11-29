@@ -1864,6 +1864,7 @@ impl View {
     /// iframe's page, the hovered and pressed nodes, transitions and animations; the selection goes). Err: the view is
     /// then left half changed and the page must be compiled again.
     pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
+        let started = std::time::Instant::now();
         let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
         // Its videos by their new places (one whose node went is let go).
         if !self.videos.is_empty() {
@@ -1890,11 +1891,15 @@ impl View {
                 Some((n, (values, node.group_opacity)))
             })
             .collect();
+        let paged = std::time::Instant::now();
         let old_to_new = self.page.rebase(change)?;
+        let paged = paged.elapsed();
         self.media_nodes.clear();
         self.media_nodes.extend(self.page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i));
         let recorded: HashSet<usize> = change.records.keys().copied().collect();
+        let documented = std::time::Instant::now();
         self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
+        let documented = documented.elapsed();
         let place = |o: usize| old_to_new.get(o).copied().flatten();
         fn remap_in_place<V>(m: &mut HashMap<usize, V>, place: impl Fn(usize) -> Option<usize>) {
             if m.is_empty() {
@@ -1988,6 +1993,18 @@ impl View {
             self.restyled_over_transitions(now, drawn);
         }
         self.fonts_changed = true;
+        if crate::trace::live() {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            eprintln!(
+                "trace: live: rebased in {:.2} ms (page {:.2}, document {:.2} of which the core's inserts {:.2}): {} nodes, {} records",
+                ms(started.elapsed()),
+                ms(paged),
+                ms(documented),
+                self.doc.inserts_ms,
+                self.page.nodes.len(),
+                change.records.len()
+            );
+        }
         Ok(())
     }
 

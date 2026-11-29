@@ -216,6 +216,9 @@ pub struct Document {
     /// colours only and the list current before them: the list stands, drawn with them (`fill_rgba`, `text_rgba`).
     recoloured: HashMap<NodeId, (Option<u32>, Option<u32>)>,
     recolour_current: bool,
+    /// The milliseconds the core took inserting the last rebase's new nodes (`trace::live`: the part of a rebase that is
+    /// the new nodes' own, apart from the host's renumbering).
+    pub inserts_ms: f64,
     /// A scroll container moved since the display list was read (the core's offsets leave the document's revision as it
     /// is): read again at the next paint.
     scrolled_since_read: bool,
@@ -317,6 +320,7 @@ impl Document {
             sent_position: HashMap::new(),
             recoloured: HashMap::new(),
             recolour_current: false,
+            inserts_ms: 0.0,
             scrolled_since_read: false,
             scrolled: Vec::new(),
             deferred: Vec::new(),
@@ -981,6 +985,7 @@ impl Document {
     /// old place's parent; `recorded`: the new places made from records (new nodes and changed ones).
     pub fn rebase(&mut self, page: &Page, was: &[Option<usize>], old_parents: &[Option<usize>], recorded: &HashSet<usize>) -> Result<(), CoreError> {
         let count = page.nodes.len();
+        self.inserts_ms = 0.0;
         let mut old_to_new: Vec<Option<usize>> = vec![None; old_parents.len()];
         for (p, w) in was.iter().enumerate() {
             if let Some(o) = *w {
@@ -1136,7 +1141,10 @@ impl Document {
             return Ok(());
         }
         let mut ids = vec![NodeId::default(); ops.len()];
-        self.apply_batch(ops, &mut ids).map_err(|e| {
+        let started = std::time::Instant::now();
+        let applied = self.apply_batch(ops, &mut ids);
+        self.inserts_ms += started.elapsed().as_secs_f64() * 1000.0;
+        applied.map_err(|e| {
             let detail = e.1.and_then(|i| ops.get(i as usize)).map(|op| format!(" (operation kind {})", op.kind)).unwrap_or_default();
             CoreError(format!("{}{detail} while compiling the scripts' changes in", e.0))
         })?;
