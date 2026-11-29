@@ -1976,6 +1976,10 @@ impl View {
     /// The system's theme changed (`site::platform_dark_now`): a page compiled in the process restyled for its
     /// `prefers-color-scheme` queries, as Edge restyles a page then.
     pub fn set_color_scheme(&mut self, dark: bool) {
+        // An app's window frame without a theme colour follows it too (`AppWindow::frame_rgba`).
+        if let Some(app) = self.app_window.as_mut() {
+            app.dark = dark;
+        }
         if self.page.is_live() {
             let changes = self.page.set_dark(dark);
             self.restyled(changes);

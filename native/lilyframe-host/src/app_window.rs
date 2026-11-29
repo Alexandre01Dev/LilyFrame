@@ -234,13 +234,22 @@ pub struct AppWindow {
     pub maximized: bool,
     /// The window has the focus (its buttons' symbols are dimmed when it has not, as Edge's).
     pub active: bool,
+    /// The colour scheme the window follows, the system's (`site::platform_dark`, then each change `View::
+    /// set_color_scheme` hears): the frame's colour while neither the page nor the manifest gives one.
+    pub dark: bool,
 }
+
+/// The frame of an app's window without a theme colour, as Edge's follows the system's theme: Edge's light frame, and
+/// the dark one of Windows' and Edge's dark title bars.
+pub const LIGHT_FRAME: u32 = 0xFFFF_FFFF;
+pub const DARK_FRAME: u32 = 0x2020_20FF;
 
 impl AppWindow {
     /// The window an app's manifest asks for on this platform.
     pub fn new(manifest: AppManifest) -> AppWindow {
         let controls = (manifest.display_mode() == "window-controls-overlay").then(Controls::platform);
-        AppWindow { manifest, controls, theme_color: None, hovered: 0, pressed: 0, maximized: false, active: true }
+        let dark = lilyframe_compiler::site::platform_dark();
+        AppWindow { manifest, controls, theme_color: None, hovered: 0, pressed: 0, maximized: false, active: true, dark }
     }
 
     /// The display mode its page sees (`display-mode` media queries).
@@ -277,9 +286,9 @@ impl AppWindow {
             .collect()
     }
 
-    /// The title bar's colour: the page's theme colour, else the manifest's, else Edge's light frame.
+    /// The title bar's colour: the page's theme colour, else the manifest's, else the frame of the system's theme.
     pub fn frame_rgba(&self) -> u32 {
-        self.theme_color.or(self.manifest.theme_color).map_or(0xFFFF_FFFF, |c| c | 0xFF)
+        self.theme_color.or(self.manifest.theme_color).map_or(if self.dark { DARK_FRAME } else { LIGHT_FRAME }, |c| c | 0xFF)
     }
 
     /// The window's title bar regions: the page's (`View::app_regions`), then the buttons over them.
@@ -558,6 +567,27 @@ mod tests {
         let plain = AppWindow::new(AppManifest { display: Some("standalone".into()), ..Default::default() });
         assert!(plain.titlebar_area().is_none() && plain.buttons(800.0).is_empty());
         assert_eq!(plain.window_json(800.0), "{\"displayMode\":\"standalone\",\"wco\":{\"visible\":false}}");
+    }
+
+    /// Without a theme colour, the frame is the system theme's (not a white frame beside a dark page until its scripts
+    /// give one): it follows the scheme as it changes, and a theme colour, the page's or the manifest's, is over it.
+    #[test]
+    fn without_a_theme_colour_the_frame_follows_the_systems_scheme() {
+        let manifest = AppManifest { display_override: vec!["window-controls-overlay".into()], ..Default::default() };
+        let mut w = AppWindow::new(manifest.clone());
+        assert_eq!(w.dark, lilyframe_compiler::site::platform_dark(), "the system's scheme at first");
+        w.dark = true;
+        assert_eq!(w.frame_rgba(), DARK_FRAME);
+        assert_eq!(contrasting(w.frame_rgba()), 0xFFFF_FFFF, "light symbols on it");
+        w.dark = false;
+        assert_eq!(w.frame_rgba(), LIGHT_FRAME);
+        assert_eq!(contrasting(w.frame_rgba()), 0x0000_00FF);
+        w.dark = true;
+        w.theme_color = Some(0xF3F3_F3FF);
+        assert_eq!(w.frame_rgba(), 0xF3F3_F3FF, "the page's colour over the scheme's");
+        let mut m = AppWindow::new(AppManifest { theme_color: Some(0x0078_D400), ..manifest });
+        m.dark = true;
+        assert_eq!(m.frame_rgba(), 0x0078_D4FF, "the manifest's too");
     }
 
     /// The theme colour as Chromium takes it: the first `<meta name="theme-color">` in document order whose media the
