@@ -247,6 +247,9 @@ enum Step {
     Wait(f64),
     /// The menu bar's item at this path of titles (`View>Command Palette...`), chosen as with the mouse (macOS).
     Menu(String),
+    /// The window's picture as the next frame draws it, into this file (a BMP), the run going on: a scenario's stages
+    /// captured in one run (`--capture` is its end).
+    Shot(String),
 }
 
 struct Args {
@@ -712,6 +715,7 @@ fn parse() -> Result<Args, String> {
             }
             "--type-text" => a.steps.push(Step::Type(value(&mut i)?)),
             "--menu" => a.steps.push(Step::Menu(value(&mut i)?)),
+            "--shot" => a.steps.push(Step::Shot(value(&mut i)?)),
             "--wait" => a.steps.push(Step::Wait(value(&mut i)?.parse().map_err(|_| "--wait ms")?)),
             "--dblclick" => {
                 if let [x, y] = floats(&value(&mut i)?)[..] {
@@ -829,7 +833,7 @@ const ELECTRON_NET: &str = "*,localNetwork=true,maxResponseBytes=17179869184,idl
 /// opens (`open_window`) is the user's, started without them (its steps replayed there would open it again).
 const SCRIPTED_OPTIONS: &[&str] = &[
     "--viewport", "--resize-window", "--capture", "--batch", "--eval", "--capture-steps", "--frames", "--pinch-at",
-    "--pinch", "--tab", "--click", "--trackpad", "--wheel-at", "--key", "--chord", "--type-text", "--menu", "--wait", "--dblclick",
+    "--pinch", "--tab", "--click", "--trackpad", "--wheel-at", "--key", "--chord", "--type-text", "--menu", "--shot", "--wait", "--dblclick",
     "--rclick", "--drag", "--move", "--hover", "--press", "--select-all", "--select-word-at", "--select", "--edit",
     "--type", "--stats", "--steps-after", "--self-test", "--exit-after", "--bench", "--memory-profile",
 ];
@@ -1603,6 +1607,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     let mut steps_done = 0usize;
+    // A `--shot` step's file: captured once the next frame is drawn (the step's changes laid out).
+    let mut pending_shot: Option<String> = None;
     // When the last scripted step ran: a web view repaints what it did a little later.
     let mut last_step_at = Instant::now();
     let mut wait_until = Instant::now();
@@ -2276,6 +2282,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
                         }
                     }
+                    Step::Shot(file) => pending_shot = Some(file),
                     Step::Menu(path) => {
                         let chosen = lilyframe_host::desktop::choose_menu_item(&path);
                         println!("menu: {path}: {}", if chosen { "chosen" } else { "no such item" });
@@ -2614,6 +2621,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             );
             (drawn, skipped) = (0, 0);
             stats_at = Instant::now();
+        }
+        if let Some(shot) = pending_shot.take() {
+            let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
+            println!("shot: {}", if ok { shot.as_str() } else { "not captured" });
         }
         // A capture at each step a scenario logs (TODO-STEP <name>), once its changes are laid out and drawn.
         if let (Some(prefix), Some(s)) = (&args.capture_steps, scripts.as_ref()) {
