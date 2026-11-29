@@ -2143,6 +2143,47 @@ pub fn supports(condition: &str) -> bool {
     supports_at(condition, 0).unwrap_or(false)
 }
 
+/// `CSS.supports(property, value)` (CSS Conditional 3, §8.1): the property one the engine knows by that name (any case;
+/// a custom property's name as it is) and the value one it keeps for it, as `@supports (property: value)` answers;
+/// the value alone, never a condition (`red) or (display: grid` is no colour). The host answers the bridge's
+/// `CSS.supports` with this and `supports`, so that a script and a style sheet asking the same hear the same.
+pub fn supports_declaration(property: &str, value: &str) -> bool {
+    // A declaration's value: no `;` or `!` outside a block, every bracket closed by its own (a custom property's may
+    // hold `{}`, no other's).
+    let custom = property.starts_with("--");
+    let b = value.as_bytes();
+    let mut open: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != quote {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'\\' => i += 1,
+            b'(' => open.push(b')'),
+            b'[' => open.push(b']'),
+            b'{' if custom => open.push(b'}'),
+            c @ (b')' | b']' | b'}') if open.last() == Some(&c) => {
+                open.pop();
+            }
+            b')' | b']' | b'{' | b'}' => return false,
+            b';' | b'!' if open.is_empty() => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    if !open.is_empty() {
+        return false;
+    }
+    if custom {
+        return true;
+    }
+    validity::is_valid(&property.to_ascii_lowercase(), &value.trim().lower_invariant())
+}
+
 /// A feature query `nesting` conditions inside the outer one. Every part is read, as Blink reads the whole condition
 /// before it answers: one too deep anywhere makes the whole query false.
 fn supports_at(condition: &str, nesting: usize) -> Result<bool, TooDeep> {

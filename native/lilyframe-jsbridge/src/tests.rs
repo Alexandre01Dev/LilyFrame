@@ -54,6 +54,9 @@ struct HostState {
     /// What the desktop around the window gives the page (`desktop.available`, as lilyframe-host answers it); None:
     /// the host answers nothing (a host without a desktop: most of these tests').
     desktop: Option<&'static str>,
+    /// What the host answers `css.supports` (lilyframe-host's `css_supports`, the compiler's); None: nothing, as a host
+    /// without it.
+    supports_answer: Option<&'static str>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -109,6 +112,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None
         }
         "fs.available" => Some("1".to_string()),
+        "css.supports" => state.supports_answer.map(str::to_owned),
         "desktop.available" => state.desktop.map(str::to_owned),
         "dialog.open" | "dialog.save" | "shell.reveal" => Some("1".to_string()),
         "menu.set" if arg.contains("refused-by-the-host") => Some("{\"e\":\"the menu has no item\"}".to_string()),
@@ -3644,3 +3648,24 @@ fn a_page_without_capabilities_gets_the_desktop_alone() {
     assert_eq!(w.eval("[keys, String(globalThis.framed)].join()"), "dialog,menu,undefined");
 }
 
+/// CSS.supports asks the host (`css.supports`: lilyframe-host answers with the compiler that answers the page's
+/// `@supports`), a condition as a JSON string and two arguments as {property, value}, whatever the second is, and says
+/// what it answers. A host that does not answer: the property's name alone, as the bridge said before (`top:
+/// anchor(top)` true, which the engine cannot lay out).
+#[test]
+fn css_supports_says_what_the_host_answers() {
+    let mut w = World::new();
+    w.call("__lily_load", r#"{"href":"file:///site/page.html","viewport":[400,300,1],"html":"<p>x</p>"}"#);
+    w.call("__lily_run", "");
+    let probe = "[CSS.supports('top', 'anchor(top)'), CSS.supports('(top: anchor(top))'), CSS.supports('display', undefined), CSS.supports({ toString: () => 'display: grid' })].join()";
+    assert_eq!(w.eval(probe), "true,true,true,true", "a host that does not answer");
+    let asked: Vec<String> = w.host.asked.iter().filter(|(op, _)| op == "css.supports").map(|(_, a)| a.clone()).collect();
+    assert_eq!(
+        asked,
+        [r#"{"property":"top","value":"anchor(top)"}"#, r#""(top: anchor(top))""#, r#"{"property":"display","value":"undefined"}"#, r#""display: grid""#]
+    );
+    w.host.supports_answer = Some("false");
+    assert_eq!(w.eval(probe), "false,false,false,false");
+    w.host.supports_answer = Some("true");
+    assert_eq!(w.eval("String(CSS.supports('not-a-property', 'x'))"), "true", "the host's word, not the bridge's list");
+}

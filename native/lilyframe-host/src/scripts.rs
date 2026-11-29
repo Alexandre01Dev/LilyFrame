@@ -290,9 +290,26 @@ fn asked_by_page() -> bool {
     CALLER.with(|c| c.get()) == REALM_PAGE
 }
 
+/// `CSS.supports` (the bridge's `css.supports`), answered by the compiler that answers the page's `@supports`, so that
+/// a script and a style sheet asking the same hear the same: a condition (a JSON string) as a condition, else in
+/// parentheses (CSS Conditional 3, §8.1: `CSS.supports('display: grid')`); `{"property", "value"}` as one value of one
+/// property (`cascade::supports_declaration`). The bridge alone said yes to any value of a property it knew (`top:
+/// anchor(top)`, `display: blocky`). None: not a question.
+pub fn css_supports(arg: &str) -> Option<bool> {
+    use lilyframe_compiler::cascade::{supports, supports_declaration};
+    match json::parse(arg)? {
+        Json::String(condition) => Some(supports(&condition) || supports(&format!("({condition})"))),
+        asked => Some(supports_declaration(asked.get("property")?.str()?, asked.get("value")?.str()?)),
+    }
+}
+
 /// A host operation the DOM asked for (`__lily_host(op, arg)`), answered from the view being run; `None`: no answer.
 /// A host's `lfjs_host` callback calls this.
 pub fn host_op(op: &str, arg: &str) -> Option<String> {
+    if op == "css.supports" {
+        // (Asks nothing of the page: any realm, any view, or none.)
+        return css_supports(arg).map(|yes| yes.to_string());
+    }
     let (data, view, scripts) = HOST.with(|h| h.borrow().clone())?;
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
     // view, which uses the view and itself for nothing else meanwhile.
@@ -1877,6 +1894,30 @@ fn batch_kinds(list: &Json) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// `CSS.supports` as the page's `@supports` answers it (the bridge's `css.supports`), with no page behind it: a
+    /// condition alone or in parentheses, one value of one property, never a condition slipped into a value.
+    #[test]
+    fn css_supports_is_answered_by_the_compiler_as_supports_is() {
+        let asked = |arg: &str| super::host_op("css.supports", arg);
+        for (arg, answer) in [
+            (r#""(top: anchor(top))""#, "false"),
+            (r#""(top: 10px)""#, "true"),
+            (r#""display: grid""#, "true"),
+            (r#""display: blocky""#, "false"),
+            (r#""(display: grid) and (top: anchor(top))""#, "false"),
+            (r#""selector(:is(a))""#, "true"),
+            (r#"{"property":"top","value":"anchor(top)"}"#, "false"),
+            (r#"{"property":"top","value":"10px"}"#, "true"),
+            (r#"{"property":"anchor-name","value":"--a"}"#, "false"),
+            (r#"{"property":"color","value":"red) or (display: grid"}"#, "false"),
+            (r#"{"property":"--anything","value":"anchor(top)"}"#, "true"),
+        ] {
+            assert_eq!(asked(arg).as_deref(), Some(answer), "{arg}");
+        }
+        assert_eq!(asked("not json"), None);
+        assert_eq!(asked(r#"{"property":"top"}"#), None);
+    }
+
     #[test]
     fn simple_texts() {
         assert!(super::simple("12,345 visitors"));
