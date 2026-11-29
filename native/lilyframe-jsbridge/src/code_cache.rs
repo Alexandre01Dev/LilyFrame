@@ -950,6 +950,8 @@ mod tests {
             assert!(!cacheable(made_up), "{made_up}");
         }
         assert_eq!(engine_of("v8-15.2.124.1-rusty-4e3cc6c160d537da-15088691-m.bin"), Some("v8-15.2.124.1-rusty"));
+        // (The ptrcomp build's files: a name of their own, the same family.)
+        assert_eq!(engine_of("v8-15.2.124.1-rusty-ptrcomp-4e3cc6c160d537da-15088691-m.bin"), Some("v8-15.2.124.1-rusty-ptrcomp"));
         assert_eq!(engine_of("qjs-0.18.0-0011223344556677-20000-s.bin"), Some("qjs-0.18.0"));
         assert_eq!(engine_of("key"), None);
     }

@@ -1361,10 +1361,16 @@ fn module_key(scope: &v8::PinScope, name: &str) -> String {
     format!("{id}\u{0}{name}")
 }
 
-/// This V8's name in the code cache's files (src/code_cache.rs).
+/// Whether this V8 compresses its pointers: the v8 crate's ptrcomp build, which Cargo.toml takes on macOS on ARM64 (and
+/// only there: the crate says nothing of it at run time).
+pub const POINTER_COMPRESSION: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
+/// This V8's name in the code cache's files (src/code_cache.rs). The ptrcomp build has a name of its own: V8 refuses the
+/// other build's cache (its read-only snapshot differs), and two builds sharing a folder would each throw the other's
+/// files away and write them again at every start.
 fn engine_tag() -> &'static str {
     static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TAG.get_or_init(|| format!("v8-{}", v8::V8::get_version()))
+    TAG.get_or_init(|| format!("v8-{}{}", v8::V8::get_version(), if POINTER_COMPRESSION { "-ptrcomp" } else { "" }))
 }
 
 /// The code cache file of a source (the bytes of the text V8 compiles, when the caller has them: a module's UTF-8, or its

@@ -14,8 +14,6 @@ pub mod image;
 pub mod wasm;
 mod json;
 pub mod latin1;
-#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "v8"))]
-pub mod v8_pages;
 mod net;
 mod world;
 /// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.

@@ -545,6 +545,9 @@ fn an_escaped_source_shows_its_escapes_and_runs_from_the_code_cache() {
     drop(first);
     let written = cache_files_of(&compiled, false);
     assert_eq!(written.len(), 1, "the script's cache file in {:?}", test_code_cache());
+    // (The ptrcomp build's files have a name of their own: V8 refuses the other build's.)
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    assert!(written[0].file_name().unwrap().to_string_lossy().contains("-ptrcomp-"), "{:?}", written[0]);
     assert!(cache_files_of(&source, false).is_empty(), "a cache file named after the source as it was");
     let second = World::new();
     let before = unsafe { lfjs_bytecode_hits(second.js) };
@@ -592,30 +595,15 @@ fn a_big_source_is_read_from_its_mapped_file() {
     }
 }
 
-/// V8's pages are mapped inside one 4 GB range (src/v8_pages.rs): hints far apart keep their offsets in the range of
-/// the first, low hints and big reservations are left as they are; and a world whose script made some 40 MB of arrays
-/// has them inside it, every mapping given a hint in it mapped there (or just past its end, where a hint whose place
-/// was taken lands). (V8's mappings without a hint, a few of 64 KB, go where the system puts them, as before.)
+/// V8 compresses its pointers on macOS on ARM64 (Cargo.toml takes the v8 crate's ptrcomp build there): every heap is
+/// in one cage of 4 GB, so a world whose script made some 40 MB of arrays has them in one 4 GB span of the address
+/// space. With full pointers V8 maps each page at a random address over 46 bits, a span or two of them in each.
 #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "v8"))]
 #[test]
-fn v8_pages_are_mapped_inside_one_4_gb_range() {
-    use crate::v8_pages::{LARGEST, RANGE, V8_TAG, confined, counts, range};
-    use std::sync::atomic::AtomicUsize;
-    let (base, page) = (AtomicUsize::new(0), 256 << 10);
-    assert_eq!(confined(0x1_2345_0000, page, &base), 0x1_2345_0000, "a low hint is V8's on purpose");
-    assert_eq!(confined(0x0f6a_da40_0000, 16 << 30, &base), 0x0f6a_da40_0000, "a reservation of gigabytes stays");
-    let a = confined(0x3ff8_9aec_0000, page, &base);
-    let b = confined(0x0f6a_da40_0000, page, &base);
-    assert_eq!((a / RANGE, a % RANGE), (0x3ff8, 0x9aec_0000));
-    assert_eq!((b / RANGE, b % RANGE), (0x3ff8, 0xda40_0000));
-    assert_eq!(confined(0x0f6a_da40_0000, LARGEST, &base), b, "the code range's 128 MB are confined too");
-    if std::env::var_os("LFJS_CONFINE_V8_PAGES").is_some_and(|v| v == "0") {
-        return; // turned off for this process
-    }
-
+fn v8_keeps_its_heaps_in_one_pointer_compression_cage() {
+    assert!(crate::v8world::POINTER_COMPRESSION);
     let w = World::new();
     assert_eq!(w.eval("var keep = []; for (let i = 0; i < 400; i++) keep.push(new Array(12500).fill(i + 0.5)); keep.length"), "400");
-    let start = range().expect("V8 asked for no page");
     #[repr(C)]
     #[derive(Default)]
     struct Extended {
@@ -635,8 +623,12 @@ fn v8_pages_are_mapped_inside_one_4_gb_range() {
         static mach_task_self_: u32;
         fn mach_vm_region(task: u32, address: *mut u64, size: *mut u64, flavor: i32, info: *mut Extended, count: *mut u32, object: *mut u32) -> i32;
     }
+    // (VM_MAKE_TAG(255), V8's tag for its memory on Darwin; the extended flavor of mach_vm_region's information.)
+    const V8_TAG: u32 = 255;
     const VM_REGION_EXTENDED_INFO: i32 = 13;
-    let (mut address, mut inside) = (0u64, 0usize);
+    // V8's written bytes in each 4 GB span.
+    let mut spans = std::collections::HashMap::<u64, usize>::new();
+    let mut address = 0u64;
     loop {
         let (mut size, mut info, mut object) = (0u64, Extended::default(), 0u32);
         let mut count = (std::mem::size_of::<Extended>() / 4) as u32;
@@ -644,16 +636,13 @@ fn v8_pages_are_mapped_inside_one_4_gb_range() {
         if status != 0 {
             break;
         }
-        let at = address as usize;
-        if info.user_tag == (V8_TAG as u32) >> 24 && info.pages_dirtied > 0 && at >= start && at < start + 2 * RANGE {
-            inside += info.pages_dirtied as usize * 16384;
+        if info.user_tag == V8_TAG && info.pages_dirtied > 0 {
+            *spans.entry(address >> 32).or_default() += info.pages_dirtied as usize * 16384;
         }
         address += size;
     }
-    let (given, strayed) = counts();
-    assert!(inside >= 40 << 20, "{} MB of V8's written pages in the range {start:#x}", inside >> 20);
-    assert!(given >= 100, "{given} mappings given a hint in the range");
-    assert_eq!(strayed, 0, "of {given} mappings given a hint in the range {start:#x}");
+    let (span, written) = spans.iter().max_by_key(|e| *e.1).map(|(s, n)| (*s, *n)).expect("no page of V8's");
+    assert!(written >= 40 << 20, "{} MB of V8's written pages in its fullest 4 GB span ({span:#x}), over {} spans", written >> 20, spans.len());
     drop(w);
 }
 

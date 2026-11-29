@@ -202,19 +202,27 @@ again: a cache refused every other launch.
 For measuring: `LFJS_TRACE_HEAP=1` prints each world's heap at each trim (physical size before and after, each space);
 `LFJS_V8_FLAGS` passes V8's own flags; `LFJS_TRACE_CODE_CACHE=1` also says which sources were mapped or written.
 
-## V8's pages on ARM64 macOS
+## Pointer compression
 
-The v8 crate's library is built without pointer compression, so V8 maps each chunk of its heaps (256 KB pages, large
-objects, code ranges) at a random address over 46 bits. On x64 macOS V8 keeps them inside one 4 GB range, because
-Darwin keeps the page tables of an address range after it is unmapped (crbug.com/700928); on ARM64 it does not. After
-use, VsCompiled web's 530 V8 regions were spread over 368 different 64 GB spans, each with page tables of its own.
+On macOS on ARM64 the bridge takes the v8 crate's ptrcomp build (Cargo.toml: the crate's `v8_enable_pointer_compression`
+feature, for that target only; its prebuilt library is `librusty_v8_ptrcomp_release_aarch64-apple-darwin.a.gz`, which
+the crate's build downloads as it does the other one, or which `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` name
+on disk). V8's tagged fields are then 32 bits instead of 64, and every heap is in one cage of 4 GB. On VsCompiled web
+(froglight and node, the same machine, two rounds each): 329 to 337 MB at rest at 120 s went to 293 MB, and 505 to
+537 MB after use to 462 to 484 MB.
 
-`src/v8_pages.rs` does on ARM64 what V8 does on x64: the bridge defines `mmap` for its own image, and a mapping V8
-tags as its own (`VM_MAKE_TAG(255)`) with a hint gets its hint moved into the 4 GB range of the first such hint, its
-offset kept. Hints below 64 GB (V8's code ranges next to the builtins it carries) and mappings over 256 MB (a 16 GB
-reservation V8 makes at start-up and never writes to here) are left alone, and a hint stays a hint. On VsCompiled
-web, froglight's page tables went from 17 to 18 MB to 2.9 MB at rest, and from 21 to 27 MB to 3.1 MB after use.
-`LFJS_CONFINE_V8_PAGES=0` turns it off.
+The other targets keep full pointers. rusty_v8 152.2.0 publishes no ptrcomp prebuilt for Windows (x64 or ARM64) or for
+Linux on ARM64; macOS on x86_64 and Linux on x86_64 have one, not measured yet.
+
+The code cache's files of this build have a name of their own (`v8-<version>-ptrcomp-…`): V8 refuses a cache the
+other build wrote (its read-only snapshot differs), and two builds sharing a folder would each remove the other's files
+and write them again at every start.
+
+Without pointer compression V8 maps each page of its heaps at a random address over 46 bits, and on ARM64 (unlike x64)
+does not keep them inside a 4 GB range: after use, VsCompiled web's 530 V8 regions were spread over 368 different 64 GB
+spans, each with page tables of its own (17 to 27 MB of page tables). The bridge moved V8's hints into one range for a
+while (`src/v8_pages.rs`, an `mmap` of its own); in the cage the pages are together anyway (1.1 MB of page tables), and
+that module, which then measured 10 to 14 MB worse at rest, is gone.
 
 ## The emulated DOM
 
