@@ -129,7 +129,12 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   loop in a hidden window, for memory at rest); `--self-test` (Win32 messages posted to the hidden window — the
   pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked);
   `FROGLIGHT_TRACE_MENU=1` prints the macOS menu bar as AppKit holds it (titles, keys, hidden and alternate items)
-  each time it changes, read every 500 ms.
+  each time it changes, read every 500 ms; `FROGLIGHT_CAPTURE_EACH=prefix` captures every frame drawn as
+  `prefix-<frame>.bmp` once the scripted steps reach `FROGLIGHT_CAPTURE_FROM` (a step's index, 0 by default), cut to
+  `FROGLIGHT_CAPTURE_CROP=x,y,w,h` (physical pixels from the top left) when it is given, one frame in
+  `FROGLIGHT_CAPTURE_EVERY` (1 by default: a read-back waits for the GPU, so frames left alone in between keep what
+  goes wrong only while earlier frames are in flight): what flashes for a single frame, which one capture at the end
+  never shows (`frame_shots.rs`; froglight's `tests/canvas_uploads.rs` uses it).
 - **The start-up snapshot** (`snapshot.rs`): a page with scripts (VS Code: 2.6 s of script before its first frame) is
   shown at once as it last was, its DOM compiled into a picture-only bundle once it settled and when the window
   closed, one per site, page (with its query: each folder VS Code opens has its own, a new one none) and window size,

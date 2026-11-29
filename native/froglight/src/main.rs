@@ -19,6 +19,7 @@ mod cpuprof;
 mod diff;
 mod electron;
 mod engine;
+mod frame_shots;
 #[cfg(windows)]
 mod heapprof;
 mod host;
@@ -1606,6 +1607,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let trace_times = std::env::var_os("FROGLIGHT_TRACE_TIMES").is_some();
     let (trace_menu, mut menu_checked, mut menu_printed) = (std::env::var_os("FROGLIGHT_TRACE_MENU").is_some(), Instant::now(), String::new());
     let mut times = FrameTimes::default();
+    // FROGLIGHT_CAPTURE_EACH: every frame captured once the steps reach FROGLIGHT_CAPTURE_FROM (frame_shots.rs).
+    let mut frame_shots = frame_shots::FrameShots::from_env();
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
@@ -2572,6 +2575,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             );
             (drawn, skipped) = (0, 0);
             stats_at = Instant::now();
+        }
+        if let Some(shots) = frame_shots.as_mut()
+            && steps_done >= shots.from
+        {
+            shots.take(e, fb_w, fb_h, view.frames);
         }
         // A capture at each step a scenario logs (TODO-STEP <name>), once its changes are laid out and drawn.
         if let (Some(prefix), Some(s)) = (&args.capture_steps, scripts.as_ref()) {
