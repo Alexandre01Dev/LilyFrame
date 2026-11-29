@@ -2045,7 +2045,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || scripts.as_ref().is_some_and(|s| s.io_pending());
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
-        let step_wake = (steps_done < args.steps.len() && !host.webviews.as_ref().is_some_and(|w| w.pending()))
+        // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
+        let step_wake = (!steps_finished(steps_done, args.steps.len(), now, wait_until) && !host.webviews.as_ref().is_some_and(|w| w.pending()))
             .then(|| step_wake_at(wait_until, started, args.steps_after));
         let step_due = step_wake.is_some_and(|t| now >= t);
         // The window hidden (--resident): no frame for its animations or its heartbeat (a caret's blink would spin the
@@ -2626,7 +2627,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
             let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending());
-            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && !media_waits(&view, started) && scripts_idle {
+            if frames >= args.frames && !web_first && !web_settling && steps_finished(steps_done, args.steps.len(), Instant::now(), wait_until) && (!view.settling() || frames >= args.frames + 600) && !media_waits(&view, started) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {
@@ -2740,6 +2741,13 @@ fn step_wake_at(wait_until: Instant, started: Instant, steps_after_ms: f64) -> I
     wait_until.max(started + Duration::from_secs_f64(steps_after_ms.max(0.0) / 1000.0))
 }
 
+/// The scripted steps are over: each has run, and the last one's wait too. A scenario ending with `--wait` (`--key
+/// enter --wait 3000`) is captured or measured once that wait is over, not as soon as the wait step is read (the
+/// capture came 5 ms after the key, before the shell's output it was waiting for).
+fn steps_finished(steps_done: usize, steps: usize, now: Instant, wait_until: Instant) -> bool {
+    steps_done >= steps && now >= wait_until
+}
+
 fn ms_since(from: Instant, to: Instant) -> f64 {
     to.saturating_duration_since(from).as_secs_f64() * 1000.0
 }
@@ -2845,6 +2853,19 @@ mod tests {
         assert_eq!(super::step_wake_at(wait, started, 0.0), wait);
         assert_eq!(super::step_wake_at(wait, started, 1000.0), started + Duration::from_secs(1));
         assert_eq!(super::step_wake_at(started, started, -5.0), started, "no negative delay");
+    }
+
+    /// A scenario's last `--wait` is part of it: the steps are over only once it has passed (a capture after
+    /// `--key enter --wait 3000` was taken 5 ms after the key).
+    #[test]
+    fn a_last_wait_ends_the_steps_when_it_is_over() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let later = now + Duration::from_millis(3000);
+        assert!(!super::steps_finished(2, 3, now, now), "a step still to run");
+        assert!(!super::steps_finished(3, 3, now, later), "the last wait not over");
+        assert!(super::steps_finished(3, 3, later, later));
+        assert!(super::steps_finished(0, 0, now, now), "no steps at all");
     }
 
     /// N1 of the host-live check (2026-11-26): `--site` as typed is made whole before anything takes it for a root.
