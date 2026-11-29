@@ -2,7 +2,9 @@
 
 VsCompiled web is VS Code's web workbench on FrogLight (`~/RiderProjects/VsCompiled/lilyframe/launch.sh`), with its
 extension host in node. This page says how its memory was measured, what it went to, what was cut, and what is left.
-The target was 400 MB or less (about 300 MB if possible), FrogLight and node together, from 532 MB.
+The first target was 400 MB or less (about 300 MB if possible), FrogLight and node together, from 532 MB. The goal
+after it: at least 80 % less than the real VS Code desktop (Electron), measured under the same conditions ("Against
+VS Code desktop" below).
 
 ## How it is measured
 
@@ -24,9 +26,10 @@ The target was 400 MB or less (about 300 MB if possible), FrogLight and node tog
 
 The configurations: **base** is origin/main (f2356c84); **reuse** adds the layer targets' reuse (FrogLight);
 **esc** adds the sources given to V8 as Latin-1; **all** adds the mapped sources. The escaping and the mapping are the
-bridge's, turned off for base and reuse with `LFJS_ESCAPE_SOURCES=0 LFJS_MAP_SOURCES=0`. The last change, V8's pages
-confined to 4 GB, was measured afterwards in a series of its own: **noconf** (`LFJS_CONFINE_V8_PAGES=0`, the same as
-all above) against **confined** (this branch as it is).
+bridge's, turned off for base and reuse with `LFJS_ESCAPE_SOURCES=0 LFJS_MAP_SOURCES=0`. V8's pages confined to
+4 GB was measured afterwards in a series of its own: **noconf** (`LFJS_CONFINE_V8_PAGES=0`, the same as all above)
+against **confined**. Pointer compression came last, in a third series, and replaced the confinement (its module and
+its switch are gone).
 
 ## Where it went
 
@@ -54,11 +57,12 @@ same before and after.
 | Layer targets shared between layers that are never open at the same time | `native/froglight/src/renderer.rs` (bfa4fab5) | about 100 MB idle; about 250 MB in use |
 | Sources given to V8 as Latin-1, characters above U+00FF escaped | `native/lilyframe-jsbridge/src/latin1.rs` (5a0ef849) | about 30 MB |
 | Sources of 256 KB or more read from a mapped file, not from a heap copy | `native/lilyframe-jsbridge/src/code_cache.rs` (18c53e8e) | about 30 to 40 MB |
-| V8's pages mapped inside one 4 GB range (ARM64 macOS), so their page tables are shared | `native/lilyframe-jsbridge/src/v8_pages.rs` (26927e22) | page tables 14 to 15 MB at rest, 18 to 24 MB after use |
+| V8's pages mapped inside one 4 GB range (ARM64 macOS), so their page tables are shared | `native/lilyframe-jsbridge/src/v8_pages.rs` (26927e22) | page tables 14 to 15 MB at rest, 18 to 24 MB after use; replaced by the next row |
+| V8 with pointer compression (ARM64 macOS): 32-bit tagged fields, every heap in one 4 GB cage | `native/lilyframe-jsbridge/Cargo.toml`, `src/v8world.rs` (1f340c24) | about 40 MB at rest, 45 to 50 MB after use, against the row above |
 
 How each works is in the commits, in [froglight.md](froglight.md) ("Memory") for the targets and in the bridge's
-[README](../native/lilyframe-jsbridge/README.md) ("Sources in V8's memory", "V8's pages on ARM64 macOS") for the
-bridge's three.
+[README](../native/lilyframe-jsbridge/README.md) ("Sources in V8's memory", "Pointer compression") for the
+bridge's.
 
 ### Results
 
@@ -97,6 +101,26 @@ why its totals sit above the table above's):
 froglight's page tables (`footprint`, every sample of both rounds): noconf 17 to 18 MB at rest, 21 to 27 MB in use;
 confined 2.8 to 2.9 MB at rest, 2.9 to 3.2 MB in use. Everything else moves with the noise.
 
+Pointer compression, a later series again (two rounds, interleaved; the machine under load: swap 7.0 to 7.3 of 8 GB,
+load average 3 to 16, 2.8 GB of disk free). **full** is the branch before it (full pointers, V8's pages confined);
+**ptrcomp** the pointer-compression build with the confinement still in; **ptrcomp-noconf** the same without it, which
+is the branch as it is now (`src/v8_pages.rs` removed). Each has a code cache of its own:
+
+| Config | 20 s | 40 s | 120 s |
+|---|---|---|---|
+| full | 274 / 70 / **344**; 318 / 72 / **390** | 285 / 72 / **357**; 275 / 72 / **347** | 287 / 50 / **337**; 278 / 51 / **329** |
+| ptrcomp | 232 / 72 / **304**; 278 / 72 / **350** | 254 / 72 / **326**; 252 / 72 / **324** | 256 / 51 / **307**; 253 / 51 / **304** |
+| ptrcomp-noconf | 206 / 70 / **276**; 229 / 70 / **299** | 242 / 73 / **315**; 206 / 70 / **276** | 242 / 51 / **293**; 243 / 50 / **293** |
+
+| Config | 20 s | 40 s | 95 s (after use) | 125 s |
+|---|---|---|---|---|
+| full | **517**; **387** | **469**; **491** | 462 / 75 / **537**; 441 / 75 / **516** | 464 / 52 / **516**; 453 / 52 / **505** |
+| ptrcomp | **340**; **307** | **423**; **402** | 377 / 75 / **452**; 407 / 75 / **482** | 401 / 52 / **453**; 408 / 52 / **460** |
+| ptrcomp-noconf | **340**; **435** | **435**; **460** | 409 / 75 / **484**; 401 / 75 / **476** | 410 / 52 / **462**; 412 / 52 / **464** |
+
+In the cage V8's pages are together whatever their hints (froglight's page tables 1.1 MB), so the confinement has
+nothing left to do; with it the cage measured 10 to 14 MB worse at rest, and it was removed.
+
 ### Latency
 
 Typing and scrolling, three runs each of base and all (`lat.sh` in the notes): a 2,745-line TypeScript file
@@ -126,20 +150,113 @@ V8's pages confined, the same scenario, three runs each, interleaved (noconf aga
 Not slower; the busy time per key is lower in all three runs, which fewer page-table walks would explain, but three
 runs do not prove it. Captures with and without, at rest and with a file opened: no pixel differs.
 
+Pointer compression, the same scenario. First three runs each, interleaved, of **full** (26927e22's build, full
+pointers) and **ptrcomp**, on a machine under load (another session's froglight at 130 % of a core: every time is
+two to three times the series above); then two runs each, interleaved, of ptrcomp and **full HEAD** (this branch built
+with full pointers: the code path of every other target) on a quieter machine (23:48 to 23:55, swap 5.7 of 8 GB, load
+average 3.7 to 4.6), with the runs made long enough (`LAT_EXIT=100`) for both scrolls:
+
+| | full (three runs, loaded) | ptrcomp (three runs, loaded) | full HEAD (two runs) | ptrcomp (two runs) |
+|---|---|---|---|---|
+| Longest frame per key, median | 427, 529, 394 ms | 325, 353, 352 ms | 65.6, 69.0 ms | 63.2, 67.3 ms |
+| Busy per key, median | 778, 866, 752 ms | 606, 608, 579 ms | 186, 266 ms | 186, 217 ms |
+| Frames drawn per scroll | not reached | 6 (one scroll reached) | 15 to 28 | 18 to 21 |
+| Busy per scroll frame, median | | 73 ms | 1.8 to 4.4 ms | 1.5 to 4.0 ms |
+
+Not slower: under load pointer compression was faster in every run (smaller objects, less memory for the collector
+to walk, would explain it; three runs under load do not prove it), and on the quieter machine the two are within the
+spread between runs of the same build.
+
+**Captures, pointer compression against full pointers.** `lib/froglight.cjs` opened from quick open, captured 14 s
+later: the pointer-compression build and HEAD built with full pointers (the bridge without the target-specific
+dependency, the code path of every other target) give the same pixels; the build of 26927e22 differs by the caret
+only (144 pixels, 4 x 36). A trap on the way: froglight takes a capture as soon as the last step has run, so a
+trailing `--wait 14000` waits for nothing. Ended that way, the full-pointer builds showed an empty editor and the
+pointer-compression build the file's text, which looked like a regression and was only how far the file had come by
+then. End a capture's steps with `--wait N --wait 0`. The "file opened" captures of the two series above were ended
+the old way: they compare the moment right after Enter, not the file drawn.
+
+## Against VS Code desktop
+
+The real VS Code (1.148.0, Electron), measured by the same rules: an instance of its own with fresh folders
+(`--user-data-dir`, `--extensions-dir`, and `--shared-data-dir`, since 1.148 also keeps a storage shared by all its
+instances in `~/.vscode-shared`), the same folder, the same six extensions copied into its extensions folder, a window
+of 1300 x 820 points like VsCompiled web's, its state put back from one warm-up run before every run, and `footprint` of
+every process in its tree (main, GPU, network, renderer, its node services, the extension host, language servers). The
+user's own VS Code and its folders are not used. Outside these folders, VS Code reads `~/.vscode/argv.json`, which
+these runs did not change (`VSCODE_PORTABLE`, set in the script since, keeps it out too); and macOS keeps one
+preferences domain for the application (`com.microsoft.VSCode`), shared by every instance of it whatever its folders,
+which no option of VS Code's separates. In both, the folder is not trusted (VsCompiled's Restricted Mode; VS Code's
+trust prompt left unanswered) and the welcome page is the one editor at rest.
+
+VS Code as shipped also shows its chat in the secondary side bar and runs an agent host (with a `copilot-runtime`
+process), which VsCompiled web does not have; **VS Code, AI off** is the same with the user setting
+`chat.disableAIFeatures: true`, the closest to VsCompiled web's features. **files** opens the same three files (about
+18, 24 and 30 s; quick open in VsCompiled, `code --reuse-window <file>` in VS Code), nothing else.
+
+One series, interleaved (VsCompiled, VS Code, VS Code AI off, two rounds of each scenario; 23:01 to 23:28; swap 6.0 to
+6.1 of 8 GB, load average 4 to 12, 5 to 6.5 GB of disk free; other sessions' work running). MB, one cell per round:
+
+| At rest | 20 s | 40 s | 120 s |
+|---|---|---|---|
+| VsCompiled web (froglight + node) | 318; 314 | 300; 329 | **291; 309** |
+| VS Code 1.148 as shipped | 1237; 1173 | 760; 1243 | **711; 1806** |
+| VS Code 1.148, AI off | 981; 939 | 614; 572 | **578; 539** |
+
+| files | 20 s | 40 s | 95 s | 125 s |
+|---|---|---|---|---|
+| VsCompiled web | 377; 316 | 451; 420 | 494; 421 | **475; 399** |
+| VS Code 1.148 as shipped | 1356; 1370 | 1065; 878 | 1027; 836 | **1027; 840** |
+| VS Code 1.148, AI off | 1026; 985 | 897; 771 | 860; 732 | **859; 730** |
+
+VsCompiled web uses, round by round:
+
+| Less than | at rest, 40 s | at rest, 120 s | files, 125 s |
+|---|---|---|---|
+| VS Code as shipped | 61 %; 74 % | 59 %; 83 % | 54 %; 52 % |
+| VS Code, AI off | 51 %; 42 % | 50 %; 43 % | 45 %; 45 % |
+
+The 1806 MB is VS Code's renderer running away at rest: its V8 heap grew from 485 to 1192 MB between 20 and 120 s with
+nothing happening. It did so in two of the three runs at rest of VS Code as shipped (the other was a first run, not
+counted in the tables, with the state of a warm-up that had left an editor open: 2185 MB at 120 s), never with AI
+off. Without it, VS Code as shipped sits at 711 MB at rest, and VsCompiled web uses 59 % less.
+
+Where each one's memory is, at rest at 120 s (round 1; `footprint` by category):
+
+| VsCompiled web | MB | VS Code, AI off | MB |
+|---|---|---|---|
+| froglight: Malloc Small (the core document, fonts, glyphs) | 65 | renderer: V8 (heaps, code; pointer compression) | 121 |
+| froglight: V8 (workbench and workers, pointer compression) | 62 | renderer: PartitionAlloc (Blink's DOM, styles, layout) | 73 |
+| froglight: IOSurface (three drawables) | 49 | renderer: the rest | 22 |
+| froglight: graphics (Metal textures and buffers) | 38 | GPU process (IOSurface 26, textures 10, the rest 19) | 55 |
+| froglight: the rest | 27 | main process (V8 24, PartitionAlloc 37, the rest 15) | 75 |
+| node, the extension host (V8 26, malloc 17, page tables 5) | 50 | extension host (V8 52, PartitionAlloc 30) | 87 |
+| | | shared process (by its size: the larger node service) | 91 |
+| | | another node service (pty host or file watcher) | 27 |
+| | | JSON language server | 19 |
+| | | network service | 8 |
+| **total** | **291** | **total** | **578** |
+
+froglight does the work of VS Code's renderer, GPU and main processes, 241 MB against 346. The processes VsCompiled web
+has no counterpart for at rest (the shared process, the second node service, the network service, and the JSON
+language server VS Code starts at rest: 145 MB), and an extension host 37 MB smaller, make the rest. As shipped, VS
+Code adds its agent host (110 MB) and `copilot-runtime` (15 MB).
+
 ## What is left
 
-FrogLight and node at rest: 296 to 335 MB at 120 s (froglight 248 to 285, node about 50), against 502 to 506 MB
-before. After real use: 515 to 540 MB in the last series, 454 to 488 MB in the first (froglight 400 to 465, node 50 to
-78), against 670 to 910 MB before. The 400 MB target is met at rest, not after use. The items, largest first
-(froglight after use, 95 s):
+FrogLight and node at rest, the branch as it is (pointer compression): 291 to 309 MB at 120 s (froglight 241 to 259,
+node about 50), against 502 to 506 MB before. After real use: 453 to 464 MB at 125 s (the pointer-compression series),
+against 670 to 910 MB before; with three files opened and nothing else, 399 to 475 MB. The 400 MB target is met at
+rest; after use the total is 50 to 65 MB over it, about what Malloc Small's high state adds ("Malloc" below). The
+items, largest first (froglight after use, 95 s; measured before pointer compression, which took about 45 MB off V8):
 
 | What | MB | What could take it down |
 |---|---|---|
-| V8 | ~205 | Heaps ~140, two WebAssembly memories of VS Code's tokenizer ~70 (below) |
+| V8 | ~205 before pointer compression; 155 to 167 with it | Heaps ~140 before pointer compression, two WebAssembly memories of VS Code's tokenizer ~70 to 88 (below) |
 | Malloc Small | 36 to 100 | Counted at 36 or at 100 MB for the same allocations (below) |
-| IOSurface | 49 | Three drawables of 17 MB; two would give 17 MB back (`drawableCount()` in the engine) |
-| Graphics (owned unmapped + IOAccelerator) | ~50 | Glyph atlases, images, the remaining layer targets |
-| Page tables | ~3 | Done (V8's pages confined) |
+| IOSurface | 49 to 66 | Three or four drawables of 17 MB; one at rest would give 32 to 49 MB back (`drawableCount()` in the engine). lily-electron's (FrogLight's GPU memory) |
+| Graphics (owned unmapped + IOAccelerator) | ~50 | Glyph atlases, images, the remaining layer targets. lily-electron's (FrogLight's GPU memory) |
+| Page tables | ~1 | Done (pointer compression's cage) |
 | node | 50 to 78 | VS Code's extension host itself |
 
 **Malloc.** The same scenario's runs fall in one of two states, and a series' runs mostly in the same one:
@@ -162,16 +279,47 @@ confined) mostly in the second: that is the 60 MB between their totals after use
 - the code ranges' written pages (four of 256 MB reserved, about 3 MB written each), and V8's tables.
 
 V8's flags tried in use, two rounds each against a control: `--max-semi-space-size=4` and `=2` made no difference
-that rises above the noise; `--optimize-for-size` made FrogLight end without a message 40 to 95 s in. None is kept.
+that rises above the noise; `--optimize-for-size` made FrogLight end without a message 40 to 95 s in. On the
+pointer-compression build (a later series, 23:56 to 00:09, swap 5.6 to 5.7 of 8 GB, load average 2.8 to 4.7; each
+flagged configuration with a code cache of its own, warmed by one run first, since V8's flags are part of what a
+code cache is checked against), `--bytecode-old-age=2 --flush-baseline-code` (bytecode and baseline code thrown away
+after two collections without a call instead of six) and `--max-lazy` (eager compilation hints ignored) left V8 where
+it was: 165 to 167 MB after use in every run of the three (totals at 125 s: control 452 and 463 MB, the first 447
+and 458, the second 469 and 462): little of what stays is code waiting to be flushed. None is kept.
 
-**Pointer compression.** The bridge's V8 is built without it. The v8 crate's `v8_enable_pointer_compression`
-feature (a different prebuilt library, downloaded by the crate's build) halves every tagged field and usually takes 30
-to 40 % off a heap's size: maybe 40 to 55 MB of the heaps' 140 here. It was not tried: it needs that download. (The code
-cache's files would survive the switch: V8 refuses a cache written by a build with other flags, and compiles again.)
+**Pointer compression (done, ARM64 macOS).** The v8 crate's `v8_enable_pointer_compression` feature takes its
+ptrcomp prebuilt (`librusty_v8_ptrcomp_release_aarch64-apple-darwin.a.gz`), downloaded by the crate's build like the
+other one, or named on disk with `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH`. It is on for macOS on ARM64 only
+(a target-specific dependency in the bridge's Cargo.toml): rusty_v8 152.2.0 publishes no ptrcomp prebuilt for Windows
+(x64, ARM64) or for Linux on ARM64, and the two targets that have one (macOS on x86_64, Linux on x86_64) are not
+measured. The code cache's files carry `-ptrcomp` in their name: V8 refuses the other build's cache (a different
+read-only snapshot), and two builds sharing a folder would remove each other's files at every start.
 
 **Page tables (done).** Without pointer compression V8 places each 256 KB page of its heaps at a random address over
 46 bits (`OS::GetRandomMmapAddr`, `MemoryAllocator::AllocateUninitializedChunkAt`). On x64 macOS V8 confines that to
 a 4 GB range, because Darwin does not free the page tables of a region once it is unmapped (crbug.com/700928), but
 not on ARM64. After use, V8's 530 regions were spread over 505 different 32 MB spans and 368 different 64 GB spans,
-and froglight's page tables grew from 19 to 27 MB. The bridge now does on ARM64 what V8 does on x64
-(`src/v8_pages.rs`, the bridge's README): 3 MB of page tables, at rest and after use.
+and froglight's page tables grew from 19 to 27 MB. The bridge did on ARM64 what V8 does on x64 for a while
+(`src/v8_pages.rs`: 3 MB of page tables, at rest and after use); pointer compression's cage does it now (1.1 MB), and
+that module is gone.
+
+## What 80 % would take
+
+80 % less than VS Code means, from the series above: at rest (120 s) 142 MB or less against VS Code as shipped (711 MB
+when its renderer does not run away), 112 MB or less against VS Code with AI off (539 to 578); with three files open
+(125 s) 187 MB or less against VS Code as shipped (840 to 1027), 159 MB or less with AI off (730 to 859). VsCompiled web
+is at 291 to 309 MB at rest and 399 to 475 MB with the files open. The current design does not get there. What would
+come closest, at rest, largest first:
+
+| What | Now (MB) | Could be (MB) | Where |
+|---|---|---|---|
+| Malloc Small in its low state (see "Malloc") | 65 to 68 | 30 to 37 | Not understood; the same allocations are counted at either level |
+| One drawable at rest instead of three or four | 49 to 66 | 17 | The C++ engine (`drawableCount()`). lily-electron's (FrogLight's GPU memory): not touched here |
+| The extension host in froglight, an isolate of the bridge's V8, instead of a node process | 50 | about 18 | The vscode_exthost plugin and the jsbridge: node's own heap (26 MB, full pointers) shrinks under pointer compression as froglight's did (V8 91 to 62 MB at rest); its malloc and page tables (22 MB) go with the process. The plugin would have to give the extension host what it takes from node (files, processes, sockets) |
+| Metal textures and buffers kept at rest | 38 | about 10 | FrogLight: release them at the at-rest trim and upload again on the next frame (VS Code's GPU process keeps 10 MB besides its surfaces). lily-electron's (FrogLight's GPU memory) |
+
+All four together: about 150 to 170 MB at rest, 76 to 79 % less than VS Code as shipped and 70 to 73 % less than VS Code
+with AI off. Past that, what is left is mostly VS Code's own: its workbench's heap and workers (V8, 62 MB at rest) and
+its document. The core document (about 6.8 KB a node in froglight's malloc) is the one item of that in the host; how
+much of the 65 MB it is was not measured. With files open it is further: the two WebAssembly memories of VS Code's
+tokenizer (about 88 MB) and the workbench's heaps (about 70 MB) are VS Code's code and data, as large in its own build.
