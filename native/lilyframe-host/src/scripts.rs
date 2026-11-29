@@ -1212,11 +1212,11 @@ impl Scripts {
                 Some(parent.join(path.file_name()?))
             });
             let Some(named) = named else { continue };
-            crate::desktop::note_chosen(&named);
-            if let Some(fs) = data.grants.fs.as_mut()
-                && !fs.contains(&named)
-            {
-                fs.push(named);
+            if let Some(fs) = data.grants.fs.as_mut() {
+                crate::desktop::note_chosen(&named);
+                if !fs.contains(&named) {
+                    fs.push(named);
+                }
             }
         }
         let quoted: Vec<String> = paths.iter().map(|p| json::quote(&crate::grants::display(p))).collect();

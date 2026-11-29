@@ -546,8 +546,11 @@ fn parse() -> Result<Args, String> {
         *i += 1;
         args.get(*i).cloned().ok_or_else(|| format!("{} needs a value", args[*i - 1]))
     };
+    let mut scripted = vec![false; args.len()];
     while i < args.len() {
-        match args[i].as_str() {
+        let start = i;
+        let name = args[i].as_str();
+        match name {
             "--size" => {
                 let v = value(&mut i)?;
                 let (w, h) = v.split_once('x').ok_or("--size WxH")?;
@@ -771,10 +774,26 @@ fn parse() -> Result<Args, String> {
             s if !s.starts_with("--") && a.bundle.is_none() => a.bundle = Some(s.to_owned()),
             s => return Err(format!("unknown argument '{s}'")),
         }
+        if SCRIPTED_OPTIONS.contains(&name) {
+            scripted[start..=i.min(args.len() - 1)].fill(true);
+        }
         i += 1;
     }
+    let _ = SCRIPTED_ARGUMENTS.set(scripted);
     Ok(a)
 }
+
+/// The options that script a run (its steps, its capture, its measures) rather than choose the app: a window the page
+/// opens (`open_window`) is the user's, started without them (its steps replayed there would open it again).
+const SCRIPTED_OPTIONS: &[&str] = &[
+    "--viewport", "--resize-window", "--capture", "--batch", "--eval", "--capture-steps", "--frames", "--pinch-at",
+    "--pinch", "--tab", "--click", "--trackpad", "--wheel-at", "--key", "--chord", "--type-text", "--wait", "--dblclick",
+    "--rclick", "--drag", "--move", "--hover", "--press", "--select-all", "--select-word-at", "--select", "--edit",
+    "--type", "--stats", "--steps-after", "--self-test", "--exit-after", "--bench", "--memory-profile",
+];
+
+/// Which of FrogLight's arguments belong to a `SCRIPTED_OPTIONS` option (the option and its value), by position.
+static SCRIPTED_ARGUMENTS: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
 
 /// macOS: the system allocator in its space-efficient mode (`MallocSpaceEfficient`): what is freed goes back to the
 /// system at once and its caches stay small. libmalloc reads the variable before `main`, so the process starts itself
@@ -978,35 +997,76 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
 fn navigate(url: &str, site_root: Option<&str>) {
+    let Some(page) = page_of_site(url, site_root, "navigate") else { return };
+    eprintln!("navigate: {page}");
+    match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(again(&page, false)).spawn()) {
+        Ok(_) => std::process::exit(0),
+        Err(e) => eprintln!("navigate: FrogLight could not be started again: {e}"),
+    }
+}
+
+/// The page asked for another window on a page of its site (`window.open` on the user's gesture, VS Code's New Window):
+/// another FrogLight started on it with the same arguments, beside this one (each window its own process).
+fn open_window(url: &str, site_root: Option<&str>) {
+    let Some(page) = page_of_site(url, site_root, "open") else { return };
+    eprintln!("open: a window on {page}");
+    if let Err(e) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(again(&page, true)).spawn()) {
+        eprintln!("open: FrogLight could not be started: {e}");
+    }
+}
+
+/// The page of the site an address names (its query and fragment kept), by the one rule of confinement
+/// (`files::site_page`: a prefix of text let `..%2f` and a junction of the site's lead out of it, the audit of
+/// 2026-11-25); None, said, for anything else.
+fn page_of_site(url: &str, site_root: Option<&str>, what: &str) -> Option<String> {
     // Another site or a mail never comes here: lilyframe-host hands it to the system's browser or mail client on the
     // user's gesture or with `open-external` (take_opened), else not at all.
     let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
     if matches!(scheme.as_str(), "http" | "https" | "mailto") {
-        eprintln!("navigate: {url}: an address outside the app is opened by the host's rules only");
-        return;
+        eprintln!("{what}: {url}: an address outside the app is opened by the host's rules only");
+        return None;
     }
     let Some(root) = site_root else {
-        eprintln!("navigate: {url}: FrogLight opens another page of a site compiled from its folder only");
-        return;
+        eprintln!("{what}: {url}: FrogLight opens another page of a site compiled from its folder only");
+        return None;
     };
     let (address, rest) = url.find(['?', '#']).map_or((url, ""), |i| url.split_at(i));
-    // A page of the site by the one rule of confinement (`files::site_page`): a prefix of text let `..%2f` and a
-    // junction of the site's lead out of it (the audit of 2026-11-25).
     let Some(page) = lilyframe_host::files::site_page(root, address) else {
-        eprintln!("navigate: {url} is not a page of the site {root}");
-        return;
+        eprintln!("{what}: {url} is not a page of the site {root}");
+        return None;
     };
-    let page = format!("{page}{rest}");
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    Some(format!("{page}{rest}"))
+}
+
+/// This FrogLight's arguments for another one on `page` of the same app: `--page` replaced, the folders the user picked
+/// in this window's dialogs granted again (`desktop::chosen`: VS Code reloads the page on the folder opened from its
+/// dialog, which must still read it), and for a window of its own, not the resident one (`--resident`,
+/// `--quit-resident` dropped) nor a scripted run (`SCRIPTED_OPTIONS` dropped). A folder whose path holds a grant's separators (`,` `;` `|`) is not carried.
+fn again(page: &str, own_window: bool) -> Vec<String> {
+    let scripted = SCRIPTED_ARGUMENTS.get();
+    let mut args: Vec<String> = std::env::args()
+        .skip(1)
+        .enumerate()
+        .filter(|(k, _)| !(own_window && scripted.is_some_and(|s| s.get(*k).copied().unwrap_or(false))))
+        .map(|(_, a)| a)
+        .collect();
     match args.iter().position(|a| a == "--page") {
-        Some(i) if i + 1 < args.len() => args[i + 1] = page.clone(),
-        _ => args.extend(["--page".to_owned(), page.clone()]),
+        Some(i) if i + 1 < args.len() => args[i + 1] = page.to_owned(),
+        _ => args.extend(["--page".to_owned(), page.to_owned()]),
     }
-    eprintln!("navigate: {page}");
-    match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(&args).spawn()) {
-        Ok(_) => std::process::exit(0),
-        Err(e) => eprintln!("navigate: FrogLight could not be started again: {e}"),
+    if own_window {
+        args.retain(|a| a != "--resident" && a != "--quit-resident");
     }
+    let folders: Vec<String> = lilyframe_host::desktop::chosen()
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| !p.contains([',', ';', '|']) && p.trim() == p)
+        .collect();
+    if !folders.is_empty() {
+        args.extend(["--grant".to_owned(), format!("fs={}", folders.join(";"))]);
+    }
+    args
 }
 
 /// A scripted press and release of a button (GLFW's) at a point, the pointer moved there first, as the user's.
@@ -2073,6 +2133,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let Some(url) = scripts.as_mut().and_then(|s| s.take_navigation()) {
             let root = scripts.as_ref().and_then(|s| s.site_root());
             navigate(&url, root.as_deref());
+        }
+        // Another window of the app the page opened on a gesture (window.open of a page of its site): another FrogLight.
+        let windows = scripts.as_mut().map(|s| s.take_windows()).unwrap_or_default();
+        if !windows.is_empty() {
+            let root = scripts.as_ref().and_then(|s| s.site_root());
+            for url in windows {
+                open_window(&url, root.as_deref());
+            }
         }
         // Another window the page opened on a gesture (window.open, a link with a target): a web or mail address, to the
         // system's browser or mail client (lilyframe-host's external::open checks it again).

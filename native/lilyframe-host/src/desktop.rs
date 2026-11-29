@@ -139,9 +139,10 @@ pub fn save_dialog(options: &SaveOptions) -> Option<Option<PathBuf>> {
     }
 }
 
-/// What the user chose in the system's dialogs since the process started, as the system names it: theirs to give the
-/// page, whatever its grants were (a folder outside them opened from the dialog), kept for the next FrogLight started
-/// on another page of the app (`navigate`, another window).
+/// What the user chose in the system's dialogs since the process started and the page was granted for it (a page with
+/// `fs`: a folder outside its folders opened from the dialog), as the system names it: kept for the next FrogLight
+/// started on another page of the app (`navigate`, another window), which grants the folders again. A page without
+/// `fs` notes nothing: what it was handed is a path, not a grant to carry.
 pub fn chosen() -> Vec<PathBuf> {
     CHOSEN.lock().map(|c| c.clone()).unwrap_or_default()
 }
