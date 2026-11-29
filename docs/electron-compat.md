@@ -6,7 +6,10 @@ lily-electron runs an Electron app unchanged:
 - each of its **windows** is a FrogLight process;
 - there is no Chromium.
 
-The goal is VS Code's desktop workbench on LilyFrame, and through the same layer any other Electron app.
+The layer serves any Electron app. VS Code's desktop workbench is the one it was measured against, and nothing in
+`lib/` knows about VS Code: its launcher script is in `tools/`, which the package leaves out. An Electron app installs
+lily-electron as a Frog package, `frog add lilyframe_electron`, the way a project installs the JS bridge with
+`frog add lilyframe_jsbridge` ([below](#as-a-frog-package-any-electron-app)).
 
 | Milestone | State |
 | --- | --- |
@@ -14,6 +17,7 @@ The goal is VS Code's desktop workbench on LilyFrame, and through the same layer
 | Design | Done: this document |
 | M1: a minimal Electron app works, tested | **Done.** `examples/hello` runs (IPC, invoke, sendSync, contextBridge, a MessagePort, a file dialog, the menu), with 32 tests |
 | M2: VS Code's desktop main process boots and shows its workbench in a FrogLight window | **Reached.** The workbench renders: Explorer with the folder, Welcome page, activity bar, status bar. The extension host and agent host start. The open items are [below](#m2-vs-code-desktop) |
+| Any Electron app installs it as a Frog package | **Done on macOS.** `frog add lilyframe_electron` in the app's folder, then `node .frog/packages/lilyframe_electron/cli/lily-electron.js .`. The package carries its own FrogLight, engine and bridge. The whole loop is tested: publish, add, and run the hello app |
 
 Everything here is outside VS Code's sources: VsCompiled's `src/` is built as it is, never edited.
 
@@ -52,6 +56,96 @@ own. The default root is `~/Library/Caches/lily-electron/vscode-desktop`.
   `--shared-data-dir`. Without them, some of VS Code's state ignores `--user-data-dir`: it derives those paths from the
   home folder. That covers its shared storage (`~/.vscode-oss-shared/sharedStorage/state.vscdb`), `argv.json` and
   the policy file. With them, the scratch folder holds `user-data/`, `extensions/`, `shared-data/` and `argv.json`.
+
+## As a Frog package (any Electron app)
+
+lily-electron is published as the Frog package `lilyframe_electron`. The package is lily-electron's runtime plus a
+build of FrogLight, the engine and the JS bridge for each platform it carries. An Electron app installs it into its
+own folder and runs on it with nothing changed in its code.
+
+### In an Electron app's project
+
+```bash
+cd my-electron-app
+printf '# The Frog packages of this Electron app.\n' > froglet.fletproj
+frog add lilyframe_electron
+printf '.frog/\n' >> .gitignore
+node .frog/packages/lilyframe_electron/cli/lily-electron.js .
+```
+
+- **The manifest.** `frog add` needs a `froglet.fletproj` in the folder, and a comment line is enough. `frog init`
+  would also write a Froglet program (`main.flet`, `greeting.flet`, a README), which an Electron app does not need.
+- **What `frog add` does.** It writes `dependency lilyframe_electron ^0.1.0` into the manifest, writes `frog.lock`,
+  and unpacks the package into `.frog/packages/lilyframe_electron/`. Commit the manifest and the lock; on another
+  machine, `frog install` recreates `.frog/`.
+- **Running the app.** The last line runs the app the way `electron .` runs it. An npm script does the same:
+  `"start:lily": "node .frog/packages/lilyframe_electron/cli/lily-electron.js ."`.
+- **Electron's own package.** The app keeps its `electron` dev dependency and its `electron .` script. Under
+  lily-electron, `require('electron')` and `import … from 'electron'` resolve to LilyFrame's module before
+  `node_modules` is looked at.
+- **What the machine needs.** Node 22.15 or later, and nothing else: the package carries its natives.
+
+The package's own README (`package/README.md`, at the package's root once installed) says the same for the app's
+developers.
+
+### What the package holds
+
+```
+lilyframe_electron/
+  froglet.fletproj          name, version, and one `native` line per library and platform
+  lilyframe_electron.flet   version(): what `frog publish` compiles (a package must have a .flet)
+  cli/lily-electron.js      the launcher (bin/ in this repository: frog leaves every folder named bin out)
+  lib/                      the runtime: register.cjs, the electron module, the link, the codec…
+  package.json              the launcher as `bin`, for npm tooling
+  README.md, LICENSE
+  native/osx-arm64/         froglight, Engine.dylib, liblilyframe_jsbridge.dylib, and what they link
+  native/win-x64/ …         another platform's, when it was added
+```
+
+`lib/froglight.cjs` finds the natives in this order:
+1. `LILY_FROGLIGHT`, `FROG_ENGINE` and `FROG_JSBRIDGE`;
+2. the package's own: the folder that the manifest's `native` lines name for this platform. A line whose path leaves
+   the package is skipped;
+3. in a LillyFrame checkout, the development builds (as before).
+
+FrogLight finds its engine and bridge through the environment its main process gives it, so a window never reads a
+manifest. FrogLight no longer prints its "manifest beside the content is not read" notice for an Electron window,
+since the manifest it would find is the app's own.
+
+### Making and publishing it
+
+In a LillyFrame checkout, once FrogLight, the engine and the JS bridge (V8's) are built:
+
+```bash
+node native/lily-electron/tools/make-package.cjs     # → native/lily-electron/target/lilyframe_electron
+cd native/lily-electron/target/lilyframe_electron
+frog publish                                          # or: frog publish --registry <url | folder>
+```
+
+- **Platforms.** The script copies this machine's builds. `--add <platform>=<folder>` adds the files of another
+  platform, built there (`--add win-x64=…/win`). `--no-host` leaves this machine's builds out, and
+  `--froglight`, `--engine` and `--bridge` name other builds than the default ones. Platforms are named as .NET
+  runtime identifiers name them (`osx-arm64`, `win-x64`, `linux-x64`).
+- **Libraries on macOS.** On macOS, the script copies the libraries the natives link outside the system: the
+  engine links Homebrew's libpng and brotli by absolute path. It points every reference at `@loader_path` and signs
+  the changed files again (ad hoc), so the package works on a Mac without Homebrew. `--no-bundle` turns it off.
+  `DYLD_PRINT_LIBRARIES` showed every library loaded from the package and none from Homebrew.
+- **The executable bit.** A Frog package is a zip archive, which keeps no file modes, so `froglight` comes out of
+  `frog install` without its executable bit. `lib/froglight.cjs` sets it on first use. It changes only a file in
+  the package's own native folder.
+- **Size.** Frog refuses an archive over 50 MB, or 200 MB unpacked. The macOS arm64 package is 25.5 MiB packed (33
+  files), so a second platform still fits; the script warns past 200 MB.
+- **Replacing a folder.** The script replaces its output folder only when that folder is empty or is a
+  `lilyframe_electron` package already.
+
+### Open items
+
+1. Linux and Windows builds have not been made. On those platforms the script copies only the files it is given,
+   with no counterpart of the macOS library bundling (`$ORIGIN` rpaths, the DLLs beside the executable).
+2. `frog init --bare` (a manifest and nothing else) would replace the `printf` line. That change belongs in Froglet's
+   `frog`, in FrogEngine-Csharp.
+3. `frog run` could start an Electron app. Today the app runs through `node …/cli/lily-electron.js`.
+4. Code signing and notarization for distribution: the package is signed ad hoc only.
 
 ## Design
 
@@ -272,9 +366,9 @@ structured clone (`serialization: 'advanced'`).
 
 | Variable | Meaning |
 | --- | --- |
-| `LILY_FROGLIGHT` | The FrogLight executable. Default: this repository's release build, then the main LillyFrame checkout's |
-| `FROG_ENGINE` | The engine library. Default: FrogEngine-CPP's `cmake-build-release` on macOS |
-| `FROG_JSBRIDGE` | The JS bridge. Default: this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
+| `LILY_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LillyFrame checkout's |
+| `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
+| `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
 | `LILY_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
 | `LILY_ELECTRON_QUIET=1` | Only the windows' errors in the output |
 | `LILY_ELECTRON_SITE` | The folder the windows serve |
@@ -291,7 +385,7 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/lily-electron && npm test` runs 32 tests (`node --test test/*.test.cjs`):
+`cd native/lily-electron && npm test` runs 39 tests (`node --test test/*.test.cjs`):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
@@ -301,6 +395,14 @@ structured clone (`serialization: 'advanced'`).
 - `utility`: a utility process, its parent port, a port given to it, its exit;
 - `hello`: the example app end to end in a real FrogLight window (`LILY_ELECTRON_TEST_DIALOG`). It checks 12 things
   in the page, a menu click and a clean exit.
+- `package`:
+  - platform names, and how a package's manifest names its native folder;
+  - `make-package`'s layout, including another platform's files;
+  - its refusal to replace a folder that is not its package;
+  - an installed copy finding its own natives, with FrogLight's executable bit restored;
+  - a package with no build for this platform, whose error names the platforms it does have;
+  - with `FROG=<path to frog>`, the whole loop: `frog publish` to a folder registry, `frog add` in a copy of the
+    hello app, and the app run from `.frog/`. Without `FROG`, this test is skipped.
 
 On the Rust side:
 - `lilyframe-host`'s `electron` tests: frames, endpoints, the app's schemes, and a window and its main process over
