@@ -592,6 +592,71 @@ fn a_big_source_is_read_from_its_mapped_file() {
     }
 }
 
+/// V8's pages are mapped inside one 4 GB range (src/v8_pages.rs): hints far apart keep their offsets in the range of
+/// the first, low hints and big reservations are left as they are; and a world whose script made some 40 MB of arrays
+/// has them inside it, every mapping given a hint in it mapped there (or just past its end, where a hint whose place
+/// was taken lands). (V8's mappings without a hint, a few of 64 KB, go where the system puts them, as before.)
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "v8"))]
+#[test]
+fn v8_pages_are_mapped_inside_one_4_gb_range() {
+    use crate::v8_pages::{LARGEST, RANGE, V8_TAG, confined, counts, range};
+    use std::sync::atomic::AtomicUsize;
+    let (base, page) = (AtomicUsize::new(0), 256 << 10);
+    assert_eq!(confined(0x1_2345_0000, page, &base), 0x1_2345_0000, "a low hint is V8's on purpose");
+    assert_eq!(confined(0x0f6a_da40_0000, 16 << 30, &base), 0x0f6a_da40_0000, "a reservation of gigabytes stays");
+    let a = confined(0x3ff8_9aec_0000, page, &base);
+    let b = confined(0x0f6a_da40_0000, page, &base);
+    assert_eq!((a / RANGE, a % RANGE), (0x3ff8, 0x9aec_0000));
+    assert_eq!((b / RANGE, b % RANGE), (0x3ff8, 0xda40_0000));
+    assert_eq!(confined(0x0f6a_da40_0000, LARGEST, &base), b, "the code range's 128 MB are confined too");
+    if std::env::var_os("LFJS_CONFINE_V8_PAGES").is_some_and(|v| v == "0") {
+        return; // turned off for this process
+    }
+
+    let w = World::new();
+    assert_eq!(w.eval("var keep = []; for (let i = 0; i < 400; i++) keep.push(new Array(12500).fill(i + 0.5)); keep.length"), "400");
+    let start = range().expect("V8 asked for no page");
+    #[repr(C)]
+    #[derive(Default)]
+    struct Extended {
+        protection: i32,
+        user_tag: u32,
+        pages_resident: u32,
+        pages_shared_now_private: u32,
+        pages_swapped_out: u32,
+        pages_dirtied: u32,
+        ref_count: u32,
+        shadow_depth: u16,
+        external_pager: u8,
+        share_mode: u8,
+        pages_reusable: u32,
+    }
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn mach_vm_region(task: u32, address: *mut u64, size: *mut u64, flavor: i32, info: *mut Extended, count: *mut u32, object: *mut u32) -> i32;
+    }
+    const VM_REGION_EXTENDED_INFO: i32 = 13;
+    let (mut address, mut inside) = (0u64, 0usize);
+    loop {
+        let (mut size, mut info, mut object) = (0u64, Extended::default(), 0u32);
+        let mut count = (std::mem::size_of::<Extended>() / 4) as u32;
+        let status = unsafe { mach_vm_region(mach_task_self_, &mut address, &mut size, VM_REGION_EXTENDED_INFO, &mut info, &mut count, &mut object) };
+        if status != 0 {
+            break;
+        }
+        let at = address as usize;
+        if info.user_tag == (V8_TAG as u32) >> 24 && info.pages_dirtied > 0 && at >= start && at < start + 2 * RANGE {
+            inside += info.pages_dirtied as usize * 16384;
+        }
+        address += size;
+    }
+    let (given, strayed) = counts();
+    assert!(inside >= 40 << 20, "{} MB of V8's written pages in the range {start:#x}", inside >> 20);
+    assert!(given >= 100, "{given} mappings given a hint in the range");
+    assert_eq!(strayed, 0, "of {given} mappings given a hint in the range {start:#x}");
+    drop(w);
+}
+
 /// The cache files of a source in the tests' cache folder (its FNV, length and kind in their names).
 fn cache_files_of(source: &str, module: bool) -> Vec<std::path::PathBuf> {
     let suffix = format!("-{:016x}-{}-{}.bin", crate::code_cache::fnv1a(source.as_bytes()), source.len(), if module { 'm' } else { 's' });
