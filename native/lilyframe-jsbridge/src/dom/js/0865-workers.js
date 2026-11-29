@@ -599,6 +599,24 @@
           href: u.href, origin: u.origin, protocol: u.protocol, host: u.host, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash,
           toString: () => u.href,
         }));
+        // Its global is a DedicatedWorkerGlobalScope (HTML), no longer the Window this script made it: libraries tell
+        // where they run by it (VS Code's AMD loader reads self.constructor.name, others `self instanceof
+        // WorkerGlobalScope`). Left a Window without a document, the scope was taken for Node.js: VS Code's TextMate
+        // worker asked for `import('module')` to load its grammars and failed, and no line past the viewport was coloured.
+        class WorkerGlobalScope extends EventTarget {
+          constructor() { throw new TypeError('Illegal constructor'); }
+        }
+        class DedicatedWorkerGlobalScope extends WorkerGlobalScope {
+          constructor() { throw new TypeError('Illegal constructor'); }
+        }
+        defineHandlers(WorkerGlobalScope.prototype, ['error', 'languagechange', 'offline', 'online', 'rejectionhandled', 'unhandledrejection']);
+        for (const [scopeClass, tag] of [[WorkerGlobalScope, 'WorkerGlobalScope'], [DedicatedWorkerGlobalScope, 'DedicatedWorkerGlobalScope']]) {
+          Object.defineProperty(scopeClass.prototype, Symbol.toStringTag, { value: tag, configurable: true });
+          Object.defineProperty(G, tag, { value: scopeClass, configurable: true, writable: true, enumerable: false });
+        }
+        Object.setPrototypeOf(G, DedicatedWorkerGlobalScope.prototype);
+        // (QuickJS's global has a tag of its own, "global", which would hide the scope's.)
+        if (Object.prototype.hasOwnProperty.call(G, Symbol.toStringTag)) try { delete G[Symbol.toStringTag]; } catch { /* kept */ }
         const own = (k, value) => Object.defineProperty(G, k, { value, configurable: true, writable: true, enumerable: true });
         own('self', G);
         own('name', o.name || '');

@@ -3464,3 +3464,39 @@ fn the_stack_the_host_asks_for_is_its_scripts() {
         .unwrap();
     assert!(depths[1] > 4 * depths[0], "{depths:?}");
 }
+
+/// A dedicated worker's global is a DedicatedWorkerGlobalScope (HTML), as libraries test it to know where they run:
+/// VS Code's AMD loader reads `self.constructor.name`; left the Window the bridge's script made it, the scope was taken
+/// for Node.js and VS Code's TextMate worker asked for `import('module')`, failing, so no line past the viewport was
+/// ever coloured. Its handlers are WorkerGlobalScope's (onerror among them), and a window's interfaces are gone.
+#[test]
+fn a_workers_global_is_a_dedicated_worker_global_scope() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = null;
+        globalThis.wk = new Worker(URL.createObjectURL(new Blob([`
+          const p = Object.getPrototypeOf;
+          let illegal = false;
+          try { new DedicatedWorkerGlobalScope(); } catch (e) { illegal = e instanceof TypeError; }
+          let handled = '';
+          onerror = (message) => { handled = String(message).slice(0, 20); return true; };
+          setTimeout(() => { throw new Error('boom'); }, 0);
+          setTimeout(() => postMessage([
+            self.constructor.name, self instanceof DedicatedWorkerGlobalScope, self instanceof WorkerGlobalScope,
+            self instanceof EventTarget, Object.prototype.toString.call(self), p(p(self)) === WorkerGlobalScope.prototype,
+            typeof Window, typeof document, illegal, 'onerror' in WorkerGlobalScope.prototype, typeof self.onunhandledrejection,
+            Object.keys(self).includes('DedicatedWorkerGlobalScope'), handled,
+          ].join()), 5);
+        `])));
+        wk.onmessage = (e) => { got = e.data; };"#,
+    );
+    pump_until(&w, "got !== null");
+    assert_eq!(
+        w.eval("got"),
+        "DedicatedWorkerGlobalScope,true,true,true,[object DedicatedWorkerGlobalScope],true,undefined,undefined,true,true,object,false,Uncaught Error: boom"
+    );
+    // The page's own global is still a Window.
+    assert_eq!(w.eval("[self.constructor.name, typeof WorkerGlobalScope].join()"), "Window,undefined");
+}
