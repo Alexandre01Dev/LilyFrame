@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lily Hello</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --text: #1d2330;
+    --muted: #677085;
+    --line: #e3e6ec;
+    --accent: #3b6cf6;
+    --accent-text: #ffffff;
+    --ok: #1f8a4c;
+    --bad: #c23b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181d;
+      --card: #1f2229;
+      --text: #e7e9ee;
+      --muted: #9aa2b3;
+      --line: #2e323b;
+      --accent: #6b8eff;
+      --accent-text: #0d1020;
+      --ok: #4fc483;
+      --bad: #ff7b7b;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    padding: 28px 32px;
+  }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .card h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 8px; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  button {
+    font: inherit;
+    font-weight: 500;
+    color: var(--accent-text);
+    background: var(--accent);
+    border: 0;
+    border-radius: 7px;
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  button:hover { filter: brightness(1.08); }
+  /* (.idle changes the colour only: FrogLight restyles font-family wrongly when a class that set it goes; see docs/electron-compat.md.) */
+  .value { display: block; flex: 1; min-width: 0; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .value.idle { color: var(--muted); }
+  button { flex: none; }
+  .status { margin-top: 16px; color: var(--muted); font-size: 13px; }
+  .status b { color: var(--ok); font-weight: 600; }
+  .status b.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+  <h1>Hello from an Electron app</h1>
+  <p class="sub">Its main process runs in Node; this window is FrogLight. <span id="versions"></span></p>
+  <div class="grid">
+    <div class="card">
+      <h2>invoke</h2>
+      <div class="row"><button id="add">Add 2 + 3</button><output id="sum" class="value idle">–</output></div>
+    </div>
+    <div class="card">
+      <h2>send / reply</h2>
+      <div class="row"><button id="ping">Ping</button><output id="pong" class="value idle">–</output></div>
+    </div>
+    <div class="card">
+      <h2>dialog</h2>
+      <div class="row"><button id="open">Open a file…</button><output id="file" class="value idle">–</output></div>
+    </div>
+    <div class="card">
+      <h2>menu bar</h2>
+      <div class="row"><output id="greet" class="value idle">Choose File › Greet</output></div>
+    </div>
+  </div>
+  <p class="status" id="status">Checking the bridge…</p>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const api = window.hello;
+  $('versions').textContent = `Electron API ${api.electronVersion} on ${api.platform}.`;
+  const show = (id, text, title) => { const o = $(id); o.textContent = text; o.title = title || text; o.classList.remove('idle'); };
+  const showFile = (file) => show('file', file ? file.split(/[\\/]/).pop() : 'cancelled', file || '');
+  $('add').addEventListener('click', async () => show('sum', `= ${await api.add(2, 3)}`));
+  $('ping').addEventListener('click', () => api.ping('hello'));
+  api.onPong((text) => show('pong', text));
+  $('open').addEventListener('click', async () => showFile(await api.openFile()));
+  api.onGreet((text) => show('greet', text));
+
+  // What the page checks alone, reported to the main process (lily-electron's test reads it; a person sees the line).
+  (async () => {
+    const r = (name, value) => api.report(name, value);
+    const checks = [];
+    const check = (name, ok) => { checks.push([name, !!ok]); };
+    check('preload API', typeof api.add === 'function');
+    check('no require in the page', typeof require === 'undefined');
+    check('no lilyframe in the page', typeof lilyframe === 'undefined');
+    let replaced = true;
+    try { window.hello = null; replaced = window.hello === null; } catch { replaced = false; }
+    check('the API cannot be replaced', !replaced);
+    const sum = await api.add(2, 3);
+    r('sum', sum);
+    show('sum', `= ${sum}`);
+    check('invoke', sum === 5);
+    let failed = null;
+    try { await api.fail(); } catch (e) { failed = e.message; }
+    r('failMessage', failed);
+    check('a failing handler rejects', failed && failed.includes('this handler fails'));
+    const bytes = await api.echo(new Uint8Array([1, 2, 250]));
+    check('bytes go and come back', bytes instanceof Uint8Array && bytes.length === 3 && bytes[2] === 250);
+    const round = await api.echo({ when: new Date(0), big: 12n, map: new Map([['a', 1]]), nothing: undefined, nan: NaN });
+    check('structured values', round.when instanceof Date && round.big === 12n && round.map.get('a') === 1 && 'nothing' in round && Number.isNaN(round.nan));
+    const pong = await new Promise((resolve) => { api.onPong(resolve); api.ping('test'); });
+    r('pong', pong);
+    check('send and reply', pong === 'pong: test');
+    const sync = api.sync();
+    r('sync', sync);
+    check('sendSync', sync && sync.answer === 42 && sync.question === 'question');
+    const doubled = await new Promise((resolve) => {
+      api.onPortMessage(resolve);
+      const t = setInterval(() => api.portSend(21), 50);
+      api.onPortMessage(() => clearInterval(t));
+    });
+    r('port', doubled);
+    check('a MessagePort from the main process', doubled === 42);
+    const file = await api.openFile();
+    r('file', file);
+    showFile(file);
+    check('dialog.showOpenDialog', typeof file === 'string' && file.length > 0);
+    r('checks', checks);
+    const bad = checks.filter(([, ok]) => !ok).map(([n]) => n);
+    if (bad.length) $('status').innerHTML = `<b class="bad">${bad.length} failed:</b> ${bad.join(', ')}`;
+    else $('status').innerHTML = `<b>All ${checks.length} checks passed.</b>`;
+    r('done', true);
+  })().catch((e) => { api.report('error', String(e && e.stack || e)); api.report('done', true); });
+</script>
+</body>
+</html>

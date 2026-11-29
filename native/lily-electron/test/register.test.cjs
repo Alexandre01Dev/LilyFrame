@@ -1,0 +1,27 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+test('an app’s `electron` and `original-fs`, required and imported, and its process', () => {
+  const out = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'fixtures', 'resolve-main.cjs')], { encoding: 'utf8', env: { ...process.env, LILY_ELECTRON_MARK_VERSIONS: '' } }));
+  assert.ok(out.cjsNames >= 40, `${out.cjsNames} names`);
+  assert.equal(out.cjsApp, 'function');
+  assert.equal(out.subpath, true);
+  assert.equal(out.originalFs, true);
+  assert.equal(out.type, 'browser');
+  assert.match(out.electronVersion, /^\d+\.\d+\.\d+$/);
+  assert.equal(out.chrome, '0.0.0.0');
+  assert.equal(out.defaultApp, true);
+  assert.equal(out.heap, 'number');
+  assert.equal(out.esmDefault, true);
+  assert.equal(out.esmNamed, true);
+  assert.equal(out.esmSubpath, true);
+});
+
+test('LILY_ELECTRON_MARK_VERSIONS=0 leaves process.versions.electron out', () => {
+  const out = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'fixtures', 'resolve-main.cjs')], { encoding: 'utf8', env: { ...process.env, LILY_ELECTRON_MARK_VERSIONS: '0' } }));
+  assert.equal(out.electronVersion, undefined);
+  assert.equal(out.cjsApp, 'function');
+});

@@ -1,0 +1,1311 @@
+'use strict';
+// BrowserWindow and WebContents: each window is a FrogLight process, started by its first `loadURL` / `loadFile` and
+// linked to this process (transport.cjs). Its state is kept here (what the getters answer at once, as Electron's do);
+// what changes it is sent to the window as a command, and what happens to the window (the user's close, a resize, focus,
+// the menu) comes back as an event.
+//
+// Not as in Electron (docs/electron-compat.md): a navigation (a second load, `reload`) starts the window's FrogLight
+// again; only `file:` pages and pages of a custom scheme whose handler answers with a file are loaded; there are no
+// child windows (`window.open` is refused through `setWindowOpenHandler`'s default).
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL, fileURLToPath } = require('node:url');
+const { EventEmitter } = require('node:events');
+const { codec } = require('../codec.cjs');
+const { Server, TO_WINDOW, FROM_WINDOW } = require('../transport.cjs');
+const { spawnWindow } = require('../froglight.cjs');
+const { buildPreload } = require('../preload.cjs');
+const { IpcMain, ipcMain } = require('./ipc.cjs');
+const ports = require('./ports.cjs');
+const versions = require('./versions.cjs');
+
+const lazy = {
+  get app() {
+    return require('./app.cjs').app;
+  },
+  get menu() {
+    return require('./menu.cjs');
+  },
+  get protocol() {
+    return require('./protocol.cjs');
+  },
+};
+
+let server = null;
+async function ensureServer() {
+  if (!server) {
+    server = new Server(onWindow);
+    await server.listen();
+  }
+  return server;
+}
+
+const windows = new Map(); // id → BrowserWindow
+const contents = new Map(); // id → WebContents
+let nextWindowId = 1;
+let nextContentsId = 1;
+let focusedWindow = null;
+
+function onWindow(link, hello) {
+  const win = windows.get(Number(hello.window));
+  if (!win || win._link || win.isDestroyed()) {
+    link.close();
+    return;
+  }
+  win._attach(link, hello);
+}
+
+/** An event the listeners may cancel (`preventDefault`). */
+function cancelable(extra) {
+  const e = {
+    defaultPrevented: false,
+    preventDefault() {
+      e.defaultPrevented = true;
+    },
+    ...extra,
+  };
+  return e;
+}
+
+const DEFAULT_SIZE = { width: 800, height: 600 };
+
+// ---------------------------------------------------------------------------------------------------------------
+// WebContents
+// ---------------------------------------------------------------------------------------------------------------
+
+class WebContents extends EventEmitter {
+  constructor(win, prefs) {
+    super();
+    this.id = nextContentsId++;
+    this._win = win;
+    this._prefs = prefs || {};
+    this._url = '';
+    this._title = '';
+    this._loading = false;
+    this._destroyed = false;
+    this._zoomLevel = typeof this._prefs.zoomFactor === 'number' && this._prefs.zoomFactor > 0 ? Math.log(this._prefs.zoomFactor) / Math.log(1.2) : 0;
+    this._execs = new Map();
+    this._nextExec = 1;
+    this._windowOpenHandler = null;
+    this._audioMuted = false;
+    this._userAgent = `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/${versions.lilyframe} Electron/${versions.electron} Safari/537.36`;
+    this.ipc = new IpcMain();
+    this.session = lazy.protocol.session.defaultSession;
+    this.hostWebContents = null;
+    this.devToolsWebContents = null;
+    this.debugger = {
+      attach() {},
+      detach() {},
+      isAttached: () => false,
+      sendCommand: () => Promise.reject(new Error('lily-electron: no debugger')),
+      on() {},
+      once() {},
+      removeListener() {},
+    };
+    const self = this;
+    this.mainFrame = {
+      get url() {
+        return self._url;
+      },
+      get name() {
+        return '';
+      },
+      get origin() {
+        try {
+          return new URL(self._url).origin;
+        } catch {
+          return 'null';
+        }
+      },
+      parent: null,
+      get top() {
+        return self.mainFrame;
+      },
+      frames: [],
+      framesInSubtree: [],
+      routingId: 1,
+      frameTreeNodeId: 1,
+      get processId() {
+        return self.getProcessId();
+      },
+      get osProcessId() {
+        return self.getOSProcessId();
+      },
+      visibilityState: 'visible',
+      detached: false,
+      send: (channel, ...args) => self.send(channel, ...args),
+      postMessage: (channel, message, transfer) => self.postMessage(channel, message, transfer),
+      executeJavaScript: (code, gesture) => self.executeJavaScript(code, gesture),
+      ipc: this.ipc,
+      isDestroyed: () => self._destroyed,
+      reload: () => self.reload(),
+    };
+    contents.set(this.id, this);
+  }
+
+  // ---- Messages to the page ----
+  send(channel, ...args) {
+    if (this._destroyed) return;
+    this._win._toPage({ t: 'send', ch: String(channel), a: codec.encodeArgs(args) });
+  }
+  postMessage(channel, message, transfer = []) {
+    if (this._destroyed) return;
+    const ids = (transfer || []).map((p) => ports.transferTo(this._win._endpoint, p));
+    this._win._toPage({ t: 'send', ch: String(channel), a: [codec.encode(message)], ports: ids });
+  }
+  sendToFrame(_frameId, channel, ...args) {
+    this.send(channel, ...args);
+  }
+  executeJavaScript(code) {
+    if (this._destroyed) return Promise.reject(new Error('lily-electron: the WebContents was destroyed'));
+    return new Promise((resolve, reject) => {
+      const id = this._nextExec++;
+      this._execs.set(id, { resolve, reject });
+      this._win._toPage({ t: 'exec', id, code: String(code) });
+    });
+  }
+  executeJavaScriptInIsolatedWorld(_world, scripts) {
+    return Promise.all((scripts || []).map((s) => this.executeJavaScript(s.code)));
+  }
+  insertCSS(css) {
+    const key = `lily-main-css-${this._nextExec++}`;
+    this.executeJavaScript(
+      `(() => { const s = document.createElement('style'); s.dataset.lilyKey = ${JSON.stringify(key)}; s.textContent = ${JSON.stringify(String(css))}; (document.head || document.documentElement).appendChild(s); })()`,
+    ).catch(() => {});
+    return Promise.resolve(key);
+  }
+  removeInsertedCSS(key) {
+    return this.executeJavaScript(`document.querySelectorAll('style[data-lily-key=${JSON.stringify(String(key))}]').forEach((s) => s.remove())`).then(() => undefined);
+  }
+
+  // ---- Loading ----
+  loadURL(url, options) {
+    return this._win.loadURL(url, options);
+  }
+  loadFile(file, options) {
+    return this._win.loadFile(file, options);
+  }
+  reload() {
+    if (this._url) this._win._navigate(this._url, true).catch(() => {});
+  }
+  reloadIgnoringCache() {
+    this.reload();
+  }
+  stop() {}
+  getURL() {
+    return this._url;
+  }
+  getTitle() {
+    return this._title || this._url;
+  }
+  isLoading() {
+    return this._loading;
+  }
+  isLoadingMainFrame() {
+    return this._loading;
+  }
+  isWaitingForResponse() {
+    return false;
+  }
+  isDestroyed() {
+    return this._destroyed;
+  }
+  isCrashed() {
+    return false;
+  }
+  isFocused() {
+    return this._win.isFocused();
+  }
+  focus() {
+    this._win.focus();
+  }
+  canGoBack() {
+    return false;
+  }
+  canGoForward() {
+    return false;
+  }
+  goBack() {}
+  goForward() {}
+  get navigationHistory() {
+    return { canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {}, length: () => 1, getActiveIndex: () => 0, clear() {} };
+  }
+
+  // ---- Zoom ----
+  setZoomLevel(level) {
+    this._zoomLevel = Number(level) || 0;
+    this._win._command({ op: 'setZoomLevel', level: this._zoomLevel });
+    this._win._toPage({ t: 'zoom', level: this._zoomLevel });
+  }
+  getZoomLevel() {
+    return this._zoomLevel;
+  }
+  setZoomFactor(factor) {
+    if (factor > 0) this.setZoomLevel(Math.log(factor) / Math.log(1.2));
+  }
+  getZoomFactor() {
+    return Math.pow(1.2, this._zoomLevel);
+  }
+  setVisualZoomLevelLimits() {
+    return Promise.resolve();
+  }
+
+  // ---- Editing (the page's, by execCommand) ----
+  _exec(command) {
+    this.executeJavaScript(`document.execCommand(${JSON.stringify(command)})`).catch(() => {});
+  }
+  undo() {
+    this._exec('undo');
+  }
+  redo() {
+    this._exec('redo');
+  }
+  cut() {
+    this._exec('cut');
+  }
+  copy() {
+    this._exec('copy');
+  }
+  paste() {
+    this._exec('paste');
+  }
+  pasteAndMatchStyle() {
+    this._exec('paste');
+  }
+  delete() {
+    this._exec('delete');
+  }
+  selectAll() {
+    this._exec('selectAll');
+  }
+  unselect() {
+    this.executeJavaScript('getSelection().removeAllRanges()').catch(() => {});
+  }
+  replace(text) {
+    this.insertText(text);
+  }
+  insertText(text) {
+    return this.executeJavaScript(`document.execCommand('insertText', false, ${JSON.stringify(String(text))})`).then(() => undefined);
+  }
+
+  // ---- What has no meaning here, accepted ----
+  setWindowOpenHandler(fn) {
+    this._windowOpenHandler = fn;
+  }
+  setBackgroundThrottling() {}
+  getBackgroundThrottling() {
+    return false;
+  }
+  setIgnoreMenuShortcuts() {}
+  setAudioMuted(m) {
+    this._audioMuted = !!m;
+  }
+  isAudioMuted() {
+    return this._audioMuted;
+  }
+  isCurrentlyAudible() {
+    return false;
+  }
+  setUserAgent(ua) {
+    this._userAgent = String(ua);
+  }
+  getUserAgent() {
+    return this._userAgent;
+  }
+  setDevToolsWebContents() {}
+  openDevTools() {
+    this._win._command({ op: 'openDevTools' });
+  }
+  closeDevTools() {}
+  isDevToolsOpened() {
+    return false;
+  }
+  isDevToolsFocused() {
+    return false;
+  }
+  toggleDevTools() {}
+  inspectElement() {}
+  inspectSharedWorker() {}
+  inspectServiceWorker() {}
+  getAllSharedWorkers() {
+    return [];
+  }
+  forcefullyCrashRenderer() {
+    this._win._kill();
+  }
+  invalidate() {}
+  capturePage() {
+    return Promise.resolve(require('./system.cjs').nativeImage.createEmpty());
+  }
+  print(_options, callback) {
+    if (typeof callback === 'function') callback(false, 'lily-electron: printing is not supported');
+  }
+  printToPDF() {
+    return Promise.reject(new Error('lily-electron: printToPDF is not supported'));
+  }
+  getPrintersAsync() {
+    return Promise.resolve([]);
+  }
+  setFrameRate() {}
+  getFrameRate() {
+    return 60;
+  }
+  startDrag() {}
+  findInPage() {
+    return 0;
+  }
+  stopFindInPage() {}
+  getProcessId() {
+    return this._win._child ? this._win._child.pid : 0;
+  }
+  getOSProcessId() {
+    return this.getProcessId();
+  }
+  getType() {
+    return 'window';
+  }
+  getMediaSourceId() {
+    return `lily:${this.id}`;
+  }
+  getWebRTCIPHandlingPolicy() {
+    return 'default';
+  }
+  setWebRTCIPHandlingPolicy() {}
+  isOffscreen() {
+    return false;
+  }
+  isBeingCaptured() {
+    return false;
+  }
+  incrementCapturerCount() {}
+  decrementCapturerCount() {}
+  getOwnerBrowserWindow() {
+    return this._win;
+  }
+  close() {
+    this._win.close();
+  }
+  destroy() {
+    this._win.destroy();
+  }
+
+  // ---- From the page ----
+  _event(extra) {
+    const wc = this;
+    return {
+      sender: wc,
+      senderFrame: wc.mainFrame,
+      frameId: 1,
+      processId: wc.getProcessId(),
+      type: 'frame',
+      ports: [],
+      reply: (channel, ...args) => wc.send(channel, ...args),
+      ...extra,
+    };
+  }
+  _emitIpc(channel, event, args) {
+    this.emit('ipc-message', event, channel, ...args);
+    this.ipc.emit(channel, event, ...args);
+    ipcMain.emit(channel, event, ...args);
+  }
+  _fromPage(msg) {
+    switch (msg && msg.t) {
+      case 'send': {
+        const args = codec.decodeArgs(msg.a);
+        this._emitIpc(msg.ch, this._event(), args);
+        if (msg.host) this.emit('ipc-message-host', this._event(), msg.ch, ...args);
+        break;
+      }
+      case 'post': {
+        const event = this._event({ ports: (msg.ports || []).map((id) => ports.incomingPort(this._win._endpoint, id)) });
+        this._emitIpc(msg.ch, event, [codec.decode(msg.m)]);
+        break;
+      }
+      case 'invoke':
+        this._invoke(msg);
+        break;
+      case 'sendTo': {
+        const to = contents.get(Number(msg.to));
+        if (to && !to._destroyed) to._win._toPage({ t: 'send', ch: String(msg.ch), a: msg.a, from: this.id });
+        break;
+      }
+      case 'port':
+        ports.deliverToPort(this._win._endpoint, msg.p, codec.decode(msg.m), msg.ports);
+        break;
+      case 'zoom':
+        this._zoomLevel = Number(msg.level) || 0;
+        break;
+      case 'exec-result': {
+        const p = this._execs.get(msg.id);
+        if (!p) break;
+        this._execs.delete(msg.id);
+        if (msg.ok) p.resolve(codec.decode(msg.v));
+        else p.reject(codec.decode(msg.e));
+        break;
+      }
+      case 'preload-error':
+        this.emit('preload-error', this._event(), msg.file, codec.decode(msg.e));
+        break;
+      case 'preloaded':
+        break;
+      case 'console':
+        this.emit('console-message', this._event({ level: msg.level, message: msg.message, lineNumber: msg.line || 0, sourceId: msg.source || '' }), msg.levelNumber || 0, msg.message, msg.line || 0, msg.source || '');
+        break;
+      default:
+        process.stderr.write(`lily-electron: a page message of no known kind (${msg && msg.t})\n`);
+    }
+  }
+  _invoke(msg) {
+    const handler = this.ipc._handlers.get(msg.ch) || ipcMain._handlers.get(msg.ch);
+    const answer = (ok, value) => {
+      if (this._destroyed) return;
+      let encoded;
+      try {
+        encoded = codec.encode(value);
+      } catch (e) {
+        ok = false;
+        encoded = codec.encode(new Error(`An object could not be cloned. (${e.message})`));
+      }
+      this._win._toPage(ok ? { t: 'invoke-result', id: msg.id, ok: true, v: encoded } : { t: 'invoke-result', id: msg.id, ok: false, e: encoded });
+    };
+    if (!handler) {
+      answer(false, new Error(`No handler registered for '${msg.ch}'`));
+      return;
+    }
+    let result;
+    try {
+      result = handler(this._event(), ...codec.decodeArgs(msg.a));
+    } catch (e) {
+      answer(false, e);
+      return;
+    }
+    Promise.resolve(result).then(
+      (v) => answer(true, v),
+      (e) => answer(false, e instanceof Error ? e : new Error(String(e))),
+    );
+  }
+  /** A synchronous message (`ipcRenderer.sendSync`): answered when a listener sets `event.returnValue`. */
+  _sendSync(msg, answer) {
+    let done = false;
+    const finish = (text) => {
+      if (done) return;
+      done = true;
+      answer(text);
+    };
+    const event = this._event();
+    Object.defineProperty(event, 'returnValue', {
+      configurable: true,
+      enumerable: true,
+      get: () => event._returnValue,
+      set: (v) => {
+        event._returnValue = v;
+        let text;
+        try {
+          text = JSON.stringify({ v: codec.encode(v) });
+        } catch (e) {
+          text = JSON.stringify({ error: `An object could not be cloned. (${e.message})` });
+        }
+        finish(text);
+      },
+    });
+    event.reply = (...a) => {
+      event.returnValue = a[1];
+    };
+    const args = codec.decodeArgs(msg.a);
+    this._emitIpc(msg.ch, event, args);
+    if (!done && this.ipc.listenerCount(msg.ch) === 0 && ipcMain.listenerCount(msg.ch) === 0) {
+      finish(JSON.stringify({ v: codec.encode(undefined) }));
+    }
+  }
+  _gone() {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    for (const p of this._execs.values()) p.reject(new Error('lily-electron: the window closed'));
+    this._execs.clear();
+    contents.delete(this.id);
+    this.emit('destroyed');
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// BrowserWindow
+// ---------------------------------------------------------------------------------------------------------------
+
+class BrowserWindow extends EventEmitter {
+  constructor(options = {}) {
+    super();
+    this._options = { ...options };
+    const prefs = { ...(options.webPreferences || {}) };
+    this.id = nextWindowId++;
+    const width = options.width > 0 ? options.width : DEFAULT_SIZE.width;
+    const height = options.height > 0 ? options.height : DEFAULT_SIZE.height;
+    this._bounds = {
+      x: Number.isFinite(options.x) ? options.x : null,
+      y: Number.isFinite(options.y) ? options.y : null,
+      width,
+      height,
+    };
+    this._min = { width: options.minWidth || 0, height: options.minHeight || 0 };
+    this._max = { width: options.maxWidth || 0, height: options.maxHeight || 0 };
+    this._title = options.title != null ? String(options.title) : lazy.app.getName();
+    this._visible = options.show !== false;
+    this._focused = false;
+    this._minimized = false;
+    this._maximized = false;
+    this._fullscreen = !!options.fullscreen;
+    this._destroyed = false;
+    this._resizable = options.resizable !== false;
+    this._movable = options.movable !== false;
+    this._minimizable = options.minimizable !== false;
+    this._maximizable = options.maximizable !== false;
+    this._closable = options.closable !== false;
+    this._fullScreenable = options.fullscreenable !== false;
+    this._alwaysOnTop = !!options.alwaysOnTop;
+    this._backgroundColor = options.backgroundColor || '#FFFFFF';
+    this._opacity = 1;
+    this._menuBarVisible = options.autoHideMenuBar ? false : true;
+    this._autoHideMenuBar = !!options.autoHideMenuBar;
+    this._representedFilename = '';
+    this._documentEdited = false;
+    this._kiosk = false;
+    this._skipTaskbar = false;
+    this._menu = null;
+    this._parent = options.parent || null;
+    this._modal = !!options.modal;
+    this._link = null;
+    this._child = null;
+    this._endpoint = { portTargets: new Map(), sendPort: (id, m, ps) => this._sendPort(id, m, ps), closePort: (id) => this._toPage({ t: 'port-close', p: id }) };
+    this._queue = []; // commands and page messages before the window connected
+    this._dialogs = new Map();
+    this._nextDialog = 1;
+    this._navigating = null; // { resolve, reject } of the load under way
+    this._respawning = false;
+    this._closeSent = false;
+    this.webContents = new WebContents(this, prefs);
+    this._prefs = prefs;
+    windows.set(this.id, this);
+    process.nextTick(() => lazy.app.emit('browser-window-created', cancelable(), this));
+    if (this.webContents) setImmediate(() => !this._destroyed && lazy.app.emit('web-contents-created', cancelable(), this.webContents));
+  }
+
+  static getAllWindows() {
+    return [...windows.values()];
+  }
+  static getFocusedWindow() {
+    return focusedWindow && !focusedWindow._destroyed ? focusedWindow : null;
+  }
+  static fromWebContents(wc) {
+    return (wc && wc._win && !wc._win._destroyed && wc._win) || null;
+  }
+  static fromId(id) {
+    return windows.get(id) || null;
+  }
+  static fromBrowserView() {
+    return null;
+  }
+  static getExtensions() {
+    return {};
+  }
+  static getDevToolsExtensions() {
+    return {};
+  }
+
+  // ---- Loading ----
+  loadFile(file, options = {}) {
+    const url = pathToFileURL(path.resolve(lazy.app.getAppPath(), String(file)));
+    if (options.query) for (const [k, v] of Object.entries(options.query)) url.searchParams.set(k, v);
+    if (options.search) url.search = options.search;
+    if (options.hash) url.hash = options.hash;
+    return this.loadURL(url.href);
+  }
+  loadURL(url) {
+    return this._navigate(String(url), false);
+  }
+  async _navigate(url, reload) {
+    if (this._destroyed) throw new Error('lily-electron: the window was destroyed');
+    const wc = this.webContents;
+    const resolved = await resolvePage(url);
+    if (!resolved) {
+      const e = new Error(`ERR_UNKNOWN_URL_SCHEME (-302) loading '${url}'`);
+      e.code = 'ERR_UNKNOWN_URL_SCHEME';
+      e.errno = -302;
+      e.url = url;
+      wc.emit('did-fail-load', cancelable(), -302, 'ERR_UNKNOWN_URL_SCHEME', url, true, 1, 1);
+      throw e;
+    }
+    wc._url = url;
+    wc._loading = true;
+    wc.emit('did-start-loading');
+    wc.emit('did-start-navigation', { url, isSameDocument: false, isMainFrame: true, frame: wc.mainFrame, initiator: undefined }, url, false, true);
+    if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
+    const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
+    if (this._child) {
+      // Another page: this window's FrogLight starts again (its link closes, the window stays).
+      this._respawning = true;
+      this._kill();
+    }
+    await this._spawn(resolved);
+    return done;
+  }
+  async _spawn(resolved) {
+    const s = await ensureServer();
+    this._site = resolved;
+    this._link = null;
+    this._closeSent = false;
+    const child = spawnWindow({
+      site: resolved.site,
+      page: resolved.page,
+      endpoint: s.endpoint,
+      token: s.token,
+      id: this.id,
+      width: this._bounds.width,
+      height: this._bounds.height,
+    });
+    this._child = child;
+    child.on('error', (e) => {
+      process.stderr.write(`lily-electron: window ${this.id}: ${e.message}\n`);
+    });
+    child.on('exit', (code, signal) => {
+      if (this._child !== child) return;
+      this._child = null;
+      if (this._respawning) return;
+      if (this._destroyed) return;
+      // The window's process ended without being asked to: as Electron's renderer gone, and the window with it.
+      if (code !== 0) {
+        this.webContents.emit('render-process-gone', cancelable(), { reason: signal ? 'killed' : 'crashed', exitCode: code == null ? -1 : code });
+      }
+      if (this._navigating) {
+        this._navigating.reject(Object.assign(new Error('ERR_FAILED (-2): the window closed before its page loaded'), { code: 'ERR_FAILED', errno: -2 }));
+        this._navigating = null;
+      }
+      this._gone();
+    });
+  }
+  _attach(link, hello) {
+    this._respawning = false;
+    this._link = link;
+    link.on('frame', (kind, body) => this._frame(kind, body));
+    link.on('close', () => {
+      if (this._link !== link) return;
+      this._link = null;
+      ports.endpointGone(this._endpoint);
+    });
+    const wc = this.webContents;
+    const files = [];
+    if (this._prefs.preload) files.push(path.resolve(String(this._prefs.preload)));
+    for (const f of wc.session.getPreloads ? wc.session.getPreloads() : []) files.push(path.resolve(f));
+    const init = {
+      platform: process.platform,
+      arch: process.arch,
+      versions: versions.renderer(),
+      env: { ...process.env },
+      argv: [process.execPath, '--type=renderer', ...(this._prefs.additionalArguments || []).map(String)],
+      execPath: process.execPath,
+      pid: Number(hello.pid) || (this._child && this._child.pid) || 0,
+      ppid: process.pid,
+      cwd: process.cwd(),
+      zoomLevel: wc._zoomLevel,
+      contextIsolation: this._prefs.contextIsolation !== false,
+      totalMemoryKB: Math.round(os.totalmem() / 1024),
+      freeMemoryKB: Math.round(os.freemem() / 1024),
+      systemVersion: versions.systemVersion(),
+    };
+    const { text, errors } = buildPreload(init, files);
+    for (const { file, error } of errors) {
+      process.stderr.write(`lily-electron: the preload ${file} could not be used: ${error.message}\n`);
+      wc.emit('preload-error', wc._event(), file, error);
+    }
+    const menu = lazy.menu.Menu.getApplicationMenu();
+    link.sendJson(TO_WINDOW.INIT, {
+      preload: text,
+      show: this._visible,
+      title: this._title,
+      width: this._bounds.width,
+      height: this._bounds.height,
+      x: this._bounds.x,
+      y: this._bounds.y,
+      minWidth: this._min.width,
+      minHeight: this._min.height,
+      maxWidth: this._max.width,
+      maxHeight: this._max.height,
+      zoomFactor: wc.getZoomFactor(),
+      menu: menu ? menu._template() : null,
+      appName: lazy.app.getName(),
+      url: wc._url,
+    });
+    if (this._fullscreen) this._command({ op: 'setFullScreen', flag: true });
+    const queued = this._queue.splice(0);
+    for (const [kind, value] of queued) link.sendJson(kind, value);
+  }
+  _frame(kind, body) {
+    let msg;
+    switch (kind) {
+      case FROM_WINDOW.FROM_PAGE:
+        try {
+          msg = JSON.parse(body.toString('utf8'));
+        } catch {
+          return;
+        }
+        this.webContents._fromPage(msg);
+        break;
+      case FROM_WINDOW.EVENT:
+        try {
+          msg = JSON.parse(body.toString('utf8'));
+        } catch {
+          return;
+        }
+        this._windowEvent(msg);
+        break;
+      case FROM_WINDOW.REQUEST: {
+        const idBytes = Buffer.from(body.subarray(0, 8));
+        const answer = (text) => this._link && this._link.reply(idBytes, text);
+        try {
+          msg = JSON.parse(body.subarray(8).toString('utf8'));
+        } catch {
+          answer(JSON.stringify({ error: 'not JSON' }));
+          return;
+        }
+        this._request(msg, answer);
+        break;
+      }
+    }
+  }
+  _request(msg, answer) {
+    switch (msg && msg.t) {
+      case 'sendSync':
+        this.webContents._sendSync(msg, answer);
+        break;
+      case 'protocol':
+        resolvePage(String(msg.url)).then(
+          (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
+          (e) => answer(JSON.stringify({ error: e.message })),
+        );
+        break;
+      default:
+        answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
+    }
+  }
+  _windowEvent(msg) {
+    const wc = this.webContents;
+    switch (msg.ev) {
+      case 'close':
+        this.close();
+        break;
+      case 'did-finish-load':
+        wc._loading = false;
+        wc.emit('dom-ready', cancelable());
+        wc.emit('did-frame-finish-load', cancelable(), true, 1, 1);
+        wc.emit('did-finish-load', cancelable());
+        wc.emit('did-stop-loading');
+        if (this._navigating) {
+          this._navigating.resolve();
+          this._navigating = null;
+        }
+        break;
+      case 'ready-to-show':
+        this.emit('ready-to-show');
+        break;
+      case 'page-title-updated': {
+        const e = cancelable();
+        wc._title = String(msg.title || '');
+        this.emit('page-title-updated', e, wc._title, true);
+        wc.emit('page-title-updated', e, wc._title, true);
+        if (!e.defaultPrevented) this.setTitle(wc._title);
+        break;
+      }
+      case 'resize':
+      case 'move':
+        if (msg.bounds) this._bounds = { ...msg.bounds };
+        this.emit(msg.ev);
+        this.emit(msg.ev === 'resize' ? 'resized' : 'moved');
+        break;
+      case 'focus':
+        this._focused = true;
+        focusedWindow = this;
+        this.emit('focus');
+        wc.emit('focus');
+        lazy.app.emit('browser-window-focus', cancelable(), this);
+        break;
+      case 'blur':
+        this._focused = false;
+        if (focusedWindow === this) focusedWindow = null;
+        this.emit('blur');
+        wc.emit('blur');
+        lazy.app.emit('browser-window-blur', cancelable(), this);
+        break;
+      case 'maximize':
+      case 'unmaximize':
+        this._maximized = msg.ev === 'maximize';
+        this.emit(msg.ev);
+        break;
+      case 'minimize':
+      case 'restore':
+        this._minimized = msg.ev === 'minimize';
+        this.emit(msg.ev);
+        break;
+      case 'enter-full-screen':
+      case 'leave-full-screen':
+        this._fullscreen = msg.ev === 'enter-full-screen';
+        this.emit(msg.ev);
+        break;
+      case 'show':
+      case 'hide':
+        this._visible = msg.ev === 'show';
+        this.emit(msg.ev);
+        break;
+      case 'menu':
+        lazy.menu.dispatchClick(String(msg.id), this);
+        break;
+      case 'dialog': {
+        const d = this._dialogs.get(msg.id);
+        if (!d) break;
+        this._dialogs.delete(msg.id);
+        if (msg.error) d.reject(new Error(msg.error));
+        else d.resolve(msg.paths || []);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  // ---- To the window ----
+  _command(cmd) {
+    if (this._destroyed) return;
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, cmd);
+    else this._queue.push([TO_WINDOW.COMMAND, cmd]);
+  }
+  _toPage(msg) {
+    if (this._destroyed) return;
+    if (this._link) this._link.sendJson(TO_WINDOW.TO_PAGE, msg);
+    else this._queue.push([TO_WINDOW.TO_PAGE, msg]);
+  }
+  _sendPort(id, message, transfer) {
+    const ids = (transfer || []).map((p) => ports.transferTo(this._endpoint, p));
+    this._toPage({ t: 'port', p: id, m: codec.encode(message), ports: ids });
+  }
+  /** One of the system's dialogs with this window as its parent: the paths chosen (none if cancelled). */
+  _dialog(kind, options) {
+    if (!this._child || this._destroyed) return Promise.reject(new Error('lily-electron: the window has no page yet'));
+    return new Promise((resolve, reject) => {
+      const id = this._nextDialog++;
+      this._dialogs.set(id, { resolve, reject });
+      this._command({ op: 'dialog', id, kind, options });
+    });
+  }
+  _kill() {
+    const child = this._child;
+    if (!child) return;
+    if (this._link) this._link.close();
+    this._link = null;
+    // (The page's ports went with it.)
+    ports.endpointGone(this._endpoint);
+    try {
+      child.kill();
+    } catch {}
+  }
+  _gone() {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    windows.delete(this.id);
+    if (focusedWindow === this) focusedWindow = null;
+    for (const d of this._dialogs.values()) d.resolve([]);
+    this._dialogs.clear();
+    ports.endpointGone(this._endpoint);
+    this.webContents._gone();
+    this.emit('closed');
+    lazy.app._windowGone(this);
+  }
+
+  // ---- Closing ----
+  close() {
+    if (this._destroyed) return;
+    const e = cancelable();
+    this.emit('close', e);
+    if (e.defaultPrevented) {
+      lazy.app._closePrevented(this);
+      return;
+    }
+    this.destroy();
+  }
+  destroy() {
+    if (this._destroyed) return;
+    const child = this._child;
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'destroy' });
+    if (child) {
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {}
+      }, 2000);
+      timer.unref();
+      child.once('exit', () => clearTimeout(timer));
+    }
+    this._gone();
+  }
+  isDestroyed() {
+    return this._destroyed;
+  }
+
+  // ---- State ----
+  setTitle(title) {
+    this._title = String(title);
+    this._command({ op: 'setTitle', title: this._title });
+  }
+  getTitle() {
+    return this._title;
+  }
+  getBounds() {
+    const b = this._bounds;
+    return { x: b.x ?? 0, y: b.y ?? 0, width: b.width, height: b.height };
+  }
+  setBounds(bounds) {
+    this._bounds = { ...this._bounds, ...bounds };
+    this._command({ op: 'setBounds', ...bounds });
+  }
+  getContentBounds() {
+    return this.getBounds();
+  }
+  setContentBounds(b) {
+    this.setBounds(b);
+  }
+  getNormalBounds() {
+    return this.getBounds();
+  }
+  getSize() {
+    return [this._bounds.width, this._bounds.height];
+  }
+  setSize(width, height) {
+    this.setBounds({ width, height });
+  }
+  getContentSize() {
+    return this.getSize();
+  }
+  setContentSize(width, height) {
+    this.setSize(width, height);
+  }
+  getPosition() {
+    return [this._bounds.x ?? 0, this._bounds.y ?? 0];
+  }
+  setPosition(x, y) {
+    this.setBounds({ x, y });
+  }
+  center() {
+    const area = require('./system.cjs').screen.getPrimaryDisplay().workArea;
+    this.setPosition(Math.round(area.x + (area.width - this._bounds.width) / 2), Math.round(area.y + (area.height - this._bounds.height) / 2));
+  }
+  setMinimumSize(width, height) {
+    this._min = { width, height };
+    this._command({ op: 'setSizeLimits', minWidth: width, minHeight: height, maxWidth: this._max.width, maxHeight: this._max.height });
+  }
+  getMinimumSize() {
+    return [this._min.width, this._min.height];
+  }
+  setMaximumSize(width, height) {
+    this._max = { width, height };
+    this._command({ op: 'setSizeLimits', minWidth: this._min.width, minHeight: this._min.height, maxWidth: width, maxHeight: height });
+  }
+  getMaximumSize() {
+    return [this._max.width, this._max.height];
+  }
+  show() {
+    this._visible = true;
+    this._minimized = false;
+    this._command({ op: 'show' });
+  }
+  showInactive() {
+    this._visible = true;
+    this._command({ op: 'showInactive' });
+  }
+  hide() {
+    this._visible = false;
+    this._command({ op: 'hide' });
+  }
+  isVisible() {
+    return this._visible && !this._minimized;
+  }
+  focus() {
+    this._command({ op: 'focus' });
+  }
+  blur() {
+    this._command({ op: 'blur' });
+  }
+  isFocused() {
+    return this._focused;
+  }
+  minimize() {
+    this._command({ op: 'minimize' });
+  }
+  restore() {
+    this._command({ op: 'restore' });
+  }
+  isMinimized() {
+    return this._minimized;
+  }
+  maximize() {
+    this._command({ op: 'maximize' });
+  }
+  unmaximize() {
+    this._command({ op: 'unmaximize' });
+  }
+  isMaximized() {
+    return this._maximized;
+  }
+  setFullScreen(flag) {
+    this._fullscreen = !!flag;
+    this._command({ op: 'setFullScreen', flag: !!flag });
+  }
+  isFullScreen() {
+    return this._fullscreen;
+  }
+  setSimpleFullScreen(flag) {
+    this.setFullScreen(flag);
+  }
+  isSimpleFullScreen() {
+    return this._fullscreen;
+  }
+  isNormal() {
+    return !this._maximized && !this._minimized && !this._fullscreen;
+  }
+  setKiosk(flag) {
+    this._kiosk = !!flag;
+    this.setFullScreen(flag);
+  }
+  isKiosk() {
+    return this._kiosk;
+  }
+  isModal() {
+    return this._modal;
+  }
+  getParentWindow() {
+    return this._parent;
+  }
+  setParentWindow(parent) {
+    this._parent = parent || null;
+  }
+  getChildWindows() {
+    return [...windows.values()].filter((w) => w._parent === this);
+  }
+  setMenu(menu) {
+    this._menu = menu;
+  }
+  removeMenu() {
+    this._menu = null;
+  }
+  setMenuBarVisibility(v) {
+    this._menuBarVisible = !!v;
+  }
+  isMenuBarVisible() {
+    return this._menuBarVisible;
+  }
+  setAutoHideMenuBar(v) {
+    this._autoHideMenuBar = !!v;
+  }
+  isMenuBarAutoHide() {
+    return this._autoHideMenuBar;
+  }
+  setBackgroundColor(color) {
+    this._backgroundColor = String(color);
+    this._command({ op: 'setBackgroundColor', color: this._backgroundColor });
+  }
+  getBackgroundColor() {
+    return this._backgroundColor;
+  }
+  setRepresentedFilename(f) {
+    this._representedFilename = String(f);
+    this._command({ op: 'setRepresentedFilename', filename: this._representedFilename });
+  }
+  getRepresentedFilename() {
+    return this._representedFilename;
+  }
+  setDocumentEdited(e) {
+    this._documentEdited = !!e;
+    this._command({ op: 'setDocumentEdited', edited: !!e });
+  }
+  isDocumentEdited() {
+    return this._documentEdited;
+  }
+  setAlwaysOnTop(flag) {
+    this._alwaysOnTop = !!flag;
+    this._command({ op: 'setAlwaysOnTop', flag: !!flag });
+  }
+  isAlwaysOnTop() {
+    return this._alwaysOnTop;
+  }
+  setOpacity(o) {
+    this._opacity = Number(o);
+    this._command({ op: 'setOpacity', opacity: this._opacity });
+  }
+  getOpacity() {
+    return this._opacity;
+  }
+  setResizable(v) {
+    this._resizable = !!v;
+    this._command({ op: 'setResizable', flag: !!v });
+  }
+  isResizable() {
+    return this._resizable;
+  }
+  setMovable(v) {
+    this._movable = !!v;
+  }
+  isMovable() {
+    return this._movable;
+  }
+  setMinimizable(v) {
+    this._minimizable = !!v;
+  }
+  isMinimizable() {
+    return this._minimizable;
+  }
+  setMaximizable(v) {
+    this._maximizable = !!v;
+  }
+  isMaximizable() {
+    return this._maximizable;
+  }
+  setClosable(v) {
+    this._closable = !!v;
+  }
+  isClosable() {
+    return this._closable;
+  }
+  setFullScreenable(v) {
+    this._fullScreenable = !!v;
+  }
+  isFullScreenable() {
+    return this._fullScreenable;
+  }
+  setSkipTaskbar(v) {
+    this._skipTaskbar = !!v;
+  }
+  setProgressBar(progress) {
+    this._command({ op: 'setProgressBar', progress });
+  }
+  setOverlayIcon() {}
+  setIcon() {}
+  setHasShadow() {}
+  hasShadow() {
+    return true;
+  }
+  setVibrancy() {}
+  setBackgroundMaterial() {}
+  setTrafficLightPosition() {}
+  getTrafficLightPosition() {
+    return { x: 0, y: 0 };
+  }
+  setWindowButtonPosition() {}
+  getWindowButtonPosition() {
+    return null;
+  }
+  setWindowButtonVisibility() {}
+  setTitleBarOverlay() {}
+  setTouchBar() {}
+  setSheetOffset() {}
+  flashFrame() {}
+  setThumbarButtons() {
+    return true;
+  }
+  setThumbnailClip() {}
+  setThumbnailToolTip() {}
+  setAppDetails() {}
+  setAspectRatio() {}
+  setVisibleOnAllWorkspaces() {}
+  isVisibleOnAllWorkspaces() {
+    return false;
+  }
+  setIgnoreMouseEvents() {}
+  setContentProtection() {}
+  setFocusable() {}
+  isFocusable() {
+    return true;
+  }
+  setShape() {}
+  previewFile() {}
+  closeFilePreview() {}
+  selectPreviousTab() {}
+  selectNextTab() {}
+  showAllTabs() {}
+  mergeAllWindows() {}
+  moveTabToNewWindow() {}
+  toggleTabBar() {}
+  addTabbedWindow() {}
+  getNativeWindowHandle() {
+    return Buffer.alloc(8);
+  }
+  hookWindowMessage() {}
+  isWindowMessageHooked() {
+    return false;
+  }
+  unhookWindowMessage() {}
+  unhookAllWindowMessages() {}
+  getMediaSourceId() {
+    return `window:${this.id}:0`;
+  }
+  capturePage() {
+    return this.webContents.capturePage();
+  }
+  invalidateShadow() {}
+  addBrowserView() {}
+  removeBrowserView() {}
+  setBrowserView() {}
+  getBrowserView() {
+    return null;
+  }
+  getBrowserViews() {
+    return [];
+  }
+  setTopBrowserView() {}
+  get contentView() {
+    return { children: [], addChildView() {}, removeChildView() {}, setBounds() {}, getBounds: () => this.getBounds() };
+  }
+}
+
+/** The windows' page for `url`: the folder FrogLight serves (`site`) and the page in it, or null. */
+async function resolvePage(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  let file = null;
+  if (parsed.protocol === 'file:') {
+    file = fileURLToPath(parsed);
+  } else {
+    file = await lazy.protocol.resolveToFile(url);
+  }
+  if (!file || !fs.existsSync(file)) return null;
+  const query = parsed.search || '';
+  const hash = parsed.hash || '';
+  // The folder served: LILY_ELECTRON_SITE, else the app's folder when the page is in it (an Electron page reads the
+  // app's other files by URL), else the page's own folder.
+  const appPath = lazy.app.getAppPath();
+  let site = process.env.LILY_ELECTRON_SITE ? path.resolve(process.env.LILY_ELECTRON_SITE) : null;
+  if (!site || !isInside(file, site)) site = isInside(file, appPath) ? appPath : path.dirname(file);
+  const page = path.relative(site, file).split(path.sep).join('/') + query + hash;
+  return { site, page, file };
+}
+
+function isInside(file, folder) {
+  const rel = path.relative(folder, file);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+const webContentsModule = {
+  getAllWebContents: () => [...contents.values()],
+  getFocusedWebContents: () => {
+    const w = BrowserWindow.getFocusedWindow();
+    return w ? w.webContents : null;
+  },
+  fromId: (id) => contents.get(id) || null,
+  fromFrame: () => null,
+  fromDevToolsTargetId: () => null,
+  create: () => {
+    throw new Error('lily-electron: webContents.create is not supported (a window is needed)');
+  },
+};
+
+module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, resolvePage, ensureServer, _windows: windows };
