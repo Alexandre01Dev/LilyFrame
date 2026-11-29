@@ -124,7 +124,33 @@ pub fn check(world: &World, kind: i32, op: &str, arg: &[u8]) -> Result<bool, Str
     if let Some(rest) = op.strip_prefix("plugin.") {
         return needs("plugin", &format!("lilyframe.plugins ({rest})"));
     }
+    // The system's file dialogs (`lilyframe.dialog`): the page's own realm, on the user's gesture (a page cannot put a
+    // dialog up unasked); what the user chooses there is theirs to give it, whatever its grants (the host's).
+    if let Some(rest) = op.strip_prefix("dialog.") {
+        if !main {
+            return Err(format!("NotAllowedError: lilyframe.dialog.{rest}: only the page itself shows the system's dialogs"));
+        }
+        if rest != "available" && !world.activation_fresh() {
+            return Err(format!("NotAllowedError: lilyframe.dialog.{rest}: the system's dialogs open on the user's gesture only"));
+        }
+        return Ok(true);
+    }
+    // The menu bar (`lilyframe.menu`): the page's own realm.
+    if let Some(rest) = op.strip_prefix("menu.") {
+        if !main {
+            return Err(format!("NotAllowedError: lilyframe.menu.{rest}: only the page itself sets the app's menu"));
+        }
+        return Ok(true);
+    }
     match op {
+        // A file shown in the system's file manager (`lilyframe.shell.reveal`): one of the `fs` folders' (the host
+        // checks the path), on the user's gesture.
+        "shell.reveal" => {
+            if main && caps.granted("fs") && world.activation_fresh() {
+                return Ok(true);
+            }
+            return Err(refusal("fs", "Showing a file in the system's file manager (during a gesture only)"));
+        }
         "clipboard.read" => {
             if main && (world.paste.get() || (caps.granted("clipboard-read") && world.activation_fresh())) {
                 return Ok(true);
@@ -295,5 +321,32 @@ mod tests {
         assert_eq!(Gesture::of_event(r#"{"class":"pointer","type":"move","target":3,"init":{}}"#), Gesture::default());
         assert_eq!(Gesture::of_event(r#"{"class":"keyboard","type":"keyup","init":{"key":"v","ctrlKey":true}}"#), Gesture::default());
         assert_eq!(Gesture::of_event("not json, down"), Gesture::default());
+    }
+
+    /// The system's dialogs, the menu bar and Finder: the page's own realm only; a dialog and a reveal on the user's
+    /// gesture only (a page cannot put a dialog up or open Finder unasked), a reveal with `fs` only.
+    #[test]
+    fn the_desktop_answers_the_page_itself_and_its_gestures() {
+        let w = Declared::new("capability fs");
+        assert_eq!(check(&w, REALM_MAIN, "dialog.available", b""), Ok(true));
+        assert_eq!(check(&w, REALM_MAIN, "menu.set", b"[]"), Ok(true), "a menu needs no gesture");
+        for op in ["dialog.open", "dialog.save", "shell.reveal"] {
+            assert!(check(&w, REALM_MAIN, op, b"{}").is_err(), "{op} without a gesture");
+        }
+        let before = w.begin_gesture(Gesture { activation: true, ..Gesture::default() });
+        for op in ["dialog.open", "dialog.save", "shell.reveal"] {
+            assert_eq!(check(&w, REALM_MAIN, op, b"{}"), Ok(true), "{op} on the user's gesture");
+        }
+        for op in ["dialog.open", "dialog.available", "menu.set", "shell.reveal"] {
+            for kind in [REALM_FRAME, REALM_WORKER] {
+                assert!(check(&w, kind, op, b"{}").is_err(), "{op} given to realm {kind}");
+            }
+        }
+        w.end_gesture(before);
+        let bare = Declared::new("");
+        let before = bare.begin_gesture(Gesture { activation: true, ..Gesture::default() });
+        assert!(check(&bare, REALM_MAIN, "shell.reveal", b"{}").is_err(), "a reveal without fs");
+        assert_eq!(check(&bare, REALM_MAIN, "dialog.open", b"{}"), Ok(true), "a dialog needs no capability");
+        bare.end_gesture(before);
     }
 }

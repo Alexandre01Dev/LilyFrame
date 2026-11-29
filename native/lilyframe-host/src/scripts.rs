@@ -139,6 +139,12 @@ struct HostData {
     /// Addresses the page asked to open outside the app (window.open, a link with a target), on a gesture and allowed
     /// (`external::allowed`), for the host to hand the system (`external::open`).
     opened: Vec<String>,
+    /// Pages of the site the page asked to open in a window of their own (window.open, on the user's gesture), for the
+    /// host to start (`take_windows`).
+    windows: Vec<String>,
+    /// The system's dialogs the page asked for on the user's gesture (`lilyframe.dialog`), each with the page's id for
+    /// its answer: run at the page's next frame, outside any script (`frame`), the answer given to `__lily_dialog`.
+    dialogs: Vec<(i64, Dialog)>,
     /// Where the bridge has the window scrolled (scrollX, scrollY): what was reported to it or a script made it.
     window_scroll: (f64, f64),
     /// What the host granted this world (`grants.rs`): nothing unless it decided so, whatever the site's path.
@@ -155,6 +161,16 @@ struct HostData {
     /// activation is the page's own, not the process's (another view's gesture does not count).
     activated: u64,
 }
+
+/// A system dialog a page asked for (`lilyframe.dialog`).
+#[derive(Clone, Debug)]
+enum Dialog {
+    Open(crate::desktop::OpenOptions),
+    Save(crate::desktop::SaveOptions),
+}
+
+/// The most dialogs a page has waiting (one at a time is shown; a page asking again and again gets no queue).
+const MAX_DIALOGS: usize = 2;
 
 impl HostData {
     /// Whether the user gave this page a gesture in the last 5 s.
@@ -574,14 +590,76 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         "open" => {
             // Another window: outside the app, a web or mail address only, on the user's gesture or with the
-            // `open-external` capability (the bridge asks for the same); the host hands it to the system.
+            // `open-external` capability (the bridge asks for the same); the host hands it to the system. A page of the
+            // site itself (a `file:` address, the host checks it is one) opens in a window of the app's own, on the
+            // user's gesture only, as a browser's window.open of its own site.
             let url = json::parse(arg)?.get("url")?.str()?.to_owned();
             // (One window a gesture, this page's gesture taken, as lily/window-controls has it; open-external opens
             // without one; only the page's realm opens one.)
             if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
                 data.opened.push(url);
+            } else if page && !data.frame && url.starts_with("file:") && data.site_root.is_some() && data.take_activation() {
+                data.windows.push(url);
             }
             None
+        }
+        // What the desktop around the window gives an app's page (`lilyframe.dialog`, `.shell`, `.menu`: desktop.rs).
+        "desktop.available" => {
+            if !page || data.frame {
+                return None;
+            }
+            Some(format!(
+                "{{\"dialog\":{},\"menu\":{},\"reveal\":{}}}",
+                crate::desktop::dialogs_available(),
+                crate::desktop::menu_available() && crate::desktop::page_menus(),
+                !granted_fs.is_empty()
+            ))
+        }
+        // The system's open or save dialog, on the user's gesture (taken: one dialog a gesture; the bridge checks it
+        // too): run at the next frame, outside the script (`frame`). "1" when it will show, "0" when it will not.
+        "dialog.open" | "dialog.save" => {
+            if !page || data.frame {
+                return None;
+            }
+            let id = json::parse(arg)?.get("id")?.int()?;
+            let dialog = if op == "dialog.open" {
+                Dialog::Open(crate::desktop::OpenOptions::parse(arg)?)
+            } else {
+                Dialog::Save(crate::desktop::SaveOptions::parse(arg)?)
+            };
+            if !crate::desktop::dialogs_available() || data.dialogs.len() >= MAX_DIALOGS || !data.take_activation() {
+                return Some("0".into());
+            }
+            data.dialogs.push((id, dialog));
+            view.wake_now();
+            Some("1".into())
+        }
+        // A file or a folder of the page's granted folders shown in the system's file manager, on the user's gesture.
+        "shell.reveal" => {
+            if !page || granted_fs.is_empty() {
+                return None;
+            }
+            if !data.activation_fresh() {
+                return Some("{\"e\":\"EPERM\"}".into());
+            }
+            Some(match crate::files::in_scope(&granted_fs, arg, false) {
+                Ok(path) => match crate::desktop::reveal(&path) {
+                    Ok(()) => "1".into(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{\"e\":\"ENOENT\"}".into(),
+                    Err(_) => "{\"e\":\"EIO\"}".into(),
+                },
+                Err(code) => format!("{{\"e\":\"{code}\"}}"),
+            })
+        }
+        // The app's menu bar (macOS), from a template as Electron's: the page of an app's window only.
+        "menu.set" => {
+            if !page || data.frame || !crate::desktop::page_menus() {
+                return None;
+            }
+            Some(match crate::desktop::set_menu(arg) {
+                Ok(()) => "1".into(),
+                Err(e) => format!("{{\"e\":{}}}", json::quote(&e)),
+            })
         }
         "hit" => {
             // The element at a point of the viewport (`elementFromPoint`), as the core hit-tests: its id.
@@ -878,6 +956,8 @@ impl Scripts {
                 bytecode_files: Vec::new(),
                 navigation: None,
                 opened: Vec::new(),
+                windows: Vec::new(),
+                dialogs: Vec::new(),
                 window_scroll: (0.0, 0.0),
                 grants,
                 frame,
@@ -1009,6 +1089,21 @@ impl Scripts {
         if plugin && let Some(events) = crate::plugins::take_events() {
             self.call(world, view, "__lily_plugin", &events);
         }
+        // The system's dialogs it asked for, run now (outside any script: a modal loop of the system's), each answered;
+        // the items the user chose in the app's menu bar, a gesture as a click is. The top page's only.
+        if !self.data.borrow().frame {
+            let dialogs = std::mem::take(&mut self.data.borrow_mut().dialogs);
+            for (id, dialog) in dialogs {
+                let answer = self.run_dialog(id, &dialog);
+                self.call(world, view, "__lily_dialog", &answer);
+            }
+            let clicks = crate::desktop::take_clicks();
+            if !clicks.is_empty() {
+                self.data.borrow_mut().activate();
+                let ids: Vec<String> = clicks.iter().map(|c| json::quote(c)).collect();
+                self.call(world, view, "__lily_menu", &format!("[{}]", ids.join(",")));
+            }
+        }
         // What its iframes' pages posted to it (`parent.postMessage`), each from its iframe element.
         for (node, message) in view.take_frame_messages() {
             let id = self.data.borrow().node_element.get(&node).copied();
@@ -1075,7 +1170,10 @@ impl Scripts {
 
     /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
     pub fn io_pending(&self) -> bool {
-        crate::pty::pending() || crate::plugins::pending() || worker_news() != self.seen_news.get()
+        crate::pty::pending()
+            || crate::plugins::pending()
+            || worker_news() != self.seen_news.get()
+            || (!self.data.borrow().frame && (crate::desktop::clicks_pending() || !self.data.borrow().dialogs.is_empty()))
     }
 
     /// The window resized while the user drags its border (the system's resize loop, where the host's own loop does not
@@ -1093,6 +1191,42 @@ impl Scripts {
     /// when it stays.
     pub fn take_navigation(&mut self) -> Option<String> {
         self.data.borrow_mut().navigation.take()
+    }
+
+    /// A system dialog shown (`frame`): what the user chose, theirs to give the page, granted to it (its `fs` folders
+    /// extended: a folder or a file chosen there is the page's to read and change, as an app's own dialog gives it) and
+    /// kept for the app's next window (`desktop::chosen`). The answer for `__lily_dialog`.
+    fn run_dialog(&mut self, id: i64, dialog: &Dialog) -> String {
+        let chosen = match dialog {
+            Dialog::Open(o) => crate::desktop::open_dialog(o),
+            Dialog::Save(o) => crate::desktop::save_dialog(o).map(|p| p.into_iter().collect()),
+        };
+        let Some(paths) = chosen else {
+            return format!("{{\"id\":{id},\"canceled\":true,\"paths\":[],\"error\":\"unavailable\"}}");
+        };
+        let mut data = self.data.borrow_mut();
+        for path in &paths {
+            // (As the system names it: links resolved, a file still to be saved by its folder's name.)
+            let named = std::fs::canonicalize(path).ok().or_else(|| {
+                let parent = std::fs::canonicalize(path.parent()?).ok()?;
+                Some(parent.join(path.file_name()?))
+            });
+            let Some(named) = named else { continue };
+            crate::desktop::note_chosen(&named);
+            if let Some(fs) = data.grants.fs.as_mut()
+                && !fs.contains(&named)
+            {
+                fs.push(named);
+            }
+        }
+        let quoted: Vec<String> = paths.iter().map(|p| json::quote(&crate::grants::display(p))).collect();
+        format!("{{\"id\":{id},\"canceled\":{},\"paths\":[{}]}}", paths.is_empty(), quoted.join(","))
+    }
+
+    /// The pages of the site the page asked to open in windows of their own since the last call (`file:` addresses,
+    /// on the user's gesture): the host checks each is a page of its site and starts it (FrogLight: another process).
+    pub fn take_windows(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.data.borrow_mut().windows)
     }
 
     /// The addresses the page asked to open outside the app since the last call (each a web or mail address, asked on a

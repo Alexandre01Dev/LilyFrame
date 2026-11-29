@@ -45,6 +45,48 @@ pub const OPEN_EXTERNAL: &str = "open-external";
 pub const PLUGIN: &str = "plugin";
 pub const NAMES: [&str; 8] = [FS, FS_READ, PTY, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL, PLUGIN];
 
+/// How much of the user's own folders a page's `fs` reaches (FrogLight's `--folder-access`), besides the folders granted
+/// by name (`--grant fs=…`) and those the user chooses in the system's dialogs (`desktop.rs`, always the page's):
+///
+/// | Mode | What `fs` reaches |
+/// |---|---|
+/// | `limited` (the default) | the folders granted and the ones the user picks: a sandboxed Mac app's model (an app opening another folder asks for it through the system's dialog) |
+/// | `user` | the user's whole folder (their home) besides: desktop VS Code's, an Electron app's (going to a definition in a JDK or `~/.m2`, a terminal's file links, extensions' own folders) |
+///
+/// Neither ever changes what `fs-read` grants nor what is loaded as code (`files::loaded_as_code`), nor reaches
+/// LilyFrame's own folders (`files::protected`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FolderAccess {
+    #[default]
+    Limited,
+    User,
+}
+
+impl FolderAccess {
+    /// `user` or `limited`.
+    pub fn parse(text: &str) -> Result<FolderAccess, String> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "limited" => Ok(FolderAccess::Limited),
+            "user" => Ok(FolderAccess::User),
+            other => Err(format!("--folder-access: '{other}' is neither 'user' (the user's whole folder) nor 'limited' (the folders granted and chosen)")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FolderAccess::Limited => "limited",
+            FolderAccess::User => "user",
+        }
+    }
+}
+
+/// The user's own folder: USERPROFILE on Windows (a HOME there is a Unix tool's, often not the user's profile), HOME
+/// elsewhere, each the other's fallback.
+pub fn user_folder() -> Option<PathBuf> {
+    let order: [&str; 2] = if cfg!(windows) { ["USERPROFILE", "HOME"] } else { ["HOME", "USERPROFILE"] };
+    order.iter().find_map(|v| std::env::var_os(v).filter(|p| !p.is_empty())).map(PathBuf::from)
+}
+
 /// What the host granted one world. `Default` is nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grants {
@@ -175,6 +217,21 @@ impl Grants {
     }
 
     /// Both grants: `other`'s capabilities added, its folders after these.
+    /// The folders `access` adds to `fs`: none for `limited`, the user's folder for `user` (granted `fs` then, even
+    /// when nothing else was). Err when the user's folder cannot be granted (none, LilyFrame's own).
+    pub fn with_folder_access(&mut self, access: FolderAccess) -> Result<(), String> {
+        if access == FolderAccess::Limited {
+            return Ok(());
+        }
+        let home = user_folder().ok_or("--folder-access user: the user's folder is unknown (no HOME)")?;
+        let home = root(&home)?;
+        let roots = self.fs.get_or_insert_with(Vec::new);
+        if !roots.contains(&home) {
+            roots.push(home);
+        }
+        Ok(())
+    }
+
     pub fn merge(&mut self, other: &Grants) {
         if let Some(more) = &other.fs {
             let roots = self.fs.get_or_insert_with(Vec::new);
@@ -470,5 +527,28 @@ mod tests {
         assert!(!g.pty, "a comment asks nothing");
         let g = Grants::requested_by_manifest("capability net https://a.test\ncapability net off\n", &base).unwrap();
         assert_eq!(g.net, None);
+    }
+
+    /// `--folder-access`: `limited` adds nothing, `user` the user's folder (with `fs` granted then), once; anything else
+    /// is refused by name.
+    #[test]
+    fn folder_access_user_grants_the_users_folder_and_limited_nothing() {
+        let mut limited = Grants::parse_option("pty").unwrap();
+        limited.with_folder_access(FolderAccess::Limited).unwrap();
+        assert_eq!(limited.fs, None, "limited grants no folder of its own");
+        let opened = folder("access-opened");
+        let mut user = Grants::parse_option(&format!("fs={}", opened.display())).unwrap();
+        user.with_folder_access(FolderAccess::User).unwrap();
+        user.with_folder_access(FolderAccess::User).unwrap();
+        let home = std::fs::canonicalize(user_folder().unwrap()).unwrap();
+        let roots = user.fs.clone().unwrap();
+        assert_eq!(roots.iter().filter(|r| **r == home).count(), 1, "{roots:?}");
+        assert!(roots.contains(&std::fs::canonicalize(&opened).unwrap()), "the opened folder kept");
+        let mut bare = Grants::none();
+        bare.with_folder_access(FolderAccess::User).unwrap();
+        assert_eq!(bare.fs, Some(vec![home]));
+        assert_eq!(FolderAccess::parse(" User "), Ok(FolderAccess::User));
+        assert_eq!(FolderAccess::parse("limited"), Ok(FolderAccess::Limited));
+        assert!(FolderAccess::parse("everything").is_err());
     }
 }

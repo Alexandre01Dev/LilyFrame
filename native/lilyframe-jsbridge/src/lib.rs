@@ -426,8 +426,15 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
     }
     // The user's input the host gives the page (`__lily_event`): its gesture, known here from the host's call alone
     // (trust.rs; a page's script cannot make this call), and its own paste or copy held for the call.
-    let gesture = (!name.is_null() && unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() == b"__lily_event" && !arg.is_null())
-        .then(|| trust::Gesture::of_event(&String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(arg as *const u8, length) })));
+    // An item the user chose in the app's menu bar (`__lily_menu`) is a gesture too, as a click in the page is.
+    let called = if name.is_null() { &[][..] } else { unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() };
+    let gesture = match called {
+        b"__lily_event" if !arg.is_null() => {
+            Some(trust::Gesture::of_event(&String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(arg as *const u8, length) })))
+        }
+        b"__lily_menu" => Some(trust::Gesture { activation: true, ..trust::Gesture::default() }),
+        _ => None,
+    };
     let world = gesture.and_then(|_| world::World::of(js));
     let before = match (world, gesture) {
         (Some(w), Some(g)) => Some(w.begin_gesture(g)),

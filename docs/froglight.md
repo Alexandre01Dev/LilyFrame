@@ -78,6 +78,11 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   came by. `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
   what it names (`--allow-clipboard-read` is `--grant clipboard-read`); `--project <folder>` names an application's
   project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start.
+  `--folder-access limited|user` chooses how far `fs` reaches, on every system: `limited` (the default) is the folders
+  granted plus each one the user picks in the system's own open or save dialog (`lilyframe.dialog`, below), granted
+  for the window's life and carried to the windows it opens; `user` adds the user's own folder (`$HOME`,
+  `%USERPROFILE%` on Windows), as desktop VS Code reads every folder its user can. Neither reaches past the rules
+  below (LilyFrame's own folders, what runs at the next start).
 - **Network**: by default the page's scripts reach only its own site. The project's `froglet.fletproj` asks for more with
   `capability net <origin>…` lines (the bridge's capabilities: `native/lilyframe-jsbridge/src/caps.rs`), granted once
   approved, and `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins),
@@ -892,8 +897,10 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
   `lfjs_calling_realm` (an older one) is served no grant at all.
 - **A bundle chooses no file off this machine and no root**: its `meta["site"]` is not one, a font it names on a share
   is not read.
-- **VsCompiled**: its launcher (VsCompiled's `lilyframe/launch.ps1`) passes `--app --grant fs-read=<site>;
-  <site>\extensions;<site>\node_modules,fs=%USERPROFILE%\.vscompiled;<folder>,pty,clipboard-read,clipboard-write`;
+- **VsCompiled**: its launchers (VsCompiled's `lilyframe/launch.ps1` on Windows, `lilyframe/launch.sh` on macOS and
+  Linux) pass `--app --grant fs-read=<site>;<site>/extensions;<site>/node_modules,fs=<folder>;~/.vscompiled,pty,
+  clipboard-read,clipboard-write --folder-access user` (`-Access limited` / `--access limited` for the opened folder
+  and what the user picks);
   VS Code's Workspace Trust decides whether the folder's settings choose the terminal's program, a program that is not
   one of the shells found here starts once the user lets it, and an extension writes no setting that chooses one.
 - **Tests start no program**: lilyframe-host's `tests/trust.rs` notes the programs asked (`pty::record_spawns`).

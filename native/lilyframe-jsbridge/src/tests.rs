@@ -47,6 +47,9 @@ struct HostState {
     /// status, lfjs_give_cached_script's).
     gives: Option<(Vec<u8>, String)>,
     given: Vec<(i32, c_int, c_int)>,
+    /// What the desktop around the window gives the page (`desktop.available`, as lilyframe-host answers it); None:
+    /// the host answers nothing (a host without a desktop: most of these tests').
+    desktop: Option<&'static str>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -102,6 +105,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None
         }
         "fs.available" => Some("1".to_string()),
+        "desktop.available" => state.desktop.map(str::to_owned),
+        "dialog.open" | "dialog.save" | "shell.reveal" => Some("1".to_string()),
+        "menu.set" if arg.contains("refused-by-the-host") => Some("{\"e\":\"the menu has no item\"}".to_string()),
+        "menu.set" => Some("1".to_string()),
         "pty.available" => Some("{\"available\":true}".to_string()),
         "console" => {
             if arg.contains("spend-the-native-budget") {
@@ -3526,3 +3533,61 @@ fn device_pixel_ratio_and_resolution_media_queries_follow_the_host() {
     w.call("__lily_viewport", "[400,300,2.2]");
     assert_eq!(w.eval("[devicePixelRatio, matchMedia('(resolution: 2.2dppx)').matches, matchMedia('(min-resolution: 2dppx)').matches].join()"), "2.2,true,true");
 }
+
+/// An app's page gets the desktop around its window as Electron's `dialog`, `shell` and `Menu` give it (lilyframe-host's
+/// desktop.rs): the system's dialogs on the user's gesture only (refused natively without one, whatever the page's own
+/// Promise is), their answer given back by the host; the menu bar's template written for the host without its click
+/// functions, a chosen item's click called, one with an id and no click given to onClick's listener.
+#[test]
+fn an_apps_page_gets_the_systems_dialogs_and_menu_bar_as_electron_gives_them() {
+    let mut w = World::granted("capability fs");
+    w.host.desktop = Some(r#"{"dialog":true,"menu":true,"reveal":true}"#);
+    w.call("__lily_load", r#"{"href":"file:///site/page.html","viewport":[400,300,1],"html":"<script>globalThis.lf = lilyframe</script>"}"#);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("Object.keys(lf).join()"), "fs,dialog,shell,menu");
+    // No gesture: refused by the bridge itself, the host never asked.
+    w.eval("lf.dialog.showOpenDialog({ properties: ['openDirectory'] }).then(() => globalThis.first = 'shown', (e) => globalThis.first = e.name)");
+    assert_eq!(w.eval("first"), "NotAllowedError");
+    assert!(!w.host.ops.iter().any(|o| o == "dialog.open"), "a dialog asked without a gesture reached the host");
+    // A gesture (an item of the menu bar chosen), the page's own Promise replaced: the bridge's still answers.
+    w.call("__lily_menu", "[]");
+    w.eval("globalThis.Promise = function () { throw new Error('the page\\'s Promise') };
+            lf.dialog.showOpenDialog({ properties: ['openDirectory', 'multiSelections'], message: 'Open Folder', defaultPath: '/home' })
+              .then((r) => globalThis.chosen = [r.canceled, r.filePaths.join('|')].join())");
+    let (_, asked) = w.host.asked.iter().rev().find(|(op, _)| op == "dialog.open").expect("the host was asked for the dialog").clone();
+    assert!(asked.contains(r#""files":false,"folders":true,"multiple":true"#) && asked.contains(r#""title":"Open Folder""#), "{asked}");
+    assert!(asked.contains(r#""defaultPath":"/home""#), "{asked}");
+    let id = asked.split(r#""id":"#).nth(1).and_then(|r| r.split(',').next()).unwrap().to_owned();
+    w.call("__lily_dialog", &format!(r#"{{"id":{id},"canceled":false,"paths":["/home/a","/home/b"]}}"#));
+    assert_eq!(w.eval("chosen"), "false,/home/a|/home/b");
+    // The menu: its template for the host, without its functions; the chosen items back to the page.
+    w.eval("lf.menu.setApplicationMenu([{ role: 'appMenu' }, { label: 'File', submenu: [
+              { label: 'New Window', accelerator: 'Shift+CmdOrCtrl+N', registerAccelerator: false, click: (item) => globalThis.clicked = item.label },
+              { type: 'separator' }, { label: 'Other', id: 'other', enabled: false }] }]);
+            lf.menu.onClick((id) => globalThis.listened = id)");
+    let (_, template) = w.host.asked.iter().rev().find(|(op, _)| op == "menu.set").unwrap().clone();
+    assert_eq!(
+        template,
+        r#"[{"role":"appMenu"},{"label":"File","submenu":[{"label":"New Window","accelerator":"Shift+CmdOrCtrl+N","registerAccelerator":false,"id":"lilyframe-menu-1"},{"type":"separator"},{"label":"Other","enabled":false,"id":"other"}]}]"#
+    );
+    w.call("__lily_menu", r#"["lilyframe-menu-1","other"]"#);
+    assert_eq!(w.eval("[clicked, listened].join()"), "New Window,other");
+    // A template the host refuses: an error, the page's clicks kept.
+    assert_eq!(w.eval("try { lf.menu.setApplicationMenu([{ label: 'refused-by-the-host' }]); 'set' } catch (e) { e.name + ': ' + e.message }"), "TypeError: lilyframe.menu: the menu has no item");
+    assert_eq!(w.eval("try { lf.menu.setApplicationMenu({}); 'set' } catch (e) { e.name }"), "TypeError");
+}
+
+/// A page whose host gives it no capability but the desktop's (an app's window): `lilyframe` with the dialogs and the
+/// menu bar only; none in an iframe's realm.
+#[test]
+fn a_page_without_capabilities_gets_the_desktop_alone() {
+    let mut w = World::new();
+    w.host.desktop = Some(r#"{"dialog":true,"menu":true,"reveal":false}"#);
+    w.call("__lily_load", r#"{"href":"file:///site/page.html","viewport":[400,300,1],"frameScripts":true,"html":"<script>globalThis.keys = Object.keys(lilyframe).join()</script><iframe srcdoc=\"<script>parent.framed = typeof lilyframe</script>\"></iframe>"}"#);
+    w.call("__lily_run", "");
+    for t in 1..20 {
+        w.call("__lily_pump", &(t * 10).to_string());
+    }
+    assert_eq!(w.eval("[keys, String(globalThis.framed)].join()"), "dialog,menu,undefined");
+}
+

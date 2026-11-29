@@ -11,6 +11,7 @@ pub mod bundle;
 pub mod bytecode;
 pub mod clusters;
 pub mod core;
+pub mod desktop;
 mod decode;
 mod date_picker;
 mod dates;

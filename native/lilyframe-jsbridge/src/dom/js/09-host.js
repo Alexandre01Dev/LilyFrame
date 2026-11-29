@@ -221,6 +221,7 @@
     const taSlice = bindCall(taProto.slice);
     const ErrorC = Error, TypeErrorC = TypeError;
     const mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapDelete = Map.prototype.delete;
+    const MapC = Map, PromiseC = Promise;
     const toBinary = nativeBinary, toBytes = nativeBytes, toBase64 = nativeBase64;
     const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
     const B64_VALUES = new Int16Array(128);
@@ -367,6 +368,9 @@
     }
     const listeners = new Map(); // shell id -> { onData, onExit, decoder }
     const pluginListeners = new Map(); // plugin name -> fn
+    const dialogs = new Map(); // dialog id -> { resolve, save }
+    let menuClicks = new Map(); // menu item id -> its click function
+    let menuListener = null;
     return {
       own, text, optional, int, atLeastOne, strings, environment, binaryOf, bytesOf, base64, base64Bytes, unbase64, unbase64Bytes, utf8, answer, quote,
       listener: (id) => R(mapGet, listeners, [id]),
@@ -376,6 +380,18 @@
       pluginListen: (name, fn) => { R(mapSet, pluginListeners, [name, fn]); },
       pluginUnlisten: (name) => { R(mapDelete, pluginListeners, [name]); },
       isArray,
+      TypeError: TypeErrorC,
+      // A promise of the bridge's (the page's Promise may be replaced).
+      promise: (executor) => new PromiseC(executor),
+      dialogWait: (id, waiting) => { R(mapSet, dialogs, [id, waiting]); },
+      dialogTake: (id) => { const w = R(mapGet, dialogs, [id]); R(mapDelete, dialogs, [id]); return w; },
+      // The menu's click functions: a new map for each template, put in place once the host took the template.
+      menuMap: () => new MapC(),
+      menuPut: (map, id, fn) => { R(mapSet, map, [id, fn]); },
+      menuUse: (map) => { menuClicks = map; },
+      menuClick: (id) => R(mapGet, menuClicks, [id]),
+      menuListen: (fn) => { menuListener = typeof fn === 'function' ? fn : null; },
+      menuListener: () => menuListener,
     };
   })();
   // The host's batch of what the shells wrote: [[id, base64, exit|null], …] (read by index, parsed as the DOM started).
@@ -401,6 +417,35 @@
       }
     }
   };
+  // The answer of a system dialog the page asked for: {id, canceled, paths} (lilyframe-host's `run_dialog`).
+  const deliverDialog = (text) => {
+    let a;
+    try { a = hostParse(text); } catch { return; }
+    if (a === null || typeof a !== 'object') return;
+    const waiting = powers.dialogTake(a.id);
+    if (!waiting) return;
+    const list = powers.isArray(a.paths) ? a.paths : [];
+    const paths = [];
+    for (let i = 0; i < list.length; i++) if (typeof list[i] === 'string') paths[paths.length] = list[i];
+    const canceled = a.canceled === true || paths.length === 0;
+    waiting.resolve(waiting.save ? { canceled, filePath: canceled ? '' : paths[0] } : { canceled, filePaths: canceled ? [] : paths });
+  };
+  // The items the user chose in the app's menu bar: [id, …], each to its click function, else to the page's listener.
+  const deliverMenu = (text) => {
+    let ids;
+    try { ids = hostParse(text); } catch { return; }
+    if (!powers.isArray(ids)) return;
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (typeof id !== 'string') continue;
+      const entry = powers.menuClick(id);
+      const listener = powers.menuListener();
+      try {
+        if (entry) entry.click(entry.item);
+        else if (listener) listener(id);
+      } catch (e) { reportException(e); }
+    }
+  };
   const deliverPlugin = (text) => {
     let batch;
     try { batch = hostParse(text); } catch { return; }
@@ -419,7 +464,12 @@
   // written by `powers`, never with what the page may have replaced (R5-bis).
   const makeLilyframe = () => {
     if (lilyframeObject !== null) return lilyframeObject || undefined;
-    if (realmParent || workerOptions || !(hasCapability('fs') || hasCapability('pty') || hasCapability('plugin'))) return undefined;
+    if (realmParent || workerOptions) return undefined;
+    // What the desktop around the window gives an app's page (lilyframe-host's desktop.rs): the system's dialogs, its
+    // file manager, the app's menu bar, as Electron's `dialog`, `shell` and `Menu` give them.
+    const desktopAnswer = hostJson('desktop.available', '');
+    const desktop = desktopAnswer !== null && typeof desktopAnswer === 'object' ? desktopAnswer : {};
+    if (!(hasCapability('fs') || hasCapability('pty') || hasCapability('plugin') || desktop.dialog === true || desktop.menu === true)) return undefined;
     if (hasCapability('fs') && hostCall('fs.available', '') !== '1') {
       // (Asked before the host answers anything, while the page is being set up: asked again later.)
       return undefined;
@@ -488,8 +538,95 @@
         plugins = Object.freeze(map);
       }
     }
+    // The system's open and save dialogs (Electron's dialog.showOpenDialog and showSaveDialog: their options, their
+    // answers), on the user's gesture only: what the user chooses there is granted to the page (its `fs` folders).
+    const TypeErrorC = P.TypeError;
+    let nextDialog = 1;
+    const showDialog = (op, options, save) => {
+      const props = P.own(options, 'properties');
+      const has = (name) => {
+        if (!P.isArray(props)) return false;
+        for (let i = 0; i < props.length; i++) if (props[i] === name) return true;
+        return false;
+      };
+      const message = P.own(options, 'message');
+      const id = nextDialog++;
+      const request = '{"id":' + id +
+        (save ? '' : ',"files":' + has('openFile') + ',"folders":' + has('openDirectory') + ',"multiple":' + has('multiSelections')) +
+        ',"title":' + q(P.optional(message !== undefined && message !== null ? message : P.own(options, 'title'), 'title')) +
+        ',"button":' + q(P.optional(P.own(options, 'buttonLabel'), 'buttonLabel')) +
+        ',"defaultPath":' + q(P.optional(P.own(options, 'defaultPath'), 'defaultPath')) + '}';
+      return P.promise((resolve, reject) => {
+        let shown;
+        // (The bridge's refusal, natively: no gesture, not the page itself.)
+        try { shown = hostCall(op, request); } catch (e) {
+          reject(new DOMException(e !== null && typeof e === 'object' && typeof e.message === 'string' ? e.message : 'The system\'s dialog was refused', 'NotAllowedError'));
+          return;
+        }
+        if (shown !== '1') { reject(new DOMException('The system\'s dialog was not shown (one a gesture of the user\'s)', 'NotAllowedError')); return; }
+        P.dialogWait(id, { __proto__: null, resolve, save });
+      });
+    };
+    const dialog = desktop.dialog === true ? Object.freeze({
+      showOpenDialog: (options) => showDialog('dialog.open', options, false),
+      showSaveDialog: (options) => showDialog('dialog.save', options, true),
+    }) : undefined;
+    // A file shown in the system's file manager (Electron's shell.showItemInFolder): one of the granted folders'.
+    const shell = desktop.reveal === true && hasCapability('fs') ? Object.freeze({
+      showItemInFolder: (p) => { const t = path(p); P.answer('shell.reveal', t, t); },
+    }) : undefined;
+    // The app's menu bar (Electron's Menu.setApplicationMenu(Menu.buildFromTemplate(template))): its items' click
+    // functions called when the user chooses them, an item with an id and no click given to onClick's listener.
+    let menuSerial = 0;
+    const TEXT_KEYS = ['label', 'role', 'type', 'accelerator', 'sublabel'];
+    const FLAG_KEYS = ['enabled', 'checked', 'visible', 'registerAccelerator'];
+    const template = (items, depth, clicks) => {
+      if (!P.isArray(items)) throw new TypeErrorC('lilyframe.menu: a menu is an array of items');
+      if (depth > 8) throw new TypeErrorC('lilyframe.menu: the submenus nest too deep');
+      let out = '[';
+      for (let i = 0, n = items.length; i < n; i++) {
+        const item = items[i];
+        if (item === null || typeof item !== 'object') throw new TypeErrorC('lilyframe.menu: a menu item is an object');
+        let o = '';
+        for (let k = 0; k < TEXT_KEYS.length; k++) {
+          const v = P.own(item, TEXT_KEYS[k]);
+          if (v !== undefined && v !== null) o += (o ? ',' : '') + q(TEXT_KEYS[k]) + ':' + q(P.text(v, TEXT_KEYS[k]));
+        }
+        for (let k = 0; k < FLAG_KEYS.length; k++) {
+          const v = P.own(item, FLAG_KEYS[k]);
+          if (typeof v === 'boolean') o += (o ? ',' : '') + q(FLAG_KEYS[k]) + ':' + v;
+        }
+        let id = P.own(item, 'id');
+        id = id === undefined || id === null ? '' : P.text(id, 'id');
+        const click = P.own(item, 'click');
+        if (typeof click === 'function') {
+          if (!id) id = 'lilyframe-menu-' + ++menuSerial;
+          P.menuPut(clicks, id, { __proto__: null, click, item });
+        }
+        if (id) o += (o ? ',' : '') + '"id":' + q(id);
+        const sub = P.own(item, 'submenu');
+        if (sub !== undefined && sub !== null) o += (o ? ',' : '') + '"submenu":' + template(sub, depth + 1, clicks);
+        out += (i ? ',' : '') + '{' + o + '}';
+      }
+      return out + ']';
+    };
+    const menu = desktop.menu === true ? Object.freeze({
+      setApplicationMenu: (items) => {
+        const clicks = P.menuMap();
+        const text = template(items, 0, clicks);
+        const t = hostCall('menu.set', text);
+        if (t !== '1') {
+          let why = 'the host refused the menu';
+          try { const r = hostParse(t); if (r && typeof r.e === 'string') why = r.e; } catch {}
+          throw new TypeErrorC('lilyframe.menu: ' + why);
+        }
+        P.menuUse(clicks);
+      },
+      onClick: (fn) => { P.menuListen(fn); },
+    }) : undefined;
     // (Each part only when granted: an application probing `lilyframe.fs` finds none without `fs`.)
-    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}, plugins ? { plugins } : {}));
+    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}, plugins ? { plugins } : {},
+      dialog ? { dialog } : {}, shell ? { shell } : {}, menu ? { menu } : {}));
     return lilyframeObject;
   };
   // (Its getter, taken before the first read, gives nothing once it is handed.)
@@ -1484,6 +1621,8 @@
     __lily_net_close() { netCloseRealm(); return ''; },
     __lily_pty(text) { deliverPty(text); return ''; },
     __lily_plugin(text) { deliverPlugin(text); return ''; },
+    __lily_dialog(text) { deliverDialog(text); return ''; },
+    __lily_menu(text) { deliverMenu(text); return ''; },
     // A message from the page around this world's iframe (its `contentWindow.postMessage`, through the host).
     __lily_message(text) {
       if (!frameWorld) return '';

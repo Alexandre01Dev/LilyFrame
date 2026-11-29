@@ -573,6 +573,14 @@ fn parse() -> Result<Args, String> {
                 let g = lilyframe_host::grants::Grants::parse_option(&value(&mut i)?)?;
                 a.grant.merge(&g);
             }
+            // How much of the user's folders `fs` reaches (grants.rs's FolderAccess): `user`, the user's whole folder
+            // (desktop VS Code's); `limited` (the default), the folders granted and those the user picks in the system's
+            // dialogs. Kept by the windows FrogLight starts for the same app (they get its arguments).
+            "--folder-access" => {
+                let access = lilyframe_host::grants::FolderAccess::parse(&value(&mut i)?)?;
+                a.grant.with_folder_access(access)?;
+                eprintln!("froglight: folder access {}", access.name());
+            }
             "--plugin" => {
                 let spec = value(&mut i)?;
                 let (name, path) = spec.split_once('=').ok_or("--plugin <name>=<library>")?;
