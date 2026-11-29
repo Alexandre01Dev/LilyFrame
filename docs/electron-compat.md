@@ -885,65 +885,150 @@ in it (see [Fixed on the way](#fixed-on-the-way)), or configuration (the same se
 
 ### Memory
 
-**These numbers are to be redone**: the bundled build was measured before the `parentPort` fix (its extension host
-and shared process had not finished starting) and before the built-in extensions were packaged (no language server).
+Measured with `tools/measure-tree.cjs` on 2026-11-29 (macOS 27, Apple silicon). It counts every process in each tree,
+language servers included. Both sides ran the same scenario:
 
-Measured with `tools/measure-tree.cjs` (macOS 27, Apple silicon, 2026-11-29): VS Code 1.148 (Electron 43) from
-`/Applications`, VS Code's desktop on unbound-electron transpiled (`run`) and bundled (`run --min`), each with a fresh
-profile of its own (`VSCODE_PORTABLE` and `--user-data-dir`, `--extensions-dir`, `--shared-data-dir` in `$TMPDIR`; the
-user's own VS Code and its profile untouched), the same folder (`native/unbound-electron`) opened, the same settings
-(no start editor, no secondary side bar, no tips, AI features off, updates and telemetry off). Each case was started
-once to warm the disk cache, then 3 runs in turn, each sampled 3 times from 50 s after start, 3 s apart. Footprint is
-macOS's `footprint` per process (what the process costs the system, compressed pages included), summed; RSS counts a
-shared mapping in each process that maps it. The load average was 5–13, another session working.
+- **What ran.** VS Code 1.148 (Electron 43.8.10) from `/Applications`, against VS Code's desktop on
+  unbound-electron, bundled and minified (`vscode-desktop.sh run --min`, packaged as VS Code's own builds run).
+- **Profiles.** Each side had a fresh profile of its own in `$TMPDIR`:
+  - VS Code: `VSCODE_PORTABLE`, with `--user-data-dir`, `--extensions-dir` and `--shared-data-dir`;
+  - the desktop: `UNBOUND_VSCODE_DATA`.
 
-| | processes | footprint (median, range) | RSS sum |
+  The user's own VS Code and its profile were not touched.
+- **The folder.** A scratch folder holding `hello.ts`, `hello.py`, `package.json` and `tsconfig.json`, opened with the
+  first three files on the command line.
+  - On both sides, TypeScript's two servers, its typings installer and the JSON language server run.
+  - Only built-in extensions are installed, so `hello.py` has no language server on either side.
+- **Settings.** The same on both sides:
+  - no start editor, no secondary side bar, no tips;
+  - AI features off;
+  - updates, telemetry, extension updates and experiments off;
+  - workspace trust off.
+- **Runs.** Each side was first started once for 40 s, to warm the disk cache. Then came 3 runs in turn, each sampled
+  3 times from 45 s after start, 3 s apart.
+- **Load.** The load average was 2.0 at the warm-up, 8.1 when the runs began and 24.6 at the end: another session was
+  measuring.
+
+| | Processes | Footprint (median, range) | RSS sum |
 | --- | --- | --- | --- |
-| VS Code 1.148 | 8 | 518 MB (515–541) | 1265 MB |
-| unbound, transpiled (development mode) | 5 | 769 MB (725–874) | 1062 MB |
-| unbound, bundled and minified (packaged) | 5 | **461 MB** (399–777) | 705 MB |
+| VS Code 1.148 | 11 | **1033 MB** (1031–1086) | 1283 MB |
+| unbound, bundled | 9 | **1655 MB** (1636–1669) | 1356 MB |
 
-By process (median footprint):
+unbound's tree uses **60% more** than VS Code's (160%). The goal is at most 40% of VS Code's, so 413 MB.
 
-| Role | VS Code 1.148 | unbound, bundled | unbound, transpiled |
+By role (median footprint):
+
+| Role | VS Code 1.148 | unbound, bundled |
+| --- | --- | --- |
+| The page: Chromium's renderer, GPU process and network service / FrogLight's window | 287 + 171 + 8 = 466 MB | 684 MB |
+| TypeScript's servers (2) | 172 MB | 386 MB |
+| Extension host | 119 MB | 230 MB |
+| Shared process | 56 MB | 93 MB |
+| Main process | 85 MB | 71 MB |
+| JSON language server | 73 MB | 84 MB |
+| TypeScript's typings installer | 35 MB | 68 MB |
+| File watcher | 29 MB | 32 MB |
+
+This replaces an earlier measurement (461 against 518 MB). That run had no language server, and the bundled build's
+extension host had not finished starting (before the `parentPort` fix).
+
+#### Where the 620 MB go
+
+**The Node processes: +395 MB, from V8's pointer compression.** On unbound, VS Code's utility processes and the
+language servers are Node processes. In VS Code they are Electron's, running the same bundles. What differs is how
+each V8 is built:
+
+| V8 | Version | Pointer compression | Sandbox |
 | --- | --- | --- | --- |
-| The page: renderer (Chromium) / window (FrogLight) | 188 MB | 253 MB | 395 MB |
-| GPU process (Chromium) | 68 MB | — (the window draws) | — |
-| Network service (Chromium) | 8 MB | — (the main process's Node) | — |
-| Main process | 82 MB | 61 MB | 76 MB |
-| Extension host | 79 MB | 71 MB | 138 MB |
-| Shared process | 44 MB | 44 MB | 135 MB |
-| File watcher | 28 MB | 30 MB | 26 MB |
-| JSON language server | 19 MB | — (open item 1) | — |
+| Electron 43.8.10 (VS Code's processes) | 15.0.245.31 | On | On |
+| Homebrew's Node 26.5.0 (unbound's processes) | 14.6.202.34 | Off | Off |
+| The `v8` crate 152.2.0 (the bridge: unbound's windows) | 15.2 | Off (the crate's default) | Off |
 
-What it says:
+With pointer compression, a reference on V8's heap takes 4 bytes rather than 8. The same work was run on both runtimes:
+TypeScript 6.0.3 type-checks `hello.ts` (`ts.createProgram`, then its diagnostics), and a GC follows. On Electron, the
+script ran as Node (`ELECTRON_RUN_AS_NODE=1`), with no profile.
 
-- **Chromium's own processes** are the structural difference: the GPU process and the network service, 76 MB, have no
-  counterpart (FrogLight's window draws with Metal itself; the main process's Node does the network). The page costs
-  the renderer + GPU + network, 264 MB, in VS Code, and the one window, 253 MB median, on unbound. The window's
-  footprint varies the most: 195, 253 and 551 MB in the three runs (a V8 heap not collected yet; VS Code's renderer
-  was 188 MB in all three).
-- **VS Code's own JS** costs the same on either once it is bundled: main 61 vs 82 MB, extension host 71 vs 79, shared
-  process 44 vs 44, file watcher 30 vs 28. They are Node processes on unbound and Electron's utility processes in VS
-  Code, running the same bundles.
-- **The development build** costs 300 MB more: one module per source file (thousands of scripts, each with its own
-  source and function data), `--nolazy` (every function compiled at once) and `--inspect` on the extension host and
-  the shared process (not measured apart). Measure the bundled build.
-- RSS sums overstate VS Code: each of its Chromium processes maps the Electron framework, counted again in each.
-- Not compared yet: unbound's window has no built-in extension built for the desktop (open item 1), so no JSON
-  language server runs there; with AI features on, both start the agent host (VS Code's Copilot runtime as well).
+| Runtime | heapUsed | Footprint | Footprint with `--optimize-for-size` |
+| --- | --- | --- | --- |
+| Homebrew's Node 26.5.0 | 96 MB | 256 MB | 189 MB |
+| Electron 43.8.10, as Node | 63 MB | 153 MB | 93 MB |
+
+- **Idle, the two cost the same:** 13 MB of footprint each. The whole difference is in the heap.
+- **By category, in the measured trees** (`footprint -p`):
+  - TypeScript's servers: V8's pages (VM tag 255) take 103 and 115 MB on unbound, against 71 and 66 MB in VS Code.
+  - Their malloc: 49 and 28 MB, against 17 and 16 MB of PartitionAlloc in Electron.
+  - The extension host: 132 MB of V8 pages, against 92 MB.
+- **Processes that hold little JS cost the same.** The main process takes 71 MB, against 85 MB in VS Code. The file
+  watcher takes 32 MB, against 29 MB.
+- **The Node side in all:** 964 MB on unbound, against 569 MB for the same processes in VS Code.
+
+**The window: +218 MB, from graphics.** One FrogLight window stands in for Chromium's renderer, GPU process and
+network service. Their footprints by category come from a shorter run at 22:56. At the time, the load was 21, the
+window took 693 MB, the renderer 321 MB and the GPU process 170 MB.
+
+| Category | FrogLight's window | Chromium's renderer | Chromium's GPU process |
+| --- | --- | --- | --- |
+| V8's pages (tag 255) | 195 MB | 200 MB | — |
+| The DOM and the rest: malloc / PartitionAlloc (tag 253) | 92 MB | 97 MB | 14 MB |
+| Graphics (Metal-owned + IOSurface + IOAccelerator) | 276 + 56 + 19 = **351 MB** | — | 30 + 98 + 14 = **142 MB** |
+
+- **JS and DOM cost what Chromium's do,** even without pointer compression in the bridge.
+- **The excess is graphics,** about 210 MB.
+- **The first suspect is FrogLight's pool of layer targets** (`renderer.rs`, `acquire_target`):
+  - it keeps up to 24 RGBA8 targets between frames;
+  - a layer drawn into a target takes three of them;
+  - sizes are rounded up to 64 pixels;
+  - a target is reused for a layer up to four times smaller.
+
+  The pool has not been broken down target by target yet.
+
+#### What 60% would take
+
+| Lever | Saving (estimate) | What it needs |
+| --- | --- | --- |
+| A Node built with pointer compression, for the main process and the Node processes it starts | About 395 MB: the Node side from 964 MB to VS Code's 569 MB | `configure --experimental-enable-pointer-compression`, which `build-node.sh` does not offer yet. The rest is in the notes below |
+| The window's graphics brought down to Chromium's | About 210 MB | Work in FrogLight: let layer targets go once frames stop using them, cap the pool in bytes, and take the second and third targets only for layers that need them |
+| A smaller young generation (`--max-semi-space-size`, `--optimize-for-size`) wherever unbound starts a Node process | About a quarter of each such process. The TypeScript check went from 256 MB to 197 or 189 MB | More scavenges, so a slower GC. Electron gains as much from these flags (153 MB, then 100 or 93 MB), so this goes beyond what Electron does |
+| VS Code's utility processes (extension host, shared process, file watcher) as worker threads in the main process's Node | At most about 40 MB (13 MB idle each) | Isolation goes: one crash takes the others. The language servers stay processes, because extensions fork them with `child_process` |
+| The bridge's V8 with pointer compression | Little for the window, whose V8 pages are already Chromium's size | The crate's `v8_enable_pointer_compression` feature, and its `_ptrcomp` prebuilt (a download) |
+
+About the Node with pointer compression:
+- **The build.** It needs Node's source, which is a download (the user's go-ahead), and 3–4 GB of disk.
+- **The heap.** Each heap is then capped at 4 GB, as in Electron.
+- **Native modules.** Those built on V8's C++ API, rather than on N-API, must be rebuilt and checked.
+
+The first two levers would bring the tree to about 1050 MB, VS Code's level. All of them together would reach about
+860 MB, some 17% less than VS Code.
+
+**60% is out of reach in this scenario,** for any runtime that runs VS Code's processes as VS Code starts them:
+- **VS Code's own JS fills the budget alone.** At Electron's density, TypeScript's servers, the extension host, the JSON
+  server and the typings installer take 172 + 119 + 73 + 35 = 399 MB.
+- **The page adds about 300 MB.** That is its V8 and its DOM, on either runtime.
+- **About 700 MB before anything else.** That is about 68% of VS Code's tree, before the main process, the shared
+  process, the file watcher and any graphics are counted. No runtime can save more than about 30% here.
+- **`--optimize-for-size` on every V8 does not close the gap.** It takes about 40% off a heap, at a cost in speed, and
+  the tree would still be about 650 MB (a rough estimate).
+- **What 413 MB would need.** Either VS Code's JS would have to live at under half of V8's compressed density, or
+  fewer processes would run. How many processes run is VS Code's choice, not the runtime's.
+
+The development (transpiled) build was not measured again. In the earlier run it cost about 300 MB more than the
+bundled one: one module per source file, `--nolazy`, and `--inspect` on two of its processes. Measure the bundled
+build.
 
 ## Next steps
 
 1. Done: the built-in extensions, the editor's colours, the terminal, the Extensions view and an install, Save As and
    Open Recent ([Parity with the web edition](#parity-with-the-web-edition)). Next: the SCM view, a debug launch
    (debugpy activates), and an install from the gallery (a download: it needs the user's go-ahead).
-2. Route page navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
+2. Memory ([What 60% would take](#what-60-would-take)): the window's graphics first (FrogLight's layer targets, no
+   download needed), then a Node built with pointer compression (Node's source is a download: it needs the user's
+   go-ahead).
+3. Route page navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
    `did-create-window`).
-3. The buttons' x (open item 3): an x in the engine's `window_install_system_buttons`, then
+4. The buttons' x (open item 3): an x in the engine's `window_install_system_buttons`, then
    `trafficLightPosition` and `setWindowButtonPosition` honoured whole.
-4. Startup time against VS Code's desktop and VsCompiled's web build (memory: above, with the bundled build).
-5. Handlers answering with bytes (`protocol.handle` returning a `Response` with a body), for apps that serve generated
+5. Startup time against VS Code's desktop and VsCompiled's web build.
+6. Handlers answering with bytes (`protocol.handle` returning a `Response` with a body), for apps that serve generated
    content.
-6. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
+7. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
    system commands), but only macOS has been run, and the application menu has no menu bar there yet.
