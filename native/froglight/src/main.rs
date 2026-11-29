@@ -1279,8 +1279,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // .frog/packages has, each native library from its package. The project is the one the user names (--project),
     // never one found beside the content or above it (C4, audit 2026-11-25: a manifest put next to a downloaded page,
     // or in Downloads, named the library FrogLight loaded). Without a project, the bridge is FROG_JSBRIDGE's or the one
-    // beside froglight.
-    if args.project.is_none() {
+    // beside froglight. (An Electron app's window says nothing of one: its main process chooses the bridge and the
+    // engine, and the manifest in the app's folder is the one `frog add lilyframe_electron` installed lily-electron with.)
+    if args.project.is_none() && electron_start.is_none() {
         let content = args.site.clone().or_else(|| std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()));
         if let Some(found) = content.and_then(|c| lilyframe_host::project::find_root(std::path::Path::new(&c))) {
             eprintln!(
