@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 // node tools/make-package.cjs [--out <folder>] [--froglight <file>] [--engine <file>] [--bridge <file>]
-//                             [--node <file> | --no-node] [--icu en | lean | full] [--add <platform>=<folder>]…
+//                             [--node <file> | --build-node <Node's source> | --no-node] [--icu en | lean | full]
+//                             [--add <platform>=<folder>]…
 //                             [--no-host] [--no-bundle] [--no-strip]
 //
 // Assembles unbound-electron as a Frog package, unbound_electron, which an Electron app's project installs with
@@ -22,7 +23,9 @@
 // FROG_JSBRIDGE, else the checkout's release builds); --froglight, --engine and --bridge name them instead, --no-host
 // leaves this platform out. --add <platform>=<folder> adds another platform's files, built there (`win-x64=C:/out`).
 // The Node is the one running this script (--node names another, --no-node leaves it out): the launcher uses it only on
-// a machine with no Node 22.15 or later of its own. A Node linked to ICU's data library (Homebrew's) gets a smaller one
+// a machine with no Node 22.15 or later of its own. --build-node builds one from Node's source (a folder or a tarball)
+// with tools/build-node.sh's defaults (ICU's data in English, built in; that script says more), into node/ beside --out
+// (target/node by default), where a later package finds it built. A Node linked to ICU's data library (Homebrew's) gets a smaller one
 // (tools/slim-icu.cjs): --icu en (the default, 4 MB of 32: Intl in English only, as Node's small-icu), lean (25 MB:
 // only what JavaScript can never reach is left out) or full (as it came).
 // On macOS, the libraries they link outside the system (Homebrew's libpng and brotli for the engine, libnode and its
@@ -60,6 +63,7 @@ function parse(argv) {
     else if (a === '--bridge') options.bridge = path.resolve(value());
     else if (a === '--node') options.node = path.resolve(value());
     else if (a === '--no-node') options.node = null;
+    else if (a === '--build-node') options.buildNode = path.resolve(value());
     else if (a === '--icu') {
       options.icu = value();
       if (![...slimIcu.PROFILES, 'full'].includes(options.icu)) throw new Error(`--icu is one of ${[...slimIcu.PROFILES, 'full'].join(', ')}`);
@@ -309,12 +313,23 @@ function size(folder) {
   return total;
 }
 
+/** A Node built from `source` by tools/build-node.sh into `out` (not again when it already was there): its path. */
+function buildNode(source, out) {
+  execFileSync('sh', [path.join(__dirname, 'build-node.sh'), '--source', source, '--out', out], { stdio: ['ignore', 2, 2] });
+  const node = path.join(out, 'node');
+  if (!fs.existsSync(node)) throw new Error(`tools/build-node.sh made no ${node}`);
+  return node;
+}
+
 function main() {
   const options = parse(process.argv.slice(2));
   if (options.help) {
-    process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').slice(2, 7).map((l) => l.replace(/^\/\/ ?/, '')).join('\n') + '\n');
+    // The usage, as the header says it: its lines up to the first empty comment line.
+    const header = fs.readFileSync(__filename, 'utf8').split('\n').slice(2);
+    process.stdout.write(header.slice(0, header.indexOf('//')).map((l) => l.replace(/^\/\/ ?/, '')).join('\n') + '\n');
     return;
   }
+  if (options.buildNode) options.node = buildNode(options.buildNode, path.join(path.dirname(options.out), 'node'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version;
   prepare(options.out);
