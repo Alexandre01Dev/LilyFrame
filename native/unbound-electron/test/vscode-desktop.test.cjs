@@ -118,6 +118,12 @@ test("build: a transpiled root links VsCompiled's node_modules, a bundled one co
     assert.equal(fs.lstatSync(modules).isDirectory(), true);
     assert.equal(fs.realpathSync(path.join(modules, 'a', 'package.json')), path.join(min, 'node_modules', 'a', 'package.json'));
     assert.equal(fs.readlinkSync(path.join(min, 'extensions')), path.join(vsc, 'extensions'));
+    // (A packaged VS Code's node_modules.asar and node_modules.asar.unpacked: links into the root's own copy.)
+    for (const packed of ['node_modules.asar', 'node_modules.asar.unpacked']) {
+      assert.equal(fs.readlinkSync(path.join(min, packed)), 'node_modules', packed);
+      assert.equal(fs.realpathSync(path.join(min, packed, 'a', 'package.json')), path.join(min, 'node_modules', 'a', 'package.json'));
+    }
+    assert.equal(fs.existsSync(path.join(dev, 'node_modules.asar')), false, 'a transpiled root runs in development mode: none');
 
     // Built again: the copy is VsCompiled's as it is now, and nothing is left beside it.
     fs.rmSync(path.join(vsc, 'node_modules', 'b'), { recursive: true });
@@ -126,7 +132,7 @@ test("build: a transpiled root links VsCompiled's node_modules, a bundled one co
     const again = run(['build', '--min'], env(min));
     assert.equal(again.status, 0, again.stderr);
     assert.deepEqual(fs.readdirSync(modules).sort(), ['a', 'c']);
-    assert.deepEqual(fs.readdirSync(min).filter((e) => e.startsWith('node_modules')), ['node_modules']);
+    assert.deepEqual(fs.readdirSync(min).filter((e) => e.startsWith('node_modules')).sort(), ['node_modules', 'node_modules.asar', 'node_modules.asar.unpacked']);
 
     // A transpiled build into that root keeps the copy (it works in development mode as well).
     const back = run(['build'], env(min));

@@ -60,6 +60,12 @@ build)
     if [[ -L "$root/node_modules" ]]; then rm "$root/node_modules"; elif [[ -e "$root/node_modules" ]]; then mv "$root/node_modules" "$root/node_modules.old"; fi
     mv "$root/node_modules.new" "$root/node_modules"
     rm -rf -- "${root:?}/node_modules.old"
+    # Configuration (the app's packaging, as VS Code's own build lays out a product): a packaged VS Code reads its
+    # packages from node_modules.asar (the renderer's imports: vscode-textmate, xterm…) and the files that must stay
+    # files from node_modules.asar.unpacked (onig.wasm, native helpers). Electron reads a folder of that name as any
+    # folder, so both are links to node_modules here (an asar archive itself is not read yet: docs/electron-compat.md).
+    ln -sfn node_modules "$root/node_modules.asar"
+    ln -sfn node_modules "$root/node_modules.asar.unpacked"
   fi
   # (build/next joins --out to the source tree: a relative path. It empties its target first: only `out` of the app root.)
   rel="$(node -e 'console.log(require("path").relative(process.argv[1], process.argv[2]))' "$vsc" "$root/out")"
