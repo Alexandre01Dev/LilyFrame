@@ -570,15 +570,19 @@ impl Compilation {
     fn reach_of_children(&mut self, p: ElementId) -> Option<Vec<ElementId>> {
         let node = *self.node_of.get(&p)?;
         // The element's children drawn as its children (the nearest element's node above each one's node is its own:
-        // not one drawn deeper under it before, moved up), in the order of their nodes.
+        // not one drawn deeper under it before, moved up), in the order of their nodes: the elements' own nodes under
+        // its node with none between (anonymous boxes passed, nothing under another element's node looked at: all of
+        // VS Code's editor lines were walked for each line changed).
         let mut drawn = Vec::new();
-        for n in self.tree.descendants_and_self(node) {
-            if let Some(&e) = self.element_of.get(&n)
-                && self.node_of.get(&e) == Some(&n)
-                && self.dom[e].parent == Some(p)
-                && self.drawn_parent(n) == Some(node)
-            {
-                drawn.push(e);
+        let mut walk: Vec<NodeId> = self.tree[node].children.iter().rev().copied().collect();
+        while let Some(n) = walk.pop() {
+            match self.element_of.get(&n) {
+                Some(&e) if self.node_of.get(&e) == Some(&n) => {
+                    if self.dom[e].parent == Some(p) {
+                        drawn.push(e);
+                    }
+                }
+                _ => walk.extend(self.tree[n].children.iter().rev()),
             }
         }
         let children: Vec<ElementId> = self.dom[p].children.iter().copied().filter(|&c| !self.dom[c].is_text()).collect();
@@ -650,18 +654,6 @@ impl Compilation {
             eprintln!("trace: children of <{} class={:?}> changed: {} staying, {new} new or moved in, {} restyled", self.dom[p].tag, self.dom[p].attr("class"), staying.len(), out.len());
         }
         Some(out)
-    }
-
-    /// The nearest node above `n` that is an element's own node (anonymous boxes between passed).
-    fn drawn_parent(&self, n: NodeId) -> Option<NodeId> {
-        let mut at = self.tree[n].parent;
-        while let Some(x) = at {
-            if self.element_of.get(&x).is_some_and(|e| self.node_of.get(e) == Some(&x)) {
-                return Some(x);
-            }
-            at = self.tree[x].parent;
-        }
-        None
     }
 
     /// LF_VERIFY_RESTYLE=1 (debugging, slow): after each change compiled in place, every element built again; what
@@ -856,8 +848,10 @@ impl Compilation {
         // What is taken out is no element's node any more; what is adopted is its elements' nodes. An element whose
         // node moved (e.g. a virtualized list row reordered earlier: its old node in `removed`, its fresh one in
         // `adopted`) keeps its computed values, cascade cache and state sets, just as `states.rs::rebased` does.
+        let mut removed_count = 0;
         for &o in &st.removed {
             for n in self.tree.descendants_and_self(o) {
+                removed_count += 1;
                 if let Some(e) = self.element_of.remove(&n)
                     && !adopted_elements.contains(&e)
                     && self.node_of.get(&e) == Some(&n)
@@ -907,7 +901,18 @@ impl Compilation {
         self.trim();
         let mut remap = None;
         let top = self.top_node();
-        let live = self.tree.descendants_and_self(top).len();
+        // How many nodes the top reaches: as many as before, with the subtrees adopted and without those taken out (no
+        // kept node is in either: `adopt` and `reconcile` refuse one), rather than walked (the whole tree, at each change).
+        let carried = self.live_nodes.and_then(|before| (before + adopted_count).checked_sub(removed_count));
+        let live = match carried {
+            Some(live) if !cfg!(debug_assertions) => live,
+            _ => {
+                let walked = self.tree.descendants_and_self(top).len();
+                debug_assert!(carried.is_none_or(|c| c == walked), "{carried:?} nodes carried, {walked} reached");
+                walked
+            }
+        };
+        self.live_nodes = Some(live);
         if self.tree.nodes.len() > live + live / 4 + 64 {
             let map = self.compact(top);
             patched = patched.into_iter().filter_map(|n| map[n]).collect();

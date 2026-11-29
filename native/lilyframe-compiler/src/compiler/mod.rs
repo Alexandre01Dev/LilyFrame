@@ -431,7 +431,16 @@ pub struct Compilation {
     /// (`around_mark`), so that each call marks them anew without clearing (or hashing) anything.
     pub(crate) around: Vec<u32>,
     pub(crate) around_mark: u32,
+    /// The faces `face_of` found, by family list, then language, weight and slant; for the site's faces and the
+    /// installed families as they were counted (both only grow: once either has, the memo starts again).
+    pub(crate) face_memo: FaceMemo,
+    /// How many nodes the tree's top reaches, when known: kept by `structure::rebuild_reconciling`, forgotten by a
+    /// restyle that adds or takes out boxes (`states::rebuild`).
+    pub(crate) live_nodes: Option<usize>,
 }
+
+/// `Compilation::face_memo`.
+pub(crate) type FaceMemo = RefCell<((usize, usize), HashMap<String, Vec<(Option<String>, i32, bool, String)>>)>;
 
 /// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
 pub(crate) const KEPT_CASCADES: usize = 4;
@@ -517,6 +526,8 @@ impl Compilation {
             has_asked: HashMap::new(),
             around: Vec::new(),
             around_mark: 0,
+            face_memo: Default::default(),
+            live_nodes: None,
         }
     }
 

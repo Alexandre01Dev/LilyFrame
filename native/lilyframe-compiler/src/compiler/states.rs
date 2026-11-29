@@ -353,6 +353,7 @@ impl Compilation {
         let adopted = !pass.inserted.is_empty();
         if adopted || !pass.removed.is_empty() {
             count += self.rebased(&pass);
+            self.live_nodes = None;
         }
         set_states((None, None, None, false));
         self.trim();
