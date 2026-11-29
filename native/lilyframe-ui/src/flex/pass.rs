@@ -7464,13 +7464,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // Edge 158): its automatic margins, else its right and bottom insets, give way.
         // So is a table (its width is its own, fit-content: auto margins center it between zero insets, as Edge 158).
         let stretches = !style.replaced && style.display != Display::Table;
-        if let (true, true, Some(left), Some(right)) =
-            (stretches, style.width.is_auto(), left, right)
+        // Between two insets, only a box aligned `normal` (its `auto`) or `stretch` in that axis fills them; another
+        // alignment sizes it to fit its content in the room they leave, and places it there (Chromium 158,
+        // out_of_flow_layout_part.cc, `auto_size_behavior`: kFitContent unless the position is normal or stretch;
+        // WPT css-grid `alignment/grid-baseline-align-001`: `align-self: baseline` between `top: 24px; bottom: 0`
+        // keeps its 30 of content).
+        let (inline_alignment, block_alignment) = abspos_alignments(style);
+        if let (true, true, AbsAlign::Fill, Some(left), Some(right)) =
+            (stretches, style.width.is_auto(), inline_alignment.0, left, right)
         {
             forced_width = Some((cb_width - left - right - margins.horizontal()).max(0.0));
         }
-        if let (true, true, Some(top), Some(bottom)) =
-            (stretches, style.height.is_auto(), top, bottom)
+        if let (true, true, AbsAlign::Fill, Some(top), Some(bottom)) =
+            (stretches, style.height.is_auto(), block_alignment.0, top, bottom)
         {
             forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
         }
@@ -7575,7 +7581,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let free = cb_height - top - bottom - laid_out.height - margins.vertical();
             margins = absolute_margins(margins, &style.margin, false, free);
         }
+        let rtl = parent_style.text_direction == crate::flex::Direction::Rtl;
         let x = match (left, right) {
+            // Aligned between its insets: from the inline start, the containing block's right edge right to left.
+            (Some(left), Some(right)) if inline_alignment.0 != AbsAlign::Fill => {
+                let outer = laid_out.width + margins.horizontal();
+                let (start, end) = if rtl { (right, left) } else { (left, right) };
+                let from = abspos_aligned_start(inline_alignment, (start, end), outer, cb_width);
+                (if rtl { cb_width - from - outer } else { from }) + margins.left
+            }
             (Some(left), _) => left + margins.left,
             (None, Some(right)) => cb_width - right - laid_out.width - margins.right,
             (None, None) if frame.inline_x.is_some() => frame.inline_x.unwrap_or(0.0) + margins.left,
@@ -7603,6 +7617,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ),
         };
         let y = match (top, bottom, frame.block_y) {
+            (Some(top), Some(bottom), _) if block_alignment.0 != AbsAlign::Fill => {
+                let outer = laid_out.height + margins.vertical();
+                abspos_aligned_start(block_alignment, (top, bottom), outer, cb_height) + margins.top
+            }
             (Some(top), _, _) => top + margins.top,
             (None, Some(bottom), _) => cb_height - bottom - laid_out.height - margins.bottom,
             // In a block container: where the box would have been in the flow, after the in-flow boxes before
@@ -8396,6 +8414,68 @@ fn static_room(
     (child, width, height)
 }
 
+/// How an absolute box with both insets in one axis takes the room they leave: `Fill` (`normal`, its `auto`, and
+/// `stretch`: an auto size fills it, a definite one starts at the start inset), else where an auto size fitting its
+/// content goes in it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum AbsAlign {
+    Fill,
+    Start,
+    Center,
+    End,
+}
+
+/// An absolute box's own alignments, inline (`justify-self`) then block (`align-self`), each with whether it is
+/// `safe`. Its `auto` is `normal`, not its parent's `*-items` (CSS Box Alignment 3 §6.1, §6.2; Chromium 158,
+/// absolute_utils.cc `ComputeAlignment`); baselines go to their group's edge (`GetAlignmentInsetBias`).
+fn abspos_alignments(style: &Style) -> ((AbsAlign, bool), (AbsAlign, bool)) {
+    let inline = match style.justify_self.value {
+        Justify::Auto | Justify::Normal | Justify::Stretch => AbsAlign::Fill,
+        Justify::Start | Justify::Baseline => AbsAlign::Start,
+        Justify::Center => AbsAlign::Center,
+        Justify::End | Justify::LastBaseline => AbsAlign::End,
+    };
+    let block = match style.align_self {
+        Align::Auto | Align::Normal | Align::Stretch => AbsAlign::Fill,
+        Align::FlexStart | Align::Baseline => AbsAlign::Start,
+        Align::Center => AbsAlign::Center,
+        Align::FlexEnd | Align::LastBaseline => AbsAlign::End,
+    };
+    ((inline, style.justify_self.safe), (block, style.align_self_safe))
+}
+
+/// Where the margin box (`outer`) of an absolute box aligned `alignment` between its insets `(start, end)` starts,
+/// from the start of its containing block of `size` in that axis (logical: the inline start of a right-to-left one
+/// is its right edge). Chromium 158, absolute_utils.cc `ComputeInsets` (BSD): the free space goes after it, around
+/// it or before it; `safe` with too little room clamps the free space to zero (it starts at the start inset);
+/// otherwise, overflowing, it is moved back inside the containing block, its start edge first (the default
+/// overflow alignment, CSS Box Alignment 3 §4.4; the scroll limits are not taken: as an unscrollable block).
+fn abspos_aligned_start(
+    (alignment, safe): (AbsAlign, bool),
+    (start, end): (f64, f64),
+    outer: f64,
+    size: f64,
+) -> f64 {
+    let free = size - start - end - outer;
+    if free < 0.0 && safe {
+        return start;
+    }
+    let mut from = start
+        + match alignment {
+            AbsAlign::Fill | AbsAlign::Start => 0.0,
+            AbsAlign::Center => free / 2.0,
+            AbsAlign::End => free,
+        };
+    if free < 0.0 {
+        let (start_limit, end_limit) = (start.min(0.0), end.min(0.0));
+        if size - from - outer < end_limit {
+            from = size - outer - end_limit;
+        }
+        from = from.max(start_limit);
+    }
+    from
+}
+
 fn absolute_margins(used: Edges, specified: &EdgeLengths, row: bool, free: f64) -> Edges {
     let count = auto_count(specified, row);
     if count == 0 {
@@ -8435,19 +8515,33 @@ fn safe_static_start(
     cb_size: f64,
     outer: f64,
 ) -> Option<f64> {
-    if parent.display != Display::Flex
-        || is_row(parent) == horizontal
-        || !safely_aligned(parent, child)
-    {
+    // In a grid, in both axes: its static position rectangle is its area (WPT css-grid
+    // `abspos/grid-abspos-staticpos-align-self-safe-001`: a 21 box `safe end` in a 20 wide area starts at its start).
+    let grid = parent.display == Display::Grid;
+    if !grid && (parent.display != Display::Flex || is_row(parent) == horizontal) {
         return None;
     }
-    let reverse = parent.wrap == FlexWrap::WrapReverse;
+    let center = || {
+        let point = frame_start + unit_div(frame_size, 2);
+        let half = point.min(cb_size - point);
+        (point - half, 2.0 * half)
+    };
+    if grid && horizontal {
+        let justify = justification(parent, child);
+        let (start, room) = match justify.value {
+            _ if !justify.safe => return None,
+            Justify::Center => center(),
+            Justify::End | Justify::LastBaseline => (0.0, frame_start + frame_size),
+            _ => return None,
+        };
+        return (outer > room).then_some(start);
+    }
+    if !safely_aligned(parent, child) {
+        return None;
+    }
+    let reverse = !grid && parent.wrap == FlexWrap::WrapReverse;
     let (start, room) = match alignment(parent, child) {
-        Align::Center => {
-            let point = frame_start + unit_div(frame_size, 2);
-            let half = point.min(cb_size - point);
-            (point - half, 2.0 * half)
-        }
+        Align::Center => center(),
         Align::LastBaseline => (0.0, frame_start + frame_size),
         Align::FlexEnd if !reverse => (0.0, frame_start + frame_size),
         Align::FlexStart | Align::Stretch | Align::Normal | Align::Auto if reverse => {

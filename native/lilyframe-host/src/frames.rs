@@ -52,9 +52,10 @@ pub(crate) struct Frame {
     pub content: Rect,
     /// Where it was last placed in the top page (its view's, given to a view made later too).
     pub place: Option<crate::view::FramePlace>,
-    /// Whether its iframe has a `sandbox` attribute (read when it is first seen, as a browser takes its sandbox at
-    /// navigation); None when the host cannot tell: told nothing of the page around, as a sandboxed one.
-    pub sandboxed: Option<bool>,
+    /// Whether its page's origin is opaque (its iframe's `Iframe::opaque`, a `sandbox` without `allow-same-origin`),
+    /// taken when it is first seen and kept while it shows that page, as a browser keeps a frame's sandbox until it
+    /// navigates; None when the record does not say (an older bundle): told nothing of the page around, as an opaque one.
+    pub opaque: Option<bool>,
     scripts: Option<FrameScripts>,
     /// Its page's share of the MathML assembly glyphs of the page around (security audit R1): its key, given back
     /// when the frame goes.
@@ -70,8 +71,9 @@ impl Drop for Frame {
 }
 
 impl Frame {
-    pub(crate) fn new(iframe: Iframe, sandboxed: Option<bool>) -> Frame {
-        Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), place: None, sandboxed, scripts: None, budget: None }
+    pub(crate) fn new(iframe: Iframe) -> Frame {
+        let opaque = iframe.opaque;
+        Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), place: None, opaque, scripts: None, budget: None }
     }
 
     /// Its scripts' turn: the timers due by now, what they changed applied (the page compiled again when it must be).
@@ -159,7 +161,7 @@ impl View {
         let mut f = match self.iframes.remove(&n) {
             Some(f) => f,
             None => match self.page.nodes[n].iframe.as_deref() {
-                Some(iframe) => Frame::new(iframe.clone(), self.page.iframe_sandboxed(n)),
+                Some(iframe) => Frame::new(iframe.clone()),
                 None => return,
             },
         };
@@ -265,15 +267,14 @@ impl View {
         }
     }
 
-    /// The frame's page compiled for its content box and a view made for it (laid out when it is drawn), its scripts
-    /// run when it has any and may run them.
-    /// Whether frame `f` of this page is told nothing of the page around it (no place; its scripts' `frame` is `[]`): it
-    /// has a `sandbox` attribute, or the host cannot tell (a page from a bundle: closed until the iframe's record says
-    /// it), or this page is itself told nothing. An opaque origin learns nothing of the page that embeds it.
+    /// Whether frame `f` of this page is told nothing of the page around it (no place; its scripts' `frame` is `[]`):
+    /// [`withholds`].
     pub(crate) fn withholds(&self, f: &Frame) -> bool {
-        self.frame_withheld || f.sandboxed != Some(false)
+        withholds(self.frame_withheld, f.opaque)
     }
 
+    /// The frame's page compiled for its content box and a view made for it (laid out when it is drawn), its scripts
+    /// run when it has any and may run them.
     pub(crate) fn start_frame(&self, f: &mut Frame) {
         f.started = true;
         f.view = None;
@@ -371,7 +372,7 @@ impl View {
                     if iframe.lazy && distance > LAZY_DISTANCE {
                         continue;
                     }
-                    Frame::new(iframe.clone(), self.page.iframe_sandboxed(n))
+                    Frame::new(iframe.clone())
                 }
             };
             f.content = content;
@@ -608,4 +609,23 @@ fn script_pointer(s: &mut FrameScripts, view: &mut View, e: &Pointer) {
 
 fn inside(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+/// Whether a frame is told nothing of the page around it: its origin is opaque (`opaque`, a `sandbox` without
+/// `allow-same-origin`, the iframe record's flags 32 and 64), or its record does not say (None: an older bundle), or the
+/// page around it is itself told nothing (`around_withheld`). An opaque origin learns nothing of the page that embeds it.
+/// The C# host's `LilyFrameView.Withholds`.
+pub(crate) fn withholds(around_withheld: bool, opaque: Option<bool>) -> bool {
+    around_withheld || opaque != Some(false)
+}
+
+#[cfg(test)]
+mod withholds_tests {
+    #[test]
+    fn a_frame_is_told_nothing_unless_its_origin_is_known_not_opaque_and_the_page_around_it_is_told() {
+        assert!(!super::withholds(false, Some(false)));
+        assert!(super::withholds(false, Some(true)));
+        assert!(super::withholds(false, None), "an older record, which does not say: closed");
+        assert!(super::withholds(true, Some(false)), "within a frame told nothing");
+    }
 }

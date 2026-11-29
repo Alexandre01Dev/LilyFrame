@@ -635,15 +635,6 @@ impl LiveSite {
             }
             bundle.nodes.push((parent, record));
         }
-        // Its iframes with a `sandbox` attribute, by their node's place: told nothing of the page around them (an opaque
-        // origin learns nothing of the page that embeds it). Known here, from the document; a bundle file does not say it.
-        bundle.sandboxed = Some(
-            page.built
-                .iter()
-                .filter(|&(&element, _)| dom[element].tag == "iframe" && dom[element].has_attr("sandbox"))
-                .filter_map(|(_, node)| index.get(node).map(|&at| at as usize))
-                .collect(),
-        );
         // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
         let faces = platform_faces();
         bundle.faces.push((String::new(), faces.get("times new roman").cloned().unwrap_or_default()));
