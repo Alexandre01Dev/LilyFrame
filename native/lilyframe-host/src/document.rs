@@ -136,6 +136,15 @@ fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize, what: &str) -> Resu
     Ok(())
 }
 
+/// A colour patch held back from the core (`Document::deferred`) put under a later patch of its node: the later one's
+/// values win; the held-back background stands only where it gives none (None is the page's own).
+fn under_held(later: &mut Pending, held: Pending) {
+    if later.fields & field::RGBA == 0 {
+        later.rgba = held.rgba;
+    }
+    later.fields |= held.fields;
+}
+
 #[cfg(test)]
 #[test]
 fn a_buffer_too_large_to_hold_is_an_error() {
@@ -801,6 +810,11 @@ impl Document {
     /// A batch; `reorders`: whether it may change the painting order, `moves`: whether it may move boxes (both false for
     /// one that only recolours; `reorders` false too for one that only turns transformations).
     fn apply_batch_moving(&mut self, ops: &[Op], ids: &mut [NodeId], reorders: bool, moves: bool) -> Result<(), (String, Option<u32>)> {
+        // The list read no longer stands: read again (and the colours given since forgotten) at the next paint. Every
+        // batch, a rebase's too (the scripts' new nodes and those they took out): a recolouring before one left the list
+        // taken for current, drawn as read before the batch (VS Code's title bar toolbars, inserted after a hover's
+        // colour, were drawn as the nodes they replaced, out of the paint order, under the title bar, until a hover).
+        self.recolour_current = false;
         if reorders {
             self.order_revision += 1;
         }
@@ -991,7 +1005,11 @@ impl Document {
         let pending: Vec<(usize, Pending)> = std::mem::take(&mut self.pending).into_iter().filter_map(|(n, p)| place(n).map(|m| (m, p))).collect();
         self.pending_index = pending.iter().enumerate().map(|(i, (n, _))| (*n, i)).collect();
         self.pending = pending;
-        self.deferred = std::mem::take(&mut self.deferred).into_iter().filter_map(|(n, p)| place(n).map(|m| (m, p))).collect();
+        // The colours held back from the core go with the next layout's batch: this rebase's batches go without them, and
+        // the list read after them (from the core) would not have them.
+        for (m, held) in std::mem::take(&mut self.deferred).into_iter().filter_map(|(n, p)| place(n).map(|m| (m, p))).collect::<Vec<_>>() {
+            under_held(self.pending_for(m), held);
+        }
         self.filled = None;
         if !self.built {
             // Built from the page as it is at the first layout.
@@ -1229,13 +1247,7 @@ impl Document {
         // Anything else: the colours held back go with it (the node's later values winning).
         for (n, d) in std::mem::take(&mut self.deferred) {
             match pending.iter_mut().find(|p| p.0 == n) {
-                Some(p) => {
-                    // The held-back background stands only where this batch gives none (None is the page's own).
-                    if p.1.fields & field::RGBA == 0 {
-                        p.1.rgba = d.rgba;
-                    }
-                    p.1.fields |= d.fields;
-                }
+                Some(p) => under_held(&mut p.1, d),
                 None => pending.push((n, d)),
             }
         }
@@ -1261,8 +1273,6 @@ impl Document {
             let which = e.1.and_then(|i| places.get(i as usize)).map(|p| format!(" (node {p})")).unwrap_or_default();
             CoreError(format!("{}{which}", e.0))
         })?;
-        // The list no longer stands: read again (and its colours given since forgotten) at the next paint.
-        self.recolour_current = false;
         Ok(())
     }
 
@@ -1586,4 +1596,72 @@ impl Document {
 /// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28.
 pub fn platform_size(size: f64) -> f64 {
     (((size as f32) * 100.0).floor() / 100.0) as f64
+}
+
+#[cfg(test)]
+mod recolour_tests {
+    use super::*;
+
+    /// Two boxes, `#a` with a background, as a site's page: its view's document laid out and its list read.
+    fn opened(tag: &str) -> Option<crate::Opened> {
+        let arial = ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"];
+        if !arial.iter().any(|f| std::path::Path::new(f).exists()) {
+            return None;
+        }
+        let page = "<!doctype html><html><head><style>body { font: 16px Arial; margin: 0 } div { height: 20px }</style></head>\
+                    <body><div id=\"a\" style=\"background: #eeeeee\"></div><div id=\"b\"></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-recolour-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.doc.layout(&view.page, 400.0, 300.0).unwrap();
+        view.doc.refresh_paint().unwrap();
+        Some(opened)
+    }
+
+    fn fill_of(doc: &Document, n: usize) -> Option<u32> {
+        doc.paint.iter().find(|c| c.kind == core::PAINT_FILL && c.node == doc.ids[n]).map(|c| doc.fill_rgba(c))
+    }
+
+    /// A hover's colour drawn over the list read (not sent to the core), then the scripts insert a node (a rebase,
+    /// nothing kept changed: no patch follows it): the list is read again, the new node in it and every command's node
+    /// known, and the colour still drawn. The list was kept as read before the rebase: VS Code's title bar toolbars,
+    /// inserted after a hover's colour, were drawn as the nodes they replaced (none of the page's: out of the paint
+    /// order, under the title bar) until the next hover.
+    #[test]
+    fn a_rebase_after_a_recolouring_reads_the_list_again_and_keeps_the_colour() {
+        let Some(mut opened) = opened("rebase") else { return };
+        let view = &mut opened.view;
+        let (doc, page) = (&mut view.doc, &mut view.page);
+        let a = page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).expect("#a");
+        let reads = doc.paint_reads;
+        assert_eq!(fill_of(doc, a), Some(0xEEEEEEFF));
+
+        doc.set_background(a, 0xFF0000FF);
+        doc.layout(page, 400.0, 300.0).unwrap();
+        doc.refresh_paint().unwrap();
+        assert_eq!(doc.paint_reads, reads, "a colour alone keeps the list");
+        assert_eq!(fill_of(doc, a), Some(0xFF0000FF));
+
+        // `#c`, a box like `#a`, appended to the body.
+        let old_parents: Vec<Option<usize>> = page.nodes.iter().map(|n| n.parent).collect();
+        let body = page.nodes[a].parent.unwrap();
+        let c = page.nodes.len();
+        let mut node = page.nodes[a].clone();
+        node.children.clear();
+        node.name = Some("c".into());
+        page.nodes.push(node);
+        page.nodes[body].children.push(c);
+        let was: Vec<Option<usize>> = (0..c).map(Some).chain([None]).collect();
+        doc.rebase(page, &was, &old_parents, &HashSet::from([c])).unwrap();
+        doc.layout(page, 400.0, 300.0).unwrap();
+        doc.refresh_paint().unwrap();
+
+        assert!(doc.paint_reads > reads, "the list read again");
+        assert!(doc.paint.iter().all(|cmd| doc.node_of(cmd.node).is_some()), "a command of a node the page no longer has");
+        assert_eq!(fill_of(doc, c), Some(0xEEEEEEFF), "the new box drawn");
+        assert_eq!(fill_of(doc, a), Some(0xFF0000FF), "the hover's colour kept");
+    }
 }
