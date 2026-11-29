@@ -26,6 +26,9 @@ pub struct DomChanges {
     /// id, an inline style, a `data-` or `aria-` attribute: `Cascade::invalidation`); without it (or with another
     /// attribute), its subtree and its next siblings' are restyled.
     pub previous: HashMap<ElementId, Vec<(String, Option<String>)>>,
+    /// For elements of `parents`: whether `:empty` matched it before the batch (None: not known, noted after a change).
+    /// One empty as before matches what it matched (`Compilation::restructure`), whatever `:empty` rule there is.
+    pub empty_before: HashMap<ElementId, Option<bool>>,
 }
 
 impl DomChanges {
@@ -39,6 +42,13 @@ impl DomChanges {
         if !list.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
             list.push((name.to_ascii_lowercase(), value.map(str::to_string)));
         }
+    }
+
+    /// Notes that an element's children change (one inserted, removed or moved, a text child's text), with whether it is
+    /// empty before they do (`selector::is_empty`; None once a change of them was made: the batch's first note stands).
+    pub fn note_children(&mut self, element: ElementId, empty_before: Option<bool>) {
+        self.parents.insert(element);
+        self.empty_before.entry(element).or_insert(empty_before);
     }
 
     /// Notes a textarea's value set by a script, which the compiler reads as the textarea's text (no attribute holds
@@ -367,14 +377,34 @@ impl Compilation {
             }
         }
         let after_tops = region.len();
+        // The elements built again whose own rules may stay those they matched (`keeps_rules`, their cascade not
+        // forgotten: `Cascade::changes_own_rules`): one whose children alone changed, which no rule's subject naming
+        // `:empty` may be (`:has()` is asked again below); one whose attributes alone changed, none of them named in a
+        // rule's subject that may be it. Unless another change reaches it (`reached`): what is under or after an element
+        // whose rules may match otherwise now, what a positional rule or a `:has()` reaches. VS Code's suggestions,
+        // their rows' `aria-label`, `aria-posinset` and `data-index` and their labels' texts, were matched again from
+        // their 15,000 rules at each key.
+        let mut keeps_rules: HashSet<ElementId> = HashSet::new();
+        let mut reached: HashSet<ElementId> = region.clone();
+        let empty = [(4, "empty".to_string())];
         for p in parents {
             match self.reach_of_children(p) {
-                Some(reach) => region.extend(reach),
+                Some(reach) => {
+                    // (The element first, then what it reaches.)
+                    reached.extend(reach.iter().skip(1).copied());
+                    region.extend(reach);
+                    // (Empty as before, or not as before: no `:empty` rule matches it otherwise. VS Code's suggestion
+                    // labels, whose texts change at each key, are such a rule's possible subjects.)
+                    let empty_as_before = changes.empty_before.get(&p).copied().flatten() == Some(crate::selector::is_empty(&self.dom, p));
+                    if empty_as_before || !self.cascade.changes_own_rules(&empty, &self.dom[p]) {
+                        keeps_rules.insert(p);
+                    }
+                }
                 // (Its children reordered: everything under it, and its next siblings', as before.)
                 None => {
-                    region.extend(self.dom.descendants_and_self(p));
-                    for sibling in self.dom.next_elements(p) {
-                        region.extend(self.dom.descendants_and_self(sibling));
+                    for d in std::iter::once(p).chain(self.dom.next_elements(p)).flat_map(|x| self.dom.descendants_and_self(x)) {
+                        region.insert(d);
+                        reached.insert(d);
                     }
                 }
             }
@@ -384,47 +414,35 @@ impl Compilation {
         // restyles the `.part` and `.panel` under it, not the whole workbench), its next siblings' subtrees for a
         // sibling combinator. What inherits from a restyled element is restyled with it (`Compilation::kept`).
         let after_parents = region.len();
-        let mut non_style_reached: HashSet<ElementId> = region.clone();
-        let mut style_only: HashSet<ElementId> = HashSet::new();
         let mut widest: Option<(usize, ElementId, Vec<(u8, String)>)> = None;
         for (e, features) in narrow {
             let before_this = region.len();
             region.insert(e);
-            let only_style = features.len() == 1
-                && features[0].0 == 3
-                && features[0].1 == "style"
-                && !non_style_reached.contains(&e)
-                && !self.cascade.style_attr_may_match_subject(&self.dom[e]);
-            if only_style {
-                style_only.insert(e);
+            // (No features: an element a changed style sheet's rules may match, whose cascade is a new one anyway.)
+            if features.is_empty() || self.cascade.changes_own_rules(&features, &self.dom[e]) {
+                reached.insert(e);
             } else {
-                style_only.remove(&e);
-                non_style_reached.insert(e);
+                keeps_rules.insert(e);
             }
             let reach = self.cascade.invalidation(&features);
             if reach.siblings {
                 for sibling in self.dom.next_elements(e) {
                     for d in self.dom.descendants_and_self(sibling) {
                         region.insert(d);
-                        style_only.remove(&d);
-                        non_style_reached.insert(d);
+                        reached.insert(d);
                     }
                 }
             }
             if reach.all {
-                for d in self.dom.descendants_and_self(e) {
+                for d in self.dom.descendants_and_self(e).into_iter().skip(1) {
                     region.insert(d);
-                    if d != e || !only_style {
-                        style_only.remove(&d);
-                        non_style_reached.insert(d);
-                    }
+                    reached.insert(d);
                 }
             } else if !reach.is_empty() {
                 for d in self.dom.descendants_and_self(e).into_iter().skip(1) {
                     if reach.may_match(&self.dom[d]) {
                         region.insert(d);
-                        style_only.remove(&d);
-                        non_style_reached.insert(d);
+                        reached.insert(d);
                     }
                 }
             }
@@ -444,13 +462,13 @@ impl Compilation {
         self.has_reach(changes, &mut has_region);
         for d in has_region {
             region.insert(d);
-            style_only.remove(&d);
+            reached.insert(d);
         }
         self.elements_by_id = None;
         for &e in &region {
             self.state_rules.remove(&e);
             self.conditions_of.remove(&e);
-            if !style_only.contains(&e) {
+            if !keeps_rules.contains(&e) || reached.contains(&e) {
                 self.cascade.forget(e);
             }
         }

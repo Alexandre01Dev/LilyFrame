@@ -204,6 +204,9 @@ pub struct Cascade {
     invalidation_index: Option<[HashMap<selector::Name, Vec<u32>>; 4]>,
     /// What a change of each reaches, found once asked.
     invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 4],
+    /// The subjects' compounds of the rules naming each in their subject (`changes_own_rules`): by their types, and by
+    /// their keys; found once asked.
+    subject_cache: [HashMap<selector::Name, Rc<(Invalidation, Invalidation)>>; 4],
     /// What a change of an element's children can restyle among its children and next siblings that stay
     /// (`positional_reach`); None until first asked.
     positional: Option<Rc<Positional>>,
@@ -632,6 +635,7 @@ impl Cascade {
             matched_rules: HashMap::new(),
             invalidation_index: None,
             invalidation_cache: Default::default(),
+            subject_cache: Default::default(),
             positional: None,
             unsupported: HashSet::new(),
             warnings: Vec::new(),
@@ -954,6 +958,7 @@ impl Cascade {
         self.all_conditions = None;
         self.invalidation_index = None;
         self.invalidation_cache = Default::default();
+        self.subject_cache = Default::default();
         self.positional = None;
         self.matched_rules.clear();
     }
@@ -1506,19 +1511,69 @@ impl Cascade {
         self.matched_rules.remove(&element);
     }
 
-    /// Whether any stylesheet rule mentioning `[style...]` has a subject that could match `element`.
-    pub fn style_attr_may_match_subject(&mut self, element: &crate::html::Element) -> bool {
+    /// Whether a change of these (as `invalidation` takes them) on `element` may change the rules `element` itself
+    /// matches: a rule names one of them in its subject's compound (in a selector list of it with a combinator or a
+    /// sibling count, anything may then match otherwise), and that compound may be the element's: by its type, for an
+    /// id or a class (one that changed may be what the element had, not what it has); by its keys (`keys_of`) for an
+    /// attribute or a pseudo-class, the element's id and classes being those it had unless one of them changed too,
+    /// which is then a feature looked at on its own. Otherwise the element's rules are those it matched, kept
+    /// (`matched_rules`, `compiler::structure`): a row's `aria-label` or `data-index`, a label's text (`:empty`), an
+    /// inline style no `[style]` rule's subject may be.
+    pub fn changes_own_rules(&mut self, features: &[(u8, String)], element: &crate::html::Element) -> bool {
         let _ = self.invalidation(&[]);
-        let Some(rules) = self.invalidation_index.as_ref().and_then(|idx| idx[2].get("style")) else {
-            return false;
-        };
-        rules.iter().any(|&r| {
-            self.entries[r as usize]
-                .selector
-                .compounds
-                .last()
-                .is_some_and(|subj| keys_of(subj).may_match(element))
-        })
+        for (kind, name) in features {
+            let k = *kind as usize - 1;
+            let Some((key, rules)) = self.invalidation_index.as_ref().unwrap()[k].get_key_value(name.as_str()) else { continue };
+            let subjects = match self.subject_cache[k].get(name.as_str()) {
+                Some(s) => s.clone(),
+                None => {
+                    let (key, rules) = (key.clone(), rules.clone());
+                    let s = Rc::new(self.subjects_naming(*kind, &key, &rules));
+                    self.subject_cache[k].insert(key, s.clone());
+                    s
+                }
+            };
+            let compounds = if *kind <= 2 { &subjects.0 } else { &subjects.1 };
+            if compounds.may_match(element) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The subjects' compounds of the rules (among `rules`, those naming it somewhere) naming one id, class, attribute or
+    /// pseudo-class in their subject: by their types, and by their keys; every element for a subject naming it in a
+    /// selector list with a combinator or a sibling count.
+    fn subjects_naming(&self, kind: u8, name: &str, rules: &[u32]) -> (Invalidation, Invalidation) {
+        let (mut by_type, mut by_keys) = (Invalidation::default(), Invalidation::default());
+        let mut found = Vec::new();
+        for &i in rules {
+            let Some(subject) = self.entries[i as usize].selector.compounds.last() else { continue };
+            found.clear();
+            let mut unbounded = false;
+            compound_features(subject, &mut found, &mut unbounded);
+            if !found.iter().any(|(k, n)| *k == kind && &**n == name) {
+                continue;
+            }
+            if unbounded {
+                by_type.all = true;
+                by_keys.all = true;
+                break;
+            }
+            let mut of_type = Invalidation::default();
+            match subject.parts.iter().find_map(|p| match p {
+                Simple::Type(n) if &**n != "*" => Some(n),
+                _ => None,
+            }) {
+                Some(tag) => {
+                    of_type.tags.insert(tag.clone());
+                }
+                None => of_type.all = true,
+            }
+            by_type.add(&of_type);
+            by_keys.add(&keys_of(subject));
+        }
+        (by_type, by_keys)
     }
 
     /// The cascade set aside and taken again for the same stylesheets (`Compilation::reload_sheets`): what it remembers

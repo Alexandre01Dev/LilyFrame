@@ -1067,6 +1067,12 @@ impl CompiledPage {
         Some((r.count, r.patched))
     }
 
+    /// The matching steps the page's passes took in its current minute (the tests of what a change matches again).
+    #[doc(hidden)]
+    pub fn match_steps_this_minute(&self) -> u64 {
+        self.compilation.as_ref().map_or(0, |c| c.match_window.borrow().minute_used)
+    }
+
     /// The page's current second of matching as if `used` steps were spent in it already (the tests of
     /// `selector::MAX_MATCH_STEPS_PER_SECOND`).
     #[doc(hidden)]

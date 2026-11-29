@@ -1184,7 +1184,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
                 if !spend(1, unknown) {
                     return Match::Unknown;
                 }
-                if !(dom[c].is_text() && dom[c].text.as_deref().is_none_or(str::is_empty)) {
+                if !empty_child(dom, c) {
                     return Match::No;
                 }
             }
@@ -1274,6 +1274,16 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             Match::No
         }
     }
+}
+
+/// Whether a child leaves its parent `:empty`: a text without characters (white space is not empty).
+fn empty_child(dom: &Dom, child: ElementId) -> bool {
+    dom[child].is_text() && dom[child].text.as_deref().is_none_or(str::is_empty)
+}
+
+/// Whether `:empty` matches `element` (what `matches` says, outside any pass's budget).
+pub fn is_empty(dom: &Dom, element: ElementId) -> bool {
+    dom[element].children.iter().all(|&c| empty_child(dom, c))
 }
 
 fn read_write(dom: &Dom, element: ElementId) -> bool {

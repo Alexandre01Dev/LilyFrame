@@ -1506,3 +1506,148 @@ fn a_fields_value_restyles_the_field_not_what_comes_after_it() {
         Err(why) => assert!(why.contains("counter"), "{why}"),
     }
 }
+
+/// An element built again keeps the rules it matched when what changed cannot change them (`Cascade::changes_own_rules`):
+/// the same records as the page compiled again, whether a rule names what changed in its subject (the rules matched
+/// again) or not (kept); with an attribute in the subject's compound, in `:not()`, in a selector list with a
+/// combinator or a sibling count, `:empty` and a text, a class or an id on an element of another type than the subject's.
+#[test]
+fn an_element_built_again_matches_its_rules_again_only_when_what_changed_may_change_them() {
+    let css = "<style>
+        div[aria-y] { color: red }
+        .r:not([data-k]) { font-weight: bold }
+        :is([data-q] .z) { color: blue }
+        p:nth-child(1 of [data-n]) { color: green }
+        .lab:empty { padding: 4px }
+        span.sx { color: teal }
+        span#ix { color: navy }
+        b[title] { color: purple }
+        </style>";
+    let page = |body: &str| format!("{css}{body}");
+    // In the subject: matched again.
+    same(&page("<div id=d>d</div>"), |dom| noted(dom, "d", "aria-y", Some("1")));
+    same(&page("<div id=d aria-y=1>d</div>"), |dom| noted(dom, "d", "aria-y", None));
+    same(&page("<p id=d class=r>r</p>"), |dom| noted(dom, "d", "data-k", Some("")));
+    same(&page("<p id=d class=r data-k>r</p>"), |dom| noted(dom, "d", "data-k", None));
+    same(&page("<section id=d><i class=z>z</i></section>"), |dom| noted(dom, "d", "data-q", Some("")));
+    same(&page("<div><p id=d>one</p><p>two</p></div>"), |dom| noted(dom, "d", "data-n", Some("")));
+    same(&page("<b id=d>b</b>"), |dom| noted(dom, "d", "title", Some("t")));
+    // A class or an id of the subject's type: matched again; of another type: kept, as it matches the same.
+    same(&page("<span id=d>s</span>"), |dom| noted(dom, "d", "class", Some("sx")));
+    same(&page("<span id=d class=sx>s</span>"), |dom| noted(dom, "d", "class", None));
+    same(&page("<div id=d>s</div>"), |dom| noted(dom, "d", "class", Some("sx")));
+    same(&page("<span><span id=d>s</span></span>"), |dom| noted(dom, "d", "id", Some("ix")));
+    // A text: `:empty` no longer, empty again; a text where no `:empty` rule may match.
+    let text = |dom: &mut Dom, name: &str, value: &str| {
+        let e = id(dom, name);
+        for c in std::mem::take(&mut dom[e].children) {
+            dom[c].parent = None;
+        }
+        if !value.is_empty() {
+            let t = dom.create(Element { tag: "#text".into(), text: Some(value.into()), ..Default::default() });
+            dom.add(e, t);
+        }
+        parents(&[e])
+    };
+    same(&page("<span id=l class=lab></span><b>after</b>"), |dom| text(dom, "l", "label"));
+    same(&page("<span id=l class=lab>label</span><b>after</b>"), |dom| text(dom, "l", ""));
+    same(&page("<span id=l class=other>one</span>"), |dom| text(dom, "l", "two"));
+    // An attribute and a text no rule's subject names: the element built again, its rules not matched again (a step a
+    // rule tried; the cascade kept is one step).
+    let rows: String = (0..30).map(|i| format!("<div class=row id=r{i} data-index={i}><span class=label>row {i}</span></div>")).collect();
+    let steps = |change: &dyn Fn(&mut Dom) -> DomChanges| {
+        let mut page = page_of(&page(&rows));
+        let changes = change(&mut page.dom);
+        let before = page.match_steps_this_minute();
+        page.restructure(&changes).expect("compiled in place");
+        assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
+        page.match_steps_this_minute() - before
+    };
+    let kept = steps(&|dom| {
+        let mut changes = DomChanges::default();
+        for i in 0..30 {
+            let more = noted(dom, &format!("r{i}"), "data-index", Some(&format!("{}", 29 - i)));
+            changes.attributes.extend(more.attributes);
+            changes.previous.extend(more.previous);
+        }
+        changes
+    });
+    let matched = steps(&|dom| {
+        let mut changes = DomChanges::default();
+        for i in 0..30 {
+            let more = noted(dom, &format!("r{i}"), "class", Some("row x"));
+            changes.attributes.extend(more.attributes);
+            changes.previous.extend(more.previous);
+        }
+        changes
+    });
+    assert!(kept * 4 < matched, "{kept} steps with the rules kept, {matched} matched again");
+    let texts = steps(&|dom| {
+        let row = id(dom, "r3");
+        let label = dom[row].children[0];
+        let t = dom[label].children[0];
+        dom[t].text = Some("renamed".into());
+        parents(&[label])
+    });
+    assert!(texts <= 3, "{texts} steps for a text changed");
+}
+
+/// An element whose children changed, noted with whether it was empty before (as FrogLight's live DOM notes it): one
+/// empty as before keeps the rules it matched even when an `:empty` rule's subject names nothing (`:empty`, `* > :empty`:
+/// VS Code has such rules, and its suggestion labels' texts change at each key); one that is empty no longer, or now,
+/// matches its rules again. The same records as the page compiled again either way.
+#[test]
+fn an_element_empty_as_before_keeps_its_rules_whatever_empty_rule_there_is() {
+    let css = "<style>:empty { outline: 1px solid red } .lab { color: teal }</style>";
+    let rows: String = (0..30).map(|i| format!("<div class=row><span class=lab id=l{i}>label {i}</span></div>")).collect();
+    let body = format!("{css}<span id=e class=lab></span>{rows}");
+    // Its text, as the live DOM applies a `text` record: its children replaced, noted with whether it was empty.
+    let text = |dom: &mut Dom, name: &str, value: &str, changes: &mut DomChanges| {
+        let e = id(dom, name);
+        changes.note_children(e, Some(lilyframe_compiler::selector::is_empty(dom, e)));
+        for c in std::mem::take(&mut dom[e].children) {
+            dom[c].parent = None;
+        }
+        if !value.is_empty() {
+            let t = dom.create(Element { tag: "#text".into(), text: Some(value.into()), ..Default::default() });
+            dom.add(e, t);
+        }
+    };
+    let steps = |change: &dyn Fn(&mut Dom) -> DomChanges| {
+        let mut page = page_of(&body);
+        let changes = change(&mut page.dom);
+        let before = page.match_steps_this_minute();
+        page.restructure(&changes).expect("compiled in place");
+        let after = page.match_steps_this_minute();
+        assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
+        after - before
+    };
+    // Empty no longer, empty now: matched again (the outline comes and goes).
+    steps(&|dom| {
+        let mut changes = DomChanges::default();
+        text(dom, "e", "now a label", &mut changes);
+        changes
+    });
+    steps(&|dom| {
+        let mut changes = DomChanges::default();
+        text(dom, "l3", "", &mut changes);
+        changes
+    });
+    // Thirty labels' texts, empty as before: kept; without the note, each matched again.
+    let kept = steps(&|dom| {
+        let mut changes = DomChanges::default();
+        for i in 0..30 {
+            text(dom, &format!("l{i}"), &format!("renamed {i}"), &mut changes);
+        }
+        changes
+    });
+    let matched = steps(&|dom| {
+        let mut changes = DomChanges::default();
+        for i in 0..30 {
+            text(dom, &format!("l{i}"), &format!("renamed {i}"), &mut changes);
+        }
+        changes.empty_before.clear();
+        changes
+    });
+    assert!(kept * 4 < matched, "{kept} steps with the rules kept, {matched} matched again");
+}
