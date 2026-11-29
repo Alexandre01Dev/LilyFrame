@@ -169,6 +169,20 @@ enum Dialog {
     Save(crate::desktop::SaveOptions),
 }
 
+/// A run checked without a person (tests, headless checks of an app): `LILYFRAME_DIALOG_ANSWER` answers the system's
+/// dialog as the user would have, with the paths it lists (the system's path list: `:` between them on Unix, `;` on
+/// Windows; empty: the dialog cancelled), and the dialog asked is told on stderr. What is chosen is granted as the
+/// user's choice is, and the page's gesture is checked all the same (`dialog.open`, `dialog.save`). None without it.
+fn scripted_answer(dialog: &Dialog) -> Option<Vec<std::path::PathBuf>> {
+    let answer = std::env::var_os("LILYFRAME_DIALOG_ANSWER")?;
+    let mut paths: Vec<std::path::PathBuf> = std::env::split_paths(&answer).filter(|p| !p.as_os_str().is_empty()).collect();
+    if matches!(dialog, Dialog::Save(_) | Dialog::Open(crate::desktop::OpenOptions { multiple: false, .. })) {
+        paths.truncate(1);
+    }
+    eprintln!("dialog {dialog:?}: answered {paths:?} (LILYFRAME_DIALOG_ANSWER)");
+    Some(paths)
+}
+
 /// The most dialogs a page has waiting (one at a time is shown; a page asking again and again gets no queue).
 const MAX_DIALOGS: usize = 2;
 
@@ -1197,10 +1211,10 @@ impl Scripts {
     /// extended: a folder or a file chosen there is the page's to read and change, as an app's own dialog gives it) and
     /// kept for the app's next window (`desktop::chosen`). The answer for `__lily_dialog`.
     fn run_dialog(&mut self, id: i64, dialog: &Dialog) -> String {
-        let chosen = match dialog {
+        let chosen = scripted_answer(dialog).or_else(|| match dialog {
             Dialog::Open(o) => crate::desktop::open_dialog(o),
             Dialog::Save(o) => crate::desktop::save_dialog(o).map(|p| p.into_iter().collect()),
-        };
+        });
         let Some(paths) = chosen else {
             return format!("{{\"id\":{id},\"canceled\":true,\"paths\":[],\"error\":\"unavailable\"}}");
         };
