@@ -17,6 +17,7 @@ mod batch;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
 mod diff;
+mod electron;
 mod engine;
 #[cfg(windows)]
 mod heapprof;
@@ -320,6 +321,10 @@ struct Args {
     images_displayed: bool,
     /// `--batch <plan>`: the fidelity bench's fast mode (batch.rs).
     batch: Option<String>,
+    /// `--electron <endpoint>` and `--electron-window <id>`: this window is an Electron app's BrowserWindow, driven by
+    /// its main process over that link (electron.rs; the token in LILY_ELECTRON_TOKEN).
+    electron: Option<String>,
+    electron_window: u64,
 }
 
 fn key_code(name: &str) -> Option<i32> {
@@ -541,6 +546,8 @@ fn parse() -> Result<Args, String> {
         memory_profile: true,
         images_displayed: false,
         batch: None,
+        electron: None,
+        electron_window: 0,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -592,6 +599,12 @@ fn parse() -> Result<Args, String> {
                 lilyframe_host::plugins::load(name.trim(), std::path::Path::new(path.trim()))?;
                 a.grant.plugin = true;
             }
+            "--electron" => {
+                a.electron = Some(value(&mut i)?);
+                // (The page reaches its main process through the built-in `electron` plugin.)
+                a.grant.plugin = true;
+            }
+            "--electron-window" => a.electron_window = value(&mut i)?.parse().map_err(|_| "--electron-window <id>")?,
             // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
             "--allow-clipboard-read" => a.grant.clipboard_read = true,
             "--project" => a.project = Some(value(&mut i)?),
@@ -1149,6 +1162,16 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         options.scrollbar = bar;
     }
     trace("engine loaded");
+    // An Electron app's BrowserWindow (`--electron`): its main process's link first, the window's options from it (shown
+    // or not, its title, its menu), before the window exists.
+    let electron_start = match &args.electron {
+        Some(endpoint) => {
+            let token = std::env::var("LILY_ELECTRON_TOKEN").unwrap_or_default();
+            let init = lilyframe_host::electron::connect(endpoint, &token, args.electron_window)?;
+            Some(electron::StartOptions::from_init(&init.text))
+        }
+        None => None,
+    };
     unsafe {
         // Everything on this thread: events, layout and GL.
         (e.engine_set_threading_mode)(1);
@@ -1184,7 +1207,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         {
             preset(engine::c("edge").as_ptr());
         }
-        if args.capture.is_some() || args.hidden {
+        if args.capture.is_some() || args.hidden || electron_start.as_ref().is_some_and(|s| !s.show) {
             (e.window_set_hidden_hint)(1);
         }
     }
@@ -1228,16 +1251,26 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if let Some(zoom) = args.zoom {
         opened.view.set_zoom(zoom);
     }
-    let (width, height) = args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32));
+    // (An Electron window's `webPreferences.zoomFactor`.)
+    if let Some(zoom) = electron_start.as_ref().and_then(|s| s.zoom_factor) {
+        opened.view.set_zoom(zoom);
+    }
+    let (width, height) = match electron_start.as_ref().and_then(|s| s.width.zip(s.height)) {
+        Some(size) => size,
+        None => args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32)),
+    };
     let capture = args.capture.clone();
-    let title = format!(
+    let title = match electron_start.as_ref().and_then(|s| s.title.clone()) {
+        Some(t) => t,
+        None => format!(
         "FrogLight — {}",
         opened
             .meta
             .get("site")
             .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
             .unwrap_or_else(|| bundle.to_owned())
-    );
+        ),
+    };
     // (The page's file: a query or a fragment is its address's only.)
     let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
     let mut dom = opened.dom.take();
@@ -1291,7 +1324,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes). Made before the
     // window: the bridge loaded and its world started while the engine still makes the graphics device
     // (engine_prepare_context).
-    let has_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
+    let has_scripts =
+        !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts() || (electron_start.is_some() && args.scripts));
     let mut world = if has_scripts && args.scripts { js::JsBridge::new() } else { None };
     if has_scripts && args.scripts && world.is_none() {
         if bridge_listed {
@@ -1342,13 +1376,25 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // app's menu with About, Hide and Quit, then File, Edit, View, Window and Help). Put in place once the window is,
     // after GLFW's own; the page of an app's window (`--app`) may replace it (`lilyframe.menu`), a page browsed to never.
     if lilyframe_host::desktop::menu_available() {
-        let name = opened.view.app_window.as_ref().and_then(|a| a.manifest.name.clone()).unwrap_or_else(|| "FrogLight".into());
+        let name = electron_start
+            .as_ref()
+            .and_then(|s| s.app_name.clone())
+            .or_else(|| opened.view.app_window.as_ref().and_then(|a| a.manifest.name.clone()))
+            .unwrap_or_else(|| "FrogLight".into());
         lilyframe_host::desktop::set_app_name(&name);
-        lilyframe_host::desktop::allow_page_menus(args.app);
-        if let Err(why) = lilyframe_host::desktop::set_menu(lilyframe_host::desktop::DEFAULT_MENU) {
+        // (An Electron window's menu is its main process's: `Menu.setApplicationMenu`, never its page's.)
+        lilyframe_host::desktop::allow_page_menus(args.app && electron_start.is_none());
+        let menu = electron_start.as_ref().and_then(|s| s.menu.clone());
+        if let Err(why) = lilyframe_host::desktop::set_menu(menu.as_deref().unwrap_or(lilyframe_host::desktop::DEFAULT_MENU)) {
             eprintln!("froglight: no menu bar: {why}");
         }
     }
+    // The Electron side of the window: what its main process asks of it, and what happens to it, told.
+    let mut electron_window = electron_start.as_ref().map(|s| {
+        let mut w = electron::ElectronWindow::new(s, capture.is_some() || args.hidden);
+        w.place(e, window, s);
+        w
+    });
     let mut renderer = renderer::Renderer::new(e, window)?;
     trace("renderer created");
     // A frame drawn anyway every half second at rest, for anything that changes without saying so; presented only if
@@ -1604,7 +1650,25 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             unsafe { (e.window_poll_events)() };
         }
         if unsafe { (e.window_should_close)(window) } != 0 {
-            break;
+            match electron_window.as_mut() {
+                // (The main process decides: its BrowserWindow's `close` event, which an app may cancel.)
+                Some(w) => w.close_requested(e, window),
+                None => break,
+            }
+        }
+        let mut electron_redraw = false;
+        if let Some(w) = electron_window.as_mut() {
+            let out = w.apply(e, window);
+            if out.close {
+                break;
+            }
+            if let Some(z) = out.zoom {
+                view.set_zoom(z);
+            }
+            electron_redraw = out.redraw;
+            w.watch(e, window);
+            w.menu_clicks();
+            w.page_title(view.document_title.as_deref());
         }
         if resident::active() {
             if resident::take_quit() {
@@ -1650,7 +1714,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
-        let dirty = !events.is_empty();
+        let dirty = !events.is_empty() || electron_redraw;
         let input_started = Instant::now();
         times.events += events.len();
         let traced: Vec<String> = if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
@@ -2257,7 +2321,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     s.frame(w, &mut view)
                 }
                 None if view.frames >= 1 => {
-                    let s = lilyframe_host::scripts::Scripts::start_granted(
+                    // An Electron window's preload (its main process's runtime and the app's own) runs before the page's
+                    // scripts, the page's DOM there.
+                    let preload = electron_window.as_ref().and_then(|_| lilyframe_host::electron::preload());
+                    let s = lilyframe_host::scripts::Scripts::start_with_preload(
                         w,
                         &mut view,
                         dom.as_ref().unwrap(),
@@ -2266,7 +2333,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         live.take(),
                         "",
                         grants.clone(),
+                        preload.as_deref().map(|p| ("lily-electron-preload.js", p)),
                     );
+                    if let Some(ew) = electron_window.as_mut() {
+                        ew.page_loaded();
+                    }
                     w.set_budget(250);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
                     // The DOM's JSON and the bytecode are in the JS world now: given back.
@@ -2521,6 +2592,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             times.report(view.frames, started, Some(ms_since(present_started, Instant::now())));
         }
         shown = Some(picture);
+        if let Some(w) = electron_window.as_mut() {
+            w.frame_drawn(e, window);
+        }
         if let Some(t) = shown_at.take() {
             println!("froglight: window shown again, its first frame in {:.1} ms (--resident)", t.elapsed().as_secs_f64() * 1000.0);
         }

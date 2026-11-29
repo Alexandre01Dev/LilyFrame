@@ -262,4 +262,8 @@ impl JsWorld for JsBridge {
     fn trim(&mut self) {
         self.0.trim();
     }
+
+    fn eval(&mut self, code: &str, filename: &str) -> Result<(), String> {
+        self.0.eval(code, filename)
+    }
 }

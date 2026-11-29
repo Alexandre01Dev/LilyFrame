@@ -217,6 +217,7 @@ macro_rules! engine {
             /// Loads the engine (`Engine.dll`, `Engine.dylib`) from `path` and resolves every export FrogLight needs.
             pub fn load(path: &std::path::Path) -> Result<Engine, String> {
                 let library = os::Library::open(path)?;
+                let _ = LOADED_FROM.set(path.to_path_buf());
                 unsafe {
                     let find = |name: &[u8]| library.symbol(name);
                     let optional = Optional {
@@ -409,6 +410,20 @@ engine! {
 /// A C string for a call (interior NULs dropped).
 pub fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+/// Where the engine was loaded from (`Engine::load`).
+static LOADED_FROM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Another export of the engine already loaded, by its NUL-terminated name (the library opened again: the system hands
+/// back the same module, kept loaded for the process). For exports only one part of FrogLight uses, such as GLFW's own
+/// functions the Electron windows call (`electron.rs`).
+pub fn symbol(name: &[u8]) -> Option<*mut c_void> {
+    let path = LOADED_FROM.get()?;
+    let library = os::Library::open(path).ok()?;
+    let found = library.symbol(name);
+    std::mem::forget(library);
+    found
 }
 
 /// The engine library's file name on this platform.
