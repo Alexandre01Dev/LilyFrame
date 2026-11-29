@@ -695,11 +695,23 @@ mod os {
                 continue;
             }
             let name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
-            // (A login shell: it reads the user's profile, as Terminal.app's does.)
-            shells.push(format!("{{\"name\":{},\"path\":{},\"args\":[\"-l\"]}}", crate::json::quote(&name), crate::json::quote(&p)));
+            shells.push(format!(
+                "{{\"name\":{},\"path\":{},\"args\":[{}]}}",
+                crate::json::quote(&name),
+                crate::json::quote(&p),
+                crate::json::quote(login_flag(&name))
+            ));
             seen.push(p);
         }
         format!("{{\"available\":{},\"build\":0,\"systemRoot\":\"/\",\"posix\":true,\"shells\":[{}]}}", !shells.is_empty(), shells.join(","))
+    }
+
+    /// How a shell is asked to be a login shell (it reads the user's profile, as Terminal.app's does): zsh and bash as
+    /// VS Code spells it on macOS (`--login`, `terminalProfileResolverService`: a terminal it revives before the shells
+    /// are listed asks for `/bin/zsh --login`, which a page checking the shells it starts against this list took for an
+    /// unknown program), the others `-l` (dash, a Linux's /bin/sh, refuses `--login`).
+    pub(crate) fn login_flag(name: &str) -> &'static str {
+        if matches!(name, "zsh" | "bash") { "--login" } else { "-l" }
     }
 
     impl Pty {
@@ -927,6 +939,28 @@ mod tests {
 #[cfg(all(test, unix))]
 mod unix_tests {
     use super::*;
+
+    /// zsh and bash are listed as login shells the way VS Code asks for them on macOS (`--login`): a terminal it revives
+    /// asks for `/bin/zsh --login`, and a page that starts only the shells listed, with their own arguments, without
+    /// asking the user took it for an unknown program ("Start zsh?" at every start). The others keep `-l`.
+    #[test]
+    fn zsh_and_bash_are_listed_with_the_login_flag_vs_code_asks_for() {
+        assert_eq!(os::login_flag("zsh"), "--login");
+        assert_eq!(os::login_flag("bash"), "--login");
+        assert_eq!(os::login_flag("sh"), "-l");
+        assert_eq!(os::login_flag("fish"), "-l");
+        let info = json::parse(&operate("pty.available", "").unwrap()).unwrap();
+        let shells = info.get("shells").map(|v| v.array()).unwrap_or_default();
+        for shell in shells {
+            let path = shell.get("path").and_then(|v| v.str()).unwrap().to_owned();
+            let args: Vec<String> = shell.get("args").map(|v| v.array()).unwrap_or_default().iter().filter_map(|a| a.str().map(str::to_owned)).collect();
+            let name = path.rsplit('/').next().unwrap();
+            assert_eq!(args, [os::login_flag(name)], "{path}");
+            if name == "zsh" {
+                assert_eq!(args, ["--login"]);
+            }
+        }
+    }
 
     #[test]
     fn a_shell_writes_through_the_pty_takes_input_and_its_end_is_told_once() {
