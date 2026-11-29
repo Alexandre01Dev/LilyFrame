@@ -17829,7 +17829,7 @@ fn a_long_text_leaf_is_within_the_command_budget() {
     apply(&mut document, &[insert(None, root), insert(Some(0), leaf)], &text);
     assert_eq!(
         document.command_budget(),
-        crate::retained::CommandBudget { others: 2 * 32 + 4096, text: words.len() }
+        crate::retained::CommandBudget { others: 2 * 32 + 4096, text: words.len() + 1 }
     );
     let mut list = DisplayList::default();
     let counts = document.paint(&mut list);
@@ -18837,7 +18837,8 @@ fn deep_hidden_text_buys_no_commands_of_other_kinds() {
         }
         apply(&mut document, &operations, &text);
         let budget = document.command_budget();
-        assert_eq!(budget.text, if hidden_text { 1_050_000 } else { 0 });
+        // The bytes and a line for the leaf.
+        assert_eq!(budget.text, if hidden_text { 1_050_001 } else { 0 });
         let counts = document.paint(&mut DisplayList::default());
         assert!(counts.over_budget, "hidden text: {hidden_text}, {counts:?}, {budget:?}");
         assert_eq!(counts.commands, budget.others + 1);
@@ -18848,6 +18849,22 @@ fn deep_hidden_text_buys_no_commands_of_other_kinds() {
     }
 }
 
+/// An empty leaf draws its one line within the budget: a page whose only text was an empty textarea had a text budget
+/// of 0 bytes, its line was past it, and the whole list was refused (FrogLight: "reading the display list: status 6",
+/// the page never drawn).
+#[test]
+fn an_empty_text_leaf_alone_is_within_the_command_budget() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let root = sized(200.0, 100.0);
+    let leaf = text_leaf(sized(100.0, 50.0), font, &mut text, "");
+    apply(&mut document, &[insert(None, root), insert(Some(0), leaf)], &text);
+    assert_eq!(document.command_budget().text, 1);
+    let mut list = DisplayList::default();
+    let counts = document.paint(&mut list);
+    assert!(!counts.over_budget, "{counts:?}: {:?}", list.commands);
+}
+
 /// The audit of the command budget, finding 2: a removed leaf's text leaves the budget with it.
 #[test]
 fn a_removed_text_leaf_leaves_the_command_budget() {
@@ -18856,7 +18873,7 @@ fn a_removed_text_leaf_leaves_the_command_budget() {
     let root = sized(200.0, 100.0);
     let leaf = text_leaf(sized(20.0, 50.0), font, &mut text, &"ab ".repeat(1_000));
     let ids = apply(&mut document, &[insert(None, root), insert(Some(0), leaf)], &text);
-    assert_eq!(document.command_budget().text, 3_000);
+    assert_eq!(document.command_budget().text, 3_001);
     apply(&mut document, &[Mutation::RemoveSubtree { target: NodeRef::Existing(ids[1]) }], "");
     assert_eq!(document.command_budget(), crate::retained::CommandBudget { others: 32 + 4096, text: 0 });
 }

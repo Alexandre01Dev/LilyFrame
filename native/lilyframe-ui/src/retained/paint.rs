@@ -165,7 +165,8 @@ pub struct PaintCounts {
 pub struct CommandBudget {
     /// Every command but `Text`: [`COMMANDS_PER_NODE`] for each live node and [`COMMANDS_PAST_NODES`].
     pub others: usize,
-    /// `Text` commands, a line each: a byte of the live text leaves for each (a line holds a byte at least).
+    /// `Text` commands, a line each: a byte of the live text leaves for each (a line holds a byte at least), and a
+    /// line for each leaf (an empty one draws a line).
     pub text: usize,
 }
 
@@ -606,7 +607,8 @@ impl UiDocument {
     }
 
     /// The commands a display list of this document may hold: [`COMMANDS_PER_NODE`] for each live node, one for each
-    /// byte of its text leaves (a leaf draws a `Text` command a line, and a line holds a byte of it at least), and
+    /// byte of its text leaves and one for each leaf (a leaf draws a `Text` command a line, and a line holds a byte of
+    /// it at least, but for an empty leaf's one line), and
     /// [`COMMANDS_PAST_NODES`]. The corpus draws at most 2.4 commands a node (175 pages, median 0.6; the largest,
     /// 27 676 nodes, 13 606 commands). What nests clips can ask for many times more: each stacking context out of
     /// its ancestors' clips closes and opens them around itself (a fixed box between clipped ones, 120 clips deep:
@@ -617,9 +619,11 @@ impl UiDocument {
     /// budget: one counter let 1 MB of text under `display: none` buy 400 000 clips and fills; a removed node's text
     /// stayed counted).
     pub fn command_budget(&self) -> CommandBudget {
+        // A line more for each leaf: an empty one (an empty textarea's) still draws its line, which a page whose only
+        // text it was found refused whole.
         let text = (0..self.slots.len())
             .filter(|&slot| self.slots[slot].node.is_some())
-            .map(|slot| self.texts[slot].len())
+            .map(|slot| self.texts[slot].len().saturating_add(usize::from(self.styles[slot].text.is_some())))
             .fold(0, usize::saturating_add);
         CommandBudget {
             others: self.live_count.saturating_mul(COMMANDS_PER_NODE).saturating_add(COMMANDS_PAST_NODES),
