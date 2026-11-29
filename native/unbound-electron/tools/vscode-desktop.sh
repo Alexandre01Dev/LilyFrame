@@ -14,6 +14,9 @@
 #   UNBOUND_VSCODE_ROOT    the app root (~/Library/Caches/unbound-electron/vscode-desktop, or $XDG_CACHE_HOME/… elsewhere)
 #   UNBOUND_VSCODE_DATA    the user data, extensions and a folder to open ($TMPDIR/unbound-vscode: short, as VS Code's
 #                       socket path in the user data folder must stay under 104 bytes); never ~/.vscode-oss
+#   UNBOUND_ELECTRON_CLI   the launcher that starts it (this checkout's bin/unbound-electron; a package's
+#                       cli/unbound-electron runs it on that package's FrogLight, bridge and, with
+#                       UNBOUND_ELECTRON_NODE=bundled, Node)
 #
 # Everything VS Code keeps stays in UNBOUND_VSCODE_DATA: it runs in its own portable mode (VSCODE_PORTABLE), so the paths
 # it otherwise derives from the home folder, which --user-data-dir does not move (the shared storage of
@@ -45,7 +48,7 @@ run)
   # (Portable mode needs its folder to exist, and is ignored by a product.json with a "target": VsCompiled's has none.
   # --shared-data-dir says the shared one outright as well.)
   export VSCODE_DEV=1 NODE_ENV=development VSCODE_CLI=1 VSCODE_SKIP_PRELAUNCH=1 VSCODE_PORTABLE="$data"
-  exec node "$here/bin/unbound-electron.js" "$root" --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" \
+  exec sh "${UNBOUND_ELECTRON_CLI:-$here/bin/unbound-electron}" "$root" --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" \
     --shared-data-dir "$data/shared-data" "$@"
   ;;
 *)

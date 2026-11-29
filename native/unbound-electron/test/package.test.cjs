@@ -60,13 +60,13 @@ test("a package's native folder is the one its manifest names for this platform,
 function fakeNatives(dir) {
   const names = filesFor(RID);
   const files = {};
-  for (const [kind, name] of Object.entries(names)) {
+  for (const [kind, name] of Object.entries({ ...names, node: 'node' })) {
     files[kind] = path.join(dir, `${kind}-${name}`);
     fs.writeFileSync(files[kind], `fake ${kind}`);
   }
   const other = path.join(dir, 'win');
   fs.mkdirSync(other);
-  for (const name of [...Object.values(filesFor('win-x64')), 'WebView2Loader.dll']) fs.writeFileSync(path.join(other, name), 'fake');
+  for (const name of [...Object.values(filesFor('win-x64')), 'WebView2Loader.dll', 'node.exe']) fs.writeFileSync(path.join(other, name), 'fake');
   return { files, other };
 }
 
@@ -74,19 +74,22 @@ function make(args) {
   return spawnSync(process.execPath, [MAKE, ...args], { encoding: 'utf8', env: plainEnv() });
 }
 
-test('make-package: the runtime, the launcher outside bin/, a manifest naming each platform\'s files', () => {
+test('make-package: the runtime, the launchers outside bin/, a Node, a manifest naming each platform\'s files', () => {
   const dir = temp('make');
   try {
     const { files, other } = fakeNatives(dir);
     const out = path.join(dir, 'unbound_electron');
-    const r = make(['--out', out, '--froglight', files.froglight, '--engine', files.engine, '--bridge', files.bridge, '--add', `win-x64=${other}`, '--no-bundle']);
+    const r = make(['--out', out, '--froglight', files.froglight, '--engine', files.engine, '--bridge', files.bridge, '--node', files.node, '--add', `win-x64=${other}`, '--no-bundle']);
     assert.equal(r.status, 0, r.stderr);
     const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
     // The runtime, and the launcher in cli/: frog leaves every folder named bin out of a package.
-    for (const f of ['cli/unbound-electron.js', 'lib/register.cjs', 'lib/electron/index.cjs', 'lib/froglight.cjs', 'README.md', 'package.json', 'unbound_electron.flet']) {
+    for (const f of ['cli/unbound-electron', 'cli/unbound-electron.cmd', 'cli/unbound-electron.js', 'lib/register.cjs', 'lib/electron/index.cjs', 'lib/froglight.cjs', 'README.md', 'package.json', 'unbound_electron.flet']) {
       assert.ok(fs.existsSync(path.join(out, f)), f);
     }
     assert.equal(fs.existsSync(path.join(out, 'bin')), false);
+    for (const f of ['unbound-electron', 'unbound-electron.cmd']) {
+      assert.equal(fs.readFileSync(path.join(out, 'cli', f), 'utf8'), fs.readFileSync(path.join(ROOT, 'bin', f), 'utf8'), f);
+    }
     assert.equal(fs.existsSync(path.join(out, 'tools')), false, "VS Code's script is not part of the package");
     const pkg = JSON.parse(fs.readFileSync(path.join(out, 'package.json'), 'utf8'));
     assert.deepEqual(pkg.bin, { 'unbound-electron': 'cli/unbound-electron.js' });
@@ -96,6 +99,10 @@ test('make-package: the runtime, the launcher outside bin/, a manifest naming ea
     const names = filesFor(RID);
     for (const name of Object.values(names)) assert.ok(fs.existsSync(path.join(out, 'native', RID, name)), name);
     assert.ok(fs.existsSync(path.join(out, 'native', 'win-x64', 'WebView2Loader.dll')));
+    // A Node for machines without one: the one named, as native/<platform>/node; another platform's as given.
+    assert.equal(fs.readFileSync(path.join(out, 'native', RID, 'node'), 'utf8'), 'fake node');
+    assert.ok(fs.existsSync(path.join(out, 'native', 'win-x64', 'node.exe')));
+    assert.match(r.stdout, new RegExp(`${RID} \\(its own Node`));
     const manifest = fs.readFileSync(path.join(out, 'froglet.fletproj'), 'utf8');
     assert.match(manifest, /^name\s+unbound_electron$/m);
     assert.match(manifest, new RegExp(`^version\\s+${version.replace(/\./g, '\\.')}$`, 'm'));
@@ -111,9 +118,12 @@ test('make-package: the runtime, the launcher outside bin/, a manifest naming ea
       ].sort(),
     );
     assert.equal(packageNatives(out, RID), path.join(out, 'native', RID));
-    // Made again in place: the folder is a package of its own making, replaced.
-    assert.equal(make(['--out', out, '--froglight', files.froglight, '--bridge', files.bridge, '--no-bundle']).status, 0);
+    // Made again in place: the folder is a package of its own making, replaced; without a Node of its own this time.
+    const again = make(['--out', out, '--froglight', files.froglight, '--bridge', files.bridge, '--no-node', '--no-bundle']);
+    assert.equal(again.status, 0, again.stderr);
     assert.equal(fs.existsSync(path.join(out, 'native', 'win-x64')), false);
+    assert.equal(fs.existsSync(path.join(out, 'native', RID, 'node')), false);
+    assert.match(again.stdout, /no Node of its own/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -134,6 +144,9 @@ test('make-package never replaces a folder that is not its package, and needs Fr
     assert.match(none.stderr, /no platform/);
     const missing = make(['--out', path.join(dir, 'q'), '--froglight', path.join(dir, 'nothing'), '--bridge', files.bridge, '--no-bundle']);
     assert.match(missing.stderr, /does not exist/);
+    const noNode = make(['--out', path.join(dir, 'r'), '--froglight', files.froglight, '--bridge', files.bridge, '--node', path.join(dir, 'nothing'), '--no-bundle']);
+    assert.match(noNode.stderr, /node .*nothing does not exist/);
+    assert.match(make(['--out', path.join(dir, 's'), '--icu', 'fr']).stderr, /--icu is one of en, lean, full/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -160,7 +173,7 @@ test("installed in an app's .frog/packages, unbound-electron runs the package's 
     const { files } = fakeNatives(dir);
     const app = path.join(dir, 'app');
     const installed = path.join(app, '.frog', 'packages', 'unbound_electron');
-    assert.equal(make(['--out', installed, '--froglight', files.froglight, '--engine', files.engine, '--bridge', files.bridge, '--no-bundle']).status, 0);
+    assert.equal(make(['--out', installed, '--froglight', files.froglight, '--engine', files.engine, '--bridge', files.bridge, '--node', files.node, '--no-bundle']).status, 0);
     const exe = path.join(installed, 'native', RID, filesFor(RID).froglight);
     // As frog unpacks it: a zip keeps no file modes.
     fs.chmodSync(exe, 0o644);
@@ -208,10 +221,14 @@ test('frog publish, frog add unbound_electron in an Electron app, and the app ru
     assert.ok(fs.existsSync(path.join(app, 'frog.lock')));
     const chosen = path.join(dir, 'chosen.txt');
     fs.writeFileSync(chosen, 'a file');
-    const child = spawn(process.execPath, [path.join('.frog', 'packages', 'unbound_electron', 'cli', 'unbound-electron.js'), '.'], {
+    // Started as on a Mac without Node: the launcher, with sh (frog keeps no file modes), on a PATH with no node, runs
+    // the package's own.
+    const child = spawn('/bin/sh', [path.join('.frog', 'packages', 'unbound_electron', 'cli', 'unbound-electron'), '.'], {
       cwd: app,
       env: {
         ...env,
+        PATH: '/usr/bin:/bin',
+        UNBOUND_ELECTRON_TRACE_NODE: '1',
         UNBOUND_HELLO_TEST: '1',
         UNBOUND_ELECTRON_QUIET: '1',
         UNBOUND_ELECTRON_TEST_DIALOG: chosen,
@@ -230,8 +247,10 @@ test('frog publish, frog add unbound_electron in an Electron app, and the app ru
     assert.equal(seen.ok, true, stderr);
     assert.deepEqual((seen.checks || []).filter(([, ok]) => !ok), []);
     assert.equal(code, 0, stderr);
-    // The bridge the window ran is the package's.
-    assert.match(stderr, new RegExp(`JS bridge from .*${path.join('.frog', 'packages', 'unbound_electron', 'native', RID).replace(/[.\\/]/g, '\\$&')}`));
+    // The bridge the window ran, and the Node, are the package's.
+    const natives = path.join('.frog', 'packages', 'unbound_electron', 'native', RID).replace(/[.\\/]/g, '\\$&');
+    assert.match(stderr, new RegExp(`JS bridge from .*${natives}`));
+    assert.match(stderr, new RegExp(`unbound-electron: Node v[\\d.]+ from .*${natives}${path.sep === '/' ? '\\/' : '\\\\'}node`));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

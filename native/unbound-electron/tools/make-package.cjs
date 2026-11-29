@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 // node tools/make-package.cjs [--out <folder>] [--froglight <file>] [--engine <file>] [--bridge <file>]
-//                             [--add <platform>=<folder>]… [--no-host] [--no-bundle]
+//                             [--node <file> | --no-node] [--icu en | lean | full] [--add <platform>=<folder>]…
+//                             [--no-host] [--no-bundle] [--no-strip]
 //
 // Assembles unbound-electron as a Frog package, unbound_electron, which an Electron app's project installs with
 // `frog add unbound_electron` (package/README.md). Then: `cd <out> && frog publish [--registry <url | folder>]`.
@@ -10,29 +11,43 @@
 //     froglet.fletproj                  name, version (package.json's), and a `native` line per library and platform
 //     unbound_electron.flet           the module `frog publish` compiles: the package's version
 //     README.md  LICENSE  package.json
-//     cli/unbound-electron.js              the launcher (a package leaves out every folder named bin)
+//     cli/unbound-electron                 the launcher (sh; unbound-electron.cmd on Windows): this machine's Node when it
+//                                       is recent enough, else the package's own (a package leaves out folders named bin)
+//     cli/unbound-electron.js              the runtime's entry point, for any Node 22.15 or later
 //     lib/…                             the runtime
-//     native/<platform>/                FrogLight, the engine and the JS bridge side by side, as FrogLight looks for them
+//     native/<platform>/                FrogLight, the engine and the JS bridge side by side, as FrogLight looks for them,
+//                                       and a Node (node, node.exe) for machines without one
 //
 // This machine's builds are found as unbound-electron finds them (lib/froglight.cjs: UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE and
 // FROG_JSBRIDGE, else the checkout's release builds); --froglight, --engine and --bridge name them instead, --no-host
 // leaves this platform out. --add <platform>=<folder> adds another platform's files, built there (`win-x64=C:/out`).
-// On macOS, the libraries they link outside the system (Homebrew's libpng and brotli for the engine) are copied
-// beside them and pointed at @loader_path, then signed again (ad hoc); --no-bundle skips that.
+// The Node is the one running this script (--node names another, --no-node leaves it out): the launcher uses it only on
+// a machine with no Node 22.15 or later of its own. A Node linked to ICU's data library (Homebrew's) gets a smaller one
+// (tools/slim-icu.cjs): --icu en (the default, 4 MB of 32: Intl in English only, as Node's small-icu), lean (25 MB:
+// only what JavaScript can never reach is left out) or full (as it came).
+// On macOS, the libraries they link outside the system (Homebrew's libpng and brotli for the engine, libnode and its
+// libraries for Node) are copied beside them and pointed at @loader_path; then every Mach-O file is stripped of its
+// debug and local symbols (strip -S -x: the exported ones stay, which N-API modules and FrogLight look up) and signed
+// again (ad hoc). --no-bundle skips the libraries, --no-strip the stripping.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { froglightPath, enginePath, bridgePath, platform, filesFor } = require('../lib/froglight.cjs');
+const slimIcu = require('./slim-icu.cjs');
 
 const NAME = 'unbound_electron';
 const ROOT = path.resolve(__dirname, '..');
 const REPO = path.resolve(ROOT, '..', '..');
 /** frog's limits on a package (Froglet.Packages FrogArchive): what it unpacks at most. */
 const MAX_EXTRACTED = 200 * 1024 * 1024;
+/** The launchers in cli/: the shell's and cmd's pick a Node, then start the runtime's entry point. */
+const LAUNCHERS = ['unbound-electron', 'unbound-electron.cmd', 'unbound-electron.js'];
+/** The package's own Node, in native/<platform>/. */
+const nodeName = (rid) => (rid.startsWith('win-') ? 'node.exe' : 'node');
 
 function parse(argv) {
-  const options = { out: path.join(ROOT, 'target', NAME), add: [], host: true, bundle: true };
+  const options = { out: path.join(ROOT, 'target', NAME), add: [], host: true, bundle: true, strip: true, node: undefined, icu: 'en' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -43,12 +58,19 @@ function parse(argv) {
     else if (a === '--froglight') options.froglight = path.resolve(value());
     else if (a === '--engine') options.engine = path.resolve(value());
     else if (a === '--bridge') options.bridge = path.resolve(value());
+    else if (a === '--node') options.node = path.resolve(value());
+    else if (a === '--no-node') options.node = null;
+    else if (a === '--icu') {
+      options.icu = value();
+      if (![...slimIcu.PROFILES, 'full'].includes(options.icu)) throw new Error(`--icu is one of ${[...slimIcu.PROFILES, 'full'].join(', ')}`);
+    }
     else if (a === '--add') {
       const [rid, folder] = value().split(/=(.*)/s);
       if (!rid || !folder) throw new Error('--add takes <platform>=<folder>');
       options.add.push({ rid, folder: path.resolve(folder) });
     } else if (a === '--no-host') options.host = false;
     else if (a === '--no-bundle') options.bundle = false;
+    else if (a === '--no-strip') options.strip = false;
     else if (a === '--help' || a === '-h') options.help = true;
     else throw new Error(`unknown argument ${a}`);
   }
@@ -69,8 +91,10 @@ function prepare(out) {
 function copyRuntime(out, version) {
   fs.cpSync(path.join(ROOT, 'lib'), path.join(out, 'lib'), { recursive: true });
   fs.mkdirSync(path.join(out, 'cli'));
-  fs.copyFileSync(path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(out, 'cli', 'unbound-electron.js'));
-  fs.chmodSync(path.join(out, 'cli', 'unbound-electron.js'), 0o755);
+  for (const name of LAUNCHERS) {
+    fs.copyFileSync(path.join(ROOT, 'bin', name), path.join(out, 'cli', name));
+    fs.chmodSync(path.join(out, 'cli', name), 0o755);
+  }
   fs.copyFileSync(path.join(ROOT, 'package', 'README.md'), path.join(out, 'README.md'));
   if (fs.existsSync(path.join(REPO, 'LICENSE'))) fs.copyFileSync(path.join(REPO, 'LICENSE'), path.join(out, 'LICENSE'));
   fs.mkdirSync(path.join(out, 'LICENSES'), { recursive: true });
@@ -91,7 +115,7 @@ function copyRuntime(out, version) {
   fs.writeFileSync(
     path.join(out, `${NAME}.flet`),
     `// ${NAME}: unbound-electron, LilyFrame's Electron-compatible runtime, as a Frog package. An Electron app's project adds it\n` +
-      `// (frog add ${NAME}) and starts the app with \`node .frog/packages/${NAME}/cli/unbound-electron.js .\` (README.md).\n` +
+      `// (frog add ${NAME}) and starts the app with \`sh .frog/packages/${NAME}/cli/unbound-electron .\` (README.md).\n` +
       `// Nothing to import from Froglet: this module only says the package's version.\n\n` +
       `export fun version(): String {\n    return "${version}";\n}\n`,
   );
@@ -138,6 +162,12 @@ function bundleMacLibraries(folder, sources) {
   const queue = [...sources.keys()];
   const changed = new Set();
   const copied = [];
+  // The given libraries too are named by where they are (their build folder otherwise, which means nothing elsewhere).
+  for (const file of queue) {
+    if (!file.endsWith('.dylib')) continue;
+    run('install_name_tool', ['-id', `@loader_path/${path.basename(file)}`, file]);
+    changed.add(file);
+  }
   while (queue.length > 0) {
     const file = queue.shift();
     for (const dep of linked(file)) {
@@ -166,8 +196,46 @@ function bundleMacLibraries(folder, sources) {
   return copied;
 }
 
-function addPlatform(out, rid, given, bundle) {
-  const names = filesFor(rid);
+/** Whether `file` is a Mach-O file (thin or universal). */
+function isMachO(file) {
+  const head = Buffer.alloc(4);
+  const fd = fs.openSync(file, 'r');
+  try {
+    if (fs.readSync(fd, head, 0, 4, 0) < 4) return false;
+  } finally {
+    fs.closeSync(fd);
+  }
+  const magic = head.readUInt32BE(0);
+  return [0xcffaedfe, 0xcefaedfe, 0xfeedfacf, 0xfeedface, 0xcafebabe].includes(magic);
+}
+
+/** Strips the Mach-O files of `folder` of their debug and local symbols, and signs them again. Returns the bytes saved. */
+function stripMac(folder) {
+  let saved = 0;
+  for (const entry of fs.readdirSync(folder)) {
+    const file = path.join(folder, entry);
+    if (!fs.statSync(file).isFile() || !isMachO(file)) continue;
+    const before = fs.statSync(file).size;
+    run('strip', ['-S', '-x', file]);
+    run('codesign', ['--force', '--sign', '-', file]);
+    saved += before - fs.statSync(file).size;
+  }
+  return saved;
+}
+
+/** ICU's data library among `folder`'s (libicudata.NN.dylib), made smaller from the file it was copied from. */
+function slimMacIcu(folder, sources, profile) {
+  const name = fs.readdirSync(folder).find((f) => /^libicudata\.\d+\.dylib$/.test(f));
+  if (!name) return null;
+  const file = path.join(folder, name);
+  const r = slimIcu.slim({ in: sources.get(file), out: file, profile });
+  run('install_name_tool', ['-id', `@loader_path/${name}`, file]);
+  run('codesign', ['--force', '--sign', '-', file]);
+  return { name, before: r.before, after: fs.statSync(file).size };
+}
+
+function addPlatform(out, rid, given, { bundle = false, strip = false, icu = 'full' } = {}) {
+  const names = { ...filesFor(rid), node: nodeName(rid) };
   const folder = path.join(out, 'native', rid);
   fs.mkdirSync(folder, { recursive: true });
   const sources = new Map();
@@ -181,8 +249,11 @@ function addPlatform(out, rid, given, bundle) {
   }
   if (!fs.existsSync(path.join(folder, names.froglight))) throw new Error(`${rid}: no FrogLight (${names.froglight})`);
   if (!fs.existsSync(path.join(folder, names.bridge))) throw new Error(`${rid}: no JS bridge (${names.bridge})`);
-  const copied = bundle && rid.startsWith('osx-') && process.platform === 'darwin' ? bundleMacLibraries(folder, sources) : [];
-  return copied;
+  const mac = rid.startsWith('osx-') && process.platform === 'darwin';
+  const copied = bundle && mac ? bundleMacLibraries(folder, sources) : [];
+  const slimmed = icu !== 'full' && bundle && mac ? slimMacIcu(folder, sources, icu) : null;
+  const saved = strip && mac ? stripMac(folder) : 0;
+  return { copied, saved, slimmed };
 }
 
 /** The platforms' `native` lines: the bridge's and the engine's (FrogLight is the executable beside them). */
@@ -210,13 +281,23 @@ function writeManifest(out, version, description) {
     'license     AGPL-3.0-only',
     'keywords    electron lilyframe froglight desktop',
     '',
-    "# Each platform's native files: the JS bridge and the engine, FrogLight the executable beside them",
-    '# (native/<platform>/froglight), and on macOS the libraries they link outside the system.',
+    "# Each platform's native files: the JS bridge and the engine; beside them FrogLight (native/<platform>/froglight),",
+    "# a Node for machines without one (native/<platform>/node), and on macOS the libraries they link outside the system.",
     ...lines,
     '',
   ].join('\n');
   fs.writeFileSync(path.join(out, 'froglet.fletproj'), text);
   return lines;
+}
+
+/** The package's files of a megabyte or more, biggest first, as `<MB>  <path>` lines. */
+function biggest(out, folder = out, found = []) {
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    const p = path.join(folder, entry.name);
+    if (entry.isDirectory()) biggest(out, p, found);
+    else if (fs.statSync(p).size >= 1048576) found.push([fs.statSync(p).size, path.relative(out, p)]);
+  }
+  return folder === out ? found.sort((a, b) => b[0] - a[0]).map(([b, p]) => `${(b / 1048576).toFixed(1).padStart(6)} MB  ${p}`) : found;
 }
 
 function size(folder) {
@@ -231,7 +312,7 @@ function size(folder) {
 function main() {
   const options = parse(process.argv.slice(2));
   if (options.help) {
-    process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 6).map((l) => l.replace(/^\/\/ ?/, '')).join('\n') + '\n');
+    process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').slice(2, 7).map((l) => l.replace(/^\/\/ ?/, '')).join('\n') + '\n');
     return;
   }
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -245,12 +326,18 @@ function main() {
       froglight: options.froglight || froglightPath(),
       engine: options.engine || enginePath(),
       bridge: options.bridge || bridgePath(),
+      // The Node running this script, as installed (Homebrew's bin/node is a link into its Cellar).
+      node: options.node === undefined ? fs.realpathSync(process.execPath) : options.node,
     };
     for (const kind of ['froglight', 'bridge']) {
       if (!given[kind]) throw new Error(`no ${kind} built for ${rid}: build it, or name it with --${kind}`);
     }
-    const copied = addPlatform(options.out, rid, given, options.bundle);
-    platforms.push(`${rid}${copied.length ? ` (with ${copied.join(', ')})` : ''}`);
+    const { copied, saved, slimmed } = addPlatform(options.out, rid, given, { bundle: options.bundle, strip: options.strip, icu: options.icu });
+    const notes = [given.node ? 'its own Node' : 'no Node of its own'];
+    if (copied.length) notes.push(`${copied.length} libraries linked outside the system`);
+    if (slimmed) notes.push(`ICU's data ${options.icu}, ${(slimmed.before / 1048576).toFixed(1)} → ${(slimmed.after / 1048576).toFixed(1)} MB`);
+    if (saved) notes.push(`${(saved / 1048576).toFixed(1)} MB of symbols stripped`);
+    platforms.push(`${rid} (${notes.join(', ')})`);
   }
   for (const { rid, folder } of options.add) {
     const names = filesFor(rid);
@@ -261,8 +348,8 @@ function main() {
       const kind = Object.keys(names).find((k) => names[k] === entry);
       given[kind || entry] = p;
     }
-    addPlatform(options.out, rid, given, false);
-    platforms.push(rid);
+    addPlatform(options.out, rid, given);
+    platforms.push(`${rid} (${given.node ? 'its own Node' : 'no Node of its own'})`);
   }
   if (platforms.length === 0) throw new Error('no platform: leave out --no-host, or add one with --add');
   const lines = writeManifest(options.out, version, 'Run an Electron app on LilyFrame: its main process in Node, each BrowserWindow a FrogLight window');
@@ -271,6 +358,7 @@ function main() {
     `${NAME} ${version}: ${options.out}\n` +
       `  platforms: ${platforms.join('; ')}\n` +
       lines.map((l) => `  ${l}\n`).join('') +
+      biggest(options.out).map((l) => `  ${l}\n`).join('') +
       `  ${(bytes / 1024 / 1024).toFixed(1)} MB unpacked\n` +
       `next: cd ${options.out} && frog publish [--registry <url | folder>]\n`,
   );
