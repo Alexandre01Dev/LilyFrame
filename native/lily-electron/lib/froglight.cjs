@@ -1,9 +1,12 @@
 'use strict';
 // Where FrogLight, the engine and the JS bridge are, and a window's FrogLight process started.
 //
-// LILY_FROGLIGHT, FROG_ENGINE and FROG_JSBRIDGE name them outright; otherwise FrogLight is this repository's release
-// build, the engine FrogEngine-CPP's release build (FrogLight's own search after it), and the bridge V8's when it was
-// built (QuickJS's otherwise), this repository's first, then the main LillyFrame checkout's.
+// LILY_FROGLIGHT, FROG_ENGINE and FROG_JSBRIDGE name them outright. Otherwise, installed as a Frog package
+// (`frog add lilyframe_electron`), they are the package's own: the folder its froglet.fletproj's `native` lines name for
+// this platform (`native/osx-arm64/`), FrogLight, the engine and the bridge side by side. Otherwise, in a LillyFrame
+// checkout, FrogLight is this repository's release build, the engine FrogEngine-CPP's release build (FrogLight's own
+// search after it), and the bridge V8's when it was built (QuickJS's otherwise), this repository's first, then the main
+// LillyFrame checkout's.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -11,21 +14,83 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const REPO = path.resolve(__dirname, '..', '..', '..');
+/** lily-electron's own folder: the package's root once installed (`.frog/packages/lilyframe_electron`). */
+const PACKAGE = path.resolve(__dirname, '..');
+const MANIFEST = 'froglet.fletproj';
 const EXE = process.platform === 'win32' ? '.exe' : '';
 const LIB = process.platform === 'win32' ? ['', '.dll'] : process.platform === 'darwin' ? ['lib', '.dylib'] : ['lib', '.so'];
-
 const first = (list) => list.find((p) => p && fs.existsSync(p)) || null;
 
+/** This process's platform as Frog packages name it (.NET's runtime identifiers): `osx-arm64`, `win-x64`, `linux-x64`. */
+function platform(system = process.platform, arch = process.arch) {
+  const os_ = system === 'darwin' ? 'osx' : system === 'win32' ? 'win' : system;
+  const cpu = arch === 'ia32' ? 'x86' : arch;
+  return `${os_}-${cpu}`;
+}
+
+/** The files of a platform's native folder (`osx-arm64`, `win-x64`…), by the names FrogLight looks for beside itself. */
+function filesFor(rid) {
+  if (rid.startsWith('win-')) return { froglight: 'froglight.exe', engine: 'Engine.dll', bridge: 'lilyframe_jsbridge.dll' };
+  if (rid.startsWith('osx-')) return { froglight: 'froglight', engine: 'Engine.dylib', bridge: 'liblilyframe_jsbridge.dylib' };
+  return { froglight: 'froglight', engine: 'libEngine.so', bridge: 'liblilyframe_jsbridge.so' };
+}
+
+const FILES = filesFor(platform());
+
+/**
+ * The folder of `rid`'s native files in the package at `root`: the folder of the first of its manifest's
+ * `native <library> <rid> <path>` lines, as lilyframe-host's project.rs reads a package. None for a folder that is no
+ * package, has no line for this platform, or whose line leaves the package.
+ */
+function packageNatives(root = PACKAGE, rid = platform()) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(root, MANIFEST), 'utf8');
+  } catch {
+    return null;
+  }
+  for (const raw of text.split(/\r?\n/)) {
+    const words = raw.split('#')[0].trim().replace(/;$/, '').trim().split(/\s+/);
+    if (words[0] !== 'native' || words.length < 4 || words[2] !== rid) continue;
+    const file = path.resolve(root, words.slice(3).join(' '));
+    const relative = path.relative(path.resolve(root), file);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue;
+    return path.dirname(file);
+  }
+  return null;
+}
+
+const NATIVES = packageNatives();
+const packaged = (name) => (NATIVES ? path.join(NATIVES, FILES[name]) : null);
+
+/**
+ * A file a Frog package carried, made executable: a package is a zip archive, which keeps no file modes, so FrogLight
+ * comes out of `frog install` as a plain file. Only a file in the package's own native folder is changed.
+ */
+function executable(file) {
+  if (process.platform === 'win32' || !file || !NATIVES || path.dirname(file) !== NATIVES) return file;
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+  } catch {
+    fs.chmodSync(file, 0o755);
+  }
+  return file;
+}
+
 function froglightPath() {
-  return first([
+  const found = first([
     process.env.LILY_FROGLIGHT,
+    packaged('froglight'),
     path.join(REPO, 'native', 'froglight', 'target', 'release', `froglight${EXE}`),
     path.join(os.homedir(), 'RiderProjects', 'LillyFrame', 'native', 'froglight', 'target', 'release', `froglight${EXE}`),
   ]);
+  return executable(found);
 }
 
 function enginePath() {
   if (process.env.FROG_ENGINE) return process.env.FROG_ENGINE;
+  const own = first([packaged('engine')]);
+  if (own) return own;
   if (process.platform === 'darwin') {
     return first([path.join(os.homedir(), 'CLionProjects', 'FrogEngine-CPP', 'cmake-build-release', 'Engine.dylib')]);
   }
@@ -34,6 +99,8 @@ function enginePath() {
 
 function bridgePath() {
   if (process.env.FROG_JSBRIDGE) return process.env.FROG_JSBRIDGE;
+  const own = first([packaged('bridge')]);
+  if (own) return own;
   const v8 = `${LIB[0]}lilyframe_jsbridge_v8${LIB[1]}`;
   const plain = `${LIB[0]}lilyframe_jsbridge${LIB[1]}`;
   const here = path.join(REPO, 'native', 'lilyframe-jsbridge', 'target');
@@ -49,6 +116,19 @@ function bridgePath() {
   ]);
 }
 
+/** Why there is no FrogLight: an installed package without a build for this platform, or a checkout not built yet. */
+function missing(root = PACKAGE, rid = platform()) {
+  let text = '';
+  try {
+    text = fs.readFileSync(path.join(root, MANIFEST), 'utf8');
+  } catch {}
+  if (!/^\s*name\s+lilyframe_electron\b/m.test(text)) {
+    return 'FrogLight was not found (LILY_FROGLIGHT, or build native/froglight --release)';
+  }
+  const builds = [...new Set([...text.matchAll(/^\s*native\s+\S+\s+(\S+)/gm)].map((m) => m[1]))];
+  return `this lilyframe_electron package has no build for ${rid} (${builds.length ? `only ${builds.join(', ')}` : 'none'}); LILY_FROGLIGHT, FROG_ENGINE and FROG_JSBRIDGE can name one`;
+}
+
 /** Extra FrogLight arguments for every window (LILY_ELECTRON_FROGLIGHT_ARGS, split on spaces): `--hidden`, `--stats`. */
 function extraArgs() {
   return (process.env.LILY_ELECTRON_FROGLIGHT_ARGS || '').split(' ').filter(Boolean);
@@ -61,7 +141,7 @@ function extraArgs() {
  */
 function spawnWindow({ site, page, endpoint, token, id, width, height, args = [] }) {
   const exe = froglightPath();
-  if (!exe) throw new Error('lily-electron: FrogLight was not found (LILY_FROGLIGHT, or build native/froglight --release)');
+  if (!exe) throw new Error(`lily-electron: ${missing()}`);
   const env = { ...process.env, LILY_ELECTRON_TOKEN: token };
   const engine = enginePath();
   if (engine) env.FROG_ENGINE = engine;
@@ -99,4 +179,4 @@ function spawnWindow({ site, page, endpoint, token, id, width, height, args = []
   return child;
 }
 
-module.exports = { froglightPath, enginePath, bridgePath, spawnWindow, REPO };
+module.exports = { froglightPath, enginePath, bridgePath, spawnWindow, platform, filesFor, packageNatives, missing, FILES, REPO, PACKAGE };
