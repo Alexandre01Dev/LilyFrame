@@ -2043,13 +2043,18 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let woken = view.wake_at().is_some_and(|t| now >= t)
             || script_wake.is_some_and(|t| now >= t)
             || scripts.as_ref().is_some_and(|s| s.io_pending());
+        // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
+        // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
+        let step_wake = (steps_done < args.steps.len() && !host.webviews.as_ref().is_some_and(|w| w.pending()))
+            .then(|| step_wake_at(wait_until, started, args.steps_after));
+        let step_due = step_wake.is_some_and(|t| now >= t);
         // The window hidden (--resident): no frame for its animations or its heartbeat (a caret's blink would spin the
         // loop, nothing presented to wait on), only for what the page's scripts are due to do or were given.
         // Once trimmed at rest (>= 2 s idle), slow the silent-change poll from 500 ms to 5 s so DrawList is not rebuilt at 2 Hz.
         let active_heartbeat = if trimmed { Duration::from_secs(5) } else { heartbeat_every };
         let heartbeat = now.duration_since(last_frame) >= active_heartbeat && !hidden_window;
         let asked = if hidden_window {
-            woken || dirty
+            woken || dirty || step_due
         } else {
             capture.is_some()
                 || bench.is_some()
@@ -2061,6 +2066,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 || view.animating()
                 || host.webviews.as_ref().is_some_and(|w| w.animating())
                 || woken
+                || step_due
         };
         let want = asked || heartbeat;
         let heartbeat_only = heartbeat && !asked;
@@ -2089,10 +2095,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 sys::trim();
             }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
-            let wake = match (view.wake_at(), script_wake) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             let waiting = Instant::now();
@@ -2732,6 +2735,11 @@ fn wait_for_input(e: &Engine, ms: u32) {
     }
 }
 
+/// When the next scripted step may run: its wait over (`--wait`) and `--steps-after` ms since the start.
+fn step_wake_at(wait_until: Instant, started: Instant, steps_after_ms: f64) -> Instant {
+    wait_until.max(started + Duration::from_secs_f64(steps_after_ms.max(0.0) / 1000.0))
+}
+
 fn ms_since(from: Instant, to: Instant) -> f64 {
     to.saturating_duration_since(from).as_secs_f64() * 1000.0
 }
@@ -2826,6 +2834,18 @@ mod frame_site_tests {
 mod tests {
     /// The tests that point LILYFRAME_APPROVALS at a file of their own, one at a time.
     static APPROVALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A scripted step may run once its wait is over and `--steps-after` has passed, whichever is later: the loop wakes
+    /// then (a quiet page left it to the heartbeat, up to 5 s late, which a timing made of steps measured).
+    #[test]
+    fn a_step_wakes_the_loop_when_its_wait_ends() {
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        let wait = started + Duration::from_millis(250);
+        assert_eq!(super::step_wake_at(wait, started, 0.0), wait);
+        assert_eq!(super::step_wake_at(wait, started, 1000.0), started + Duration::from_secs(1));
+        assert_eq!(super::step_wake_at(started, started, -5.0), started, "no negative delay");
+    }
 
     /// N1 of the host-live check (2026-11-26): `--site` as typed is made whole before anything takes it for a root.
     #[test]
