@@ -1,0 +1,2 @@
+# cmd reads its scripts line by line, and a label is found reliably only in a file with Windows line endings.
+*.cmd text eol=crlf

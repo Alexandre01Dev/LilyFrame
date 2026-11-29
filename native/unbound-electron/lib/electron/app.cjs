@@ -129,7 +129,7 @@ class App extends EventEmitter {
     this._accessibility = false;
     this._singleInstance = false;
     this.commandLine = new CommandLine();
-    this.isPackaged = false;
+    this.isPackaged = require('../register.cjs').packaged();
     this.userAgentFallback = '';
     this.runningUnderARM64Translation = false;
     this.runningUnderRosettaTranslation = false;

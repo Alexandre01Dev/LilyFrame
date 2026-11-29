@@ -1,0 +1,95 @@
+#!/bin/sh
+# unbound-electron <app folder | main script> [arguments…]
+#
+# Starts unbound-electron.js, beside this script, in a Node that can run it (22.15 or later: module.registerHooks):
+#   1. UNBOUND_ELECTRON_NODE, when set: a Node's path, or `bundled` for the package's own;
+#   2. else the `node` on PATH, when it is recent enough;
+#   3. else the package's own Node, native/<platform>/node, so the package also runs on a machine without Node.
+# A package unpacked by frog keeps no file modes: run this script as `sh …/cli/unbound-electron`; it makes its own Node
+# executable when it needs to. UNBOUND_ELECTRON_TRACE_NODE=1 says which Node it chose, on stderr.
+
+# The folder of this script, through any link to it (npm links bin scripts).
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname -- "$self")/$link ;;
+  esac
+done
+here=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd) || exit 1
+
+# The platform as Frog packages name it (lib/froglight.cjs's platform()).
+case $(uname -s) in
+  Darwin) os=osx ;;
+  Linux) os=linux ;;
+  MINGW* | MSYS* | CYGWIN*) os=win ;;
+  *) os=$(uname -s | tr '[:upper:]' '[:lower:]') ;;
+esac
+case $(uname -m) in
+  arm64 | aarch64) arch=arm64 ;;
+  x86_64 | amd64) arch=x64 ;;
+  i386 | i686) arch=x86 ;;
+  *) arch=$(uname -m) ;;
+esac
+rid=$os-$arch
+exe=node
+[ "$os" = win ] && exe=node.exe
+bundled=$(dirname -- "$here")/native/$rid/$exe
+
+# Whether the Node at "$1" is 22.15 or later (23.0 to 23.4 lack module.registerHooks).
+recent() {
+  version=$("$1" --version 2>/dev/null) || return 1
+  version=${version#v}
+  major=${version%%.*}
+  rest=${version#*.}
+  minor=${rest%%.*}
+  case $major$minor in '' | *[!0-9]*) return 1 ;; esac
+  [ "$major" -gt 23 ] || { [ "$major" -eq 23 ] && [ "$minor" -ge 5 ]; } || { [ "$major" -eq 22 ] && [ "$minor" -ge 15 ]; }
+}
+
+own() {
+  if [ ! -f "$bundled" ]; then
+    return 1
+  fi
+  if [ ! -x "$bundled" ]; then
+    chmod +x "$bundled" 2>/dev/null || {
+      echo "unbound-electron: $bundled is not executable, and could not be made so" >&2
+      exit 1
+    }
+  fi
+  node=$bundled
+}
+
+node=
+case ${UNBOUND_ELECTRON_NODE-} in
+  '')
+    found=$(command -v node 2>/dev/null)
+    if [ -n "$found" ] && recent "$found"; then
+      node=$found
+    elif ! own; then
+      if [ -n "$found" ]; then
+        echo "unbound-electron needs Node 22.15 or later: the node on PATH is $("$found" --version 2>/dev/null), and this package has no Node of its own for $rid" >&2
+      else
+        echo "unbound-electron needs Node 22.15 or later: there is none on PATH, and this package has no Node of its own for $rid" >&2
+      fi
+      exit 1
+    fi
+    ;;
+  bundled)
+    own || {
+      echo "unbound-electron: UNBOUND_ELECTRON_NODE=bundled, but this package has no Node of its own for $rid ($bundled)" >&2
+      exit 1
+    }
+    ;;
+  *)
+    node=$UNBOUND_ELECTRON_NODE
+    recent "$node" || {
+      echo "unbound-electron: UNBOUND_ELECTRON_NODE=$node is no Node 22.15 or later" >&2
+      exit 1
+    }
+    ;;
+esac
+
+[ "${UNBOUND_ELECTRON_TRACE_NODE-}" = 1 ] && echo "unbound-electron: Node $("$node" --version) from $node" >&2
+exec "$node" "$here/unbound-electron.js" "$@"

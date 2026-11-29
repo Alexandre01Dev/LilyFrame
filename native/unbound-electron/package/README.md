@@ -31,15 +31,18 @@ printf '.frog/\n' >> .gitignore
 Then start the app the way `electron .` starts it:
 
 ```bash
-node .frog/packages/unbound_electron/cli/unbound-electron.js .
+sh .frog/packages/unbound_electron/cli/unbound-electron .
 ```
+
+On Windows: `.frog\packages\unbound_electron\cli\unbound-electron.cmd .` The launcher is run through `sh` because
+a Frog package keeps no file modes, so it is not executable once unpacked.
 
 You can also add a script to the app's `package.json` and run it with `npm run start:unbound`:
 
 ```json
 "scripts": {
   "start": "electron .",
-  "start:unbound": "node .frog/packages/unbound_electron/cli/unbound-electron.js ."
+  "start:unbound": "sh .frog/packages/unbound_electron/cli/unbound-electron ."
 }
 ```
 
@@ -48,13 +51,19 @@ its main script (`main`, else `index.js`).
 
 ## What it needs
 
-- Node 22.15 or later.
-- A build of this package for the platform it runs on. The package carries FrogLight, the engine and the JS bridge in
-  `native/<platform>/` (`native/osx-arm64/`), and `froglet.fletproj` lists them. `frog install` warns when the package
-  has no build for this machine.
+- **No installed Node.** The launcher runs the app's main process in the machine's Node when it is 22.15 or later
+  (23.0 to 23.4 do not qualify: they lack `module.registerHooks`). Otherwise it uses the package's own Node,
+  `native/<platform>/node`.
+- **macOS 26 or later, for the package's own Node.** That Node is Homebrew's build, which needs macOS 26. On an older
+  macOS, install Node 22.15 or later.
+- **A build of this package for the platform it runs on.** The package carries FrogLight, the engine, the JS bridge
+  and a Node in `native/<platform>/` (for example `native/osx-arm64/`), and `froglet.fletproj` lists them.
+  `frog install` warns when the package has no build for this machine.
 
 ## Environment
 
+- `UNBOUND_ELECTRON_NODE` picks the Node outright: the path of a Node 22.15 or later, or `bundled` for the package's
+  own. `UNBOUND_ELECTRON_TRACE_NODE=1` prints which Node was chosen, on stderr.
 - `UNBOUND_ELECTRON_FROGLIGHT`, `FROG_ENGINE` and `FROG_JSBRIDGE` replace the package's own FrogLight, engine and bridge.
 - `UNBOUND_ELECTRON_FROGLIGHT_ARGS` adds FrogLight arguments for every window (`--hidden`, `--stats`).
 - `UNBOUND_ELECTRON_QUIET=1` keeps only the windows' errors in the output.
@@ -72,6 +81,12 @@ cd native/unbound-electron/target/unbound_electron
 frog publish                                          # or: frog publish --registry <url | folder>
 ```
 
-The script copies this machine's builds. `--add <platform>=<folder>` adds another platform's FrogLight, engine and
-bridge, built on that platform. On macOS, it also copies the libraries they link outside the system (Homebrew's libpng,
-for example) and points them at `@loader_path`, so the package works on a Mac without them.
+The script copies this machine's builds, and the Node it runs on.
+- `--node <file>` names another Node, `--no-node` leaves Node out, and `--build-node <Node's source>` builds a smaller
+  one (`tools/build-node.sh`).
+- `--add <platform>=<folder>` adds another platform's files, built on that platform.
+- On macOS, the script also copies the libraries the natives link outside the system (Homebrew's libpng, libnode and
+  its libraries) and points them at `@loader_path`, so the package works on a Mac without Homebrew.
+- It replaces ICU's data with an English-only copy (`--icu en`, the default; `lean` keeps every locale, `full` keeps
+  the data as it came).
+- It strips every Mach-O file of its debug symbols (`--no-strip` keeps them).

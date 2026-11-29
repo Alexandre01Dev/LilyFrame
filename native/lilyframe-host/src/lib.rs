@@ -111,9 +111,22 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
 /// window_set_title_regions on Windows); without, an app asking for the overlay is shown as a standalone one, its
 /// window keeping the system's title bar.
 pub fn open_app(folder: &str, page: &str, width: f64, height: f64, options: Option<view::ViewOptions>, overlay: bool) -> Result<Opened, String> {
+    open_app_as(folder, page, width, height, options, overlay, |live| live.app_manifest().map(app_window::AppWindow::new))
+}
+
+/// `open_app` with the window the app asks for given by `app` (from the opened site: its manifest's for `open_app`; an
+/// Electron window's, from its BrowserWindow's options, has no manifest).
+pub fn open_app_as(
+    folder: &str,
+    page: &str,
+    width: f64,
+    height: f64,
+    options: Option<view::ViewOptions>,
+    overlay: bool,
+    app: impl FnOnce(&live::LiveSite) -> Option<app_window::AppWindow>,
+) -> Result<Opened, String> {
     let mut live = live::LiveSite::open(folder, page, width, height)?;
-    let app = live.app_manifest().map(|manifest| {
-        let mut app = app_window::AppWindow::new(manifest);
+    let app = app(&live).map(|mut app| {
         if !overlay {
             app.controls = None;
         }

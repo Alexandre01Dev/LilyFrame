@@ -7,6 +7,7 @@
 //! close, which the main process decides, a resize, a move, focus, the page's title, a menu item chosen).
 
 use crate::engine::{Engine, c};
+use lilyframe_host::app_window::{AppManifest, AppWindow, Controls, TitleBarOptions, css_color};
 use lilyframe_host::electron;
 use lilyframe_host::json::{self, Json};
 use std::ffi::c_void;
@@ -79,6 +80,8 @@ pub struct Outcome {
     pub close: bool,
     /// The page's zoom factor, when a command set it.
     pub zoom: Option<f32>,
+    /// The window's title bar changed what its page sees (the overlay's geometry): the page's scripts are to hear it.
+    pub window_changed: bool,
     /// Something changed what the window shows: draw a frame.
     pub redraw: bool,
 }
@@ -116,6 +119,76 @@ pub struct StartOptions {
     pub menu: Option<String>,
     /// `app.name`: the macOS application menu's title.
     pub app_name: Option<String>,
+    /// Its title bar when it is not the system's (`titleBarStyle`, `frame: false`…): unbound-electron's `titleBar`.
+    pub title_bar: Option<TitleBar>,
+}
+
+/// An Electron window without the system's title bar, the page drawing its own under the window's buttons, as
+/// unbound-electron tells it (lib/electron/title-bar.cjs: what titleBarStyle, frame, trafficLightPosition and
+/// titleBarOverlay ask on this platform, as Electron gives them).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TitleBar {
+    /// The window's buttons shown: macOS, the system's own in the page's top left; elsewhere the overlay's (the host's,
+    /// in the page's top right).
+    pub buttons: bool,
+    /// macOS: the height in points of the bar the system's buttons are centred in.
+    pub bar: Option<f32>,
+    /// The Window Controls Overlay the page sees (`titleBarOverlay`), else None.
+    pub overlay: Option<Overlay>,
+}
+
+/// `titleBarOverlay`: its colour and its symbols' (straight 0xRRGGBBAA), its height in CSS pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Overlay {
+    pub color: Option<u32>,
+    pub symbol_color: Option<u32>,
+    pub height: Option<f32>,
+}
+
+impl TitleBar {
+    /// unbound-electron's `titleBar`; None for null (the system's title bar) or what is not an object.
+    pub fn parse(j: &Json) -> Option<TitleBar> {
+        j.get("buttons")?;
+        let overlay = j.get("overlay").filter(|o| matches!(o, Json::Object(_))).map(|o| {
+            let color = |k: &str| o.get(k).and_then(Json::str).and_then(css_color);
+            Overlay { color: color("color"), symbol_color: color("symbolColor"), height: o.get("height").and_then(Json::num).map(|h| h as f32).filter(|h| *h > 0.0) }
+        });
+        Some(TitleBar {
+            buttons: j.get("buttons").and_then(Json::boolean).unwrap_or(false),
+            bar: j.get("bar").and_then(Json::num).map(|b| b as f32).filter(|b| *b > 0.0),
+            overlay,
+        })
+    }
+
+    /// The app window the page is opened in (`lilyframe_host::open_app_as`): no manifest, the overlay's controls.
+    pub fn app_window(&self) -> AppWindow {
+        let mut app = AppWindow::new(AppManifest { display_override: vec!["window-controls-overlay".into()], ..AppManifest::default() });
+        self.apply_to(&mut app);
+        app
+    }
+
+    /// Its options given to the window's app window (at the start, then at each `titleBar` command); its controls
+    /// changed only while it has them (not where the engine could not take the window's title bar).
+    pub fn apply_to(&self, app: &mut AppWindow) {
+        let mut controls = Controls::platform();
+        if let Some(h) = self.overlay.and_then(|o| o.height) {
+            controls.height = h;
+        }
+        if !self.buttons {
+            // (macOS: no buttons to leave room for; elsewhere none drawn, the page's title bar the whole width.)
+            controls = Controls { button_width: 0.0, height: controls.height, left: 0.0, right: 0.0, drawn: false };
+        }
+        if app.controls.is_some() {
+            app.controls = Some(controls);
+        }
+        app.options = Some(TitleBarOptions {
+            page_overlay: self.overlay.is_some(),
+            system_buttons: self.buttons,
+            buttons_bar: self.bar,
+            color: self.overlay.and_then(|o| o.color),
+            symbol_color: self.overlay.and_then(|o| o.symbol_color),
+        });
+    }
 }
 
 impl StartOptions {
@@ -138,6 +211,7 @@ impl StartOptions {
             zoom_factor: j.get("zoomFactor").and_then(Json::num).map(|z| z as f32).filter(|z| *z > 0.0),
             menu: j.get("menu").filter(|m| !m.is_null()).map(json_text),
             app_name: j.get("appName").and_then(Json::str).filter(|n| !n.is_empty()).map(str::to_owned),
+            title_bar: j.get("titleBar").and_then(TitleBar::parse),
         }
     }
 }
@@ -302,7 +376,7 @@ impl ElectronWindow {
     }
 
     /// The main process's (and the page's) commands since the last frame, applied.
-    pub fn apply(&mut self, e: &Engine, window: i32) -> Outcome {
+    pub fn apply(&mut self, e: &Engine, window: i32, mut app: Option<&mut AppWindow>) -> Outcome {
         let mut out = Outcome::default();
         if electron::closed() {
             out.close = true;
@@ -429,12 +503,22 @@ impl ElectronWindow {
                     }
                 }
                 "dialog" => self.dialog(&cmd),
+                // (The window was opened without the system's title bar: its buttons, their bar, the overlay's colours
+                // and height. One opened with it keeps it, as an Electron window's style is chosen when it is made.)
+                "titleBar" => match (cmd.get("titleBar").and_then(TitleBar::parse), app.as_deref_mut()) {
+                    (Some(bar), Some(app)) => {
+                        let before = app.window_json(1000.0);
+                        bar.apply_to(app);
+                        out.window_changed |= app.window_json(1000.0) != before;
+                    }
+                    _ => out.redraw = false,
+                },
                 // What has no meaning here yet is accepted and left: an app calls these freely.
                 "setBackgroundColor" | "setRepresentedFilename" | "setDocumentEdited" | "setVibrancy" | "setHasShadow"
                 | "setOpacity" | "setAlwaysOnTop" | "setProgressBar" | "setSkipTaskbar" | "setMenuBarVisibility"
-                | "setAutoHideMenuBar" | "setIcon" | "setTouchBar" | "setWindowButtonVisibility" | "flashFrame"
+                | "setAutoHideMenuBar" | "setIcon" | "setTouchBar" | "flashFrame"
                 | "setResizable" | "setMovable" | "setMinimizable" | "setMaximizable" | "setClosable" | "blur"
-                | "openDevTools" | "closeDevTools" | "setTrafficLightPosition" | "setWindowButtonPosition" => {
+                | "openDevTools" | "closeDevTools" => {
                     out.redraw = false;
                 }
                 other => {
@@ -490,4 +574,56 @@ impl ElectronWindow {
 
 fn dont_care(v: i32) -> i32 {
     if v > 0 { v } else { GLFW_DONT_CARE }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Overlay, StartOptions, TitleBar};
+    use lilyframe_host::app_window::{AppManifest, AppWindow, Controls};
+
+    /// The INIT's title bar: none for the system's, else the buttons, their bar and the overlay as unbound-electron says.
+    #[test]
+    fn the_inits_title_bar_is_read() {
+        assert_eq!(StartOptions::from_init(r#"{"show":true}"#).title_bar, None);
+        assert_eq!(StartOptions::from_init(r#"{"show":true,"titleBar":null}"#).title_bar, None);
+        // VS Code's desktop on macOS 26: titleBarStyle hidden, titleBarOverlay true, its buttons at 11, 10.
+        let vscode = StartOptions::from_init(
+            r#"{"titleBar":{"buttons":true,"bar":34,"position":{"x":11,"y":10},"overlay":{"color":null,"symbolColor":null,"height":null}}}"#,
+        );
+        let bar = vscode.title_bar.unwrap();
+        assert_eq!(bar, TitleBar { buttons: true, bar: Some(34.0), overlay: Some(Overlay::default()) });
+        // VS Code on Windows: its overlay 29 tall, in its theme's colours.
+        let windows = StartOptions::from_init(r##"{"titleBar":{"buttons":true,"bar":null,"overlay":{"color":"#1f1f1f","symbolColor":"#FFF","height":29}}}"##);
+        assert_eq!(windows.title_bar.unwrap().overlay, Some(Overlay { color: Some(0x1F1F_1FFF), symbol_color: Some(0xFFFF_FFFF), height: Some(29.0) }));
+        let frameless = StartOptions::from_init(r#"{"titleBar":{"buttons":false,"bar":28,"overlay":null}}"#).title_bar.unwrap();
+        assert_eq!(frameless, TitleBar { buttons: false, bar: Some(28.0), overlay: None });
+    }
+
+    /// The app window it opens: the system's title bar taken, the page seeing the overlay only with titleBarOverlay, and
+    /// a frameless window's buttons none; a change applied to the window's controls only while it has them.
+    #[test]
+    fn the_title_bar_makes_and_changes_the_app_window() {
+        let hidden = TitleBar { buttons: true, bar: Some(34.0), overlay: None };
+        let app = hidden.app_window();
+        assert_eq!(app.controls, Some(Controls::platform()));
+        let o = app.options.unwrap();
+        assert_eq!((o.page_overlay, o.system_buttons, o.buttons_bar), (false, true, Some(34.0)));
+        assert_eq!(app.window_json(800.0), "{\"displayMode\":\"browser\",\"wco\":{\"visible\":false}}");
+
+        let overlay = TitleBar { buttons: true, bar: None, overlay: Some(Overlay { height: Some(40.0), ..Overlay::default() }) };
+        let mut app = overlay.app_window();
+        assert_eq!(app.controls.unwrap().height, 40.0);
+        assert_eq!(app.display_mode(), "window-controls-overlay");
+        // setWindowButtonVisibility(false): no buttons, none drawn, no room left for them.
+        TitleBar { buttons: false, ..overlay }.apply_to(&mut app);
+        let c = app.controls.unwrap();
+        assert_eq!((c.left, c.right, c.drawn, c.height), (0.0, 0.0, false, 40.0));
+        assert!(!app.options.unwrap().system_buttons);
+
+        // A window the engine could not take the title bar of keeps the system's: a change gives it none.
+        let mut plain = AppWindow::new(AppManifest::default());
+        plain.controls = None;
+        hidden.apply_to(&mut plain);
+        assert_eq!(plain.controls, None);
+    }
 }

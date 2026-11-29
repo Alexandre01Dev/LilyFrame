@@ -370,6 +370,10 @@ project lists one (a package for an application that needs WebAssembly carries t
 (`vscompiled.ps1 -Js v8`) does that. The C# host loads the library its build copies (`-p:LilyJsBridgeBuilt=<the V8
 build's folder>`).
 
+`LFJS_V8_FLAGS` gives V8 flags to every world of the process, separated by spaces, as Chromium's `--js-flags`
+(`LFJS_V8_FLAGS="--expose-gc --max-semi-space-size=1"`). V8 reads them once, before its first world: a heap's sizes are
+set when it is made. unbound-electron passes an Electron app's `--js-flags` to its windows' pages this way.
+
 Under V8 (`src/wasm.js` over V8's own, run in every context: a page's, an iframe's realm, a worker's; `src/wasm.rs`
 reads and changes the module's bytes first):
 

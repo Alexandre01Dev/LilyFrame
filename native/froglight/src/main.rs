@@ -247,6 +247,9 @@ enum Step {
     Wait(f64),
     /// The menu bar's item at this path of titles (`View>Command Palette...`), chosen as with the mouse (macOS).
     Menu(String),
+    /// The window's picture as the next frame draws it, into this file (a BMP), the run going on: a scenario's stages
+    /// captured in one run (`--capture` is its end).
+    Shot(String),
 }
 
 struct Args {
@@ -328,6 +331,27 @@ struct Args {
     /// its main process over that link (electron.rs; the token in UNBOUND_ELECTRON_TOKEN).
     electron: Option<String>,
     electron_window: u64,
+}
+
+/// A `--key` / `--chord` value (`enter`, `ctrl+backquote`, `cmd+p`): its key and modifiers. Every part must be a
+/// modifier or a key: `cmd+p` was read as a bare `p` while `cmd` was no modifier's name, and typed a `p` in the page.
+fn chord_of(value: &str) -> Result<(i32, i32), String> {
+    let mut mods = 0;
+    let mut key = None;
+    for part in value.split('+') {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => mods |= keys::MOD_CONTROL,
+            "shift" => mods |= keys::MOD_SHIFT,
+            "alt" | "option" | "opt" => mods |= keys::MOD_ALT,
+            "meta" | "super" | "win" | "cmd" | "command" => mods |= keys::MOD_SUPER,
+            _ => match (key, key_code(part)) {
+                (None, Some(k)) => key = Some(k),
+                (Some(_), Some(_)) => return Err(format!("--key {value}: two keys")),
+                (_, None) => return Err(format!("--key {value}: no key or modifier is called '{part}'")),
+            },
+        }
+    }
+    Ok((key.ok_or_else(|| format!("--key {value}: no key"))?, mods))
 }
 
 fn key_code(name: &str) -> Option<i32> {
@@ -686,22 +710,12 @@ fn parse() -> Result<Args, String> {
             }
             // A key or a chord: ESCAPE, ctrl+shift+p, alt+F4, f1
             "--key" | "--chord" => {
-                let v = value(&mut i)?;
-                let mut mods = 0;
-                let mut key = None;
-                for part in v.split('+') {
-                    match part.to_ascii_lowercase().as_str() {
-                        "ctrl" | "control" => mods |= keys::MOD_CONTROL,
-                        "shift" => mods |= keys::MOD_SHIFT,
-                        "alt" => mods |= keys::MOD_ALT,
-                        "meta" | "super" | "win" => mods |= keys::MOD_SUPER,
-                        _ => key = key_code(part),
-                    }
-                }
-                a.steps.push(Step::Key(key.ok_or("--key: an unknown key")?, mods));
+                let (key, mods) = chord_of(&value(&mut i)?)?;
+                a.steps.push(Step::Key(key, mods));
             }
             "--type-text" => a.steps.push(Step::Type(value(&mut i)?)),
             "--menu" => a.steps.push(Step::Menu(value(&mut i)?)),
+            "--shot" => a.steps.push(Step::Shot(value(&mut i)?)),
             "--wait" => a.steps.push(Step::Wait(value(&mut i)?.parse().map_err(|_| "--wait ms")?)),
             "--dblclick" => {
                 if let [x, y] = floats(&value(&mut i)?)[..] {
@@ -801,14 +815,25 @@ fn parse() -> Result<Args, String> {
         i += 1;
     }
     let _ = SCRIPTED_ARGUMENTS.set(scripted);
+    // An Electron window's page is an Electron renderer: the network as Chromium gives it (`--net` says otherwise).
+    if a.electron.is_some() && a.net.is_none() {
+        a.net = Some(ELECTRON_NET.to_owned());
+    }
     Ok(a)
 }
+
+/// The network of an Electron window's page (`--electron`), as an Electron renderer has it: every origin, the user's
+/// machine and local network included (a renderer reaches localhost; its app's main process has Node anyway, so this
+/// gives it nothing it lacked), and none of the limits a web page is held to here, which Chromium has not: no response
+/// size but the bridge's largest (16 GiB), an idle request the bridge's longest (an hour). Its CORS and mixed content
+/// are the bridge's, as a renderer's are Chromium's. `--net` words: `capabilities` makes them one `capability net` line.
+const ELECTRON_NET: &str = "*,localNetwork=true,maxResponseBytes=17179869184,idleTimeoutMs=3600000";
 
 /// The options that script a run (its steps, its capture, its measures) rather than choose the app: a window the page
 /// opens (`open_window`) is the user's, started without them (its steps replayed there would open it again).
 const SCRIPTED_OPTIONS: &[&str] = &[
     "--viewport", "--resize-window", "--capture", "--batch", "--eval", "--capture-steps", "--frames", "--pinch-at",
-    "--pinch", "--tab", "--click", "--trackpad", "--wheel-at", "--key", "--chord", "--type-text", "--menu", "--wait", "--dblclick",
+    "--pinch", "--tab", "--click", "--trackpad", "--wheel-at", "--key", "--chord", "--type-text", "--menu", "--shot", "--wait", "--dblclick",
     "--rclick", "--drag", "--move", "--hover", "--press", "--select-all", "--select-word-at", "--select", "--edit",
     "--type", "--stats", "--steps-after", "--self-test", "--exit-after", "--bench", "--memory-profile",
 ];
@@ -1224,11 +1249,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     trace("engine set up");
     let snapshot_options = options.clone();
+    // An Electron window without the system's title bar (titleBarStyle, frame: false): an app window whose page draws
+    // its title bar, as `--app` opens an installed app's, its buttons and overlay as its options say (electron.rs).
+    let electron_title_bar = electron_start.as_ref().and_then(|s| s.title_bar.clone());
     let mut opened = match &args.site {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
-            let opened = if args.app {
+            let opened = if args.app || electron_title_bar.is_some() {
                 // The overlay where the engine gives the window's title bar to the page: Windows, the system hit-testing
                 // the regions the page draws (window_set_title_regions); macOS, the system's own buttons put in the
                 // page's bar and its drag handed to the window server (app.rs). Elsewhere the window keeps its system
@@ -1242,7 +1270,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     } else {
                         false
                     };
-                lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?
+                match &electron_title_bar {
+                    Some(bar) => {
+                        if !overlay {
+                            eprintln!("froglight: this engine cannot give the window's title bar to the page: the window keeps the system's");
+                        }
+                        lilyframe_host::open_app_as(site, &args.page, w as f64, h as f64, Some(options), overlay, |_| Some(bar.app_window()))?
+                    }
+                    None => lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?,
+                }
             } else {
                 lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?
             };
@@ -1571,6 +1607,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     let mut steps_done = 0usize;
+    // A `--shot` step's file: captured once the next frame is drawn (the step's changes laid out).
+    let mut pending_shot: Option<String> = None;
     // When the last scripted step ran: a web view repaints what it did a little later.
     let mut last_step_at = Instant::now();
     let mut wait_until = Instant::now();
@@ -1596,6 +1634,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut app_chrome = app::AppChrome::default();
+    app_chrome.title_from_main = electron_start.is_some();
     // macOS: the last press on the page's title bar (a second one soon after is a double click), and whether the release
     // of a press the window took (the engine posts one after the window server's drag) is still to come.
     let mut title_press: Option<Instant> = None;
@@ -1689,12 +1728,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let mut electron_redraw = false;
         if let Some(w) = electron_window.as_mut() {
-            let out = w.apply(e, window);
+            let out = w.apply(e, window, view.app_window.as_mut());
             if out.close {
                 break;
             }
             if let Some(z) = out.zoom {
                 view.set_zoom(z);
+            }
+            if out.window_changed
+                && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+            {
+                s.window_changed(w, &mut view);
             }
             electron_redraw = out.redraw;
             w.watch(e, window);
@@ -2026,13 +2070,19 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let woken = view.wake_at().is_some_and(|t| now >= t)
             || script_wake.is_some_and(|t| now >= t)
             || scripts.as_ref().is_some_and(|s| s.io_pending());
+        // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
+        // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
+        // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
+        let step_wake = (!steps_finished(steps_done, args.steps.len(), now, wait_until) && !host.webviews.as_ref().is_some_and(|w| w.pending()))
+            .then(|| step_wake_at(wait_until, started, args.steps_after));
+        let step_due = step_wake.is_some_and(|t| now >= t);
         // The window hidden (--resident): no frame for its animations or its heartbeat (a caret's blink would spin the
         // loop, nothing presented to wait on), only for what the page's scripts are due to do or were given.
         // Once trimmed at rest (>= 2 s idle), slow the silent-change poll from 500 ms to 5 s so DrawList is not rebuilt at 2 Hz.
         let active_heartbeat = if trimmed { Duration::from_secs(5) } else { heartbeat_every };
         let heartbeat = now.duration_since(last_frame) >= active_heartbeat && !hidden_window;
         let asked = if hidden_window {
-            woken || dirty
+            woken || dirty || step_due
         } else {
             capture.is_some()
                 || bench.is_some()
@@ -2044,6 +2094,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 || view.animating()
                 || host.webviews.as_ref().is_some_and(|w| w.animating())
                 || woken
+                || step_due
         };
         let want = asked || heartbeat;
         let heartbeat_only = heartbeat && !asked;
@@ -2072,10 +2123,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 sys::trim();
             }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
-            let wake = match (view.wake_at(), script_wake) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             let waiting = Instant::now();
@@ -2234,6 +2282,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
                         }
                     }
+                    Step::Shot(file) => pending_shot = Some(file),
                     Step::Menu(path) => {
                         let chosen = lilyframe_host::desktop::choose_menu_item(&path);
                         println!("menu: {path}: {}", if chosen { "chosen" } else { "no such item" });
@@ -2573,6 +2622,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             (drawn, skipped) = (0, 0);
             stats_at = Instant::now();
         }
+        if let Some(shot) = pending_shot.take() {
+            let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
+            println!("shot: {}", if ok { shot.as_str() } else { "not captured" });
+        }
         // A capture at each step a scenario logs (TODO-STEP <name>), once its changes are laid out and drawn.
         if let (Some(prefix), Some(s)) = (&args.capture_steps, scripts.as_ref()) {
             let messages = s.messages();
@@ -2606,7 +2659,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
             let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending());
-            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && !media_waits(&view, started) && scripts_idle {
+            if frames >= args.frames && !web_first && !web_settling && steps_finished(steps_done, args.steps.len(), Instant::now(), wait_until) && (!view.settling() || frames >= args.frames + 600) && !media_waits(&view, started) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {
@@ -2715,6 +2768,18 @@ fn wait_for_input(e: &Engine, ms: u32) {
     }
 }
 
+/// When the next scripted step may run: its wait over (`--wait`) and `--steps-after` ms since the start.
+fn step_wake_at(wait_until: Instant, started: Instant, steps_after_ms: f64) -> Instant {
+    wait_until.max(started + Duration::from_secs_f64(steps_after_ms.max(0.0) / 1000.0))
+}
+
+/// The scripted steps are over: each has run, and the last one's wait too. A scenario ending with `--wait` (`--key
+/// enter --wait 3000`) is captured or measured once that wait is over, not as soon as the wait step is read (the
+/// capture came 5 ms after the key, before the shell's output it was waiting for).
+fn steps_finished(steps_done: usize, steps: usize, now: Instant, wait_until: Instant) -> bool {
+    steps_done >= steps && now >= wait_until
+}
+
 fn ms_since(from: Instant, to: Instant) -> f64 {
     to.saturating_duration_since(from).as_secs_f64() * 1000.0
 }
@@ -2809,6 +2874,53 @@ mod frame_site_tests {
 mod tests {
     /// The tests that point LILYFRAME_APPROVALS at a file of their own, one at a time.
     static APPROVALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A scripted step may run once its wait is over and `--steps-after` has passed, whichever is later: the loop wakes
+    /// then (a quiet page left it to the heartbeat, up to 5 s late, which a timing made of steps measured).
+    #[test]
+    fn a_step_wakes_the_loop_when_its_wait_ends() {
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        let wait = started + Duration::from_millis(250);
+        assert_eq!(super::step_wake_at(wait, started, 0.0), wait);
+        assert_eq!(super::step_wake_at(wait, started, 1000.0), started + Duration::from_secs(1));
+        assert_eq!(super::step_wake_at(started, started, -5.0), started, "no negative delay");
+    }
+
+    /// `--electron`: the page's network an Electron renderer's (every origin, the local network, no web page's limits).
+    #[test]
+    fn an_electron_page_has_the_network_of_a_renderer() {
+        let line = super::capabilities(&lilyframe_host::grants::Grants::default(), Some(super::ELECTRON_NET));
+        assert_eq!(line.trim(), "capability net * localNetwork=true maxResponseBytes=17179869184 idleTimeoutMs=3600000");
+    }
+
+    /// `--key`/`--chord`: each part a modifier (cmd, option… as macOS names them too) or the one key.
+    #[test]
+    fn a_chord_names_its_modifiers_and_one_key() {
+        use super::{chord_of, key_code, keys};
+        let p = key_code("p").unwrap();
+        assert_eq!(chord_of("cmd+p"), Ok((p, keys::MOD_SUPER)));
+        assert_eq!(chord_of("meta+p"), Ok((p, keys::MOD_SUPER)));
+        assert_eq!(chord_of("Ctrl+Shift+P"), Ok((p, keys::MOD_CONTROL | keys::MOD_SHIFT)));
+        assert_eq!(chord_of("option+p"), Ok((p, keys::MOD_ALT)));
+        assert_eq!(chord_of("enter"), Ok((key_code("enter").unwrap(), 0)));
+        assert!(chord_of("hyper+p").unwrap_err().contains("'hyper'"), "an unknown name is an error, not dropped");
+        assert!(chord_of("a+b").is_err(), "two keys");
+        assert!(chord_of("cmd+shift").is_err(), "no key");
+    }
+
+    /// A scenario's last `--wait` is part of it: the steps are over only once it has passed (a capture after
+    /// `--key enter --wait 3000` was taken 5 ms after the key).
+    #[test]
+    fn a_last_wait_ends_the_steps_when_it_is_over() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let later = now + Duration::from_millis(3000);
+        assert!(!super::steps_finished(2, 3, now, now), "a step still to run");
+        assert!(!super::steps_finished(3, 3, now, later), "the last wait not over");
+        assert!(super::steps_finished(3, 3, later, later));
+        assert!(super::steps_finished(0, 0, now, now), "no steps at all");
+    }
 
     /// N1 of the host-live check (2026-11-26): `--site` as typed is made whole before anything takes it for a root.
     #[test]

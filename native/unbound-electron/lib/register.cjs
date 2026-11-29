@@ -23,6 +23,11 @@ const ORIGINAL_FS_URLS = new Map([
 
 let registered = null;
 
+/** Whether the app runs as a packaged app runs (UNBOUND_ELECTRON_PACKAGED=1), not as `electron <app>` runs it. */
+function packaged() {
+  return process.env.UNBOUND_ELECTRON_PACKAGED === '1';
+}
+
 function register({ kind = 'main' } = {}) {
   if (registered) return registered;
   const target = kind === 'utility' ? UTILITY : MAIN;
@@ -59,7 +64,8 @@ function patchProcess(kind) {
   };
   process.type = kind === 'utility' ? 'utility' : 'browser';
   if (kind === 'main') {
-    define('defaultApp', true);
+    // (Electron's default app, which `electron <app>` runs the app in, says so; a packaged app has no such property.)
+    if (!packaged()) define('defaultApp', true);
     define('resourcesPath', process.env.UNBOUND_ELECTRON_RESOURCES || path.dirname(process.execPath));
   }
   define('noAsar', true);
@@ -113,4 +119,4 @@ function patchProcess(kind) {
   }
 }
 
-module.exports = { register, MAIN, UTILITY };
+module.exports = { register, packaged, MAIN, UTILITY };

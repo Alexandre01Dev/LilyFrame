@@ -129,17 +129,30 @@ function missing(root = PACKAGE, rid = platform()) {
   return `this unbound_electron package has no build for ${rid} (${builds.length ? `only ${builds.join(', ')}` : 'none'}); UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE and FROG_JSBRIDGE can name one`;
 }
 
-/** Extra FrogLight arguments for every window (UNBOUND_ELECTRON_FROGLIGHT_ARGS, split on spaces): `--hidden`, `--stats`. */
-function extraArgs() {
-  return (process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS || '').split(' ').filter(Boolean);
+/**
+ * Extra FrogLight arguments for every window (UNBOUND_ELECTRON_FROGLIGHT_ARGS): split on spaces (`--hidden --stats`), or a
+ * JSON array of strings when it starts with `[`, for an argument with a space in it (`["--type-text", "echo hi"]`).
+ */
+function extraArgs(value = process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS || '') {
+  if (value.trimStart().startsWith('[')) {
+    let list;
+    try {
+      list = JSON.parse(value);
+    } catch (e) {
+      throw new Error(`UNBOUND_ELECTRON_FROGLIGHT_ARGS: not a JSON array of strings (${e.message})`);
+    }
+    if (!Array.isArray(list) || !list.every((a) => typeof a === 'string')) throw new Error('UNBOUND_ELECTRON_FROGLIGHT_ARGS: not a JSON array of strings');
+    return list;
+  }
+  return value.split(' ').filter(Boolean);
 }
 
 /**
  * A window's FrogLight: `site` its folder, `page` the page in it, `endpoint` and `token` the main process's link, `id`
- * the window's. Its output goes to the main process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1:
- * only its errors).
+ * the window's, `jsFlags` the app's V8 flags for its page (the bridge's LFJS_V8_FLAGS). Its output goes to the main
+ * process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1: only its errors).
  */
-function spawnWindow({ site, page, endpoint, token, id, width, height, args = [] }) {
+function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], jsFlags = '' }) {
   const exe = froglightPath();
   if (!exe) throw new Error(`unbound-electron: ${missing()}`);
   const env = { ...process.env, UNBOUND_ELECTRON_TOKEN: token };
@@ -150,6 +163,9 @@ function spawnWindow({ site, page, endpoint, token, id, width, height, args = []
   // The page's scripts run unbounded (no memory budget, no slice limit), as an Electron renderer's.
   if (env.LFJS_MEMORY_MB === undefined) env.LFJS_MEMORY_MB = '0';
   if (env.LFJS_BUDGET_MS === undefined) env.LFJS_BUDGET_MS = '0';
+  // The app's V8 flags (Electron's --js-flags) for the page's V8, after any the environment already gives the bridge.
+  const flags = [env.LFJS_V8_FLAGS, jsFlags].filter(Boolean).join(' ').trim();
+  if (flags) env.LFJS_V8_FLAGS = flags;
   const argv = [
     '--site', site,
     '--page', page,
@@ -179,4 +195,4 @@ function spawnWindow({ site, page, endpoint, token, id, width, height, args = []
   return child;
 }
 
-module.exports = { froglightPath, enginePath, bridgePath, spawnWindow, platform, filesFor, packageNatives, missing, FILES, REPO, PACKAGE };
+module.exports = { froglightPath, enginePath, bridgePath, spawnWindow, extraArgs, platform, filesFor, packageNatives, missing, FILES, REPO, PACKAGE };

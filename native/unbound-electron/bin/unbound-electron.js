@@ -5,11 +5,14 @@
 // Runs an Electron app's main process in this Node, its windows in FrogLight: as `electron <app> [arguments…]` does.
 // The app folder's package.json names its main script (`main`, index.js by default); a script given directly is the
 // main script, its folder the app's. The app's `process.argv` is Electron's: [executable, the app as given, …arguments].
+// UNBOUND_ELECTRON_PACKAGED=1 runs it as a packaged app runs instead (a built VS Code: the app is the executable's own):
+// `process.argv` [executable, …arguments], app.isPackaged true, process.defaultApp undefined.
 //
 // Environment (docs/electron-compat.md): UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE, FROG_JSBRIDGE (where FrogLight, the engine and
 // the JS bridge are), UNBOUND_ELECTRON_FROGLIGHT_ARGS (more FrogLight arguments for every window), UNBOUND_ELECTRON_QUIET=1
 // (only the windows' errors in the output), UNBOUND_ELECTRON_SITE (the folder the windows serve), UNBOUND_ELECTRON_MAIN (the
-// main script of an app folder, instead of its package.json's).
+// main script of an app folder, instead of its package.json's), UNBOUND_ELECTRON_JS_FLAGS (the V8 flags given to the main
+// process and the utility processes before the app's own; lib/js-flags.cjs's default when not set, none when empty).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -22,6 +25,16 @@ function usage(code) {
 
 const argv = process.argv.slice(2);
 if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') usage(argv.length === 0 ? 2 : 0);
+
+// The main process's V8 flags (lib/js-flags.cjs) are read when its Node starts: this Node is started again with the ones
+// it lacks, in place (process.execve, where there is one: not on Windows). UNBOUND_ELECTRON_JS_FLAGS_SET marks the second
+// start, so that a flag this Node does not show in its execArgv cannot start it over and over.
+if (process.env.UNBOUND_ELECTRON_JS_FLAGS_SET === '1') {
+  delete process.env.UNBOUND_ELECTRON_JS_FLAGS_SET;
+} else if (typeof process.execve === 'function') {
+  const again = require('../lib/js-flags.cjs').mainRestartArgs({ execPath: process.execPath, execArgv: process.execArgv, script: __filename, args: argv });
+  if (again) process.execve(process.execPath, again, { ...process.env, UNBOUND_ELECTRON_JS_FLAGS_SET: '1' });
+}
 const given = argv[0];
 const target = path.resolve(given);
 if (!fs.existsSync(target)) {
@@ -49,7 +62,18 @@ if (!fs.existsSync(main)) {
   process.exit(2);
 }
 
-process.argv = [process.execPath, given, ...argv.slice(1)];
+// A JS bridge older than this unbound-electron is said now, rather than as an error deep in the app's first window.
+if (process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
+  const problem = require('../lib/bridge-check.cjs').bridgeProblem(require('../lib/froglight.cjs').bridgePath());
+  if (problem) {
+    process.stderr.write(`unbound-electron: ${problem}\n`);
+    process.exit(1);
+  }
+}
+
+// (Packaged: the app is not an argument. An app that takes its first argument for a file to open, as a built VS Code
+// does, would open its own folder.)
+process.argv = require('../lib/register.cjs').packaged() ? [process.execPath, ...argv.slice(1)] : [process.execPath, given, ...argv.slice(1)];
 
 require('../lib/register.cjs').register({ kind: 'main' });
 const { app } = require('../lib/electron/app.cjs');

@@ -329,6 +329,32 @@ fn the_abi_is_versioned_and_the_dom_is_embedded() {
     assert!(version.to_str().unwrap().starts_with(ENGINE.0), "{version:?}");
 }
 
+/// `LFJS_V8_FLAGS` reach V8 before it starts, for every world of the process. V8 reads its flags once a process, so this
+/// test binary is run again for it: with `--expose-gc` among the flags its world has `gc`, without them none.
+#[cfg(feature = "v8")]
+#[test]
+fn v8_flags_from_the_environment_reach_the_worlds() {
+    const CHILD: &str = "LFJS_TEST_V8_FLAGS_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        println!("gc is {}", World::new().eval("typeof gc"));
+        return;
+    }
+    let run = |flags: Option<&str>| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "tests::v8_flags_from_the_environment_reach_the_worlds", "--nocapture", "--test-threads=1"]).env(CHILD, "1");
+        match flags {
+            Some(f) => c.env("LFJS_V8_FLAGS", f),
+            None => c.env_remove("LFJS_V8_FLAGS"),
+        };
+        let out = c.output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let with = run(Some("  --expose-gc\t--max-semi-space-size=1 "));
+    assert!(with.contains("gc is function"), "with the flags: {with}");
+    let without = run(None);
+    assert!(without.contains("gc is undefined"), "without them: {without}");
+}
+
 #[test]
 fn navigator_says_the_machine_the_bridge_runs_on() {
     let w = World::new();

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Unprompted port</title></head>
+<body style="background:#1e1e1e;color:#ddd;font:14px system-ui;margin:16px">
+<p id="out">waiting</p>
+<script>
+  // The page's world: the `page` port the preload handed it; each message's lag shown and, once both ports have had
+  // all of theirs, reported. Nothing here touches the page between them.
+  const COUNT = 4;
+  const lags = [];
+  const postedOf = (d) => (d instanceof Uint8Array ? Number(new TextDecoder().decode(d).split(' ')[1]) : d.posted);
+  const out = document.getElementById('out');
+  const done = () => {
+    const preload = window.unprompted.preloadLags();
+    out.textContent = `page ${lags.join(', ')} | preload ${preload.join(', ')}`;
+    if (lags.length >= COUNT && preload.length >= COUNT) window.unprompted.report({ page: lags, preload });
+  };
+  window.addEventListener('message', (e) => {
+    if (!e.data || e.data.unprompted !== 'port' || !e.ports.length) return;
+    const [port] = e.ports;
+    port.onmessage = (m) => {
+      lags.push(Date.now() - postedOf(m.data));
+      done();
+    };
+    port.postMessage('go');
+  });
+  window.unprompted.onPreloadMessage(done);
+</script>
+</body>
+</html>
