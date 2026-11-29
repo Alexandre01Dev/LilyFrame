@@ -11,7 +11,8 @@
 // Environment (docs/electron-compat.md): UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE, FROG_JSBRIDGE (where FrogLight, the engine and
 // the JS bridge are), UNBOUND_ELECTRON_FROGLIGHT_ARGS (more FrogLight arguments for every window), UNBOUND_ELECTRON_QUIET=1
 // (only the windows' errors in the output), UNBOUND_ELECTRON_SITE (the folder the windows serve), UNBOUND_ELECTRON_MAIN (the
-// main script of an app folder, instead of its package.json's).
+// main script of an app folder, instead of its package.json's), UNBOUND_ELECTRON_JS_FLAGS (the V8 flags given to the main
+// process and the utility processes before the app's own; lib/js-flags.cjs's default when not set, none when empty).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -24,6 +25,16 @@ function usage(code) {
 
 const argv = process.argv.slice(2);
 if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') usage(argv.length === 0 ? 2 : 0);
+
+// The main process's V8 flags (lib/js-flags.cjs) are read when its Node starts: this Node is started again with the ones
+// it lacks, in place (process.execve, where there is one: not on Windows). UNBOUND_ELECTRON_JS_FLAGS_SET marks the second
+// start, so that a flag this Node does not show in its execArgv cannot start it over and over.
+if (process.env.UNBOUND_ELECTRON_JS_FLAGS_SET === '1') {
+  delete process.env.UNBOUND_ELECTRON_JS_FLAGS_SET;
+} else if (typeof process.execve === 'function') {
+  const again = require('../lib/js-flags.cjs').mainRestartArgs({ execPath: process.execPath, execArgv: process.execArgv, script: __filename, args: argv });
+  if (again) process.execve(process.execPath, again, { ...process.env, UNBOUND_ELECTRON_JS_FLAGS_SET: '1' });
+}
 const given = argv[0];
 const target = path.resolve(given);
 if (!fs.existsSync(target)) {

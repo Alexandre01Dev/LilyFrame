@@ -664,6 +664,8 @@ class BrowserWindow extends EventEmitter {
       id: this.id,
       width: this._bounds.width,
       height: this._bounds.height,
+      // (Electron gives its renderers the main process's --js-flags: the app's, from its command line or appendSwitch.)
+      jsFlags: lazy.app.commandLine.getSwitchValue('js-flags'),
     });
     this._child = child;
     child.on('error', (e) => {

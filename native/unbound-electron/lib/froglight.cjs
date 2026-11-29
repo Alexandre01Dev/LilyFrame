@@ -149,10 +149,10 @@ function extraArgs(value = process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS || '') {
 
 /**
  * A window's FrogLight: `site` its folder, `page` the page in it, `endpoint` and `token` the main process's link, `id`
- * the window's. Its output goes to the main process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1:
- * only its errors).
+ * the window's, `jsFlags` the app's V8 flags for its page (the bridge's LFJS_V8_FLAGS). Its output goes to the main
+ * process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1: only its errors).
  */
-function spawnWindow({ site, page, endpoint, token, id, width, height, args = [] }) {
+function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], jsFlags = '' }) {
   const exe = froglightPath();
   if (!exe) throw new Error(`unbound-electron: ${missing()}`);
   const env = { ...process.env, UNBOUND_ELECTRON_TOKEN: token };
@@ -163,6 +163,9 @@ function spawnWindow({ site, page, endpoint, token, id, width, height, args = []
   // The page's scripts run unbounded (no memory budget, no slice limit), as an Electron renderer's.
   if (env.LFJS_MEMORY_MB === undefined) env.LFJS_MEMORY_MB = '0';
   if (env.LFJS_BUDGET_MS === undefined) env.LFJS_BUDGET_MS = '0';
+  // The app's V8 flags (Electron's --js-flags) for the page's V8, after any the environment already gives the bridge.
+  const flags = [env.LFJS_V8_FLAGS, jsFlags].filter(Boolean).join(' ').trim();
+  if (flags) env.LFJS_V8_FLAGS = flags;
   const argv = [
     '--site', site,
     '--page', page,

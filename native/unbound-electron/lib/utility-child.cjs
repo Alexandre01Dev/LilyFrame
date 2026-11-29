@@ -1,11 +1,15 @@
 'use strict';
-// A utility process's start (utility.cjs forks it): `process.parentPort`, the `electron` module of a utility process
-// (MessageChannelMain, net, systemPreferences…), then the app's module (argv[2]), CommonJS or an ES module.
+// A utility process's start (utility.cjs forks it, or starts it as a thread): `process.parentPort`, the `electron` module
+// of a utility process (MessageChannelMain, net, systemPreferences…), then the app's module (argv[2]), CommonJS or an ES
+// module. Its link to the main process is the IPC channel of a fork, or a thread's port.
 
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { EventEmitter } = require('node:events');
+const threads = require('node:worker_threads');
 const ports = require('./electron/ports.cjs');
+
+const thread = !threads.isMainThread && threads.workerData && threads.workerData.unboundUtility ? threads.parentPort : null;
 
 const modulePath = process.argv[2];
 // (The app's module sees the argv a fork of it would: [execPath, its path, ...its arguments].)
@@ -18,6 +22,10 @@ const endpoint = {
 };
 
 function send(msg) {
+  if (thread) {
+    thread.postMessage(msg);
+    return true;
+  }
   if (!process.connected) return false;
   try {
     process.send(msg);
@@ -68,7 +76,7 @@ class ParentPort extends EventEmitter {
 
 const parentPort = new ParentPort();
 
-process.on('message', (msg) => {
+(thread || process).on('message', (msg) => {
   switch (msg && msg.t) {
     case 'msg':
       parentPort._deliver({ data: msg.m, ports: (msg.ports || []).map((id) => ports.incomingPort(endpoint, id)) });
@@ -81,11 +89,14 @@ process.on('message', (msg) => {
       break;
   }
 });
-// (The IPC channel keeps the process alive, as the parent port keeps Electron's utility process.)
-process.on('disconnect', () => {
-  ports.endpointGone(endpoint);
-  process.exit(0);
-});
+// (The IPC channel keeps the process alive, as the parent port keeps Electron's utility process; a thread's port keeps the
+// thread, and the main process ends it.)
+if (!thread) {
+  process.on('disconnect', () => {
+    ports.endpointGone(endpoint);
+    process.exit(0);
+  });
+}
 
 Object.defineProperty(process, 'parentPort', { value: parentPort, enumerable: false, configurable: true });
 process.type = 'utility';
