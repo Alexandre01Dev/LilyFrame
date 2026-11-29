@@ -37,3 +37,18 @@ test('a utility process: its module, its parent port, a MessagePort given to it,
   assert.equal(child.pid, undefined);
   assert.equal(child.kill(), false);
 });
+
+test("the parent port holds the main process's messages until the module listens, and again after a `once`", async () => {
+  const child = utilityProcess.fork(path.join(__dirname, 'fixtures', 'late-listener.mjs'), [], { stdio: 'inherit' });
+  const replies = [];
+  child.on('message', (m) => replies.push(m));
+  // (Posted before the child has even spawned: VS Code posts a utility process's payload right after the fork.)
+  child.postMessage('payload');
+  child.postMessage('second');
+  const exited = once(child, 'exit');
+  while (replies.length < 2) await once(child, 'message');
+  assert.deepEqual(replies, [{ first: 'payload' }, { later: 'second' }]);
+  child.postMessage('exit');
+  assert.equal(await exited, 0);
+  assert.deepEqual(replies[2], { later: 'exit' });
+});

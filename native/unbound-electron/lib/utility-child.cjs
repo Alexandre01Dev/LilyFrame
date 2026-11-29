@@ -28,15 +28,50 @@ function send(msg) {
   }
 }
 
-const parentPort = new EventEmitter();
-parentPort.postMessage = (message) => send({ t: 'msg', m: message });
-parentPort.start = () => {};
-parentPort.close = () => {};
+/**
+ * `process.parentPort`, as Electron's: what the main process posts waits until the module listens for 'message'.
+ * Electron starts the parent port when its first 'message' listener is added and pauses it when the last one goes, so
+ * a payload posted right after the fork (VS Code's shared process configuration, the extension host's MessagePort)
+ * reaches a module that takes a while to load (a bundled VS Code's one big module), and a message after a `once` waits
+ * for the next listener.
+ */
+class ParentPort extends EventEmitter {
+  constructor() {
+    super();
+    this._queue = [];
+    this._started = false;
+    this.on('newListener', (event) => {
+      if (event === 'message' && this.listenerCount('message') === 0) {
+        this._started = true;
+        // (After the listener is added: 'newListener' comes before.)
+        if (this._queue.length) setImmediate(() => this._flush());
+      }
+    });
+    this.on('removeListener', (event) => {
+      if (event === 'message' && this.listenerCount('message') === 0) this._started = false;
+    });
+  }
+  _flush() {
+    while (this._started && this._queue.length) this.emit('message', this._queue.shift());
+  }
+  /** A message from the main process: given now if the port is started and nothing waits before it, else held. */
+  _deliver(event) {
+    if (this._started && !this._queue.length) this.emit('message', event);
+    else this._queue.push(event);
+  }
+  postMessage(message) {
+    send({ t: 'msg', m: message });
+  }
+  start() {}
+  close() {}
+}
+
+const parentPort = new ParentPort();
 
 process.on('message', (msg) => {
   switch (msg && msg.t) {
     case 'msg':
-      parentPort.emit('message', { data: msg.m, ports: (msg.ports || []).map((id) => ports.incomingPort(endpoint, id)) });
+      parentPort._deliver({ data: msg.m, ports: (msg.ports || []).map((id) => ports.incomingPort(endpoint, id)) });
       break;
     case 'port':
       ports.deliverToPort(endpoint, msg.p, msg.m, msg.ports);
