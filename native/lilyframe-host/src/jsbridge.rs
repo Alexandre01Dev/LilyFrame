@@ -104,7 +104,15 @@ pub struct Api {
     trim: Option<unsafe extern "C" fn(*mut c_void)>,
     /// `lfjs_eval` (every bridge has it; optional so that a host's script is the only thing it is needed for).
     eval: Option<EvalFn>,
+    /// `lfjs_port_hub` and `lfjs_new_in_port_hub`, in bridges since a page and its iframes pass MessagePorts to each
+    /// other (optional: an older bridge's iframes have ports of their own, and a port posted to one is not delivered).
+    port_hub: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
+    new_in_port_hub: Option<NewInHubFn>,
+    /// `lfjs_pending` (optional): whether a world has news of its workers or through its ports.
+    pending: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
+
+type NewInHubFn = unsafe extern "C" fn(Option<HostFn>, *mut c_void, usize, usize, u32, u64) -> *mut c_void;
 
 type EvalFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_char, i32) -> i32;
 
@@ -237,6 +245,9 @@ fn open(path: &Path) -> Result<Api, String> {
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
         trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
         eval: sym(b"lfjs_eval\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, EvalFn>(p) }),
+        port_hub: sym(b"lfjs_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
+        new_in_port_hub: sym(b"lfjs_new_in_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, NewInHubFn>(p) }),
+        pending: sym(b"lfjs_pending\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
     };
     if api.calling_realm.is_none() {
         eprintln!("scripts: {} does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted", path.display());
@@ -338,6 +349,13 @@ impl World {
     /// A world of the bridge `api`, declared `capabilities` (the bridge's JSON or manifest lines; "" for none, as an
     /// iframe's) before the page loads, with the host's clipboard. None when the bridge cannot make one.
     pub fn open(api: &'static Api, capabilities: &str, clipboard: Option<ClipboardOp>) -> Option<World> {
+        Self::open_in(api, capabilities, clipboard, None)
+    }
+
+    /// `open`, the world sharing the ports of the world whose hub is `hub` (`port_hub`: an iframe's page's world in
+    /// its page's), so that MessagePorts pass between them in their messages. A bridge that cannot, or a hub gone: a
+    /// world of its own.
+    pub fn open_in(api: &'static Api, capabilities: &str, clipboard: Option<ClipboardOp>, hub: Option<u64>) -> Option<World> {
         // (No more stack for its scripts than the thread has: `script_stack`.)
         let Some(stack) = script_stack() else {
             eprintln!("scripts: too little of the thread's stack is left to run any ({} KiB at least): the page runs none", 2 * SCRIPT_STACK_LEAST >> 10);
@@ -346,7 +364,11 @@ impl World {
         let mut context = Box::new(Context { api, clipboard });
         let ctx = &mut *context as *mut Context as *mut c_void;
         // SAFETY: the callback and its context live as long as the world; 64 MB of script memory at most.
-        let js = unsafe { (api.new)(Some(host), ctx, MEMORY_LIMIT, stack, LFJS_DOM) };
+        let in_hub = match (hub, api.new_in_port_hub) {
+            (Some(hub), Some(new_in)) => unsafe { new_in(Some(host), ctx, MEMORY_LIMIT, stack, LFJS_DOM, hub) },
+            _ => std::ptr::null_mut(),
+        };
+        let js = if in_hub.is_null() { unsafe { (api.new)(Some(host), ctx, MEMORY_LIMIT, stack, LFJS_DOM) } } else { in_hub };
         if js.is_null() {
             return None;
         }
@@ -377,6 +399,16 @@ impl World {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The id of the world's ports' hub, for its iframes' pages' worlds to be made in it (`open_in`); None from a
+    /// bridge that cannot share one.
+    pub fn port_hub(&self) -> Option<u64> {
+        match self.api.port_hub {
+            // SAFETY: a live world.
+            Some(f) if !self.js.is_null() => Some(unsafe { f(self.js) }).filter(|&h| h != 0),
+            _ => None,
         }
     }
 
@@ -476,6 +508,14 @@ impl JsWorld for World {
 
     fn loads_bytecode_files(&self) -> bool {
         self.api.load_bytecode_file.is_some()
+    }
+
+    fn pending(&self) -> bool {
+        match self.api.pending {
+            // SAFETY: a live world.
+            Some(f) if !self.js.is_null() => (unsafe { f(self.js) }) > 0,
+            _ => false,
+        }
     }
 
     fn set_budget(&mut self, ms: u32) {

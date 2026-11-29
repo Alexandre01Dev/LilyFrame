@@ -98,6 +98,12 @@ pub trait JsWorld {
     fn eval(&mut self, _code: &str, _filename: &str) -> Result<(), String> {
         Err("this JS world cannot run a host's script".into())
     }
+    /// `lfjs_pending`: whether the world has news for a script of its own (a message of a worker's or of another
+    /// world's through a port it shares with it, a worker's request): an iframe's world asks for a turn
+    /// (`frames_wake_at`). A world that cannot say has none.
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 /// The page's DOM as the bundle carries it (`DOMS`).
@@ -526,23 +532,36 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             crate::plugins::operate(op, arg)
         }
         // A message for an iframe's page (`iframe.contentWindow.postMessage`, the page's realm): kept for that frame's
-        // world, given at its next turn (the frame need not have started yet). The iframe element's id, then the message
-        // as JSON.
+        // world, given at its next turn (the frame need not have started yet). The iframe element's id, the target
+        // origin, then the message (the bridge's text, its ports handed over: carried as it is). Given only to a page of
+        // the target origin (HTML's postMessage), with the origin of the page that sent it, the host's word: '1' taken,
+        // '0' dropped (the sending bridge closes what it transferred).
         "frame.post" => {
             if !page {
                 return None;
             }
-            let (id, message) = arg.split_once('\n')?;
+            let (id, rest) = arg.split_once('\n')?;
+            let (target, message) = rest.split_once('\n')?;
             let node = *data.element_node.get(&id.trim().parse::<i32>().ok()?)?;
-            view.post_to_frame(node, message.to_owned());
-            Some("1".into())
+            if !crate::frames::target_matches(target, &view.origin, &view.frame_origin(node)) {
+                return Some("0".into());
+            }
+            let queued = view.post_to_frame(node, format!("{}\n{message}", crate::frames::serialized(&view.origin)));
+            view.wake_now();
+            Some(if queued { "1" } else { "0" }.into())
         }
-        // A message from an iframe's page to the page around it (`parent.postMessage`): its owner hands it on.
+        // A message from an iframe's page to the page around it (`parent.postMessage`): the target origin, then the
+        // message; its owner hands it on, with the origin of the page that sent it, when the page around is of the
+        // target origin ('0' when it is not).
         "frame.up" => {
             if !page || !data.frame {
                 return None;
             }
-            data.frame_outbox.push(arg.to_owned());
+            let (target, message) = arg.split_once('\n')?;
+            if !crate::frames::target_matches(target, &view.origin, view.parent_origin.as_deref().unwrap_or("")) {
+                return Some("0".into());
+            }
+            data.frame_outbox.push(format!("{}\n{message}", crate::frames::serialized(&view.origin)));
             Some("1".into())
         }
         "image.put" => {
@@ -1192,7 +1211,8 @@ impl Scripts {
                 self.call(world, view, "__lily_menu", &format!("[{}]", ids.join(",")));
             }
         }
-        // What its iframes' pages posted to it (`parent.postMessage`), each from its iframe element.
+        // What its iframes' pages posted to it (`parent.postMessage`), each from its iframe element (with the origin of
+        // its page, then the message: `frame.up`).
         for (node, message) in view.take_frame_messages() {
             let id = self.data.borrow().node_element.get(&node).copied();
             if let Some(id) = id {

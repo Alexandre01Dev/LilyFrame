@@ -424,7 +424,7 @@
   // ---- Messages between a page and its iframes' pages, each in a world of its own (the host's: `frame.post` and
   // `frame.up` carry their text, and say which origin they came from): structured clones with their transfer lists,
   // as between a page and its workers. The ports transferred are handed to the other world (`lily.port.give`), which
-  // adopts them as it reads the message: the host has the worlds share their ports' hub (lfjs_join_port_hub). ----
+  // adopts them as it reads the message: the host has the worlds share their ports' hub (lfjs_new_in_port_hub). ----
   // postMessage's target origin and transfer list, of either form ((message, targetOrigin, transfer) and (message,
   // { targetOrigin, transfer })): the origin as the host compares it, '*', '/' (the sender's own) or an origin
   // serialized ('null' as a page of no origin of ours has: a file's, a srcdoc's); a SyntaxError for one that is no URL.
