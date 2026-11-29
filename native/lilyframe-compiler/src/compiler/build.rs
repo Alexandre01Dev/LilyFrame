@@ -233,8 +233,10 @@ impl Compilation {
         // A video: played by the platform's player, its pictures and controls drawn by the host.
         let media = if !inside && tag == "video" { Some(self.video_of(element, &mut style)) } else { None };
         // An iframe: a page of its own in its content box, shown by the host (FrogLight does not show it yet).
-        let iframe = !inside && tag == "iframe";
-        if iframe {
+        // One not rendered (display: none, or under an element that is not) keeps its record, no box: a browser loads and
+        // runs its page all the same (the host does, undrawn: a frame that only does work).
+        let iframe = tag == "iframe";
+        if iframe && !inside {
             // No natural ratio: the page's aspect-ratio applies to it (width: 100px; aspect-ratio: 1 is 100 by 100).
             self.natural = Some((300.0, 150.0));
             if style.rgba & 0xFF == 0 {

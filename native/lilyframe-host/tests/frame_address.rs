@@ -99,3 +99,33 @@ fn an_iframes_page_keeps_the_query_and_fragment_of_its_src() {
     let child = lilyframe_host::live::file_href(&lilyframe_compiler::site::full_path(&dir.join("child.html").to_string_lossy()));
     assert_eq!(hrefs, [child.clone(), format!("{child}#end"), format!("{child}?id=7&parentOrigin=null"), format!("{child}?id=8#top")]);
 }
+
+#[test]
+fn an_iframe_that_is_not_displayed_still_loads_its_page() {
+    // A browser loads and runs an iframe whatever its display (a hidden frame that only does work: VS Code's extension
+    // host's, OAuth's silent refresh): display none, and a frame of no size.
+    const PAGE: &str = r#"<!doctype html><html><body style="margin: 0">
+<iframe src="child.html?none" style="display: none"></iframe>
+<iframe src="child.html?empty" style="width: 0; height: 0; border: 0"></iframe>
+<div style="display: none"><iframe src="child.html?inside"></iframe></div>
+</body></html>"#;
+    const CHILD: &str = r#"<!doctype html><html><body><script>var search = location.search;</script></body></html>"#;
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-frame-hidden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    std::fs::write(dir.join("child.html"), CHILD).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, None).unwrap();
+    let view = &mut opened.view;
+    view.frame_site = Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder.clone() });
+    let world = Loads::default();
+    let loads = world.0.clone();
+    view.worlds = Some(Rc::new(move || Some(Box::new(world.clone()) as Box<dyn JsWorld>)));
+    draw(view);
+    draw(view);
+    let mut hrefs: Vec<String> = loads.borrow().iter().map(|l| href(l)).collect();
+    std::fs::remove_dir_all(&dir).ok();
+    hrefs.sort();
+    let child = lilyframe_host::live::file_href(&lilyframe_compiler::site::full_path(&dir.join("child.html").to_string_lossy()));
+    assert_eq!(hrefs, [format!("{child}?empty"), format!("{child}?inside"), format!("{child}?none")]);
+}

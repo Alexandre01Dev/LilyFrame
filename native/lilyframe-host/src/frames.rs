@@ -201,9 +201,13 @@ impl View {
             self.exchange_messages(n, &mut f);
             self.draw_frame(host, list, &mut f, scale);
             self.exchange_messages(n, &mut f);
-        } else if f.started && content.w > 0.0 && content.h > 0.0 {
+        } else if f.started || content.w <= 0.0 || content.h <= 0.0 {
             // Just out of the view (within the paint's margin, so not undrawn either): its scripts go on as an undrawn
-            // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them).
+            // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of no size
+            // (0 by 0: a frame that only does work), it loads and runs as an undrawn one does, nothing of it shown.
+            if !f.started {
+                self.start_frame(&mut f);
+            }
             self.exchange_messages(n, &mut f);
             f.pump();
             self.exchange_messages(n, &mut f);
@@ -350,30 +354,29 @@ impl View {
             if self.iframes.get(&n).is_some_and(|f| f.painted_in == self.frames) {
                 continue;
             }
-            let Some(b) = self.doc.box_of(n) else { continue };
-            if b.width <= 0.0 || b.height <= 0.0 {
-                continue;
-            }
-            let border = Rect::new(
-                self.bounds.x + b.x as f32,
-                self.bounds.y + b.y as f32 + self.shift(Some(n)),
-                b.width as f32,
-                b.height as f32,
-            );
-            let content = snap(self.content_box(border, n), scale);
-            if content.w <= 0.0 || content.h <= 0.0 {
-                continue;
-            }
+            // One with no box (display: none, or under one) or of no size loads and runs all the same, undrawn, as a
+            // browser runs it: a frame that only does work (VS Code's extension host's, an OAuth silent refresh). Of no
+            // size, where its box is (at the page's corner without one).
+            let boxed = self.doc.box_of(n);
+            let content = match &boxed {
+                Some(b) => {
+                    let (w, h) = (b.width.max(0.0) as f32, b.height.max(0.0) as f32);
+                    let border = Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)), w, h);
+                    let c = snap(self.content_box(border, n), scale);
+                    Rect::new(c.x, c.y, c.w.max(0.0), c.h.max(0.0))
+                }
+                None => Rect::new(self.bounds.x, self.bounds.y, 0.0, 0.0),
+            };
             let mut f = match self.iframes.remove(&n) {
                 Some(f) => f,
                 None => {
                     let Some(iframe) = self.page.nodes[n].iframe.as_deref() else { continue };
-                    // A lazy one waits until it is near the view (above or below it, or beside it).
+                    // A lazy one waits until it is near the view (above or below it, or beside it): never, without a box.
                     let v = self.bounds;
                     let distance = (v.y - (content.y + content.h))
                         .max(content.y - (v.y + v.h))
                         .max((v.x - (content.x + content.w)).max(content.x - (v.x + v.w)));
-                    if iframe.lazy && distance > LAZY_DISTANCE {
+                    if iframe.lazy && (boxed.is_none() || distance > LAZY_DISTANCE) {
                         continue;
                     }
                     Frame::new(iframe.clone())
