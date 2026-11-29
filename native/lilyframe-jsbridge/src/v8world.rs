@@ -427,6 +427,10 @@ static PLATFORM: std::sync::OnceLock<v8::SharedRef<v8::Platform>> = std::sync::O
 
 fn initialize() {
     INIT.call_once(|| {
+        // LFJS_V8_FLAGS: V8's own flags, for measuring (`--max-semi-space-size=4 --optimize-for-size`, ...).
+        if let Some(flags) = std::env::var("LFJS_V8_FLAGS").ok().filter(|f| !f.trim().is_empty()) {
+            v8::V8::set_flags_from_string(&flags);
+        }
         let platform = v8::new_default_platform(0, false).make_shared();
         let _ = PLATFORM.set(platform.clone());
         v8::V8::initialize_platform(platform);
