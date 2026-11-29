@@ -808,6 +808,14 @@ Two traps found along the way:
 - Building each font from the C# host's ~250 common characters multiplies the kerning pairs; FrogLight uses printable
   ASCII plus the page's own characters, which measures nothing differently.
 
+**Layer targets.** Each layer of the display list (its items between a `LayerBegin` and its `LayerEnd`) is drawn
+into a render target, then laid down with its opacity, filter or blend. A target remembers the spans of items it is in use for in the frame (a layer's from its
+`LayerBegin` to its `LayerEnd`, a backdrop's at its own item, the root's the whole frame), and a layer whose span does
+not meet them takes it again: siblings share, a layer inside another never does (`LayerTarget::pick` in
+`renderer.rs`). Before, every layer took a target of its own: VsCompiled's workbench held ten of 1888 x 1506 each
+frame, 114 MB of GPU memory, where three are ever in use at once. VsCompiled web's memory as a whole is in
+[vscompiled-web-memory.md](vscompiled-web-memory.md).
+
 ### Scrolling and resizing big pages (the user's target: 30-40 MB)
 
 Task Manager's Memory column (the private working set), its peak over 100 frames of `--bench` in a hidden 1100x720

@@ -509,6 +509,143 @@ fn a_big_script_compiled_once_runs_from_the_code_cache_in_the_next_world() {
     let _ = std::fs::remove_file(file);
 }
 
+/// A source with characters above U+00FF in its comments, strings, templates, regular expressions and names, which V8 is
+/// given escaped (latin1.rs): it computes the same; and one with a tagged template, which is left as it is.
+#[test]
+fn a_source_with_characters_above_latin1_computes_the_same() {
+    let w = World::new();
+    let code = r#"// box ─ drawing
+/* ─┼─ */
+var ü = 1, π = 2, ꝏ = 3;
+var s = 'a→b' + "\→" + `t→${π}`;
+var r = /[→←]+/u.test('→←') && /\→/.test('→') && /😀/u.test('😀');
+var n = 6 / 2 / 1; // → a division, not a regular expression
+[ü + π + ꝏ, s, s.length, r, n, 'é'.charCodeAt(0), '😀'.length].join('|')"#;
+    assert_eq!(w.eval(code), "6|a→b→t→2|7|true|3|233|2");
+    assert_eq!(w.eval(r#"var raw = String.raw`x→\u2192`; raw + '|' + raw.length"#), r"x→\u2192|8");
+}
+
+/// What a page can tell of the escapes (latin1.rs): a function's text shows them; and a big source holding characters
+/// above U+00FF runs from the code cache in the next world, its file named after the text compiled.
+#[cfg(feature = "v8")]
+#[test]
+fn an_escaped_source_shows_its_escapes_and_runs_from_the_code_cache() {
+    let w = World::new();
+    assert_eq!(w.eval("(function () { return '→'; }).toString()"), r"function () { return '\u2192'; }");
+    drop(w);
+    let mut source = String::from("var total = 0; // ── cached ──\n");
+    for i in 0..1200 {
+        source.push_str(&format!("function arrow{i}(x) {{ return x + '→'.length + {i}; }} total += arrow{i}(-1);\n"));
+    }
+    source.push_str("String(total)");
+    let compiled = String::from_utf8(crate::latin1::escaped(source.as_bytes()).expect("escaped")).unwrap();
+    let first = World::new();
+    assert_eq!(first.eval(&source), "719400");
+    // (V8 writes its cache some seconds after the compile, or as the world ends.)
+    drop(first);
+    let written = cache_files_of(&compiled, false);
+    assert_eq!(written.len(), 1, "the script's cache file in {:?}", test_code_cache());
+    // (The ptrcomp build's files have a name of their own: V8 refuses the other build's.)
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    assert!(written[0].file_name().unwrap().to_string_lossy().contains("-ptrcomp-"), "{:?}", written[0]);
+    assert!(cache_files_of(&source, false).is_empty(), "a cache file named after the source as it was");
+    let second = World::new();
+    let before = unsafe { lfjs_bytecode_hits(second.js) };
+    assert_eq!(second.eval(&source), "719400");
+    assert_eq!(unsafe { lfjs_bytecode_hits(second.js) }, before + 1, "the second world compiled it again");
+    drop(second);
+    let _ = std::fs::remove_file(&written[0]);
+}
+
+/// A big source, ASCII or escaped to Latin-1, is read by V8 from its file in the code cache's folder, mapped, rather than
+/// from a copy in the heap (code_cache::mapped_source): the file holds its text, a function's text comes from it, and a
+/// file damaged since (the same length, other bytes) is never used but written again.
+#[cfg(all(unix, feature = "v8"))]
+#[test]
+fn a_big_source_is_read_from_its_mapped_file() {
+    for arrow in ["'→'", "'-'"] {
+        let mut source = String::from("var words = [\n");
+        for i in 0..30000 {
+            source.push_str(&format!("'word{i}',\n"));
+        }
+        source.push_str(&format!("];\nfunction late() {{ return words.length + ':' + words[12345]; }}\nlate() + '|' + {arrow}.length"));
+        assert!(source.len() >= crate::code_cache::MIN_MAPPED);
+        let text = crate::latin1::escaped(source.as_bytes()).unwrap_or_else(|| source.as_bytes().to_vec());
+        let file = test_code_cache().join(format!("latin1-{:016x}-{}-t.bin", crate::code_cache::fnv1a(&text), text.len()));
+        let _ = std::fs::remove_file(&file);
+        let late = "function late() { return words.length + ':' + words[12345]; }";
+        let w = World::new();
+        assert_eq!(w.eval(&source), "30000:word12345|1", "{arrow}");
+        assert_eq!(std::fs::read(&file).ok().as_deref(), Some(text.as_slice()), "{arrow}: the source's file");
+        assert_eq!(w.eval("late.toString()"), late, "{arrow}");
+        drop(w);
+        // Damaged since: the function's text in the file changed, its length kept.
+        let damaged = String::from_utf8_lossy(&text).replace("words[12345]", "words[54321]").into_bytes();
+        assert_eq!(damaged.len(), text.len());
+        std::fs::write(&file, &damaged).unwrap();
+        let w = World::new();
+        assert_eq!(w.eval(&source), "30000:word12345|1", "{arrow}");
+        assert_eq!(w.eval("late.toString()"), late, "{arrow}: the damaged file was used");
+        drop(w);
+        assert_eq!(std::fs::read(&file).ok().as_deref(), Some(text.as_slice()), "{arrow}: the file was not written again");
+        let _ = std::fs::remove_file(&file);
+        for f in cache_files_of(std::str::from_utf8(&text).unwrap(), false) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+/// V8 compresses its pointers on macOS on ARM64 (Cargo.toml takes the v8 crate's ptrcomp build there): every heap is
+/// in one cage of 4 GB, so a world whose script made some 40 MB of arrays has them in one 4 GB span of the address
+/// space. With full pointers V8 maps each page at a random address over 46 bits, a span or two of them in each.
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "v8"))]
+#[test]
+fn v8_keeps_its_heaps_in_one_pointer_compression_cage() {
+    assert!(crate::v8world::POINTER_COMPRESSION);
+    let w = World::new();
+    assert_eq!(w.eval("var keep = []; for (let i = 0; i < 400; i++) keep.push(new Array(12500).fill(i + 0.5)); keep.length"), "400");
+    #[repr(C)]
+    #[derive(Default)]
+    struct Extended {
+        protection: i32,
+        user_tag: u32,
+        pages_resident: u32,
+        pages_shared_now_private: u32,
+        pages_swapped_out: u32,
+        pages_dirtied: u32,
+        ref_count: u32,
+        shadow_depth: u16,
+        external_pager: u8,
+        share_mode: u8,
+        pages_reusable: u32,
+    }
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn mach_vm_region(task: u32, address: *mut u64, size: *mut u64, flavor: i32, info: *mut Extended, count: *mut u32, object: *mut u32) -> i32;
+    }
+    // (VM_MAKE_TAG(255), V8's tag for its memory on Darwin; the extended flavor of mach_vm_region's information.)
+    const V8_TAG: u32 = 255;
+    const VM_REGION_EXTENDED_INFO: i32 = 13;
+    // V8's written bytes in each 4 GB span.
+    let mut spans = std::collections::HashMap::<u64, usize>::new();
+    let mut address = 0u64;
+    loop {
+        let (mut size, mut info, mut object) = (0u64, Extended::default(), 0u32);
+        let mut count = (std::mem::size_of::<Extended>() / 4) as u32;
+        let status = unsafe { mach_vm_region(mach_task_self_, &mut address, &mut size, VM_REGION_EXTENDED_INFO, &mut info, &mut count, &mut object) };
+        if status != 0 {
+            break;
+        }
+        if info.user_tag == V8_TAG && info.pages_dirtied > 0 {
+            *spans.entry(address >> 32).or_default() += info.pages_dirtied as usize * 16384;
+        }
+        address += size;
+    }
+    let (span, written) = spans.iter().max_by_key(|e| *e.1).map(|(s, n)| (*s, *n)).expect("no page of V8's");
+    assert!(written >= 40 << 20, "{} MB of V8's written pages in its fullest 4 GB span ({span:#x}), over {} spans", written >> 20, spans.len());
+    drop(w);
+}
+
 /// The cache files of a source in the tests' cache folder (its FNV, length and kind in their names).
 fn cache_files_of(source: &str, module: bool) -> Vec<std::path::PathBuf> {
     let suffix = format!("-{:016x}-{}-{}.bin", crate::code_cache::fnv1a(source.as_bytes()), source.len(), if module { 'm' } else { 's' });

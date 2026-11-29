@@ -103,7 +103,44 @@ struct LayerTarget {
     depth: u32,
     w: i32,
     h: i32,
+    /// The last frame it was used in, and the spans of items it was used for in that frame (`Span`).
     frame: u64,
+    busy: Vec<Span>,
+}
+
+/// The items a target is in use for, both ends included: a layer's from its LayerBegin (cleared and drawn into) to its
+/// LayerEnd (its filter's steps, its blend's copies, its picture laid down); a backdrop's at its own item; the root's,
+/// the whole frame. Two layers whose spans do not meet (siblings, never one inside the other) can share a target: the
+/// first's picture is laid down before the second clears it. Without that, every layer of a frame took a target of its
+/// own (VsCompiled's workbench: ten of 1888 x 1506 a frame, 114 MB of GPU memory, where three are ever in use at once).
+type Span = (usize, usize);
+
+impl LayerTarget {
+    /// Whether it can be taken for `span` in `frame`: not used in that frame yet, or only for spans that do not meet it.
+    fn free_for(&self, frame: u64, span: Span) -> bool {
+        self.frame != frame || self.busy.iter().all(|&(begin, end)| end < span.0 || span.1 < begin)
+    }
+
+    /// The smallest of `targets` that fits `tw` x `th` (and is not more than four times as large: clearing it costs its
+    /// whole area) and is free for `span` in `frame`.
+    fn pick(targets: &[LayerTarget], frame: u64, tw: i32, th: i32, span: Span) -> Option<usize> {
+        let max_area = ((tw as i64 * th as i64) * 4).max(256 * 256);
+        (0..targets.len())
+            .filter(|&k| {
+                let t = &targets[k];
+                t.free_for(frame, span) && t.w >= tw && t.h >= th && (t.w as i64 * t.h as i64) <= max_area
+            })
+            .min_by_key(|&k| targets[k].w as i64 * targets[k].h as i64)
+    }
+
+    /// Marks it in use for `span` in `frame`.
+    fn take(&mut self, frame: u64, span: Span) {
+        if self.frame != frame {
+            self.frame = frame;
+            self.busy.clear();
+        }
+        self.busy.push(span);
+    }
 }
 
 /// A run of quads, or a layer's target pushed or popped, or a layer's picture laid over what is under it.
@@ -453,9 +490,10 @@ impl Renderer {
                 let (ex, ey) = ((x0 - reach).max(-reach).floor() as i32, (y0 - reach).max(-reach).floor() as i32);
                 let ew = (x1 + reach).min(fb_w as f32 + reach).ceil() as i32 - ex;
                 let eh = (y1 + reach).min(fb_h as f32 + reach).ceil() as i32 - ey;
-                let first = if ew > 0 && eh > 0 { self.acquire_target(e, ew, eh) } else { None };
-                let second = first.and_then(|_| self.acquire_target(e, ew, eh));
-                let third = second.and_then(|_| self.acquire_target(e, ew, eh));
+                let span = (layers[l].begin, end);
+                let first = if ew > 0 && eh > 0 { self.acquire_target(e, ew, eh, span) } else { None };
+                let second = first.and_then(|_| self.acquire_target(e, ew, eh, span));
+                let third = second.and_then(|_| self.acquire_target(e, ew, eh, span));
                 let (Some(first), Some(second), Some(third)) = (first, second, third) else {
                     // No room (or no targets): its colours only, folded.
                     let layer = &mut layers[l];
@@ -517,7 +555,8 @@ impl Renderer {
                 layers[l].mode = LayerMode::Skip;
                 continue;
             }
-            let Some((fbo, color, tw, th)) = self.acquire_target(e, bw, bh) else {
+            let span = (layers[l].begin, end);
+            let Some((fbo, color, tw, th)) = self.acquire_target(e, bw, bh, span) else {
                 layers[l].mode = LayerMode::Fold;
                 continue;
             };
@@ -526,7 +565,7 @@ impl Renderer {
             (layer.target_w, layer.target_h, layer.fbo, layer.color) = (tw, th, fbo, color);
             // A blend mode: room for its picture and what is under it side by side (else laid over as usual).
             if layers[l].blend != 0 {
-                match self.acquire_target(e, 2 * bw, bh) {
+                match self.acquire_target(e, 2 * bw, bh, span) {
                     Some(side) => layers[l].second = side,
                     None => layers[l].blend = 0,
                 }
@@ -537,7 +576,8 @@ impl Renderer {
         let mut root = None;
         let reads = layers.iter().any(|l| l.mode == LayerMode::Target && (l.is_backdrop || l.blend != 0));
         if reads {
-            match self.acquire_target(e, fb_w, fb_h) {
+            // The whole frame: it is drawn into from the first item to the last.
+            match self.acquire_target(e, fb_w, fb_h, (0, usize::MAX)) {
                 Some((fbo, color, tw, th)) => {
                     layers.push(Layer {
                         begin: usize::MAX,
@@ -666,9 +706,11 @@ impl Renderer {
         if x1 <= x0 || y1 <= y0 {
             return b;
         }
-        let first = self.acquire_target(e, x1 - x0, y1 - y0);
-        let second = first.and_then(|_| self.acquire_target(e, x1 - x0, y1 - y0));
-        let third = second.and_then(|_| self.acquire_target(e, x1 - x0, y1 - y0));
+        // In use at its own item only: copied into, filtered and laid down there.
+        let span = (index, index);
+        let first = self.acquire_target(e, x1 - x0, y1 - y0, span);
+        let second = first.and_then(|_| self.acquire_target(e, x1 - x0, y1 - y0, span));
+        let third = second.and_then(|_| self.acquire_target(e, x1 - x0, y1 - y0, span));
         let (Some(first), Some(second), Some(third)) = (first, second, third) else { return b };
         (b.mode, b.x, b.y, b.w, b.h) = (LayerMode::Target, x0, y0, x1 - x0, y1 - y0);
         (b.fbo, b.color, b.target_w, b.target_h) = first;
@@ -676,22 +718,17 @@ impl Renderer {
         b
     }
 
-    /// A target of at least this size not used yet this frame (sizes rounded up to 64 pixels, a few kept); None without
-    /// render targets (the layer's alpha is folded instead).
-    fn acquire_target(&mut self, e: &Engine, w: i32, h: i32) -> Option<(u32, u32, i32, i32)> {
+    /// A target of at least this size not in use for `span`'s items this frame (sizes rounded up to 64 pixels, a few
+    /// kept); None without render targets (the layer's alpha is folded instead).
+    fn acquire_target(&mut self, e: &Engine, w: i32, h: i32, span: Span) -> Option<(u32, u32, i32, i32)> {
         if self.without_targets {
             return None;
         }
         let frame = self.frame;
         let (tw, th) = ((w + 63) / 64 * 64, (h + 63) / 64 * 64);
-        let max_area = ((tw as i64 * th as i64) * 4).max(256 * 256);
-        if let Some(t) = self
-            .targets
-            .iter_mut()
-            .filter(|t| t.frame != frame && t.w >= tw && t.h >= th && (t.w as i64 * t.h as i64) <= max_area)
-            .min_by_key(|t| t.w as i64 * t.h as i64)
-        {
-            t.frame = frame;
+        if let Some(k) = LayerTarget::pick(&self.targets, frame, tw, th, span) {
+            let t = &mut self.targets[k];
+            t.take(frame, span);
             return Some((t.fbo, t.color, t.w, t.h));
         }
         // Room for a new one: the unused ones beyond a reasonable working pool let go (a filtered layer takes three, and
@@ -714,7 +751,7 @@ impl Renderer {
             self.without_targets = true;
             return None;
         }
-        self.targets.push(LayerTarget { fbo, color, depth, w: tw, h: th, frame });
+        self.targets.push(LayerTarget { fbo, color, depth, w: tw, h: th, frame, busy: vec![span] });
         Some((fbo, color, tw, th))
     }
 
@@ -1929,6 +1966,73 @@ mod scissor_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn target(fbo: u32, w: i32, h: i32) -> LayerTarget {
+        LayerTarget { fbo, color: fbo, depth: 0, w, h, frame: 0, busy: Vec::new() }
+    }
+
+    /// Takes a target for `span` from `pool` as acquire_target does (a new one when none is free), and gives its fbo.
+    fn take(pool: &mut Vec<LayerTarget>, frame: u64, w: i32, h: i32, span: Span) -> u32 {
+        let (tw, th) = ((w + 63) / 64 * 64, (h + 63) / 64 * 64);
+        if let Some(k) = LayerTarget::pick(pool, frame, tw, th, span) {
+            pool[k].take(frame, span);
+            return pool[k].fbo;
+        }
+        let fbo = pool.len() as u32 + 1;
+        pool.push(LayerTarget { busy: vec![span], frame, ..target(fbo, tw, th) });
+        fbo
+    }
+
+    /// Layers side by side share a target, a layer inside another takes one of its own: as many targets as layers are
+    /// open at once (VsCompiled's workbench: ten editor-sized layers a frame, at most two open at once, now two targets).
+    #[test]
+    fn layers_side_by_side_share_a_target() {
+        let mut pool = Vec::new();
+        // Planned innermost first, as plan_layers does: 150..154 inside 147..155, then 259..266 and 300..310 beside them.
+        let inner = take(&mut pool, 1, 1888, 1506, (150, 154));
+        let outer = take(&mut pool, 1, 1888, 1506, (147, 155));
+        assert_ne!(inner, outer);
+        let third = take(&mut pool, 1, 1888, 1506, (259, 266));
+        let fourth = take(&mut pool, 1, 1888, 1506, (300, 310));
+        assert!(third == inner || third == outer);
+        assert!(fourth == inner || fourth == outer);
+        assert_eq!(pool.len(), 2);
+        // A layer that ends where the next begins still holds it then (its picture is laid down at its end item).
+        let mut pool = Vec::new();
+        let a = take(&mut pool, 1, 100, 100, (10, 20));
+        let b = take(&mut pool, 1, 100, 100, (20, 30));
+        assert_ne!(a, b);
+        let c = take(&mut pool, 1, 100, 100, (21, 25));
+        assert_eq!(c, a);
+    }
+
+    /// A blur's three targets are three (they are in use for the same items), a backdrop's at its own item is free for
+    /// the layers beside it, and the root's (the whole frame) is never shared.
+    #[test]
+    fn targets_in_use_at_once_are_never_shared() {
+        let mut pool = Vec::new();
+        let steps: Vec<u32> = (0..3).map(|_| take(&mut pool, 1, 400, 300, (5, 9))).collect();
+        assert!(steps[0] != steps[1] && steps[1] != steps[2] && steps[0] != steps[2]);
+        let backdrop = take(&mut pool, 1, 400, 300, (12, 12));
+        assert!(steps.contains(&backdrop));
+        let root = take(&mut pool, 1, 400, 300, (0, usize::MAX));
+        assert!(!steps.contains(&root));
+        assert!(LayerTarget::pick(&pool, 1, 448, 320, (0, 0)).is_none_or(|k| pool[k].fbo != root));
+        // A new frame: all of them free again, whatever they were used for.
+        assert!(pool.iter().all(|t| t.free_for(2, (0, usize::MAX))));
+        let again = take(&mut pool, 2, 400, 300, (0, usize::MAX));
+        assert_eq!(pool.iter().find(|t| t.fbo == again).map(|t| t.busy.len()), Some(1));
+    }
+
+    /// The size rule is the one it was: the smallest that fits, never one four times as large (its clear costs its area).
+    #[test]
+    fn a_target_far_larger_than_a_layer_is_not_taken() {
+        let pool = vec![target(1, 1920, 1536), target(2, 512, 512)];
+        assert_eq!(LayerTarget::pick(&pool, 1, 448, 448, (0, 1)), Some(1));
+        assert_eq!(LayerTarget::pick(&pool, 1, 64, 64, (0, 1)), None);
+        assert_eq!(LayerTarget::pick(&pool, 1, 1920, 1536, (0, 1)), Some(0));
+        assert_eq!(LayerTarget::pick(&pool, 1, 1984, 64, (0, 1)), None);
+    }
 
     #[test]
     fn a_frame_block_carries_the_runs_rounded_clip_in_physical_pixels() {

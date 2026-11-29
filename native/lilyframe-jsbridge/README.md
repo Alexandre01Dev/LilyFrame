@@ -175,6 +175,55 @@ the same. A minified library's bytecode is bigger than its source, yet it starts
 (its only dependency, build time only). No quickjs-libc: scripts get no file, network or process access; one world per
 page, a memory limit, a stack limit and a time budget per call (an endless loop is stopped, the world goes on).
 
+## Sources in V8's memory
+
+V8 keeps a script's or a module's source for as long as the page lives (lazy compilation, `Function.toString`). Two
+things keep that copy small (measured on VsCompiled web, whose workbench bundle is 29.5 million characters):
+
+- **One byte a character** (`src/latin1.rs`). V8 stores a source holding a single character above U+00FF as a two-byte
+  string. The workbench bundle, with 1631 box-drawing characters in its comments, took 59 MB instead of 29.5 MB. Those
+  characters are given to V8 as `\uXXXX` escapes where an escape means the same as the character: in comments, string
+  literals, regular expressions, untagged templates and identifiers. A source where one cannot be escaped (a tagged
+  template, U+2028 outside a string, a Unicode space between tokens) is given as it is. It takes about 55 ms for the
+  workbench bundle, once a launch. What a page can tell: `Function.prototype.toString` shows the escapes, and a column
+  in an error's stack counts each escape's length before it on its line. `LFJS_ESCAPE_SOURCES=0` turns it off.
+- **Not in the heap at all** (`code_cache::mapped_source`, Unix). A source of 256 KB or more whose text is Latin-1
+  (escaped) or ASCII is written once to the code cache's folder (`latin1-<FNV-1a>-<length>-t.bin`), mapped read-only
+  and given to V8 as an external one-byte string. Clean file-backed pages are not counted in macOS's phys_footprint,
+  and the system can drop them and read them back. The mapping is compared with the text byte for byte before it is
+  used. Files are only ever replaced whole (renamed over) and count in the folder's quota. The workbench bundle
+  (28.8 MB) and the DOM's 1 MB in every world and realm are read so. `LFJS_MAP_SOURCES=0` turns it off; without a cache
+  folder, or on Windows, the text is copied into the heap.
+
+A module's code cache file is keyed by the text V8 compiles (escaped or not), so bridges that escape and bridges that
+do not, sharing one folder, keep files of their own. Otherwise V8 refuses the other's file, which is then written
+again: a cache refused every other launch.
+
+For measuring: `LFJS_TRACE_HEAP=1` prints each world's heap at each trim (physical size before and after, each space);
+`LFJS_V8_FLAGS` passes V8's own flags; `LFJS_TRACE_CODE_CACHE=1` also says which sources were mapped or written.
+
+## Pointer compression
+
+On macOS on ARM64 the bridge takes the v8 crate's ptrcomp build (Cargo.toml: the crate's `v8_enable_pointer_compression`
+feature, for that target only; its prebuilt library is `librusty_v8_ptrcomp_release_aarch64-apple-darwin.a.gz`, which
+the crate's build downloads as it does the other one, or which `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` name
+on disk). V8's tagged fields are then 32 bits instead of 64, and every heap is in one cage of 4 GB. On VsCompiled web
+(froglight and node, the same machine, two rounds each): 329 to 337 MB at rest at 120 s went to 293 MB, and 505 to
+537 MB after use to 462 to 484 MB.
+
+The other targets keep full pointers. rusty_v8 152.2.0 publishes no ptrcomp prebuilt for Windows (x64 or ARM64) or for
+Linux on ARM64; macOS on x86_64 and Linux on x86_64 have one, not measured yet.
+
+The code cache's files of this build have a name of their own (`v8-<version>-ptrcomp-…`): V8 refuses a cache the
+other build wrote (its read-only snapshot differs), and two builds sharing a folder would each remove the other's files
+and write them again at every start.
+
+Without pointer compression V8 maps each page of its heaps at a random address over 46 bits, and on ARM64 (unlike x64)
+does not keep them inside a 4 GB range: after use, VsCompiled web's 530 V8 regions were spread over 368 different 64 GB
+spans, each with page tables of its own (17 to 27 MB of page tables). The bridge moved V8's hints into one range for a
+while (`src/v8_pages.rs`, an `mmap` of its own); in the cage the pages are together anyway (1.1 MB of page tables), and
+that module, which then measured 10 to 14 MB worse at rest, is gone.
+
 ## The emulated DOM
 
 Its design is in [DOM.md](DOM.md). Rust holds the data and the heavy algorithms: an arena of compact nodes with
