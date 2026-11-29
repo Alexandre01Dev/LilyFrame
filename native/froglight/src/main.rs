@@ -1424,7 +1424,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if capture.is_some() || !snapshot::enabled() {
             return None;
         }
-        snapshot::path(site, &page_file, w, h)
+        snapshot::path(site, &args.page, w, h)
     };
     let snapshot_path = if world.is_some() { snapshot_for(width, height) } else { None };
     let mut splash: Option<lilyframe_host::view::View> = snapshot_path.as_ref().filter(|p| p.exists()).and_then(|p| {

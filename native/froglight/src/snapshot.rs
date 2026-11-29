@@ -2,12 +2,11 @@
 //! with QuickJS) shown at once as it last was, while its own page starts under it.
 //!
 //! The page's DOM as its scripts left it is compiled into a bundle (its picture only: `Bundle::write_page`) once it has
-//! settled the first time and when the window closes, in a cache folder, one file per site, page and window size. At
-//! the next start of the same page in a window of the same size, FrogLight opens that bundle (no scripts: a static
-//! page, a few milliseconds) and draws it in place of the page until the page has settled (nine tenths of the
-//! snapshot's nodes and 300 ms without a structural change, or half and a second), a key or a press, the window
-//! resized, or 20 s gone. A capture never uses
-//! it. FROGLIGHT_STARTUP_SNAPSHOT=0 turns it off; LILYFRAME_CACHE sets the cache folder. The folder is the user's own,
+//! settled the first time and when the window closes, in a cache folder, one file per site, page (with its query) and
+//! window size. At the next start of the same page in a window of the same size, FrogLight opens that bundle (no
+//! scripts: a static page, a few milliseconds) and draws it in place of the page until the page has settled (nine
+//! tenths of the snapshot's nodes and 300 ms without a structural change, or half and a second), a key or a press,
+//! the window resized, or 20 s gone. A capture never uses it. FROGLIGHT_STARTUP_SNAPSHOT=0 turns it off; LILYFRAME_CACHE sets the cache folder. The folder is the user's own,
 //! checked as the JS code cache's is (private_dir.rs); one that is not is set aside unread, and when it cannot be,
 //! no snapshot is taken or shown.
 
@@ -35,7 +34,9 @@ fn folder() -> Option<PathBuf> {
 }
 
 /// The snapshot's file for this page of this site in a window of `width` by `height` (logical pixels): FNV-1a of the
-/// site's full path, the page, the size and the page file's modification time (a page rebuilt is another). None when
+/// site's full path, the page with its query (`workbench.html?folder=…`: each folder VS Code opens is its own page, and
+/// one never opened has no snapshot rather than another folder's for 20 s), the size and the page file's modification
+/// time (a page rebuilt is another). None when
 /// the folder is not the user's own and cannot be made so (private_dir.rs: a snapshot holds the page as its scripts
 /// left it, an editor's text and file names for VS Code, and what is opened from there is drawn: neither read nor
 /// written in a folder another can read or write).
@@ -45,17 +46,24 @@ pub fn path(site: &str, page: &str, width: i32, height: i32) -> Option<PathBuf> 
         return None;
     }
     let full = std::fs::canonicalize(site).unwrap_or_else(|_| PathBuf::from(site));
-    let modified = std::fs::metadata(Path::new(site).join(page))
+    let file = page.split(['?', '#']).next().unwrap_or(page);
+    let modified = std::fs::metadata(Path::new(site).join(file))
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
-    let key = format!("{}|{page}|{width}x{height}|{modified}", full.to_string_lossy().to_lowercase());
+    Some(dir.join(format!("{:016x}.lfb", key(&full.to_string_lossy(), page, width, height, modified))))
+}
+
+/// The snapshot's key: the site, the page with its query (its fragment left out), the size and the page's time.
+fn key(site: &str, page: &str, width: i32, height: i32, modified: u64) -> u64 {
+    let page = page.split('#').next().unwrap_or(page);
+    let key = format!("{}|{page}|{width}x{height}|{modified}", site.to_lowercase());
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in key.as_bytes() {
         hash = (hash ^ *b as u64).wrapping_mul(0x100000001b3);
     }
-    Some(dir.join(format!("{hash:016x}.lfb")))
+    hash
 }
 
 /// The page's DOM as it is now, compiled and written to `path` (through a temporary file, so that a start never reads
@@ -78,11 +86,67 @@ pub fn save(live: &mut lilyframe_host::live::LiveSite, path: &Path) -> Result<(u
         let _ = std::fs::remove_file(&partial);
         return Err(format!("{}: {e}", path.display()));
     }
+    if let Some(dir) = path.parent() {
+        prune(dir, KEPT);
+    }
     Ok((bytes.len(), started.elapsed().as_secs_f64() * 1000.0))
+}
+
+/// The snapshots kept: one per folder VS Code opened and window size, about a megabyte each.
+const KEPT: usize = 32;
+
+/// The oldest snapshots past the `kept` most recently written removed from `dir` (a temporary file being written is
+/// not a snapshot: left alone).
+fn prune(dir: &Path, kept: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut snapshots: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "lfb"))
+        .filter_map(|p| Some((std::fs::metadata(&p).and_then(|m| m.modified()).ok()?, p)))
+        .collect();
+    if snapshots.len() <= kept {
+        return;
+    }
+    snapshots.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in snapshots.drain(kept..) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_query_of_a_page_has_its_own_snapshot_and_the_fragment_none() {
+        let k = |page: &str| super::key("/site", page, 1300, 820, 7);
+        let a = k("workbench.html?folder=file:///a");
+        assert_ne!(a, k("workbench.html?folder=file:///b"), "another folder is another page");
+        assert_ne!(a, k("workbench.html"));
+        assert_eq!(a, k("workbench.html?folder=file:///a#x"), "the fragment does not make another page");
+        assert_ne!(a, super::key("/site", "workbench.html?folder=file:///a", 1300, 821, 7), "nor another size");
+    }
+
+    #[test]
+    fn past_the_snapshots_kept_the_oldest_are_removed() {
+        let dir = std::env::temp_dir().join(format!("froglight-snapshot-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for i in 0..5 {
+            let p = dir.join(format!("{i}.lfb"));
+            std::fs::write(&p, b"x").unwrap();
+            // 0 the oldest, 4 the newest.
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(old + std::time::Duration::from_secs(i * 60)).unwrap();
+        }
+        std::fs::write(dir.join("other.tmp"), b"being written").unwrap();
+        super::prune(&dir, 3);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["2.lfb", "3.lfb", "4.lfb", "other.tmp"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_snapshot_folder_another_can_read_or_write_is_set_aside_with_what_it_held() {
         let root = std::env::temp_dir().join(format!("froglight-snapshot-folder-{}", std::process::id()));
