@@ -56,6 +56,9 @@ function roleOf(command, isTop, environment = '') {
   if (/--type=renderer\b/.test(command)) return 'renderer';
   if (/--type=gpu-process\b/.test(command)) return 'gpu';
   if (/--utility-sub-type=network\.mojom\.NetworkService\b/.test(command)) return 'network';
+  // (TypeScript's servers, which VS Code's TypeScript extension forks with Electron's Plugin helper or Node.)
+  if (/[\/\\]tsserver\.js\b/.test(command)) return 'tsserver';
+  if (/[\/\\]typingsInstaller\.js\b/.test(command)) return 'typings installer';
   if (/--node-ipc\b|ServerMain(\.js)?\s.*--stdio\b/.test(command)) return 'language server';
   const entry = environment.match(/(?:^|\s)VSCODE_ESM_ENTRYPOINT=(\S+)/);
   const utility = /--type=utility\b|utility-child\.cjs\b|Helper \(Plugin\)/.test(command);

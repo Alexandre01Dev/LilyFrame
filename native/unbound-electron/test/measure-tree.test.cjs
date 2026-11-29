@@ -34,6 +34,9 @@ test("each process's role: Chromium's helpers, FrogLight's windows, VS Code's ut
   // (A language server the extension host starts with the Plugin helper is a language server, not an extension host.)
   assert.equal(roleOf(`${plugin} /x/json-language-features/server/dist/node/jsonServerMain --node-ipc --clientProcessId=4`, false), 'language server');
   assert.equal(roleOf(`${app}/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler --monitor-self`, false), 'crashpad');
+  const ts = '/x/extensions/node_modules/typescript/lib';
+  assert.equal(roleOf(`${plugin} --max-old-space-size=3072 ${ts}/tsserver.js --serverMode partialSemantic --useNodeIpc`, false), 'tsserver');
+  assert.equal(roleOf(`${plugin} ${ts}/typingsInstaller.js --globalTypingsCacheLocation /c --enableTelemetry`, false), 'typings installer');
 
   const node = '/opt/homebrew/bin/node';
   assert.equal(roleOf(`${node} /lf/native/unbound-electron/bin/unbound-electron.js /root --user-data-dir /tmp/u`, true), 'main');
@@ -43,6 +46,7 @@ test("each process's role: Chromium's helpers, FrogLight's windows, VS Code's ut
   assert.equal(roleOf(`${node} /lf/lib/utility-child.cjs /root/out/bootstrap-fork.js`, false, entry('vs/some/newMain')), 'utility newMain');
   assert.equal(roleOf(`${node} /lf/lib/utility-child.cjs /root/out/bootstrap-fork.js`, false), 'utility');
   assert.equal(roleOf('/x/copilot-runtime --headless --no-auto-update', false), 'copilot-runtime');
+  assert.equal(roleOf(`${node} --max-old-space-size=3072 /root/extensions/node_modules/typescript/lib/tsserver.js --useNodeIpc`, false), 'tsserver');
 });
 
 test('the tree below a command, its shells left out, its main process the first one kept', () => {
