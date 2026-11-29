@@ -576,8 +576,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // another file of this machine is not found, whether it exists or not.
             let request = json::parse(arg)?;
             let url = request.get("url")?.str()?;
+            // (An Electron app's own scheme, `vscode-file://…`: the file its main process says, wherever it is.)
             if !url.starts_with("file:") {
-                return None;
+                let file = crate::electron::active().then(|| lilyframe_compiler::site::scheme_file(url)).flatten();
+                return Some(match file {
+                    Some(f) => crate::files::fetch_path(&lilyframe_compiler::site::os_path(&f)),
+                    None if crate::electron::active() && crate::electron::own_scheme(url) => "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into(),
+                    None => return None,
+                });
             }
             // The path checked is the one read (not the address parsed again another way): the site's (by component,
             // links resolved, one leading out of it only into a granted folder), or one of the `fs` folders'.

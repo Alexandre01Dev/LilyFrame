@@ -170,8 +170,46 @@ pub fn connect_streams(
         .map_err(|e| format!("electron: {e}"))?;
     if !REGISTERED.swap(true, Ordering::SeqCst) {
         crate::plugins::register_builtin("electron", &PAGE_PLUGIN)?;
+        lilyframe_compiler::site::set_scheme_files(scheme_file);
     }
     Ok(init)
+}
+
+/// Schemes the page itself, the host or the network answers: never asked of the main process.
+const WEB_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "file", "data", "blob", "about", "javascript", "mailto", "lily"];
+
+/// Whether `url` is of a scheme of the app's own (`vscode-file:`), which its main process's protocol handlers answer.
+pub fn own_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.trim().split_once(':') else { return false };
+    // (A scheme of one letter is a Windows drive, `C:\a\b.js`: a path, never the app's.)
+    scheme.len() >= 2
+        && scheme.as_bytes()[0].is_ascii_alphabetic()
+        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        && !WEB_SCHEMES.iter().any(|w| w.eq_ignore_ascii_case(scheme))
+}
+
+/// The file an address of the app's own scheme is, as its main process's handler says (`protocol.registerFileProtocol`,
+/// `protocol.handle` answering with a file): the main process is the authority on its schemes, as in Electron, so the
+/// file may be anywhere it allows. Each address asked once (a module graph names thousands); None for a web scheme, a
+/// file the handler does not give, and when the main process does not answer.
+pub fn scheme_file(url: &str) -> Option<String> {
+    if !active() || !own_scheme(url) {
+        return None;
+    }
+    // (Its query and fragment are the handler's to read; the cache keeps the address as asked.)
+    static FILES: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let cache = FILES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
+        return known.clone();
+    }
+    let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{}}}", crate::json::quote(url)))?;
+    let file = crate::json::parse(&answer).and_then(|j| j.get("path").and_then(|p| p.str()).map(str::to_owned));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 65536 {
+        cache.clear();
+    }
+    cache.insert(url.to_owned(), file.clone());
+    file
 }
 
 fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
@@ -357,6 +395,16 @@ mod tests {
     }
 
     #[test]
+    fn the_apps_own_schemes() {
+        for own in ["vscode-file://vscode-app/a/b.js", "app://x", "my.app+v2:thing"] {
+            assert!(own_scheme(own), "{own}");
+        }
+        for web in ["https://x", "HTTP://x", "file:///a", "data:,x", "blob:x", "about:blank", "lily://x", "/a/b.js", "a.js", ":x", "a b:x", "C:\\a\\b.js", "c:/a/b.js", "1x:y"] {
+            assert!(!own_scheme(web), "{web}");
+        }
+    }
+
+    #[test]
     fn only_loopback_tcp_endpoints() {
         assert!(open("tcp:10.0.0.1:80").err().unwrap().contains("loopback"));
         assert!(open("ws://x").err().unwrap().contains("endpoint"));
@@ -392,6 +440,18 @@ mod tests {
             let mut reply = body[..8].to_vec();
             reply.extend_from_slice(br#"{"result":42}"#);
             write_frame(&mut main_side, REPLY, &reply).unwrap();
+            // Files of the app's own scheme: each address asked once, one the handler does not give included.
+            for (url, answer) in [
+                (r#"app-x://host/a.js?v=1"#, r#"{"path":"/srv/app/a.js"}"#),
+                (r#"app-x://host/missing.js"#, r#"{"error":"not found"}"#),
+            ] {
+                let (kind, body) = read_frame(&mut main_side).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                assert_eq!(std::str::from_utf8(&body[8..]).unwrap(), format!(r#"{{"t":"protocol","url":"{url}"}}"#));
+                let mut reply = body[..8].to_vec();
+                reply.extend_from_slice(answer.as_bytes());
+                write_frame(&mut main_side, REPLY, &reply).unwrap();
+            }
             main_side
         });
         let reader = window_side.try_clone().unwrap();
@@ -415,6 +475,12 @@ mod tests {
         assert_eq!(PAGE_PLUGIN.call("send", r#"{"channel":"pong"}"#), "1");
         assert!(send_event(r#"{"ev":"close"}"#));
         assert_eq!(PAGE_PLUGIN.call("sendSync", r#"{"channel":"sync"}"#), r#"{"result":42}"#);
+        // A web address is never the main process's; the app's own scheme is, through the compiler's hook too (style
+        // sheets, images, fonts), and asked once (the main process reads no second request for it).
+        assert_eq!(scheme_file("https://example.com/a.js"), None);
+        assert_eq!(lilyframe_compiler::site::scheme_file("app-x://host/a.js?v=1"), Some(lilyframe_compiler::site::full_path("/srv/app/a.js")));
+        assert_eq!(scheme_file("app-x://host/a.js?v=1").as_deref(), Some("/srv/app/a.js"));
+        assert_eq!(scheme_file("app-x://host/missing.js"), None);
         assert_eq!(PAGE_PLUGIN.call("nope", ""), r#"{"e":"ENOTSUP"}"#);
         // The page's own window commands go with the main process's.
         PAGE_PLUGIN.call("window", r#"{"op":"focus"}"#);

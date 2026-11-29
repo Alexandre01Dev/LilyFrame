@@ -163,7 +163,8 @@ pub fn within_site_granted(root: &str, address: &str, granted: &[PathBuf]) -> Op
     let rest = match address.trim().strip_prefix("file:") {
         // file:///C:/x and file:/C:/x are this machine's; file://server/share is a share.
         Some(rest) => rest.strip_prefix("//").map_or(Some(rest), |r| r.strip_prefix('/').map(|p| p))?.to_owned(),
-        None if address.contains("://") => return None,
+        // (An application's own scheme, when the window is an Electron app's: its main process says which file.)
+        None if address.contains("://") => return lilyframe_compiler::site::scheme_file(address),
         None => address.to_owned(),
     };
     let rest = rest.split(['?', '#']).next().unwrap_or("");
@@ -179,7 +180,12 @@ pub fn within_site_granted(root: &str, address: &str, granted: &[PathBuf]) -> Op
 pub fn site_page(root: &str, address: &str) -> Option<String> {
     let file = within_site(root, address)?;
     let root = lilyframe_compiler::site::full_path(root);
-    let page = file.get(root.trim_end_matches('\\').len()..)?.trim_start_matches('\\');
+    // (A file outside the site, as an application's own scheme may name, is no page of it.)
+    let page = file.strip_prefix(root.trim_end_matches('\\'))?;
+    if !page.is_empty() && !page.starts_with('\\') {
+        return None;
+    }
+    let page = page.trim_start_matches('\\');
     (!page.is_empty()).then(|| page.replace('\\', "/"))
 }
 

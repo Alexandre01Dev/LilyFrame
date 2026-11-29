@@ -411,14 +411,40 @@ pub fn site_root(root: &str) -> Option<String> {
     (!folder.is_empty() && !folder.ends_with(':')).then_some(full)
 }
 
+/// An application's own URL schemes (an Electron app's `vscode-file://vscode-app/…`): the file each address names, as
+/// the one authority on them says (lily-electron's main process, over the host's link to it). Installed once, by that
+/// host; anywhere else no scheme names a file.
+static SCHEME_FILES: std::sync::OnceLock<fn(&str) -> Option<String>> = std::sync::OnceLock::new();
+
+/// Installs the authority on an application's own schemes (`scheme_file`); a second one is ignored.
+pub fn set_scheme_files(files: fn(&str) -> Option<String>) {
+    let _ = SCHEME_FILES.set(files);
+}
+
+/// The file an address of an application's own scheme names, as `full_path` (its authority's answer: it may be outside
+/// the site, as an Electron app's protocol handler may serve any file); None for an address without a scheme, one the
+/// authority does not serve, and when none was installed (`set_scheme_files`).
+pub fn scheme_file(address: &str) -> Option<String> {
+    let files = SCHEME_FILES.get()?;
+    let address = address.trim();
+    if !has_scheme(address) {
+        return None;
+    }
+    files(address).map(|p| full_path(&p))
+}
+
 /// The file `href` names in the site (a path from the site's root, or from the page's folder); None for an address
 /// on the web or outside the site (`within_root`: by component, links resolved), and for a root that is no site's
 /// folder (`site_root`: `.`, a drive's root; nothing is a file of such a site).
 pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     let root = &site_root(root)?;
     let path = href.trim().split(['?', '#']).next().unwrap_or("");
-    if path.is_empty() || path.starts_with("//") || has_scheme(path) {
+    if path.is_empty() || path.starts_with("//") {
         return None;
+    }
+    if has_scheme(path) {
+        // (An application's own scheme, `vscode-file://…`, when its authority was installed: `scheme_file`.)
+        return scheme_file(href);
     }
     let path = unescape(path);
     let full = full_path(&if let Some(rest) = path.strip_prefix('/') {
@@ -1451,6 +1477,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&site);
         assert_eq!(rebase_urls("a{b:url(\"../img/x.png\") url(data:x) url( y.png )}", "C:\\site\\css", "C:\\site"), "a{b:url(\"/img/x.png\") url(data:x) url(/css/y.png)}");
         assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
+    }
+
+    /// An application's own scheme (`vscode-file://…`) names the file its authority says, once one is installed (the
+    /// host of an Electron app's window does): outside the site too, its query cut by the authority. A web address
+    /// and a path are still the site's rules'.
+    #[test]
+    fn an_apps_own_scheme_is_its_authoritys() {
+        fn files(address: &str) -> Option<String> {
+            let rest = address.strip_prefix("app-y://h/")?;
+            Some(format!("/srv/{}", rest.split(['?', '#']).next().unwrap_or("")))
+        }
+        set_scheme_files(files);
+        let site = std::env::temp_dir().join(format!("lf-site-scheme-{}", std::process::id()));
+        std::fs::create_dir_all(&site).unwrap();
+        let root = full_path(&site.to_string_lossy());
+        assert_eq!(resolve(&root, &root, "app-y://h/a/b.css?v=2"), Some(full_path("/srv/a/b.css")));
+        assert_eq!(scheme_file(" app-y://h/x.js "), Some(full_path("/srv/x.js")));
+        assert_eq!(resolve(&root, &root, "app-y://other/x.css"), None);
+        assert_eq!(resolve(&root, &root, "https://x/y.css"), None);
+        assert_eq!(scheme_file("/a/b.js"), None);
+        assert_eq!(resolve(&root, &root, "c.css"), Some(format!("{root}\\c.css")));
+        let _ = std::fs::remove_dir_all(&site);
     }
 
     /// A site's folder reaches `site_root` in this module's own form (`full_path`: `\` separators), and below `/` that
