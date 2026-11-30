@@ -609,7 +609,9 @@ async function respond(url, init = {}, redirects = 0) {
             ? `file ${answer.file}`
             : answer.redirected && answer.url && answer.url !== url
               ? `redirected to ${answer.url}`
-              : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes`;
+              : answer.stream
+                ? `${answer.status} streamed`
+                : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes`;
     process.stderr.write(`unbound-electron: ${String(init.method || 'GET').toUpperCase()} ${url} (${(init.context && init.context.resourceType) || 'other'}) → ${what}\n`);
   }
   return answer;

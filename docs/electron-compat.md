@@ -1166,7 +1166,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
 | `UNBOUND_ELECTRON_TRACE_VIEWS=1` | Each window's views, each time their layout changes, on stderr: each view's page, whether it is shown or hidden (by itself or by a parent), its box and its clip in the window ([Windows](#windows)) |
-| `UNBOUND_ELECTRON_TRACE_SCHEMES=1` | Each request of the app's scheme, and of the web for a page from the web, and its outcome, on stderr: method, address, kind, status, size, each redirect's hop ([Custom schemes](#custom-schemes)) |
+| `UNBOUND_ELECTRON_TRACE_SCHEMES=1` | Each request of the app's scheme, and of the web for a page from the web, and its outcome, on stderr: method, address, kind, status, size (`streamed` for a main-process request, whose body comes after its answer), each redirect's hop ([Custom schemes](#custom-schemes)) |
 | `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
 | `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). One asked for in another working folder or with a debugger at the start stays a process. Off by default ([Utility processes as threads](#utility-processes-as-threads)) |
 | `UNBOUND_ELECTRON_APP_BUNDLE=0` | macOS: the main process runs from its Node as it is, not from an app bundle made for the app ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)) |
@@ -1314,9 +1314,11 @@ free, and fails when the disk has less):
   decoded, whole and streamed, an unknown one left as it is, a broken body `-330`, a wrong name `-200`;
 - `net-fetch`: the main process's `net.fetch`, `session.fetch` and `net.request` through a session against a local
   server: the cookies sent and kept by `credentials` (`include` by default for a fetch, kept out by default for
-  `net.request`, `useSessionCookies`), a persistent partition's own cookies and `webRequest` listener, a
+  `net.request`, `useSessionCookies`; with `'omit'`, the `Cookie` header the request is given, as Claude's event
+  logging sends one), a persistent partition's own cookies and `webRequest` listener, a
   `protocol.handle('http')` answering or handing on with `bypassCustomProtocolHandlers`, Fetch Metadata, `redirect`
-  `'error'` and `'manual'`, an abort cutting the request, the cache modes, and a gzip body read as it comes;
+  `'error'` and `'manual'`, an abort cutting the request, the cache modes, a gzip body read as it comes, and the scheme
+  trace's `streamed`;
 - `navigation-history`: a WebContents' `navigationHistory`, Electron's methods over the one entry kept (before any
   page and after one); live, a `WebContentsView` redirected on its first navigation (302 to `/login`, as claude.ai
   answers when signed out) whose `did-navigate` listener reads `getEntryAtIndex(0)` and `removeEntryAtIndex(0)` as

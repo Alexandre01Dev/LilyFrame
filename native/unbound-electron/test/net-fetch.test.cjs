@@ -183,6 +183,40 @@ test("redirect 'error' and 'manual' reject as Electron's; a signal aborts; a fai
   assert.deepEqual(out.caches, [['max-age=0', null], ['no-cache', 'no-cache'], [null, null]]);
 });
 
+test("net.request with credentials 'omit' sends the Cookie header it is given, none of the session's, as Claude's signed-in event logging asks", () => {
+  // (Claude's main process posts its events with net.request({ credentials: 'omit', redirect: 'error' }) and a Cookie
+  // header of its own when signed in. Chromium's URLRequestHttpJob adds the store's cookies only to a request allowed
+  // credentials; the header a browser-side request is given stays.)
+  const out = probe(`
+    await session.defaultSession.cookies.set({ url: base, name: 'jar', value: '1' });
+    const got = await new Promise((resolve, reject) => {
+      const r = net.request({ method: 'POST', url: base + '/echo', credentials: 'omit', redirect: 'error' });
+      r.setHeader('Cookie', 'given=2');
+      r.on('response', (res) => { let text = ''; res.setEncoding('utf8'); res.on('data', (c) => (text += c)); res.on('end', () => resolve(JSON.parse(text))); });
+      r.on('error', reject);
+      r.end('{}');
+    });
+    return { cookie: got.cookie, method: got.method };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out, { cookie: 'given=2', method: 'POST' });
+});
+
+test('the scheme trace says a streamed answer is streamed, not 0 bytes', () => {
+  const out = probe(`
+    process.env.UNBOUND_ELECTRON_TRACE_SCHEMES = '1';
+    const lines = [];
+    const write = process.stderr.write;
+    process.stderr.write = (chunk) => (lines.push(String(chunk)), true);
+    try {
+      await (await net.fetch(base + '/echo')).text();
+    } finally {
+      process.stderr.write = write;
+    }
+    return { trace: lines.filter((l) => l.includes('/echo')).map((l) => l.trim().replace(base, 'BASE')) };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.trace, ['unbound-electron: GET BASE/echo (other) → 200 streamed']);
+});
+
 test('a response comes as its body comes: net.fetch and net.request stream it, decoded', () => {
   const out = probe(`
     const r = await net.fetch(base + '/drip');
