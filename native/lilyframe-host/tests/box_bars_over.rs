@@ -212,3 +212,32 @@ fn a_hovered_box_takes_its_hovered_scrollbar_color() {
     let (_, rgba) = thumb(view, &list, "coloured");
     assert_eq!(rgba, 0x993366FF, "the :hover rule's thumb: {rgba:08X}");
 }
+
+/// A box's bars stay inside its clip, its padding box rounded as its inner border (Chromium's): drawn after the clip
+/// closed, a track (a pixel longer at each end, for the window's edges) covered the box's border and corners.
+#[test]
+fn a_box_bars_are_clipped_to_its_rounded_padding_box() {
+    if !fonts() {
+        return;
+    }
+    let html = r#"<!doctype html><html><head><style>
+  .box { width: 200px; height: 100px; overflow: auto; border: 4px solid #ff00ff; border-radius: 12px }
+  .box > div { height: 400px }
+  .box::-webkit-scrollbar { width: 10px }
+  .box::-webkit-scrollbar-thumb { background: #888888 }
+  .box::-webkit-scrollbar-track { background: #00ffff }
+</style></head><body style="margin: 0; padding: 20px; background: #ffffff">
+<div class="box" id="list"><div></div></div>
+</body></html>"#;
+    let mut opened = open("clipped", html);
+    let view = &mut opened.view;
+    let list = draw(view);
+    let track = list.items.iter().find(|i| i.rgba == 0x00FFFFFF).expect("the track drawn");
+    assert!(track.clip >= 0, "the track drawn inside a clip");
+    let clip = list.clips[track.clip as usize];
+    // The padding box: inside the 4 px border of the box at (20, 20), 208 by 108.
+    assert_eq!((clip.x, clip.y, clip.w, clip.h), (24.0, 24.0, 200.0, 100.0), "the box's padding box: {clip:?}");
+    // The very clip its thumb is drawn in, as its content is (rounded by the list's mask).
+    let thumb = list.items.iter().find(|i| i.rgba == 0x888888FF).expect("the thumb");
+    assert_eq!(thumb.clip, track.clip, "the thumb in the same clip");
+}

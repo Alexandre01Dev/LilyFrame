@@ -2615,16 +2615,18 @@ impl View {
             }
             if step.pop {
                 if clips > 0 {
-                    close_clip(list, &mut clip_masks);
-                    clips -= 1;
+                    // A scrolling box's bars inside its own clip, before it closes (`bars_at_close`).
                     let (items_before, clips_before) = (list.items.len(), list.clips.len());
-                    let closed = clip_commands.pop();
-                    if let Some(n) = self.bars_at_close(host, list, closed, k, &owners, &bar_closes, scale)
+                    let closing = clip_commands.last().copied();
+                    if let Some(n) = self.bars_at_close(host, list, closing, k, &owners, &bar_closes, scale)
                         && sideways != 0.0
                         && self.fixed.as_ref().is_some_and(|f| f.contains(&n))
                     {
                         still.push((items_before, list.items.len(), clips_before, list.clips.len()));
                     }
+                    close_clip(list, &mut clip_masks);
+                    clips -= 1;
+                    clip_commands.pop();
                 }
                 continue;
             }
@@ -2705,10 +2707,10 @@ impl View {
                     }
                 }
                 core::PAINT_POP_CLIP if clips > 0 => {
+                    self.bars_at_close(host, list, clip_commands.last().copied(), k, &owners, &bar_closes, scale);
                     close_clip(list, &mut clip_masks);
                     clips -= 1;
-                    let closed = clip_commands.pop();
-                    self.bars_at_close(host, list, closed, k, &owners, &bar_closes, scale);
+                    clip_commands.pop();
                 }
                 _ => {}
             }
@@ -4173,8 +4175,11 @@ impl View {
         false
     }
 
-    /// The bars of the box whose clip command `closed` just closed, at step `k`, when that is where its clip closes for the
-    /// last time (`closes`, `paint_order::last_clip_closes`): over all it clips. The box, when its bars were drawn.
+    /// The bars of the box whose clip command `closed` is closing, at step `k`, when that is where its clip closes for the
+    /// last time (`closes`, `paint_order::last_clip_closes`): over all it clips, and still inside that clip (its padding
+    /// box, rounded as its inner border), as Chromium clips a box's overflow controls; drawn after it, a track (one pixel
+    /// longer at each end, for the window's edges) covered the box's border and its rounded corners. The box, when its
+    /// bars were drawn.
     #[allow(clippy::too_many_arguments)]
     fn bars_at_close(
         &mut self,
