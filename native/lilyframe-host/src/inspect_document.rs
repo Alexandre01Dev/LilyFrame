@@ -412,6 +412,8 @@ pub struct DocumentTarget<'a> {
     /// The application's units a document unit (1: drawn as laid out).
     pub zoom: f32,
     pub info: HostInfo,
+    /// The frames the application has drawn with the inspector on (`stats`).
+    pub frames: u64,
 }
 
 impl DocumentTarget<'_> {
@@ -1086,7 +1088,7 @@ impl Inspector {
             ("frameMs", n(t.info.frame_ms)),
             ("fps", n(t.info.fps)),
             ("memoryMb", n(t.info.memory_mb)),
-            ("frames", n(0.0)),
+            ("frames", n(t.frames as f64)),
             ("pageNodes", n(t.page.nodes().len() as f64)),
             ("domNodes", n(0.0)),
             ("items", n(items as f64)),

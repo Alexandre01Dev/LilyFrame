@@ -179,6 +179,9 @@ fn close_from_the_ui_lets_the_window_go_and_agents_stay() {
     // The agent is still answered.
     let stats = agent.ask(&mut e, Some(&doc), 3, r#"{"op":"stats"}"#);
     assert_eq!(stats.get("result").unwrap().get("pageNodes").and_then(Json::num), Some(8.0));
+    // The frames the host ran, counted since the start (were always 0).
+    let frames = stats.get("result").unwrap().get("frames").and_then(Json::num).unwrap();
+    assert!(frames >= 3.0, "{}", crate::json::stringify(&stats));
     drop(e);
     let _ = std::fs::remove_dir_all(dir);
 }

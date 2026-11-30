@@ -252,7 +252,7 @@ const BOUNDS: Rect = Rect::new(100.0, 50.0, 800.0, 600.0);
 
 /// The document shown at (100, 50), twice its size.
 fn target<'a>(doc: &Doc, page: &'a mut DocumentPage) -> DocumentTarget<'a> {
-    DocumentTarget { document: doc.document(), page, bounds: BOUNDS, zoom: 2.0, info: info() }
+    DocumentTarget { document: doc.document(), page, bounds: BOUNDS, zoom: 2.0, info: info(), frames: 0 }
 }
 
 fn ask(inspector: &mut Inspector, t: &mut DocumentTarget, request: &str) -> Json {

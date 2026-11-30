@@ -188,6 +188,8 @@ pub struct EmbeddedInspector {
     folder: Option<PathBuf>,
     info_file: Option<PathBuf>,
     frames: VecDeque<Instant>,
+    /// The frames run since the start (`stats`).
+    frame_count: u64,
     /// Where the document was drawn at the last frame (pointer events are read against it).
     last: Option<(Rect, f32)>,
 }
@@ -220,6 +222,7 @@ impl EmbeddedInspector {
             folder,
             info_file,
             frames: VecDeque::new(),
+            frame_count: 0,
             last: None,
         })
     }
@@ -308,6 +311,7 @@ impl EmbeddedInspector {
             self.frames.pop_front();
         }
         self.frames.push_back(now);
+        self.frame_count += 1;
         self.poll();
         let zoom = if input.zoom.is_finite() && input.zoom > 0.0 { input.zoom } else { 1.0 };
         let bounds = finite_rect(input.bounds);
@@ -331,7 +335,14 @@ impl EmbeddedInspector {
                 }
             }
             Some(document) => {
-                let mut t = DocumentTarget { document, page: &mut self.page, bounds, zoom, info: info.clone() };
+                let mut t = DocumentTarget {
+                    document,
+                    page: &mut self.page,
+                    bounds,
+                    zoom,
+                    info: info.clone(),
+                    frames: self.frame_count,
+                };
                 if let Some(w) = self.window.as_mut()
                     && std::mem::take(&mut w.greet)
                 {
@@ -386,7 +397,8 @@ impl EmbeddedInspector {
             if self.inspector.highlight.is_some() || self.inspector.pick {
                 self.page.refresh(document);
             }
-            let mut t = DocumentTarget { document, page: &mut self.page, bounds, zoom, info };
+            let frames = self.frame_count;
+            let mut t = DocumentTarget { document, page: &mut self.page, bounds, zoom, info, frames };
             self.inspector.draw_document_overlay(&mut t, host, &mut self.overlay);
         }
         out.window = self.window.as_ref().is_some_and(|w| w.conn.is_some());
@@ -408,7 +420,7 @@ impl EmbeddedInspector {
         self.page.refresh(document);
         let info =
             HostInfo { host: String::new(), title: String::new(), url: String::new(), frame_ms: 0.0, fps: 0.0, memory_mb: 0.0 };
-        let t = DocumentTarget { document, page: &mut self.page, bounds, zoom, info };
+        let t = DocumentTarget { document, page: &mut self.page, bounds, zoom, info, frames: self.frame_count };
         let taken = self.inspector.pick_document_pointer(&t, x, y, press);
         self.send_events();
         taken
