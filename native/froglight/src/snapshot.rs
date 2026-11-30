@@ -19,18 +19,31 @@ pub fn enabled() -> bool {
 
 /// The cache folder: LILYFRAME_CACHE, else LilyFrame's in the local application data (Windows), else ~/.cache/lilyframe.
 fn folder() -> Option<PathBuf> {
+    cache_folder("startup")
+}
+
+/// A folder of the cache (LILYFRAME_CACHE, else LilyFrame's in the local application data on Windows, else
+/// ~/.cache/lilyframe).
+fn cache_folder(name: &str) -> Option<PathBuf> {
     if let Ok(p) = std::env::var("LILYFRAME_CACHE")
         && !p.is_empty()
     {
-        return Some(PathBuf::from(p).join("startup"));
+        return Some(PathBuf::from(p).join(name));
     }
     if let Ok(p) = std::env::var("LOCALAPPDATA")
         && !p.is_empty()
     {
-        return Some(PathBuf::from(p).join("LilyFrame").join("startup"));
+        return Some(PathBuf::from(p).join("LilyFrame").join(name));
     }
     let home = std::env::var("HOME").ok().filter(|p| !p.is_empty())?;
-    Some(PathBuf::from(home).join(".cache").join("lilyframe").join("startup"))
+    Some(PathBuf::from(home).join(".cache").join("lilyframe").join(name))
+}
+
+/// The inspector's UI's folder (inspector.rs), in the cache, the user's own as the snapshots' is (its plugins run in
+/// the inspector's page: no one else may write them); None when it cannot be made so.
+pub fn inspector_folder() -> Option<PathBuf> {
+    let dir = cache_folder("inspector")?;
+    crate::private_dir::claim(&dir).then_some(dir)
 }
 
 /// The snapshot's file for this page of this site in a window of `width` by `height` (logical pixels): FNV-1a of the

@@ -91,6 +91,13 @@ pub struct Inspector {
     pub pick: bool,
     /// The node whose boxes the overlay draws.
     pub highlight: Option<NodeRef>,
+    /// The highlight is the selection at rest (not hovered in the tree, not under the pointer in pick mode): the overlay
+    /// outlines it quietly instead of covering it with its boxes.
+    pub quiet: bool,
+    /// The overlay moves: its box glides from where it was to the node it now shows, and fades in when it appears. A
+    /// host turns it on; off (the default, what tests want), the overlay is drawn where it is at once.
+    pub motion: bool,
+    glide: Glide,
     /// A draw item outlined on the page (`paint.highlight`), by its index in the last frame's list.
     pub paint_highlight: Option<Rect>,
     /// The node selected in the UI.
@@ -110,6 +117,64 @@ pub struct Inspector {
     /// Whether the page must be compiled again for the changes to show (a page without scripts, a rule's edit): the host
     /// compiles it at its next frame (`View::recompile_wanted` is set too).
     pub recompile: bool,
+}
+
+/// The overlay's box on its way from one node to the next (`Inspector::motion`).
+#[derive(Default)]
+struct Glide {
+    /// Where it is going, where it left from (None: it appeared there), and since when.
+    to: Option<Rect>,
+    from: Option<Rect>,
+    since: Option<std::time::Instant>,
+}
+
+/// How long the overlay's box takes to reach a new node, and to fade in.
+const GLIDE_MS: f32 = 140.0;
+const FADE_MS: f32 = 110.0;
+
+impl Glide {
+    /// The box to draw at `now` for one at `target`, and the overlay's opacity (0 to 1).
+    fn at(&mut self, target: Rect, now: std::time::Instant, motion: bool) -> (Rect, f32) {
+        if !motion {
+            *self = Glide { to: Some(target), from: None, since: None };
+            return (target, 1.0);
+        }
+        if self.to != Some(target) {
+            let shown = self.to.map(|_| self.shown(now).0);
+            *self = Glide { to: Some(target), from: shown, since: Some(now) };
+        }
+        self.shown(now)
+    }
+
+    fn shown(&self, now: std::time::Instant) -> (Rect, f32) {
+        let Some(to) = self.to else { return (Rect::default(), 0.0) };
+        let ms = self.since.map_or(f32::INFINITY, |t| now.duration_since(t).as_secs_f32() * 1000.0);
+        match self.from {
+            Some(from) => (glide_rect(from, to, ease_out(ms / GLIDE_MS)), 1.0),
+            None => (to, ease_out(ms / FADE_MS)),
+        }
+    }
+
+    fn moving(&self) -> bool {
+        self.since.is_some_and(|t| t.elapsed().as_secs_f32() * 1000.0 < GLIDE_MS.max(FADE_MS))
+    }
+}
+
+/// CSS's `ease-out` near enough: a cubic that starts fast and settles (0 to 1 over 0 to 1, held past either end).
+pub fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// A rectangle `p` of the way from `a` to `b`.
+pub fn glide_rect(a: Rect, b: Rect, p: f32) -> Rect {
+    let mix = |x: f32, y: f32| x + (y - x) * p;
+    Rect::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w), mix(a.h, b.h))
+}
+
+/// A colour with its alpha multiplied by `a`.
+fn faded(rgba: u32, a: f32) -> u32 {
+    if a >= 1.0 { rgba } else { (rgba & !0xFF) | (((rgba & 0xFF) as f32) * a.max(0.0)).round() as u32 }
 }
 
 /// A row of the tree.
@@ -285,9 +350,15 @@ pub fn inline_text(declarations: &[InlineDeclaration]) -> String {
 const HELPER: &str = r#"(() => {
   if (globalThis.__lilyInspect) return;
   const removed = new Map();
+  // A node by its path (the host's path_of): an element's index among its parent's elements at each step, a text
+  // node's -1 - its index among its parent's text that is not white space alone at the last.
   const find = (path, name) => {
     let n = document;
-    for (const i of path) n = n && n.childNodes[i];
+    for (const i of path) {
+      if (!n) break;
+      const kids = Array.prototype.slice.call(n.childNodes);
+      n = i >= 0 ? kids.filter((c) => c.nodeType === 1)[i] : kids.filter((c) => c.nodeType === 3 && c.data.trim())[-1 - i];
+    }
     if (!n || (name && n.nodeType === 1 && n.localName !== name)) throw new Error('the element is not where the inspector expected it');
     return n;
   };
@@ -331,6 +402,10 @@ const HELPER: &str = r#"(() => {
           return JSON.stringify({ ok: true });
         }
         case 'eval': {
+          // $0 is the element selected in the inspector, as in DevTools.
+          let selected = null;
+          try { if (m.path) selected = find(m.path, m.name); } catch (e) {}
+          Object.defineProperty(globalThis, '$0', { configurable: true, writable: true, value: selected });
           const v = (0, eval)(m.code);
           return JSON.stringify({ ok: true, value: show(v, 0), type: v === null ? 'null' : typeof v });
         }
@@ -342,17 +417,31 @@ const HELPER: &str = r#"(() => {
   }});
 })();"#;
 
-/// An element's path of child indexes from the document.
-fn path_of(dom: &Dom, e: ElementId) -> Option<Vec<usize>> {
+/// A node's path from the document, as the helper's `find` walks it: one step per element, its index among its parent's
+/// elements; a text node's last step is negative, `-1 - k` with `k` its index among its parent's text nodes that are not
+/// white space alone. Elements and such text are the same in the page's scripts' DOM and in the host's, which may differ
+/// on the white space between them (the scripts' keeps the white space after a doctype, the parser drops it).
+fn path_of(dom: &Dom, e: ElementId) -> Option<Vec<i64>> {
     let mut path = Vec::new();
     let mut at = e;
     while at != DOCUMENT {
         let parent = dom[at].parent?;
-        path.push(dom[parent].children.iter().position(|&c| c == at)?);
+        let siblings = &dom[parent].children;
+        let step = if dom[at].is_text() {
+            let texts = siblings.iter().filter(|&&c| dom[c].is_text() && dom[c].text.as_deref().is_some_and(|t| !t.trim().is_empty()));
+            -1 - texts.take_while(|&&c| c != at).count() as i64
+        } else {
+            siblings.iter().filter(|&&c| !dom[c].tag.starts_with('#')).position(|&c| c == at)? as i64
+        };
+        path.push(step);
         at = parent;
     }
     path.reverse();
     Some(path)
+}
+
+fn path_json(path: Vec<i64>) -> Json {
+    Json::Array(path.into_iter().map(|i| Json::Number(i as f64)).collect())
 }
 
 /// A short name for an element: `div#main.card.wide`.
@@ -423,6 +512,30 @@ impl Inspector {
         self.paint_highlight = None;
     }
 
+    /// Pick mode turned on or off by the host (a key over the page, the inspector opened with it): the UI is told
+    /// (`pick`).
+    pub fn set_pick(&mut self, on: bool) {
+        if self.pick == on {
+            return;
+        }
+        self.pick = on;
+        if !on {
+            self.highlight = self.selected;
+            self.quiet = true;
+        }
+        self.event("pick", vec![("on", Json::Bool(on))]);
+    }
+
+    /// Where the host docked the UI (`right`, `bottom`): the UI is told (`docked`).
+    pub fn docked(&mut self, side: &str) {
+        self.event("docked", vec![("side", s(side))]);
+    }
+
+    /// An agent connected to the inspector or left (`agent`): the UI shows it.
+    pub fn agent(&mut self, connected: bool, name: &str) {
+        self.event("agent", vec![("connected", Json::Bool(connected)), ("name", s(name))]);
+    }
+
     /// The changes made so far, oldest first, as the UI lists them.
     pub fn change_labels(&self) -> Vec<String> {
         self.changes.iter().map(|(_, l)| l.clone()).collect()
@@ -467,6 +580,7 @@ impl Inspector {
             "overlay.highlight" => {
                 let node = r.get("node").and_then(Json::str).and_then(NodeRef::parse);
                 self.highlight = node;
+                self.quiet = r.get("quiet").and_then(Json::boolean) == Some(true);
                 if let Some(node) = node
                     && r.get("reveal").and_then(Json::boolean) == Some(true)
                 {
@@ -478,6 +592,7 @@ impl Inspector {
                 self.pick = r.get("on").and_then(Json::boolean).unwrap_or(!self.pick);
                 if !self.pick {
                     self.highlight = self.selected;
+                    self.quiet = true;
                 }
                 Ok(obj(vec![("pick", Json::Bool(self.pick))]))
             }
@@ -485,6 +600,7 @@ impl Inspector {
                 let node = Self::node_arg(r)?;
                 self.selected = Some(node);
                 self.highlight = Some(node);
+                self.quiet = true;
                 Ok(ok())
             }
             "node.describe" => {
@@ -573,6 +689,7 @@ impl Inspector {
             ("kind", s(if dom { "page" } else { "core" })),
             ("features", Json::Array(features.into_iter().map(s).collect())),
             ("changes", Json::Array(self.change_labels().into_iter().map(s).collect())),
+            ("selected", self.selected.map_or(Json::Null, |n| s(n.name()))),
         ])
     }
 
@@ -948,7 +1065,7 @@ impl Inspector {
     // Changes.
 
     /// The page's DOM, for a change: its element's path, its name and its attribute's value.
-    fn element_info(t: &Target, e: ElementId, attr: &str) -> Result<(Vec<usize>, String, Option<String>, String), String> {
+    fn element_info(t: &Target, e: ElementId, attr: &str) -> Result<(Vec<i64>, String, Option<String>, String), String> {
         let dom = dom_of(&t.scripts, &t.live, t.view).ok_or("the page has no DOM: it cannot be changed")?;
         let el = dom.nodes.get(e).ok_or("no such node")?;
         if el.is_text() {
@@ -986,7 +1103,7 @@ impl Inspector {
         if t.scripts.is_some() {
             let message = obj(vec![
                 ("op", s("attr")),
-                ("path", Json::Array(path.into_iter().map(|i| n(i as f64)).collect())),
+                ("path", path_json(path)),
                 ("name", s(tag)),
                 ("attr", s(name)),
                 ("value", value.map_or(Json::Null, s)),
@@ -1104,7 +1221,7 @@ impl Inspector {
         if t.scripts.is_some() {
             let message = obj(vec![
                 ("op", s("remove")),
-                ("path", Json::Array(path.into_iter().map(|i| n(i as f64)).collect())),
+                ("path", path_json(path)),
                 ("name", s(if el.is_text() { String::new() } else { tag })),
                 ("key", s(NodeRef::Element(e).name())),
             ]);
@@ -1361,7 +1478,14 @@ impl Inspector {
         if t.scripts.is_none() {
             return Err("the page runs no scripts".into());
         }
-        let answer = self.call_helper(t, obj(vec![("op", s("eval")), ("code", s(code))]))?;
+        let mut message = vec![("op", s("eval")), ("code", s(code))];
+        if let Some(NodeRef::Element(e)) = self.selected
+            && let Ok((path, tag, _, _)) = Self::element_info(t, e, "")
+        {
+            message.push(("path", path_json(path)));
+            message.push(("name", s(tag)));
+        }
+        let answer = self.call_helper(t, obj(message))?;
         Ok(obj(vec![("value", answer.get("value").cloned().unwrap_or(Json::Null)), ("type", answer.get("type").cloned().unwrap_or(Json::Null))]))
     }
 
@@ -1446,6 +1570,7 @@ impl Inspector {
             return false;
         }
         let node = view.node_at(x, y).and_then(|p| self.node_for(view, p));
+        self.quiet = false;
         if node != self.highlight {
             self.highlight = node;
             if let Some(node) = node {
@@ -1454,6 +1579,7 @@ impl Inspector {
         }
         if press {
             self.pick = false;
+            self.quiet = true;
             if let Some(node) = node {
                 self.selected = Some(node);
                 self.event("picked", vec![("node", s(node.name())), ("x", n(x as f64)), ("y", n(y as f64))]);
@@ -1471,25 +1597,36 @@ impl Inspector {
             list.rect(r, 0x00A2_FF33, 0.0, None);
             list.ring(r, 0x00A2_FFFF, 1.0, 0.0);
         }
-        let Some(node) = self.highlight else { return };
-        let Some(p) = self.page_node(view, node) else { return };
-        let Some((r, b)) = Self::drawn_box(view, p) else { return };
+        let Some((node, p, target, b)) = self.highlight.and_then(|node| {
+            let p = self.page_node(view, node)?;
+            let (r, b) = Self::drawn_box(view, p)?;
+            Some((node, p, r, b))
+        }) else {
+            self.glide = Glide::default();
+            return;
+        };
+        let (r, alpha) = self.glide.at(target, std::time::Instant::now(), self.motion);
+        if self.quiet && !self.pick {
+            draw_selection(list, r, alpha);
+            return;
+        }
         let side = |v: [f64; 4]| v.map(|x| x as f32);
         let (m, bd, pd) = (side(b.margin), side(b.border), side(b.padding));
         let margin = Rect::new(r.x - m[0], r.y - m[1], r.w + m[0] + m[2], r.h + m[1] + m[3]);
         let padding = Rect::new(r.x + bd[0], r.y + bd[1], (r.w - bd[0] - bd[2]).max(0.0), (r.h - bd[1] - bd[3]).max(0.0));
         let content = Rect::new(padding.x + pd[0], padding.y + pd[1], (padding.w - pd[0] - pd[2]).max(0.0), (padding.h - pd[1] - pd[3]).max(0.0));
         // DevTools' colours: margin orange, border yellow, padding green, content blue.
-        band(list, margin, r, 0xF6B2_6BA8);
-        band(list, r, padding, 0xFFE5_99A8);
-        band(list, padding, content, 0x93C4_7D8C);
-        list.rect(content, 0x6FA8_DCA8, 0.0, None);
+        band(list, margin, r, faded(0xF6B2_6BA8, alpha));
+        band(list, r, padding, faded(0xFFE5_99A8, alpha));
+        band(list, padding, content, faded(0x93C4_7D8C, alpha));
+        list.rect(content, faded(0x6FA8_DCA8, alpha), 0.0, None);
+        list.ring(r, faded(ACCENT, alpha), 1.0, 0.0);
         // A flex or grid container's items, outlined.
         let display = view.page.nodes[p].style.display();
         if matches!(display, crate::style::DISPLAY_FLEX | crate::style::DISPLAY_INLINE_FLEX | crate::style::DISPLAY_GRID | crate::style::DISPLAY_INLINE_GRID) {
             for c in view.page.nodes[p].children.clone().into_iter().take(256) {
                 if let Some((cr, _)) = Self::drawn_box(view, c) {
-                    list.ring(cr, 0xA020_F0C0, 1.0, 0.0);
+                    list.ring(cr, faded(0xA020_F0C0, alpha), 1.0, 0.0);
                 }
             }
         }
@@ -1498,8 +1635,28 @@ impl Inspector {
             (NodeRef::Element(e), Some(d)) if e < d.nodes.len() => label_of(d, e),
             _ => view.page.nodes[p].tag.clone().unwrap_or_else(|| "box".into()),
         };
-        let size = format!("{} × {}", fmt_px(r.w), fmt_px(r.h));
-        draw_tag(host, list, view.bounds, r, &name, &size);
+        let size = format!("{} × {}", fmt_px(target.w), fmt_px(target.h));
+        draw_tag(host, list, view.bounds, r, &name, &size, alpha);
+    }
+
+    /// Whether the overlay is still moving (its host draws another frame).
+    pub fn overlay_moving(&self) -> bool {
+        self.motion && self.highlight.is_some() && self.glide.moving()
+    }
+}
+
+/// The overlay's accent: the outline of the box it shows, the selection's.
+const ACCENT: u32 = 0x4C8D_FFFF;
+
+/// The selection at rest: an outline, a faint tint, and a handle at each corner, so the element stays readable.
+fn draw_selection(list: &mut DrawList, r: Rect, alpha: f32) {
+    list.rect(r, faded(0x4C8D_FF14, alpha), 0.0, None);
+    list.ring(r, faded(ACCENT, alpha), 1.5, 0.0);
+    let k = 5.0;
+    for (x, y) in [(r.x, r.y), (r.right(), r.y), (r.x, r.bottom()), (r.right(), r.bottom())] {
+        let h = Rect::new(x - k / 2.0, y - k / 2.0, k, k);
+        list.rect(h, faded(0xFFFF_FFFF, alpha), 1.0, None);
+        list.ring(h, faded(ACCENT, alpha), 1.0, 1.0);
     }
 }
 
@@ -1556,26 +1713,60 @@ fn tag_text(host: &mut dyn Host, list: Option<&mut DrawList>, text: &str, x: f32
     pen - x
 }
 
-/// The tag over (or under) the highlighted box: a dark pill with its name in the accent's colour and its size.
-fn draw_tag(host: &mut dyn Host, list: &mut DrawList, bounds: Rect, r: Rect, name: &str, size: &str) {
+/// The parts of a node's label with their colours, as DevTools colours them: the tag, `#id`, `.class`.
+fn label_parts(name: &str) -> Vec<(String, u32)> {
+    let mut parts: Vec<(String, u32)> = Vec::new();
+    for c in name.chars() {
+        let colour = match c {
+            '#' if !parts.is_empty() => Some(0xFFB8_6BFF),
+            '.' if !parts.is_empty() => Some(0x7DD3_FCFF),
+            _ => None,
+        };
+        match (colour, parts.last_mut()) {
+            (None, Some(last)) => last.0.push(c),
+            (Some(colour), _) => parts.push((c.to_string(), colour)),
+            (None, None) => parts.push((c.to_string(), 0xC4A7_FFFF)),
+        }
+    }
+    parts
+}
+
+/// The tag over (or under) the highlighted box: a dark pill with the node's label (its tag, id and classes in their
+/// colours) and its size.
+fn draw_tag(host: &mut dyn Host, list: &mut DrawList, bounds: Rect, r: Rect, name: &str, size: &str, alpha: f32) {
     let name = preview(name, 60);
-    let gap = 8.0;
-    let (w1, w2) = (tag_text(host, None, &name, 0.0, 0.0, 0), tag_text(host, None, size, 0.0, 0.0, 0));
-    let (pad, h) = (8.0, 24.0);
+    let parts = label_parts(&name);
+    let gap = 10.0;
+    let w1 = tag_text(host, None, &name, 0.0, 0.0, 0);
+    let w2 = tag_text(host, None, size, 0.0, 0.0, 0);
+    let (pad, h) = (9.0, 24.0);
     let w = pad + w1 + gap + w2 + pad;
     let mut x = r.x.max(bounds.x + 4.0);
     if x + w > bounds.right() - 4.0 {
         x = (bounds.right() - 4.0 - w).max(bounds.x + 4.0);
     }
-    let above = r.y - h - 6.0;
-    let y = if above >= bounds.y + 2.0 { above } else if r.bottom() + 6.0 + h <= bounds.bottom() { r.bottom() + 6.0 } else { bounds.y + 4.0 };
+    let above = r.y - h - 7.0;
+    let y = if above >= bounds.y + 2.0 {
+        above
+    } else if r.bottom() + 7.0 + h <= bounds.bottom() {
+        r.bottom() + 7.0
+    } else {
+        bounds.y + 4.0
+    };
     let pill = Rect::new(x, y, w, h);
-    list.rect(Rect::new(pill.x, pill.y + 1.0, pill.w, pill.h), 0x0000_0040, 6.0, None);
-    list.rect(pill, 0x1C1F_26F2, 6.0, None);
-    list.ring(pill, 0xFFFF_FF1F, 1.0, 6.0);
+    // Its shadow, softer away from it.
+    list.rect(Rect::new(pill.x - 1.0, pill.y + 1.0, pill.w + 2.0, pill.h + 3.0), faded(0x0000_0024, alpha), 8.0, None);
+    list.rect(Rect::new(pill.x, pill.y + 1.0, pill.w, pill.h + 1.0), faded(0x0000_0040, alpha), 7.0, None);
+    list.rect(pill, faded(0x1618_1DF5, alpha), 7.0, None);
+    list.ring(pill, faded(0xFFFF_FF1C, alpha), 1.0, 7.0);
     let baseline = (pill.y + h / 2.0 + TAG_SIZE * 0.35).round();
-    tag_text(host, Some(list), &name, pill.x + pad, baseline, 0x8AB4_F8FF);
-    tag_text(host, Some(list), size, pill.x + pad + w1 + gap, baseline, 0xC9CD_D4FF);
+    let mut pen = pill.x + pad;
+    for (text, colour) in &parts {
+        pen += tag_text(host, Some(list), text, pen, baseline, faded(*colour, alpha));
+    }
+    // A thin rule between the label and the size.
+    list.rect(Rect::new((pill.x + pad + w1 + gap / 2.0).round(), pill.y + 6.0, 1.0, h - 12.0), faded(0xFFFF_FF1F, alpha), 0.0, None);
+    tag_text(host, Some(list), size, pill.x + pad + w1 + gap, baseline, faded(0xA7AE_BBFF, alpha));
 }
 
 /// The draw items of `list` over a point, the topmost first: (index, where it lands on screen, how many layers it is

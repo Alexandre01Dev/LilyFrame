@@ -196,6 +196,11 @@ fn search() -> Option<std::path::PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
+/// Whether the bridge can be found and loaded (loading it if it is not yet).
+pub fn available() -> bool {
+    api().is_some()
+}
+
 fn api() -> Option<&'static Api> {
     *API.get_or_init(|| {
         let path = find()?;

@@ -139,6 +139,7 @@
         const kids = await loadChildren(id);
         for (const k of kids) {
           const c = state.nodes.get(k);
+          if (c.row.tag === 'body') state.bodyId = k;
           if (c.row.tag === 'body' && c.row.children > 0) {
             state.expanded.add(k);
             await loadChildren(k);
@@ -165,6 +166,8 @@
   function attrsMarkup(attrs) {
     let s = '';
     for (const [k, v] of attrs || []) {
+      // (What the host marks the document with for its own styles: not the page's, left out of the tree.)
+      if (k.startsWith('data-lily-')) continue;
       s += ` <span class="an">${esc(k)}</span>`;
       if (v !== '') s += `<span class="punct">="</span><span class="av">${esc(v)}</span><span class="punct">"</span>`;
     }
@@ -371,7 +374,7 @@
       if (f && !decls.length) continue;
       const where = ua ? 'browser defaults' : rule.origin === 'inline' ? '' : rule.sheet;
       html += `<div class="rule${ua ? ' ua' : ''}" data-rule="${esc(rule.rule)}">`;
-      html += `<div class="rule-head"><span class="selector">${esc(rule.selectors)}</span><span class="punct">{</span><span class="where" title="${esc(rule.sheet)}">${esc(where)}</span></div>`;
+      html += `<div class="rule-head"><span class="selector">${esc(rule.selectors)} <span class="punct">{</span></span><span class="where" title="${esc(rule.sheet)}">${esc(where)}</span></div>`;
       for (const c of rule.conditions || []) html += `<div class="cond">${esc(c)}</div>`;
       html += '<div class="decls">';
       for (const x of decls) {
@@ -653,6 +656,14 @@
     if (m.x !== undefined) await paintAt(m.x, m.y);
   });
 
+  // Pick mode turned on or off by the host (Cmd+Shift+C or Escape over the page).
+  on('pick', (m) => {
+    picking = !!m.on;
+    $('#pick').classList.toggle('on', picking);
+    const pp = $('#paint-pick');
+    if (pp) pp.classList.toggle('on', picking);
+  });
+
   on('changed', () => refreshSoon());
   on('agent', (m) => $('#agent').classList.toggle('on', !!m.connected));
   on('docked', (m) => { state.dock = m.side; dockIcon(); $('.tree-pane').style.flex = ''; });
@@ -680,13 +691,13 @@
     const id = row ? row.dataset.node : state.selected;
     if (id !== hovered) {
       hovered = id;
-      rpc('overlay.highlight', { node: id }).catch(() => {});
+      rpc('overlay.highlight', { node: id, quiet: !row }).catch(() => {});
     }
   });
 
   tree.addEventListener('mouseleave', () => {
     hovered = null;
-    rpc('overlay.highlight', { node: state.selected }).catch(() => {});
+    rpc('overlay.highlight', { node: state.selected, quiet: true }).catch(() => {});
   });
 
   tree.addEventListener('keydown', (e) => {
@@ -727,6 +738,10 @@
   $('#crumbs').addEventListener('mousemove', (e) => {
     const b = e.target.closest('button');
     if (b) rpc('overlay.highlight', { node: b.dataset.node }).catch(() => {});
+  });
+
+  $('#crumbs').addEventListener('mouseleave', () => {
+    rpc('overlay.highlight', { node: state.selected, quiet: true }).catch(() => {});
   });
 
   $('#tabs').addEventListener('click', (e) => {
@@ -916,6 +931,9 @@
     if (!has('console')) $('#views button[data-view="console"]').style.display = 'none';
     try { await loadRoot(); } catch (e) { fail(e); }
     renderTree();
+    // The body selected, as a browser's inspector opens on it (unless the host selected something already).
+    const chosen = hello.selected || state.bodyId;
+    if (chosen) await select(chosen, { reveal: true });
     renderSide();
     changed();
     readStats();

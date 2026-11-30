@@ -1,0 +1,53 @@
+# Inspector: a page to inspect
+
+A small dashboard, "Pond analytics", to try the inspector on (see [docs/inspector.md](../../docs/inspector.md)). It has
+cards, a list, CSS variables and a script: the Refresh button adds a visitor and writes to the console. `static/` is
+the same page without its script, which shows the inspector on a page that runs no scripts: then the page is compiled
+again after each change, and the console is not offered.
+
+## Run
+
+Build FrogLight once (`cd native/froglight && cargo build --release`), then, from the repository's root:
+
+```bash
+native/froglight/target/release/froglight --site examples/Inspector/site --size 1280x760 --inspect
+```
+
+The inspector opens docked at the right. It needs the JS bridge, as the page's scripts do (`FROG_JSBRIDGE`, or the
+bridge found beside FrogLight): its interface is a LilyFrame page of its own.
+
+| Keys | What they do |
+| --- | --- |
+| F12, Cmd+Alt+I (Ctrl+Shift+I off macOS) | open or close the inspector |
+| Cmd+Shift+C (Ctrl+Shift+C) | pick an element on the page (opens the inspector if it is closed) |
+| Escape | leave pick mode |
+| Cmd+Z in the inspector | undo the last change |
+
+Things to try:
+
+- **Pick**: Cmd+Shift+C, move over the cards (each box is outlined with its margin, border, padding and content as
+  DevTools colours them, with a tag naming it), click one: it is selected in the tree, its rules shown.
+- **Styles**: hover a declaration and untick it (it is struck out, the page changes at once), click a value to edit
+  it, add a class with "+ class", untick a class.
+- **Tree**: hover a row to outline its element; the eye and bin buttons on a row (H, Delete) hide or remove it; the Changes view
+  lists everything changed, and Undo takes it back.
+- **Console**: `$0` is the selected element, as in DevTools (`$0.textContent`, `$0.style.color = 'red'`).
+- **Paint**: what was drawn under a point, each draw item with the element that drew it.
+- **Dock**: the dock button moves the inspector to the bottom (`LILY_INSPECT_DOCK=bottom` starts it there); drag its
+  edge to resize it.
+
+The inspector without scripts:
+
+```bash
+native/froglight/target/release/froglight --site examples/Inspector/static --size 1280x760 --inspect
+```
+
+## Plugins
+
+`LILY_INSPECTOR_PLUGINS` names folders of plugin panels (`:`-separated, `;` on Windows); each `.js` file in them adds
+a tab to the side pane through `inspector.addPanel`. The built-in Contrast tab is one
+(`native/lilyframe-host/inspector/plugins/contrast.js`), a model to copy.
+
+## Without motion
+
+The overlay glides from one element to the next and fades in. `LILY_INSPECT_MOTION=0` draws it in place at once.

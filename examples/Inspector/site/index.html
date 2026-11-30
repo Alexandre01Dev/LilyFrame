@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inspector demo</title>
+<style>
+:root { --accent: #3d7bfd; --ink: #1d2330; --soft: #6b7385; --card: #ffffff; --page: #eef1f6; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--page); }
+header { display: flex; align-items: center; gap: 12px; padding: 14px 22px; background: var(--card); border-bottom: 1px solid #dde2ea; }
+header h1 { margin: 0; font-size: 17px; font-weight: 650; }
+header .grow { flex: 1; }
+.button { padding: 7px 14px; border-radius: 8px; border: 1px solid #cdd4df; background: #fff; color: var(--ink); font: inherit; }
+.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+main { padding: 22px; }
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.card { background: var(--card); border-radius: 12px; padding: 16px 18px; border: 1px solid #e1e5ec; }
+.card h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--soft); text-transform: uppercase; letter-spacing: .04em; }
+.card .value { font-size: 28px; font-weight: 700; }
+.card .trend { color: #1a9b5b; font-size: 12px; }
+.card .trend.down { color: #d64545; }
+.faint { color: #b9c0cc; }
+.list { margin-top: 16px; background: var(--card); border-radius: 12px; border: 1px solid #e1e5ec; }
+.row { display: flex; align-items: center; gap: 10px; padding: 10px 18px; border-top: 1px solid #eef0f4; }
+.row:first-child { border-top: none; }
+.dot { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); }
+.row .when { margin-left: auto; color: var(--soft); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pond analytics</h1>
+  <span class="grow"></span>
+  <button class="button">Export</button>
+  <button id="refresh" class="button primary">Refresh</button>
+</header>
+<main>
+  <section class="cards">
+    <div class="card"><h2>Visitors</h2><div class="value" id="visitors">12,480</div><div class="trend">+8.2% this week</div></div>
+    <div class="card"><h2>Sign-ups</h2><div class="value">342</div><div class="trend down">−1.4% this week</div></div>
+    <div class="card"><h2>Lily pads</h2><div class="value">27</div><div class="trend faint">No change</div></div>
+  </section>
+  <section class="list">
+    <div class="row"><span class="dot"></span>Frog #12 jumped to pad 4<span class="when">2 min ago</span></div>
+    <div class="row"><span class="dot"></span>New lily pad grown near the reeds<span class="when">18 min ago</span></div>
+    <div class="row"><span class="dot"></span>Dragonfly count updated<span class="when">1 h ago</span></div>
+  </section>
+</main>
+<script>
+let visitors = 12480;
+document.getElementById('refresh').addEventListener('click', () => {
+  visitors += Math.round(Math.random() * 40);
+  document.getElementById('visitors').textContent = visitors.toLocaleString('en-US');
+  console.log('refreshed: ' + visitors);
+});
+</script>
+</body>
+</html>

@@ -463,3 +463,82 @@ fn each_panel_runs_apart_and_one_that_throws_is_reported() {
     assert!(script.contains(&json::quote("it's.js")));
     assert!(script.find("throw new Error").unwrap() < script.find("ok();").unwrap());
 }
+
+#[test]
+fn the_selection_at_rest_is_outlined_not_covered() {
+    let mut o = open("quiet");
+    let card = o.id("card");
+    o.result(&format!(r#"{{"id":1,"op":"node.select","node":"{card}"}}"#));
+    let dom = o.opened.live.as_ref().unwrap().dom().clone();
+    let before = o.list.items.len();
+    o.inspector.draw_overlay(&mut o.opened.view, &mut FakeHost, &mut o.list, Some(&dom));
+    let drawn = &o.list.items[before..];
+    let border_box = Rect::new(10.0, 10.0, 214.0, 114.0);
+    assert!(!drawn.iter().any(|i| i.rgba == 0x6FA8_DCA8), "its content is not covered: {drawn:?}");
+    assert!(drawn.iter().any(|i| i.rgba == ACCENT && i.rect == border_box), "it is outlined: {drawn:?}");
+    assert_eq!(drawn.iter().filter(|i| i.rgba == 0xFFFF_FFFF && i.rect.w == 5.0).count(), 4, "a handle at each corner");
+    // Hovered in the tree, its boxes are drawn again.
+    o.result(&format!(r#"{{"id":2,"op":"overlay.highlight","node":"{card}"}}"#));
+    let before = o.list.items.len();
+    o.inspector.draw_overlay(&mut o.opened.view, &mut FakeHost, &mut o.list, Some(&dom));
+    assert!(o.list.items[before..].iter().any(|i| i.rgba == 0x6FA8_DCA8));
+    // Left, the selection is quiet again.
+    o.result(&format!(r#"{{"id":3,"op":"overlay.highlight","node":"{card}","quiet":true}}"#));
+    let before = o.list.items.len();
+    o.inspector.draw_overlay(&mut o.opened.view, &mut FakeHost, &mut o.list, Some(&dom));
+    assert!(!o.list.items[before..].iter().any(|i| i.rgba == 0x6FA8_DCA8));
+}
+
+#[test]
+fn the_overlay_glides_to_the_next_node_and_fades_in() {
+    use std::time::{Duration, Instant};
+    assert_eq!(ease_out(0.0), 0.0);
+    assert_eq!(ease_out(1.0), 1.0);
+    assert_eq!(ease_out(2.0), 1.0);
+    assert!(ease_out(0.5) > 0.5, "it starts fast");
+    let ms = |n: u64| Duration::from_millis(n);
+    let (a, b) = (Rect::new(0.0, 0.0, 100.0, 100.0), Rect::new(100.0, 50.0, 200.0, 100.0));
+    let t0 = Instant::now();
+    let mut g = Glide::default();
+    assert_eq!(g.at(a, t0, true), (a, 0.0), "it appears where its node is, and fades in");
+    assert_eq!(g.at(a, t0 + ms(400), true), (a, 1.0));
+    assert_eq!(g.at(b, t0 + ms(400), true), (a, 1.0), "to the next node, it leaves from where it was");
+    let (half, _) = g.at(b, t0 + ms(470), true);
+    let want = glide_rect(a, b, ease_out(0.5));
+    assert!((half.x - want.x).abs() < 0.5 && (half.w - want.w).abs() < 0.5, "{half:?} {want:?}");
+    assert!(half.x > 50.0 && half.x < 100.0);
+    // Sent elsewhere on its way, it leaves from where it is.
+    let c = Rect::new(0.0, 300.0, 10.0, 10.0);
+    let (from, _) = g.at(c, t0 + ms(470), true);
+    assert!((from.x - half.x).abs() < 0.5 && (from.y - half.y).abs() < 0.5);
+    assert_eq!(g.at(c, t0 + ms(1000), true), (c, 1.0));
+    // Without motion, at once.
+    let mut g = Glide::default();
+    assert_eq!(g.at(b, t0, false), (b, 1.0));
+    assert_eq!(g.at(a, t0, false), (a, 1.0));
+}
+
+#[test]
+fn a_label_is_coloured_by_its_parts() {
+    let parts = label_parts("div#visitors.value.big");
+    let texts: Vec<&str> = parts.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(texts, ["div", "#visitors", ".value", ".big"]);
+    assert_eq!(parts[0].1, 0xC4A7_FFFF);
+    assert_eq!(parts[1].1, 0xFFB8_6BFF);
+    assert_eq!(parts[2].1, parts[3].1);
+    assert_eq!(label_parts("#text").len(), 1, "a text node's label is one part");
+}
+
+#[test]
+fn a_path_counts_elements_and_text_so_white_space_cannot_shift_it() {
+    // The scripts' DOM keeps white space the parser drops (after a doctype): a path counts only elements, and text that
+    // is not white space alone.
+    let dom = lilyframe_compiler::html::parse("<!doctype html>\n<html><head></head><body>\n <p>a</p> said <b>x</b></body></html>", false);
+    let find = |tag: &str| dom.nodes.iter().position(|e| e.tag == tag).unwrap();
+    assert_eq!(path_of(&dom, find("b")), Some(vec![0, 1, 1]));
+    assert_eq!(path_of(&dom, find("p")), Some(vec![0, 1, 0]));
+    let said = dom.nodes.iter().position(|e| e.is_text() && e.text.as_deref() == Some(" said ")).unwrap();
+    assert_eq!(path_of(&dom, said), Some(vec![0, 1, -1]), "the first text of body that is not white space alone");
+    let a = dom.nodes.iter().position(|e| e.is_text() && e.text.as_deref() == Some("a")).unwrap();
+    assert_eq!(path_of(&dom, a), Some(vec![0, 1, 0, -1]));
+}
