@@ -412,3 +412,16 @@ reads and changes the module's bytes first):
   its imports; the bridge's natives are reachable from `src/wasm.js` alone. A module's validation is not interrupted
   (at most a few hundred ms for the largest module allowed).
 - `LFJS_TRACE_WASM=1` prints each compilation and instantiation with its time and its exported memories.
+
+## Node programs
+
+Under V8 (unix), the bridge also runs programs written for Node on isolates of its own, each on a thread of its own,
+in the host's process: `lfjs_node_start(options, length, on_exit, user)` / `lfjs_node_stop(id)` (`src/node/`). Node's
+API is JavaScript over the host's system calls, sockets and processes; native addons load through the part of N-API
+in `src/node/napi.rs`. VsCompiled's extension host runs on it (`VSCOMPILED_EXTHOST=inproc`), lent to its plugin by
+LilyFrame's host (`lf_plugin_node`). What it has of Node, what it lacks, and what it saves: docs/node-isolate.md.
+
+```sh
+cargo build --release --features v8 --example node   # the runner: target/release/examples/node <script> [args...]
+bash tests/node/run.sh                                # every case of tests/node/cases, in node and in the runtime, compared
+```
