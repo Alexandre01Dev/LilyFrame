@@ -151,8 +151,10 @@
         }
         this._loopRef(false);
         if (this._idle !== null) { this._idle.close(); this._idle = null; }
-        for (const w of this._written.splice(0)) w(err || uvError(info.errno.EPIPE, 'write'));
+        // The destroy's error first: a write's that failed before it would be the one emitted (readable-stream marks
+        // it emitted), and the destroy's lost.
         cb(err);
+        for (const w of this._written.splice(0)) w(err || uvError(info.errno.EPIPE, 'write'));
         process.nextTick(() => this.emit('close', !!err || this._hadError));
       }
       get bytesWritten() { return this._bytesWritten; }

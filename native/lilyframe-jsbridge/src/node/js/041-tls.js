@@ -570,6 +570,7 @@
     // ---- TLSSocket ----
 
     const kConnectOptions = Symbol('connect-options');
+    const kEngineError = Symbol('engine-error');
     const kTransport = Symbol('transport');
     const disconnected = () => {
       const e = connReset('Client network socket disconnected before secure TLS connection was established');
@@ -581,6 +582,7 @@
       e.code = 'EPROTO';
       if (native && native.osstatus !== undefined) e.osstatus = native.osstatus;
       e.library = 'SecureTransport';
+      e[kEngineError] = true;
       return e;
     }
 
@@ -725,6 +727,7 @@
         if (this._isServer && /^(GET |POST |HEAD |PUT )/.test(text)) { code = 'ERR_SSL_HTTP_REQUEST'; reason = 'http request'; n = '0A00009C'; }
         else if (this._isServer && text.startsWith('CONNE')) { code = 'ERR_SSL_HTTPS_PROXY_REQUEST'; reason = 'https proxy request'; n = '0A00009B'; }
         const e = new Error(`error:${n}:SSL routines:tls_validate_record_header:${reason}`);
+        e[kEngineError] = true;
         e.library = 'SSL routines';
         e.reason = reason;
         e.code = code;
@@ -783,6 +786,14 @@
             server.emit('tlsClientError', err, this);
           }
           this.destroy();
+        } else if (err[kEngineError] && this._pendingWrites.length) {
+          // A write waiting for the handshake gets the engine's error as Node's TLSWrap gives it to its write
+          // request: libuv's EPROTO, of a write (an https request's head always waits so).
+          const w = new Error(`write EPROTO ${err.message}`);
+          w.errno = -info.errno.EPROTO;
+          w.code = 'EPROTO';
+          w.syscall = 'write';
+          this.destroy(w);
         } else {
           this.destroy(err);
         }
@@ -851,9 +862,10 @@
         t.removeListener('error', this._onTError);
         t.on('error', () => {});
         if (!t.destroyed) t.destroy();
+        // The destroy's error first, as net.Socket's: a waiting write failed before it would be the one emitted.
+        cb(err);
         for (const [, w] of this._pendingWrites.splice(0)) w(err || uvError(info.errno.EPIPE, 'write'));
         if (this._pendingFinal) { const f = this._pendingFinal; this._pendingFinal = null; f(err); }
-        cb(err);
         process.nextTick(() => this.emit('close', !!err || this._hadError));
       }
 
