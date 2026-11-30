@@ -38,8 +38,8 @@ fn libraries() -> (PathBuf, Option<PathBuf>) {
     (host, newest("lilyframe_ui"))
 }
 
-/// The embedder, compiled warnings as errors; None without a C compiler.
-fn compile(out: &Path) -> Option<()> {
+/// A C source of this crate compiled, warnings as errors, with `extra` (libraries); None without a C compiler.
+fn compile(source: &str, out: &Path, extra: &[String]) -> Option<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let mut command = Command::new(&compiler);
@@ -48,17 +48,15 @@ fn compile(out: &Path) -> Option<()> {
         .arg(root.join("include"))
         .arg("-I")
         .arg(root.join("../lilyframe-ui/include"))
-        .arg(root.join("tests/c/inspect_embedder.c"))
+        .arg(root.join(source))
         .arg("-o")
-        .arg(out);
-    if cfg!(target_os = "linux") {
-        command.arg("-ldl");
-    }
+        .arg(out)
+        .args(extra);
     let Ok(status) = command.status() else {
         eprintln!("no C compiler ({compiler}): skipped");
         return None;
     };
-    assert!(status.success(), "tests/c/inspect_embedder.c did not compile against the headers");
+    assert!(status.success(), "{source} did not compile against the headers");
     Some(())
 }
 
@@ -197,7 +195,8 @@ fn first_child(answer: &Json) -> Option<String> {
 #[test]
 fn a_c_embedder_is_inspected_end_to_end() {
     let exe = std::env::temp_dir().join(format!("lfh-inspect-embedder-{}", std::process::id()));
-    if compile(&exe).is_none() {
+    let dl = if cfg!(target_os = "linux") { vec!["-ldl".to_string()] } else { Vec::new() };
+    if compile("tests/c/inspect_embedder.c", &exe, &dl).is_none() {
         return;
     }
     let (host, core) = libraries();
@@ -206,5 +205,29 @@ fn a_c_embedder_is_inspected_end_to_end() {
         Some(core) => run(&exe, &host, Some(&core), "reader"),
         None => eprintln!("no liblilyframe_ui beside the tests: the reader table's run skipped"),
     }
+    std::fs::remove_file(exe).ok();
+}
+
+/// `examples/inspect_embed.c`, the embedder the docs show, linked against the library as they say: it starts, prints
+/// its addresses, runs a few frames and stops (its agent.json in a folder of the test's, not the user's).
+#[test]
+fn the_example_embedder_builds_links_and_runs() {
+    let exe = std::env::temp_dir().join(format!("lfh-inspect-example-{}", std::process::id()));
+    let (host, _) = libraries();
+    let dir = host.parent().unwrap().to_string_lossy().into_owned();
+    let link = ["-L".to_string(), dir.clone(), "-llilyframe_host".to_string(), format!("-Wl,-rpath,{dir}")];
+    if compile("examples/inspect_embed.c", &exe, &link).is_none() {
+        return;
+    }
+    let cache = std::env::temp_dir().join(format!("lfh-inspect-example-cache-{}", std::process::id()));
+    let out = Command::new(&exe).args(["--frames", "5"]).env("LILYFRAME_CACHE", &cache).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.lines().any(|l| l.starts_with("url ws://127.0.0.1:")), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("window ws://") && l.ends_with("&name=window")), "{text}");
+    let info = cache.join("inspector").join("agent.json");
+    assert!(text.contains(&format!("agent.json {}", info.display())), "{text}");
+    assert!(!info.exists(), "agent.json goes with the endpoint");
+    let _ = std::fs::remove_dir_all(&cache);
     std::fs::remove_file(exe).ok();
 }
