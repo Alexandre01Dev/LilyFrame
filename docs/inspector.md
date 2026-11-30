@@ -42,6 +42,10 @@ This note is the design. [froglight.md](froglight.md#the-inspector) says how to 
     network or the plugins. The inspected page sees nothing of it, and no page can drive the inspector.
   - *Over a WebSocket* (FrogUI and the Studio, or any host in another process). The host serves
     `ws://127.0.0.1:<port>/inspector`. `froglight --inspect-remote ws://…` opens the same UI alone, connected to it.
+  - *From an application that draws a lilyframe-ui document itself* (FrogEngine's C# host, any C, C++ or Rust
+    embedder). `lilyframe_host`'s C ABI serves the protocol for the document on the same kind of endpoint, and the UI
+    runs in another FrogLight, `froglight --inspector-window`, connected back to it. See
+    [Embedding a document](#embedding-a-document).
 
 ## Protocol
 
@@ -288,6 +292,67 @@ The protocol is the extension surface. Anything that speaks it can inspect and c
   stand-in endpoint over a socket (fragments, pings, a restart with another token), seeded random input for its
   decoders, and, with `FROGLIGHT` naming a FrogLight binary, a session against FrogLight itself.
 
+## Embedding a document
+
+An application that builds a lilyframe-ui retained document (`lf_ui_document`) and draws its paint list itself gets
+the inspector FrogLight's pages get: the tree, Computed and Layout, the paint attribution, pick mode, the agents and
+the MCP bridge. Part 4 of `native/lilyframe-host/include/lilyframe_host.h` (`lfh_inspect_*`) is the whole API, and the
+header documents each field. `native/lilyframe-host/examples/inspect_embed.c` is the smallest embedder that uses it.
+
+```c
+lfh_inspect_options options = { .size = sizeof options, .host = "My app", .title = "Settings" };
+lfh_inspector *inspector;
+lfh_inspect_start(LFH_ABI_VERSION, &options, &inspector);      /* once: the endpoint, agent.json */
+/* each frame, after the document was drawn at (x, y), zoom units of the host per unit of the document: */
+lfh_inspect_overlay overlay = { .size = sizeof overlay, .x = x, .y = y, .width = w, .height = h,
+                                .zoom = zoom, .scale = pixels_per_unit, .frame_ms = last_frame_ms };
+lfh_inspect_frame(inspector, host, document, &overlay);        /* requests answered, events sent */
+/* draw overlay.items over the document (lfh_draw_item, as a view's frame gives them) */
+/* while overlay.flags & LFH_INSPECT_PICKING, each pointer event first: */
+lfh_inspect_pointer(inspector, document, px, py, pressed, &taken); /* taken: the application ignores it */
+lfh_inspect_stop(inspector);
+```
+
+- **Nothing to hand over but the document.** The inspector reads the tree, the boxes, the styles and the paint list
+  from the document itself, through the core (`lf_ui_document_read_tree`, `_read_boxes`, `_read_styles`,
+  `_hit_test`, `_read_paint`), and maps them to where the application drew it. It does not need the application's
+  draw list. `paint.at` names the node that painted each command of the document's own paint list.
+- **Agents are answered with the window closed**, at each `lfh_inspect_frame`, as FrogLight's are. What an agent
+  shows the user (a highlight, pick mode) is drawn in the overlay even then. `overlay.agents` counts them.
+- **The window** is another FrogLight, `froglight --inspector-window`, started with the endpoint's window address in
+  `LILY_INSPECTOR_REMOTE`. It opens with `LFH_INSPECT_OPEN_WINDOW`, `lfh_inspect_open_window`, or an `open` request
+  from an agent, and closes with `lfh_inspect_close_window` or by its user (agents stay connected). FrogLight comes
+  from `options.froglight`, else `LILY_FROGLIGHT`, else the `PATH`. To start it by hand, give it
+  `lfh_inspect_window_url`:
+  `LILY_INSPECTOR_REMOTE='ws://127.0.0.1:<port>/inspector?token=…&name=window' froglight --inspector-window`.
+  The overlay's flags say whether it is connected (`LFH_INSPECT_WINDOW`), starting, or could not be started.
+- **Read-only.** The UI's header says "document · read-only". The Styles pane says the document keeps no style
+  sheets. Edits, `undo`, `console.eval` and device mode are refused with a reason. The window cannot dock into the
+  application, since it is another process.
+- **Which core reads the document.** The document must be read by the copy of the core that made it.
+  `liblilyframe_host` carries the core's `lf_ui_*` exports, and an application that makes its documents with them
+  passes `reader` NULL. An application that loads a `liblilyframe_ui` of its own (FrogEngine's C# host does) passes
+  that library's six functions in an `lfh_document_reader`. Their document ABI must be this library's
+  (`LFH_ABI_MISMATCH` otherwise).
+- **`agent.json`.** By default it is written in the user's inspector folder, where FrogLight writes its own and the
+  MCP bridge looks first. The last process started wins, and the file goes when its endpoint goes. `info_folder`
+  puts it elsewhere and `LFH_INSPECT_NO_INFO` writes none; an agent then takes the address
+  (`inspector-mcp.py --url`, printed by `lfh_inspect_url`).
+- **Threads and failures**, as for a view: every call comes from the thread that started the inspector
+  (`LFH_WRONG_THREAD`). A call from inside a host callback is `LFH_BUSY`, and a stop made there waits for the frame to
+  end. A panic is caught and poisons the inspector (`LFH_POISONED`): only `lfh_inspect_stop` is taken after it. The
+  document is read only during the call it is passed to, and never changed.
+
+Tests:
+
+- `src/ffi_inspect_tests.rs`: the ABI. Serving, `agent.json`, an agent answered with the window closed and its
+  highlight in the overlay, pick mode, a window that cannot start, a reader table checked and used, bad arguments,
+  another thread, a callback calling back, a panic, and 300 seeded random requests.
+- `src/inspect_embed_tests.rs` and `src/inspect_document_tests.rs`: the session and the provider underneath.
+- `tests/inspect_embedder.rs`: a C embedder (`tests/c/inspect_embedder.c`) loads the library with `dlopen` and is
+  inspected by an agent over the endpoint, end to end. It runs once with this library's core and once with a
+  `liblilyframe_ui` loaded beside it, read through a reader table. The same test builds and runs the example.
+
 ## Milestones
 
 1. **FrogLight** (this branch): this note; owner marks and `paint.at`; the `inspect` module with the page and core
@@ -296,8 +361,11 @@ The protocol is the extension surface. Anything that speaks it can inspect and c
    agent endpoint, `agent.context` and the MCP bridge (done: `--inspect-port`, agents answered with the inspector
    closed, `scripts/inspector-mcp.py`).
 2. **lilyframe-ui**: the core provider serves bundles and documents laid out by lilyframe-ui (read-only: tree, boxes,
-   the core style's values, paint). An app built on lilyframe-ui gets the inspector through FrogLight's
-   `ViewPages`.
+   the core style's values, paint). An application that embeds a document in its own process gets the inspector
+   through `lfh_inspect_*` in `lilyframe_host`'s C ABI: the endpoint, agents answered with the window closed, the
+   overlay drawn by the application, pick mode, the UI in `froglight --inspector-window`, and a reader table for a
+   document made by another copy of the core (done on `lily/inspector-embed`, see
+   [Embedding a document](#embedding-a-document)).
 3. **FrogUI and the Studio**: a C# provider over FrogUI's element tree (boxes, layout, its style values, visibility)
    behind a WebSocket endpoint (`FROG_INSPECT_PORT`). The Studio opens FrogLight's UI with `--inspect-remote`.
 4. **More** (done on this branch: the Network, Application, Sources and Performance panels): event listeners, a
