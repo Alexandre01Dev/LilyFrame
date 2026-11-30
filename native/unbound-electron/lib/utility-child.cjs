@@ -14,6 +14,8 @@ const thread = !threads.isMainThread && threads.workerData && threads.workerData
 const modulePath = process.argv[2];
 // (The app's module sees the argv a fork of it would: [execPath, its path, ...its arguments].)
 process.argv.splice(1, 2, modulePath);
+// (UNBOUND_ELECTRON_HEAP_STATS: this utility's heap, space by space, named by what VS Code says it runs or by its module.)
+require('./heap-stats.cjs').start(process.env.VSCODE_ESM_ENTRYPOINT || path.basename(modulePath || 'utility'));
 
 const endpoint = {
   portTargets: new Map(),

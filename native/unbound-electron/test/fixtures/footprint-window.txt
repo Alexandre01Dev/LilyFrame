@@ -1,0 +1,33 @@
+======================================================================
+froglight [36884]: 64-bit    Footprint: 338690048 B (16384 bytes per page)
+======================================================================
+
+      Dirty         Clean   Reclaimable    Regions    Category
+        ---           ---           ---        ---    ---
+116391936 B           0 B       65536 B        812    App-Specific Tag 16
+ 95420416 B           0 B     7241728 B         46    Malloc Small
+ 39321600 B           0 B           0 B          3    IOSurface
+ 34603008 B           0 B           0 B         20    Owned physical footprint (unmapped) (graphics)
+ 15728640 B           0 B           0 B        141    IOAccelerator (graphics)
+ 12582912 B           0 B           0 B         12    Malloc Large
+  8388608 B           0 B           0 B          9    Malloc Medium
+  5242880 B           0 B           0 B         44    __DATA
+  3145728 B           0 B           0 B          1    page table
+  2097152 B           0 B           0 B         31    Stack
+  1572864 B           0 B           0 B         17    Malloc Metadata
+  1048576 B           0 B           0 B          5    mapped file
+  1048576 B           0 B           0 B         61    __DATA_DIRTY
+   524288 B           0 B           0 B          4    CoreAnimation
+   524288 B           0 B           0 B         26    Untagged
+   458752 B           0 B           0 B          1    Malloc Tiny
+   327680 B           0 B           0 B        210    unused dyld shared cache area
+   262144 B           0 B           0 B          1    Dispatch Continuations
+        0 B    41943040 B           0 B        600    __TEXT
+        0 B     2097152 B           0 B          8    __LINKEDIT
+        0 B           0 B           0 B          7    Owned physical footprint (unmapped) (network) (nofootprint)
+        ---           ---           ---        ---    ---
+338690048 B    44040192 B     7307264 B       2059    TOTAL
+
+Auxiliary data:
+    phys_footprint: 338690048 B
+    phys_footprint_peak: 401604608 B

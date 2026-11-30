@@ -1631,6 +1631,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut tabs = args.tabs;
     let mut trimmed_at: Option<u64> = None;
     let (mut drawn, mut skipped) = (0u64, 0u64);
+    // Since the start: the frames presented, and the frames laid out that came out as the picture on screen (not drawn
+    // again), said at --exit-after.
+    let (mut presented_frames, mut unchanged_frames) = (0u64, 0u64);
+    let trace_changes = std::env::var_os("FROGLIGHT_TRACE_CHANGES").is_some();
+    let mut presented_list: Option<DrawList> = None;
+    // Frames become rare (a caret blinking, nothing else): the layer's spare drawables are given back once, between two
+    // frames (SlowPresents).
+    let mut slow_presents = SlowPresents::default();
+    let mut spares_due = false;
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut app_chrome = app::AppChrome::default();
@@ -1661,6 +1670,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 view.pinch_scale().1,
                 view.pinch_scale().2
             );
+            println!("exit: {presented_frames} frames presented, {unchanged_frames} laid out as the picture on screen and not drawn again");
             cpuprof::report();
             break;
         }
@@ -2104,6 +2114,18 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         if !want {
             skipped += 1;
+            // (Between two frames, the last one's work done: the engine's at-rest release, which gives back the
+            // drawables of the layer's pool but the one on screen; the next frame asks for one more, and at this pace no
+            // third. The trim below waits for two seconds without a frame, which a blinking caret never leaves.)
+            if spares_due && args.trim && slow_presents.since_last(now) >= Duration::from_millis(100) {
+                spares_due = false;
+                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                    unsafe { trim_ws() };
+                }
+                if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
+                    eprintln!("frames rare since {:.1}s: the layer's spare drawables given back", started.elapsed().as_secs_f64());
+                }
+            }
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
                 trimmed = true;
                 // What the next frame rebuilds anyway: shadows, script startup sources, V8/QuickJS garbage, VBO/layer targets,
@@ -2549,9 +2571,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if view.frames <= 2 || view.frames == 10 {
             trace(&format!("frame {} laid out", view.frames));
         }
-        // A frame drawn only because half a second passed (the heartbeat) that comes out as the picture already on
-        // screen is not drawn again: it would cost the GPU and, on Metal, the window's spare drawable, which rest gives
-        // back (13.6 MB at 2000x1704).
+        // A frame that comes out as the picture already on screen is not drawn again, whatever asked for it: the
+        // heartbeat, a page's timer that changed nothing, the frames that settle a change. Drawing it would cost the GPU
+        // and, on Metal, a drawable: VS Code's window at rest, woken four times a second by timers that change nothing,
+        // presented each time, so the layer kept two or three drawables (19.6 MB each at 2880x1704), and the engine's
+        // at-rest release of its spares (a second without a frame) never came. Its textures are made anew for new
+        // pixels (texture_create_from_pixels: nothing is written into a texture in place), so the same list over the same
+        // textures is the same picture. What is captured, benched or tested still draws every frame.
         let picture = picture_key(&list, fb_w, fb_h, draw_scale);
         // Hidden: laid out for its scripts, not drawn.
         if hidden_window {
@@ -2562,10 +2588,32 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
             continue;
         }
-        if heartbeat_only && target.is_none() && shown == Some(picture) {
+        let drawn_anyway = capture.is_some()
+            || bench.is_some()
+            || args.self_test
+            || args.redraw_always
+            || splash.is_some()
+            || pending_shot.is_some()
+            || args.capture_steps.is_some();
+        if target.is_none() && !drawn_anyway && shown == Some(picture) {
             last_frame = Instant::now();
             skipped += 1;
+            unchanged_frames += 1;
+            if !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
+                eprintln!("frame {}: the picture on screen, not drawn again", view.frames);
+            }
+            // (The picture it would have shown is on screen: what waits for a frame drawn, ready-to-show, has it.)
+            if let Some(w) = electron_window.as_mut() {
+                w.frame_drawn(e, window);
+            }
             continue;
+        }
+        // FROGLIGHT_TRACE_CHANGES=1: what a presented frame changed of the last one's list (a page that repaints at rest).
+        if trace_changes {
+            if let Some(before) = &presented_list {
+                eprintln!("frame {} changes: {}", view.frames, list_changes(before, &list));
+            }
+            presented_list = Some(list.clone());
         }
         unsafe {
             match target {
@@ -2687,6 +2735,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         let present_started = Instant::now();
         unsafe { (e.render_swap_buffers)(window) };
+        presented_frames += 1;
+        if slow_presents.presented(Instant::now()) {
+            spares_due = true;
+        }
         if trace_times {
             times.report(view.frames, started, Some(ms_since(present_started, Instant::now())));
         }
@@ -2784,11 +2836,14 @@ fn ms_since(from: Instant, to: Instant) -> f64 {
     to.saturating_duration_since(from).as_secs_f64() * 1000.0
 }
 
-/// What a frame shows, as one number: its draw list's items and clips (plain `repr(C)` data, hashed as bytes, FNV-1a)
-/// and the framebuffer it is drawn at. Two frames with the same key show the same picture.
+/// What a frame shows, as one number (FNV-1a): its draw list's items, what its items point into (the clips they are
+/// cut to, the matrices they are drawn through, the shapes and the layers' filters they name by index: an element
+/// moved by its `transform` changes its matrix only), and the framebuffer it is drawn at. Two frames with the same key
+/// show the same picture.
 fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
     fn bytes<T: Copy>(items: &[T]) -> &[u8] {
-        // SAFETY: T is the draw list's plain data (Item, Rect: repr(C), 4-byte fields, no padding); read as bytes.
+        // SAFETY: T is the draw list's plain data (Item, Rect, ClipRound, Shape, [f32; 6]: repr(C) or arrays, 4-byte
+        // fields, no padding); read as bytes.
         unsafe { std::slice::from_raw_parts(items.as_ptr() as *const u8, std::mem::size_of_val(items)) }
     }
     let mut h: u64 = 0xcbf29ce484222325;
@@ -2798,8 +2853,29 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
         }
     };
     eat(bytes(&list.items));
-    eat(bytes(&list.clips));
-    eat(bytes(&list.clip_rounds));
+    // The clips the items are cut to, each item's own: a clip pushed for an element that drew nothing is no part of the
+    // picture (VS Code's caret blinking twice a second laid out, after each blink, a frame with the same items and an
+    // unused clip moved: presented as a change, it kept four frames a second on screen at rest).
+    for item in &list.items {
+        if let (Some(clip), Some(round)) = (list.clips.get(item.clip as usize), list.clip_rounds.get(item.clip as usize)) {
+            eat(bytes(std::slice::from_ref(clip)));
+            eat(bytes(std::slice::from_ref(round)));
+        }
+    }
+    eat(bytes(&list.matrices));
+    eat(bytes(&list.shapes));
+    // (A filter's steps field by field: FilterOp is not repr(C), its kind a byte followed by padding.)
+    for filter in &list.filters {
+        eat(&(filter.ops.len() as u32).to_le_bytes());
+        for op in &filter.ops {
+            eat(&[op.kind as u8]);
+            for v in op.matrix.0.iter().chain([op.sigma, op.dx, op.dy].iter()) {
+                eat(&v.to_bits().to_le_bytes());
+            }
+            eat(&op.rgba.to_le_bytes());
+        }
+    }
+    eat(&[list.round_shapes as u8, list.cut_shapes as u8, list.round_clips as u8]);
     eat(&width.to_le_bytes());
     eat(&height.to_le_bytes());
     eat(&scale.to_bits().to_le_bytes());
@@ -2867,6 +2943,194 @@ mod frame_site_tests {
         }
         assert_eq!(super::frame_site(Some(&ancestor), "index.html", &bundle, &meta("D:\\\\")).unwrap().root, ancestor, "--site names it");
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// Whether a window's frames have become rare, frame after frame presented: three seconds of frames at least 100 ms
+/// apart (VS Code's caret blinking every 500 ms, nothing else) after a burst. A frame presented soon after another
+/// (VS Code presents two 10 to 30 ms apart every five seconds) can find the last one not on screen yet, and the
+/// layer's pool grows to three drawables (one on screen, one waiting for the display, one drawn into), 18.7 MB each at
+/// 2880x1704; 100 ms after the last one, it is on screen, and the one on screen and the next are all a frame uses. The
+/// engine's own at-rest release, which waits for seconds without a frame, never comes while a caret blinks. Said once
+/// per slow stretch; a burst starts another.
+#[derive(Default)]
+struct SlowPresents {
+    last: Option<Instant>,
+    slow_since: Option<Instant>,
+    said: bool,
+}
+
+impl SlowPresents {
+    const GAP: Duration = Duration::from_millis(100);
+    const FOR: Duration = Duration::from_secs(3);
+
+    /// A frame presented at `now`: whether frames have just become rare.
+    fn presented(&mut self, now: Instant) -> bool {
+        let gap = self.last.map(|t| now.saturating_duration_since(t));
+        self.last = Some(now);
+        match gap {
+            Some(g) if g >= Self::GAP => {
+                let since = *self.slow_since.get_or_insert(now - g);
+                if !self.said && now.saturating_duration_since(since) >= Self::FOR {
+                    self.said = true;
+                    return true;
+                }
+                false
+            }
+            _ => {
+                self.slow_since = None;
+                self.said = false;
+                false
+            }
+        }
+    }
+
+    /// How long since the last frame presented (forever before the first).
+    fn since_last(&self, now: Instant) -> Duration {
+        self.last.map_or(Duration::MAX, |t| now.saturating_duration_since(t))
+    }
+}
+
+/// What `after` changed of `before` (FROGLIGHT_TRACE_CHANGES): the items that differ, the first three of them as they
+/// were and are, and which of the tables the items point into differ.
+fn list_changes(before: &DrawList, after: &DrawList) -> String {
+    let differ: Vec<usize> = (0..before.items.len().max(after.items.len()))
+        .filter(|&i| before.items.get(i) != after.items.get(i))
+        .collect();
+    let show = |it: Option<&lilyframe_host::draw::Item>| match it {
+        Some(it) => format!(
+            "{:?} #{:08x} {:.1},{:.1} {:.1}x{:.1} tex {} clip {} m {}",
+            it.kind, it.rgba, it.rect.x, it.rect.y, it.rect.w, it.rect.h, it.texture, it.clip, it.matrix
+        ),
+        None => "none".to_string(),
+    };
+    let mut out = format!("{} of {} items", differ.len(), after.items.len());
+    for &i in differ.iter().take(3) {
+        out.push_str(&format!("; [{i}] {} -> {}", show(before.items.get(i)), show(after.items.get(i))));
+    }
+    if before.clips != after.clips || before.clip_rounds != after.clip_rounds {
+        let first = (0..before.clips.len().max(after.clips.len()))
+            .find(|&i| before.clips.get(i) != after.clips.get(i) || before.clip_rounds.get(i) != after.clip_rounds.get(i))
+            .unwrap_or(0);
+        let used = after.items.iter().any(|it| it.clip == first as i32);
+        out.push_str(&format!(
+            "; clips differ ({} -> {}, first at [{first}], {})",
+            before.clips.len(),
+            after.clips.len(),
+            if used { "used" } else { "unused" }
+        ));
+    }
+    for (name, same) in [
+        ("matrices", before.matrices == after.matrices),
+        ("shapes", before.shapes == after.shapes),
+        ("filters", before.filters == after.filters),
+    ] {
+        if !same {
+            out.push_str(&format!("; {name} differ"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod picture_key_tests {
+    use lilyframe_host::draw::{DrawList, FilterOp, Item, ItemKind, NodeFilter, Rect, Shape};
+
+    fn list() -> DrawList {
+        let mut l = DrawList::new();
+        let r = Rect::new(10.0, 10.0, 50.0, 20.0);
+        l.items.push(Item { kind: ItemKind::Shape, rgba: 0xff0000ff, rect: r, uv: Rect::default(), radius: 0.0, bottom_radius: 0.0, thickness: 0.0, texture: 1, clip: -1, matrix: 1 });
+        l.matrices.push([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        l.shapes.push(Shape { rx: [4.0; 4], ry: [4.0; 4], ..Shape::default() });
+        l.filters.push(NodeFilter::new([FilterOp::blur(2.0)]));
+        l
+    }
+
+    /// The same list is the same picture; a change to what its items point into (the matrix an element's transform
+    /// moves, a shape's corners, a layer's filter) or to the size drawn at is another, which a frame then presents.
+    #[test]
+    fn what_items_point_into_is_part_of_the_picture() {
+        let key = |l: &DrawList| super::picture_key(l, 400, 240, 2.0);
+        let same = key(&list());
+        assert_eq!(key(&list()), same);
+        let mut moved = list();
+        moved.matrices[0][4] = 3.0;
+        assert_ne!(key(&moved), same, "a matrix moved");
+        let mut rounder = list();
+        rounder.shapes[0].rx[0] = 8.0;
+        assert_ne!(key(&rounder), same, "a shape's corner");
+        let mut blurrier = list();
+        blurrier.filters[0] = NodeFilter::new([FilterOp::blur(4.0)]);
+        assert_ne!(key(&blurrier), same, "a filter's blur");
+        assert_ne!(super::picture_key(&list(), 401, 240, 2.0), same, "the framebuffer's size");
+        assert_ne!(super::picture_key(&list(), 400, 240, 1.0), same, "the scale");
+    }
+
+    /// A clip an item is cut to is part of the picture; one pushed for an element that drew nothing is not (VS Code's
+    /// caret blink was followed by such a frame, presented as a change).
+    #[test]
+    fn only_the_clips_items_are_cut_to_are_part_of_the_picture() {
+        let clipped = || {
+            let mut l = DrawList::new();
+            l.push_clip(Rect::new(0.0, 0.0, 100.0, 100.0));
+            l.rect(Rect::new(10.0, 10.0, 20.0, 20.0), 0xff0000ff, 0.0, None);
+            l.pop_clip();
+            // (The clip of an element with nothing to draw.)
+            l.push_clip(Rect::new(200.0, 0.0, 10.0, 10.0));
+            l.pop_clip();
+            l
+        };
+        let key = |l: &DrawList| super::picture_key(l, 400, 240, 2.0);
+        let same = key(&clipped());
+        assert_eq!(clipped().items[0].clip, 0, "the rect is cut to the first clip");
+        let mut unused_moved = clipped();
+        unused_moved.clips[1].x = 250.0;
+        assert_eq!(key(&unused_moved), same, "an unused clip moved");
+        let mut unused_dropped = clipped();
+        unused_dropped.clips.pop();
+        unused_dropped.clip_rounds.pop();
+        assert_eq!(key(&unused_dropped), same, "an unused clip left out");
+        let mut used_moved = clipped();
+        used_moved.clips[0].w = 15.0;
+        assert_ne!(key(&used_moved), same, "the clip the rect is cut to moved");
+    }
+
+    /// Frames every 500 ms after a burst are rare after three seconds, said once; a burst, then rare frames again, says
+    /// it again; frames 60 ms apart never are.
+    #[test]
+    fn frames_become_rare_after_three_seconds_of_wide_gaps() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut s = super::SlowPresents::default();
+        // A burst: ten frames 16 ms apart, then a frame every 500 ms.
+        let said = |s: &mut super::SlowPresents, times: &[u64]| times.iter().filter(|&&t| s.presented(at(t))).count();
+        assert_eq!(said(&mut s, &(0..10).map(|i| i * 16).collect::<Vec<_>>()), 0, "a burst");
+        let slow: Vec<u64> = (1..=10).map(|i| 144 + i * 500).collect();
+        let first_said = slow.iter().position(|&t| s.presented(at(t)));
+        // (From the burst's last frame, 144 ms: three seconds is the sixth frame after it.)
+        assert_eq!(first_said, Some(5));
+        assert_eq!(said(&mut s, &[5644, 6144, 6644]), 0, "said once per slow stretch");
+        assert_eq!(said(&mut s, &[6700, 6750, 6800]), 0, "a burst again");
+        assert_eq!(said(&mut s, &(1..=8).map(|i| 6800 + i * 500).collect::<Vec<_>>()), 1, "rare again");
+        let mut busy = super::SlowPresents::default();
+        assert_eq!(said(&mut busy, &(0..100).map(|i| i * 60).collect::<Vec<_>>()), 0, "frames 60 ms apart");
+        assert!(busy.since_last(at(5990)) >= Duration::from_millis(50));
+        assert_eq!(super::SlowPresents::default().since_last(t0), Duration::MAX);
+    }
+
+    /// The change trace names the clip tables when they differ, whether an item is cut to the first one that differs.
+    #[test]
+    fn the_change_trace_says_which_clip_differs() {
+        let mut before = DrawList::new();
+        before.push_clip(Rect::new(0.0, 0.0, 10.0, 10.0));
+        before.pop_clip();
+        let mut after = DrawList::new();
+        after.push_clip(Rect::new(0.0, 0.0, 12.0, 10.0));
+        after.pop_clip();
+        let said = super::list_changes(&before, &after);
+        assert!(said.starts_with("0 of 0 items"), "{said}");
+        assert!(said.contains("clips differ (1 -> 1, first at [0], unused)"), "{said}");
     }
 }
 

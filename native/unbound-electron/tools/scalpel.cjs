@@ -1,0 +1,362 @@
+#!/usr/bin/env node
+'use strict';
+// scalpel: what the memory of an app's processes is made of, for an app on unbound-electron and the same app on
+// Electron side by side. Each process of the app's tree is given its role (main, window, renderer, gpu, extension host…,
+// as tools/measure-tree.cjs gives them) and its footprint, as macOS's `footprint` charges it, is cut by what it holds:
+//
+//   JS heap       V8's pages (VM tag 255, "App-Specific Tag 16")
+//   DOM           Blink's garbage-collected heap, Oilpan (tag 252, "App-Specific Tag 13"): Chromium's renderers only
+//   native heap   malloc's zones, Chromium's PartitionAlloc (tag 253) and its other own pages (tag 254)
+//   graphics      IOSurfaces (a window's drawables, a compositor's tiles), what the GPU driver maps (IOAccelerator),
+//                 the textures and buffers a process owns unmapped, Core Animation and Core Graphics
+//   code & data   the binaries' and libraries' written pages (__DATA, __AUTH…) and dyld's
+//   mapped files  files mapped and written to
+//   stacks, page tables, other
+//
+// With UNBOUND_ELECTRON_HEAP_STATS set for it (scalpel sets it for every case: Electron does not read it), each isolate of
+// unbound-electron's Node processes says what its V8 heap holds, space by space (lib/heap-stats.cjs): the JS heap cut
+// again, into old objects, code, large objects, the young generation, and how much of each is live.
+//
+//   node tools/scalpel.cjs --pid <pid>                       the tree below a running process, now
+//   node tools/scalpel.cjs [--runs 1] [--at 40000] [--samples 3] [--interval 2000] [--top 4] [--json out.json]
+//        --case <name> <command…> [--case <name> <command…>]…   each started, left to settle, sampled, stopped
+//
+// The cases take turns run after run (as measure-tree's do), and what is reported is the median over all samples. The
+// collection (collect, dissect, summarize) returns plain data, the same that --json writes, for other front ends.
+// macOS only.
+
+const { spawn, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { tree, stop } = require('./measure-tree.cjs');
+
+/** What a footprint category is part of, in the order the tables show them. */
+const GROUPS = [
+  { key: 'js', label: 'JS heap', test: (c) => c === 'App-Specific Tag 16' },
+  { key: 'dom', label: 'DOM', test: (c) => c === 'App-Specific Tag 13' },
+  { key: 'native', label: 'native heap', test: (c) => /^malloc/i.test(c) || c === 'App-Specific Tag 14' || c === 'App-Specific Tag 15' },
+  { key: 'graphics', label: 'graphics', test: (c) => /graphics|IOSurface|IOAccelerator|CoreAnimation|^CG |CoreGraphics|CoreImage|Image IO|CoreUI|ColorSync/.test(c) },
+  { key: 'code', label: 'code & data', test: (c) => /^__|dyld|^OS Alloc Once$|^Kernel Alloc Once$/.test(c) },
+  { key: 'files', label: 'mapped files', test: (c) => c === 'mapped file' },
+  { key: 'stacks', label: 'stacks', test: (c) => /^Stack/.test(c) },
+  { key: 'tables', label: 'page tables', test: (c) => c === 'page table' },
+  { key: 'other', label: 'other', test: () => true },
+];
+
+function groupOf(category) {
+  return GROUPS.find((g) => g.test(category)).key;
+}
+
+const UNITS = { B: 1, KB: 1024, MB: 1048576, GB: 1073741824 };
+const bytesOf = (n, unit) => Math.round(Number(n) * UNITS[unit]);
+
+/**
+ * The processes of a `footprint` output (any `-f`): each one's name, pid, footprint and categories, each category's
+ * dirty bytes (what the footprint counts), clean, reclaimable and regions. Only each process's own table: what several
+ * `-p` put in "Shared with …" sections, the auxiliary data, and the categories marked (nofootprint) are left out.
+ */
+function parseFootprint(text) {
+  const processes = [];
+  let current = null;
+  for (const line of text.split('\n')) {
+    const head = line.match(/^(.*?) \[(\d+)\]: \d+-bit\s+Footprint: ([\d.]+) (B|KB|MB|GB)/);
+    if (head) {
+      current = { name: head[1].trim(), pid: Number(head[2]), footprint: bytesOf(head[3], head[4]), categories: [] };
+      processes.push(current);
+      continue;
+    }
+    if (/^(Shared with |Auxiliary data:|Summary)/.test(line)) {
+      current = null;
+      continue;
+    }
+    const row = line.match(/^\s*([\d.]+) (B|KB|MB|GB)\s+([\d.]+) (B|KB|MB|GB)\s+([\d.]+) (B|KB|MB|GB)\s+(\d+)\s+(.+?)\s*$/);
+    if (current && row && row[8] !== 'TOTAL' && !/\(nofootprint\)$/.test(row[8])) {
+      current.categories.push({ category: row[8], dirty: bytesOf(row[1], row[2]), clean: bytesOf(row[3], row[4]), reclaimable: bytesOf(row[5], row[6]), regions: Number(row[7]) });
+    }
+  }
+  return processes;
+}
+
+/** A process's footprint by group, in bytes (every group present, 0 where it holds nothing). */
+function groupBytes(categories) {
+  const out = Object.fromEntries(GROUPS.map((g) => [g.key, 0]));
+  for (const c of categories) out[groupOf(c.category)] += c.dirty;
+  return out;
+}
+
+/** The heaps the isolates of `folder` wrote (lib/heap-stats.cjs), newest file per isolate. */
+function readHeaps(folder) {
+  if (!folder) return [];
+  let names = [];
+  try {
+    names = fs.readdirSync(folder).filter((n) => /^\d+-\d+\.json$/.test(n));
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const n of names) {
+    try {
+      out.push(JSON.parse(fs.readFileSync(path.join(folder, n), 'utf8')));
+    } catch {}
+  }
+  return out.sort((a, b) => a.pid - b.pid || a.thread - b.thread);
+}
+
+const run = (file, args) => {
+  try {
+    return execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 });
+  } catch (e) {
+    // (footprint says what it could of the processes still there, and fails for one that has gone.)
+    return e && typeof e.stdout === 'string' ? e.stdout : '';
+  }
+};
+
+/**
+ * `footprint` of these processes, by pid, one call each: given several, footprint moves what they share (a window's
+ * IOSurfaces shared with the GPU process) into sections of their own, and a process's table no longer makes its
+ * footprint. A process gone meanwhile is left out.
+ */
+function footprints(pids) {
+  const byPid = new Map();
+  for (const pid of pids) {
+    const [p] = parseFootprint(run('/usr/bin/footprint', ['-f', 'bytes', '-p', String(pid)]));
+    if (p) byPid.set(pid, p);
+  }
+  return byPid;
+}
+
+/**
+ * One sample of the tree below `pid`: each process with its role, label, footprint, groups and categories; the heaps
+ * of the isolates in `heapFolder` that belong to it.
+ */
+function collect(pid, heapFolder = null) {
+  const table = run('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command=']);
+  const environments = run('/bin/ps', ['-axwwE', '-o', 'pid=,ppid=,command=']);
+  const list = tree(table, pid, environments);
+  return dissect(list, footprints(list.map((p) => p.pid)), readHeaps(heapFolder));
+}
+
+/** The processes of a tree (role, label, pid) with their footprints (parseFootprint's, by pid) and heaps. */
+function dissect(list, byPid, heaps = []) {
+  const processes = list
+    .filter((p) => byPid.has(p.pid))
+    .map((p) => {
+      const f = byPid.get(p.pid);
+      return { pid: p.pid, role: p.role, label: p.label, footprint: f.footprint, groups: groupBytes(f.categories), categories: f.categories };
+    });
+  const pids = new Set(processes.map((p) => p.pid));
+  return { processes, heaps: heaps.filter((h) => pids.has(h.pid)) };
+}
+
+const MB = (bytes) => bytes / 1048576;
+function median(values) {
+  const list = values.filter((v) => v !== null && v !== undefined && !Number.isNaN(v)).sort((a, b) => a - b);
+  if (list.length === 0) return 0;
+  return list.length % 2 ? list[(list.length - 1) / 2] : (list[list.length / 2 - 1] + list[list.length / 2]) / 2;
+}
+
+/**
+ * One case's samples (each collect's) as medians, in MB: the whole tree's footprint and each group of it; each role's
+ * count, footprint, groups and biggest categories; the heaps of the last sample.
+ */
+function summarize(samples, top = 4) {
+  const sum = (processes, f) => processes.reduce((s, p) => s + f(p), 0);
+  const roles = [...new Set(samples.flatMap((s) => s.processes.map((p) => p.role)))];
+  const result = {
+    samples: samples.length,
+    processes: median(samples.map((s) => s.processes.length)),
+    footprint: MB(median(samples.map((s) => sum(s.processes, (p) => p.footprint)))),
+    groups: Object.fromEntries(GROUPS.map((g) => [g.key, MB(median(samples.map((s) => sum(s.processes, (p) => p.groups[g.key]))))])),
+    roles: {},
+    heaps: samples.length ? samples[samples.length - 1].heaps : [],
+  };
+  for (const role of roles) {
+    const of = samples.map((s) => s.processes.filter((p) => p.role === role));
+    const categories = new Map();
+    for (const list of of) {
+      const here = new Map();
+      for (const p of list) for (const c of p.categories) here.set(c.category, (here.get(c.category) || 0) + c.dirty);
+      for (const [c, b] of here) categories.set(c, [...(categories.get(c) || []), b]);
+    }
+    const biggest = [...categories]
+      .map(([category, values]) => ({ category, group: groupOf(category), mb: MB(median([...values, ...Array(of.length - values.length).fill(0)])) }))
+      .sort((a, b) => b.mb - a.mb)
+      .slice(0, top);
+    result.roles[role] = {
+      count: median(of.map((l) => l.length)),
+      footprint: MB(median(of.map((l) => sum(l, (p) => p.footprint)))),
+      groups: Object.fromEntries(GROUPS.map((g) => [g.key, MB(median(of.map((l) => sum(l, (p) => p.groups[g.key]))))])),
+      biggest,
+    };
+  }
+  return result;
+}
+
+// ---- what is printed ----
+
+const cell = (mb, width = 7) => (mb < 0.5 ? '·' : mb.toFixed(0)).padStart(width);
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const widthOf = (g) => Math.max(8, g.label.length + 2);
+
+/** What a category is, said: the VM tags Chromium and V8 give their pages by what puts them there. */
+const NAMES = {
+  'App-Specific Tag 16': 'V8 heap [tag 16]',
+  'App-Specific Tag 15': 'Chromium [tag 15]',
+  'App-Specific Tag 14': 'PartitionAlloc [tag 14]',
+  'App-Specific Tag 13': 'Oilpan (DOM) [tag 13]',
+  'Owned physical footprint (unmapped) (graphics)': 'GPU memory, unmapped',
+  'IOAccelerator (graphics)': 'GPU memory, mapped',
+};
+const nameOf = (category) => NAMES[category] || category;
+
+/** A case's table: a row per role (biggest first), a column per group, the whole tree last. */
+function renderCase(name, r) {
+  const used = GROUPS.filter((g) => r.groups[g.key] >= 0.5);
+  const head = `  ${'role'.padEnd(18)} ${'×'.padStart(3)} ${'total'.padStart(7)} │${used.map((g) => g.label.padStart(widthOf(g))).join('')}`;
+  const row = (label, count, total, groups) =>
+    `  ${label.padEnd(18)} ${String(count).padStart(3)} ${cell(total)} │${used.map((g) => cell(groups[g.key], widthOf(g))).join('')}`;
+  const lines = [`${name}: ${plural(r.processes, 'process').replace(/sss$/, 'sses')}, ${r.footprint.toFixed(0)} MB footprint (MB${r.samples > 1 ? `, medians of ${r.samples} samples` : ''})`, head];
+  for (const [role, v] of Object.entries(r.roles).sort((a, b) => b[1].footprint - a[1].footprint)) lines.push(row(role, v.count, v.footprint, v.groups));
+  lines.push(`  ${'─'.repeat(head.length - 2)}`);
+  lines.push(row('all', r.processes, r.footprint, r.groups));
+  return lines.join('\n');
+}
+
+/** Each role's biggest categories. */
+function renderBiggest(name, r) {
+  const lines = [`${name}, the biggest categories of each role (MB):`];
+  for (const [role, v] of Object.entries(r.roles).sort((a, b) => b[1].footprint - a[1].footprint)) {
+    if (v.footprint < 5) continue;
+    lines.push(`  ${role.padEnd(18)} ${v.biggest.filter((c) => c.mb >= 0.5).map((c) => `${nameOf(c.category)} ${c.mb.toFixed(0)}`).join(' · ')}`);
+  }
+  return lines.join('\n');
+}
+
+/** The cases side by side, group by group, each against the first. */
+function renderSideBySide(cases) {
+  const names = Object.keys(cases);
+  if (names.length < 2) return '';
+  const first = cases[names[0]];
+  const w = Math.max(8, ...names.map((n) => n.length + 1));
+  const lines = [`what the memory is, side by side (MB):`, `  ${''.padEnd(14)}${names.map((n) => n.padStart(w)).join('')}   ${names.slice(1).map((n) => `${n} − ${names[0]}`).join('   ')}`];
+  const line = (label, of) => {
+    const values = names.map((n) => of(cases[n]));
+    const diffs = values.slice(1).map((v) => {
+      const d = v - values[0];
+      const pct = values[0] >= 0.5 ? ` (${d >= 0 ? '+' : '−'}${Math.abs((d / values[0]) * 100).toFixed(0)}%)` : '';
+      return `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(0)}${pct}`;
+    });
+    return `  ${label.padEnd(14)}${values.map((v) => cell(v, w)).join('')}   ${diffs.join('   ')}`;
+  };
+  for (const g of GROUPS) if (names.some((n) => cases[n].groups[g.key] >= 0.5)) lines.push(line(g.label, (c) => c.groups[g.key]));
+  lines.push(line('total', (c) => c.footprint));
+  return lines.join('\n');
+}
+
+/** The V8 heaps unbound-electron's isolates wrote, space by space: in memory (live), MB. */
+function renderHeaps(name, r, roleOfPid) {
+  if (!r.heaps.length) return '';
+  const short = (s) => s.replace(/_space$/, '').replace(/^new_large_object$/, 'new large').replace(/_/g, ' ');
+  const lines = [`${name}, the V8 heaps of unbound-electron's isolates (UNBOUND_ELECTRON_HEAP_STATS), in memory (live), MB:`];
+  for (const h of r.heaps) {
+    const who = `${roleOfPid.get(h.pid) || 'process'}${h.thread ? ` thread ${h.thread}` : ''}`;
+    const what = String(h.what || '').split('/').pop();
+    const spaces = h.spaces
+      .filter((s) => s.physical >= 262144)
+      .sort((a, b) => b.physical - a.physical)
+      .map((s) => `${short(s.name)} ${MB(s.physical).toFixed(1)} (${MB(s.used).toFixed(1)})`);
+    lines.push(`  ${who.padEnd(18)} ${what.padEnd(22)} ${MB(h.heap.physical).toFixed(1).padStart(6)} (${MB(h.heap.used).toFixed(1)}): ${spaces.join(' · ')}`);
+  }
+  return lines.join('\n');
+}
+
+/** What is printed for a result (the shape --json writes). */
+function render(result) {
+  const parts = [];
+  for (const [name, r] of Object.entries(result.cases)) {
+    parts.push(renderCase(name, r));
+    parts.push(renderBiggest(name, r));
+    const roleOfPid = new Map((r.lastProcesses || []).map((p) => [p.pid, p.role]));
+    const heaps = renderHeaps(name, r, roleOfPid);
+    if (heaps) parts.push(heaps);
+  }
+  const side = renderSideBySide(result.cases);
+  if (side) parts.push(side);
+  return `${parts.join('\n\n')}\n`;
+}
+
+// ---- running it ----
+
+function parse(argv) {
+  const options = { runs: 1, at: 40000, samples: 3, interval: 2000, top: 4, json: null, pid: [], cases: [] };
+  let i = 0;
+  for (; i < argv.length && argv[i] !== '--case'; i++) {
+    const name = argv[i].replace(/^--/, '');
+    if (!(name in options) || name === 'cases' || i + 1 >= argv.length) throw new Error(`unknown option ${argv[i]}`);
+    if (name === 'pid') options.pid.push(Number(argv[++i]));
+    else options[name] = name === 'json' ? argv[++i] : Number(argv[++i]);
+  }
+  for (; i < argv.length; i++) {
+    if (argv[i] === '--case') {
+      if (i + 1 >= argv.length) throw new Error('--case needs a name and a command');
+      options.cases.push({ name: argv[++i], command: [] });
+    } else {
+      options.cases[options.cases.length - 1].command.push(argv[i]);
+    }
+  }
+  if (options.cases.length === 0 && options.pid.length === 0) throw new Error('nothing to measure: --pid <pid>, or --case <name> <command…>');
+  for (const c of options.cases) if (c.command.length === 0) throw new Error(`case ${c.name} has no command`);
+  if (options.pid.some((p) => !Number.isInteger(p) || p <= 0)) throw new Error('--pid needs a process id');
+  return options;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function main() {
+  const options = parse(process.argv.slice(2));
+  const samples = {};
+  const commands = {};
+  for (const pid of options.pid) {
+    samples[`pid ${pid}`] = [collect(pid)];
+    commands[`pid ${pid}`] = `the tree below ${pid}`;
+  }
+  for (const c of options.cases) (samples[c.name] = []), (commands[c.name] = c.command.join(' '));
+  for (let r = 0; r < options.runs && options.cases.length; r++) {
+    for (const c of options.cases) {
+      const heapFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'scalpel-heaps-'));
+      const env = { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_HEAP_STATS: heapFolder };
+      const child = spawn(c.command[0], c.command.slice(1), { stdio: 'ignore', detached: true, env });
+      await sleep(options.at);
+      for (let s = 0; s < options.samples; s++) {
+        const sample = collect(child.pid, heapFolder);
+        samples[c.name].push(sample);
+        process.stderr.write(`${c.name} run ${r + 1} sample ${s + 1}: ${sample.processes.length} processes, ${MB(sample.processes.reduce((t, p) => t + p.footprint, 0)).toFixed(0)} MB\n`);
+        if (s < options.samples - 1) await sleep(options.interval);
+      }
+      await stop(child);
+      fs.rmSync(heapFolder, { recursive: true, force: true });
+      await sleep(2000);
+    }
+  }
+  const result = { at: options.at, runs: options.runs, groups: GROUPS.map(({ key, label }) => ({ key, label })), cases: {} };
+  for (const [name, list] of Object.entries(samples)) {
+    const last = list[list.length - 1];
+    result.cases[name] = {
+      command: commands[name],
+      ...summarize(list, options.top),
+      lastProcesses: last ? last.processes.map(({ pid, role, label, footprint, groups }) => ({ pid, role, label, footprint: MB(footprint), groups: Object.fromEntries(Object.entries(groups).map(([k, b]) => [k, MB(b)])) })) : [],
+    };
+  }
+  process.stdout.write(render(result));
+  if (options.json) fs.writeFileSync(options.json, JSON.stringify(result, null, 2));
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    process.stderr.write(`scalpel: ${error.message}\n`);
+    process.exit(1);
+  });
+}
+
+module.exports = { GROUPS, groupOf, parseFootprint, groupBytes, readHeaps, collect, dissect, summarize, render, renderCase, renderSideBySide, renderHeaps, parse };

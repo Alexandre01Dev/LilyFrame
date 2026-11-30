@@ -217,4 +217,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parse, roleOf, labelOf, tree, summarize };
+module.exports = { parse, roleOf, labelOf, tree, summarize, stop };

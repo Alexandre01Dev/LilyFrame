@@ -659,6 +659,7 @@ structured clone (`serialization: 'advanced'`).
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
 | `UNBOUND_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
 | `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output |
+| `UNBOUND_ELECTRON_HEAP_STATS` | A folder: each isolate (the main process's, each utility process's or thread's) writes its V8 heap there, space by space, every two seconds (`lib/heap-stats.cjs`), for `tools/scalpel.cjs`, which sets it ([Memory](#memory)). Not set: nothing runs |
 | `UNBOUND_ELECTRON_SITE` | The folder the windows serve |
 | `UNBOUND_ELECTRON_MAIN` | The main script of an app folder, instead of its `package.json`'s |
 | `UNBOUND_ELECTRON_PACKAGED=1` | Runs the app as a packaged app: the app out of `process.argv`, `app.isPackaged` true, no `process.defaultApp` (`vscode-desktop.sh run --min` sets it) |
@@ -675,7 +676,7 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 100 tests (`node --test test/*.test.cjs`; 99 passed and 1 skipped, the
+`cd native/unbound-electron && npm test` runs 109 tests (`node --test test/*.test.cjs`; 108 passed and 1 skipped, the
 `frog` loop, on 2026-11-30):
 
 - `codec`: every type the codec carries, and its refusals;
@@ -723,6 +724,10 @@ structured clone (`serialization: 'advanced'`).
 - `vscode-parity`: what `tools/vscode-parity.cjs` reads from its runs (a shot's token colours and buttons, the menu
   bar's Open Recent), the probe extension it packs, its table, the steps (the web's in-page dialog typed into), why an
   install did not activate.
+- `scalpel`: `footprint`'s tables read (in bytes or rounded units, one process or several, the "Shared with" sections
+  and the `(nofootprint)` categories left out), each category's group (every byte in one), a tree dissected and
+  summarized, the tables printed side by side; `lib/heap-stats.cjs` (nothing without its variable, a thread's heap apart
+  from its process's); and, on macOS, a live Node dissected, its groups making its footprint and its heap read beside it.
 
 `tools/vscode-parity.cjs` runs one scenario on VsCompiled's web and desktop editions and prints one table (see
 [Parity with the web edition](#parity-with-the-web-edition)); it needs both built.
@@ -1048,6 +1053,79 @@ The window by category, in the best tree (`footprint -p`). In the 22:56 run, Chr
 The Node side: TypeScript's servers take 143 MB, the typings installer 34 MB, the JSON server 34 MB, and the main
 process with its three threads 126 MB.
 
+#### What the memory is made of (`tools/scalpel.cjs`)
+
+`tools/scalpel.cjs` starts each case as `measure-tree` does and reads every process of its tree with `footprint`, one
+process at a time. It sorts each category of memory into one group:
+
+| Group | Categories |
+| --- | --- |
+| JS heap | V8's pages (VM tag 255, "App-Specific Tag 16") |
+| DOM | Oilpan's pages (tag 252) |
+| native heap | malloc's zones, PartitionAlloc (tag 253), Chromium's other allocations (tag 254) |
+| graphics | IOSurface, IOAccelerator, GPU memory the process owns unmapped, Core Animation, Core Graphics, images |
+| code & data | `__DATA` and the other segments of libraries, dyld |
+| files, stacks, page tables | mapped files, threads' stacks, page tables |
+| other | everything else |
+
+It prints one table a case (role by role, the groups as columns), each role's biggest categories, and the cases side
+by side. In unbound's processes it also reads each isolate's V8 heap, space by space: it sets
+`UNBOUND_ELECTRON_HEAP_STATS`, and each isolate (the main process's and each utility process's or thread's) writes its
+heap there. `--pid <pid>` dissects a tree that is already running, and `--json` writes everything it measured.
+
+It ran at 00:57 on 2026-11-30, twice for each case, 2 samples from 45 s, 3 s apart. The load average was 18.9 at the
+start and 7.1 at the end, with 4.0 GB of swap in use. The cases:
+
+- **VS Code 1.148**, isolated as in the series above.
+- **unbound.** The Electron's Node, `--max-semi-space-size=1`, utility processes as threads, this branch's bridge, and
+  this branch's FrogLight. That FrogLight presents 2 frames a second at rest and gives back the window layer's spare
+  drawables ([FrogLight](froglight.md), "Drawing and memory").
+
+| MB (medians of 4 samples) | VS Code (11 processes) | unbound (6 processes) | unbound − VS Code |
+| --- | --- | --- | --- |
+| JS heap | 557 | 404 | −153 (−27%) |
+| native heap | 306 | 177 | −128 (−42%) |
+| graphics | 143 | 88 | −55 (−39%) |
+| code & data | 29 | 17 | −12 |
+| stacks | 8 | 4 | −4 |
+| page tables | 11 | 6 | −5 |
+| other | 24 | 22 | −2 |
+| **total** | **1078** | **719** | **−360 (−33%)** |
+
+The runs gave 1111 and 1045 MB for VS Code, 714 and 722 MB for unbound. VS Code measured about 100 MB more than in
+series 1 under a heavier load: compare the cases of one run.
+
+Role by role (MB):
+
+| Role | VS Code | unbound | Its biggest categories |
+| --- | --- | --- | --- |
+| The page | renderer 293, GPU process 169, network 8 | window 323 | renderer: V8 171, PartitionAlloc 105. GPU process: IOSurface 98, GPU memory 30 unmapped and 14 mapped. Window: V8 112, Malloc Small 91, IOSurface 37, GPU memory 33 unmapped and 15 mapped, "Owned physical footprint (unmapped)" 18 |
+| TypeScript's servers (2) | 181 | 169 | V8 138 and 126: the same JS on either side |
+| Main process | 88 | 143, with its three threads | VS Code: PartitionAlloc 44, V8 28. unbound: V8 109, PartitionAlloc 26 |
+| Extension host, shared process, file watcher | 127 + 76 + 30 | threads of the main process | |
+| JSON language server | 72 | 50 | V8 58 and 37 |
+| Typings installer | 36 | 35 | V8 22 and 21 |
+
+unbound's isolates' heaps (physical, live in parentheses), in its main process:
+
+| Isolate | Heap | Its largest spaces |
+| --- | --- | --- |
+| The main process | 13.3 MB (12.5) | old 9.0 |
+| The extension host (thread 1) | 39.0 MB (37.2) | old 25.8, trusted 5.3, large objects 4.4, code 2.8 |
+| The file watcher (thread 2) | 8.3 MB (7.8) | old 5.5 |
+| The shared process (thread 3) | 11.7 MB (10.8) | old 7.7 |
+
+What is left, biggest first:
+- **The JS heap** is more than half of either tree. TypeScript's servers alone hold 126 MB of V8 pages on unbound.
+- **The main process's V8 pages** come to 109 MB, while its four heaps hold 72 MB: about 37 MB of V8's pages are
+  beyond the heaps (pages V8 has reserved or not yet given back). Not studied further yet.
+- **The window's Malloc Small, 91 MB**, against the 105 MB of the renderer's PartitionAlloc.
+- **The window's V8, 112 MB.** The bridge's isolate is not one of unbound-electron's, so `scalpel` does not read its
+  spaces: `LFJS_TRACE_HEAP=1` prints them.
+- **The window's graphics, 88 MB.** Given back at rest already: 19 MB of the IOSurface (56 → 37 MB, with and without
+  FrogLight's `--trim`, the same night). The 18 MB of "Owned physical footprint (unmapped)", 146 regions with no
+  graphics tag, stayed the same either way: they are not yet identified.
+
 #### What 60% would take
 
 60% less than VS Code's 976 MB is 391 MB. The language servers (211 MB) and the window (360 MB) already make 571 MB
@@ -1059,7 +1137,7 @@ before the main process is counted.
 | A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
 | Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
 | The young generation's flag in the language servers | About a third of each: 36% for the TypeScript check | Only `NODE_OPTIONS` reaches them, and it would reach the terminal's and debugged programs' Node too. Not done |
-| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight: Malloc's low state, one drawable at rest, textures released at rest (`docs/vscompiled-web-memory.md` in that branch, "What 80 % would take") |
+| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB). Left: Malloc Small's 91 MB, textures released at rest, the 18 MB of unmapped memory not yet identified ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
 **60% is out of reach in this scenario.** The best measured is 29% less than VS Code:
 - **The language servers alone** take more than half the budget, at Electron's density.
