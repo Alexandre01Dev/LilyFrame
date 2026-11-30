@@ -181,6 +181,19 @@ impl View {
         std::mem::take(&mut self.frame_messages)
     }
 
+    /// The messages waiting by iframe node, for a frame's world (`frame_posts`) and from it for this page's scripts
+    /// (`frame_messages`), moved with their iframes when the page's nodes move (`View::rebase`, a page compiled again:
+    /// `node_of` maps an old node to its new one); those of an iframe that went go with it. (Left at their old nodes, a
+    /// message posted while the page changed was lost, or given as another iframe's: a page that adds a script as its
+    /// iframe says hello, as Turnstile's api.js is added.)
+    pub(crate) fn renumber_frame_messages(&mut self, node_of: &dyn Fn(usize) -> Option<usize>) {
+        if !self.frame_posts.is_empty() {
+            let posts: Vec<(usize, Vec<String>)> = self.frame_posts.drain().filter_map(|(n, m)| node_of(n).map(|p| (p, m))).collect();
+            self.frame_posts.extend(posts);
+        }
+        self.frame_messages.retain_mut(|(n, _)| node_of(*n).map(|p| *n = p).is_some());
+    }
+
     /// The messages waiting for frame `n`'s world given to it, and what its page posted out taken (before and after its
     /// turn).
     fn exchange_messages(&mut self, n: usize, f: &mut Frame) {

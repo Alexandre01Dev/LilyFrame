@@ -139,3 +139,38 @@ fn an_opaque_iframe_and_its_page_reach_each_other_only_as_cross_origin_windows()
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Messages waiting for an iframe's world, or from it for the page, while the page's nodes move (an element added
+/// before the iframe, changed in place: `View::rebase`): each still reaches its window, `event.source` the iframe's.
+/// (They were kept by the iframe's old node: the page's message never reached the frame and the frame's hello never
+/// reached the page, as when claude.ai adds Turnstile's api.js while its challenge frame starts.)
+const MOVED: &str = r#"<!doctype html><html><head><title>start</title></head><body>
+<iframe id=f sandbox="allow-scripts" srcdoc="<script>
+addEventListener('message', (e) => parent.postMessage('frame got ' + e.data, '*'));
+parent.postMessage('hello', '*');
+</script>" style="width:200px;height:100px"></iframe>
+<script>
+const f = document.getElementById('f');
+const seen = [];
+f.contentWindow.postMessage('early', '*');
+for (let i = 0; i < 3; i++) document.body.insertBefore(Object.assign(document.createElement('p'), { textContent: 'p' + i }), f);
+addEventListener('message', (e) => {
+  seen.push(e.data + ' ' + (e.source === f.contentWindow));
+  if (seen.length === 2) document.title = seen.sort().join(', ');
+});
+</script></body></html>"#;
+
+#[test]
+fn messages_waiting_for_an_iframe_or_from_it_follow_it_when_the_page_changes() {
+    let (Some(bridge), true) = (bridge(), fonts()) else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    let dir = site("frame-ports-moved", &[("index.html", MOVED)]);
+    let host = LfhHost::new();
+    let view = open(&dir, "index.html", Some(&bridge), "");
+    let want = "frame got early true, hello true";
+    assert_eq!(until_title(view, &host, want, 600), want);
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}

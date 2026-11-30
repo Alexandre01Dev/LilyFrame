@@ -2243,6 +2243,8 @@ impl View {
         if !frames.is_empty() {
             self.give_frames(frames, &place);
         }
+        // (And the messages waiting for them or from them, with them.)
+        self.renumber_frame_messages(&place);
         self.iframe_nodes = None;
         self.selection.reset();
         self.invalidate_plan();

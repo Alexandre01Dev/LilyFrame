@@ -784,8 +784,11 @@ pub fn recompile_into(
         if !frames.is_empty() {
             view.give_frames(frames, &|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
         }
+        // (The messages waiting for its iframes or from them follow them.)
+        view.renumber_frame_messages(&|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
     } else {
         view.retired_frames.extend(frames.into_values());
+        view.renumber_frame_messages(&|_| None);
     }
     Ok(dom)
 }
