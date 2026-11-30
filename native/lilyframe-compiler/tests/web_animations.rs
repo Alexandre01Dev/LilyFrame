@@ -244,3 +244,53 @@ fn what_cannot_be_interpolated_is_applied_discretely_and_what_blink_ignores_is_i
     assert_eq!(effect.discrete[0].at(0.6), Some("flex-start"));
     assert_eq!(effect.discrete[0].at(0.7), Some("center"));
 }
+
+#[test]
+fn animated_declarations_restyle_the_element_over_its_own_and_go_away() {
+    // A custom property its width and its child's use, a height declared !important, a padding in its style attribute.
+    let css = ".box { --w: 10px; width: var(--w); height: 20px !important; } .box > p { margin: 0; width: var(--w); height: 5px }";
+    let mut p = page(css, "<div id=s class=box style=\"padding-left: 4px\"><p id=c></p></div>");
+    let (s, c) = (named(&p, "s"), named(&p, "c"));
+    assert_eq!((p.tree[s].style.width.value, p.tree[c].style.width.value), (10.0, 10.0));
+    // The animations origin: over the rules and the style attribute, under !important; what inherits follows.
+    let given = [("--w", "30px"), ("height", "40px"), ("padding-left", "7px")].map(|(a, b)| (a.to_string(), b.to_string()));
+    let (count, _) = p.animate_declarations(s, &given);
+    assert!(count > 0);
+    assert_eq!(p.tree[s].style.width.value, 30.0, "its var() follows the animated custom property");
+    assert_eq!(p.tree[c].style.width.value, 30.0, "and its child's, which inherits it");
+    assert_eq!(p.tree[s].style.height.value, 20.0, "an important declaration is over the animations");
+    assert_eq!(p.tree[s].style.padding.left.value, 7.0, "the style attribute is under them");
+    // The same again: nothing to do.
+    assert_eq!(p.animate_declarations(s, &given).0, 0);
+    // None any more: its own values.
+    p.animate_declarations(s, &[]);
+    assert_eq!((p.tree[s].style.width.value, p.tree[c].style.width.value), (10.0, 10.0));
+    assert_eq!(p.tree[s].style.padding.left.value, 4.0);
+}
+
+#[test]
+fn a_keyframe_s_values_read_back_as_css_computes_them() {
+    use lilyframe_compiler::motion::{css_color, css_value_of};
+    let mut p = page(".box { width: 100px; height: 50px; background: rgb(0, 0, 255) }", "<div id=s class=box></div>");
+    let s = named(&p, "s");
+    let keys = [
+        key(0.0, &[("opacity", "0"), ("width", "100px"), ("transform", "translateX(0px)"), ("background-color", "rgba(255, 0, 0, 0)")]),
+        key(1.0, &[("opacity", "1"), ("width", "200px"), ("transform", "translateX(100px)"), ("background-color", "red")]),
+    ];
+    let effect = p.script_effect(s, &keys, &second()).unwrap();
+    let value = |property: &str, progress: f64| {
+        let moved = lilyframe_compiler::motion::fields_of(property);
+        effect.parts.iter().filter(|a| a.fields & moved != 0).find_map(|a| css_value_of(property, &a.at(progress)))
+    };
+    assert_eq!(value("opacity", 0.3).as_deref(), Some("0.3"));
+    assert_eq!(value("width", 0.25).as_deref(), Some("125px"));
+    assert_eq!(value("transform", 0.5).as_deref(), Some("matrix(1, 0, 0, 1, 50, 0)"));
+    assert_eq!(value("background-color", 1.0).as_deref(), Some("rgb(255, 0, 0)"));
+    assert_eq!(css_color(0xFF000080), "rgba(255, 0, 0, 0.5)");
+    assert_eq!(css_color(0x00000001), "rgba(0, 0, 0, 0.004)");
+    // A timing's sampler gives the effect's transformed progress, its parts' own.
+    let timing = ScriptTiming { easing: Easing::parse("ease-in").unwrap(), ..second() };
+    let sampler = timing.sampler();
+    assert!(sampler.frames.is_empty());
+    assert_eq!(sampler.sample(500.0, true).progress, Some(Easing::parse("ease-in").unwrap().at(0.5)));
+}

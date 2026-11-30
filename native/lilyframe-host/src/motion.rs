@@ -1077,6 +1077,14 @@ pub struct Animations {
     /// What the animations wrote with an effect at their last advance, by node (bits of `mask_bit`): what transitions
     /// leave alone (`Transitions::masked`).
     pub driven: HashMap<usize, u64>,
+    /// The declarations the script animations give their elements (their nodes) for the properties the runner does not
+    /// interpolate (`Discrete`), as last given.
+    declared: HashMap<usize, Vec<(String, String)>>,
+    /// The elements whose declarations those give otherwise than they last did (none: none any more): drawn so by their
+    /// page's compilation (`Page::animate_declarations`, the cascade's animations origin).
+    pub declarations_wanted: Vec<(usize, Vec<(String, String)>)>,
+    /// A script animation that may give declarations was taken away: the next advance says what remains.
+    declarations_due: bool,
 }
 
 /// No node: a script animation's element has none (out of the tree, or not found again yet).
@@ -1115,6 +1123,8 @@ struct Scripted {
     timing: ScriptTiming,
     parts: Vec<Playing>,
     discrete: Vec<Discrete>,
+    /// Its timing with no keyframes: its transformed progress, for its discrete properties.
+    sampler: Rc<Animation>,
     clock: ScriptClock,
     // Its keyframes to compile again for its node (it moved, its element was restyled); its values to write again.
     stale: bool,
@@ -1294,6 +1304,7 @@ impl Animations {
             || self.playing.iter().any(|p| p.frozen.is_none() || p.dirty)
             || self.filled.iter().any(|p| p.dirty)
             || self.scripted.iter().any(|s| s.dirty || s.stale || s.clock.moving())
+            || self.declarations_due
     }
 
     /// A script's animation set (`Element.animate`, its effect's keyframes, timing or target changed): `effect` its
@@ -1306,6 +1317,7 @@ impl Animations {
             element,
             node: node.unwrap_or(NO_NODE),
             keyframes: Rc::new(keyframes),
+            sampler: Rc::new(timing.sampler()),
             timing,
             parts: Vec::new(),
             discrete: Vec::new(),
@@ -1320,6 +1332,7 @@ impl Animations {
             Some(i) => {
                 let old = std::mem::replace(&mut self.scripted[i], s);
                 self.removed.extend(old.parts);
+                self.declarations_due |= !old.discrete.is_empty();
             }
             None => self.scripted.push(s),
         }
@@ -1351,7 +1364,54 @@ impl Animations {
         if let Some(i) = self.scripted.iter().position(|s| s.uid == uid) {
             let s = self.scripted.remove(i);
             self.removed.extend(s.parts);
+            self.declarations_due |= !s.discrete.is_empty();
         }
+    }
+
+    /// A script animation's values at a local time (`Animation.commitStyles`, the bridge's `anim.values`), each property
+    /// of its keyframes as CSS gives it computed where the runner interpolates it (`motion::css_value_of`), else as its
+    /// keyframes give it (where the transformed progress is on a keyframe giving it, that keyframe's text; between two,
+    /// the one the discrete flip gives). A property whose value there is the element's own (a neutral keyframe's) is not
+    /// given. None for no such animation, or one with no effect at that time.
+    pub fn script_values(&self, uid: &str, local: f64) -> Option<Vec<(String, String)>> {
+        let s = self.scripted.iter().find(|s| s.uid == uid)?;
+        let progress = s.sampler.sample(local, s.clock.rate >= 0.0).progress?;
+        let mut properties: Vec<&str> = Vec::new();
+        for k in s.keyframes.iter() {
+            for (p, _) in &k.declarations {
+                if !properties.contains(&p.as_str()) && !lilyframe_compiler::motion::ignored_in_keyframes(p) {
+                    properties.push(p);
+                }
+            }
+        }
+        let mut values = Vec::new();
+        for p in properties {
+            // Its keyframes, as a discrete track has them (neutral ones at 0 and 1 where none gives it).
+            let mut keys: Vec<(f64, Easing, Option<String>)> = s
+                .keyframes
+                .iter()
+                .filter_map(|k| k.declarations.iter().rev().find(|d| d.0 == p).map(|d| (k.offset, k.easing.clone(), Some(d.1.clone()))))
+                .collect();
+            if keys.first().is_none_or(|k| k.0 > 0.0) {
+                keys.insert(0, (0.0, Easing::linear(), None));
+            }
+            if keys.last().is_none_or(|k| k.0 < 1.0) {
+                keys.push((1.0, Easing::linear(), None));
+            }
+            let on_key = keys.iter().rev().find(|k| k.0 == progress).map(|k| k.2.clone());
+            let interpolated = || {
+                let moved = lilyframe_compiler::motion::fields_of(p);
+                s.parts.iter().filter(|a| moved != 0 && a.animation.fields & moved != 0).find_map(|a| lilyframe_compiler::motion::css_value_of(p, &a.animation.at(progress)))
+            };
+            let value = match on_key {
+                Some(text) => text,
+                None => interpolated().or_else(|| Discrete { property: p.to_string(), keys }.at(progress).map(str::to_string)),
+            };
+            if let Some(v) = value {
+                values.push((p.to_string(), v));
+            }
+        }
+        Some(values)
     }
 
     /// Whether a script animation's keyframes are to be compiled (`compile_scripts`).
@@ -1411,6 +1471,20 @@ impl Animations {
         self.visibility.contains_key(&n)
     }
 
+    /// Declarations wanted that were not told (the page's tree changed before them): asked for again at the next advance,
+    /// on the nodes renumbered by then.
+    pub fn declarations_untold(&mut self, untold: Vec<(usize, Vec<(String, String)>)>) {
+        for (n, list) in untold {
+            if list.is_empty() {
+                // (Given none any more: what it last had is something, which the next advance takes away.)
+                self.declared.insert(n, vec![(String::new(), String::new())]);
+            } else {
+                self.declared.remove(&n);
+            }
+        }
+        self.declarations_due = true;
+    }
+
     /// Their values written once more at the next advance (a restyle of their nodes put their own values back).
     pub fn rewrite(&mut self) {
         for p in self.playing.iter_mut().chain(self.filled.iter_mut()) {
@@ -1461,6 +1535,7 @@ impl Animations {
         }
         self.held = std::mem::take(&mut self.held).into_iter().filter_map(|(n, h)| place(n).filter(|m| !fresh.contains(m)).map(|m| (m, h))).collect();
         self.visibility = std::mem::take(&mut self.visibility).into_iter().filter_map(|(n, v)| place(n).map(|m| (m, v))).collect();
+        self.declared = std::mem::take(&mut self.declared).into_iter().filter_map(|(n, d)| place(n).map(|m| (m, d))).collect();
         let mut fresh: Vec<usize> = fresh.iter().copied().collect();
         fresh.sort_unstable();
         for n in fresh {
@@ -1657,6 +1732,32 @@ impl Animations {
                 write_at(&mut self.held, &mut frame, page, part, at.as_ref());
             }
         }
+        // Their discrete properties: the declarations each gives its element at this moment (a later animation's over an
+        // earlier one's), told to the page's compilation where they changed.
+        let mut declared: HashMap<usize, Vec<(String, String)>> = HashMap::new();
+        for s in self.scripted.iter().filter(|s| !s.discrete.is_empty() && s.node != NO_NODE && s.node < page.nodes.len()) {
+            let Some(local) = s.clock.local(now) else { continue };
+            let Some(progress) = s.sampler.sample(local, s.clock.rate >= 0.0).progress else { continue };
+            for d in &s.discrete {
+                if let Some(value) = d.at(progress) {
+                    let list = declared.entry(s.node).or_default();
+                    list.retain(|(p, _)| p != &d.property);
+                    list.push((d.property.clone(), value.to_string()));
+                }
+            }
+        }
+        for (&n, list) in &declared {
+            if self.declared.get(&n) != Some(list) {
+                self.declarations_wanted.push((n, list.clone()));
+            }
+        }
+        for &n in self.declared.keys() {
+            if !declared.contains_key(&n) {
+                self.declarations_wanted.push((n, Vec::new()));
+            }
+        }
+        self.declared = declared;
+        self.declarations_due = false;
         for id in finished {
             if let Some(i) = self.playing.iter().position(|p| p.id == id) {
                 let p = self.playing.remove(i);

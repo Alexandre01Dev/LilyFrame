@@ -1050,6 +1050,12 @@ impl Compilation {
         let mut ordered: Vec<Declaration> = declarations.iter().map(|d| (*d.declaration).clone()).collect();
         let at = author.unwrap_or(ordered.len());
         ordered.splice(at..at, hints);
+        // What the host's animations give it discretely (`animate_declarations`): the animations origin (CSS Cascade 5
+        // §6.1), over the normal declarations of every origin and under the important ones.
+        if let Some(animated) = self.animated.get(&element) {
+            let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
+            ordered.splice(at..at, animated.iter().cloned());
+        }
         let list = expand(ordered, sink, &mut self.warnings);
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);

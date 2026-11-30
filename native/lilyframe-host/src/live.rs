@@ -166,6 +166,15 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
+    /// The declarations the host's animations give an element (`node`, its node's place) now
+    /// (`CompiledPage::animate_declarations`).
+    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Restyled {
+        let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
+        let before = self.page.restructured();
+        let (_, patched) = self.page.animate_declarations(id, declarations);
+        self.restyled(before, patched)
+    }
+
     /// A script's keyframes compiled for an element (`node`, its node's place) as its `@keyframes` would be
     /// (`CompiledPage::script_effect`).
     pub fn script_effect(

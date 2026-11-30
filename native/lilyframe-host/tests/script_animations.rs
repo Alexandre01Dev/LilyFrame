@@ -148,6 +148,47 @@ fn a_script_animation_moves_its_element_holds_when_held_and_ends_at_its_own_valu
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A property the runner cannot interpolate (a custom property, which the box's width uses) is applied discretely, as
+/// the page's compilation would apply it declared: the earlier keyframe's value until half way, the later one's from
+/// there, the element's own once the animation is cancelled. Its values, as commitStyles asks for them.
+#[test]
+fn a_discrete_property_restyles_the_element_at_half_way_and_commit_styles_reads_the_values() {
+    let page = "<!doctype html><html><body style=\"margin:0\"><div style=\"width:var(--w, 50px);height:40px;background:red\"></div>\
+        <script>1</script></body></html>";
+    let dir = site("discrete", page);
+    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    opened.view.motion_virtual_clock = true;
+    let dom = opened.dom.take().unwrap();
+    let (node, element) = the_box(&opened.view, &dom);
+    let queue = Rc::new(RefCell::new(Vec::new()));
+    queue.borrow_mut().push(format!(
+        r#"{{"o":"anim","k":"set","u":"s1","i":{element},"f":[{{"o":0,"e":"linear","d":[["--w","50px"],["opacity","0"]]}},{{"o":1,"e":"linear","d":[["--w","150px"],["opacity","1"]]}}],"t":{{"d":1000,"de":0,"ed":0,"n":1,"s":0,"di":"normal","fi":"none","e":"linear"}},"s":{{"st":1,"h":null,"r":1}}}}"#
+    ));
+    let mut world = Records(queue.clone());
+    let mut scripts = Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    let width = |view: &View| view.page.nodes[node].style.length_of(lilyframe_compiler::motion::length::WIDTH);
+    let mut widths = Vec::new();
+    for _ in 0..34 {
+        scripts.frame(&mut world, &mut opened.view);
+        draw(&mut opened.view);
+        widths.push(width(&opened.view).value);
+    }
+    // Frame k at k x 1000/60 ms: 50 px up to frame 29 (483 ms), 150 px from frame 30 (500 ms).
+    assert_eq!(widths[29], 50.0, "{widths:?}");
+    assert_eq!(widths[30], 150.0, "flipped at half way: {widths:?}");
+    assert_eq!(widths[33], 150.0);
+    // commitStyles at 250 ms: the interpolated opacity, the custom property as its keyframe gives it.
+    let values = opened.view.script_animation_values("s1", 250.0).expect("its values");
+    assert_eq!(values, vec![("--w".to_string(), "50px".to_string()), ("opacity".to_string(), "0.25".to_string())]);
+    let values = opened.view.script_animation_values("s1", 1000.0);
+    assert_eq!(values, None, "after its end, not filling: no effect");
+    queue.borrow_mut().push(r#"{"o":"anim","k":"cancel","u":"s1"}"#.into());
+    scripts.frame(&mut world, &mut opened.view);
+    draw(&mut opened.view);
+    assert_eq!(width(&opened.view).value, 50.0, "cancelled: its own");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The real bridge (`LFH_JSBRIDGE`, skipped without it): `el.animate` from the page's script moves the box a frame
 /// after another at the capture's clock, leaves it at its own value after its end (no fill), and its `finished`
 /// resolves then, with the animation finished at its end time.

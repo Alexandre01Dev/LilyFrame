@@ -1057,6 +1057,12 @@ impl View {
             self.animations.rewrite();
             moved.extend(self.animations.advance(now, &mut self.page));
         }
+        // An element given other declarations by a script animation (its discrete properties) is compiled again: the
+        // same, the animations' values written over what that restyled.
+        if self.draw_declarations_wanted() {
+            self.animations.rewrite();
+            moved.extend(self.animations.advance(now, &mut self.page));
+        }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
             self.invalidate_plan();
@@ -1111,6 +1117,32 @@ impl View {
             }
         }
         restyled
+    }
+
+    /// The elements a script animation gives other declarations (`Animations::declarations_wanted`, its discrete
+    /// properties): restyled by their page's compilation (`Page::animate_declarations`), what that restyled told the
+    /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
+    /// the next frame, which asks for them again.
+    fn draw_declarations_wanted(&mut self) -> bool {
+        let mut wanted = std::mem::take(&mut self.animations.declarations_wanted).into_iter();
+        let mut restyled = false;
+        while let Some((n, declarations)) = wanted.next() {
+            if n >= self.page.nodes.len() {
+                continue;
+            }
+            let changes = self.page.animate_declarations(n, &declarations);
+            restyled |= self.restyled(changes);
+            if self.restructured() {
+                self.animations.declarations_untold(wanted.collect());
+                break;
+            }
+        }
+        restyled
+    }
+
+    /// A script animation's values at a local time, as `Animation.commitStyles` writes them (`Animations::script_values`).
+    pub fn script_animation_values(&self, uid: &str, local: f64) -> Option<Vec<(String, String)>> {
+        self.animations.script_values(uid, local)
     }
 
     /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window

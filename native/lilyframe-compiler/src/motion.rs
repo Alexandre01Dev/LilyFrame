@@ -1049,6 +1049,104 @@ impl Discrete {
     }
 }
 
+impl ScriptTiming {
+    /// An animation of no keyframes with this timing: what samples a script effect's transformed progress where no part
+    /// of it does (its discrete properties alone: `Discrete::at`).
+    pub fn sampler(&self) -> Animation {
+        Animation {
+            name: String::new(),
+            frames: Vec::new(),
+            duration: self.duration,
+            delay: self.delay,
+            iterations: self.iterations,
+            direction: self.direction,
+            fill: self.fill,
+            paused: false,
+            fields: field::NONE,
+            lengths: None,
+            iteration_start: self.iteration_start,
+            end_delay: self.end_delay,
+            easing: self.easing.clone(),
+        }
+    }
+}
+
+/// A number as CSS serializes it (at most six significant digits, no trailing zeros: Blink's
+/// `FormatNumber`).
+fn css_number(x: f64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return "0".into();
+    }
+    let digits = 6 - 1 - x.abs().log10().floor() as i32;
+    let scale = 10f64.powi(digits.clamp(0, 12));
+    let rounded = (x * scale).round() / scale;
+    format!("{rounded}")
+}
+
+/// A colour (RGBA) as CSS serializes a computed one: `rgb(r, g, b)` opaque, else `rgba(r, g, b, a)` with the alpha as
+/// Blink gives an 8-bit one (two decimals where they give the byte back, three otherwise).
+pub fn css_color(rgba: u32) -> String {
+    let (r, g, b, a) = (rgba >> 24, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF, rgba & 0xFF);
+    if a == 255 {
+        return format!("rgb({r}, {g}, {b})");
+    }
+    let two = (a as f64 / 255.0 * 100.0).round() / 100.0;
+    let alpha = if (two * 255.0).round() as u32 == a { two } else { (a as f64 / 255.0 * 1000.0).round() / 1000.0 };
+    format!("rgba({r}, {g}, {b}, {})", css_number(alpha))
+}
+
+/// A length as CSS gives a computed one: pixels, a percentage, `calc()` of both, `auto`.
+fn css_length(l: &UiLength) -> Option<String> {
+    Some(match l.unit {
+        UiLengthUnit::Points => format!("{}px", css_number(l.value)),
+        UiLengthUnit::Percent => format!("{}%", css_number(l.value)),
+        UiLengthUnit::Auto => "auto".into(),
+        UiLengthUnit::Calc => format!("calc({}% + {}px)", css_number(l.calc_percent() as f64), css_number(l.value)),
+        _ => return None,
+    })
+}
+
+/// A property's value in a keyframe (one an animation interpolated: `Animation::at`) as CSS gives it computed, for what
+/// `Animation.commitStyles` writes: opacity a number, the colours `rgb()`/`rgba()`, a transformation `matrix()` (a 2D
+/// one, of no percentage), the lengths, the font's size and letter spacing, visibility its keyword. None for what the
+/// keyframe keeps in no form CSS can be given back in (the caller takes the keyframes' own text).
+pub fn css_value_of(property: &str, k: &Keyframe) -> Option<String> {
+    use crate::node::{COLLAPSE, HIDDEN};
+    let lengths = lengths_of(property);
+    if !lengths.is_empty() && fields_of(property) == field::LENGTH {
+        let all = k.lengths.as_ref()?;
+        let parts: Option<Vec<String>> = lengths.iter().map(|&kind| all.get((kind - length::WIDTH) as usize).and_then(css_length)).collect();
+        let parts = parts?;
+        // A shorthand of four equal sides gives one.
+        return Some(if parts.iter().all(|p| p == &parts[0]) { parts[0].clone() } else { parts.join(" ") });
+    }
+    Some(match property {
+        "opacity" => css_number(k.opacity),
+        "background-color" => css_color(k.rgba),
+        "color" => css_color(k.text_rgba),
+        "border-color" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => css_color(k.border_rgba),
+        "transform" | "-webkit-transform" => {
+            let t = &k.transform;
+            if t.ew != 0.0 || t.fw != 0.0 || t.eh != 0.0 || t.fh != 0.0 {
+                return None;
+            }
+            let m = [t.a, t.b, t.c, t.d, t.e, t.f].map(css_number);
+            format!("matrix({})", m.join(", "))
+        }
+        "font-size" => format!("{}px", css_number(k.font?.size)),
+        "letter-spacing" => {
+            let spacing = k.font?.letter_spacing;
+            if spacing == 0.0 { "normal".into() } else { format!("{}px", css_number(spacing)) }
+        }
+        "visibility" => match k.visibility {
+            HIDDEN => "hidden".into(),
+            COLLAPSE => "collapse".into(),
+            _ => "visible".into(),
+        },
+        _ => return None,
+    })
+}
+
 /// A script's keyframe effect compiled for the element it targets: its parts (each an `Animation` of the properties
 /// that share their keyframes, Blink's property-specific keyframes: a property a keyframe does not give is interpolated
 /// between the keyframes that do, not taken as the element's own there), the properties it applies discretely, and those

@@ -1620,6 +1620,15 @@ impl Page {
         self.take_restyled(restyled)
     }
 
+    /// A page compiled in the process: the declarations a script animation gives an element (`node`, its node) for the
+    /// properties the runner does not interpolate, at this moment (`CompiledPage::animate_declarations`); what that
+    /// restyled. A bundle's page has no compilation: nothing.
+    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.animate_declarations(node, declarations);
+        self.take_restyled(restyled)
+    }
+
     /// A page compiled in the process: a script's keyframes (`Element.animate`) compiled for an element (`node`, its
     /// node) as its `@keyframes` would be (`CompiledPage::script_effect`). A bundle's page has no compilation: Err.
     pub fn script_effect(

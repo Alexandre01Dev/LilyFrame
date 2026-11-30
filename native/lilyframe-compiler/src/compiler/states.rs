@@ -326,6 +326,23 @@ impl Compilation {
         count
     }
 
+    /// The declarations the host's animations give an element now (`CompiledPage::animate_declarations`); returns how
+    /// many nodes changed.
+    fn animate_declarations(&mut self, node: NodeId, declarations: &[(String, String)], patched: &mut HashSet<NodeId>) -> usize {
+        let Some(element) = self.element_of_node(Some(node)) else { return 0 };
+        let list: Vec<crate::css_parser::Declaration> =
+            declarations.iter().map(|(p, v)| crate::css_parser::Declaration { property: p.clone(), value: v.clone(), important: false }).collect();
+        if self.animated.get(&element).map_or(list.is_empty(), |old| *old == list) {
+            return 0;
+        }
+        if list.is_empty() {
+            self.animated.remove(&element);
+        } else {
+            self.animated.insert(element, list);
+        }
+        self.rebuild(HashSet::from([element]), patched)
+    }
+
     /// The page for a viewport of this size: the rules whose media condition now answers otherwise, and the lengths in
     /// viewport units, restyled; returns how many nodes changed.
     fn resize(&mut self, width: f64, height: f64, patched: &mut HashSet<NodeId>) -> usize {
@@ -1271,6 +1288,19 @@ impl CompiledPage {
     pub fn animate_visibility(&mut self, node: NodeId, drawn: Option<u8>, animation: bool) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("visibility", |c| c.animate_visibility(node, drawn, animation, &mut patched)).unwrap_or(0);
+        (count, patched)
+    }
+
+    /// The declarations the host's animations give an element (`node`, its node or one of its text leaves) at this
+    /// moment, for the properties their runner does not interpolate (a script animation's discrete ones, flipped at the
+    /// eased half of each interval: `motion::Discrete`), as the property, then the value as the keyframe gives it; none:
+    /// none any more. Applied as the cascade's animations origin (CSS Cascade 5 §6.1: over the element's normal
+    /// declarations, under its important ones), the element and what inherits from it restyled, as a declared value is
+    /// (layout follows, and so do `var()`s of a custom property). Kept over the element's later restyles until the host
+    /// gives it others. How many nodes changed, and which.
+    pub fn animate_declarations(&mut self, node: NodeId, declarations: &[(String, String)]) -> (usize, HashSet<NodeId>) {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation("animated declarations", |c| c.animate_declarations(node, declarations, &mut patched)).unwrap_or(0);
         (count, patched)
     }
 

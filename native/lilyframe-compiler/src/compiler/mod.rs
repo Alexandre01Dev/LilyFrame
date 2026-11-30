@@ -354,6 +354,10 @@ pub struct Compilation {
     pub(crate) visibility_held: HashMap<ElementId, states::HeldVisibility>,
     /// The elements the host just gave a visibility, or gave theirs back: their next compute takes that as it is.
     pub(crate) visibility_set: HashSet<ElementId>,
+    /// The declarations the host's animations give an element at this moment, for properties its runner does not
+    /// interpolate (a script animation's discrete ones): the cascade's animations origin, applied by `compute` over the
+    /// element's normal declarations and under its important ones (`CompiledPage::animate_declarations`).
+    pub(crate) animated: HashMap<ElementId, Vec<crate::css_parser::Declaration>>,
     pub(crate) holds_visibility: bool,
     /// How many changes added or took out boxes.
     pub(crate) restructured: u32,
@@ -508,6 +512,7 @@ impl Compilation {
             restructures: false,
             visibility_held: HashMap::new(),
             visibility_set: HashSet::new(),
+            animated: HashMap::new(),
             holds_visibility: false,
             restructured: 0,
             reparented: Vec::new(),

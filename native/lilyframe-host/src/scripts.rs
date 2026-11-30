@@ -325,6 +325,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
     // view, which uses the view and itself for nothing else meanwhile.
     let view = unsafe { &mut *view };
+    if op == "anim.values" {
+        // `Animation.commitStyles`: a script animation's values at a local time, as its runner has them, in the order of
+        // its keyframes' properties (`{"u": uid, "t": local time}`).
+        let asked = json::parse(arg)?;
+        let values = view.script_animation_values(asked.get("u")?.str()?, asked.get("t")?.num()?)?;
+        let fields: Vec<String> = values.iter().map(|(p, v)| format!("{}:{}", json::quote(p), json::quote(v))).collect();
+        return Some(format!("{{{}}}", fields.join(",")));
+    }
     if op == "reflow" {
         // A script asks where something is after changing the page (a forced reflow, as a browser does it): what it
         // changed applied now (the records it gives) and the page laid out, before the question it asks next.
