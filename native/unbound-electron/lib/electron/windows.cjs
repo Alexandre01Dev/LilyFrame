@@ -163,11 +163,7 @@ class WebContents extends EventEmitter {
         return '';
       },
       get origin() {
-        try {
-          return new URL(self._url).origin;
-        } catch {
-          return 'null';
-        }
+        return frameOrigin(self._url);
       },
       parent: null,
       get top() {
@@ -1878,6 +1874,26 @@ function remoteSite(loaded) {
   }
   // (A body the mirror could not hold at its place: its own folder, its relative addresses still asked by address.)
   return { site: path.dirname(loaded.file), page: path.basename(loaded.file) + rest, file: loaded.file, network: true };
+}
+
+/**
+ * A frame's origin as Electron's WebFrameMain gives it: Chromium's url::Origin serialized (url/origin.cc, Serialize), not
+ * the WHATWG URL's, which is "null" for file: and for any scheme it does not know. A file: page's origin is "file://", a
+ * page of a scheme registered as standard has a tuple origin of its own (scheme://host[:port]), a blob: address has its
+ * inner address's, and any other is opaque ("null"). Apps check it: Claude desktop refuses IPC from an opaque origin.
+ */
+function frameOrigin(url) {
+  let u;
+  try {
+    u = new URL(String(url));
+  } catch {
+    return 'null';
+  }
+  if (u.protocol === 'file:') return 'file://';
+  if (u.protocol === 'blob:') return u.origin !== 'null' ? u.origin : frameOrigin(u.pathname);
+  const scheme = u.protocol.slice(0, -1).toLowerCase();
+  if (u.origin === 'null' && u.host && lazy.protocol.schemesWith('standard').includes(scheme)) return `${scheme}://${u.host.toLowerCase()}`;
+  return u.origin;
 }
 
 /** The address a page's document.cookie is for: the one it says when it is of its window's origin, else its window's. */
