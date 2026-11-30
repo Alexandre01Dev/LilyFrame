@@ -97,9 +97,9 @@ pub struct Outcome {
 }
 
 /// Whether a window command is for the pages of its WebContentsViews (`viewPage`, `viewRemote`, `viewPageDrop`,
-/// `viewLayout`).
+/// `viewLayout`, `viewFocus`).
 pub fn is_view_command(op: &str) -> bool {
-    matches!(op, "viewPage" | "viewRemote" | "viewPageDrop" | "viewLayout")
+    matches!(op, "viewPage" | "viewRemote" | "viewPageDrop" | "viewLayout" | "viewFocus")
 }
 
 /// The Electron side of one FrogLight window.
@@ -832,7 +832,8 @@ mod tests {
     fn the_views_commands_are_the_view_pages() {
         // (viewRemote: a view's page in a page host of its own, which the window shows; before, the window dropped it
         // as no command of its, and the view stayed empty.)
-        for op in ["viewPage", "viewRemote", "viewPageDrop", "viewLayout"] {
+        // (viewFocus: webContents.focus() of a view whose page runs in a page host; before, dropped too.)
+        for op in ["viewPage", "viewRemote", "viewPageDrop", "viewLayout", "viewFocus"] {
             assert!(is_view_command(op), "{op}");
         }
         for op in ["setTitle", "destroy", "view", ""] {

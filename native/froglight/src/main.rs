@@ -1580,11 +1580,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut renderer = renderer::Renderer::new(e, window)?;
     trace("renderer created");
     // A page host draws into surfaces with OpenGL: without it (another renderer asked by FROG_RENDERER), its socket is
-    // closed, and its view's window, which cannot connect, draws the page itself.
+    // given up (a window that connected meanwhile sees its link close, view_link's Listener) and its main process told,
+    // which has the view's window draw the page itself.
     #[cfg(target_os = "macos")]
     if view_out.is_some() && !view_surface::gl_current() {
         eprintln!("froglight: --view-out: the renderer is not OpenGL: the view's page is left to its window");
         view_out = None;
+        lilyframe_host::electron::send_event("{\"ev\":\"view-out-failed\",\"why\":\"the renderer is not OpenGL\"}");
     }
     // An Electron window: its views' pages that run in page hosts shown over its page, from the surfaces they share with
     // it (view_surface.rs), when its content view has a layer to put them on.
@@ -1933,8 +1935,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             if let Some(z) = out.zoom {
                 view.set_zoom(z);
             }
+            // (Not where pinching is off altogether, --pinch-zoom off.)
             if let Some(on) = out.visual_zoom {
-                view.options.pinch_zoom = on;
+                view.options.pinch_zoom = on && args.pinch_zoom;
             }
             if out.window_changed
                 && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
@@ -2427,11 +2430,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
+        // (A page host's frame that had no surface to draw into: drawn again soon, view_out.rs.)
+        #[cfg(target_os = "macos")]
+        let out_retry = view_out.as_ref().and_then(|v| v.retry_at());
+        #[cfg(not(target_os = "macos"))]
+        let out_retry: Option<Instant> = None;
         // (A shell's output wakes the loop itself: its reading thread posts this thread a message.)
         let woken = view.wake_at().is_some_and(|t| now >= t)
             || script_wake.is_some_and(|t| now >= t)
             || scripts.as_ref().is_some_and(|s| s.io_pending())
-            || view_pages.as_ref().is_some_and(|v| v.wants_frame(now));
+            || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
+            || out_retry.is_some_and(|t| now >= t);
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -2511,7 +2520,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
-            let wake = [view.wake_at(), script_wake, step_wake, views_wake].into_iter().flatten().min();
+            let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry].into_iter().flatten().min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             // (The window's stats are written on time while it rests.)
@@ -3056,7 +3065,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let draw_started = Instant::now();
         renderer.draw(e, &list, fb_w, fb_h, draw_scale, clear);
-        // The frame whole in its surface, said to the window with the page's draggable regions (the view's points).
+        // The frame whole in its surface, said to the window with the page's draggable regions (the view's points). (One
+        // its window was not sent, gone meanwhile: not taken as shown, drawn again for the next.)
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut out_sent = true;
         #[cfg(target_os = "macos")]
         if out_fbo.is_some()
             && let Some(vo) = view_out.as_mut()
@@ -3068,7 +3080,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 .map(|t| lilyframe_host::view_link::Region { x: t.rect.x * z, y: t.rect.y * z, w: t.rect.w * z, h: t.rect.h * z, kind: t.kind })
                 .collect();
             vo.regions(regions);
-            vo.end();
+            out_sent = vo.end();
             unsafe { (e.engine_bind_window_framebuffer)(window) };
         }
         times.draw += ms_since(draw_started, Instant::now());
@@ -3201,7 +3213,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             spares_due = true;
         }
         frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, Some(ms_since(present_started, Instant::now())));
-        shown = Some(picture);
+        shown = out_sent.then_some(picture);
         if let Some(w) = electron_window.as_mut() {
             w.frame_drawn(e, window);
         } else if show_at_first_frame {

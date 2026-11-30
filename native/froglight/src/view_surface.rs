@@ -309,14 +309,14 @@ impl Rendezvous {
                 && id == MESSAGE_ID
                 && descriptors == 1
                 && kind == MACH_MSG_PORT_DESCRIPTOR;
-            let trailer_at = (msg_size as usize).div_ceil(4) - std::mem::size_of::<SurfaceMessage>() / 4;
-            let audited = got.trailer.get(trailer_at + 1).is_some_and(|s| *s >= AUDIT_TRAILER_SIZE);
-            if !valid || !audited {
+            let audited = trailer_word(msg_size, &got.trailer, 1).is_some_and(|s| s >= AUDIT_TRAILER_SIZE);
+            let pid = trailer_word(msg_size, &got.trailer, AUDIT_PID_WORD).filter(|_| valid && audited);
+            let Some(pid) = pid else {
                 // SAFETY: a message received into our buffer: the rights it carries given back.
                 unsafe { mach_msg_destroy(&mut got.message.header) };
                 continue;
-            }
-            let pid = got.trailer[trailer_at + AUDIT_PID_WORD] as i32;
+            };
+            let pid = pid as i32;
             let port = m.port.name;
             let io = Surface::from_port(port);
             // SAFETY: the send right the message gave us, not needed once the surface is looked up.
@@ -327,6 +327,13 @@ impl Rendezvous {
         }
         out
     }
+}
+
+/// Word `word` of the trailer the kernel put after a message of `msg_size` bytes (`trailer`: the words after our message's
+/// room); None for a message shorter than ours (its trailer is not there) or a word past the buffer.
+fn trailer_word(msg_size: u32, trailer: &[u32], word: usize) -> Option<u32> {
+    let at = (msg_size as usize).div_ceil(4).checked_sub(std::mem::size_of::<SurfaceMessage>() / 4)?;
+    trailer.get(at.checked_add(word)?).copied()
 }
 
 /// A page host's side: the rendezvous of the window its view is in, its surfaces sent there.
@@ -760,18 +767,8 @@ impl Compositor {
     /// view's latest frame shown and the others given back, the layers placed as the views are (`size`: the window's
     /// in points, `scale` its pixels per point). Whether what is shown changed.
     pub fn update(&mut self, pages: &mut ViewPages, news: RemoteNews, size: (f32, f32), scale: f32) -> bool {
-        for a in self.rendezvous.drain() {
-            let from = pages.remote(a.view).and_then(|r| r.peer_pid());
-            if from == Some(a.pid) {
-                self.surfaces.insert((a.view, a.surface), a.io);
-            } else {
-                eprintln!("electron: a surface for view {} from process {}, not its page host's ({from:?}): not shown", a.view, a.pid);
-            }
-        }
-        for id in &news.gone {
-            self.surfaces.retain(|(view, _), _| view != id);
-            self.showing.remove(id);
-        }
+        let arrived = self.rendezvous.drain();
+        self.take(&news.gone, arrived, |view| pages.remote(view).and_then(|r| r.peer_pid()));
         let mut latest: Vec<(u64, Frame)> = Vec::new();
         for (id, frame) in news.frames {
             for d in &frame.dropped {
@@ -821,6 +818,24 @@ impl Compositor {
             pages.release(id, surface);
         }
         changed
+    }
+
+    /// The surfaces the page hosts sent kept, by view, each from its view's page host (`peer`): once those of the views
+    /// whose page host is gone, or linked again, are forgotten (a page host linked again sends its surfaces anew, at
+    /// once: those are its new link's).
+    fn take(&mut self, gone: &[u64], arrived: Vec<Arrived>, peer: impl Fn(u64) -> Option<i32>) {
+        for id in gone {
+            self.surfaces.retain(|(view, _), _| view != id);
+            self.showing.remove(id);
+        }
+        for a in arrived {
+            let from = peer(a.view);
+            if from == Some(a.pid) {
+                self.surfaces.insert((a.view, a.surface), a.io);
+            } else {
+                eprintln!("electron: a surface for view {} from process {}, not its page host's ({from:?}): not shown", a.view, a.pid);
+            }
+        }
     }
 
     fn apply(&mut self, want: &[Shown], size: (f32, f32), scale: f32) {
@@ -975,6 +990,49 @@ mod tests {
         println!("view surface: a surface's port across in {:.3} ms", took.as_secs_f64() * 1000.0);
         assert!(rendezvous.drain().is_empty(), "taken once");
         assert!(SurfaceSender::look_up("org.lilyframe.views.nobody").is_err());
+    }
+
+    /// A message shorter than ours has no trailer where ours has it: none read. (Before, its place was found by a
+    /// subtraction that went below zero, which a debug build panics at.)
+    #[test]
+    fn a_short_message_s_trailer_is_not_read() {
+        let mut trailer = [0u32; 40];
+        trailer[1] = AUDIT_TRAILER_SIZE;
+        trailer[AUDIT_PID_WORD] = 77;
+        let ours = std::mem::size_of::<SurfaceMessage>() as u32;
+        assert_eq!(trailer_word(ours, &trailer, AUDIT_PID_WORD), Some(77));
+        assert_eq!(trailer_word(ours + 4, &trailer, AUDIT_PID_WORD), Some(0), "a word further for a longer message");
+        assert_eq!(trailer_word(24, &trailer, 1), None);
+        assert_eq!(trailer_word(0, &trailer, 1), None);
+        assert_eq!(trailer_word(u32::MAX, &trailer, 1), None, "past the buffer");
+    }
+
+    /// A view's page host linked again (the window told `viewRemote` once more) sends its surfaces anew at once: those
+    /// that arrive in the turn its earlier link ends are its new link's, kept. (Before, the surfaces were taken first and
+    /// the earlier link's forgotten after: its frames named surfaces the window no longer had.)
+    #[test]
+    fn a_page_host_linked_again_keeps_the_surfaces_it_sends_at_once() {
+        let name = format!("org.lilyframe.views.test.{}.{}", std::process::id(), line!());
+        let mut c = Compositor {
+            container: new_layer(),
+            entries: Vec::new(),
+            surfaces: HashMap::new(),
+            showing: HashMap::new(),
+            applied: Vec::new(),
+            size: (0.0, 0.0),
+            scale: 0.0,
+            rendezvous: Rendezvous::check_in_as(&name).unwrap(),
+            trace: false,
+        };
+        let me = std::process::id() as i32;
+        let sent = |surface: u32| Arrived { pid: me, view: 5, surface, io: Surface::new(4, 4).unwrap() };
+        c.take(&[], vec![sent(1)], |_| Some(me));
+        c.showing.insert(5, 1);
+        c.take(&[5], vec![sent(1), sent(2)], |_| Some(me));
+        assert!(c.surfaces.contains_key(&(5, 1)) && c.surfaces.contains_key(&(5, 2)), "the new link's");
+        assert!(!c.showing.contains_key(&5), "nothing of the earlier link's shown");
+        c.take(&[], vec![Arrived { pid: me + 1, ..sent(3) }], |_| Some(me));
+        assert!(!c.surfaces.contains_key(&(5, 3)), "not from its page host");
     }
 
     /// A capture shows each view's frame at its bounds within its clip, on its colour, over the window's page, its

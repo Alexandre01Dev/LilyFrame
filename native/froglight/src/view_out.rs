@@ -7,6 +7,8 @@
 //! once the frame is whole. Its own window is never shown. A view moved to another window: the new window connects,
 //! and the page goes on as it was (its scripts, its timers, its state); the old window's link is closed.
 
+use std::time::{Duration, Instant};
+
 use lilyframe_host::view_link::{self, Channel, Input, Layout, Listener, Region, kind};
 
 use crate::view_surface::{Pool, SurfaceSender};
@@ -29,6 +31,11 @@ pub struct ViewOut {
     regions: Option<Vec<Region>>,
     /// A frame was laid out but not drawn (every surface on screen or on its way): drawn once one is given back.
     pub starved: bool,
+    /// Since when, and how many times in a row: drawn again soon (`retry_at`), a surface the last window showed being
+    /// freed without a word from the new one.
+    retry: Option<(Instant, u32)>,
+    /// The pointer over the page (moved over it, not left): it leaves when its window lets the view go or hides it.
+    pointer_in: bool,
 }
 
 /// What the view's window said since the last turn.
@@ -58,6 +65,8 @@ impl ViewOut {
             cursor: None,
             regions: None,
             starved: false,
+            retry: None,
+            pointer_in: false,
         })
     }
 
@@ -69,9 +78,16 @@ impl ViewOut {
     }
 
     /// The layout the page is laid out at: its window's, else the last window's (a view taken out of its window or
-    /// moved to another keeps its size, as in Electron; None before any window).
+    /// moved to another keeps its size, as in Electron; None before any window). An empty one is none: a window says
+    /// it for a view it has not laid out yet.
     pub fn laid_out(&self) -> Option<Layout> {
-        self.layout.or(self.last)
+        self.layout.filter(sized).or(self.last)
+    }
+
+    /// When the frame that had no surface to draw into is drawn again (None: none waits): soon, then less often while
+    /// none frees (16 ms, twice as long each time, up to the heartbeat's 500 ms).
+    pub fn retry_at(&self) -> Option<Instant> {
+        self.retry.map(|(at, n)| at + Duration::from_millis((16u64 << n.min(5)).min(500)))
     }
 
     /// Whether the keys go to the page (its window focused, the view's page the focused one): None without a window.
@@ -94,13 +110,13 @@ impl ViewOut {
                 }
             };
             self.link = Some(channel);
-            self.reset();
+            self.reset(&mut out);
             out.changed = true;
         }
         if self.link.as_ref().is_some_and(|l| l.closed()) {
             self.link = None;
             self.sender = None;
-            self.reset();
+            self.reset(&mut out);
             out.changed = true;
         }
         let Some(link) = self.link.as_ref() else { return out };
@@ -111,6 +127,10 @@ impl ViewOut {
                     if let Some(layout) = Layout::parse(&text)
                         && self.layout != Some(layout)
                     {
+                        // (Hidden with the pointer over it: the pointer has left it.)
+                        if !layout.visible && std::mem::take(&mut self.pointer_in) {
+                            out.inputs.push(Input::Leave);
+                        }
                         self.layout = Some(layout);
                         out.changed = true;
                     }
@@ -118,6 +138,11 @@ impl ViewOut {
                 kind::INPUT => {
                     if let Some((input, sent)) = Input::parse(&text) {
                         self.input_sent = self.input_sent.max(sent);
+                        match input {
+                            Input::Move { .. } => self.pointer_in = true,
+                            Input::Leave => self.pointer_in = false,
+                            _ => {}
+                        }
                         out.inputs.push(input);
                     }
                 }
@@ -125,6 +150,7 @@ impl ViewOut {
                     let surface = lilyframe_host::json::parse(&text).and_then(|j| j.get("surface").and_then(lilyframe_host::json::Json::num));
                     if let Some(s) = surface {
                         self.pool.release(s as u32);
+                        self.retry = None;
                         if std::mem::take(&mut self.starved) {
                             out.unstarved = true;
                         }
@@ -136,28 +162,42 @@ impl ViewOut {
         out
     }
 
-    /// Another window (or none): nothing of the last one's kept.
-    fn reset(&mut self) {
-        self.last = self.layout.or(self.last);
+    /// Another window (or none): nothing of the last one's kept; the pointer that was over the page has left it.
+    fn reset(&mut self, out: &mut Polled) {
+        self.last = self.layout.filter(sized).or(self.last);
         self.layout = None;
         self.pool.new_window();
         self.cursor = None;
         self.regions = None;
         self.starved = false;
+        self.retry = None;
+        if std::mem::take(&mut self.pointer_in) {
+            out.inputs.push(Input::Leave);
+        }
+    }
+
+    /// No surface to draw the frame into: drawn when one is given back, or soon (`retry_at`).
+    fn starve(&mut self) {
+        self.starved = true;
+        let n = self.retry.map_or(0, |(_, n)| n + 1);
+        self.retry = Some((Instant::now(), n));
     }
 
     /// The framebuffer the next frame is drawn into (`w` by `h` pixels), bound by the caller; None when none is free
     /// (the frame is then not drawn: `starved`).
     pub fn begin(&mut self, w: i32, h: i32) -> Option<u32> {
         match self.pool.acquire(w, h) {
-            Ok(Some(fbo)) => Some(fbo),
+            Ok(Some(fbo)) => {
+                self.retry = None;
+                Some(fbo)
+            }
             Ok(None) => {
-                self.starved = true;
+                self.starve();
                 None
             }
             Err(why) => {
                 eprintln!("view out: no surface to draw into: {why}");
-                self.starved = true;
+                self.starve();
                 None
             }
         }
@@ -200,6 +240,11 @@ impl ViewOut {
     }
 }
 
+/// Whether a layout has a size to lay a page out at.
+fn sized(l: &Layout) -> bool {
+    l.width > 0.0 && l.height > 0.0
+}
+
 /// An RRGGBBAA colour premultiplied by its alpha (a surface's pixels are, as Core Animation reads them).
 pub fn premultiplied(rgba: u32) -> u32 {
     let a = rgba & 0xFF;
@@ -211,7 +256,6 @@ pub fn premultiplied(rgba: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::view_surface::Rendezvous;
-    use std::time::{Duration, Instant};
 
     fn poll_until(out: &mut ViewOut, mut done: impl FnMut(&Polled, &ViewOut) -> bool) -> Polled {
         let until = Instant::now() + Duration::from_secs(5);
@@ -268,6 +312,102 @@ mod tests {
         assert_eq!(out.laid_out(), Some(hidden));
         assert_eq!(out.showing(), None, "laid out but not seen: not drawn");
         assert_eq!(out.focused(), Some(false));
+        drop(out);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A window that has not laid its view out yet says an empty layout first (the view not in its layout yet): the
+    /// page keeps the size it had. (Before, it was laid out at its own hidden window's size in between, 800 by 600.)
+    #[test]
+    fn an_empty_layout_keeps_the_size_the_page_had() {
+        let folder = std::env::temp_dir().join(format!("froglight-view-out-empty-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let path = folder.join("view-10.sock");
+        let path = path.to_str().unwrap();
+        let name = |n: u32| format!("org.lilyframe.views.test.{}.{n}", std::process::id());
+        let rv: Vec<Rendezvous> = (11..14).map(|n| Rendezvous::check_in_as(&name(n)).unwrap()).collect();
+        let mut out = ViewOut::bind(path, "tok", 10).unwrap();
+        let first = view_link::connect(path, "tok", 1, &rv[0].name).unwrap();
+        let layout = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: true, background: 0xFFFF_FFFF };
+        first.send(kind::LAYOUT, &layout.to_json());
+        poll_until(&mut out, |_, o| o.layout == Some(layout));
+        // Moved to a window that says an empty layout before its own.
+        let second = view_link::connect(path, "tok", 2, &rv[1].name).unwrap();
+        poll_until(&mut out, |p, o| p.changed && o.layout.is_none());
+        let empty = Layout { width: 0.0, height: 0.0, visible: false, focused: false, ..layout };
+        second.send(kind::LAYOUT, &empty.to_json());
+        poll_until(&mut out, |_, o| o.layout == Some(empty));
+        assert_eq!(out.laid_out(), Some(layout), "the size it had, not none");
+        // And moved on before that window laid it out: still that size.
+        let _third = view_link::connect(path, "tok", 3, &rv[2].name).unwrap();
+        poll_until(&mut out, |p, o| p.changed && o.layout.is_none());
+        assert_eq!(out.laid_out(), Some(layout));
+        drop(out);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The pointer over the page when its window lets it go (the view taken out or moved, its window gone) or hides it:
+    /// the page hears it leave. (Before, its hover stayed.)
+    #[test]
+    fn the_page_hears_the_pointer_leave_when_its_window_lets_go() {
+        let folder = std::env::temp_dir().join(format!("froglight-view-out-leave-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let path = folder.join("view-11.sock");
+        let path = path.to_str().unwrap();
+        let name = |n: u32| format!("org.lilyframe.views.test.{}.{n}", std::process::id());
+        let rv: Vec<Rendezvous> = (21..23).map(|n| Rendezvous::check_in_as(&name(n)).unwrap()).collect();
+        let mut out = ViewOut::bind(path, "tok", 11).unwrap();
+        let layout = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: false, background: 0xFFFF_FFFF };
+        let first = view_link::connect(path, "tok", 1, &rv[0].name).unwrap();
+        first.send(kind::LAYOUT, &layout.to_json());
+        first.send(kind::INPUT, &Input::Move { x: 5.0, y: 6.0 }.to_json(view_link::now_us()));
+        let got = poll_until(&mut out, |p, _| !p.inputs.is_empty());
+        assert_eq!(got.inputs, vec![Input::Move { x: 5.0, y: 6.0 }]);
+        first.close();
+        let got = poll_until(&mut out, |p, o| p.changed && o.focused().is_none());
+        assert_eq!(got.inputs, vec![Input::Leave], "its window gone");
+        // Over it in another window, which hides it.
+        let second = view_link::connect(path, "tok", 2, &rv[1].name).unwrap();
+        second.send(kind::LAYOUT, &layout.to_json());
+        second.send(kind::INPUT, &Input::Move { x: 1.0, y: 1.0 }.to_json(view_link::now_us()));
+        let got = poll_until(&mut out, |p, _| !p.inputs.is_empty());
+        assert_eq!(got.inputs, vec![Input::Move { x: 1.0, y: 1.0 }], "nothing more of the first window's");
+        second.send(kind::LAYOUT, &Layout { visible: false, ..layout }.to_json());
+        let got = poll_until(&mut out, |_, o| o.layout.is_some_and(|l| !l.visible));
+        assert_eq!(got.inputs, vec![Input::Leave], "hidden");
+        drop(out);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A frame with no surface to draw into (none free, or none could be made) is drawn again soon, then less often
+    /// while none frees: a surface the last window let go of frees without a word from the new one (IOSurfaceIsInUse).
+    /// (Before, it waited for the heartbeat, half a second.)
+    #[test]
+    fn a_starved_frame_is_drawn_again_soon() {
+        let folder = std::env::temp_dir().join(format!("froglight-view-out-starved-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let path = folder.join("view-12.sock");
+        let path = path.to_str().unwrap();
+        let mut out = ViewOut::bind(path, "tok", 12).unwrap();
+        assert_eq!(out.retry_at(), None);
+        // (No OpenGL context on a test's thread: no surface can be made.)
+        let before = Instant::now();
+        assert_eq!(out.begin(4, 4), None);
+        let first = out.retry_at().expect("drawn again");
+        assert!(first >= before + Duration::from_millis(16) && first <= Instant::now() + Duration::from_millis(16), "soon");
+        assert_eq!(out.begin(4, 4), None);
+        let second = out.retry_at().unwrap();
+        assert!(second.duration_since(first) >= Duration::from_millis(16), "then less often");
+        for _ in 0..8 {
+            out.begin(4, 4);
+        }
+        assert!(out.retry_at().unwrap() <= Instant::now() + Duration::from_millis(500), "never later than the heartbeat");
+        // A window connecting: drawn for it at once, not on the retry.
+        let name = format!("org.lilyframe.views.test.{}.31", std::process::id());
+        let rv = Rendezvous::check_in_as(&name).unwrap();
+        let _window = view_link::connect(path, "tok", 1, &rv.name).unwrap();
+        poll_until(&mut out, |p, _| p.changed);
+        assert_eq!(out.retry_at(), None);
         drop(out);
         let _ = std::fs::remove_dir_all(&folder);
     }
