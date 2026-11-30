@@ -1,0 +1,111 @@
+'use strict';
+// scalpel's interface in a LilyFrame window: this main process holds the model (tools/scalpel-ui.cjs), does what it
+// asks (lists the processes, samples a tree, saves a file) and sends each new view to the page, which draws it and
+// sends back keys and clicks. `node tools/scalpel.cjs` opens it; so does `unbound-electron tools/scalpel-window
+// [--pid <pid>] [--every 5] [--json out.json]`.
+//
+// SCALPEL_WINDOW_TEST=<json>: a test's run. The JSON is a list of steps, each inputs to send once the page has drawn
+// the last view ({ "inputs": ["down", "enter"] }); the page reports what it drew after each step, the main process
+// prints one `SCALPEL-WINDOW {json}` line of those reports and quits. { "hold": true } stops there and keeps the
+// window, for FrogLight's scripted keys and shots (UNBOUND_ELECTRON_FROGLIGHT_ARGS).
+const fs = require('node:fs');
+const path = require('node:path');
+const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const ui = require('../scalpel-ui.cjs');
+
+const TEST = process.env.SCALPEL_WINDOW_TEST ? JSON.parse(process.env.SCALPEL_WINDOW_TEST) : null;
+let options;
+try {
+  options = ui.parseMenu(process.argv.slice(2).filter((a) => a !== '--window'));
+} catch (error) {
+  process.stderr.write(`scalpel: ${error.message}\n`);
+  process.exit(2);
+}
+
+let state = ui.initial({ every: options.every, json: options.json, top: options.top, now: Date.now() });
+let win = null;
+let shown = '';
+
+function send() {
+  if (!win || win.isDestroyed()) return;
+  const v = ui.view(state);
+  const text = JSON.stringify(v);
+  if (text === shown) return;
+  shown = text;
+  win.webContents.send('view', v);
+}
+
+/** A file saved where the person says (the system's dialog, the model's name proposed); a test's where it is told. */
+async function write(file, text) {
+  if (TEST) {
+    fs.writeFileSync(file, text);
+    return file;
+  }
+  const r = await dialog.showSaveDialog(win, { title: 'Save the sample as JSON', defaultPath: file, filters: [{ name: 'JSON', extensions: ['json'] }] });
+  if (r.canceled || !r.filePath) return false;
+  fs.writeFileSync(r.filePath, text);
+  return r.filePath;
+}
+
+/** An input applied to the model and its effects started; false once the model has quit. */
+function apply(input) {
+  state = ui.update(state, input);
+  const effects = state.effects;
+  state = { ...state, effects: [] };
+  for (const e of effects) ui.perform(e, dispatch, { self: process.pid, write });
+  if (state.quit) app.quit();
+  return !state.quit;
+}
+
+function dispatch(input) {
+  if (apply(input)) send();
+}
+
+ipcMain.on('input', (_event, input) => dispatch(input));
+ipcMain.on('ready', () => {
+  if (TEST && win) win.webContents.send('test');
+  shown = '';
+  send();
+});
+
+// (A test's steps: each step's inputs together once the page has drawn what the last one asked for, then the view
+// sent again, so that each step is reported once it has settled. A step { "hold": true } leaves the window as it is,
+// for FrogLight's own steps: its scripted keys, its shots.)
+const reports = [];
+let held = false;
+ipcMain.on('report', (_event, what) => {
+  if (!TEST || held) return;
+  reports.push(what);
+  const step = TEST[reports.length - 1];
+  if (!step) {
+    process.stdout.write(`SCALPEL-WINDOW ${JSON.stringify(reports)}\n`);
+    app.quit();
+    return;
+  }
+  if (step.hold) {
+    held = true;
+    return;
+  }
+  for (const input of step.inputs || []) if (!apply(input)) return;
+  shown = '';
+  send();
+});
+
+app.whenReady().then(() => {
+  win = new BrowserWindow({
+    width: 1180,
+    height: 820,
+    show: false,
+    title: 'scalpel',
+    backgroundColor: '#f5f6f8',
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.loadFile(path.join(__dirname, 'index.html'));
+  const timer = setInterval(() => dispatch({ type: 'tick', now: Date.now() }), 1000);
+  if (timer.unref) timer.unref();
+  dispatch(options.pid ? { type: 'open', pid: options.pid } : 'r');
+  if (options.pid) ui.perform({ kind: 'list' }, dispatch, { self: process.pid });
+});
+
+app.on('window-all-closed', () => app.quit());

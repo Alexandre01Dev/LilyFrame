@@ -17,18 +17,20 @@
 // unbound-electron's Node processes says what its V8 heap holds, space by space (lib/heap-stats.cjs): the JS heap cut
 // again, into old objects, code, large objects, the young generation, and how much of each is live.
 //
-//   node tools/scalpel.cjs                                   on a terminal: the menu (tools/scalpel-menu.cjs)
-//   node tools/scalpel.cjs --menu [--pid <pid>] [--every 5] [--json out.json] [--top 4]
+//   node tools/scalpel.cjs [--window]                        the interface, in a LilyFrame window (tools/scalpel-ui.cjs)
+//   node tools/scalpel.cjs --menu [--pid <pid>] [--every 5] [--json out.json] [--top 4]   the same, in this terminal
 //   node tools/scalpel.cjs --pid <pid>                       the tree below a running process, now
 //   node tools/scalpel.cjs [--runs 1] [--at 40000] [--samples 3] [--interval 2000] [--top 4] [--json out.json]
 //        --case <name> <command…> [--case <name> <command…>]…   each started, left to settle, sampled, stopped
 //
 // The cases take turns run after run (as measure-tree's do), and what is reported is the median over all samples. The
 // collection (collect, dissect, summarize, resultOf) returns plain data, the same that --json writes, for other front
-// ends. The menu is one: it lists the trees running now (unbound-electron's, VS Code's, FrogLight's, other Electron
-// apps'), samples the one picked, and opens it as a tree, role, process, group, category and V8 space, each with its
-// share; it marks a sample and shows the difference against it, compares two trees, refreshes on a timer and saves the
-// JSON. Without a terminal, or with any other option, nothing changes. macOS only.
+// ends. The interface is one: it lists the trees running now (unbound-electron's, VS Code's, FrogLight's, other
+// Electron and Chromium apps'), samples the one picked, and opens it as spark opens a profile: the tree, its roles, processes,
+// groups, categories and V8 spaces, each with its share; it marks a sample and shows the difference against it,
+// compares two trees, refreshes on a timer and saves the JSON. With no argument it opens in a LilyFrame window
+// (tools/scalpel-window, an app on unbound-electron) when there is a terminal to start from, and in the terminal with
+// --menu or when FrogLight is not built. Without a terminal, or with the other options, nothing changes. macOS only.
 
 const { spawn, execFile, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -380,9 +382,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
   const argv = process.argv.slice(2);
-  if (argv.includes('--menu') || (argv.length === 0 && process.stdin.isTTY && process.stdout.isTTY)) {
-    const menu = require('./scalpel-menu.cjs');
-    return menu.run(menu.parseMenu(argv));
+  const tty = process.stdin.isTTY && process.stdout.isTTY;
+  if (argv.includes('--menu') || argv.includes('--window') || (argv.length === 0 && tty)) {
+    // (The interface, tools/scalpel-ui.cjs: in a LilyFrame window unless --menu, or no FrogLight here.)
+    const ui = require('./scalpel-ui.cjs');
+    const options = ui.parseMenu(argv);
+    const missing = options.window === false ? [] : ui.windowMissing();
+    if (options.window === false || (missing.length && options.window === null && tty)) {
+      if (missing.length && options.window === null) process.stderr.write(`scalpel: no LilyFrame window (${missing.join(', ')} not built): the terminal instead\n`);
+      return ui.runTerminal(options);
+    }
+    if (missing.length) throw new Error(`no LilyFrame window: ${missing.join(', ')} not built (--menu runs in the terminal)`);
+    return ui.openWindow(options, argv);
   }
   const options = parse(argv);
   const samples = {};

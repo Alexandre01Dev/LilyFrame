@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>scalpel</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --panel-2: #f9fafb;
+    --text: #1b2130;
+    --muted: #6a7386;
+    --faint: #9aa2b2;
+    --line: #e4e7ec;
+    --line-2: #eef0f3;
+    --accent: #3d63dd;
+    --accent-soft: #e8eefc;
+    --sel: #dfe7fb;
+    --track: #eef0f4;
+    --up: #c2412d;
+    --down: #1f8a4c;
+    --warn-bg: #fff6e0;
+    --warn: #8a5a00;
+    --g-js: #e08a00;
+    --g-dom: #7c4ddb;
+    --g-native: #2f6fe0;
+    --g-graphics: #12a07a;
+    --g-code: #5f6f86;
+    --g-files: #0f97b5;
+    --g-stacks: #d3437d;
+    --g-tables: #6a9a12;
+    --g-other: #a0a7b4;
+    --k-unbound: #3d63dd;
+    --k-vscode: #1f7fd0;
+    --k-froglight: #12a07a;
+    --k-electron: #7c4ddb;
+    --k-pid: #5f6f86;
+    --mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161b;
+      --panel: #1c1f26;
+      --panel-2: #20242c;
+      --text: #e6e9ef;
+      --muted: #9aa3b5;
+      --faint: #6d7586;
+      --line: #2d323c;
+      --line-2: #262a33;
+      --accent: #7b9bff;
+      --accent-soft: #263255;
+      --sel: #2a3557;
+      --track: #262a33;
+      --up: #ff8a73;
+      --down: #5fd08f;
+      --warn-bg: #3a2f14;
+      --warn: #f3c86b;
+      --g-js: #f5a524;
+      --g-dom: #a585ff;
+      --g-native: #64a0ff;
+      --g-graphics: #3fd0a4;
+      --g-code: #93a3bb;
+      --g-files: #3cc4e2;
+      --g-stacks: #ff74aa;
+      --g-tables: #a6d64a;
+      --g-other: #737b8a;
+      --k-unbound: #7b9bff;
+      --k-vscode: #4fa8f0;
+      --k-froglight: #3fd0a4;
+      --k-electron: #a585ff;
+      --k-pid: #93a3bb;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  button { font: inherit; color: inherit; }
+
+  /* ---- the bar on top ---- */
+  header {
+    flex: none;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    padding: 10px 18px 10px;
+  }
+  .top { display: flex; align-items: center; gap: 14px; min-height: 28px; }
+  .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+  .brand .blade { width: 14px; height: 14px; border-radius: 3px 10px 3px 3px; background: var(--accent); transform: rotate(-20deg); }
+  .crumbs { display: flex; align-items: center; gap: 6px; color: var(--muted); min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; }
+  .crumbs .crumb { padding: 2px 6px; border-radius: 5px; cursor: pointer; }
+  .crumbs .crumb:hover { background: var(--line-2); color: var(--text); }
+  .crumbs .crumb.last { color: var(--text); font-weight: 600; cursor: default; }
+  .crumbs .crumb.last:hover { background: none; }
+  .crumbs .sep { color: var(--faint); }
+  .status { display: flex; gap: 6px; align-items: center; flex: none; }
+  .pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--line-2); color: var(--muted); white-space: nowrap; }
+  .pill.live { background: var(--accent-soft); color: var(--accent); }
+  .pill.mark { background: var(--warn-bg); color: var(--warn); }
+  .pill.gone { background: var(--up); color: #fff; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
+  .busy .dot { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.25; } }
+
+  .tools { display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap; align-items: center; }
+  .tool {
+    border: 1px solid var(--line);
+    background: var(--panel);
+    border-radius: 6px;
+    padding: 3px 9px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+  }
+  .tool:hover { border-color: var(--faint); }
+  .tool.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .tool[disabled] { opacity: 0.45; cursor: default; }
+  .tool kbd, .keys kbd {
+    font: 11px var(--mono);
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    padding: 0 4px;
+    background: var(--panel-2);
+  }
+  .tools .gap { flex: 1; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; height: 26px; }
+  .seg button { border: 0; background: var(--panel); padding: 0 10px; cursor: pointer; }
+  .seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .stepper { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 6px; height: 26px; }
+  .stepper button { border: 0; background: none; width: 24px; height: 24px; cursor: pointer; color: var(--muted); }
+  .stepper span { padding: 0 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+  .message { margin: 12px 18px 0; padding: 7px 12px; border-radius: 7px; background: var(--accent-soft); color: var(--text); flex: none; }
+
+  /* ---- the screen ---- */
+  main { flex: 1; overflow: auto; padding: 14px 18px 18px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; }
+  .card > .title { padding: 10px 14px 0; font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
+  .card > .title .sub { font-weight: 400; color: var(--muted); }
+  .card .body { padding: 10px 14px 12px; }
+  .num { font-family: var(--mono); font-size: 12px; text-align: right; white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .faint { color: var(--faint); }
+  .empty { padding: 28px; text-align: center; color: var(--muted); }
+
+  /* the summary: the total, the groups' bar, its legend */
+  .summary { display: flex; gap: 22px; align-items: center; padding: 14px; }
+  .total { flex: none; min-width: 150px; }
+  .total .big { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
+  .total .big small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .total .what { color: var(--muted); margin-top: 3px; }
+  .stack-wrap { flex: 1; min-width: 0; }
+  .stack { display: flex; height: 16px; border-radius: 5px; overflow: hidden; background: var(--track); }
+  .stack div { height: 100%; }
+  .stack div + div { border-left: 1px solid var(--panel); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 9px; }
+  .legend span { white-space: nowrap; }
+  .legend b { font-weight: 600; font-family: var(--mono); font-size: 12px; margin-left: 4px; }
+  .legend i { font-style: normal; color: var(--faint); font-family: var(--mono); font-size: 11px; margin-left: 4px; }
+  .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+
+  /* tables */
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: right; font-weight: 500; color: var(--muted); font-size: 12px; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th.l, td.l { text-align: left; }
+  td { padding: 4px 8px; border-bottom: 1px solid var(--line-2); }
+  tr.all td { font-weight: 600; border-bottom: 0; border-top: 1px solid var(--line); }
+  tr.sel td { background: var(--sel); }
+  tbody tr:hover td { background: var(--panel-2); }
+  tbody tr.sel:hover td { background: var(--sel); }
+  .delta.up { color: var(--up); }
+  .delta.down { color: var(--down); }
+
+  /* the spark tree */
+  .tree-head, .row { display: flex; align-items: center; gap: 10px; padding: 0 14px; }
+  .tree-head { color: var(--muted); font-size: 12px; height: 30px; border-bottom: 1px solid var(--line); }
+  .row { height: 26px; cursor: pointer; border-bottom: 1px solid var(--line-2); }
+  .row:hover { background: var(--panel-2); }
+  .row.sel { background: var(--sel); }
+  .row .what { flex: 1; min-width: 0; display: flex; align-items: center; white-space: nowrap; overflow: hidden; }
+  .row .twisty { width: 18px; flex: none; color: var(--muted); font-size: 13px; text-align: center; }
+  .row .key { font: 10px var(--mono); color: var(--faint); border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; margin-right: 6px; }
+  .row .label { overflow: hidden; text-overflow: ellipsis; }
+  .row .note { color: var(--faint); margin-left: 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+  .row.k-tree .label, .row.k-role .label { font-weight: 600; }
+  .row.k-group .label { font-weight: 550; }
+  .col-mb { width: 74px; flex: none; }
+  .col-share { width: 54px; flex: none; color: var(--muted); }
+  .col-bar { width: 190px; flex: none; }
+  .col-delta { width: 70px; flex: none; }
+  .track { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .fill { height: 100%; border-radius: 4px; background: var(--accent); min-width: 1px; }
+
+  /* the trees running */
+  .list .item { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
+  .list .item:hover { background: var(--panel-2); }
+  .list .item.sel { background: var(--sel); }
+  .list .n { width: 20px; flex: none; font: 11px var(--mono); color: var(--faint); text-align: center; }
+  .badge { flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; color: #fff; min-width: 108px; text-align: center; }
+  .list .name { font-weight: 600; min-width: 190px; }
+  .list .label { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list .num { width: 96px; flex: none; }
+  .list .procs { width: 110px; flex: none; text-align: right; color: var(--muted); }
+  .list .procs .num { width: auto; font-weight: 600; color: var(--text); margin-right: 3px; }
+  .pidrow { display: flex; gap: 8px; align-items: center; padding: 12px 14px; }
+  .pidrow input {
+    font: 13px var(--mono);
+    width: 140px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--text);
+    outline: none;
+  }
+  .pidrow input:focus { border-color: var(--accent); }
+  .hint { color: var(--faint); font-size: 12px; padding: 0 14px 12px; }
+
+  /* the keys */
+  footer { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 7px 18px; }
+  .keys { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 12px; }
+  .keys span { white-space: nowrap; }
+  .keys kbd { margin-right: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <div class="brand"><span class="blade"></span>scalpel</div>
+    <div class="crumbs" id="crumbs"></div>
+    <div class="status" id="status"></div>
+  </div>
+  <div class="tools" id="tools"></div>
+</header>
+<div id="message"></div>
+<main id="main"></main>
+<footer><div class="keys" id="keys"></div></footer>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const send = (input) => window.scalpel.input(input);
+let current = null;
+let testing = false;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const mb = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
+const mb1 = (v) => v.toFixed(1);
+const pct = (share) => `${(share * 100).toFixed(1)}%`;
+const color = (group) => (group ? `var(--g-${group})` : 'var(--accent)');
+const kindColor = (kind) => `var(--k-${kind === 'unbound-electron' ? 'unbound' : kind})`;
+function delta(v, isNew) {
+  if (isNew) return '<span class="delta up">new</span>';
+  if (v === null || v === undefined) return '';
+  if (Math.abs(v) < 0.05) return '<span class="faint">·</span>';
+  return `<span class="delta ${v > 0 ? 'up' : 'down'}">${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}</span>`;
+}
+
+// ---- the bar on top ----
+function drawHeader(v) {
+  $('crumbs').innerHTML = v.crumbs
+    .map((c, i) => `${i ? '<span class="sep">›</span>' : ''}<span class="crumb${i === v.crumbs.length - 1 ? ' last' : ''}" data-depth="${i}">${esc(c)}</span>`)
+    .join('');
+  const st = v.status;
+  const pills = [];
+  if (st.busy) pills.push('<span class="pill live busy"><span class="dot"></span>sampling</span>');
+  else if (st.at && v.screen !== 'trees') pills.push(`<span class="pill">sampled ${esc(st.at)}</span>`);
+  if (st.gone) pills.push('<span class="pill gone">gone</span>');
+  if (st.auto && v.screen !== 'trees') pills.push(`<span class="pill live"><span class="dot"></span>every ${st.every} s</span>`);
+  if (st.mark && v.screen !== 'trees') pills.push(`<span class="pill mark">mark ${esc(st.mark)}</span>`);
+  $('status').innerHTML = pills.join('');
+  $('message').innerHTML = v.message ? `<div class="message">${esc(v.message)}</div>` : '';
+  $('keys').innerHTML = v.keys.map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
+}
+
+const tool = (key, label, { on = false, disabled = false } = {}) => `<button class="tool${on ? ' on' : ''}" data-key="${esc(key)}"${disabled ? ' disabled' : ''}>${label}<kbd>${esc(key)}</kbd></button>`;
+
+function drawTools(v) {
+  const t = [];
+  if (v.screen === 'trees') {
+    t.push(tool('r', 'List again'));
+  } else {
+    const st = v.status;
+    t.push(tool('r', v.screen === 'compare' ? 'Sample both' : 'Sample'));
+    if (v.screen !== 'compare') {
+      t.push(tool('a', 'Auto', { on: st.auto, disabled: st.gone }));
+      t.push(`<div class="stepper"><button data-key="-">−</button><span>${st.every} s</span><button data-key="+">+</button></div>`);
+      t.push(tool('m', st.mark ? 'Mark again' : 'Mark'));
+      if (st.mark) t.push(tool('u', 'Unmark'));
+    }
+    if (v.screen === 'tree' && v.tree && !v.tree.loading) {
+      const sel = v.tree.rows.find((r) => r.selected);
+      t.push(tool('i', 'Process', { disabled: !(sel && (sel.pid || sel.kind === 'role')) }));
+      t.push(tool('h', 'V8 heaps', { disabled: !v.tree.heaps }));
+      t.push(tool('c', 'Compare'));
+    }
+    t.push(tool('s', 'Save JSON'));
+    if (v.screen === 'tree' && v.tree && !v.tree.loading) {
+      t.push('<span class="gap"></span>');
+      t.push(`<div class="seg"><button data-key="${v.tree.pivot === 'role' ? '' : 'g'}" class="${v.tree.pivot === 'role' ? 'on' : ''}">By role</button><button data-key="${v.tree.pivot === 'group' ? '' : 'g'}" class="${v.tree.pivot === 'group' ? 'on' : ''}">By group</button></div>`);
+      t.push(tool('t', 'Tables', { on: v.tree.tables }));
+    }
+  }
+  $('tools').innerHTML = t.join('');
+}
+
+// ---- the screens ----
+function drawTrees(t) {
+  const items = t.items
+    .map(
+      (it) => `<div class="item${it.selected ? ' sel' : ''}" data-pick="${it.index}">
+        <span class="n">${it.n <= 9 ? it.n : ''}</span>
+        <span class="badge" style="background:${kindColor(it.kind)}">${esc(it.kindLabel)}</span>
+        <span class="name">${esc(it.name)}</span>
+        <span class="label">${esc(it.label)}</span>
+        <span class="procs"><b class="num">${it.processes}</b> process${it.processes === 1 ? '' : 'es'}</span>
+        <span class="num">${mb(it.rss)} MB</span>
+      </div>`,
+    )
+    .join('');
+  const none = t.listed ? 'Nothing running worth dissecting: no unbound-electron, VS Code, FrogLight or Electron app. Type a pid below.' : 'Listing the processes…';
+  return `<div class="card">
+    <div class="title">${t.forCompare !== null ? `Compare ${esc(t.forCompare)} with…` : 'Running trees'}<span class="sub">RSS, a quick guide: the footprint is read when a tree is opened</span></div>
+    <div class="body" style="padding:8px 0 0"><div class="list">${items || `<div class="empty">${none}</div>`}</div>
+    <div class="pidrow${t.promptSelected ? ' sel' : ''}"><span class="muted">Or a pid:</span><input id="pid" inputmode="numeric" placeholder="12345" value="${esc(t.typing || '')}"><button class="tool" id="pidgo">Open</button></div></div>
+  </div>`;
+}
+
+function summaryCard(title, totalMB, what, groups) {
+  const stack = groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('');
+  const legend = [...groups]
+    .sort((a, b) => b.mb - a.mb)
+    .map((g) => `<span><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)}<b>${mb1(g.mb)}</b><i>${pct(g.share)}</i></span>`)
+    .join('');
+  return `<div class="card"><div class="summary">
+    <div class="total"><div class="big">${mb1(totalMB)}<small>MB</small></div><div class="what">${what}</div></div>
+    <div class="stack-wrap"><div class="stack">${stack}</div><div class="legend">${legend}</div></div>
+  </div></div>`;
+}
+
+function roleTableCard(table) {
+  const head = `<tr><th class="l">role</th><th>×</th><th>total</th>${table.groups.map((g) => `<th><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)}</th>`).join('')}</tr>`;
+  const cell = (v) => `<td class="num${v < 0.5 ? ' faint' : ''}">${v < 0.5 ? '·' : mb(v)}</td>`;
+  const line = (r, cls = '') => `<tr class="${cls}"><td class="l">${esc(r.role)}</td><td class="num muted">${r.count}</td><td class="num"><b>${mb(r.total)}</b></td>${r.values.map(cell).join('')}</tr>`;
+  return `<div class="card"><div class="title">By role and group<span class="sub">MB</span></div><div class="body"><table>${head}${table.rows.map((r) => line(r)).join('')}${line(table.all, 'all')}</table></div></div>`;
+}
+
+function sinceCard(since) {
+  const chips = since.groups
+    .filter((g) => Math.abs(g.delta) >= 0.05)
+    .map((g) => `<span><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)} <b>${delta(g.delta)}</b></span>`)
+    .join('');
+  return `<div class="card"><div class="title">Since the mark<span class="sub">${esc(since.at)}</span></div><div class="body"><div class="legend" style="margin-top:0">
+    <span><b style="margin-left:0">total ${delta(since.total)}</b> MB</span>${chips || '<span class="muted">no group moved by 0.05 MB or more</span>'}</div></div></div>`;
+}
+
+function drawTree(t) {
+  if (t.loading) return `<div class="card"><div class="empty">Sampling ${esc(t.name)}: one footprint call per process…</div></div>`;
+  const parts = [];
+  parts.push(summaryCard(t.name, t.total, `${t.processes} process${t.processes === 1 ? '' : 'es'}${t.label ? ` · ${esc(t.label)}` : ''}`, t.groups));
+  if (t.since) parts.push(sinceCard(t.since));
+  if (t.tables) parts.push(roleTableCard(t.table));
+  const rows = t.rows
+    .map((r) => {
+      const twisty = r.leaf ? '' : r.open ? '▾' : '▸';
+      return `<div class="row k-${r.kind}${r.selected ? ' sel' : ''}" data-id="${esc(r.id)}" data-pid="${r.pid || ''}">
+        <span class="what" style="padding-left:${r.depth * 18}px"><span class="twisty">${twisty}</span>${r.shortcut && r.shortcut <= 9 ? `<span class="key">${r.shortcut}</span>` : ''}<span class="label">${esc(r.label)}</span>${r.note ? `<span class="note">${esc(r.note)}</span>` : ''}</span>
+        <span class="num col-mb">${mb1(r.mb)}</span>
+        <span class="num col-share">${pct(r.share)}</span>
+        <span class="col-bar"><div class="track"><div class="fill" style="width:${(r.share * 100).toFixed(2)}%;background:${color(r.group)}"></div></div></span>
+        ${t.since ? `<span class="num col-delta">${delta(r.delta, r.isNew)}</span>` : ''}
+      </div>`;
+    })
+    .join('');
+  parts.push(`<div class="card" id="spark">
+    <div class="tree-head"><span style="flex:1">${t.pivot === 'role' ? 'By role, process, group and category' : 'By group, category and process'}</span><span class="num col-mb">MB</span><span class="num col-share">share</span><span class="col-bar"></span>${t.since ? '<span class="num col-delta">Δ mark</span>' : ''}</div>
+    ${rows}
+  </div>`);
+  if (t.gone) parts.push('<div class="card"><div class="empty">This tree is gone: its last sample is shown.</div></div>');
+  return parts.join('');
+}
+
+function heapsTable(isolates, sel = -1) {
+  let n = 0;
+  const body = isolates
+    .map((iso) => {
+      const head = `<tr class="${n++ === sel ? 'sel' : ''}"><td class="l"><b>${esc(iso.name)}</b> <span class="muted">${esc(iso.who)}</span></td><td class="num"><b>${mb1(iso.physical)}</b></td><td class="num muted">${mb1(iso.used)}</td><td style="width:190px"></td></tr>`;
+      const spaces = iso.spaces
+        .map((sp) => `<tr class="${n++ === sel ? 'sel' : ''}"><td class="l" style="padding-left:26px">${esc(sp.name)}</td><td class="num">${mb1(sp.physical)}</td><td class="num muted">${mb1(sp.used)}</td><td><div class="track"><div class="fill" style="width:${iso.physical ? ((sp.physical / iso.physical) * 100).toFixed(2) : 0}%;background:var(--g-js)"></div></div></td></tr>`)
+        .join('');
+      return head + spaces;
+    })
+    .join('');
+  return `<table><tr><th class="l">isolate, space</th><th>in memory MB</th><th>live MB</th><th></th></tr>${body}</table>`;
+}
+
+function drawProcess(p) {
+  if (p.gone) return `<div class="card"><div class="empty">pid ${p.pid} is not in the last sample any more.</div></div>`;
+  const parts = [summaryCard('', p.footprint, `${esc(p.role)} · pid ${p.pid} · ${esc(p.label)}`, p.groups)];
+  const rows = p.rows
+    .map(
+      (r) => `<tr class="${r.selected ? 'sel' : ''}">
+      <td class="l">${esc(r.name)}${r.name !== r.category ? ` <span class="faint">${esc(r.category)}</span>` : ''}</td>
+      <td class="l"><span class="sw" style="background:${color(r.group)}"></span>${esc(r.groupLabel)}</td>
+      <td class="num"><b>${mb1(r.dirty)}</b></td>
+      <td style="width:150px"><div class="track"><div class="fill" style="width:${(r.share * 100).toFixed(2)}%;background:${color(r.group)}"></div></div></td>
+      <td class="num muted">${mb1(r.clean)}</td><td class="num muted">${mb1(r.reclaimable)}</td><td class="num muted">${r.regions}</td>
+      ${p.marked ? `<td class="num">${delta(r.delta)}</td>` : ''}</tr>`,
+    )
+    .join('');
+  parts.push(`<div class="card"><div class="title">Its ${p.rows.length} categories<span class="sub">MB, as footprint charges them: dirty, compressed and swapped pages</span></div><div class="body"><table>
+    <tr><th class="l">category</th><th class="l">group</th><th>dirty</th><th></th><th>clean</th><th>reclaimable</th><th>regions</th>${p.marked ? '<th>Δ mark</th>' : ''}</tr>${rows}</table></div></div>`);
+  if (p.heaps.length) parts.push(`<div class="card"><div class="title">Its V8 heaps<span class="sub">UNBOUND_ELECTRON_HEAP_STATS</span></div><div class="body">${heapsTable(p.heaps)}</div></div>`);
+  return parts.join('');
+}
+
+function drawHeaps(h) {
+  if (h.hint) return `<div class="card"><div class="empty">${esc(h.hint)}</div></div>`;
+  return `<div class="card"><div class="title">The V8 heaps of unbound-electron's isolates<span class="sub">space by space, in memory and live</span></div><div class="body">${heapsTable(h.isolates, h.sel)}</div></div>`;
+}
+
+function drawCompare(c) {
+  if (c.loading) return `<div class="card"><div class="empty">Sampling ${esc(c.names[1])}…</div></div>`;
+  const head = (what) => `<tr><th class="l">${what}</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>difference</th><th></th></tr>`;
+  const table = (what, rows, total) => {
+    const max = Math.max(...rows.map((r) => Math.max(r.a, r.b)), 0.001);
+    const barOf = (v, key, second) => `<td style="width:140px"><div class="track"><div class="fill" style="width:${((v / max) * 100).toFixed(2)}%;background:${key ? color(key) : second ? 'var(--accent)' : 'var(--faint)'}"></div></div></td>`;
+    const line = (r, cls = '') => `<tr class="${cls}">
+      <td class="l">${r.key ? `<span class="sw" style="background:${color(r.key)}"></span>` : ''}${esc(r.label)}</td>
+      <td class="num">${mb(r.a)}</td>${cls ? '<td></td>' : barOf(r.a, r.key, false)}
+      <td class="num">${mb(r.b)}</td>${cls ? '<td></td>' : barOf(r.b, r.key, true)}
+      <td class="num">${delta(r.delta)}</td><td class="num muted">${r.pct === null ? '' : `${r.pct >= 0 ? '+' : '−'}${Math.abs(r.pct).toFixed(0)}%`}</td></tr>`;
+    return `<table>${head(what)}${rows.map((r) => line(r)).join('')}${total ? line(total, 'all') : ''}</table>`;
+  };
+  return `<div class="card"><div class="title">Side by side<span class="sub">MB · ${c.processes[0]} and ${c.processes[1]} processes · the difference is the second less the first</span></div><div class="body">${table('group', c.rows, c.total)}</div></div>
+  <div class="card"><div class="title">By role<span class="sub">MB</span></div><div class="body">${table('role', c.roles, null)}</div></div>`;
+}
+
+// ---- drawing a view, keeping the selected line in sight ----
+function draw(v) {
+  current = v;
+  drawHeader(v);
+  drawTools(v);
+  const main = $('main');
+  const focusedPid = document.activeElement && document.activeElement.id === 'pid';
+  const typed = focusedPid ? document.activeElement.value : null;
+  if (v.trees) main.innerHTML = drawTrees(v.trees);
+  else if (v.tree) main.innerHTML = drawTree(v.tree);
+  else if (v.process) main.innerHTML = drawProcess(v.process);
+  else if (v.heaps) main.innerHTML = drawHeaps(v.heaps);
+  else if (v.compare) main.innerHTML = drawCompare(v.compare);
+  if (focusedPid && $('pid')) {
+    $('pid').value = typed;
+    $('pid').focus();
+  }
+  const sel = main.querySelector('.sel');
+  if (sel) {
+    const top = sel.offsetTop - main.offsetTop;
+    if (top < main.scrollTop + 40) main.scrollTop = Math.max(0, top - 40);
+    else if (top + sel.offsetHeight > main.scrollTop + main.clientHeight - 40) main.scrollTop = top + sel.offsetHeight - main.clientHeight + 40;
+  }
+  if (testing && !v.status.busy && !(v.trees && !v.trees.listed)) report(v);
+}
+
+function report(v) {
+  const rows = [...document.querySelectorAll('.row')];
+  window.scalpel.report({
+    screen: v.screen,
+    crumbs: [...document.querySelectorAll('.crumb')].map((c) => c.textContent),
+    items: document.querySelectorAll('.list .item').length,
+    rows: rows.length,
+    labels: rows.slice(0, 12).map((r) => r.querySelector('.label').textContent),
+    selected: (document.querySelector('.row.sel .label') || {}).textContent || null,
+    bars: rows.slice(0, 6).map((r) => r.querySelector('.fill').style.width),
+    deltas: document.querySelectorAll('.col-delta').length,
+    categories: document.querySelectorAll('main table tr').length,
+    total: (document.querySelector('.total .big') || {}).textContent || null,
+    message: v.message,
+  });
+}
+
+// ---- input: keys and clicks to the model ----
+const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'enter', Escape: 'escape', ' ': 'space', PageUp: 'pageup', PageDown: 'pagedown', Home: 'home', End: 'end', Backspace: 'backspace' };
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const target = e.target;
+  if (target && target.id === 'pid') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      openPid();
+    } else if (e.key === 'Escape') {
+      target.blur();
+    }
+    return;
+  }
+  if (e.key === 'p' && current && current.screen === 'trees' && $('pid')) {
+    e.preventDefault();
+    $('pid').focus();
+    return;
+  }
+  const key = KEYS[e.key] || (e.key.length === 1 ? e.key : null);
+  if (!key) return;
+  e.preventDefault();
+  send(key);
+});
+function openPid() {
+  const pid = Number(($('pid') || {}).value);
+  if (Number.isInteger(pid) && pid > 0) send({ type: 'open', pid });
+}
+document.addEventListener('click', (e) => {
+  const at = (sel) => e.target.closest && e.target.closest(sel);
+  let el;
+  if ((el = at('[data-key]'))) {
+    if (el.dataset.key && !el.disabled) send(el.dataset.key);
+  } else if ((el = at('.crumb'))) {
+    if (!el.classList.contains('last')) send({ type: 'back', depth: Number(el.dataset.depth) });
+  } else if ((el = at('[data-pick]'))) {
+    send({ type: 'pick', index: Number(el.dataset.pick) });
+  } else if ((el = at('#pidgo'))) {
+    openPid();
+  } else if ((el = at('.row'))) {
+    send({ type: 'toggle', id: el.dataset.id });
+  }
+});
+document.addEventListener('dblclick', (e) => {
+  const row = e.target.closest && e.target.closest('.row');
+  if (row && row.dataset.pid) send({ type: 'process', pid: Number(row.dataset.pid) });
+});
+
+window.scalpel.onView(draw);
+window.scalpel.onTest && window.scalpel.onTest(() => (testing = true));
+window.scalpel.ready();
+</script>
+</body>
+</html>
