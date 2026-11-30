@@ -473,9 +473,12 @@ process, since connection reuse, QUIC sessions and what a server sees should not
    unbound-electron.
 
 The library is loaded and checked before the first request. It must exist, have every function the binding needs,
-report an ABI version the binding knows, and start an engine. A library that fails any of these gives one warning on
-stderr naming the path and the reason, and the built-in network is used (except under `LILYFRAME_NETWORK=cronet`). The
-choice is printed with `LILYFRAME_TRACE_NET=1` (`net: cronet <Chromium's version> (<library>)`, `net: system`, or
+report an ABI version the binding knows, and start an engine. **A library named (by the project's package or
+`LILYFRAME_CRONET`) is required**: one that fails any of these is an error, never a fallback, with or without
+`LILYFRAME_NETWORK=cronet`. One message on stderr names the path and the reason, and every request then fails with it
+(a `NetworkError` in the bridge, `net::ERR_FAILED` in unbound-electron, which also needs a service to run the library)
+rather than go out through another stack. A package listed but not installed, or without a library for this
+platform, names none: the host's warning, and the built-in network. The choice is printed with `LILYFRAME_TRACE_NET=1` (`net: cronet <Chromium's version> (<library>)`, `net: system`, or
 `net: unavailable: <why>`).
 
 In the bridge, the transports stay modules with the same two functions. `sys` is no longer chosen by `cfg` alone:
@@ -713,6 +716,9 @@ start-up](#choosing-the-network-at-start-up) once per process and returns a `Chr
 3. `LILYFRAME_CRONET=<library>`.
 4. Otherwise `SocketsHttpHandler`, configured as each caller configures it today.
 
+A library named by 2 or 3 that cannot be used is an error, as for the other consumers: the helper returns a handler
+whose every request fails with the reason, never `SocketsHttpHandler`.
+
 Per caller:
 
 - **`frog`** (registry, native downloads) passes `ChromiumNetwork.Handler(<the project it runs in>)` to
@@ -724,8 +730,9 @@ Per caller:
   list (so a project listing it is not warned about) and gives the bridge the library before the first world. Not
   through `Environment.SetEnvironmentVariable`: on macOS and Linux .NET keeps its own copy of the environment, which
   the bridge's `getenv` does not see. Either the host sets it natively (`setenv` through P/Invoke) before the bridge
-  is loaded, or the bridge's ABI gets one call that names the library and whether it is required, made before the
-  first world. The second is cleaner and is the proposal; it is a change to `lfjs_*`, decided with the bridge.
+  is loaded, or the bridge's ABI gets one call, made before the first world, that names the library (or says
+  Chromium's network is required and none is installed). The second is cleaner and is the proposal; it is a change to
+  `lfjs_*`, decided with the bridge.
 
 Every choice is traced with `LILYFRAME_TRACE_NET=1`, in the same words as the other consumers.
 
@@ -765,7 +772,8 @@ differences are the documented ones (the table above), and each one is asserted,
 **FrogEngine** (with its code, on its own branch):
 
 - the choice: each rule above, the manifest's refusals (absolute path, `..`, a link out of the package), the warning
-  when the package is listed but not installed;
+  when the package is listed but not installed, the error (never `SocketsHttpHandler`) when a library named cannot be
+  loaded;
 - `ChromiumHttpHandler` against local servers, through a library when `LILYFRAME_CRONET` names one: a GET, a POST,
   one hop, automatic redirects when asked, cancellation and `HttpClient.Timeout`, no header added;
 - `FrogNativeFetcher`'s existing tests through both handlers.
@@ -800,7 +808,8 @@ What exists on `lily/lilyframe-cronet` (2026-11-30):
   over `testing.rs`, a stand-in exporting the same C functions with plain HTTP/1.1 over local sockets, so the
   binding's every call is exercised.
 - **The bridge's transport** (`src/net/cronet.rs`, feature `net-cronet`, on by default): chosen once per process;
-  `LILYFRAME_NETWORK=cronet` without a usable library refuses every request instead of falling back. It checks the
+  a library named that cannot be used, or `LILYFRAME_NETWORK=cronet` without one, refuses every request instead of
+  falling back. It checks the
   connected address before anything is sent. The bridge's `fetch` tests run through it over the stand-in
   (`fetch_through_chromiums_network_when_the_process_chose_it`). `WebSocket` stays on the system's transport.
 - **unbound-electron** (`lib/electron/cronet.cjs`, `network.cjs`): the app's `froglet.fletproj` and the package's

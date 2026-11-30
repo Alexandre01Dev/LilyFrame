@@ -121,17 +121,19 @@ test('the choice from the environment alone', () => {
     kind: 'error',
     why: 'LILYFRAME_NETWORK=cronet, but no Chromium library: install the lilyframe_cronet package or set LILYFRAME_CRONET',
   });
-  assert.deepEqual(cronet.wanted({ env: { LILYFRAME_CRONET: LIBRARY }, service }), { kind: 'cronet', library: LIBRARY, service: '/the/service', required: false });
+  assert.deepEqual(cronet.wanted({ env: { LILYFRAME_CRONET: LIBRARY }, service }), { kind: 'cronet', library: LIBRARY, service: '/the/service' });
   assert.deepEqual(cronet.wanted({ env: { LILYFRAME_NETWORK: ' cronet ', LILYFRAME_CRONET: LIBRARY, UNBOUND_ELECTRON_CRONET: '/mine' }, service }), {
     kind: 'cronet',
     library: LIBRARY,
     service: '/mine',
-    required: true,
   });
-  c = collect();
-  assert.deepEqual(cronet.wanted({ env: { LILYFRAME_CRONET: LIBRARY }, service: none, warn: c.warn }), { kind: 'system' }, 'no service: Node’s network, said once');
-  assert.deepEqual(c.lines, ["no lilyframe-cronet-service for Chromium's library: set UNBOUND_ELECTRON_CRONET, or build native/lilyframe-cronet: Node's network serves instead"]);
-  assert.equal(cronet.wanted({ env: { LILYFRAME_NETWORK: 'cronet', LILYFRAME_CRONET: LIBRARY }, service: none }).kind, 'error', 'required: never Node’s instead');
+  // A library named without a service to run it: an error, with or without LILYFRAME_NETWORK=cronet, never Node's.
+  const noService = { kind: 'error', why: `no lilyframe-cronet-service for Chromium's library ${LIBRARY}: set UNBOUND_ELECTRON_CRONET, or build native/lilyframe-cronet` };
+  for (const env of [{ LILYFRAME_CRONET: LIBRARY }, { LILYFRAME_NETWORK: 'cronet', LILYFRAME_CRONET: LIBRARY }]) {
+    c = collect();
+    assert.deepEqual(cronet.wanted({ env, service: none, warn: c.warn }), noService, JSON.stringify(env));
+    assert.deepEqual(c.lines, [], 'choose() says it, once');
+  }
 });
 
 test('the app’s package: listed, installed, its files for this platform', () => {
@@ -157,18 +159,16 @@ test('the app’s package: listed, installed, its files for this platform', () =
     kind: 'cronet',
     library: path.join(root, 'native', 'osx-arm64', 'liblfnet.dylib'),
     service: path.join(root, 'native', 'osx-arm64', 'lilyframe-cronet-service'),
-    required: false,
   });
   assert.deepEqual(cronet.wanted({ env: { LILYFRAME_CRONET: LIBRARY }, appPath: dir, rid: 'osx-arm64', service }), {
     kind: 'cronet',
     library: LIBRARY,
     service: path.join(root, 'native', 'osx-arm64', 'lilyframe-cronet-service'),
-    required: false,
   }, 'LILYFRAME_CRONET replaces the package’s library');
   assert.deepEqual(cronet.wanted({ env: { LILYFRAME_NETWORK: 'system' }, appPath: dir, rid: 'osx-arm64', service }), { kind: 'system' });
 
   c = collect();
-  assert.deepEqual(cronet.wanted({ env: {}, appPath: dir, rid: 'win-x64', service, warn: c.warn }), { kind: 'system' }, 'a library without its service');
+  assert.deepEqual(cronet.wanted({ env: {}, appPath: dir, rid: 'win-x64', service, warn: c.warn }), { kind: 'system' }, 'a package without a library and service for this platform names none');
   assert.deepEqual(c.lines, ["the lilyframe_cronet package has no library and service for win-x64: Node's network serves instead"]);
   assert.equal(cronet.wanted({ env: {}, appPath: dir, rid: 'linux-x64', service, warn: () => {} }).kind, 'system');
   assert.equal(cronet.wanted({ env: { LILYFRAME_NETWORK: 'cronet' }, appPath: dir, rid: 'linux-x64', service }).kind, 'error');
@@ -314,24 +314,21 @@ test('choose: the service, or why not', async () => {
   assert.deepEqual(await cronet.choose({ kind: 'error', why: 'bad' }, { warn: c.warn, trace: false }), { kind: 'unavailable', why: 'bad' });
   assert.deepEqual(c.lines, ['bad']);
   const started = [];
-  const ok = await cronet.choose({ kind: 'cronet', library: 'L', service: 'S', required: false }, { start: async (s, l) => (started.push([s, l]), fake), trace: false });
+  const ok = await cronet.choose({ kind: 'cronet', library: 'L', service: 'S' }, { start: async (s, l) => (started.push([s, l]), fake), trace: false });
   assert.deepEqual(ok, { kind: 'cronet', service: fake });
   assert.deepEqual(started, [['S', 'L']]);
   const boom = async () => {
     throw new Error('boom');
   };
   c = collect();
-  assert.deepEqual(await cronet.choose({ kind: 'cronet', library: 'L', service: 'S', required: false }, { start: boom, warn: c.warn, trace: false }), { kind: 'system' });
-  assert.deepEqual(c.lines, ["Chromium's network cannot be used, Node's network serves instead: boom"]);
-  c = collect();
-  assert.deepEqual(await cronet.choose({ kind: 'cronet', library: 'L', service: 'S', required: true }, { start: boom, warn: c.warn, trace: false }), { kind: 'unavailable', why: 'boom' });
+  assert.deepEqual(await cronet.choose({ kind: 'cronet', library: 'L', service: 'S' }, { start: boom, warn: c.warn, trace: false }), { kind: 'unavailable', why: 'boom' }, 'never Node’s instead');
   assert.deepEqual(c.lines, ["Chromium's network is required and cannot be used: boom"]);
 
   const traced = [];
   const write = process.stderr.write;
   process.stderr.write = (chunk) => (traced.push(String(chunk)), true);
   try {
-    await cronet.choose({ kind: 'cronet', library: 'L', service: 'S', required: false }, { start: async () => fake, trace: true });
+    await cronet.choose({ kind: 'cronet', library: 'L', service: 'S' }, { start: async () => fake, trace: true });
     await cronet.choose({ kind: 'system' }, { trace: true });
     await cronet.choose({ kind: 'error', why: 'bad' }, { warn: () => {}, trace: true });
   } finally {
@@ -357,7 +354,7 @@ function sendInAProcess(url, env) {
   });
 }
 
-test('network.send: Chromium’s when chosen, Node’s otherwise, never Node’s when Chromium’s is required', { skip: process.platform === 'win32' && 'the service stand-in is a shell script' }, async () => {
+test('network.send: Chromium’s when chosen, Node’s otherwise, never Node’s when Chromium’s cannot be used', { skip: process.platform === 'win32' && 'the service stand-in is a shell script' }, async () => {
   const s = await server();
   const dir = tempDir();
   const wrapper = path.join(dir, 'service');
@@ -379,15 +376,15 @@ test('network.send: Chromium’s when chosen, Node’s otherwise, never Node’s
     assert.equal(required.result.error, "Chromium's network is required and cannot be used (LILYFRAME_NETWORK=cronet, but no Chromium library: install the lilyframe_cronet package or set LILYFRAME_CRONET)");
     assert.deepEqual(required.result.net, { errno: -2, code: 'ERR_FAILED' });
 
+    // A library named whose service cannot start: an error, with or without LILYFRAME_NETWORK=cronet.
     const seenBefore = s.seen.length;
-    const fallback = await sendInAProcess(`${s.url}/text`, { LILYFRAME_CRONET: LIBRARY, UNBOUND_ELECTRON_CRONET: path.join(dir, 'no-such-service') });
-    assert.deepEqual(fallback.result, { status: 200, body: 'hello' }, 'not required: Node’s network serves');
-    assert.match(fallback.stderr, /unbound-electron: Chromium's network cannot be used, Node's network serves instead: .*no-such-service/);
-    assert.equal(s.seen.length, seenBefore + 1);
-
-    const refused = await sendInAProcess(`${s.url}/text`, { LILYFRAME_NETWORK: 'cronet', LILYFRAME_CRONET: LIBRARY, UNBOUND_ELECTRON_CRONET: path.join(dir, 'no-such-service') });
-    assert.match(refused.result.error, /^Chromium's network is required and cannot be used \(.*no-such-service/);
-    assert.equal(s.seen.length, seenBefore + 1, 'required: nothing went out through Node');
+    for (const network of [{}, { LILYFRAME_NETWORK: 'cronet' }]) {
+      const refused = await sendInAProcess(`${s.url}/text`, { ...network, LILYFRAME_CRONET: LIBRARY, UNBOUND_ELECTRON_CRONET: path.join(dir, 'no-such-service') });
+      assert.match(refused.result.error, /^Chromium's network is required and cannot be used \(.*no-such-service/, JSON.stringify(network));
+      assert.deepEqual(refused.result.net, { errno: -2, code: 'ERR_FAILED' });
+      assert.match(refused.stderr, /unbound-electron: Chromium's network is required and cannot be used: .*no-such-service/);
+    }
+    assert.equal(s.seen.length, seenBefore, 'nothing went out through Node');
   } finally {
     await s.close();
   }

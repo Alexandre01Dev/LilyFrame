@@ -749,7 +749,7 @@ fn start_fetch(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
 }
 
 /// One hop through the process's network: Chromium's when it was chosen at start-up, the system's otherwise. When
-/// Chromium's was required and cannot be used, the request fails rather than go out through another stack.
+/// Chromium's was asked for and cannot be used, the request fails rather than go out through another stack.
 fn send(
     req: &Request,
     cancel: &Arc<Cancel>,

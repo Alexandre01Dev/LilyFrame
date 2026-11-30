@@ -14,7 +14,9 @@
 // 3. LILYFRAME_CRONET=<library> and UNBOUND_ELECTRON_CRONET=<service> replace the package's (the service is otherwise
 //    this checkout's build).
 // 4. Otherwise Node's fetch.
-// A library or service that cannot be used gives one warning and Node's fetch, unless required.
+// A library named (2 or 3) requires Chromium's network: when it, or a service for it, cannot be used, that is an error
+// and every request fails with it, never through Node's fetch. A package listed but missing, or without a library and
+// service for this platform, names none: one warning, and Node's fetch.
 // LILYFRAME_TRACE_NET=1 prints the choice.
 //
 // What is not here yet: the service is not restarted when it exits (its requests, and those after, fail with
@@ -107,28 +109,22 @@ const warning = (message) => process.stderr.write(`unbound-electron: ${message}\
 
 /**
  * The network asked for, from the environment and the app's project: { kind: 'system' }, { kind: 'cronet', library,
- * service, required }, or { kind: 'error', why } (every request then fails with it).
+ * service }, or { kind: 'error', why } (every request then fails with it).
  */
 function wanted({ env = process.env, appPath = null, rid = platform(), service: defaultService = checkoutService, warn = warning } = {}) {
   const network = String(env.LILYFRAME_NETWORK || '').trim();
   if (network === 'system') return { kind: 'system' };
   if (network !== '' && network !== 'cronet') return { kind: 'error', why: `LILYFRAME_NETWORK must be 'system' or 'cronet', not '${network}'` };
-  const required = network === 'cronet';
   const project = projectPackage(appPath, rid);
   const library = env.LILYFRAME_CRONET || (project && project.library) || null;
   if (!library) {
-    if (required) return { kind: 'error', why: 'LILYFRAME_NETWORK=cronet, but no Chromium library: install the lilyframe_cronet package or set LILYFRAME_CRONET' };
+    if (network === 'cronet') return { kind: 'error', why: 'LILYFRAME_NETWORK=cronet, but no Chromium library: install the lilyframe_cronet package or set LILYFRAME_CRONET' };
     if (project && project.problem) warn(`${project.problem}: Node's network serves instead`);
     return { kind: 'system' };
   }
   const service = env.UNBOUND_ELECTRON_CRONET || (project && project.service) || defaultService();
-  if (!service) {
-    const why = 'no lilyframe-cronet-service for Chromium\'s library: set UNBOUND_ELECTRON_CRONET, or build native/lilyframe-cronet';
-    if (required) return { kind: 'error', why };
-    warn(`${why}: Node's network serves instead`);
-    return { kind: 'system' };
-  }
-  return { kind: 'cronet', library, service, required };
+  if (!service) return { kind: 'error', why: `no lilyframe-cronet-service for Chromium's library ${library}: set UNBOUND_ELECTRON_CRONET, or build native/lilyframe-cronet` };
+  return { kind: 'cronet', library, service };
 }
 
 /** Reads messages from a stream of bytes: each a line of JSON with `n`, then `n` bytes. Throws on what is not one. */
@@ -330,13 +326,8 @@ async function choose(w, { start = Service.start, warn = warning, trace = proces
     try {
       chosen = { kind: 'cronet', service: await start(w.service, w.library) };
     } catch (e) {
-      if (w.required) {
-        warn(`Chromium's network is required and cannot be used: ${e.message}`);
-        chosen = { kind: 'unavailable', why: e.message };
-      } else {
-        warn(`Chromium's network cannot be used, Node's network serves instead: ${e.message}`);
-        chosen = { kind: 'system' };
-      }
+      warn(`Chromium's network is required and cannot be used: ${e.message}`);
+      chosen = { kind: 'unavailable', why: e.message };
     }
   }
   if (trace) {

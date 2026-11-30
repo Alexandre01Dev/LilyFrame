@@ -62,24 +62,26 @@ fn errors_keep_chromium_numbers() {
 #[test]
 fn the_environment_chooses() {
     let lib = Some(OsStr::new("/x/libcronet.dylib"));
-    let at = |required| Ok(Wanted::Cronet { path: PathBuf::from("/x/libcronet.dylib"), required });
+    let at = Ok(Wanted::Cronet { path: PathBuf::from("/x/libcronet.dylib") });
     assert_eq!(wanted(None, None), Ok(Wanted::System));
     assert_eq!(wanted(Some(""), Some(OsStr::new(""))), Ok(Wanted::System));
-    assert_eq!(wanted(None, lib), at(false));
+    assert_eq!(wanted(None, lib), at, "a library named is the network asked for");
     assert_eq!(wanted(Some("system"), lib), Ok(Wanted::System));
-    assert_eq!(wanted(Some("cronet"), lib), at(true));
+    assert_eq!(wanted(Some(" cronet "), lib), at);
     assert!(wanted(Some("cronet"), None).unwrap_err().contains("LILYFRAME_CRONET"));
     assert!(wanted(Some("curl"), lib).unwrap_err().contains("'system' or 'cronet'"));
 }
 
 #[test]
-fn an_unusable_library_falls_back_only_when_allowed() {
+fn an_unusable_library_is_an_error_never_a_fallback() {
     let broken = |_: &std::path::Path| Err::<crate::Engine, _>("not LilyFrame's network library".to_string());
     let path = PathBuf::from("/x/libcronet.dylib");
-    assert!(matches!(choose(Ok(Wanted::Cronet { path: path.clone(), required: false }), broken).0, Network::System));
-    match choose(Ok(Wanted::Cronet { path, required: true }), broken).0 {
-        Network::Unavailable(why) => assert!(why.contains("not LilyFrame's")),
-        _ => panic!("a required library that fails must not fall back"),
+    // Named by LILYFRAME_CRONET alone or under LILYFRAME_NETWORK=cronet: the same Wanted, so the same refusal.
+    for network in [None, Some("cronet")] {
+        match choose(wanted(network, Some(path.as_os_str())), broken) {
+            (Network::Unavailable(why), Some(named)) => assert!(why.contains("not LilyFrame's") && named == path, "{why}"),
+            _ => panic!("{network:?}: a library named that fails must not fall back to the built-in network"),
+        }
     }
     assert!(matches!(choose(Ok(Wanted::System), |_: &std::path::Path| panic!("nothing to open")).0, Network::System));
     assert!(matches!(choose(Err("bad".to_string()), broken).0, Network::Unavailable(_)));

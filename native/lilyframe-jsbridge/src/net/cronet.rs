@@ -1,6 +1,7 @@
 //! Chromium's network (the `lilyframe_cronet` package, docs/cronet.md), when the process chose it at start-up:
-//! `LILYFRAME_CRONET` names Chromium's library (FrogLight sets it from the project's package), `LILYFRAME_NETWORK`
-//! may require it or refuse it. Otherwise the system's transport serves, as before.
+//! `LILYFRAME_CRONET` names Chromium's library (FrogLight sets it from the project's package), and naming it requires
+//! it; `LILYFRAME_NETWORK` may require it or refuse it. Without a library named, the system's transport serves, as
+//! before.
 //!
 //! One hop per call, as the other transports: a redirect comes back as its head and the bridge follows it after its
 //! policy's check. Chromium writes its own transport headers (`Accept-Encoding`, `Connection`…) and decodes what it
@@ -17,7 +18,7 @@ use lilyframe_cronet::{Call, Engine, Error};
 
 use super::{policy, BodyReader, Cancel, Head, Kind, NetError, Request};
 
-/// The engine the process chose, None for the system's transport, or why Chromium's was required and is not there.
+/// The engine the process chose, None for the system's transport, or why Chromium's was asked for and cannot be used.
 pub fn chosen() -> Result<Option<&'static Engine>, String> {
     match lilyframe_cronet::select::network() {
         lilyframe_cronet::select::Network::System => Ok(None),
@@ -26,8 +27,8 @@ pub fn chosen() -> Result<Option<&'static Engine>, String> {
     }
 }
 
-/// A request refused because Chromium's network was required (`LILYFRAME_NETWORK=cronet`) and cannot be used: it
-/// never goes out through another stack.
+/// A request refused because Chromium's network was asked for (a library named, or `LILYFRAME_NETWORK=cronet`) and
+/// cannot be used: it never goes out through another stack.
 pub fn unavailable(req_origin: &str, why: &str) -> NetError {
     NetError::new(Kind::Network, format!("NetworkError: {req_origin}: Chromium's network is required and cannot be used ({why})"))
 }
