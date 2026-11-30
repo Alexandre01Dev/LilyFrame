@@ -26,9 +26,11 @@ SRC_PATTERNS=(
   /chrome/VERSION
   /third_party/abseil-cpp/ /third_party/protobuf/ /third_party/zlib/ /third_party/brotli/ /third_party/simdutf/
   /third_party/modp_b64/
-  # The crates //base uses: serde_json_lenient, cxx, and their dependencies.
+  # The crates //base uses: serde_json_lenient, cxx, and their dependencies (each crate's BUILD.gn under
+  # third_party/rust names its deps; syn is v3 there, not v2).
   /third_party/rust/chromium_crates_io/vendor/serde_json_lenient-v0_2/
   /third_party/rust/chromium_crates_io/vendor/serde-v1/
+  /third_party/rust/chromium_crates_io/vendor/serde_core-v1/
   /third_party/rust/chromium_crates_io/vendor/serde_derive-v1/
   /third_party/rust/chromium_crates_io/vendor/itoa-v1/
   /third_party/rust/chromium_crates_io/vendor/memchr-v2/
@@ -37,9 +39,12 @@ SRC_PATTERNS=(
   /third_party/rust/chromium_crates_io/vendor/cxxbridge-macro-v1/
   /third_party/rust/chromium_crates_io/vendor/cxxbridge-flags-v1/
   /third_party/rust/chromium_crates_io/vendor/foldhash-v0_2/
+  /third_party/rust/chromium_crates_io/vendor/indexmap-v2/
+  /third_party/rust/chromium_crates_io/vendor/equivalent-v1/
+  /third_party/rust/chromium_crates_io/vendor/hashbrown-v0_17/
   /third_party/rust/chromium_crates_io/vendor/proc-macro2-v1/
   /third_party/rust/chromium_crates_io/vendor/quote-v1/
-  /third_party/rust/chromium_crates_io/vendor/syn-v2/
+  /third_party/rust/chromium_crates_io/vendor/syn-v3/
   /third_party/rust/chromium_crates_io/vendor/unicode-ident-v1/
 )
 

@@ -12,11 +12,14 @@ unbound-electron talks to) and FrogEngine (P/Invoke). Design, sources and limits
 | `lfnet.cc` | The ABI over `net::URLRequest` | **Draft, never compiled** |
 | `BUILD.gn` | `//lilyframe/net:lfnet`, and the version header | **Draft, never run** |
 | `lfnet_version.h.in` | `LFNET_CHROMIUM_VERSION`, from `//chrome/VERSION` | Draft |
+| `lfnet.gn`, `args.gn`, `gclient_args.gni` | gn's dotfile, the build's args, and the file gclient would generate | **Draft, never run**; checked by `tests/fetch_plan.rs` |
+| `fetch-sources.sh` | Downloads the approved sources and toolchain, and records their provenance | Not run yet; its plan is checked by `tests/fetch_plan.rs` |
 | `lfnet.exports`, `lfnet.lds` | The macOS and Linux export lists (Windows exports what `LFNET_EXPORT` marks) | Checked against `lfnet.h` by `tests/abi.rs` |
 
 `lfnet.cc` and `BUILD.gn` were written against the files of tag `159.0.8154.34`, read on Gitiles. They are still
-drafts because nothing has been downloaded or built yet: the build waits for disk space (6.5 GiB free) and for the
-user's approval of each download. Places to confirm with the compiler are marked `UNVERIFIED` in `lfnet.cc`.
+drafts because nothing has been downloaded or built yet. The user approved the 15 downloads of
+`fetch-sources.sh` on 2026-11-30; the few more files gn needs (docs/cronet.md, "Sources") wait for their own
+approval, and the build waits for 6.5 GiB of free disk. Places to confirm with the compiler are marked `UNVERIFIED` in `lfnet.cc`.
 
 ## How `lfnet.cc` works
 
@@ -49,7 +52,7 @@ user's approval of each download. Places to confirm with the compiler are marked
   - `URLRequestHttpJob` adds an empty `User-Agent` to every request. `NoAgentNetworkDelegate` removes it again
     unless the caller set its own.
 
-## Building it (once the downloads are approved)
+## Building it
 
 The sources are a sparse, shallow checkout of the tag plus the `DEPS` repositories `//net` needs, with Chromium's
 own clang, Rust, gn and ninja (docs/cronet.md, "Sources" and "Toolchain"). `fetch-sources.sh` downloads exactly that
@@ -61,25 +64,29 @@ without downloading, and `tests/fetch_plan.rs` holds that plan to the approved l
 lfnet/fetch-sources.sh ~/RiderProjects/lfnet-159        # <root>: a new directory, outside any repository
 cd ~/RiderProjects/lfnet-159/src
 mkdir -p lilyframe && cp -R <LilyFrame>/native/lilyframe-cronet/lfnet lilyframe/net
-../gn/gn gen out/lfnet --root-target=//lilyframe/net --root-pattern=//lilyframe/net:lfnet \
-  --args='is_debug=false is_component_build=false is_official_build=false symbol_level=0
-  use_platform_icu_alternatives=true disable_file_support=true enable_websockets=true
-  use_partition_alloc_as_malloc=false use_allocator_shim=false target_cpu="arm64"'
+cp lilyframe/net/gclient_args.gni build/config/gclient_args.gni
+../gn/gn gen out/lfnet --root=. --dotfile=lilyframe/net/lfnet.gn --args='import("//lilyframe/net/args.gn")'
 ../ninja/ninja -C out/lfnet lilyframe/net:lfnet
 ```
 
-The library is loaded into someone else's process: FrogEngine, Electron's Node, the service. So Chromium's
-allocator must stay inside it. With `use_partition_alloc_as_malloc` and `use_allocator_shim` left on, loading the
-library would replace `malloc` for the whole process (on macOS, the default malloc zone). Both names are to confirm
-with `gn args out/lfnet --list` (**UNVERIFIED**).
-
-`--root-target` makes gn start from our `BUILD.gn` instead of Chromium's root one, which names directories a
-sparse checkout does not have. `--root-pattern` then defines only `lfnet` and what it depends on: without it, gn
-defines every target of every `BUILD.gn` it reads, tests included, and would ask for `//testing`, googletest and
-the rest of their dependencies. Both flags are in the pinned gn (`src/gn/switches.cc` at `4df39f48`). gn still reads
-each of those `BUILD.gn` files whole, so their `import`s must be in the checkout even where the targets that use
-them are not built (docs/cronet.md, "Sources"). Shipped builds add
-`is_official_build=true chrome_pgo_phase=0`.
+- **`lfnet.gn`** replaces Chromium's `//.gn`, which imports ANGLE's settings and runs scripts with Chromium's
+  bundled Python, neither of which the checkout has. Ours runs them with the `python3` on the `PATH`. gn reads a
+  `--dotfile` only together with `--root` (`src/gn/setup.cc` of the pinned gn, `4df39f48`).
+- Its `root` makes gn start from our `BUILD.gn` instead of Chromium's root one, which names directories a sparse
+  checkout does not have. Its `root_patterns` then defines only `lfnet` and what it depends on: without it, gn defines
+  every target of every `BUILD.gn` it reads, tests included, and would ask for `//testing`, googletest and the rest
+  of their dependencies. gn still reads each of those `BUILD.gn` files whole, so their `import`s must be in the
+  checkout even where the targets that use them are not built (docs/cronet.md, "Sources").
+- **`gclient_args.gni`** is the file gclient writes into `build/config` from `DEPS` at each sync, with `DEPS`'s
+  defaults for a Mac checkout. `build/config/chrome_build.gni` imports it.
+- **`args.gn`** holds the args, each explained there. Chromium's allocator stays inside the library, because the
+  library is loaded into someone else's process (FrogEngine, Electron's Node, the service): with
+  `use_partition_alloc_as_malloc` and `use_allocator_shim` left on, loading it would replace `malloc` for the whole
+  process (on macOS, the default malloc zone). Four features lfnet does not expose are off, because their macOS
+  defaults would bring SQLite, ICU's code and re2 into the build. Every arg is declared in the tag's build files
+  (`declare_args` in `BUILDCONFIG.gn`, `compiler.gni`, `partition_alloc.gni`, `url/features.gni`,
+  `net/features.gni`), so gn will not reject one as having no effect. Shipped builds add `is_official_build=true
+  chrome_pgo_phase=0`.
 
 ## Checking it
 

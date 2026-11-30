@@ -1,0 +1,24 @@
+# lfnet's gn dotfile, used instead of Chromium's //.gn (README.md, "Building it"):
+#
+#   gn gen out/lfnet --root=. --dotfile=lilyframe/net/lfnet.gn --args='import("//lilyframe/net/args.gn")'
+#
+# Chromium's //.gn imports ANGLE's settings and runs scripts with Chromium's bundled Python (a CIPD package): neither
+# is in lfnet's checkout. This one keeps what the build of //net needs from it, and nothing else.
+
+buildconfig = "//build/config/BUILDCONFIG.gn"
+
+# The Python 3 on the PATH runs Chromium's build scripts (exec_script and actions).
+script_executable = "python3"
+
+# gn starts from lfnet, and defines only lfnet and what it depends on. Without root_patterns gn would define every
+# target of every BUILD.gn it reads, tests included, and ask for //testing's and googletest's directories.
+root = "//lilyframe/net:lfnet"
+root_patterns = [ "//lilyframe/net:lfnet" ]
+
+# The same as Chromium's //.gn: the compiler's and clippy's configuration files, all under //build/config.
+default_args = {
+  clang_unsafe_buffers_paths = "//build/config/unsafe_buffers_paths.txt"
+  clang_warning_suppression_file = "//build/config/warning_suppression.txt"
+  clang_raw_ptr_plugin_config_file = "//build/config/raw_ptr_plugin_config.yaml"
+  rust_clippy_conf_file = "//build/config/clippy.toml"
+}

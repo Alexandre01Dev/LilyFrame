@@ -1,0 +1,28 @@
+# The gn args of lfnet's build on a developer's Mac (README.md, "Building it"). Shipped builds, on CI, add
+# is_official_build = true and chrome_pgo_phase = 0 (docs/cronet.md, "Building").
+
+is_debug = false
+is_component_build = false
+is_official_build = false
+symbol_level = 0
+target_cpu = "arm64"
+
+# The library is loaded into someone else's process (FrogEngine, Electron's Node, the service): Chromium's allocator
+# stays inside it instead of replacing that process's malloc.
+use_partition_alloc_as_malloc = false
+use_allocator_shim = false
+
+# //net as lfnet uses it: no ICU (IDN and the like through //base's alternatives), no file: URLs, WebSocket kept for
+# the next version of the ABI.
+use_platform_icu_alternatives = true
+disable_file_support = true
+enable_websockets = true
+
+# Features of //net that lfnet does not expose, and whose macOS defaults would bring SQLite, ICU's code and re2 into
+# the build (three more DEPS repositories): device-bound session credentials, the mDNS resolver (".local" names still
+# resolve through the system's), the SQL disk-cache backend (the cache keeps Chromium's simple backend), and Reporting
+# and Network Error Logging (lfnet.h, "Limits").
+enable_device_bound_sessions = false
+enable_mdns = false
+enable_disk_cache_sql_backend = false
+enable_reporting = false

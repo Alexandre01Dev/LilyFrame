@@ -1,0 +1,20 @@
+# build/config/gclient_args.gni, which gclient writes from DEPS's gclient_gn_args at each sync. lfnet's checkout does
+# not use gclient, so README.md copies this file there. The values are DEPS's defaults at tag 159.0.8154.34 for a Mac
+# checkout (checkout_openxr is "checkout_win or checkout_linux or checkout_android").
+android_ndk_version = "2@30.0.16248370"
+build_with_chromium = true
+checkout_android = false
+checkout_android_prebuilts_build_tools = false
+checkout_clang_coverage_tools = false
+checkout_copybara = false
+checkout_fuchsia = false
+checkout_glic_e2e_tests = false
+checkout_ios_webkit = false
+checkout_mutter = false
+checkout_openxr = false
+checkout_src_internal = false
+checkout_src_internal_infra = false
+checkout_clusterfuzz_data = false
+cros_boards = ""
+cros_boards_with_qemu_images = ""
+generate_location_tags = true

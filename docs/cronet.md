@@ -239,7 +239,7 @@ data" counts directories named `test`, `data`, `fuzz`… and `*_unittest` files,
 | `third_party/protobuf` | `chromium/src` | 48.2 MB | 10.1 MB |
 | `third_party/abseil-cpp` | `chromium/src` | 20.8 MB | 4.6 MB |
 | `build`, `buildtools`, `url`, `crypto`, `third_party/{zlib,brotli,simdutf,modp_b64}`, `tools/{clang,rust}` scripts | `chromium/src` | 20.0 MB | 3.0 MB |
-| `third_party/rust/chromium_crates_io/vendor` (only the crates `//base` uses: `serde_json_lenient`, `cxx` and theirs) | `chromium/src` | 169.4 MB whole; about 30 MB needed (estimate) | — |
+| `third_party/rust/chromium_crates_io/vendor` (only the crates `//base` uses: `serde_json_lenient`, `cxx` and theirs) | `chromium/src` | 169.4 MB whole; 8.4 MB needed (18 crates, measured) | — |
 | `third_party/boringssl/src` | `boringssl.googlesource.com/boringssl` @ `7968531b` | 243.3 MB | 50.5 MB |
 | `third_party/perfetto` (`//base`'s tracing) | `chromium.googlesource.com/external/github.com/google/perfetto` @ `b6533c5d` | 132.3 MB | 85.3 MB |
 | `third_party/llvm-libc/src` | `…/llvm/llvm-project/libc` @ `885e2a90` | 98.7 MB | 74.5 MB |
@@ -251,6 +251,24 @@ That is about **0.8 GB of files with whole directories, about 0.45 GB without te
 same set to 257 MB by trimming file by file; we start with directory patterns and trim when `gn` says what is unused.
 `components/cronet` (5.3 MB) is not needed with `lfnet_*`. One file joins the sparse patterns: `chrome/VERSION`,
 from which `BUILD.gn` takes the version `lfnet_chromium_version()` reports.
+
+**What gn reads besides.** gn executes every `BUILD.gn` it loads in full, `import`s included, even with
+`root_patterns` limiting what it defines. Walking the targets and imports that `gn gen` reaches from
+`//lilyframe/net:lfnet` at the tag, with each `if` evaluated for macOS arm64 and `args.gn`, adds about 4.4 MB:
+
+- the `BUILD.gn` wrapper directories around the `DEPS` repositories (`third_party/boringssl`, `libc++`, `libc++abi`,
+  `libunwind`, `llvm-libc`, `zstd`, `dragonbox`, `fast_float`) and the `third_party/rust/<crate>/<version>` build
+  directories of the crates built;
+- five more crates: `base64` and `log` (`//base`), `sfv`, `ref-cast` and `ref-cast-impl` (`//net`'s structured
+  headers);
+- code `//net` builds from outside `net/`: `components/network_time/time_tracker`,
+  `components/unexportable_keys`, `mojo/public/cpp/bindings:default_construct_tag`;
+- ten `.gni` files the loaded build files import (`testing/test.gni`, `tools/grit/grit_rule.gni`…);
+- ICU's `config.gni` alone, from `chromium/deps/icu.git` at its `DEPS` pin: `net/BUILD.gn` imports it whatever the
+  args, and no ICU code is built.
+
+The walk is static (it does not follow `configs`, nor labels built from variables), so `gn gen` may name a few
+more small files. These are asked for as one addition to the approved list.
 
 ### Toolchain
 
@@ -274,15 +292,19 @@ Debian sysroot (`build/linux/sysroot_scripts`), from Chromium's storage.
 ### Building
 
 Our directory is [`native/lilyframe-cronet/lfnet`](../native/lilyframe-cronet/lfnet/README.md), copied to
-`src/lilyframe/net`. It holds `lfnet.h`, `lfnet.cc`, `BUILD.gn`, the version template and the export lists, and it
-defines one target: `//lilyframe/net:lfnet`, the shared library over `//net`, `//base` and `//url`, exporting
+`src/lilyframe/net`. It holds `lfnet.h`, `lfnet.cc`, `BUILD.gn`, the version template, the export lists, gn's
+dotfile `lfnet.gn` (Chromium's `//.gn` imports ANGLE's settings and names Chromium's bundled Python), the args in
+`args.gn`, the `gclient_args.gni` gclient would have written, and `fetch-sources.sh`. It defines one target: `//lilyframe/net:lfnet`, the shared library over `//net`, `//base` and `//url`, exporting
 `lfnet_*` only. `lfnet.cc` and `BUILD.gn` are drafts that have never been compiled; the README has the commands. No
 C++ unit test target is planned: the conformance test is the crate's contract run against the built library
 (`LILYFRAME_CRONET=… cargo test --test abi --test real`).
 
-- **On this Mac, first:** `is_debug=false is_component_build=false is_official_build=false symbol_level=0
+- **On this Mac, first:** `args.gn`: `is_debug=false is_component_build=false is_official_build=false symbol_level=0
   use_platform_icu_alternatives=true disable_file_support=true enable_websockets=true
-  use_partition_alloc_as_malloc=false use_allocator_shim=false target_cpu="arm64"`. Not an official build, so no PGO
+  use_partition_alloc_as_malloc=false use_allocator_shim=false target_cpu="arm64"`, and
+  `enable_device_bound_sessions=false enable_mdns=false enable_disk_cache_sql_backend=false enable_reporting=false`:
+  their macOS defaults would bring SQLite, ICU's code and re2 (three more `DEPS` repositories) for features lfnet
+  does not expose; `.local` names still resolve through the system's resolver. Not an official build, so no PGO
   profile to download and no ThinLTO cache, and the installed SDK is accepted. The allocator stays inside the
   library: a library loaded into FrogEngine's or Node's process must not replace that process's `malloc`.
 - **Shipped builds, on CI:** the same plus `is_official_build=true`, `chrome_pgo_phase=0` (Chrome's PGO profiles are
@@ -794,9 +816,10 @@ numbers from a real stack, the contract run against `lfnet.cc`, and the live che
 
 1. **Disk:** at least 6.5 GiB free on this Mac before anything is fetched ([Disk and
    time](#disk-and-time)).
-2. **Downloads, each approved by the user from its exact list:** the sparse `chromium/src` fetch at 159.0.8154.34
-   (with `chrome/VERSION`), the `DEPS` repositories above at their pinned commits, Chromium's clang and Rust
-   toolchains, gn and ninja from CIPD.
+2. **Downloads, each approved by the user from its exact list:** the 15 of `fetch-sources.sh` (the sparse
+   `chromium/src` fetch at 159.0.8154.34 with `chrome/VERSION`, the `DEPS` repositories above at their pinned
+   commits, Chromium's clang and Rust toolchains, gn and ninja from CIPD) were approved on 2026-11-30. The files gn
+   also reads wait for their own approval ([Sources](#sources), "What gn reads besides").
 3. **`lfnet.cc` built** at that tag on this Mac (`native/lilyframe-cronet/lfnet/README.md`). Fix what the compiler
    and gn say, starting with the `UNVERIFIED` marks. Check the exports (`nm -gU`), run the contract against the
    library (`LILYFRAME_CRONET=… cargo test --test abi --test real --test service`), then the bridge's and
