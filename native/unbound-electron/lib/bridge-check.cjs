@@ -20,6 +20,7 @@ const BRIDGE_FEATURES = [
   { what: "the user's own user agent setting (LILYFRAME_USER_AGENT)", since: '6ca8167c', file: '07-window.js', text: "const defaultUserAgent = (typeof N.userAgent === 'function' && N.userAgent()) ||" },
   { what: "another origin's iframe as HTML's cross-origin WindowProxy", since: 'b5304054', file: '086-frames.js', text: "const crossOriginFallback = new Set(['then', Symbol.toStringTag" },
   { what: "postMessage needs its message, and an undefined message arrives as undefined", since: 'eca8abf0', file: '07-window.js', text: "postMessageArity(arguments.length, 'Window');" },
+  { what: 'Web Animations: Element.animate, Animation, KeyframeEffect, document.timeline', since: 'b4ab2e63', file: '0867-animations.js', text: 'function animateElement(element, keyframes, options) {' },
 ];
 
 const known = new Map();
