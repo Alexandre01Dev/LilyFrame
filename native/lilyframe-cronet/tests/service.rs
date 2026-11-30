@@ -83,7 +83,7 @@ fn the_service_speaks_its_protocol() {
     assert!(ready.has("\"op\":\"ready\"") && ready.has(testing::VERSION), "{}", ready.line);
 
     // A GET.
-    write!(input, "{{\"id\":1,\"op\":\"send\",\"url\":{:?},\"method\":\"GET\",\"headers\":[[\"Accept\",\"*/*\"]],\"n\":0}}\n", server.url("/")).unwrap();
+    writeln!(input, "{{\"id\":1,\"op\":\"send\",\"url\":{:?},\"method\":\"GET\",\"headers\":[[\"Accept\",\"*/*\"]],\"n\":0}}", server.url("/")).unwrap();
     let (messages, body) = until_done(&rx, 1);
     assert!(messages[0].has("\"op\":\"head\"") && messages[0].has("\"status\":200") && messages[0].has("\"location\":null"), "{}", messages[0].line);
     assert!(messages[0].has(&format!("\"remote\":\"127.0.0.1:{}\"", server.port)), "the address it came from: {}", messages[0].line);
@@ -93,48 +93,48 @@ fn the_service_speaks_its_protocol() {
 
     // A POST: the body follows its line.
     let payload: Vec<u8> = (0..70_000).map(pattern).collect();
-    write!(input, "{{\"id\":2,\"op\":\"send\",\"url\":{:?},\"method\":\"POST\",\"headers\":[],\"n\":{}}}\n", server.url("/echo"), payload.len()).unwrap();
+    writeln!(input, "{{\"id\":2,\"op\":\"send\",\"url\":{:?},\"method\":\"POST\",\"headers\":[],\"n\":{}}}", server.url("/echo"), payload.len()).unwrap();
     input.write_all(&payload).unwrap();
     let (messages, body) = until_done(&rx, 2);
     assert!(messages[0].has("[\"X-Method\",\"POST\"]"), "{}", messages[0].line);
     assert_eq!(body, payload);
 
     // A redirect: its head says where, then the end; nothing is followed.
-    write!(input, "{{\"id\":3,\"op\":\"send\",\"url\":{:?},\"n\":0}}\n", server.url("/moved")).unwrap();
+    writeln!(input, "{{\"id\":3,\"op\":\"send\",\"url\":{:?},\"n\":0}}", server.url("/moved")).unwrap();
     let (messages, body) = until_done(&rx, 3);
     assert!(messages[0].has("\"status\":301") && messages[0].has(&format!("\"location\":{:?}", server.url("/echo"))), "{}", messages[0].line);
     assert_eq!(messages.len(), 2);
     assert!(body.is_empty());
 
     // An error: Chromium's number and name.
-    write!(input, "{{\"id\":4,\"op\":\"send\",\"url\":\"http://127.0.0.1:{}/\",\"n\":0}}\n", closed_port()).unwrap();
+    writeln!(input, "{{\"id\":4,\"op\":\"send\",\"url\":\"http://127.0.0.1:{}/\",\"n\":0}}", closed_port()).unwrap();
     let (messages, _) = until_done(&rx, 4);
     assert!(messages[0].has("\"net\":-102") && messages[0].has("ERR_CONNECTION_REFUSED"), "{}", messages[0].line);
 
     // A request refused before anything is sent: a header name that is not one.
-    write!(input, "{{\"id\":5,\"op\":\"send\",\"url\":\"http://127.0.0.1:1/\",\"headers\":[[\"Bad Name\",\"x\"]],\"n\":0}}\n").unwrap();
+    writeln!(input, "{{\"id\":5,\"op\":\"send\",\"url\":\"http://127.0.0.1:1/\",\"headers\":[[\"Bad Name\",\"x\"]],\"n\":0}}").unwrap();
     let (messages, _) = until_done(&rx, 5);
     assert!(messages[0].has("\"op\":\"error\"") && messages[0].has("\"net\":-4") && messages[0].has("Bad Name"), "{}", messages[0].line);
 
     // A cancellation while the body arrives.
-    write!(input, "{{\"id\":6,\"op\":\"send\",\"url\":{:?},\"n\":0}}\n", server.url("/slow")).unwrap();
+    writeln!(input, "{{\"id\":6,\"op\":\"send\",\"url\":{:?},\"n\":0}}", server.url("/slow")).unwrap();
     loop {
         let m = next(&rx);
         if m.has("\"id\":6,") && m.has("\"op\":\"data\"") {
             break;
         }
     }
-    write!(input, "{{\"id\":6,\"op\":\"cancel\",\"n\":0}}\n").unwrap();
+    writeln!(input, "{{\"id\":6,\"op\":\"cancel\",\"n\":0}}").unwrap();
     let (messages, _) = until_done(&rx, 6);
     assert!(messages.last().unwrap().has("ERR_ABORTED"), "{}", messages.last().unwrap().line);
 
     // An unknown op is an error for its id, and the service goes on.
-    write!(input, "{{\"id\":7,\"op\":\"sing\",\"n\":0}}\n").unwrap();
+    writeln!(input, "{{\"id\":7,\"op\":\"sing\",\"n\":0}}").unwrap();
     let (messages, _) = until_done(&rx, 7);
     assert!(messages[0].has("unknown op"));
 
     // Two at once, answered by id.
-    write!(input, "{{\"id\":8,\"op\":\"send\",\"url\":{:?},\"n\":0}}\n{{\"id\":9,\"op\":\"send\",\"url\":{:?},\"n\":0}}\n", server.url("/a"), server.url("/b")).unwrap();
+    writeln!(input, "{{\"id\":8,\"op\":\"send\",\"url\":{:?},\"n\":0}}\n{{\"id\":9,\"op\":\"send\",\"url\":{:?},\"n\":0}}", server.url("/a"), server.url("/b")).unwrap();
     let mut ended = 0;
     while ended < 2 {
         let m = next(&rx);

@@ -51,7 +51,7 @@ pub fn network() -> &'static Network {
     CHOSEN.get_or_init(|| {
         let network = std::env::var("LILYFRAME_NETWORK").ok();
         let library = std::env::var_os("LILYFRAME_CRONET");
-        let chosen = choose(wanted(network.as_deref(), library.as_deref()), |path| Engine::open(path));
+        let chosen = choose(wanted(network.as_deref(), library.as_deref()), Engine::open);
         if std::env::var_os("LILYFRAME_TRACE_NET").is_some_and(|v| v == "1") {
             match &chosen {
                 (Network::System, _) => eprintln!("net: system"),

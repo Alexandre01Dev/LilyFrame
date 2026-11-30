@@ -57,10 +57,10 @@ fn the_plan_is_the_approved_list() {
     for step in &files {
         let (url, size) = (step[2], step[3]);
         assert!(url.starts_with(clang) || url.starts_with(cipd), "{url}");
-        if url.starts_with(clang) {
-            assert!(docs.contains(&url[clang.len()..]), "docs/cronet.md names {url}");
+        if let Some(archive) = url.strip_prefix(clang) {
+            assert!(docs.contains(archive), "docs/cronet.md names {url}");
             let known = [("clang-", "45274068"), ("rust-toolchain-", "259507944")];
-            let (_, expected) = known.iter().find(|(p, _)| url[clang.len()..].starts_with(p)).unwrap();
+            let (_, expected) = known.iter().find(|(p, _)| archive.starts_with(p)).unwrap();
             assert_eq!(&size, expected, "{url}");
         } else {
             assert_eq!(size, "-", "CIPD gives no size before the download");

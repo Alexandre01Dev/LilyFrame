@@ -237,12 +237,11 @@ lfnet_api! {
     fn lfnet_request_destroy(*mut lfnet_request);
 }
 
-/// Loads Chromium's library and resolves every function. The library is never unloaded: the engine and its threads
-/// live as long as the process.
+/// Loads Chromium's library and resolves every function. The library is never unloaded (`Library` closes nothing
+/// when dropped): the engine and its threads live as long as the process.
 pub fn load(path: &Path) -> Result<&'static Api, String> {
     let lib = Library::open(path)?;
     let api = Api::resolve(&lib).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::mem::forget(lib);
     Ok(Box::leak(Box::new(api)))
 }
 
