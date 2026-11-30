@@ -12,7 +12,7 @@ use crate::number::parse_double;
 use crate::ui::*;
 use crate::validity::WIDE_KEYWORDS;
 use crate::values::{font_shorthand, px};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The faces a family's weights are named by (as Windows names them: "segoe ui semibold"), and their weights.
@@ -822,8 +822,29 @@ impl Compilation {
 
     /// The face a text is drawn in (see the C# `FaceOf`).
     pub(crate) fn face_of(&self, c: &Computed) -> String {
-        let face = self.family_of(c);
-        self.weighted_face(&face, c.font_weight, c.font_style != "normal")
+        let italic = c.font_style != "normal";
+        // (Found once for each family list, language, weight and slant while the faces and families known stay those
+        // counted: VS Code's long font list was walked, lowered and its faces' names formatted for each element and
+        // text built, a sixth of what building an element took.)
+        let known = (self.options.font_faces.as_ref().map_or(0, |f| f.len()), self.options.installed_families.as_ref().map_or(0, |f| f.len()));
+        {
+            let memo = self.face_memo.borrow();
+            if memo.0 == known
+                && let Some(found) = memo.1.get(c.font_family.as_str()).and_then(|list| {
+                    list.iter().find(|(lang, weight, i, _)| lang.as_deref() == c.lang.as_deref() && *weight == c.font_weight && *i == italic)
+                })
+            {
+                return found.3.clone();
+            }
+        }
+        let family = self.family_of(c);
+        let face = self.weighted_face(&family, c.font_weight, italic);
+        let mut memo = self.face_memo.borrow_mut();
+        if memo.0 != known {
+            *memo = (known, HashMap::new());
+        }
+        memo.1.entry(c.font_family.clone()).or_default().push((c.lang.clone(), c.font_weight, italic, face.clone()));
+        face
     }
 
     /// The face of `family` for `weight`, as CSS Fonts 4 §5.2 matches weights, among the faces the platform has.

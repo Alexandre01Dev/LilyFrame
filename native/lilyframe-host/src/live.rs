@@ -733,6 +733,12 @@ impl LiveSite {
         out.push_str("]}");
     }
 
+    /// Notes that an element's children are about to change, with whether `:empty` matches it before they do.
+    fn note_children(&mut self, element: ElementId) {
+        let empty = lilyframe_compiler::selector::is_empty(&self.dom, element);
+        self.changes.note_children(element, Some(empty));
+    }
+
     /// Applies one of the DOM's change records (`__lily_mutations`) to the compiler's DOM; whether it may change what
     /// is drawn (and so needs the page compiled again).
     pub fn apply(&mut self, m: &Json) -> bool {
@@ -768,9 +774,19 @@ impl LiveSite {
             "prop" => {
                 let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
                 self.changes.attributes.insert(e);
-                // (A property the invalidation does not know: its subtree and next siblings are restyled.)
-                self.changes.note_previous(e, "\0prop", None);
                 let value = m.get("v");
+                // Noted as the attribute the compiler reads it from, with its value before (a textarea's value, its
+                // text): what a rule naming it can reach is restyled, no more (`[value]`, `:checked`, `:empty`). Monaco
+                // sets its textarea's value at each key.
+                match name {
+                    "value" | "checked" | "selected" if self.dom[e].tag != "textarea" => {
+                        let before = self.dom[e].attr(name).map(str::to_string);
+                        self.changes.note_previous(e, name, before.as_deref());
+                    }
+                    "value" => self.changes.note_textarea_value(e),
+                    // (A property the invalidation does not know: its subtree and next siblings are restyled.)
+                    _ => self.changes.note_previous(e, "\0prop", None),
+                }
                 match name {
                     "value" => {
                         let v = value.and_then(Json::str).unwrap_or("").to_string();
@@ -799,7 +815,7 @@ impl LiveSite {
             }
             "text" => {
                 let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
-                self.changes.parents.insert(e);
+                self.note_children(e);
                 self.changes.sheets |= self.is_sheet(e);
                 let children = std::mem::take(&mut self.dom.el(e).children);
                 for c in children {
@@ -817,7 +833,7 @@ impl LiveSite {
                 // A text node's data: its element's children changed; a style element's or a script's own text.
                 match self.dom[e].parent {
                     Some(p) if self.dom[e].is_text() => {
-                        self.changes.parents.insert(p);
+                        self.note_children(p);
                         self.changes.sheets |= self.is_sheet(p);
                     }
                     _ => self.changes.sheets |= self.is_sheet(e),
@@ -832,20 +848,21 @@ impl LiveSite {
                 let node = self.materialize(n);
                 // A node moved here leaves its parent.
                 if let Some(from) = self.dom[node].parent {
-                    self.changes.parents.insert(from);
+                    self.note_children(from);
                 }
+                self.note_children(parent);
                 // No deeper than the parser nests: past it, beside the deepest (audit of 2026-11-25, N4).
                 self.dom.insert_capped(parent, node, before);
-                self.changes.parents.insert(parent);
                 if let Some(placed) = self.dom[node].parent {
-                    self.changes.parents.insert(placed);
+                    // (Where it went, noted once it is there: empty before or not, not known.)
+                    self.changes.note_children(placed, None);
                 }
                 self.changes.sheets |= self.holds_sheet(node);
                 true
             }
             "remove" => {
                 let (Some(p), Some(e)) = (get(self, "p"), get(self, "i")) else { return false };
-                self.changes.parents.insert(p);
+                self.note_children(p);
                 self.changes.sheets |= self.holds_sheet(e);
                 self.dom.detach(e);
                 true
@@ -927,7 +944,7 @@ impl LiveSite {
             let child = self.materialize(c);
             // A node the page had, moved into the new one: it leaves its parent.
             if let Some(from) = self.dom[child].parent {
-                self.changes.parents.insert(from);
+                self.note_children(from);
             }
             self.dom.insert_before(node, child, None);
         }
@@ -942,11 +959,11 @@ impl LiveSite {
         if n.get("t").and_then(Json::str).is_none() {
             let text = n.get("x").and_then(Json::str).unwrap_or("");
             if self.dom[node].text.as_deref() != Some(text) {
-                self.dom.el(node).text = Some(text.to_string());
                 if let Some(p) = self.dom[node].parent {
-                    self.changes.parents.insert(p);
+                    self.note_children(p);
                     self.changes.sheets |= self.is_sheet(p);
                 }
+                self.dom.el(node).text = Some(text.to_string());
             }
             return;
         }
@@ -975,7 +992,8 @@ impl LiveSite {
         }
         let kids: Vec<ElementId> = n.get("c").map(Json::array).unwrap_or(&[]).iter().map(|c| self.materialize(c)).collect();
         if self.dom[node].children != kids {
-            self.changes.parents.insert(node);
+            // (Its kids are made already, but not yet put in it: it is as it was.)
+            self.note_children(node);
             for old in std::mem::take(&mut self.dom.el(node).children) {
                 if self.dom[old].parent == Some(node) {
                     self.dom.el(old).parent = None;
@@ -984,7 +1002,7 @@ impl LiveSite {
             for k in kids {
                 // A node moved in from elsewhere leaves its parent.
                 if let Some(from) = self.dom[k].parent {
-                    self.changes.parents.insert(from);
+                    self.note_children(from);
                 }
                 self.dom.insert_before(node, k, None);
             }
@@ -1243,6 +1261,73 @@ mod tests {
         let a_now = live.element(a).unwrap();
         assert_ne!(live.dom()[a_now].parent, Some(a_now));
         assert!(live.compile().is_ok());
+    }
+
+    /// A field's value or checkedness set by a script is noted as the attribute the compiler reads it from, with its
+    /// value before (a textarea's as its value: its text), so that the change restyles what a rule naming it reaches
+    /// and not the field's next siblings (Monaco sets its textarea's value at each key); a property the invalidation
+    /// does not know is noted as any attribute.
+    #[test]
+    fn a_fields_value_and_checkedness_are_noted_as_what_the_compiler_reads() {
+        let html = "<!doctype html><style>p:hover{color:red}</style><body><textarea id=t>old</textarea><input id=i value=a>\
+                    <input type=checkbox id=c><select><option id=o>x</option></select></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let id = |live: &LiveSite, name: &str| live.js_id(live.dom().find_by_id(DOCUMENT, name).unwrap()).unwrap();
+        let (t, i, c, o) = (id(&live, "t"), id(&live, "i"), id(&live, "c"), id(&live, "o"));
+        let records = [
+            format!(r#"{{"o":"prop","i":{t},"n":"value","v":"typed"}}"#),
+            format!(r#"{{"o":"prop","i":{i},"n":"value","v":"b"}}"#),
+            format!(r#"{{"o":"prop","i":{c},"n":"checked","v":true}}"#),
+            format!(r#"{{"o":"prop","i":{o},"n":"selected","v":true}}"#),
+            format!(r#"{{"o":"prop","i":{t},"n":"checked","v":true}}"#),
+        ];
+        for r in &records {
+            live.apply(&record_of(r));
+        }
+        let changes = live.take_changes();
+        let noted = |js: i32| changes.previous[&live.element(js).unwrap()].clone();
+        let textarea = vec![("\0value".to_string(), None), ("\0prop".to_string(), None)];
+        assert_eq!(noted(t), textarea, "a textarea's value, and a property no rule reads");
+        assert_eq!(noted(i), vec![("value".to_string(), Some("a".to_string()))]);
+        assert_eq!(noted(c), vec![("checked".to_string(), None)]);
+        assert_eq!(noted(o), vec![("selected".to_string(), None)]);
+        let dom = live.dom();
+        assert_eq!(dom[live.element(i).unwrap()].attr("value"), Some("b"));
+        assert!(dom[live.element(c).unwrap()].has_attr("checked"));
+        let text = dom[live.element(t).unwrap()].children[0];
+        assert_eq!(dom[text].text.as_deref(), Some("typed"));
+    }
+
+    /// The records that change an element's children note whether it was empty before the batch's first of them
+    /// (what `:empty` said of it then): a text set, a text node's data, a child inserted, removed or moved out.
+    #[test]
+    fn a_change_of_children_notes_whether_the_element_was_empty_before() {
+        let html = "<!doctype html><style>p:hover{color:red}</style><body><p id=a>one</p><p id=b></p><p id=c><i id=i>i</i></p>\
+                    <p id=d></p><p id=f>x</p></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let id = |live: &LiveSite, name: &str| live.js_id(live.dom().find_by_id(DOCUMENT, name).unwrap()).unwrap();
+        let (a, b, c, i, d, f) = (id(&live, "a"), id(&live, "b"), id(&live, "c"), id(&live, "i"), id(&live, "d"), id(&live, "f"));
+        let f_text = live.js_id(live.dom()[live.element(f).unwrap()].children[0]).unwrap();
+        let records = [
+            // A text set on one not empty, then on one empty; a text node's data emptied.
+            format!(r#"{{"o":"text","i":{a},"x":"uno","t":9001}}"#),
+            format!(r#"{{"o":"text","i":{b},"x":"now","t":9002}}"#),
+            format!(r#"{{"o":"data","i":{f_text},"x":""}}"#),
+            // A child moved from one to an empty one, then the first's text set again (its first note stands).
+            format!(r#"{{"o":"insert","p":{d},"b":null,"n":{{"i":{i},"t":"i","a":{{"id":"i"}},"c":[]}}}}"#),
+            format!(r#"{{"o":"text","i":{c},"x":"after","t":9003}}"#),
+        ];
+        for r in &records {
+            live.apply(&record_of(r));
+        }
+        let changes = live.take_changes();
+        let before = |js: i32| changes.empty_before.get(&live.element(js).unwrap()).copied();
+        assert_eq!(before(a), Some(Some(false)));
+        assert_eq!(before(b), Some(Some(true)));
+        assert_eq!(before(f), Some(Some(false)), "its text node had a character before");
+        assert_eq!(before(c), Some(Some(false)), "it had its <i> before the batch");
+        assert_eq!(before(d), Some(Some(true)));
+        assert!(lilyframe_compiler::selector::is_empty(live.dom(), live.element(f).unwrap()), "empty now");
     }
 
     #[test]

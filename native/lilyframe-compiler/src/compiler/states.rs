@@ -49,6 +49,27 @@ const KEPT_NAME: &str = "\0kept";
 /// The pointer's element, the press's, the focus's, and whether the focus is visible.
 pub type PageState = (Option<ElementId>, Option<ElementId>, Option<ElementId>, bool);
 
+/// What one of the page's states (the pointer's, the press's, the focus's) is on as the page was last built: its
+/// element and those above it, inner first, and the controls the labels among them label
+/// (`Compilation::state_chain`). A DOM change that takes the element out of the document or moves it, or moves what
+/// is above it, changes what matches the state, which the elements' own changes do not say
+/// (`Compilation::states_moved`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StateChain {
+    pub(super) above: Vec<ElementId>,
+    pub(super) controls: Vec<ElementId>,
+}
+
+impl StateChain {
+    pub(super) fn contains(&self, e: ElementId) -> bool {
+        self.above.contains(&e) || self.controls.contains(&e)
+    }
+
+    pub(super) fn elements(&self) -> impl Iterator<Item = ElementId> + '_ {
+        self.above.iter().chain(&self.controls).copied()
+    }
+}
+
 pub(super) fn set_states(s: PageState) {
     selector::set_state(MatchState { hovered: s.0, active: s.1, focused: s.2, focus_visible: s.3, any_state: false });
 }
@@ -113,14 +134,16 @@ impl Compilation {
         None
     }
 
-    fn chain(&self, inner: Option<ElementId>) -> HashSet<ElementId> {
-        let mut chain = HashSet::new();
+    /// The elements a state on `inner` is on (what `:hover`, `:active`, `:focus-within` match): it, those above it, and
+    /// the control of a label among them.
+    fn state_chain(&self, inner: Option<ElementId>) -> StateChain {
+        let mut chain = StateChain::default();
         let mut e = inner;
         while let Some(x) = e.filter(|&x| self.dom[x].tag != "#document") {
-            chain.insert(x);
+            chain.above.push(x);
             if self.dom[x].tag == "label" {
                 if let Some(control) = selector::labelled_control(&self.dom, x) {
-                    chain.insert(control);
+                    chain.controls.push(control);
                 }
             }
             e = self.dom[x].parent;
@@ -128,14 +151,20 @@ impl Compilation {
         chain
     }
 
-    /// The elements in one of the two chains and not the other.
-    fn chain_change(&self, before: Option<ElementId>, after: Option<ElementId>, changed: &mut HashSet<ElementId>) {
-        if before == after {
-            return;
+    /// The page's states put on `next`: the elements in one of a state's chains as the page was last built
+    /// (`state_chains`) and as they are now, and not in the other (each chain kept for the next change of state or of
+    /// the DOM: once the DOM changed, an element taken out has no parents to say what it was under).
+    pub(super) fn move_states(&mut self, next: PageState) -> HashSet<ElementId> {
+        let mut changed = HashSet::new();
+        for (slot, e) in [next.0, next.1, next.2].into_iter().enumerate() {
+            let now = self.state_chain(e);
+            let was = std::mem::replace(&mut self.state_chains[slot], now);
+            let now = &self.state_chains[slot];
+            changed.extend(was.elements().filter(|&x| !now.contains(x)));
+            changed.extend(now.elements().filter(|&x| !was.contains(x)));
         }
-        let (was, now) = (self.chain(before), self.chain(after));
-        changed.extend(was.difference(&now).copied());
-        changed.extend(now.difference(&was).copied());
+        self.page_state = next;
+        changed
     }
 
     /// Restyles the page for these states (nodes of the page; a text leaf or a generated box stands for its element);
@@ -147,13 +176,9 @@ impl Compilation {
             return 0;
         }
         let before = self.page_state;
-        self.page_state = next;
         // The elements whose state changed: in or out of the pointer's chain, the press's, the focus's.
-        let mut changed = HashSet::new();
-        self.chain_change(before.0, next.0, &mut changed);
-        self.chain_change(before.1, next.1, &mut changed);
+        let mut changed = self.move_states(next);
         if before.2 != next.2 || before.3 != next.3 {
-            self.chain_change(before.2, next.2, &mut changed);
             changed.extend(before.2);
             changed.extend(next.2);
         }
@@ -353,6 +378,7 @@ impl Compilation {
         let adopted = !pass.inserted.is_empty();
         if adopted || !pass.removed.is_empty() {
             count += self.rebased(&pass);
+            self.live_nodes = None;
         }
         set_states((None, None, None, false));
         self.trim();
@@ -1064,6 +1090,12 @@ impl CompiledPage {
         }
         let r = self.restructure(&dom_changes).ok()?;
         Some((r.count, r.patched))
+    }
+
+    /// The matching steps the page's passes took in its current minute (the tests of what a change matches again).
+    #[doc(hidden)]
+    pub fn match_steps_this_minute(&self) -> u64 {
+        self.compilation.as_ref().map_or(0, |c| c.match_window.borrow().minute_used)
     }
 
     /// The page's current second of matching as if `used` steps were spent in it already (the tests of
