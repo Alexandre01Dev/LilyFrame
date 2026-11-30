@@ -99,7 +99,10 @@ class CookieStore extends EventEmitter {
         }
       } catch {}
       const file = this._file;
-      process.once('exit', () => this._saveNow(file));
+      // (At exit only what was not written yet: a store flushed, its folder since deleted, is not written again.)
+      process.once('exit', () => {
+        if (this._unsaved) this._saveNow(file);
+      });
     }
     return this._cookies;
   }
@@ -123,7 +126,9 @@ class CookieStore extends EventEmitter {
   }
 
   _scheduleSave() {
-    if (!this._file || this._saveTimer) return;
+    if (!this._file) return;
+    this._unsaved = true;
+    if (this._saveTimer) return;
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
       this._saveNow(this._file);
@@ -133,6 +138,7 @@ class CookieStore extends EventEmitter {
 
   _saveNow(file) {
     if (!file || !this._cookies) return;
+    this._unsaved = false;
     const keep = this._cookies.filter((c) => !c.session).map(publicCookie);
     try {
       if (!keep.length && !fs.existsSync(file)) return;

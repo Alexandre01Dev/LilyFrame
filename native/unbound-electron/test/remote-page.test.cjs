@@ -123,7 +123,7 @@ test("session.cookies is Electron's: get, set, remove, the changed event, and a 
     const second = new CookieStore(file);
     const kept = second.header('https://s.example.com/');
     fs.rmSync(dir, { recursive: true, force: true });
-    return { all, byName: byName.map((c) => c.name), byUrl: byUrl.map((c) => c.name), invalid, after, changes, kept, defaultFile };`);
+    return { all, byName: byName.map((c) => c.name), byUrl: byUrl.map((c) => c.name), invalid, after, changes, kept, defaultFile, dir };`);
   assert.equal(out.error, undefined, out.error);
   const token = out.all.find((c) => c.name === 'token');
   assert.equal(token.value, 'abc');
@@ -142,6 +142,7 @@ test("session.cookies is Electron's: get, set, remove, the changed event, and a 
   assert.deepEqual(out.changes, [['token', 'explicit', false], ['temp', 'explicit', false], ['temp', 'explicit', true]]);
   assert.equal(out.kept, 'keep=1', 'a session cookie is not kept on disk');
   assert.equal(out.defaultFile, true, "the default session's lasting cookies are kept in its userData");
+  assert.equal(fs.existsSync(out.dir), false, 'a store flushed is not written again at exit (its folder deleted since)');
 });
 
 test("a window's request of the web is the network's through its session: a browser's headers, its cookies, its listeners", () => {
