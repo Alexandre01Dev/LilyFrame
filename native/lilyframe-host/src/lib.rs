@@ -24,6 +24,7 @@ pub mod field;
 pub mod files;
 pub mod frames;
 pub mod inspect;
+pub mod inspect_agent;
 pub mod grants;
 pub mod images;
 pub mod inflate;
