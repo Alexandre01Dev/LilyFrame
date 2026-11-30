@@ -342,3 +342,116 @@ test('live: this process read twice a second apart, its CPU busy and its threads
   assert.ok(h.totals.cpu > 0);
   assert.ok(sample.hardware.machine.cores >= 1, 'the machine read');
 });
+
+// ---- how each measure went: the last samples as small graphs
+
+/** The tree sampled `n` times, two seconds apart, the window's footprint growing and its CPU going round. */
+function sampledTimes(n, state = opened()) {
+  for (let i = 1; i < n; i++) {
+    const sample = sampleOf({ cpu: [0.25, 0.6 + 0.2 * (i % 3)] });
+    sample.processes[1].footprint += i * 2 * MB;
+    ({ state } = run(state, { type: 'sample', slot: 'a', pid: 100, sample, at: AT + i * 2000 }));
+  }
+  return state;
+}
+
+test('a small graph: amounts held drawn from their lowest, rates from nothing; noise under a span stays flat; fewer than two values, none', () => {
+  const held = ui.sparkOf('memory', [100 * MB, 110 * MB, null, 105 * MB]);
+  assert.deepEqual(held.heights, [0, 1, null, 0.5]);
+  assert.deepEqual([held.low, held.high, held.last], ['100.0 MB', '110.0 MB', '105.0 MB']);
+  const rate = ui.sparkOf('cpu', [0.5, 1, 0.25]);
+  assert.deepEqual(rate.heights, [0.5, 1, 0.25]);
+  assert.equal(rate.low, '0.0%');
+  // (A footprint moving by 0.1 MB is not a climb: drawn over a whole MB.)
+  assert.ok(ui.sparkOf('memory', [100 * MB, 100.1 * MB]).heights[1] < 0.11);
+  assert.equal(ui.sparkOf('cpu', [0.5]), null);
+  assert.equal(ui.sparkOf('cpu', [null, 0.5, null]), null);
+  assert.equal(ui.sparkText(rate, 5), '  ▅█▃');
+  assert.equal(ui.sparkText(null, 3), '   ');
+});
+
+test("the tree's history: one point a sample, the last ones kept, none for a sample of nothing, a fresh one for another tree", () => {
+  let state = sampledTimes(3);
+  assert.equal(state.a.history.length, 3);
+  ({ state } = run(state, { type: 'sample', slot: 'a', pid: 100, sample: { processes: [], heaps: [] }, at: AT + 9000 }));
+  assert.equal(state.a.history.length, 3, 'a sample of nothing is no point');
+  state = sampledTimes(ui.HISTORY + 5);
+  assert.equal(state.a.history.length, ui.HISTORY);
+  assert.equal(state.a.history[0].at, AT + 5 * 2000, 'the oldest dropped first');
+  ({ state } = run(state, 'q', 'down', 'enter'));
+  assert.equal(state.a.pid, 400);
+  assert.deepEqual(state.a.history, [], 'another tree starts its own');
+});
+
+test('the tree view: a graph on each measure, on the tree, its roles and processes (not on their parts); the total over time', () => {
+  let state = opened();
+  let t = ui.view(state).tree;
+  assert.equal(t.trend.spark, null);
+  assert.match(t.trend.hint, /second sample/);
+  assert.ok(t.rows.every((r) => r.spark === null), 'one sample: no graph yet');
+  state = sampledTimes(4);
+  t = ui.view(state).tree;
+  assert.equal(t.trend.points, 4);
+  assert.equal(t.trend.span, 'the last 6 s');
+  assert.equal(t.trend.spark.heights.length, 4);
+  assert.deepEqual(t.trend.spark.heights, [0, 1 / 3, 2 / 3, 1], 'memory grew 2 MB a sample');
+  assert.equal(t.measures.find((m) => m.key === 'cpu').spark.heights.length, 4);
+  ({ state } = run(state, 'e'));
+  t = ui.view(state).tree;
+  const graphed = t.rows.filter((r) => r.spark).map((r) => r.kind);
+  assert.deepEqual([...new Set(graphed)], ['tree', 'role', 'process']);
+  assert.ok(t.rows.filter((r) => r.kind === 'group' || r.kind === 'category').every((r) => r.spark === null));
+  // (By group: memory's groups have one, their categories not.)
+  ({ state } = run(state, 'g'));
+  t = ui.view(state).tree;
+  assert.ok(t.rows.filter((r) => r.kind === 'group').every((r) => r.spark));
+  // (CPU: the window's role went round, the main process's stayed.)
+  ({ state } = run(state, 'g', { type: 'measure', key: 'cpu' }));
+  t = ui.view(state).tree;
+  const window = t.rows.find((r) => r.label === 'window');
+  assert.deepEqual(window.spark.heights.map((h) => h.toFixed(2)), ['0.60', '0.80', '1.00', '0.60']);
+  assert.deepEqual(t.rows.find((r) => r.label === 'main').spark.heights.map((h) => h.toFixed(2)), ['1.00', '1.00', '1.00', '1.00'], 'from nothing to its own top: steady');
+});
+
+test("the process view: its footprint over time, each hardware line's graph and gauge; a tree of one process has no share of itself", () => {
+  const state = sampledTimes(3);
+  const p = ui.view(run(state, { type: 'process', pid: 36884 }).state).process;
+  assert.deepEqual(p.trend.spark.heights, [0, 0.5, 1]);
+  const line = (key) => p.hardware.find((h) => h.key === key);
+  assert.deepEqual(line('cpu').gauge, { segments: [{ part: 'performance', share: 0.75 }, { part: 'efficiency', share: 0.25 }], whole: 'of one core' });
+  assert.equal(line('cpu').spark.heights.length, 3);
+  assert.deepEqual(line('threads').gauge, { segments: [{ part: 'running', share: 2 / 12 }], whole: 'running' });
+  assert.equal(line('gpu').gauge.segments[0].share, 0.12);
+  assert.equal(line('energy').gauge.whole, "of the tree's");
+  assert.equal(line('energy').gauge.segments[0].share, 1.6 / 2);
+  assert.equal(line('vram').gauge.whole, 'of its footprint');
+  // (Two cores busy: the gauge is of two.)
+  const busy = sampleOf({ cpu: [0.25, 1.5] });
+  const q = ui.view(run(opened(busy), { type: 'process', pid: 36884 }).state).process;
+  assert.equal(q.hardware.find((h) => h.key === 'cpu').gauge.whole, 'of 2 cores');
+  // (One process: of the tree's is all of it.)
+  const alone = sampleOf();
+  alone.processes = [alone.processes[1]];
+  const r = ui.view(run(opened(alone), { type: 'process', pid: 36884 }).state).process;
+  assert.equal(r.hardware.find((h) => h.key === 'energy').gauge, null);
+});
+
+test('the terminal: the total over time under the measures, a column of graphs where the width leaves room', () => {
+  const state = run(sampledTimes(4), 'e').state;
+  const at = (cols) => {
+    const text = ui.renderText(ui.view(state), { cols, rows: 80 });
+    return Array.isArray(text) ? text : text.split('\n');
+  };
+  const wide = at(130);
+  assert.ok(wide.some((l) => /^ {2}how it went, the last 6 s: ▁▃▆█ {2}now 369\.0 MB · drawn from 363\.0 MB to 369\.0 MB$/.test(l)), wide.join('\n'));
+  assert.ok(wide.some((l) => /how it went$/.test(l)), 'the column, headed');
+  assert.ok(wide.some((l) => /window .*[█▏▎▍▌▋▊▉] {4,}▁▃▆█$/.test(l)), 'a row ends with its graph');
+  assert.ok(wide.every((l) => l.length <= 130));
+  const narrow = at(100);
+  assert.ok(!narrow.some((l) => /how it went$/.test(l)), 'too narrow: no column');
+  assert.ok(narrow.some((l) => /^ {2}how it went, the last 6 s/.test(l)), 'the total still');
+  const p = ui.renderText(ui.view(run(state, { type: 'process', pid: 36884 }).state), { cols: 120, rows: 90 });
+  const lines = Array.isArray(p) ? p : p.split('\n');
+  assert.ok(lines.some((l) => /^ {2}its footprint, the last 6 s: ▁▃▆█/.test(l)));
+  assert.ok(lines.some((l) => /^ {4}CPU .* so far {2}[▁-█]{4}$/.test(l)), lines.join('\n'));
+});

@@ -272,6 +272,31 @@
   .hwlist dd.note { font-family: inherit; color: var(--warn); }
   .col-val { width: 92px; flex: none; }
 
+  /* small graphs: the last samples, a bar each, the newest on the right */
+  .spark { display: flex; align-items: flex-end; justify-content: flex-end; gap: 1px; height: 16px; }
+  .spark i { flex: 1 1 0; min-width: 1px; background: currentColor; opacity: 0.45; border-radius: 1px 1px 0 0; }
+  .spark i.n { background: none; }
+  .spark i.e { background: var(--line); opacity: 1; height: 2px; border-radius: 0; }
+  .spark i:last-child { opacity: 1; }
+  .col-trend { width: 96px; flex: none; }
+  .measure .spark { height: 14px; margin-top: 5px; color: var(--faint); }
+  .measure.on .spark { color: var(--accent); }
+  .trendcol { flex: none; width: 260px; align-self: stretch; display: flex; flex-direction: column; justify-content: flex-end; border-left: 1px solid var(--line-2); padding-left: 18px; }
+  .trendcol .spark { height: 52px; color: var(--accent); }
+  .trendcol .axis { display: flex; justify-content: space-between; gap: 8px; color: var(--faint); font-size: 11px; margin-top: 4px; white-space: nowrap; }
+  .trendcol .head { color: var(--muted); font-size: 12px; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
+  .trendcol .head b { color: var(--text); font: 600 12px var(--mono); }
+  .trendcol .wait { color: var(--faint); font-size: 12px; }
+  .hwline { display: flex; align-items: center; gap: 14px; }
+  .hwline .hwtext { flex: 1; min-width: 0; }
+  .hwline .spark { width: 132px; flex: none; color: var(--accent); }
+  .gauge-wrap { flex: none; width: 168px; display: flex; flex-direction: column; gap: 3px; }
+  .gauge { display: flex; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .gauge div { height: 100%; }
+  .gauge div + div { border-left: 1px solid var(--panel); }
+  .gauge-of { color: var(--faint); font-size: 11px; white-space: nowrap; }
+  .gauge-of b { color: var(--muted); font: 600 11px var(--mono); margin-right: 4px; }
+
   /* the trees running */
   .list .item { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
   .list .item:hover { background: var(--panel-2); }
@@ -374,6 +399,33 @@ function deltaOf(r) {
   if (r.deltaText === '·') return '<span class="faint">·</span>';
   return `<span class="delta ${r.delta > 0 ? 'up' : 'down'}">${esc(r.deltaText)}</span>`;
 }
+// (A small graph of the last samples: a bar each, oldest first; one not measured is a gap. None yet: an empty one, so
+// that what is beside it does not move when the second sample comes.)
+// Each graph has a fixed number of slots, filled from the right as samples come.
+function spark(sp, style = '', slots = 24) {
+  const heights = sp ? sp.heights.slice(-slots) : [];
+  const empty = '<i class="e"></i>'.repeat(slots - heights.length);
+  const bars = heights.map((h) => (h === null ? '<i class="n"></i>' : `<i style="height:${Math.max(6, h * 100).toFixed(1)}%"></i>`)).join('');
+  return `<span class="spark"${style ? ` style="${style}"` : ''}${sp ? ` title="${esc(`drawn from ${sp.low} to ${sp.high}; now ${sp.last}`)}"` : ''}>${empty}${bars}</span>`;
+}
+const HISTORY = 60;
+
+// (The tree's total over its last samples, beside its summary.)
+function trendCol(trend, label) {
+  if (!trend) return '';
+  if (!trend.spark) return `<div class="trendcol"><div class="head">How it went</div><div class="wait">${esc(trend.hint)}</div></div>`;
+  return `<div class="trendcol"><div class="head"><span>${esc(label || 'How it went')}</span><b>${esc(trend.spark.last)}</b></div>${spark(trend.spark, '', HISTORY)}<div class="axis"><span>${esc(trend.span)}</span><span>${esc(trend.spark.low)} – ${esc(trend.spark.high)}</span><span>now</span></div></div>`;
+}
+
+// (How full a line is: its segments, and what the whole is.)
+const SEGMENT = { performance: 'var(--accent)', efficiency: 'var(--g-graphics)', running: 'var(--accent)', all: 'var(--accent)' };
+function gauge(g) {
+  if (!g) return '<span class="gauge-wrap"></span>';
+  const share = g.segments.reduce((sum, x) => sum + x.share, 0);
+  const segments = g.segments.map((x) => `<div style="width:${(Math.min(1, Math.max(0, x.share)) * 100).toFixed(2)}%;background:${SEGMENT[x.part] || 'var(--accent)'}" title="${esc(x.part)}"></div>`).join('');
+  return `<span class="gauge-wrap"><span class="gauge">${segments}</span><span class="gauge-of"><b>${pct(share)}</b>${esc(g.whole)}</span></span>`;
+}
+
 // (The colours of a measure's parts, the tree's first level, in turn.)
 const PARTS = ['native', 'js', 'dom', 'graphics', 'files', 'stacks', 'tables', 'code', 'other'];
 
@@ -462,7 +514,7 @@ function drawTrees(t) {
 // (A FrogLight tree's tags: native, and whether its windows run on the JS bridge.)
 const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : /bridge/.test(t) ? 'bridge' : ''}">${esc(t)}</span>`).join('');
 
-function summaryCard(title, totalMB, what, groups) {
+function summaryCard(title, totalMB, what, groups, trend = null, trendLabel = '') {
   const stack = groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('');
   const legend = [...groups]
     .sort((a, b) => b.mb - a.mb)
@@ -471,6 +523,7 @@ function summaryCard(title, totalMB, what, groups) {
   return `<div class="card"><div class="summary">
     <div class="total"><div class="big">${mb1(totalMB)}<small>MB</small></div><div class="what">${what}</div></div>
     <div class="stack-wrap"><div class="stack">${stack}</div><div class="legend">${legend}</div></div>
+    ${trendCol(trend, trendLabel)}
   </div></div>`;
 }
 
@@ -493,7 +546,7 @@ function sinceCard(since) {
 // (The measures as tabs, each with the tree's total: a click sizes the tree by it.)
 const measuresBar = (t) =>
   `<div class="measures">${t.measures
-    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}" data-measure="${esc(m.key)}" title="${m.measured ? `Size the tree by ${esc(m.label.toLowerCase())}` : 'Not measured in this sample: macOS only, and only for your own processes'}"><span class="ml">${esc(m.label)}</span><span class="mv">${esc(m.text)}</span></button>`)
+    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}" data-measure="${esc(m.key)}" title="${m.measured ? `Size the tree by ${esc(m.label.toLowerCase())}` : 'Not measured in this sample: macOS only, and only for your own processes'}"><span class="ml">${esc(m.label)}</span><span class="mv">${esc(m.text)}</span>${spark(m.spark)}</button>`)
     .join('')}</div>${t.about ? `<div class="about"><b>${esc(t.measures.find((m) => m.selected).label)}</b>: ${esc(t.about)}</div>` : ''}`;
 
 // (A measure other than memory: its total, the machine, the first level as a stacked bar.)
@@ -506,6 +559,7 @@ function measureCard(t, what) {
   return `<div class="card"><div class="summary">
     <div class="total"><div class="big">${esc(t.totalText)}${t.unit === 'MB' ? '<small>MB</small>' : ''}</div><div class="what">${what}</div></div>
     <div class="stack-wrap"><div class="stack">${stack}</div><div class="legend">${legend}</div>${t.machine ? `<div class="machine">${esc(t.machine)}</div>` : ''}${unmeasured}</div>
+    ${trendCol(t.trend)}
   </div></div>`;
 }
 
@@ -517,13 +571,14 @@ function drawTree(t) {
   const what = `${memory ? 'footprint of ' : ''}${t.processes} process${t.processes === 1 ? '' : 'es'}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
   parts.push(measuresBar(t));
   if (memory) {
-    parts.push(summaryCard(t.name, t.total, what, t.groups));
+    parts.push(summaryCard(t.name, t.total, what, t.groups, t.trend));
     if (t.since) parts.push(sinceCard(t.since));
     if (t.tables) parts.push(roleTableCard(t.table));
   } else {
     parts.push(measureCard(t, what));
   }
   const marked = t.rows.some((r) => r.deltaText !== null && r.deltaText !== undefined);
+  const trends = t.rows.some((r) => r.spark);
   const PALETTE = new Map(t.rows.filter((r) => r.depth === 1).map((r, i) => [r.id, `var(--g-${PARTS[i % PARTS.length]})`]));
   // (Memory's bars wear their group's colour; another measure's, the colour of the first-level row they are under.)
   const barColor = (r) => (memory ? color(r.group) : PALETTE.get(r.id) || PALETTE.get(r.id.split('/')[0]) || 'var(--accent)');
@@ -535,13 +590,14 @@ function drawTree(t) {
         <span class="num ${memory ? 'col-mb' : 'col-val'}">${memory ? mb1(r.mb) : esc(r.text)}</span>
         <span class="num col-share">${pct(r.share)}</span>
         <span class="col-bar"><div class="track"><div class="fill" style="width:${(r.share * 100).toFixed(2)}%;background:${barColor(r)}"></div></div></span>
+        ${trends ? `<span class="col-trend">${r.spark ? spark(r.spark, `color:${barColor(r)}`) : ''}</span>` : ''}
         ${marked ? `<span class="num ${memory ? 'col-delta' : 'col-val'}">${memory ? delta(r.delta, r.isNew) : deltaOf(r)}</span>` : ''}
       </div>`;
     })
     .join('');
   const heading = memory ? (t.pivot === 'role' ? 'By role, process, group and category' : 'By group, category and process') : t.pivot === 'role' ? 'By role, process and part' : 'By part and process';
   parts.push(`<div class="card" id="spark">
-    <div class="tree-head"><span style="flex:1">${heading}</span><span class="num ${memory ? 'col-mb' : 'col-val'}">${esc(memory ? 'MB' : t.unit)}</span><span class="num col-share">share</span><span class="col-bar"></span>${marked ? `<span class="num ${memory ? 'col-delta' : 'col-val'}">Δ mark</span>` : ''}</div>
+    <div class="tree-head"><span style="flex:1">${heading}</span><span class="num ${memory ? 'col-mb' : 'col-val'}">${esc(memory ? 'MB' : t.unit)}</span><span class="num col-share">share</span><span class="col-bar"></span>${trends ? '<span class="col-trend" style="text-align:right">how it went</span>' : ''}${marked ? `<span class="num ${memory ? 'col-delta' : 'col-val'}">Δ mark</span>` : ''}</div>
     ${rows}
   </div>`);
   if (t.gone) parts.push('<div class="card"><div class="empty">This tree is gone: its last sample is shown.</div></div>');
@@ -564,7 +620,7 @@ function heapsTable(isolates, sel = -1) {
 
 function drawProcess(p) {
   if (p.gone) return `<div class="card"><div class="empty">pid ${p.pid} is not in the last sample any more.</div></div>`;
-  const parts = [summaryCard('', p.footprint, `footprint · ${esc(p.role)} · pid ${p.pid} · ${esc(p.label)}`, p.groups)];
+  const parts = [summaryCard('', p.footprint, `footprint · ${esc(p.role)} · pid ${p.pid} · ${esc(p.label)}`, p.groups, p.trend && { ...p.trend, hint: 'its graph starts at the second sample' }, 'Its footprint')];
   const rows = p.rows
     .map(
       (r) => `<tr class="${r.selected ? 'sel' : ''}">
@@ -580,7 +636,11 @@ function drawProcess(p) {
   parts.push(`<div class="card"><div class="title">Its ${p.rows.length} categories<span class="sub">the kinds of memory macOS tags, biggest first · MB, but regions</span></div><div class="body">${columns ? `<dl class="columns">${columns}</dl>` : ''}<table>
     <tr><th class="l">category</th><th class="l">group</th><th>dirty MB</th><th class="l">share of its footprint</th><th>clean MB</th><th>reclaimable MB</th><th>regions</th>${p.marked ? '<th>Δ mark MB</th>' : ''}</tr>${rows}</table></div></div>`);
   if (p.hardware && p.hardware.length) {
-    const lines = p.hardware.map((h) => `<dt>${esc(h.label)}</dt><dd class="${h.key === 'note' ? 'note' : ''}"><div>${esc(h.text)}</div>${h.about ? `<div class="why">${esc(h.about)}</div>` : ''}</dd>`).join('');
+    const lines = p.hardware
+      .map((h) => (h.key === 'note'
+        ? `<dt>${esc(h.label)}</dt><dd class="note"><div>${esc(h.text)}</div></dd>`
+        : `<dt>${esc(h.label)}</dt><dd><div class="hwline"><span class="hwtext">${esc(h.text)}</span>${gauge(h.gauge)}${spark(h.spark, '', 30)}</div>${h.about ? `<div class="why">${esc(h.about)}</div>` : ''}</dd>`))
+      .join('');
     parts.splice(1, 0, `<div class="card"><div class="title">Beyond memory<span class="sub">what it takes of the machine, between two reads a second apart</span></div><div class="body"><dl class="hwlist" style="margin:0">${lines}</dl></div></div>`);
   }
   if (p.heaps.length) parts.push(`<div class="card"><div class="title">Its V8 heaps<span class="sub">UNBOUND_ELECTRON_HEAP_STATS</span></div><div class="body">${heapsTable(p.heaps)}</div></div>`);
@@ -710,6 +770,9 @@ function report(v) {
     valueHead: (document.querySelector('.tree-head .col-val, .tree-head .col-mb') || {}).textContent || null,
     hardware: [...document.querySelectorAll('.hwlist dt')].map((d) => d.textContent),
     hardwareCompared: document.querySelectorAll('main .card:last-child table tr').length,
+    sparks: document.querySelectorAll('main .spark i').length,
+    trend: Boolean(document.querySelector('.trendcol .spark i')),
+    gauges: [...document.querySelectorAll('.gauge-of')].map((g) => g.textContent),
   });
 }
 

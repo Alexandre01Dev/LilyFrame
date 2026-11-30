@@ -583,7 +583,7 @@ function stamp(at) {
   return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
 }
 
-const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, sample: null, at: null, gone: false });
+const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, sample: null, at: null, gone: false, history: [] });
 const treeForPid = (s, pid) => s.trees.find((t) => t.pid === pid) || { pid, kind: 'pid', name: `pid ${pid}`, label: '' };
 const choices = (s) => (here(s).forCompare && s.a ? s.trees.filter((t) => t.pid !== s.a.pid) : s.trees);
 
@@ -632,6 +632,73 @@ const withUnit = (key, v) => `${hw.format(key, v)}${measureOf(key).unit === 'MB'
 
 /** A sample's total of a measure, over its processes (one not measured counts as nothing). */
 const totalOf = (sample, measure) => sample.processes.reduce((sum, p) => sum + (valueOf(measure, p) || 0), 0);
+
+// ---- how each measure went: the last samples, drawn as small graphs ----
+
+/** Samples a tree's history keeps: two minutes at auto's default (every 2 s). */
+const HISTORY = 60;
+
+/** What one sample says of every measure, kept to draw how it went: the tree's totals, each process's (and its role), memory's groups. */
+function pointOf(sample, at) {
+  const totals = {};
+  for (const key of MEASURE_KEYS) totals[key] = measuredIn(sample, key) ? totalOf(sample, key) : null;
+  const byPid = {};
+  for (const p of sample.processes) byPid[p.pid] = { role: p.role, values: Object.fromEntries(MEASURE_KEYS.map((key) => [key, valueOf(key, p)])) };
+  const groups = Object.fromEntries(scalpel.GROUPS.map((g) => [g.key, sample.processes.reduce((sum, p) => sum + (p.groups[g.key] || 0), 0)]));
+  return { at, totals, byPid, groups };
+}
+
+const sumKnown = (values) => (values.some((v) => v !== null && v !== undefined) ? values.reduce((sum, v) => sum + (v || 0), 0) : null);
+
+/**
+ * A row's values over the history, oldest first, or null for a row that is a piece of something else (a category, a
+ * part, a process under a part): only the tree, its roles, its processes and memory's groups have one.
+ */
+function seriesOf(history, measure, node) {
+  const at = (h, pid) => (h.byPid[pid] ? h.byPid[pid].values[measure] : null);
+  if (node.kind === 'tree') return history.map((h) => h.totals[measure]);
+  if (node.kind === 'role') {
+    const role = node.id.slice(2);
+    return history.map((h) => sumKnown(Object.values(h.byPid).filter((x) => x.role === role).map((x) => x.values[measure])));
+  }
+  if (node.kind === 'process' && /^(r:[^/]+)?\/p:\d+$/.test(node.id)) return history.map((h) => at(h, node.pid));
+  if (node.kind === 'group' && measure === 'memory' && /^g:[^/]+$/.test(node.id)) return history.map((h) => h.groups[node.id.slice(2)]);
+  return null;
+}
+
+// (Amounts held are drawn from their lowest to their highest; rates from nothing. Below these spans, a line stays flat
+// rather than make noise look like a climb.)
+const HELD = new Set(['memory', 'vram', 'threads']);
+const SPAN = { memory: MIB, vram: MIB, threads: 2, cpu: 0.05, gpu: 0.02, energy: 0.1, disk: 64 * 1024, network: 4 * 1024 };
+
+/**
+ * A series as a small graph: each value's height between 0 and 1 (null where it was not measured), and the bottom and
+ * top it is drawn between, said; null with fewer than two values.
+ */
+function sparkOf(measure, series) {
+  if (!series) return null;
+  const known = series.filter((v) => v !== null && v !== undefined);
+  if (known.length < 2) return null;
+  const max = Math.max(...known);
+  const low = HELD.has(measure) ? Math.min(...known) : 0;
+  const span = Math.max(max - low, SPAN[measure] || 0) || 1;
+  return { heights: series.map((v) => (v === null || v === undefined ? null : clamp((v - low) / span, 0, 1))), low: withUnit(measure, low), high: withUnit(measure, low + span), last: withUnit(measure, known[known.length - 1]) };
+}
+
+/** How long a history goes back, said: 'the last 2 min 10 s'. */
+function spanText(history) {
+  if (history.length < 2) return '';
+  const seconds = Math.round((history[history.length - 1].at - history[0].at) / 1000);
+  const m = Math.floor(seconds / 60);
+  return `the last ${m ? `${m} min${seconds % 60 ? ` ${seconds % 60} s` : ''}` : `${seconds} s`}`;
+}
+
+/** The tree's total of a measure over its history: the graph, how far back it goes, and what to do with too few samples. */
+function trendOf(slot, measure) {
+  const history = slot.history || [];
+  const spark = sparkOf(measure, history.map((h) => h.totals[measure]));
+  return { spark, points: history.length, span: spanText(history), hint: spark ? '' : 'its graph starts at the second sample: r samples again, a every few seconds' };
+}
 
 const HARDWARE_UNITS = { cpu: 'cores busy (1 is one core, 100% in the interface)', cpuP: 'cores busy, on the performance cores', gpu: "share of the GPU's time", vram: 'bytes', energy: "watts, the CPU's (rusage's energy)", disk: 'bytes per second', network: 'bytes per second, on open sockets', threads: 'threads', totals: 'since the process started: seconds, joules, bytes' };
 
@@ -951,7 +1018,7 @@ function onSample(s, e) {
     if (e.slot === 'a') return ask({ ...next, a: null, mark: null, auto: false, screens: [{ ...next.screens[0], typing: null }], message }, { kind: 'list' });
     return { ...next, b: null, screens: next.screens.filter((sc) => sc.name !== 'compare'), message };
   }
-  return { ...next, [e.slot]: { ...x, sample: e.sample, at: e.at, gone: false } };
+  return { ...next, [e.slot]: { ...x, sample: e.sample, at: e.at, gone: false, history: [...(x.history || []), pointOf(e.sample, e.at)].slice(-HISTORY) } };
 }
 
 function onEvent(s, e) {
@@ -1158,7 +1225,8 @@ function treeView(s) {
     unit: measureOf(measure).unit,
     about: measureOf(measure).about,
     measured: measuredIn(a.sample, measure),
-    measures: hw.MEASURES.map((m) => ({ key: m.key, label: m.label, text: measuredIn(a.sample, m.key) ? withUnit(m.key, totalOf(a.sample, m.key)) : '–', selected: m.key === measure, measured: measuredIn(a.sample, m.key) })),
+    measures: hw.MEASURES.map((m) => ({ key: m.key, label: m.label, text: measuredIn(a.sample, m.key) ? withUnit(m.key, totalOf(a.sample, m.key)) : '–', selected: m.key === measure, measured: measuredIn(a.sample, m.key), spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])) })),
+    trend: trendOf(a, measure),
     machine: a.sample.hardware ? hw.machineText(a.sample.hardware.machine, a.sample.hardware.gpuBusy) : null,
     total: memory ? MB(root.bytes) : root.value,
     totalText: hw.format(measure, root.value),
@@ -1183,6 +1251,7 @@ function treeView(s) {
       delta: mark ? (memory ? MB(r.node.value - was(r.node.id)) : r.node.value - was(r.node.id)) : null,
       deltaText: mark ? (mark.has(r.node.id) ? hw.formatDelta(measure, r.node.value - was(r.node.id)) : 'new') : null,
       isNew: mark ? !mark.has(r.node.id) : false,
+      spark: sparkOf(measure, seriesOf(a.history, measure, r.node)),
       open: r.open,
       leaf: r.node.children.length === 0,
       selected: i === sel,
@@ -1251,13 +1320,61 @@ function processView(s) {
       selected: i === screen.sel,
     })),
     heaps: heapIsolates(heaps, roleOfPid),
-    hardware: processHardware(p),
+    trend: { spark: sparkOf('memory', s.a.history.map((h) => (h.byPid[p.pid] ? h.byPid[p.pid].values.memory : null))), span: spanText(s.a.history) },
+    hardware: processHardware(p, s.a.sample, s.a.history),
     columns: CATEGORY_ABOUT.map(([key, about]) => ({ key, about })),
   };
 }
 
-/** What a process takes of the machine beyond memory, a line each: { key, label, text }. */
-function processHardware(p) {
+/**
+ * How full a process's line is, as a gauge: its segments' shares and what the whole is. CPU: of one core, or of as many
+ * as it keeps busy, each kind of core a segment; threads: the running ones; GPU: of its time; GPU memory: of its
+ * footprint; energy, disk and network: of the whole tree's.
+ */
+function gaugeOf(key, p, sample) {
+  const h = p.hardware;
+  // (A tree of one process: all of it, which says nothing.)
+  const ofTree = () => {
+    if (sample.processes.length < 2) return null;
+    const v = valueOf(key, p);
+    const total = totalOf(sample, key);
+    return v === null ? null : { segments: [{ part: 'all', share: total ? v / total : 0 }], whole: "of the tree's" };
+  };
+  switch (key) {
+    case 'cpu': {
+      const cores = Math.max(1, Math.ceil(h.cpu - 1e-9));
+      const segments = h.cpuP !== null ? [{ part: 'performance', share: h.cpuP / cores }, { part: 'efficiency', share: Math.max(0, h.cpu - h.cpuP) / cores }] : [{ part: 'all', share: h.cpu / cores }];
+      return { segments, whole: cores === 1 ? 'of one core' : `of ${cores} cores` };
+    }
+    case 'threads':
+      return h.threads ? { segments: [{ part: 'running', share: (h.running || 0) / h.threads }], whole: 'running' } : null;
+    case 'gpu':
+      return { segments: [{ part: 'all', share: clamp(h.gpu || 0, 0, 1) }], whole: "of the GPU's time" };
+    case 'vram':
+      return p.footprint ? { segments: [{ part: 'all', share: hw.gpuMemoryOf(p).bytes / p.footprint }], whole: 'of its footprint' } : null;
+    case 'energy':
+    case 'disk':
+    case 'network':
+      return ofTree();
+    default:
+      return null;
+  }
+}
+
+/**
+ * What a process takes of the machine beyond memory, a line each: { key, label, text, about, gauge, spark }, the
+ * gauge and the graph of its last samples where `sample` and `history` are given.
+ */
+function processHardware(p, sample = null, history = []) {
+  const lines = hardwareLines(p);
+  for (const line of lines) {
+    line.gauge = sample && line.key !== 'note' && line.key !== 'neural' ? gaugeOf(line.key, p, sample) : null;
+    line.spark = MEASURE_KEYS.includes(line.key) ? sparkOf(line.key, history.map((h) => (h.byPid[p.pid] ? h.byPid[p.pid].values[line.key] : null))) : null;
+  }
+  return lines;
+}
+
+function hardwareLines(p) {
   const h = p.hardware;
   const f = hw.format;
   const vram = { key: 'vram', label: 'GPU memory', text: `${hw.bytesText(hw.gpuMemoryOf(p).bytes)}, footprint's GPU categories`, about: HARDWARE_ABOUT.vram };
@@ -1415,6 +1532,27 @@ function bar(share, width = BAR) {
   const eighths = Math.round(clamp(share, 0, 1) * width * 8);
   return `${'█'.repeat(Math.floor(eighths / 8))}${EIGHTHS[eighths % 8]}`.padEnd(width);
 }
+const BLOCKS = '▁▂▃▄▅▆▇█';
+const TREND = 16;
+
+/** A small graph in a terminal's characters, its last `width` values; a value not measured is a space. */
+function sparkText(spark, width = TREND) {
+  if (!spark) return ''.padEnd(width);
+  return spark.heights
+    .slice(-width)
+    .map((h) => (h === null ? ' ' : BLOCKS[Math.round(h * (BLOCKS.length - 1))]))
+    .join('')
+    .padStart(width);
+}
+
+/** The tree's total over its last samples, a line: the graph, how far back, between what. */
+function trendLine(trend, cols) {
+  if (!trend) return [];
+  if (!trend.spark) return [`  how it went: ${trend.hint}`];
+  const width = clamp((cols || 120) - 60, 12, HISTORY);
+  return [`  how it went, ${trend.span}: ${sparkText(trend.spark, width).trimStart()}  now ${trend.spark.last} · drawn from ${trend.spark.low} to ${trend.spark.high}`];
+}
+
 const fit = (text, width) => (text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width));
 const pct = (share) => `${(share * 100).toFixed(1)}%`;
 const mb1 = (mb) => mb.toFixed(1);
@@ -1500,6 +1638,7 @@ function treeBody(t, cols) {
   body.push(...wrapKeys(t.measures.map((m) => [m.selected ? `[${m.label}]` : m.label, m.text]), (cols || 120) - 4));
   if (t.about) body.push(...wrapWords(t.about, (cols || 120) - 4).map((l) => `  ${l}`));
   body.push('');
+  body.push(...trendLine(t.trend, cols), '');
   if (memory && t.tables) {
     body.push(...t.caseLines, '');
     body.push(...wrapKeys(t.groups.map((g) => [g.label, `${mb1(g.mb)} (${pct(g.share)})`]), (cols || 120) - 4), '');
@@ -1513,16 +1652,19 @@ function treeBody(t, cols) {
   }
   const width = memory ? 9 : 11;
   const marked = t.rows.some((r) => r.deltaText !== null);
-  const label = Math.max(24, Math.min(LABEL, (cols || 120) - 2 - 1 - width - 7 - 2 - BAR - (marked ? 11 : 0) - 1));
+  // (The rows' graphs, where the width leaves room for them beside the label.)
+  const trends = t.rows.some((r) => r.spark) && (cols || 120) >= 110;
+  const label = Math.max(24, Math.min(LABEL, (cols || 120) - 2 - 1 - width - 7 - 2 - BAR - (marked ? 11 : 0) - (trends ? TREND + 2 : 0) - 1));
   const by = t.pivot === 'role' ? 'by role' : memory ? 'by group' : 'by part';
-  body.push(`  ${fit(`${by}: what`, label)} ${(memory ? 'MB' : t.unit).padStart(width)} ${'share'.padStart(6)}  ${''.padEnd(BAR)}${marked ? '  Δ mark'.padStart(memory ? 9 : 11) : ''}`);
+  const trendHead = trends ? `  ${'how it went'.padStart(TREND)}` : '';
+  body.push(`  ${fit(`${by}: what`, label)} ${(memory ? 'MB' : t.unit).padStart(width)} ${'share'.padStart(6)}  ${''.padEnd(BAR)}${trendHead}${marked ? '  Δ mark'.padStart(memory ? 9 : 11) : ''}`);
   let selected = -1;
   for (const r of t.rows) {
     if (r.selected) selected = body.length;
     const twisty = r.leaf ? ' ' : r.open ? '▾' : '▸';
     const text = `${'  '.repeat(r.depth)}${twisty} ${r.shortcut && r.shortcut <= 9 ? `${r.shortcut} ` : ''}${r.label}${r.note ? `  ${r.note}` : ''}`;
     const delta = !marked ? '' : memory ? (r.isNew ? 'new' : Math.abs(r.delta) < 0.05 ? '·' : `${r.delta > 0 ? '+' : '−'}${Math.abs(r.delta).toFixed(1)}`).padStart(9) : (r.deltaText || '').padStart(11);
-    body.push(mark(r.selected, `${fit(text, label)} ${(memory ? mb1(r.mb) : r.text).padStart(width)} ${pct(r.share).padStart(6)}  ${bar(r.share)}${delta}`));
+    body.push(mark(r.selected, `${fit(text, label)} ${(memory ? mb1(r.mb) : r.text).padStart(width)} ${pct(r.share).padStart(6)}  ${bar(r.share)}${trends ? `  ${sparkText(r.spark)}` : ''}${delta}`));
   }
   if (t.gone) body.push('', '  this tree is gone: its last sample is shown');
   return { body, selected };
@@ -1573,7 +1715,10 @@ function processBody(p, cols) {
     return lines.map((l, i) => `    ${(i ? '' : label).padEnd(pad)} ${l}`);
   };
   const body = [`${p.pid} ${p.label} (${p.role}): ${mb1(p.footprint)} MB footprint, ${p.rows.length} categories`, `  ${p.groups.map((g) => `${g.label} ${mb1(g.mb)}`).join(' · ')}`, ''];
-  if (p.hardware && p.hardware.length) body.push('  beyond memory, over the last second:', ...p.hardware.flatMap((h) => explained(h.label, h.text, h.about, 14)), '');
+  if (p.trend && p.trend.spark) body.push(`  its footprint, ${p.trend.span}: ${sparkText(p.trend.spark, clamp(width - 60, 12, HISTORY)).trimStart()}  drawn from ${p.trend.spark.low} to ${p.trend.spark.high}`, '');
+  // (A line's graph after its text, when it has one.)
+  const withSpark = (h) => (h.spark ? `${h.text}  ${sparkText(h.spark, 12).trimStart()}` : h.text);
+  if (p.hardware && p.hardware.length) body.push('  beyond memory, over the last second:', ...p.hardware.flatMap((h) => explained(h.label, withSpark(h), h.about, 14)), '');
   body.push('  its categories: the kinds of memory macOS tags, in MB but regions', ...p.columns.flatMap((c) => explained(c.key, '', c.about, 12)), '');
   body.push(`  ${'category'.padEnd(40)} ${'group'.padEnd(12)} ${'dirty MB'.padStart(8)} ${'share'.padStart(6)} ${'clean MB'.padStart(8)} ${'reclaim'.padStart(8)} ${'regions'.padStart(7)}${p.marked ? '  Δ mark'.padStart(9) : ''}`);
   let selected = -1;
@@ -1820,6 +1965,9 @@ module.exports = {
   EVERY,
   HARDWARE_ABOUT,
   CATEGORY_ABOUT,
+  HISTORY,
+  sparkOf,
+  sparkText,
   wrapWords,
   UNBOUND,
   findTrees,
