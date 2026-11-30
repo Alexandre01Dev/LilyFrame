@@ -133,6 +133,29 @@ pub fn node_runtime() -> Option<(NodeStartFn, NodeStopFn)> {
     NODE.get().copied()
 }
 
+/// `on_output(user, id, kind, bytes, length)`, on the program's thread: what it writes and sends (`lfjs_node_start_piped`).
+pub type NodeOutputFn = unsafe extern "C" fn(*mut c_void, u32, i32, *const u8, usize);
+/// `lfjs_node_start_piped(options, length, on_exit, on_output, user)`: `lfjs_node_start`, its program talking to the
+/// caller (its stdout, stderr and messages to `on_output`).
+pub type NodeStartPipedFn = unsafe extern "C" fn(*const c_char, usize, Option<NodeExitFn>, Option<NodeOutputFn>, *mut c_void) -> u32;
+/// `lfjs_node_input(id, kind, bytes, length)`: its stdin, its stdin's end, a message, the channel's end; 1 taken.
+pub type NodeInputFn = unsafe extern "C" fn(u32, i32, *const u8, usize) -> i32;
+
+/// The bridge's Node runtime with its programs' channel (`lilyframe.node`, node.rs).
+#[derive(Clone, Copy)]
+pub struct NodePipes {
+    pub start: NodeStartPipedFn,
+    pub input: NodeInputFn,
+    pub stop: NodeStopFn,
+}
+
+static NODE_PIPES: OnceLock<NodePipes> = OnceLock::new();
+
+/// The bridge's Node runtime with its channel, once a bridge that has one is loaded (bridges since the channel).
+pub fn node_pipes() -> Option<NodePipes> {
+    NODE_PIPES.get().copied()
+}
+
 /// The bridge in the library at `path`: loaded the first time, its ABI checked.
 pub fn load(path: &Path) -> Result<&'static Api, String> {
     let loaded = LOADED.get_or_init(|| Mutex::new(Vec::new()));
@@ -266,6 +289,16 @@ fn open(path: &Path) -> Result<Api, String> {
     if let (Some(start), Some(stop)) = (sym(b"lfjs_node_start\0"), sym(b"lfjs_node_stop\0")) {
         // SAFETY: the exports' signatures are the bridge's (its src/lib.rs).
         let _ = NODE.set(unsafe { (std::mem::transmute::<*mut c_void, NodeStartFn>(start), std::mem::transmute::<*mut c_void, NodeStopFn>(stop)) });
+        if let (Some(piped), Some(input)) = (sym(b"lfjs_node_start_piped\0"), sym(b"lfjs_node_input\0")) {
+            // SAFETY: as above.
+            let _ = NODE_PIPES.set(unsafe {
+                NodePipes {
+                    start: std::mem::transmute::<*mut c_void, NodeStartPipedFn>(piped),
+                    input: std::mem::transmute::<*mut c_void, NodeInputFn>(input),
+                    stop: std::mem::transmute::<*mut c_void, NodeStopFn>(stop),
+                }
+            });
+        }
     }
     Ok(api)
 }

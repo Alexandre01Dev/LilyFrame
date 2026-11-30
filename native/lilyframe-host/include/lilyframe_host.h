@@ -267,6 +267,7 @@ typedef struct lfh_site_options {
 #define LFH_GRANT_CLIPBOARD_WRITE 8u
 #define LFH_GRANT_TRUSTED_BYTECODE 16u
 #define LFH_GRANT_OPEN_EXTERNAL 32u
+#define LFH_GRANT_NODE 64u
 
 /* ABI 3: what a view is. */
 typedef struct lfh_info {

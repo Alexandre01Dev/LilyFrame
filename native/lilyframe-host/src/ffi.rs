@@ -289,6 +289,7 @@ pub const LFH_GRANT_CLIPBOARD_READ: u32 = 4;
 pub const LFH_GRANT_CLIPBOARD_WRITE: u32 = 8;
 pub const LFH_GRANT_TRUSTED_BYTECODE: u32 = 16;
 pub const LFH_GRANT_OPEN_EXTERNAL: u32 = 32;
+pub const LFH_GRANT_NODE: u32 = 64;
 
 /// ABI 3: what a view is (`lfh_info`, 24 bytes; `lfh_view_info` is the function that writes it).
 #[repr(C)]
@@ -1496,6 +1497,7 @@ pub unsafe extern "C" fn lfh_view_info(view: *const LfhView, out: *mut LfhViewIn
                     (g.clipboard_write, LFH_GRANT_CLIPBOARD_WRITE),
                     (g.trusted_bytecode, LFH_GRANT_TRUSTED_BYTECODE),
                     (g.open_external, LFH_GRANT_OPEN_EXTERNAL),
+                    (g.node, LFH_GRANT_NODE),
                 ] {
                     if on {
                         granted |= bit;
