@@ -6,6 +6,7 @@
 // - `v8`: V8, the `v8` crate's prebuilt library; the bridge's side is Rust (src/v8world.rs), nothing compiled here.
 // No quickjs-libc in either QuickJS: scripts get no file, network or process access.
 fn main() {
+    source_stamp();
     println!("cargo:rerun-if-changed=src/lilyjs.c");
     println!("cargo:rerun-if-changed=src/lilyjs.h");
     println!("cargo:rerun-if-changed=src/dombind.c");
@@ -72,6 +73,46 @@ fn main() {
     } else if bellard {
         // Bellard's QuickJS takes its threads (Atomics.wait) from winpthreads.
         println!("cargo:rustc-link-lib=pthread");
+    }
+}
+
+/// LFJS_SOURCE_STAMP, the build stamp every engine's library carries (src/stamp.rs). It is the last commit that touched
+/// this crate's folder, with `-dirty` after it when the folder had changes not committed. It is `unknown` without git
+/// (a tarball, a package's build), outside a repository that tracks the folder, or on any error of git's: the build
+/// never fails for it. unbound-electron warns when the bridge it runs on lacks commits of the checkout it runs from
+/// (lib/bridge-check.cjs).
+///
+/// This runs again when HEAD moves (a commit, a checkout, a reset, a merge), so that a build after a commit is stamped
+/// with it. It watches HEAD and its log in the git directory of this checkout, which for a worktree is
+/// .git/worktrees/<name>/ (.git is a file there). A change of a source alone does not run it again: that would compile
+/// QuickJS's C again at every edit. Whether the folder is dirty is read whenever it runs.
+fn source_stamp() {
+    let git = |args: &[&str]| -> Option<String> {
+        // (--no-optional-locks: `status` refreshes no index, so a build never contends with a commit in progress.)
+        let out = std::process::Command::new("git").arg("--no-optional-locks").args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8(out.stdout).ok().map(|s| s.trim().to_string())
+    };
+    let commit = git(&["log", "-1", "--format=%H", "--", "."]).filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()));
+    let stamp = match commit {
+        Some(c) => match git(&["status", "--porcelain", "--", "."]) {
+            Some(changes) if changes.is_empty() => c,
+            Some(_) => format!("{c}-dirty"),
+            None => "unknown".to_string(),
+        },
+        None => "unknown".to_string(),
+    };
+    println!("cargo:rustc-env=LFJS_SOURCE_STAMP={stamp}");
+    // (Only paths that exist: cargo runs a build script whose watched path is missing at every build.)
+    if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
+        for file in ["HEAD", "logs/HEAD"] {
+            let path = std::path::Path::new(&dir).join(file);
+            if path.is_file() {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
     }
 }
 

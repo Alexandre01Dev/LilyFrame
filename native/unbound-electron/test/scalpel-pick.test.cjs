@@ -1,6 +1,6 @@
 'use strict';
 // Processes picked by hand in scalpel's interface (tools/scalpel-ui.cjs), on a `ps` table: every process listed with
-// its program, role and tree, the interface's own left out; a filter by name, role, tree or pid; ticks by space, all
+// its program, role and tree, the interface's own as Scalpel's; a filter by name, role, tree or pid; ticks by space, all
 // shown by `a`, a click; Enter opens the pick as a tree, sampled as those pids, each process keeping its tree's role;
 // a pick that reads nothing goes back to its ticks; a tree compared with a pick, two picks told apart, the categories
 // side by side. And what the collection takes for a pick: measure-tree's `picked`, scalpel's heap folders.
@@ -64,10 +64,10 @@ const sampleOf = (...processes) =>
     [],
   );
 
-test('every process to pick from: its program, its role and tree; trees first, each main first; shells, env and the interface left out', () => {
+test("every process to pick from: its program, its role and tree; trees first, each main first; shells and env left out, the interface's own as Scalpel's", () => {
   assert.deepEqual(
     TREES.map((t) => t.name),
-    ['unbound-electron 100', 'Visual Studio Code 400'],
+    ['unbound-electron 100', 'Visual Studio Code 400', 'Scalpel 900'],
   );
   assert.deepEqual(
     ROWS.map((r) => [r.pid, r.program, r.role, r.rss / 1024, r.tree]),
@@ -78,6 +78,8 @@ test('every process to pick from: its program, its role and tree; trees first, e
       [400, 'Electron', 'main', 90000, 'Visual Studio Code 400'],
       [401, 'Code Helper (Renderer)', 'renderer', 60000, 'Visual Studio Code 400'],
       [402, 'Code Helper (Plugin)', 'extension host', 30000, 'Visual Studio Code 400'],
+      [900, 'node unbound-electron.js', 'main', 4000, 'Scalpel 900'],
+      [901, 'froglight', 'window', 4000, 'Scalpel 900'],
       [700, 'redis-server', 'redis-server', 5000, null],
     ],
   );
@@ -86,7 +88,8 @@ test('every process to pick from: its program, its role and tree; trees first, e
   assert.deepEqual(pids(''), ROWS.map((r) => r.pid));
   assert.deepEqual(pids('40'), [400, 401, 402]);
   assert.deepEqual(pids('HELPER'), [401, 402]);
-  assert.deepEqual(pids('window'), [101]);
+  assert.deepEqual(pids('window'), [101, 901]);
+  assert.deepEqual(pids('scalpel'), [900, 901]);
   assert.deepEqual(pids('visual studio'), [400, 401, 402]);
   assert.deepEqual(pids('nothing like it'), []);
 });
@@ -100,7 +103,7 @@ test("the pick: s on the list asks for every process; moved through, ticked by s
   ({ state } = run(state, { type: 'processes', rows: ROWS }, 'down', 'space', 'down', 'down', 'space'));
   let p = ui.view(state).pick;
   assert.equal(p.listed, true);
-  assert.equal(p.total, 7);
+  assert.equal(p.total, 9);
   assert.equal(p.forCompare, null);
   assert.deepEqual(p.rows.filter((r) => r.ticked).map((r) => r.pid), [101, 400]);
   assert.equal(p.rows.find((r) => r.selected).pid, 400);
@@ -113,7 +116,7 @@ test("the pick: s on the list asks for every process; moved through, ticked by s
   assert.deepEqual(run(state, { type: 'check', pid: 12345 }).state, state, 'a pid not shown: nothing');
   // (a: every process shown ticked, then unticked.)
   ({ state } = run(state, 'a'));
-  assert.equal(ui.view(state).pick.picked.count, 7);
+  assert.equal(ui.view(state).pick.picked.count, 9);
   ({ state } = run(state, 'a'));
   assert.equal(ui.view(state).pick.picked.count, 0);
   // (Moved to the ends; r lists again; q back to the list.)
@@ -149,7 +152,7 @@ test('the filter: / then typed, space and backspace in it; Enter or an arrow lea
   // (Esc clears the filter, a second one goes back to the list.)
   ({ state } = run(state, 'escape'));
   assert.equal(ui.view(state).pick.filter, '');
-  assert.equal(ui.view(state).pick.rows.length, 7);
+  assert.equal(ui.view(state).pick.rows.length, 9);
   assert.equal(ui.view(run(state, 'escape').state).screen, 'trees');
   // (Esc while typing clears it and stops; nothing matching, said.)
   ({ state } = picking('/', 'z', 'z', 'escape'));

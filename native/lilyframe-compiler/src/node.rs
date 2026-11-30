@@ -601,6 +601,9 @@ pub struct Node {
     /// An element's mix-blend-mode: 0 normal, else the bundle's BLEND byte; drawn, with all it holds, as one picture
     /// blended with what is under it, a stacking context (the C# `LilyNode.Blend`).
     pub blend: u8,
+    /// A box that scrolls: the bars its style gives it (CSS Scrollbars 1's scrollbar-width and scrollbar-color, or
+    /// `::-webkit-scrollbar`), the host's to draw (bundle prop SCROLLBAR); None, the platform's.
+    pub scrollbar: Option<Box<crate::computed::CompiledScrollbar>>,
     /// text-overflow: ellipsis on a block container that clips its overflow (CSS Overflow 4 §4): on each of its lines, the
     /// text past its content edge hidden and an ellipsis drawn after what still fits (the C# `LilyNode.TextOverflowEllipsis`).
     pub text_overflow: bool,
@@ -699,6 +702,7 @@ impl Node {
             clip_path: None,
             backdrop: None,
             blend: 0,
+            scrollbar: None,
             text_overflow: false,
             background_clip: BACKGROUND_CLIP_BORDER_BOX,
             line_height_fixed: false,

@@ -1255,6 +1255,49 @@ impl CompiledPage {
         self.compilation.as_ref().map(|c| &c.node_of)
     }
 
+    /// Whether any of `elements` has a node in the page's tree (the compilation's map: a page kept for its states). The
+    /// host frees only elements none of which is drawn.
+    pub fn draws_any(&self, elements: &[ElementId]) -> bool {
+        self.compilation.as_ref().is_some_and(|c| elements.iter().any(|e| c.node_of.contains_key(e)))
+    }
+
+    /// Forgets all the page knows of `elements`, which left its DOM for good: the host frees them and gives their ids to
+    /// the elements its scripts make next. What `restructure` keeps of an element it takes out (its state rules, its
+    /// media conditions, its place among the counters, what its math held…) would otherwise be read again as the new
+    /// element's (a reused id is no new element to a map keyed by id), and stay as long as the page: the elements a
+    /// script replaced again and again (VS Code's rows, Scalpel's tables each second) grew it without end.
+    pub fn forget_elements(&mut self, elements: &[ElementId]) {
+        for e in elements {
+            self.built.remove(e);
+        }
+        if let Some(c) = self.compilation.as_mut() {
+            c.forget_elements(elements);
+        }
+    }
+
+    /// How many elements the page keeps something of (its maps keyed by element): the ones it draws or styles, and
+    /// those taken out it was not told to forget (`forget_elements`). A measure, for tests and traces.
+    pub fn remembered_elements(&self) -> usize {
+        let mut all: HashSet<ElementId> = self.built.keys().copied().collect();
+        if let Some(c) = self.compilation.as_ref() {
+            all.extend(c.node_of.keys());
+            all.extend(c.computed.keys());
+            all.extend(c.pseudo_of.keys());
+            all.extend(&c.hidden_elements);
+            all.extend(c.state_rules.keys());
+            all.extend(c.conditions_of.keys());
+            all.extend(c.counters_at.keys().map(|k| k.0));
+            all.extend(c.order_of.keys());
+            all.extend(&c.viewport_elements);
+            all.extend(c.built.keys());
+            all.extend(c.math_built.keys());
+            all.extend(c.math_metrics.keys());
+            all.extend(c.math_widths.keys());
+            all.extend(c.has_asked.keys());
+        }
+        all.len()
+    }
+
     /// The element whose node `n` is now (None: no element's, or no compilation kept): `element_nodes` read backwards.
     pub fn element_of_node(&self, n: NodeId) -> Option<ElementId> {
         let c = self.compilation.as_ref()?;
@@ -1265,5 +1308,58 @@ impl CompiledPage {
     /// (`Compilation::reparented`): what the host's places follow. Empty after a compaction, whose ids are others.
     pub fn take_reparented(&mut self) -> Vec<NodeId> {
         self.compilation.as_mut().map(|c| std::mem::take(&mut c.reparented)).unwrap_or_default()
+    }
+}
+
+impl Compilation {
+    /// `CompiledPage::forget_elements`: every map of the compilation keyed by element, and the states naming one.
+    pub(super) fn forget_elements(&mut self, elements: &[ElementId]) {
+        if elements.is_empty() {
+            return;
+        }
+        let gone: HashSet<ElementId> = elements.iter().copied().collect();
+        for &e in elements {
+            if let Some(n) = self.node_of.remove(&e)
+                && self.element_of.get(&n) == Some(&e)
+            {
+                self.element_of.remove(&n);
+            }
+            self.computed.remove(&e);
+            self.pseudo_of.remove(&e);
+            self.hidden_elements.remove(&e);
+            self.state_rules.remove(&e);
+            self.conditions_of.remove(&e);
+            self.counters_at.remove(&(e, false));
+            self.counters_at.remove(&(e, true));
+            self.order_of.remove(&e);
+            self.viewport_elements.remove(&e);
+            self.built.remove(&e);
+            self.math_built.remove(&e);
+            self.math_core.borrow_mut().remove(&e);
+            self.math_space_like.borrow_mut().remove(&e);
+            self.math_metrics.remove(&e);
+            self.math_widths.remove(&e);
+            self.release_assembly_glyphs(e);
+            self.math_glyphs_kept.remove(&e);
+            self.has_asked.remove(&e);
+            self.cascade.forget(e);
+        }
+        // An element whose math core a freed one was: found again when next asked.
+        self.math_core.borrow_mut().retain(|_, core| core.is_none_or(|c| !gone.contains(&c)));
+        // A freed element hovered, pressed or focused: in no state now (nor its focus visible).
+        let (hovered, active, focused, visible) = self.page_state;
+        let keep = |s: Option<ElementId>| s.filter(|e| !gone.contains(e));
+        let focused = keep(focused);
+        self.page_state = (keep(hovered), keep(active), focused, visible && focused.is_some());
+        // Nor in the chains the states were on (`state_chains`): a reused id would otherwise be taken for an element
+        // that was above the hovered one, and given its state when that one goes (`states_moved`).
+        for chain in &mut self.state_chains {
+            chain.above.retain(|e| !gone.contains(e));
+            chain.controls.retain(|e| !gone.contains(e));
+        }
+        if self.root_element.is_some_and(|r| gone.contains(&r)) {
+            self.root_element = None;
+        }
+        self.elements_by_id = None;
     }
 }

@@ -63,7 +63,17 @@
   // A value the web's APIs take as a string (WebIDL's DOMString), converted with String as the DOM started.
   const hostText = (v) => hostStringOf(v);
   const hostString = (s) => hostStringify(typeof s === 'string' ? s : '' + (s === undefined || s === null ? '' : typeof s === 'object' || typeof s === 'function' ? '' : s));
-  const hostCall = (op, arg) => host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : hostStringify(arg));
+  // (Counted while one runs: the native side frees nodes only when no script of this realm is under way, the host
+  // having called no entry of the page from inside a host call: `reclaimNodes`, 09-host.js.)
+  let hostDepth = 0;
+  const hostCall = (op, arg) => {
+    hostDepth++;
+    try {
+      return host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : hostStringify(arg));
+    } finally {
+      hostDepth--;
+    }
+  };
   const hostJson = (op, arg) => {
     const r = hostCall(op, arg);
     return r === undefined || r === '' ? undefined : hostParse(r);
@@ -356,9 +366,161 @@
   const wrappers = shared.wrappers;
   let allowConstruct = 0;
   const idOf = (node) => (node !== null && typeof node === 'object' ? node[ID] : undefined);
+  // A node script reached is held: the native side keeps the subtree it is in while its wrapper lives (Dom::reclaim,
+  // 09-host.js's reclaimNodes). N.hold gives the root of the node's WEAK subtree when it is in one (its wrappers held
+  // weakly, below). Absent from an older engine's glue, which frees nothing.
+  const holdNode = typeof N.hold === 'function' ? (id) => (id ? N.hold(id) : 0) : () => 0;
+
+  // ---- Wrappers held weakly: those of the subtrees out of every document. ----
+  //
+  // A wrapper is held strongly (`wrappers`) while its node is in a document's tree, and while its subtree is out of
+  // every one only until the next reclaim: a subtree out of every document that only its held nodes keep (Dom::reclaim
+  // reports it, N.held) has its wrappers held weakly from then on (WEAK), by `weak.refs` and as one group, each member
+  // keeping the others (script holding one node walks to any other of its subtree, whose expandos and listeners must
+  // still be there): the group is collected once script holds none of them. A collected wrapper (`weak.registry`) has
+  // its node unheld by the next reclaimNodes, and the subtree is freed by that pass, its ids given again after the
+  // quarantine. A change of a WEAK subtree's tree (an insertion, a removal, a shadow root) makes it strong again first
+  // (Dom::strengthen; N.promoted, read after each such native call, holds its wrappers strongly before any script
+  // runs): the next reclaim weakens what is still out of every document. One state for the world's realms (`shared`):
+  // a subtree's wrappers may come from several. Without WeakRef and FinalizationRegistry, wrappers stay strong.
+  if (!('weak' in shared)) {
+    const weakOn = typeof WeakRef === 'function' && typeof FinalizationRegistry === 'function' && typeof N.held === 'function'
+      && typeof N.unhold === 'function' && typeof N.promote === 'function' && typeof N.promoted === 'function'
+      && typeof N.weakWrappers === 'function';
+    shared.weak = weakOn ? {
+      refs: new Map(), // node id -> WeakRef of its wrapper held weakly (`.id` the node's)
+      roots: new Map(), // WEAK subtree's root -> WeakRef of its group, or of its one wrapper
+      groups: new WeakSet(),
+      groupOf: new WeakMap(), // wrapper -> its group (the group keeps all its members, each member its group)
+      dead: [], // the WeakRefs whose wrapper was collected, for the next reclaimNodes
+      registry: null,
+      wrapped: new WeakSet(), // the native functions read N.promoted after (each realm's __dom has its own)
+    } : null;
+    if (weakOn) {
+      const weak = shared.weak;
+      weak.registry = new FinalizationRegistry((ref) => { weak.dead.push(ref); });
+      N.weakWrappers(1);
+    }
+  }
+  const weak = shared.weak;
+  // The wrapper `id` has, made by no one now (null if none, or collected).
+  const liveWrapper = (id) => wrappers.get(id) || (weak && weak.refs.get(id)?.deref()) || null;
+  // `w` (`id`'s) held weakly, registered for when it is collected. (The WeakRef is the registration's token, never the
+  // wrapper: quickjs-ng holds a token strongly, and a wrapper its own token would never be collected.)
+  function holdWeakly(w, id) {
+    const ref = new WeakRef(w);
+    ref.id = id;
+    weak.refs.set(id, ref);
+    weak.registry.register(w, ref, ref);
+  }
+  function joinGroup(g, w) { g.members.add(w); weak.groupOf.set(w, g); }
+  // `w` (just made for `id`) held weakly with the other wrappers of its WEAK subtree `root`.
+  function joinWeakTree(w, id, root) {
+    holdWeakly(w, id);
+    const ref = weak.roots.get(root);
+    const t = ref && ref.deref();
+    if (!t) { weak.roots.set(root, new WeakRef(w)); return; }
+    if (weak.groups.has(t)) { joinGroup(t, w); return; }
+    const g = { members: new Set() };
+    weak.groups.add(g);
+    joinGroup(g, t);
+    joinGroup(g, w);
+    weak.roots.set(root, new WeakRef(g));
+  }
+  // `w` held strongly again (its subtree changed, or is kept otherwise).
+  function holdStrongly(w) {
+    const id = w[ID];
+    weak.groupOf.delete(w);
+    const ref = weak.refs.get(id);
+    if (ref && ref.deref() === w) {
+      weak.registry.unregister(ref);
+      weak.refs.delete(id);
+    }
+    wrappers.set(id, w);
+  }
+  // The WEAK subtree `root` strong again: its wrappers held strongly, its group undone.
+  function strengthenRoot(root) {
+    const ref = weak.roots.get(root);
+    if (!ref) return;
+    weak.roots.delete(root);
+    const t = ref.deref();
+    if (!t) return;
+    if (weak.groups.has(t)) {
+      for (const w of t.members) holdStrongly(w);
+      t.members.clear();
+    } else holdStrongly(t);
+  }
+  // The subtrees a native change made strong again (Dom::strengthen): their wrappers held strongly, now.
+  function settleWeak() {
+    const roots = N.promoted();
+    for (let i = 0; i < roots.length; i++) strengthenRoot(roots[i]);
+  }
+  // `id`'s subtree strong again when it is WEAK: something else than its wrappers keeps it from now on (a range's
+  // boundary, a task about to fire at it).
+  function strengthenNode(id) {
+    if (weak && id && weak.roots.size && N.promote(id)) settleWeak();
+  }
+  // The native changes of a tree read N.promoted after them, while their arguments' wrappers are still on the stack.
+  if (weak) for (const name of ['insert', 'remove', 'setTextContent', 'setShadow']) {
+    const raw = N[name];
+    if (typeof raw !== 'function' || weak.wrapped.has(raw)) continue;
+    const settling = function (a, b, c) {
+      const r = raw.call(N, a, b, c);
+      if (weak.roots.size) settleWeak();
+      return r;
+    };
+    weak.wrapped.add(settling);
+    N[name] = settling;
+  }
+  // What the last native reclaim found of the subtrees kept by their held nodes (N.held): [root, how, count, ids...]
+  // each, how 0 (their wrappers held weakly from now on, as one group: the subtree is WEAK) or 1 (strongly again).
+  function weakenHeld(report) {
+    for (let i = 0; i < report.length;) {
+      const root = report[i], how = report[i + 1], count = report[i + 2];
+      const at = i + 3;
+      i = at + count;
+      if (how !== 0) { strengthenRoot(root); continue; }
+      const members = [];
+      for (let k = at; k < i; k++) {
+        const id = report[k];
+        let w = wrappers.get(id);
+        if (w) {
+          wrappers.delete(id);
+          holdWeakly(w, id);
+          members.push(w);
+          continue;
+        }
+        // Held weakly already (in an older group of this root, given up below); or collected, its node unheld once
+        // the registry says so.
+        w = weak.refs.get(id)?.deref();
+        if (w) { weak.groupOf.get(w)?.members.delete(w); weak.groupOf.delete(w); members.push(w); }
+      }
+      if (members.length === 0) { weak.roots.delete(root); continue; }
+      if (members.length === 1) { weak.roots.set(root, new WeakRef(members[0])); continue; }
+      const g = { members: new Set() };
+      weak.groups.add(g);
+      for (const w of members) joinGroup(g, w);
+      weak.roots.set(root, new WeakRef(g));
+    }
+  }
+  // The wrappers the registry found collected: their nodes unheld (unless made again since), for the reclaim to come.
+  function unholdCollected() {
+    const dead = weak.dead;
+    if (!dead.length) return;
+    weak.dead = [];
+    for (const ref of dead) {
+      const id = ref.id;
+      if (weak.refs.get(id) !== ref) continue;
+      weak.refs.delete(id);
+      if (!wrappers.has(id)) N.unhold(id);
+    }
+  }
+
   function bind(object, id) {
     Object.defineProperty(object, ID, { value: id });
-    wrappers.set(id, object);
+    const root = holdNode(id);
+    if (root && weak) joinWeakTree(object, id, root);
+    else wrappers.set(id, object);
     return object;
   }
   if (!shared.realms) shared.realms = new Map(); // document id -> that realm's wrapper maker
@@ -367,7 +529,14 @@
     if (!id) return null;
     const known = wrappers.get(id);
     if (known) return known;
-    const doc = N.kind(id) === 9 ? id : N.owner(id);
+    if (weak) {
+      const w = weak.refs.get(id)?.deref();
+      if (w) return w;
+    }
+    const kind = N.kind(id);
+    // A node freed since its id was taken (a task queued with it): nothing to wrap.
+    if (kind === 0) return null;
+    const doc = kind === 9 ? id : N.owner(id);
     const maker = shared.realms.get(doc);
     return maker && maker !== makeWrapper ? maker(id) : makeWrapper(id);
   }
@@ -466,6 +635,22 @@
   }
   const collectionItems = new WeakMap();
   const wrapItem = (x) => (typeof x === 'number' ? wrap(x) : x);
+  // An object script gets for a node and may keep (its childNodes, style, dataset, classList, an Attr...) holds the
+  // node's wrapper: the node's subtree is not freed, nor its id given to another node, while script holds the object.
+  // Cached by the wrapper (a WeakMap), such objects go with it.
+  const pins = new WeakMap(); // object -> the wrapper of the node it is for
+  const pinTo = (object, id) => { const w = wrap(id); if (w) pins.set(object, w); return object; };
+  // The object `make()` gives for the node `id`, made once per wrapper: `cache` is a WeakMap by wrapper.
+  function perNode(cache, id, make) {
+    const w = wrap(id);
+    let o = cache.get(w);
+    if (o === undefined) {
+      o = make();
+      cache.set(w, o);
+      pins.set(o, w);
+    }
+    return o;
+  }
   function staticList(array) {
     const list = Object.create(NodeList.prototype);
     array.forEach((x, i) => Object.defineProperty(list, i, { value: wrapItem(x), enumerable: true }));
@@ -523,18 +708,10 @@
     return out;
   };
   const childElementIds = (id) => childIds(id).filter((c) => N.kind(c) === 1);
-  const childNodesCache = new Map();
-  const childrenCache = new Map();
-  const childNodesOf = (id) => {
-    let l = childNodesCache.get(id);
-    if (!l) childNodesCache.set(id, (l = liveList(NodeList.prototype, () => childIds(id))));
-    return l;
-  };
-  const childrenOf = (id) => {
-    let l = childrenCache.get(id);
-    if (!l) childrenCache.set(id, (l = liveList(HTMLCollection.prototype, () => childElementIds(id))));
-    return l;
-  };
+  const childNodesCache = new WeakMap(); // wrapper -> its childNodes
+  const childrenCache = new WeakMap(); // wrapper -> its children
+  const childNodesOf = (id) => perNode(childNodesCache, id, () => liveList(NodeList.prototype, () => childIds(id)));
+  const childrenOf = (id) => perNode(childrenCache, id, () => liveList(HTMLCollection.prototype, () => childElementIds(id)));
 
   // ---- EventTarget (events.js fills dispatch in). ----
 
@@ -964,7 +1141,7 @@
     if (old === doc) return;
     N.adopt(id, doc);
     for (const d of inclusiveDescendantsShadowIncluding(id)) {
-      const attrs = attrObjects.get(d);
+      const attrs = attrsOf(d);
       if (attrs) for (const a of attrs.values()) attrState.get(a).document = doc;
       const sr = shadowOf.get(d);
       if (sr) N.adopt(sr, doc);
@@ -1226,8 +1403,16 @@
 
   // ---- Attr and NamedNodeMap (attributes are not nodes of the arena: an Attr is made per attribute and kept). ----
 
-  const attrObjects = new Map(); // element id -> Map(key -> Attr)
-  const attrState = new WeakMap(); // Attr -> { element, ns, prefix, local, value }
+  const attrObjects = new WeakMap(); // element's wrapper -> Map(key -> Attr)
+  // (An attribute's `pin` holds its element's wrapper while it is the element's: `pins`.)
+  const attrState = new WeakMap(); // Attr -> { element, pin, ns, prefix, local, value, document }
+  const attrsOf = (element) => { const w = liveWrapper(element); return w ? attrObjects.get(w) : undefined; };
+  function attrsFor(element) {
+    const w = wrap(element);
+    let map = attrObjects.get(w);
+    if (!map) attrObjects.set(w, (map = new Map()));
+    return map;
+  }
   const attrKey = (ns, local) => (ns || '') + '\u0000' + local;
   class Attr extends Node {
     get namespaceURI() { return attrState.get(this).ns || null; }
@@ -1280,14 +1465,13 @@
   }
   function makeAttr(element, ns, prefix, local, value, document) {
     const a = Object.create(Attr.prototype);
-    attrState.set(a, { element, ns: ns || null, prefix: prefix || null, local, value, document });
+    attrState.set(a, { element, pin: element ? wrap(element) : null, ns: ns || null, prefix: prefix || null, local, value, document });
     return a;
   }
   function attrFor(element, i) {
     const ns = N.attrAt(element, i, 0) || null;
     const local = N.attrAt(element, i, 2);
-    let map = attrObjects.get(element);
-    if (!map) attrObjects.set(element, (map = new Map()));
+    const map = attrsFor(element);
     const key = attrKey(ns, local);
     let a = map.get(key);
     if (!a) {
@@ -1304,12 +1488,13 @@
     return -1;
   }
   function detachAttr(element, ns, local) {
-    const map = attrObjects.get(element);
+    const map = attrsOf(element);
     const a = map && map.get(attrKey(ns, local));
     if (a) {
       const s = attrState.get(a);
       s.value = N.getAttrNS(element, ns || '', local) ?? s.value;
       s.element = 0;
+      s.pin = null;
       map.delete(attrKey(ns, local));
     }
   }
@@ -1342,10 +1527,10 @@
     *[Symbol.iterator]() { const e = namedMapOwner.get(this); for (let i = 0; i < N.attrCount(e); i++) yield attrFor(e, i); }
   }
   const namedMapOwner = new WeakMap();
-  const namedMaps = new Map();
-  function namedMapOf(element) {
-    let m = namedMaps.get(element);
-    if (m) return m;
+  const namedMaps = new WeakMap(); // element's wrapper -> its attributes
+  const namedMapOf = (element) => perNode(namedMaps, element, () => makeNamedMap(element));
+  function makeNamedMap(element) {
+    let m;
     const target = Object.create(NamedNodeMap.prototype);
     namedMapOwner.set(target, element);
     m = new Proxy(target, {
@@ -1392,7 +1577,6 @@
       },
     });
     namedMapOwner.set(m, element);
-    namedMaps.set(element, m);
     return m;
   }
 
@@ -1479,10 +1663,12 @@
     if (N.getAttr(s.element, s.attribute) === null && values.length === 0) return;
     setAttributeValue(s.element, s.attribute, values.join(' '));
   }
-  const tokenLists = new Map();
+  const tokenLists = new WeakMap(); // element's wrapper -> Map(attribute -> its DOMTokenList)
   function tokenListOf(element, attribute, supported) {
-    const key = element + ':' + attribute;
-    let l = tokenLists.get(key);
+    const w = wrap(element);
+    let lists = tokenLists.get(w);
+    if (!lists) tokenLists.set(w, (lists = new Map()));
+    let l = lists.get(attribute);
     if (l) return l;
     const target = Object.create(DOMTokenList.prototype);
     tokenState.set(target, { element, attribute, supported });
@@ -1505,6 +1691,7 @@
       },
     });
     tokenState.set(l, tokenState.get(target));
-    tokenLists.set(key, l);
+    lists.set(attribute, l);
+    pins.set(l, w);
     return l;
   }

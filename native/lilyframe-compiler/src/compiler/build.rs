@@ -387,6 +387,9 @@ impl Compilation {
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
             node.blend = if none { 0 } else { c.mix_blend };
+            // Its own bars (scrollbar-width, scrollbar-color, ::-webkit-scrollbar), on a box that scrolls.
+            let scrolls = |o: &str| matches!(o, "auto" | "scroll" | "overlay");
+            node.scrollbar = c.scrollbar.filter(|_| !none && (scrolls(&c.overflow_x) || scrolls(&c.overflow_y))).map(Box::new);
             node.backdrop = match c.backdrop_filter.as_deref() {
                 Some(f) if !none => Some(Box::new(crate::node::Backdrop { filter: f.to_filter(c.color).unwrap_or_default(), opacity: f.opacity })),
                 _ => None,

@@ -239,8 +239,8 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   - At an animation's first keyframe the values are interpolated too (at 0): an animation from none gives an identity
     transform, not none, as each cycle starts. The box keeps its stacking context, as in Blink.
 - Records:
-  - ANIMATION_TRANSFORMS (53), after ANIMATIONS, carries each keyframe's functions.
-  - TRANSFORM_SOURCE (54) carries an element's own functions, written only when they draw the element's very matrix.
+  - ANIMATION_TRANSFORMS (54), after ANIMATIONS, carries each keyframe's functions.
+  - TRANSFORM_SOURCE (55) carries an element's own functions, written only when they draw the element's very matrix.
   - Both are written with `TransformSource::encode`. An older reader skips them and mixes the matrices.
 - Not as in Chromium:
   - 3D functions are flattened before a rest is blended as a matrix (Chrome decomposes the rest in 3D: a rest with a
@@ -263,10 +263,10 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
     and hidden is visible, its ends are its ends (an overshooting easing too), hidden and collapse switch at 0.5. The
     compiler folds visibility into colours, so it holds what is drawn (`visibility_held`,
     `CompiledPage::animate_visibility`) and the host asks for it (`visibility_wanted`). Keyframes carry it
-    (`ANIMATION_VISIBILITY`, 56; `VISIBILITY`, 55). An animation naming visibility records a visible element's colours,
+    (`ANIMATION_VISIBILITY`, 57; `VISIBILITY`, 56). An animation naming visibility records a visible element's colours,
     and its runner fades them where it draws the element hidden.
   - `box-shadow` (`ShadowListInterpolationType`, `ListInterpolationFunctions::kPadToLargest`,
-    `ShadowInterpolationFunctions::ShadowsAreCompatible`), in transitions and keyframes (`ANIMATION_SHADOWS`, 57). Lists
+    `ShadowInterpolationFunctions::ShadowsAreCompatible`), in transitions and keyframes (`ANIMATION_SHADOWS`, 58). Lists
     are padded with transparent zero shadows of the other's inset, colours are premultiplied, and blur stays at 0 or
     more. An inset mismatch does not transition, and in keyframes it is discrete at 0.5. See `motion::mix_shadows`.
   - `outline-color` (`CSSColorInterpolationType`) in transitions. The host paints it. `outline`, `all` and `opacity` name

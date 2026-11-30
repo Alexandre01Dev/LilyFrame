@@ -15,6 +15,9 @@ mod web_animations;
 /// The console's text as V8 writes it, and LFJS_CONSOLE_DETAIL (07-window.js, 01-core.js's textOf).
 mod console;
 
+/// The nodes a page's script took out, freed once nothing reaches them (`Dom::reclaim`, 09-host.js's reclaimNodes).
+mod reclaim;
+
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;

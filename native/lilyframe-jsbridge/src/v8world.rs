@@ -2106,6 +2106,68 @@ fn user_agent(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv
     }
 }
 
+fn hold(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    rv.set_uint32(unsafe { dom::lfdom_hold(dom_of(scope), id) });
+}
+
+/// The node's wrapper was collected (src/dom/mod.rs, Dom::unhold).
+fn unhold(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    unsafe { dom::lfdom_unhold(dom_of(scope), id) };
+}
+
+/// The node's WEAK subtree made strong again: its root, or 0 (Dom::promote).
+fn promote(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    rv.set_uint32(unsafe { dom::lfdom_promote(dom_of(scope), id) });
+}
+
+/// The roots of the WEAK subtrees made strong again since the last call (Dom::take_promoted).
+fn promoted(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let ids = unsafe { dom::lfdom_promoted(dom_of(scope), &mut n) };
+    rv.set(array_of(scope, ids, n).into());
+}
+
+/// What the last reclaim found of the subtrees kept by their held nodes (Dom::held_report).
+fn held(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let ids = unsafe { dom::lfdom_held(dom_of(scope), &mut n) };
+    rv.set(array_of(scope, ids, n).into());
+}
+
+/// A collection, when enough nodes wait for their wrappers to be collected (Dom::take_collect_advice): 1 if one was
+/// asked for. Moderate memory pressure starts an incremental marking (no pause of a full collection); it ends in the
+/// next steps and tasks, and the registry's cleanup task, pumped with the jobs, names the wrappers it found collected.
+fn collect(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    if unsafe { dom::lfdom_collect_advised(dom_of(scope)) } == 0 {
+        rv.set_uint32(0);
+        return;
+    }
+    scope.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    rv.set_uint32(1);
+}
+
+/// Wrappers of subtrees out of every document held weakly from now on (Dom::weak_wrappers).
+fn weak_wrappers(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let on = u(scope, &args, 0);
+    unsafe { dom::lfdom_weak_wrappers(dom_of(scope), on) };
+}
+
+/// A node kept by raw id for now: the next reclaim keeps its subtree, that time only.
+fn keep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    unsafe { dom::lfdom_keep(dom_of(scope), id) };
+}
+
+/// The nodes nothing reaches any more, freed: their ids (src/dom/mod.rs, Dom::reclaim).
+fn reclaim(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let ids = unsafe { dom::lfdom_reclaim(dom_of(scope), &mut n) };
+    rv.set(array_of(scope, ids, n).into());
+}
+
 fn elements(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let Ok(arg) = s(scope, &args, 2) else { return };
     let (root, how) = (u(scope, &args, 0), u(scope, &args, 1));
@@ -2308,7 +2370,8 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "userAgent" => user_agent, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
+        "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
+        "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());

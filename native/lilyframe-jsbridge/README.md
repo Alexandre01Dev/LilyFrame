@@ -266,6 +266,31 @@ spans, each with page tables of its own (17 to 27 MB of page tables). The bridge
 while (`src/v8_pages.rs`, an `mmap` of its own); in the cage the pages are together anyway (1.1 MB of page tables), and
 that module, which then measured 10 to 14 MB worse at rest, is gone.
 
+## Build stamp
+
+Every build of the library, whatever its engine (QuickJS, `bellard`, `v8`), carries the commit it was built from:
+`lfjs_source_stamp()` returns it, and the library's bytes hold it after `lilyframe-jsbridge-source-stamp:`, ended by a
+NUL, for a tool that does not load the library. It is one of three forms:
+
+- the 40 hex digits of the last commit that touched `native/lilyframe-jsbridge`;
+- the same followed by `-dirty`, when that folder had changes not committed (`target/` is ignored, so a build never
+  makes it dirty);
+- `unknown`, without git (a tarball, a package's build), outside a repository that tracks the folder, or when git
+  fails. The build never fails because of the stamp.
+
+`build.rs` reads it with git and gives it to the crate as `LFJS_SOURCE_STAMP` (`src/stamp.rs`). It runs again when HEAD
+moves (a commit, a checkout, a merge) by watching `HEAD` and `logs/HEAD` in the checkout's git directory, which for a
+worktree is `.git/worktrees/<name>/` (`.git` is a file there). So the next build after a commit is stamped with it, and
+recompiles the crate (cargo recompiles whenever a build script runs again), with QuickJS's C too, about 11 s more for a
+QuickJS build. An edit of the Rust or the DOM's JavaScript alone does not run it again, so that QuickJS's C is not
+compiled again at every edit: `-dirty` is read when it does run, and can be missing on a build after such an edit, or
+stay after the edit is undone, until HEAD moves.
+
+unbound-electron reads the stamp before the app's first window (`native/unbound-electron/lib/bridge-check.cjs`): from a
+checkout, a bridge that lacks commits that touched this folder, or was built dirty, is a warning, and runs. What the
+windows need of the bridge is refused on its own, by lines of the DOM sources the bridge carries
+([electron-compat.md](../../docs/electron-compat.md#the-bridges-age)).
+
 ## The emulated DOM
 
 Its design is in [DOM.md](DOM.md). Rust holds the data and the heavy algorithms: an arena of compact nodes with
@@ -292,6 +317,22 @@ the nodes put in as a parser would, each script seeing what precedes it), sends 
 `__lily_pump`, `__lily_next`) and applies what changed (`__lily_mutations`: attr, text, data, raw, insert, remove, and
 prop for a control's value or checkedness). The DOM asks it for boxes, focus, scrolls, files and fetches.
 
+Nodes a page takes out are given back. At the end of the host's `__lily_mutations` (09-host.js, `reclaimNodes`), the
+arena frees each detached subtree that script cannot reach (`Dom::reclaim`): no wrapper of its nodes is alive, none is a
+shadow host, no streaming parse is open. A wrapper is held strongly while its node is in a document; a detached subtree
+that only its wrappers keep has them held weakly from the next pass on (`WeakRef`, as one group: script holding one of
+its nodes keeps the whole subtree, with every wrapper's expandos and listeners), and the pass after the engine collected
+them (`FinalizationRegistry`) frees it. Engines clear weak references in full collections only, which V8 may not run for
+minutes on a busy page: once the nodes waiting for one pass 2048 (or half the live ones), the pass asks for it (V8:
+moderate memory pressure, an incremental marking; QuickJS: its cycle collection). What script gets for a node
+(childNodes, style, dataset, classList, attributes, live collections, a StaticRange) holds its wrapper; a live range's
+boundaries and the focused or hovered element keep their subtree pass by pass; a change to a subtree held weakly makes
+it strong first. Every realm then forgets what it kept by the freed ids. A freed id waits out a 5 s quarantine before a
+new node gets it, so a task queued with a raw id finds the node gone (`__dom.kind` 0) rather than another one.
+`LILYFRAME_KEEP_NODES=1` frees nothing; `LILYFRAME_TRACE_RECLAIM=1` prints each pass (nodes freed, in use, in the
+arena). An engine without WeakRef or FinalizationRegistry keeps every wrapper strong: a detached node script reached
+stays.
+
 Measured: the same todo app in Preact 10, React 18, Vue 3, Alpine 3, jQuery 3, Lit 3 and Solid 1.9, driven as a user
 would (`tests/frameworks`), equals Edge 158's serialization at each of its 9 steps: 63 of 63 (1 of 45 for the first
 DOM); WPT in [DOM.md](DOM.md). countup.js 2.10.1 counts 0 to 1,234 in about 63 frames of the host's clock.
@@ -299,7 +340,8 @@ DOM); WPT in [DOM.md](DOM.md). countup.js 2.10.1 counts 0 to 1,234 in about 63 f
 Not yet: an iframe's realm shares the wrappers of the parent's nodes, but brand checks across realms (`instanceof` of
 the other realm's classes) differ from a browser's; WritableStream and the streaming HTML methods; processing
 instructions in the HTML parser (WICG's declarative partial updates); layout reads beyond the box (the core's next
-ABI); a detached node's memory is not given back yet.
+ABI); a document script made (DOMParser, `createHTMLDocument`) once script reached one of its nodes, and a detached
+subtree hosting a shadow root, stay for the world's life.
 
 ## The console
 

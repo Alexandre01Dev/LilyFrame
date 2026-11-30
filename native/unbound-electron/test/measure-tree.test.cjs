@@ -41,6 +41,9 @@ test("each process's role: Chromium's helpers, FrogLight's windows, VS Code's ut
   const node = '/opt/homebrew/bin/node';
   assert.equal(roleOf(`${node} /lf/native/unbound-electron/bin/unbound-electron.js /root --user-data-dir /tmp/u`, true), 'main');
   assert.equal(roleOf('/lf/target/release/froglight --site /root --page out/workbench.html --electron /tmp/s/main.sock', false), 'window');
+  // (scalpel's own tree: its launcher on top, the window's main process unbound-electron's below it, still the main.)
+  assert.equal(roleOf(`${node} tools/scalpel.cjs --lang fr`, true), 'launcher');
+  assert.equal(roleOf(`${node} --max-semi-space-size=1 /lf/native/unbound-electron/bin/unbound-electron.js /lf/tools/scalpel-window`, false), 'main');
   assert.equal(roleOf(`${node} --nolazy --inspect=5878 /lf/lib/utility-child.cjs /root/out/bootstrap-fork.js`, false, entry('vs/platform/agentHost/node/agentHostMain')), 'agent host');
   assert.equal(roleOf(`${node} /lf/lib/utility-child.cjs /root/out/bootstrap-fork.js`, false, entry('vs/platform/terminal/node/ptyHostMain')), 'pty host');
   assert.equal(roleOf(`${node} /lf/lib/utility-child.cjs /root/out/bootstrap-fork.js`, false, entry('vs/some/newMain')), 'utility newMain');

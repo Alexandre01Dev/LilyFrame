@@ -1,21 +1,44 @@
 'use strict';
-// Whether the JS bridge a window will run on has what unbound-electron's windows need of it.
+// Whether the JS bridge a window will run on has what unbound-electron's windows need of it, and whether it is as new
+// as the checkout unbound-electron runs from.
 //
 // The bridge is built apart (a checkout's native/lilyframe-jsbridge/target, or a package's native/<platform>/), so it
-// can be older than this unbound-electron: one built before the fixes below opens the window, then fails deep in the
-// app (VS Code's workbench: "SyntaxError: Unexpected token '.'", its style sheets parsed as JavaScript because the
-// import map it inserts was ignored). Each fix is found by a line of the bridge's DOM source, which the bridge carries
-// as it is (include_str!): no build of it lacks its own source text. test/bridge-check.test.cjs checks each line is in
-// the bridge's sources still, so that a change to one of them changes it here too.
+// can be older than this unbound-electron. Two levels say so, before the app's first window:
+// - the features refuse. One built before the fixes below opens the window, then fails deep in the app (VS Code's
+//   workbench: "SyntaxError: Unexpected token '.'", its style sheets parsed as JavaScript because the import map it
+//   inserts was ignored). Each fix is found by a line of the bridge's DOM source, which the bridge carries as it is
+//   (include_str!): no build of it lacks its own source text. A bridge without one of them is refused (bridgeProblem);
+// - the build stamp warns. Every bridge carries the last commit that touched native/lilyframe-jsbridge when it was
+//   built, with -dirty when that folder had changes not committed (build.rs, src/stamp.rs). From a git checkout,
+//   bridgeStampCheck asks git for the commits of the checkout that touched the folder since then: a bridge that lacks
+//   some, or was built from changes not committed, is said with a warning, and runs. Most of the bridge's commits are
+//   not something the windows need, and a refusal for each would stop a branch's every run; what they do need is the
+//   features' business. A bridge without a stamp (built before bridges had one), one stamped unknown (built without
+//   git), a checkout without git, or a commit the checkout does not have is a note of one line. A package, which is no
+//   checkout, compares nothing.
+//
+// test/bridge-check.test.cjs checks each line is in the bridge's sources still, so that a change to one of them changes
+// it here too, and that it came with the commit named, so that a bridge built before that commit is refused. A change
+// of the bridge that an app's windows need brings its line here: a bridge without it passes otherwise, and the app
+// fails in a window (one built before the lines of 22b960e2 to 6b062b5c, which came to main together in 5835066b,
+// passed until they were added). A change of the bridge's Rust has no text of its own in it: the parser adding a text
+// node's characters in place (afe43107), which came in that same merge, is stood for by its lines.
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 /** What the windows need of the bridge: what it is, the LilyFrame commit that brought it, a line of its source. */
 const BRIDGE_FEATURES = [
   { what: 'an import map a script inserts', since: 'c3bcea4e', file: '09-host.js', text: 'else addImportMap(N.string(id, 4));' },
   { what: 'MessagePorts transferred by window.postMessage', since: 'c3bcea4e', file: '07-window.js', text: 'messageInto(message, options.transfer)' },
   { what: 'blob: and data: modules', since: 'c3bcea4e', file: '09-host.js', text: '/^(blob|data):/i.test(url) ? workerScriptText(url)' },
+  { what: "relList.supports() answering Chromium's rel keywords", since: '22b960e2', file: '03-html.js', text: "case 't': d = { get() { return tokenListOf(this[ID], attr, def); }" },
+  { what: "the scripts an app scheme's page adds and the modules it imports", since: 'd85e4870', file: '09-host.js', text: 'const address = code === undefined || code === null ? scriptAddress(src) : null;' },
+  { what: "a style sheet link's load and error events", since: '850b85bc', file: '09-host.js', text: "if (sheetLink(id)) fireEvent(wrap(id), new Event(sheetExists(href) ? 'load' : 'error'));" },
+  { what: "an http page's own files asked for by their path", since: '850b85bc', file: '09-host.js', text: 'if (u.protocol === page.protocol && u.host === page.host && /^(https?|file):$/.test(page.protocol))' },
+  { what: "a standard scheme's origin", since: '6a05598c', file: '09-host.js', text: "for (const scheme of m.standardSchemes) if (typeof scheme === 'string'" },
+  { what: "a web page's cookies and navigations as its main process's", since: '6b062b5c', file: '07-window.js', text: 'const ownNetwork = networkPage && /^https?:/i.test(target.href);' },
   { what: "a page's navigator.userAgent as its webContents' user agent", since: 'b69d853b', file: '07-window.js', text: 'get userAgent() { return pageUserAgent || defaultUserAgent; },' },
   { what: "the user's own user agent setting (LILYFRAME_USER_AGENT)", since: '6ca8167c', file: '07-window.js', text: "const defaultUserAgent = (typeof N.userAgent === 'function' && N.userAgent()) ||" },
   { what: "another origin's iframe as HTML's cross-origin WindowProxy", since: 'b5304054', file: '086-frames.js', text: "const crossOriginFallback = new Set(['then', Symbol.toStringTag" },
@@ -26,29 +49,49 @@ const BRIDGE_FEATURES = [
   { what: "the console as V8 writes it, running nothing of the page's (LFJS_CONSOLE_DETAIL for the detailed text)", since: '064eb6a8', file: '07-window.js', text: "else say('info', 'console.trace');" },
 ];
 
-const known = new Map();
+/** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */
+const STAMP_MARKER = 'lilyframe-jsbridge-source-stamp:';
+const STAMP_FORM = /^(?:[0-9a-f]{40}(?:-dirty)?|unknown)$/;
+// (The bytes after the marker that hold the stamp and its NUL: 47 at most.)
+const STAMP_ROOM = 64;
+/** The folder whose commits the stamp names, in a checkout. */
+const FOLDER = 'native/lilyframe-jsbridge';
+
+const scanned = new Map();
 
 /**
- * The features of `features` whose line is not in the file `bridge` (read a chunk at a time, so that a bridge of tens
- * of megabytes is never in memory at once). Remembered per file, size and modification time.
+ * What the file `bridge` lacks of `features` and the build stamp it carries (null when none), in one reading of it, a
+ * chunk at a time (a bridge of tens of megabytes is never in memory at once). Remembered per file, size and
+ * modification time. A stamp of neither form counts as unknown.
  */
-function bridgeLacks(bridge, features = BRIDGE_FEATURES, chunk = 1 << 20) {
+function scan(bridge, features, chunk) {
   const stat = fs.statSync(bridge);
-  const key = `${bridge}\0${stat.size}\0${stat.mtimeMs}\0${features.map((f) => f.text).join('\0')}`;
-  if (known.has(key)) return known.get(key);
+  const key = `${bridge}\0${stat.size}\0${stat.mtimeMs}\0${chunk}\0${features.map((f) => f.text).join('\0')}`;
+  if (scanned.has(key)) return scanned.get(key);
   const needles = features.map((f) => Buffer.from(f.text, 'utf8'));
-  const overlap = Math.max(0, ...needles.map((n) => n.length)) - 1;
+  const marker = Buffer.from(STAMP_MARKER, 'latin1');
+  const overlap = Math.max(marker.length + STAMP_ROOM, ...needles.map((n) => n.length)) - 1;
   const found = needles.map(() => false);
+  let stamp;
   const buffer = Buffer.alloc(chunk + overlap);
   const fd = fs.openSync(bridge, 'r');
   try {
     let kept = 0;
-    for (let position = 0; found.includes(false); ) {
+    for (let position = 0; stamp === undefined || found.includes(false); ) {
       const read = fs.readSync(fd, buffer, kept, chunk, position);
       if (read === 0) break;
       position += read;
       const window = buffer.subarray(0, kept + read);
       needles.forEach((n, i) => (found[i] ||= window.includes(n)));
+      const at = stamp === undefined ? window.indexOf(marker) : -1;
+      // (A marker too near the window's end is read whole from the next window, which starts with this one's end,
+      // unless the file ends here.)
+      if (at >= 0 && (at + marker.length + STAMP_ROOM <= window.length || position >= stat.size)) {
+        const room = window.subarray(at + marker.length, at + marker.length + STAMP_ROOM);
+        const end = room.indexOf(0);
+        const text = end < 0 ? '' : room.subarray(0, end).toString('latin1');
+        stamp = STAMP_FORM.test(text) ? text : 'unknown';
+      }
       // (The end of this chunk starts the next one, for a line that straddles them.)
       kept = Math.min(overlap, window.length);
       window.copy(buffer, 0, window.length - kept);
@@ -56,9 +99,22 @@ function bridgeLacks(bridge, features = BRIDGE_FEATURES, chunk = 1 << 20) {
   } finally {
     fs.closeSync(fd);
   }
-  const lacks = features.filter((_, i) => !found[i]);
-  known.set(key, lacks);
-  return lacks;
+  const facts = { lacks: features.filter((_, i) => !found[i]), stamp: stamp ?? null };
+  scanned.set(key, facts);
+  return facts;
+}
+
+/** The features of `features` whose line is not in the file `bridge`. */
+function bridgeLacks(bridge, features = BRIDGE_FEATURES, chunk = 1 << 20) {
+  return scan(bridge, features, chunk).lacks;
+}
+
+/**
+ * The build stamp the file `bridge` carries: a commit's 40 hex digits, the same followed by -dirty, 'unknown', or null
+ * when it carries none (a bridge built before they had one). Read in the same pass as its features.
+ */
+function bridgeStamp(bridge, chunk = 1 << 20) {
+  return scan(bridge, BRIDGE_FEATURES, chunk).stamp;
 }
 
 /**
@@ -78,14 +134,17 @@ function localV8(crate, platform = process.platform, arch = process.arch) {
   return fs.existsSync(archive) ? `RUSTY_V8_ARCHIVE=${archive} ` : '';
 }
 
+/** The command that builds the V8 bridge in `crate` where unbound-electron looks for it first. */
+function buildCommand(crate, platform = process.platform, arch = process.arch) {
+  return `cd ${crate} && ${localV8(crate, platform, arch)}cargo build --release --lib --features v8 --target-dir target/v8`;
+}
+
 /** What to do about a bridge that lacks something: build it again where it was built, or make the package again. */
 function rebuildAdvice(bridge, platform = process.platform, arch = process.arch) {
   const parts = path.resolve(bridge).split(path.sep);
   const at = parts.lastIndexOf('lilyframe-jsbridge');
   if (at > 0 && parts[at + 1] === 'target') {
-    const crate = parts.slice(0, at + 1).join(path.sep);
-    const env = localV8(crate, platform, arch);
-    return `Build it again from a current LilyFrame (cd ${crate} && ${env}cargo build --release --lib --features v8 --target-dir target/v8, which unbound-electron picks first)`;
+    return `Build it again from a current LilyFrame (${buildCommand(parts.slice(0, at + 1).join(path.sep), platform, arch)}, which unbound-electron picks first)`;
   }
   return 'Make this unbound_electron package again from a current LilyFrame (tools/make-package.cjs)';
 }
@@ -107,4 +166,68 @@ function bridgeProblem(bridge, { features = BRIDGE_FEATURES, instead = 'name ano
   );
 }
 
-module.exports = { BRIDGE_FEATURES, bridgeLacks, bridgeProblem, rebuildAdvice };
+const asked = new Map();
+
+/**
+ * The commits of the checkout `repo` that touched FOLDER since `commit` (`{ subjects }`, each '<short hash> <subject>',
+ * newest first), or why git could not say (`{ why }`). One `git log` per checkout, commit and git, remembered.
+ */
+function commitsSince(repo, commit, git) {
+  const key = `${repo}\0${git}\0${commit}`;
+  if (asked.has(key)) return asked.get(key);
+  // (The checkout named, not one a git hook running this would point at.)
+  const env = { ...process.env };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) delete env[name];
+  const r = spawnSync(git, ['-C', repo, '--no-optional-locks', 'log', '--format=%h %s', `${commit}..HEAD`, '--', FOLDER], {
+    encoding: 'utf8',
+    env,
+    timeout: 10000,
+    maxBuffer: 1 << 24,
+  });
+  let answer;
+  if (r.error) answer = { why: r.error.code === 'ENOENT' ? `git is not found (${git})` : `git failed (${r.error.code || r.error.message})` };
+  else if (r.status !== 0) {
+    const said = String(r.stderr).trim().split('\n')[0];
+    answer = {
+      why: /bad revision|unknown revision|invalid revision range|bad object/i.test(said)
+        ? `it was built from ${commit.slice(0, 8)}, a commit this checkout does not have`
+        : `git failed (${said || `status ${r.status}`})`,
+    };
+  } else answer = { subjects: r.stdout.split('\n').filter(Boolean) };
+  asked.set(key, answer);
+  return answer;
+}
+
+/**
+ * Whether `bridge` lacks commits of the checkout unbound-electron runs from (`repo`) that touched FOLDER, from its
+ * build stamp: `{ level: 'warn', text }` when it lacks some or was built from changes not committed, `{ level: 'note',
+ * text }` when that is not known (no stamp, an unknown one, no git, a commit the checkout does not have), null when it
+ * lacks none, when there is no bridge, or when `repo` is no checkout (a package). It never refuses: refusing is
+ * bridgeProblem's, for the features the windows need.
+ */
+function bridgeStampCheck(bridge, { repo = path.resolve(__dirname, '..', '..', '..'), git = 'git' } = {}) {
+  if (!bridge || !fs.existsSync(bridge)) return null;
+  if (!fs.existsSync(path.join(repo, '.git')) || !fs.existsSync(path.join(repo, ...FOLDER.split('/')))) return null;
+  const note = (why) => ({ level: 'note', text: `whether the JS bridge ${bridge} lacks commits of this checkout is not known: ${why}` });
+  const stamp = bridgeStamp(bridge);
+  if (stamp === null) return note('it carries no build stamp (it was built before bridges had one)');
+  if (stamp === 'unknown') return note('its build stamp is unknown (it was built without git)');
+  const commit = stamp.slice(0, 40);
+  const since = commitsSince(repo, commit, git);
+  const said = [];
+  if (since.subjects && since.subjects.length) {
+    const n = since.subjects.length;
+    const shown = since.subjects.slice(0, 5).map((s) => (s.length > 72 ? `${s.slice(0, 71)}…` : s));
+    said.push(`lacks ${n} commit${n === 1 ? '' : 's'} of this checkout that touched ${FOLDER} (${shown.join('; ')}${n > 5 ? `; and ${n - 5} more` : ''})`);
+  }
+  if (stamp.endsWith('-dirty')) said.push(`was built from changes to ${FOLDER} that were not committed, over ${commit.slice(0, 8)}`);
+  if (said.length === 0) return since.why ? note(since.why) : null;
+  return {
+    level: 'warn',
+    text:
+      `the JS bridge ${bridge} ${said.join(', and ')}${since.why ? ` (${since.why})` : ''}. It runs. To build one from this checkout: ` +
+      `${buildCommand(path.join(repo, ...FOLDER.split('/')))} (unbound-electron picks it first unless FROG_JSBRIDGE names another).`,
+  };
+}
+
+module.exports = { BRIDGE_FEATURES, STAMP_MARKER, bridgeLacks, bridgeProblem, bridgeStamp, bridgeStampCheck, rebuildAdvice };

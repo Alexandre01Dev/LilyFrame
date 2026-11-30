@@ -370,12 +370,12 @@
     get forms() { return byTag(this[ID], 'form'); }
     get links() {
       const doc = this[ID];
-      return cachedCollection(doc + '\u0004links', () => liveList(HTMLCollection.prototype, () =>
+      return cachedCollection(doc, '\u0004links', () => liveList(HTMLCollection.prototype, () =>
         N.elements(doc, 0, '').filter((e) => (isHtml(e, 'a') || isHtml(e, 'area')) && N.getAttr(e, 'href') !== null)));
     }
     get anchors() {
       const doc = this[ID];
-      return cachedCollection(doc + '\u0004anchors', () => liveList(HTMLCollection.prototype, () =>
+      return cachedCollection(doc, '\u0004anchors', () => liveList(HTMLCollection.prototype, () =>
         N.elements(doc, 1, 'a').filter((e) => N.ns(e) === 1 && N.getAttr(e, 'name') !== null)));
     }
     get applets() { return liveList(HTMLCollection.prototype, () => []); }
@@ -383,7 +383,7 @@
     getElementsByName(name) {
       const doc = this[ID];
       name = String(name);
-      return cachedCollection(doc + '\u0005' + name, () => liveList(NodeList.prototype, () =>
+      return cachedCollection(doc, '\u0005' + name, () => liveList(NodeList.prototype, () =>
         N.elements(doc, 0, '').filter((e) => N.ns(e) === 1 && N.getAttr(e, 'name') === name)));
     }
     get currentScript() { return this[ID] === N.main() ? currentScript : null; }
@@ -456,7 +456,7 @@
     Object.defineProperty(Document.prototype, Symbol.unscopables, { value: u, configurable: true });
   }
   let pageHidden = false;
-  const byTag = (doc, tag) => cachedCollection(doc + '\u0004tag:' + tag, () => liveList(HTMLCollection.prototype, () => N.elements(doc, 1, tag).filter((e) => N.ns(e) === 1)));
+  const byTag = (doc, tag) => cachedCollection(doc, '\u0004tag:' + tag, () => liveList(HTMLCollection.prototype, () => N.elements(doc, 1, tag).filter((e) => N.ns(e) === 1)));
   class HTMLDocument extends Document {}
   class XMLDocument extends Document {
     load() { return false; }
@@ -468,7 +468,7 @@
   }
   // document.all: an HTMLAllCollection (not falsy here: QuickJS has no [[IsHTMLDDA]]).
   function allCollection(doc) {
-    return cachedCollection(doc + '\u0004all', () => liveList(HTMLCollection.prototype, () => N.elements(doc, 0, '')));
+    return cachedCollection(doc, '\u0004all', () => liveList(HTMLCollection.prototype, () => N.elements(doc, 0, '')));
   }
   // document.write while the page is read: the markup goes in after the running script; later, it replaces nothing.
   let documentWrite = (doc, text) => { void doc, text; };

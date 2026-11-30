@@ -1429,6 +1429,92 @@ fn reordering_list_rows_keeps_parent_computed_values_for_subsequent_child_update
     assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())), "after nested child update");
 }
 
+/// A new element in a place freed (`CompiledPage::forget_elements`) when there is one, as FrogLight's DOM makes it.
+fn element_in(dom: &mut Dom, free: &mut Vec<ElementId>, element: Element) -> ElementId {
+    match free.pop() {
+        Some(place) => {
+            dom.nodes[place] = element;
+            place
+        }
+        None => dom.create(element),
+    }
+}
+
+#[test]
+fn elements_taken_out_are_forgotten_and_their_places_given_to_new_ones() {
+    // A list a script writes again and again (innerHTML): the rows taken out, no longer drawn once compiled in place,
+    // are forgotten and their places given to the next rows, as FrogLight frees them. Right at each step (nothing of a
+    // row forgotten clings to the one in its place), and the DOM no larger than two lists of rows.
+    let mut page = page_of("<ul id=u class=list><li class=big>0</li><li>1</li></ul><p id=p class=pre>p</p>");
+    let u = id(&page.dom, "u");
+    let mut free = Vec::new();
+    let mut size = 0;
+    for step in 1..=40 {
+        let old: Vec<ElementId> = page.dom[u].children.clone();
+        for &e in &old {
+            page.dom.detach(e);
+        }
+        for k in 0..4 {
+            let mut li = Element::new("li");
+            li.set_attr("class", if (step + k) % 3 == 0 { "big".into() } else { "x".into() });
+            let li = element_in(&mut page.dom, &mut free, li);
+            let text = Element { tag: "#text".into(), text: Some(format!("row {step}.{k}")), ..Default::default() };
+            let text = element_in(&mut page.dom, &mut free, text);
+            page.dom.add(li, text);
+            page.dom.add(u, li);
+        }
+        page.restructure(&parents(&[u])).unwrap_or_else(|why| panic!("step {step}: {why}"));
+        assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())), "step {step}");
+        let gone: Vec<ElementId> = old.iter().flat_map(|&e| std::iter::once(e).chain(page.dom[e].children.clone())).collect();
+        assert!(!page.draws_any(&gone), "step {step}: a row taken out still drawn");
+        page.forget_elements(&gone);
+        for &e in &gone {
+            page.dom.nodes[e] = Element::default();
+            free.push(e);
+        }
+        if step == 3 {
+            size = page.dom.nodes.len();
+        }
+    }
+    assert_eq!(page.dom.nodes.len(), size, "the DOM grew");
+    // States after: a row hovered in a place reused is restyled as itself.
+    let row = page.dom[u].children[1];
+    let node = page.element_nodes().and_then(|m| m.get(&row).copied()).expect("drawn");
+    page.apply_states(Some(node), None, None, false);
+    page.apply_states(None, None, None, false);
+    assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
+}
+
+#[test]
+fn elements_taken_out_for_good_leave_nothing_of_them_in_the_page_once_forgotten() {
+    // Rows of every kind (with a generated box, hidden, styled by their siblings, under a :has rule, hovered) taken out
+    // and not replaced: what `restructure` keeps of them (their state rules, their place in the order, what their
+    // selectors asked…) goes once they are forgotten, and the page is still the page compiled again.
+    let rows: String = (0..30).map(|i| format!("<p class='{}'>row {i}</p>", ["pre", "hide", "big a", "b", "c flag"][i % 5])).collect();
+    let mut page = page_of(&format!("<div id=d class='wrap hbox'>{rows}</div><ul class=hlist><li>keep</li></ul>"));
+    let d = id(&page.dom, "d");
+    let old = page.dom[d].children.clone();
+    let hovered = page.element_nodes().and_then(|m| m.get(&old[0]).copied()).expect("drawn");
+    page.apply_states(Some(hovered), None, None, false);
+    page.apply_states(None, None, None, false);
+    let before = page.remembered_elements();
+    for &e in &old {
+        page.dom.detach(e);
+    }
+    page.restructure(&parents(&[d])).unwrap();
+    let kept = page.remembered_elements();
+    let gone: Vec<ElementId> = old.iter().flat_map(|&e| std::iter::once(e).chain(page.dom[e].children.clone())).collect();
+    assert!(!page.draws_any(&gone));
+    page.forget_elements(&gone);
+    let after = page.remembered_elements();
+    eprintln!("elements remembered: {before} drawn, {kept} once taken out, {after} once forgotten");
+    assert!(after < kept, "nothing forgotten ({kept} then {after})");
+    assert!(after + old.len() <= before, "{before} then {after}, {} rows taken out", old.len());
+    page.forget_elements(&gone);
+    assert_eq!(page.remembered_elements(), after, "forgotten twice");
+    assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
+}
+
 /// A textarea's value set by a script, as FrogLight's live DOM applies it (its text replaced, the change noted as the
 /// textarea's value: `DomChanges::note_textarea_value`).
 fn textarea_value(dom: &mut Dom, name: &str, value: &str) -> DomChanges {

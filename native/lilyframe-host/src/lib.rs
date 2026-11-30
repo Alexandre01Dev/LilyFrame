@@ -136,6 +136,9 @@ pub fn open_app_as(
         app
     });
     live.set_titlebar_area(app.as_ref().and_then(|a| a.titlebar_area()));
+    // (As open_site: without it the first compilation kept the default 15 px beside every scrolling box under an
+    // overlay bar, until something compiled the page again.)
+    live.set_gutters(&options.as_ref().map_or_else(scrollbar::ScrollbarStyle::platform, |o| o.scrollbar.clone()));
     let bundle = live.compile()?;
     let mut opened = open_bundle(bundle, options)?;
     if let Some(mut app) = app {

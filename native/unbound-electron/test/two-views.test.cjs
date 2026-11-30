@@ -34,6 +34,29 @@ function bmpPixel(bytes, x, y) {
   return [bytes[at + 2], bytes[at + 1], bytes[at]];
 }
 
+/**
+ * Whether a BMP file is whole: as long as the rows its header announces. FrogLight's `--shot` writes the file in place,
+ * so a file that exists, and is not empty, may still be growing: the app quit as soon as one had a few bytes, and the
+ * picture read back lacked its top rows (stored last), its header's pixels read past the end.
+ */
+function bmpComplete(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const head = Buffer.alloc(30);
+    if (fs.readSync(fd, head, 0, head.length, 0) < head.length || head.toString('latin1', 0, 2) !== 'BM') return false;
+    const start = head.readUInt32LE(10);
+    const width = head.readInt32LE(18);
+    const height = Math.abs(head.readInt32LE(22));
+    const bpp = head.readUInt16LE(28);
+    return fs.fstatSync(fd).size >= start + Math.ceil((width * bpp) / 32) * 4 * height;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 /** Whether two colours are the same but for a little blending. */
 const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 6);
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
@@ -52,11 +75,11 @@ test('two WebContentsViews drawn side by side in their window, each pressed at i
   child.stdout.on('data', (d) => (out += d));
   child.stderr.on('data', (d) => (err += d));
   try {
-    // (Ended once it has reported and its picture is taken.)
+    // (Ended once it has reported and its picture is written whole.)
     const code = await new Promise((resolve) => {
       const timer = setTimeout(() => (child.kill('SIGKILL'), resolve('timeout')), 60000);
       const done = setInterval(() => {
-        if (out.includes('TWOVIEWS ') && fs.existsSync(shot) && fs.statSync(shot).size > 0) child.kill('SIGTERM');
+        if (out.includes('TWOVIEWS ') && bmpComplete(shot)) child.kill('SIGTERM');
       }, 200);
       child.on('exit', (c) => (clearTimeout(timer), clearInterval(done), resolve(c)));
     });
@@ -79,6 +102,7 @@ test('two WebContentsViews drawn side by side in their window, each pressed at i
     );
     // The picture: each page where its view is, the right one where it was moved to, the window's page around them.
     assert.ok(fs.existsSync(shot), `no picture\n${err.slice(-4000)}`);
+    assert.ok(bmpComplete(shot), `the picture is not whole (${fs.statSync(shot).size} bytes)\n${err.slice(-4000)}`);
     const bytes = fs.readFileSync(shot);
     const scale = bytes.readInt32LE(18) / 820;
     const at = (x, y) => bmpPixel(bytes, Math.round(x * scale), Math.round(y * scale));
@@ -96,6 +120,38 @@ test('two WebContentsViews drawn side by side in their window, each pressed at i
     assert.ok(near(colours.between, hex('#e7e5e4')), `the window's page between the views: ${colours.between}`);
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a picture is whole only once every row its header announces is written', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'two-views-bmp-'));
+  try {
+    // A 5x3 picture of 24 bits a pixel: rows of 16 bytes (15 rounded up to 4), after a 54-byte header.
+    const head = Buffer.alloc(54);
+    head.write('BM', 0, 'latin1');
+    head.writeUInt32LE(54 + 16 * 3, 2);
+    head.writeUInt32LE(54, 10);
+    head.writeUInt32LE(40, 14);
+    head.writeInt32LE(5, 18);
+    head.writeInt32LE(3, 22);
+    head.writeUInt16LE(1, 26);
+    head.writeUInt16LE(24, 28);
+    const file = path.join(dir, 'shot.bmp');
+    assert.equal(bmpComplete(file), false, 'no file yet');
+    fs.writeFileSync(file, head.subarray(0, 20));
+    assert.equal(bmpComplete(file), false, 'half a header');
+    fs.writeFileSync(file, Buffer.concat([head, Buffer.alloc(16 * 2)]));
+    assert.equal(bmpComplete(file), false, 'two rows of three');
+    fs.appendFileSync(file, Buffer.alloc(16));
+    assert.equal(bmpComplete(file), true, 'every row');
+    // (Rows stored top-down, a negative height, the same.)
+    head.writeInt32LE(-3, 22);
+    fs.writeFileSync(file, Buffer.concat([head, Buffer.alloc(16 * 3)]));
+    assert.equal(bmpComplete(file), true, 'top-down, every row');
+    fs.writeFileSync(file, Buffer.from('not a picture at all, just text'));
+    assert.equal(bmpComplete(file), false, 'not a BMP');
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
