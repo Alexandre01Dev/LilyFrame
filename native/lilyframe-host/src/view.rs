@@ -249,6 +249,15 @@ pub struct FramePlace {
     pub top: Rect,
 }
 
+/// What the scripts' elements must follow since they last looked (`View::pending_element_places`): a change's splices
+/// and the elements whose nodes it made, or several changes (every element's place then taken again,
+/// `LiveStates::element_places`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ElementPlaces {
+    Spliced { splices: Vec<crate::live::Splice>, added: Vec<(lilyframe_compiler::html::ElementId, usize)> },
+    Whole,
+}
+
 /// The page in a window.
 pub struct View {
     pub page: Page,
@@ -271,7 +280,7 @@ pub struct View {
     pub canvas_at: HashMap<usize, i32>,
     /// Element-to-node places produced by the latest `View::rebase` (including `:hover` and `@media` restyles) not yet
     /// consumed by `Scripts`, so JS element<->node maps stay synchronized when boxes are added or removed outside `Scripts`.
-    pub(crate) pending_element_places: Option<Vec<(lilyframe_compiler::html::ElementId, usize)>>,
+    pub(crate) pending_element_places: Option<ElementPlaces>,
     pub(crate) content_height: f32,
     /// Scrolled sideways (a page wider than its window), bounded by the content's width; a precise gesture's axis lock
     /// (None until its first movement; 0 free, 1 sideways only, 2 up and down only), as a Mac locks a straight swipe.
@@ -1985,7 +1994,7 @@ impl View {
 
     fn restructured(&mut self) -> bool {
         let Some(change) = self.page.take_tree_change() else { return false };
-        if change.was.is_empty() {
+        if change.count == 0 {
             self.recompile_wanted = true;
             return true;
         }
@@ -2002,16 +2011,10 @@ impl View {
     /// iframe's page, the hovered and pressed nodes, transitions and animations; the selection goes). Err: the view is
     /// then left half changed and the page must be compiled again.
     pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
-        let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        let started = std::time::Instant::now();
         // Its videos by their new places (one whose node went is let go).
         if !self.videos.is_empty() {
-            let mut new_place: HashMap<usize, usize> = HashMap::new();
-            for (p, was) in change.was.iter().enumerate() {
-                if let Some(o) = was {
-                    new_place.insert(*o, p);
-                }
-            }
-            let (kept, gone) = crate::video::rebase_videos(std::mem::take(&mut self.videos), &new_place);
+            let (kept, gone) = crate::video::rebase_videos(std::mem::take(&mut self.videos), &|o| change.place(o));
             self.videos = kept;
             self.retired_videos.extend(gone);
         }
@@ -2019,8 +2022,8 @@ impl View {
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
         let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
             .records
-            .keys()
-            .filter_map(|&n| change.was.get(n).copied().flatten().map(|o| (n, o)))
+            .iter()
+            .filter_map(|&(n, _)| change.was(n).map(|o| (n, o)))
             .filter_map(|(n, o)| {
                 let node = self.page.nodes.get(o)?;
                 let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
@@ -2028,12 +2031,26 @@ impl View {
                 Some((n, (values, node.group_opacity)))
             })
             .collect();
-        let old_to_new = self.page.rebase(change)?;
-        self.media_nodes.clear();
-        self.media_nodes.extend(self.page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i));
-        let recorded: HashSet<usize> = change.records.keys().copied().collect();
-        self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
-        let place = |o: usize| old_to_new.get(o).copied().flatten();
+        let paged = std::time::Instant::now();
+        self.page.rebase(change)?;
+        let paged = paged.elapsed();
+        // The media nodes where they went, those made from records as they are now (no other node's content changed).
+        self.media_nodes.retain_mut(|n| change.place(*n).map(|m| *n = m).is_some());
+        for &(p, _) in &change.records {
+            let at = self.media_nodes.binary_search(&p);
+            match (self.page.nodes[p].media.is_some(), at) {
+                (true, Err(i)) => self.media_nodes.insert(i, p),
+                (false, Ok(i)) => {
+                    self.media_nodes.remove(i);
+                }
+                _ => {}
+            }
+        }
+        let recorded: HashSet<usize> = change.records.iter().map(|r| r.0).collect();
+        let documented = std::time::Instant::now();
+        self.doc.rebase(&self.page, change).map_err(|e| e.0)?;
+        let documented = documented.elapsed();
+        let place = |o: usize| change.place(o);
         fn remap_in_place<V>(m: &mut HashMap<usize, V>, place: impl Fn(usize) -> Option<usize>) {
             if m.is_empty() {
                 return;
@@ -2054,8 +2071,9 @@ impl View {
                 kept.push(n);
             }
         }
-        for (n, node) in self.page.nodes.iter().enumerate() {
-            if let Some(spec) = &node.field {
+        // (A field's node names its text leaf by its place: every one is recorded at each change, `LiveStates::retree`.)
+        for &(n, _) in &change.records {
+            if let Some(spec) = &self.page.nodes[n].field {
                 self.fields.entry(n).or_insert_with(|| Field::new((**spec).clone()));
             }
         }
@@ -2071,7 +2089,12 @@ impl View {
         remap_in_place(&mut self.clicks, &place);
         remap_in_place(&mut self.motion_stale, &place);
         remap_in_place(&mut self.canvas_at, &place);
-        self.pending_element_places = Some(change.element_places.clone());
+        // The scripts' elements follow their nodes at their next call (`Scripts::sync_view_rebase`); several changes by
+        // then, and they are found again whole.
+        self.pending_element_places = Some(match self.pending_element_places.take() {
+            None => ElementPlaces::Spliced { splices: change.splices.clone(), added: change.elements_added.clone() },
+            Some(_) => ElementPlaces::Whole,
+        });
         let remap_rasters = |m: &mut HashMap<(usize, String), String>| {
             if m.is_empty() {
                 return;
@@ -2126,6 +2149,18 @@ impl View {
             self.restyled_over_transitions(now, drawn);
         }
         self.fonts_changed = true;
+        if crate::trace::live() {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            eprintln!(
+                "trace: live: rebased in {:.2} ms (page {:.2}, document {:.2} of which the core's inserts {:.2}): {} nodes, {} records",
+                ms(started.elapsed()),
+                ms(paged),
+                ms(documented),
+                self.doc.inserts_ms,
+                self.page.nodes.len(),
+                change.records.len()
+            );
+        }
         Ok(())
     }
 

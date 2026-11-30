@@ -1651,16 +1651,20 @@ impl Scripts {
                     eprintln!("scripts: the page's changes could not be shown in place ({e}): compiled again");
                     return false;
                 }
+                let synced = Instant::now();
                 self.sync_view_rebase(view);
+                if crate::trace::live() {
+                    eprintln!("trace: live: element places synced in {:.2} ms", synced.elapsed().as_secs_f64() * 1000.0);
+                }
                 self.structures_in_place += 1;
                 if crate::trace::enabled() {
-                    let added = change.was.iter().filter(|w| w.is_none()).count();
+                    let added = change.added();
                     eprintln!(
                         "trace: {} in place in {:.1} ms (compiled {:.1}): {} nodes, {} new, {} sent again ({:.1} MB)",
                         batch_kinds(list),
                         started.elapsed().as_secs_f64() * 1000.0,
                         compiled,
-                        change.was.len(),
+                        change.count,
                         added,
                         change.records.len() - added,
                         crate::trace::private_mb()
@@ -1682,8 +1686,35 @@ impl Scripts {
             ref mut node_element,
             ..
         } = *data;
-        element_node.clear();
-        element_node.extend(places.iter().filter_map(|&(e, n)| live.js_id(e).map(|id| (id, n))));
+        let whole = |element_node: &mut HashMap<i32, usize>| {
+            let all = view.page.live().map(|l| l.element_places()).unwrap_or_default();
+            element_node.clear();
+            element_node.extend(all.iter().filter_map(|&(e, n)| live.js_id(e).map(|id| (id, n))));
+        };
+        match places {
+            // The elements kept follow their nodes; those whose nodes are new are added (an element whose node moved
+            // among them, its old one taken out).
+            crate::view::ElementPlaces::Spliced { splices, added } => {
+                element_node.retain(|_, n| match crate::live::TreeChange::place_in(&splices, *n) {
+                    Some(m) => {
+                        *n = m;
+                        true
+                    }
+                    None => false,
+                });
+                element_node.extend(added.iter().filter_map(|&(e, n)| live.js_id(e).map(|id| (id, n))));
+                if verify_element_places() {
+                    let mut followed: Vec<(i32, usize)> = element_node.iter().map(|(&e, &n)| (e, n)).collect();
+                    whole(element_node);
+                    let mut walked: Vec<(i32, usize)> = element_node.iter().map(|(&e, &n)| (e, n)).collect();
+                    (followed.sort_unstable(), walked.sort_unstable());
+                    if followed != walked {
+                        eprintln!("verify: the scripts' elements followed from a change's splices differ from their places walked whole: the walked ones taken");
+                    }
+                }
+            }
+            crate::view::ElementPlaces::Whole => whole(element_node),
+        }
         node_element.clear();
         node_element.extend(element_node.iter().map(|(&e, &n)| (n, e)));
         drop(data);
@@ -1949,4 +1980,11 @@ fn bytecode_of_file(root: &str, file: &str) -> Option<(String, String)> {
 /// before it hands the answer over.
 pub fn take_bytecode_files() -> Vec<String> {
     HOST.with(|h| h.borrow().as_ref().map(|(data, _, _)| std::mem::take(&mut data.borrow_mut().bytecode_files))).unwrap_or_default()
+}
+
+/// Whether `LF_VERIFY_SPLICE` is set: the scripts' elements followed from a change's splices checked against their
+/// places walked whole (`Scripts::sync_view_rebase`; the walked ones taken).
+fn verify_element_places() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LF_VERIFY_SPLICE").is_some())
 }

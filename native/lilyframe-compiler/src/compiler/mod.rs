@@ -349,6 +349,12 @@ pub struct Compilation {
     pub(crate) restructures: bool,
     /// How many changes added or took out boxes.
     pub(crate) restructured: u32,
+    /// The kept nodes whose child list a change made another since the host last took them (`take_reparented`): a
+    /// node reconciled with other children (`structure::reconcile`) or rearranged by a restyle (`states::rearrange`). The
+    /// host's places follow the tree from these alone (`LiveStates::retree`), rather than walking all of it. Some may
+    /// be listed more than once, or have the children they had; none whose list changed is left out. Meaningless once
+    /// the tree is compacted (its ids are others then): the host walks it whole.
+    pub(crate) reparented: Vec<NodeId>,
     /// The counters where the page's build met each element (true: its ::after), once it uses counters (the C#
     /// countersAt): a change builds an element again from its own.
     pub(crate) counters_at: HashMap<(ElementId, bool), Rc<pseudo::CountersNoted>>,
@@ -493,6 +499,7 @@ impl Compilation {
             withdrawn: 0,
             restructures: false,
             restructured: 0,
+            reparented: Vec::new(),
             counters_at: HashMap::new(),
             last_note: Rc::new(pseudo::CountersNoted::empty()),
             last_counters: Vec::new(),

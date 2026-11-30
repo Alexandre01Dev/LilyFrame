@@ -397,11 +397,11 @@ impl Video {
 
 /// The view's videos after its tree changed (`View::rebase`): each kept at its node's new place, those whose node went
 /// returned apart, for their textures to be given back at the next frame (M2).
-pub(crate) fn rebase_videos(videos: std::collections::HashMap<usize, Video>, new_place: &std::collections::HashMap<usize, usize>) -> (std::collections::HashMap<usize, Video>, Vec<Video>) {
+pub(crate) fn rebase_videos(videos: std::collections::HashMap<usize, Video>, new_place: &dyn Fn(usize) -> Option<usize>) -> (std::collections::HashMap<usize, Video>, Vec<Video>) {
     let (mut kept, mut gone) = (std::collections::HashMap::new(), Vec::new());
     for (old, v) in videos {
-        match new_place.get(&old) {
-            Some(&place) => {
+        match new_place(old) {
+            Some(place) => {
                 kept.insert(place, v);
             }
             None => gone.push(v),
@@ -958,7 +958,7 @@ mod gate_tests {
             videos.insert(n, Video::new(None, address, None));
         }
         let new_place = std::collections::HashMap::from([(3, 4), (9, 2)]);
-        let (kept, gone) = rebase_videos(videos, &new_place);
+        let (kept, gone) = rebase_videos(videos, &|o| new_place.get(&o).copied());
         let mut kept: Vec<(usize, String)> = kept.into_iter().map(|(n, v)| (n, v.address)).collect();
         kept.sort();
         assert_eq!(kept, [(2, "c".to_string()), (4, "a".to_string())]);

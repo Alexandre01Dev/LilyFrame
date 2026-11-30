@@ -555,6 +555,7 @@ impl Compilation {
             self.tree[c].parent = Some(old);
         }
         self.tree[old].children = children;
+        self.reparented.push(old);
         true
     }
 
