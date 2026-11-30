@@ -322,16 +322,18 @@ function fitOf(points) {
   }
   const slope = sxx ? sxy / sxx : 0;
   const r2 = sxx && syy ? (sxy * sxy) / (sxx * syy) : syy ? 0 : 1;
-  return { ...base, slope, r2, trend: trendOf(slope * (xs[xs.length - 1] - xs[0]), my, r2, points.length) };
+  return { ...base, slope, r2, trend: trendOf(slope * (xs[xs.length - 1] - xs[0]), my, r2, points.length, base.max - base.min) };
 }
 
 /**
- * A fitted change said: flat under 1 MB or 1% of the mean, whichever is more; noisy when a line explains it badly (r²
- * under 0.5, from 4 samples); else growing or shrinking.
+ * How a value went, said from its fitted change (the line's, start to end), its mean, r², samples and range: noisy when
+ * it moved (5% of its mean, 1 MB at least, from its least to its most) but a line explains it badly (r² under 0.5, from
+ * 4 samples); else flat when the fitted change is under 1 MB or 1% of the mean, whichever is more; else growing or
+ * shrinking.
  */
-function trendOf(fitted, average, r2, n) {
+function trendOf(fitted, average, r2, n, range = 0) {
+  if (n >= 4 && r2 < 0.5 && range >= Math.max(1, Math.abs(average) * 0.05)) return 'noisy';
   if (Math.abs(fitted) < Math.max(1, Math.abs(average) * 0.01)) return 'flat';
-  if (n >= 4 && r2 < 0.5) return 'noisy';
   return fitted > 0 ? 'growing' : 'shrinking';
 }
 
