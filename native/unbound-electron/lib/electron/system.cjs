@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
 const { spawn, spawnSync } = require('node:child_process');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 
@@ -546,6 +547,45 @@ async function netFetch(input, init) {
   return fetch(input, init);
 }
 
+/**
+ * Electron's IncomingMessage, a request's response: a Readable stream of its body (setEncoding, pipe, pause, async
+ * iteration…), read from the fetch's as it is read, with its status and headers. Header names are lowercase, set-cookie
+ * an array, the rest joined as fetch joins them; rawHeaders as Node gives them, names and values in one list.
+ */
+class IncomingMessage extends Readable {
+  constructor(r) {
+    super();
+    this.statusCode = r.status;
+    this.statusMessage = r.statusText;
+    this.headers = {};
+    r.headers.forEach((v, k) => {
+      this.headers[k] = v;
+    });
+    const cookies = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
+    if (cookies.length) this.headers['set-cookie'] = cookies;
+    else delete this.headers['set-cookie'];
+    this.rawHeaders = Object.entries(this.headers).flatMap(([k, v]) => (Array.isArray(v) ? v.flatMap((one) => [k, one]) : [k, v]));
+    this.httpVersion = '1.1';
+    this.httpVersionMajor = 1;
+    this.httpVersionMinor = 1;
+    this._reader = r.body ? r.body.getReader() : null;
+  }
+  _read() {
+    if (!this._reader) {
+      this.push(null);
+      return;
+    }
+    this._reader.read().then(
+      ({ done, value }) => this.push(done ? null : Buffer.from(value)),
+      (e) => this.destroy(e),
+    );
+  }
+  _destroy(error, callback) {
+    if (this._reader) this._reader.cancel(error).catch(() => {});
+    callback(error);
+  }
+}
+
 class ClientRequest extends EventEmitter {
   constructor(options) {
     super();
@@ -585,27 +625,14 @@ class ClientRequest extends EventEmitter {
       redirect: this._options.redirect === 'manual' ? 'manual' : 'follow',
       signal: this._controller.signal,
     }).then(
-      async (r) => {
-        const response = new EventEmitter();
-        response.statusCode = r.status;
-        response.statusMessage = r.statusText;
-        response.headers = {};
-        r.headers.forEach((v, k) => {
-          response.headers[k] = v;
+      (r) => {
+        const response = new IncomingMessage(r);
+        this._response = response;
+        response.on('end', () => this._close());
+        response.on('error', (e) => {
+          if (!this._aborted) this.emit('error', e);
         });
-        response.rawHeaders = Object.entries(response.headers).flat();
-        response.httpVersion = '1.1';
-        response.httpVersionMajor = 1;
-        response.httpVersionMinor = 1;
         this.emit('response', response);
-        try {
-          if (r.body) for await (const chunk of r.body) response.emit('data', Buffer.from(chunk));
-          response.emit('end');
-          this.emit('close');
-        } catch (e) {
-          response.emit('error', e);
-          this.emit('error', e);
-        }
       },
       (e) => {
         if (!this._aborted) this.emit('error', e);
@@ -613,10 +640,24 @@ class ClientRequest extends EventEmitter {
     );
     if (typeof cb === 'function') cb();
   }
+  /** 'close', the last event of the request, once. */
+  _close() {
+    if (this._closed) return;
+    this._closed = true;
+    this.emit('close');
+  }
   abort() {
+    // (A request closed already is not aborted, as Electron's.)
+    if (this._aborted || this._closed) return;
     this._aborted = true;
     this._controller.abort();
+    // (A response under way is cut, as Electron's says: 'aborted'.)
+    if (this._response && !this._response.readableEnded) {
+      this._response.emit('aborted');
+      this._response.destroy();
+    }
     this.emit('abort');
+    this._close();
   }
   followRedirect() {}
   getUploadProgress() {
@@ -633,6 +674,7 @@ const net = {
   },
   resolveHost: (host) => require('./protocol.cjs').session.defaultSession.resolveHost(host),
   ClientRequest,
+  IncomingMessage,
 };
 
 // ---------------------------------------------------------------------------------------------------------------
