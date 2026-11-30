@@ -133,8 +133,27 @@
     nav.classList.add('has-ink');
   }
   function placeInks() {
+    fitViews();
     placeInk($('#views'));
     placeInk($('#tabs'));
+    for (const nav of $$('.view.on .tabstrip')) placeInk(nav);
+  }
+
+  // When the bar has no room for every panel's name, the panels not shown keep only their icon (their name in the
+  // tooltip), as DevTools folds its panels into ». Measured with the names first: the bar may have grown since.
+  function fitViews() {
+    const bar = $('.bar');
+    const nav = $('#views');
+    if (!bar || !nav) return;
+    // Measured by the bar's last piece, past its right edge or not (what overflows a flex row is not in scrollWidth
+    // everywhere).
+    const over = () => {
+      const last = bar.lastElementChild;
+      return !!last && last.getBoundingClientRect().right > bar.getBoundingClientRect().right + 1;
+    };
+    nav.classList.remove('compact', 'tight');
+    if (over()) nav.classList.add('compact');
+    if (over()) nav.classList.add('tight');
   }
 
   // The tree.
@@ -529,6 +548,7 @@
 
   function showView(view) {
     if (!views().includes(view)) return;
+    const previous = state.view;
     state.view = view;
     for (const b of $$('#views button')) b.classList.toggle('on', b.dataset.view === view);
     for (const v of $$('.view')) v.classList.toggle('on', v.id === view);
@@ -536,6 +556,7 @@
     remember('view', view);
     if (view === 'console') { $('#console-input').focus(); readConsole(); }
     if (view === 'elements') tree.focus();
+    if (previous !== view) emit('view', { view, previous });
   }
 
   // Changes.
@@ -666,6 +687,7 @@
   async function readStats() {
     let s;
     try { s = await rpc('stats'); } catch (e) { return; }
+    emit('stats', s);
     $('#s-frame').innerHTML = `<b>${num(s.frameMs)}</b> ms${s.fps ? ` · <b>${Math.round(s.fps)}</b> fps` : ''}`;
     $('#s-nodes').innerHTML = `<b>${group(s.domNodes || s.pageNodes)}</b> nodes`;
     $('#s-items').innerHTML = `<b>${group(s.items)}</b> draws`;
@@ -1091,6 +1113,16 @@
 
   window.addEventListener('resize', placeInks);
 
+  // The panels in files of their own (network.js, application.js, sources.js, performance.js) are built on this: the
+  // transport, the helpers, the state, and the panel shown. Not for plugins (their API is `inspector`, below): it may
+  // change with the UI.
+  Object.defineProperty(globalThis, '__inspector', {
+    value: Object.freeze({
+      rpc, on, emit, has, $, $$, esc, num, group, toast, fail, state, prefs, remember, showView, placeInk, placeInks,
+      get view() { return state.view; },
+    }),
+  });
+
   // Plugins: `inspector.addPanel({ id, title, render(element, api) })` (docs/inspector.md, "Plugins and agents").
 
   const api = {
@@ -1140,7 +1172,13 @@
     }
     document.title = 'Inspector — ' + (hello.title || hello.url || hello.host);
     $('#page-kind').textContent = hello.kind === 'core' ? 'bundle · read-only' : has('edit') ? '' : 'read-only';
-    if (!has('console')) $('#views button[data-view="console"]').style.display = 'none';
+    // Each panel as the page allows: no console or storage without scripts, no sources without a site.
+    const needs = { console: 'console', sources: 'sources', network: 'network', performance: 'performance', application: 'storage' };
+    for (const [view, feature] of Object.entries(needs)) {
+      const b = $(`#views button[data-view="${view}"]`);
+      if (b) b.style.display = has(feature) ? '' : 'none';
+    }
+    emit('hello', hello);
     if (has('device')) $('#device-mode').style.display = '';
     showDevice(hello.device);
     dockIcon();

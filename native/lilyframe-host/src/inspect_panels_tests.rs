@@ -260,20 +260,48 @@ fn the_sources_are_the_sites_files_and_its_inline_scripts() {
     assert!(p.error(r#"{"op":"sources.read","node":"e0"}"#).contains("not an inline script"));
 }
 
-/// The page-world helpers (panels.js) under Node, with a page's APIs made up around them: what fetch, XMLHttpRequest
-/// and WebSocket asked and answered is recorded, a body read back, the storage listed and changed
-/// (inspector/page-world/panels.test.js). Skipped where Node is missing.
+/// A site given by a roundabout path (through `..`, and on macOS through /var for /private/var) still holds its page:
+/// the Sources panel opens it (it did not, the paths compared as written).
 #[test]
-fn the_page_world_helpers_record_requests_and_change_storage_under_node() {
-    let test = concat!(env!("CARGO_MANIFEST_DIR"), "/inspector/page-world/panels.test.js");
-    let out = match std::process::Command::new("node").arg(test).output() {
+fn the_page_is_found_in_a_site_given_by_a_roundabout_path() {
+    let dir = site("roundabout");
+    let name = dir.file_name().unwrap().to_owned();
+    let roundabout = dir.join("..").join(&name);
+    let opened = crate::open_site(&roundabout.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    let mut p = Page { dir: dir.clone(), opened, inspector: Inspector::new() };
+    let list = p.result(r#"{"op":"sources.list"}"#);
+    assert_eq!(field(&list, "page"), "index.html");
+    assert_eq!(field(&list, "directory"), "");
+    assert_eq!(field(&list, "root"), name.to_string_lossy());
+}
+
+/// Runs one of the inspector's Node tests (a file under `inspector/`), which prints `marker` when everything held.
+/// Skipped where Node is missing.
+fn node_test(file: &str, marker: &str) {
+    let test = format!("{}/inspector/{file}", env!("CARGO_MANIFEST_DIR"));
+    let out = match std::process::Command::new("node").arg(&test).output() {
         Ok(out) => out,
         Err(_) => {
-            eprintln!("node is not installed: the page-world helpers' test is skipped");
+            eprintln!("node is not installed: {file} is skipped");
             return;
         }
     };
     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("panels.js: all passed"), "{text}");
+    assert!(text.contains(marker), "{text}");
+}
+
+/// The page-world helpers (panels.js) under Node, with a page's APIs made up around them: what fetch, XMLHttpRequest
+/// and WebSocket asked and answered is recorded, a body read back, the storage listed and changed, a store's entries
+/// read with their trees (inspector/page-world/panels.test.js).
+#[test]
+fn the_page_world_helpers_record_requests_and_change_storage_under_node() {
+    node_test("page-world/panels.test.js", "panels.js: all passed");
+}
+
+/// What the panels share (panels-kit.js) under Node: sizes, times, languages, and code coloured with nothing of its
+/// text lost, a page's <style> and <script> in their own language (inspector/panels-kit.test.js).
+#[test]
+fn the_panels_kit_writes_sizes_and_colours_code_under_node() {
+    node_test("panels-kit.test.js", "panels-kit.js: all passed");
 }

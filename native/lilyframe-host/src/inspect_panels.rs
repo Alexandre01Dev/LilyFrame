@@ -429,7 +429,6 @@ pub fn file_json(full: &str, max: u64) -> Result<Json, String> {
     Ok(obj(fields))
 }
 
-/// An inline script's or style's text: its text children, joined.
 /// A file's address as the browser writes it: `file_href`, with what an address cannot hold as such (a space, `%`, `#`,
 /// `?`, quotes, angle brackets, bytes above ASCII) escaped. `files::path_of` reads it back.
 fn file_url(file: &str) -> String {
@@ -685,9 +684,13 @@ impl Inspector {
             return Ok(obj(vec![("root", Json::Null), ("files", Json::Array(Vec::new())), ("inline", Json::Array(inline))]));
         };
         let (files, cut) = site_files(Path::new(&root));
-        let page = crate::files::path_of(&t.info.url);
-        let page = page.strip_prefix(&root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
-        let directory = Path::new(&directory).strip_prefix(&root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+        // Compared as the file system names them: the site may have been given by a roundabout path (`../site`, a
+        // link such as macOS's /var for /private/var) and the page's address by its real one.
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let site = real(Path::new(&root));
+        let relative = |p: &Path| real(p).strip_prefix(&site).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+        let page = relative(&crate::files::path_of(&t.info.url));
+        let directory = relative(Path::new(&directory));
         Ok(obj(vec![
             ("root", s(Path::new(&root).file_name().map_or_else(|| root.clone(), |n| n.to_string_lossy().into_owned()))),
             ("page", page.map_or(Json::Null, s)),

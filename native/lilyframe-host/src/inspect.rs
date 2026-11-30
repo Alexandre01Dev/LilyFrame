@@ -1653,6 +1653,7 @@ impl Inspector {
             ("clips", n(clips as f64)),
             ("matrices", n(matrices as f64)),
             ("changes", n(self.changes.len() as f64)),
+            ("requests", n(self.net.len() as f64)),
         ])
     }
 
@@ -2126,6 +2127,12 @@ pub const UI_FILES: &[(&str, &str)] = &[
     ("device.html", include_str!("../inspector/device.html")),
     ("device.css", include_str!("../inspector/device.css")),
     ("device.js", include_str!("../inspector/device.js")),
+    ("panels.css", include_str!("../inspector/panels.css")),
+    ("panels-kit.js", include_str!("../inspector/panels-kit.js")),
+    ("network.js", include_str!("../inspector/network.js")),
+    ("application.js", include_str!("../inspector/application.js")),
+    ("sources.js", include_str!("../inspector/sources.js")),
+    ("performance.js", include_str!("../inspector/performance.js")),
 ];
 
 /// The panels that come with the UI (`inspector/plugins/`).

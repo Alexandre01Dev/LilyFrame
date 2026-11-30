@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>Inspector demo</title>
+<link rel="stylesheet" href="pond.css">
+<link rel="icon" href="img/lily.svg">
 <style>
 :root { --accent: #3d7bfd; --ink: #1d2330; --soft: #6b7385; --card: #ffffff; --page: #eef1f6; }
 body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--page); }
@@ -28,6 +30,7 @@ main { padding: 22px; }
 </head>
 <body>
 <header>
+  <img class="logo" src="img/lily.svg" alt="">
   <h1>Pond analytics</h1>
   <span class="grow"></span>
   <button class="button">Export</button>
@@ -45,13 +48,6 @@ main { padding: 22px; }
     <div class="row"><span class="dot"></span>Dragonfly count updated<span class="when">1 h ago</span></div>
   </section>
 </main>
-<script>
-let visitors = 12480;
-document.getElementById('refresh').addEventListener('click', () => {
-  visitors += Math.round(Math.random() * 40);
-  document.getElementById('visitors').textContent = visitors.toLocaleString('en-US');
-  console.log('refreshed: ' + visitors);
-});
-</script>
+<script src="app.js"></script>
 </body>
 </html>

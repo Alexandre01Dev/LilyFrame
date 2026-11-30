@@ -426,6 +426,29 @@
   }
   const short = (text) => (text.length > 2000 ? text.slice(0, 2000) + '…' : text);
 
+  // A record's value as JSON can carry it, for the panel's tree: what JSON has no word for becomes its preview's text.
+  // Bounded (six levels, a hundred keys or items each); none when it would still be too long to send.
+  function lilyInspectPlain(v, depth = 0) {
+    if (v === null || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') return v;
+    if (typeof v !== 'object' || v instanceof Date || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || (G.Blob && v instanceof G.Blob)) return lilyInspectPreview(v);
+    if (depth > 5) return Array.isArray(v) ? '[…]' : '{…}';
+    if (Array.isArray(v)) return v.slice(0, 100).map((x) => lilyInspectPlain(x, depth + 1));
+    if (v instanceof Map) return Object.fromEntries([...v].slice(0, 100).map(([k, x]) => [lilyInspectPreview(k), lilyInspectPlain(x, depth + 1)]));
+    if (v instanceof Set) return [...v].slice(0, 100).map((x) => lilyInspectPlain(x, depth + 1));
+    const out = {};
+    for (const k of Object.keys(v).slice(0, 100)) out[k] = lilyInspectPlain(v[k], depth + 1);
+    return out;
+  }
+  function lilyInspectTree(v) {
+    if (v === null || typeof v !== 'object') return undefined;
+    try {
+      const plain = lilyInspectPlain(v);
+      return JSON.stringify(plain).length <= 20000 ? plain : undefined;
+    } catch (e) {
+      return undefined;
+    }
+  }
+
   // A key of IndexedDB as JSON and back, to delete the record it names.
   function lilyInspectEncodeKey(k) {
     if (typeof k === 'number') return { n: k };
@@ -510,7 +533,7 @@
           const c = cursor.result;
           if (!c) { resolve(out); return; }
           if (!skipped) { skipped = true; c.advance(offset); return; }
-          out.push({ key: short(lilyInspectPreview(c.key)), primaryKey: lilyInspectEncodeKey(c.primaryKey), value: short(lilyInspectPreview(c.value)) });
+          out.push({ key: short(lilyInspectPreview(c.key)), primaryKey: lilyInspectEncodeKey(c.primaryKey), value: short(lilyInspectPreview(c.value)), tree: lilyInspectTree(c.value) });
           if (out.length >= limit) resolve(out);
           else c.continue();
         };

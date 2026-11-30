@@ -214,6 +214,51 @@ function random(seed) {
   assert.ok(result.done && result.error.includes('no IndexedDB'), JSON.stringify(result));
   assert.ok(!app({ op: 'idbResult', ticket }).ok, 'a ticket is answered once done');
 
+  // IndexedDB, made up just enough for a store's entries: each comes as its preview's text and, when it is an object
+  // JSON can carry, as the tree the panel opens (a date as its text, a set as a list, six levels at most, none when
+  // too long to send).
+  const records = [
+    [1, { id: 1, when: new Date(Date.UTC(2026, 10, 30)), tags: new Set(['green']), deep: { a: { b: { c: { d: { e: { f: 1 } } } } } } }],
+    [2, 'a plain string'],
+    [3, { id: 3, big: 'x'.repeat(30000) }],
+  ];
+  const later = (r, result) => { setTimeout(() => { r.result = result; r.onsuccess(); }); return r; };
+  const store = {
+    keyPath: 'id',
+    count: () => later({}, records.length),
+    openCursor() {
+      const r = {};
+      let i = 0;
+      const cursor = {
+        get key() { return records[i][0]; },
+        get primaryKey() { return records[i][0]; },
+        get value() { return records[i][1]; },
+        continue() { i++; later(r, i < records.length ? cursor : null); },
+        advance(n) { i += n; later(r, i < records.length ? cursor : null); },
+      };
+      return later(r, cursor);
+    },
+  };
+  globalThis.indexedDB = {
+    open: () => later({}, { objectStoreNames: ['frogs'], transaction: () => ({ objectStore: () => store }), close() {} }),
+  };
+  const entriesTicket = app({ op: 'idb', action: 'entries', db: 'pond', store: 'frogs', offset: 0, limit: 50 }).ticket;
+  let entries;
+  for (let i = 0; i < 100 && !(entries = app({ op: 'idbResult', ticket: entriesTicket })).done; i++) await tick();
+  assert.ok(entries.done && !entries.error, JSON.stringify(entries));
+  const rows = entries.value.rows;
+  assert.deepStrictEqual([entries.value.total, entries.value.keyPath, rows.length], [3, 'id', 3]);
+  assert.deepStrictEqual(rows[0].primaryKey, { n: 1 });
+  assert.strictEqual(rows[0].tree.when, '2026-11-30T00:00:00.000Z');
+  assert.deepStrictEqual(rows[0].tree.tags, ['green']);
+  assert.strictEqual(rows[0].tree.deep.a.b.c.d.e, '{…}');
+  assert.ok(rows[0].value.startsWith('{id: 1, when: 2026-11-30T00:00:00.000Z'), rows[0].value);
+  assert.strictEqual(rows[1].tree, undefined);
+  assert.strictEqual(rows[1].value, '"a plain string"');
+  assert.strictEqual(rows[2].tree, undefined, 'a value too long to send has no tree');
+  assert.ok(rows[2].value.length <= 2001 && rows[2].value.startsWith('{id: 3, big: "xxx'), rows[2].value.slice(0, 40));
+  delete globalThis.indexedDB;
+
   // What is not understood is said, never thrown.
   assert.ok(!net({ op: 'nope' }).ok);
   assert.ok(!app({ op: 'list', kind: 'disk' }).ok);
