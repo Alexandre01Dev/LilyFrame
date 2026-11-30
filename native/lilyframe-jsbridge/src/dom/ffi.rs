@@ -581,16 +581,79 @@ pub unsafe extern "C" fn lfdom_version(w: *mut DomWorld) -> f64 {
     world!(w).dom.version as f64
 }
 
-/// Script reached `id` (a wrapper was made for it): it is never freed (`Dom::reclaim`).
+/// Script reached `id` (a wrapper was made for it): its subtree is kept whole while the wrapper lives (`Dom::hold`).
+/// The root of its WEAK subtree when it is in one (the wrapper is to be held weakly with the others), 0 otherwise.
 ///
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_hold(w: *mut DomWorld, id: u32) {
+pub unsafe extern "C" fn lfdom_hold(w: *mut DomWorld, id: u32) -> u32 {
+    let w = world!(w);
+    if valid(w, id) { w.dom.hold(id) } else { NONE }
+}
+
+/// `id`'s wrapper was collected: nothing holds the node any more (`Dom::unhold`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_unhold(w: *mut DomWorld, id: u32) {
     let w = world!(w);
     if valid(w, id) {
-        w.dom.hold(id);
+        w.dom.unhold(id);
     }
+}
+
+/// `id`'s subtree made strong again when it is WEAK (`Dom::promote`): its root, 0 when it was not WEAK. The roots made
+/// strong are also in the next `lfdom_promoted`.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_promote(w: *mut DomWorld, id: u32) -> u32 {
+    let w = world!(w);
+    if valid(w, id) { w.dom.promote(id) } else { NONE }
+}
+
+/// The roots of the WEAK subtrees made strong again since the last call (a change of their tree, `lfdom_promote`):
+/// their wrappers are to be held strongly.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_promoted(w: *mut DomWorld, length: *mut usize) -> *const u32 {
+    let w = world!(w);
+    let roots = w.dom.take_promoted();
+    out_ids(w, roots, length)
+}
+
+/// What the last `lfdom_reclaim` found of the subtrees kept by their held nodes (`Dom::held_report`), taken.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_held(w: *mut DomWorld, length: *mut usize) -> *const u32 {
+    let w = world!(w);
+    let report = std::mem::take(&mut w.dom.held_report);
+    out_ids(w, report, length)
+}
+
+/// The script side holds the wrappers of subtrees out of every document weakly from now on (`Dom::weak_wrappers`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_weak_wrappers(w: *mut DomWorld, on: u32) {
+    world!(w).dom.weak_wrappers = on != 0;
+}
+
+/// 1 when the script side should ask its engine for a collection now (`Dom::take_collect_advice`), 0 otherwise.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_collect_advised(w: *mut DomWorld) -> u32 {
+    world!(w).dom.take_collect_advice() as u32
 }
 
 /// A node the script side keeps by raw id for now (a range's boundary, the hovered element): the next `lfdom_reclaim`

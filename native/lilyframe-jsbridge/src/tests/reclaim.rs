@@ -153,3 +153,318 @@ fn a_node_kept_by_raw_id_keeps_its_subtree_one_pass_and_the_next_frees_it() {
     assert_eq!(dom(&w).node(row).flags, dom::FREE, "freed the next");
     assert_eq!(dom(&w).node(bold).flags, dom::FREE);
 }
+
+// ---- Wrappers held weakly (01-core.js): a subtree out of every document is freed once script holds none of its
+// wrappers, and kept whole, with what its wrappers carry, while it holds one. ----
+
+/// A full collection, as the host's trim asks for when the world is idle, and the jobs it queued run (the registry's
+/// callbacks, which name the wrappers collected).
+fn collect(w: &World) {
+    unsafe {
+        lfjs_trim(w.js);
+        lfjs_run_jobs(w.js);
+    }
+}
+
+/// `n` times: a collection, then the host's end-of-call pass (which unholds what was collected and frees, or weakens
+/// what is out of every document).
+fn passes(w: &World, n: usize) {
+    for _ in 0..n {
+        collect(w);
+        w.call("__lily_mutations", "");
+    }
+}
+
+/// Whether this engine holds wrappers weakly (WeakRef and FinalizationRegistry): without them, a wrapper made is kept
+/// for the world's life, as before, and these tests have nothing to see.
+fn holds_weakly(w: &World) -> bool {
+    let on = w.eval("typeof WeakRef + typeof FinalizationRegistry") == "functionfunction";
+    if !on {
+        eprintln!("this engine has no WeakRef or FinalizationRegistry: wrappers stay strong");
+    }
+    on
+}
+
+/// The live element of this `id` attribute, wherever it is (in a document or out of every one).
+fn by_id(w: &World, id: &str) -> Id {
+    let d = dom(w);
+    (1..d.nodes.len() as Id)
+        .find(|&n| d.node(n).flags & dom::FREE == 0 && d.kind(n) == dom::ELEMENT && d.get_attr(n, "id") == Some(id))
+        .unwrap_or_else(|| panic!("no element #{id}"))
+}
+
+fn subtree(w: &World, root: Id) -> Vec<Id> {
+    std::iter::once(root).chain(under(w, root)).collect()
+}
+
+fn all_free(w: &World, ids: &[Id]) -> bool {
+    ids.iter().all(|&id| dom(w).node(id).flags == dom::FREE)
+}
+
+fn none_free(w: &World, ids: &[Id]) -> bool {
+    ids.iter().all(|&id| dom(w).node(id).flags & dom::FREE == 0)
+}
+
+#[test]
+fn a_detached_subtree_script_let_go_of_is_freed_once_its_wrappers_are_collected() {
+    let w = loaded();
+    if !holds_weakly(&w) {
+        return;
+    }
+    w.eval("list = document.getElementById('list'); list.innerHTML = '<li id=a>one <b id=b>two</b></li>'");
+    w.call("__lily_mutations", "");
+    let row = subtree(&w, by_id(&w, "a"));
+    // Script holds the bold element and takes the row out: the row is kept whole, its wrappers held weakly.
+    w.eval("kept = list.querySelector('b'); list.firstChild.remove()");
+    w.call("__lily_mutations", "");
+    assert!(none_free(&w, &row));
+    assert!(row.iter().all(|&id| dom(&w).node(id).flags & dom::WEAK != 0));
+    passes(&w, 3);
+    assert!(none_free(&w, &row));
+    assert_eq!(w.eval("kept.parentNode.id + '|' + kept.textContent"), "a|two");
+    // Let go of: the pass after a collection frees it whole.
+    w.eval("kept = null");
+    passes(&w, 1);
+    assert!(all_free(&w, &row), "{:?}", row.iter().map(|&id| dom(&w).node(id).flags).collect::<Vec<_>>());
+    // Some seconds later, its ids are given to new nodes.
+    end_quarantine(&w);
+    w.eval("for (let i = 0; i < 8; i++) list.append(document.createElement('i'))");
+    let list = list(&w);
+    let d = dom(&w);
+    assert!(d.children(list).any(|id| row.contains(&id)), "no new node got a freed id");
+    assert_eq!(w.eval("list.children.length + list.firstChild.localName"), "8i");
+}
+
+#[test]
+fn expandos_and_listeners_of_a_detached_subtree_survive_collections_and_its_return() {
+    let w = loaded();
+    if !holds_weakly(&w) {
+        return;
+    }
+    w.eval(
+        "list = document.getElementById('list'); list.innerHTML = '<li id=a>one <b id=b>two</b><i id=c>three</i></li>';
+         (() => {
+           const b = list.querySelector('b');
+           b.mark = 'bold';
+           b.addEventListener('click', () => { window.clicked = (window.clicked || 0) + 1; });
+           list.querySelector('i').mark = 'italic';
+         })();
+         row = list.firstChild; row.mark = 'row'; row.remove();",
+    );
+    let nodes = subtree(&w, by_id(&w, "a"));
+    // Script holds the row only: the wrappers of its other nodes go nowhere, nor what they carry.
+    passes(&w, 4);
+    assert!(none_free(&w, &nodes));
+    assert_eq!(w.eval("row.querySelector('b').mark + row.querySelector('i').mark + row.mark"), "bolditalicrow");
+    assert_eq!(w.eval("row.querySelector('b').click(); String(window.clicked)"), "1");
+    // Put back in the page, let go of: its wrappers are strong again, and keep what they carry.
+    w.eval("list.append(row); row = null");
+    passes(&w, 3);
+    assert!(none_free(&w, &nodes));
+    assert_eq!(w.eval("document.getElementById('b').mark + document.getElementById('c').mark"), "bolditalic");
+    assert_eq!(w.eval("document.getElementById('b').click(); String(window.clicked)"), "2");
+}
+
+#[test]
+fn a_detached_subtree_is_kept_whole_while_script_holds_any_of_its_wrappers() {
+    let w = loaded();
+    if !holds_weakly(&w) {
+        return;
+    }
+    w.eval(
+        "list = document.getElementById('list');
+         list.innerHTML = '<li id=a><p id=p>one <b id=b>two <i id=i>three</i></b></p><p id=q>four</p></li>';
+         (() => { const top = list.firstChild; top.mark = 'top'; leaf = document.getElementById('i'); top.remove(); })();",
+    );
+    let nodes = subtree(&w, by_id(&w, "a"));
+    for round in 0..4 {
+        passes(&w, 1);
+        assert!(none_free(&w, &nodes), "round {round}");
+    }
+    // From the leaf, every other node, with its wrapper's expando.
+    assert_eq!(w.eval("leaf.closest('li').querySelector('#q').textContent + '|' + leaf.closest('li').mark"), "four|top");
+    // Wrappers made since (the paragraph's) join the others; all go once script holds none.
+    passes(&w, 2);
+    assert!(none_free(&w, &nodes));
+    w.eval("leaf = null");
+    passes(&w, 1);
+    assert!(all_free(&w, &nodes));
+}
+
+#[test]
+fn a_change_to_a_detached_subtree_held_weakly_is_seen_by_its_wrappers_and_observers() {
+    let w = loaded();
+    if !holds_weakly(&w) {
+        return;
+    }
+    w.eval(
+        "list = document.getElementById('list'); list.innerHTML = '<li id=a>one <b id=b>two</b></li>';
+         log = []; mo = new MutationObserver((rs) => { for (const r of rs) log.push(r.type + ':' + r.addedNodes.length + ':' + r.target.localName); });
+         row = list.firstChild; row.remove(); mo.observe(row, { childList: true, subtree: true });",
+    );
+    let nodes = subtree(&w, by_id(&w, "a"));
+    passes(&w, 2);
+    // Changes to it while weak: strong again first, observed, the new nodes in it with the others.
+    w.eval("row.querySelector('b').append(document.createElement('u')); row.firstChild.data = 'ONE '; row.querySelector('b').textContent += '!'");
+    passes(&w, 3);
+    assert_eq!(w.eval("log.join()"), "childList:1:b,childList:1:b");
+    assert_eq!(w.eval("row.textContent + '|' + row.querySelectorAll('*').length"), "ONE two!|1");
+    w.eval("row.querySelector('b').innerHTML = '<s id=s>new</s>'");
+    passes(&w, 2);
+    assert_eq!(w.eval("document.getElementById('s') === null && row.querySelector('#s').textContent"), "new");
+    let s = by_id(&w, "s");
+    // Let go of: freed, the observer's registration forgotten.
+    w.eval("row = null");
+    passes(&w, 2);
+    assert!(all_free(&w, &nodes[..1]) && all_free(&w, &[s]));
+    assert_eq!(w.eval("mo.takeRecords().length + '|' + log.length"), "0|3");
+}
+
+#[test]
+fn nodes_made_and_never_put_in_a_document_are_freed_once_collected() {
+    let w = loaded();
+    if !holds_weakly(&w) {
+        return;
+    }
+    passes(&w, 2);
+    let before = dom(&w).live_nodes();
+    w.eval(
+        "for (let i = 0; i < 50; i++) { const d = document.createElement('div'); d.innerHTML = '<span>x</span><b>y</b>'; d.append('text'); d.mark = i; }
+         keptOne = document.createElement('p'); keptOne.append('still here');",
+    );
+    assert!(dom(&w).live_nodes() > before + 200);
+    passes(&w, 3);
+    // The kept paragraph and its text: nothing else stays.
+    assert_eq!(dom(&w).live_nodes(), before + 2);
+    assert_eq!(w.eval("keptOne.textContent"), "still here");
+}
+
+#[test]
+fn a_task_queued_for_a_detached_image_holds_it_until_it_fires() {
+    let w = loaded();
+    if !holds_weakly(&w) {
+        return;
+    }
+    passes(&w, 2);
+    let before = dom(&w).live_nodes();
+    w.eval(
+        "done = '';
+         (() => { const i = new Image(); i.onload = () => { done += 'load'; }; i.addEventListener('error', () => { done += 'error'; }); i.src = 'nowhere.png'; })();",
+    );
+    passes(&w, 3);
+    assert_eq!(dom(&w).live_nodes(), before + 1, "the image is kept until its task ran");
+    for t in 0..50 {
+        if !w.eval("done").is_empty() {
+            break;
+        }
+        w.call("__lily_pump", &(t * 10).to_string());
+    }
+    // (Whichever the host answers for the file: the image's listener ran.)
+    assert!(matches!(w.eval("done").as_str(), "load" | "error"), "{}", w.eval("done"));
+    passes(&w, 2);
+    assert_eq!(dom(&w).live_nodes(), before);
+}
+
+#[test]
+fn a_range_and_a_static_range_keep_the_detached_subtree_of_their_boundaries() {
+    let w = loaded();
+    if !holds_weakly(&w) {
+        return;
+    }
+    // (Set once the rows are out: a live range in a node taken out moves to where the node was.)
+    w.eval(
+        "list = document.getElementById('list'); list.innerHTML = '<li id=a>one <b id=b>two</b></li><li id=c>three <i>four</i></li>';
+         (() => {
+           const a = list.firstChild, i = list.querySelector('i');
+           list.replaceChildren();
+           r = document.createRange(); r.setStart(a.querySelector('b').firstChild, 1); r.setEnd(a, 2);
+           s = new StaticRange({ startContainer: i, startOffset: 0, endContainer: i, endOffset: 1 });
+         })();",
+    );
+    let first = subtree(&w, by_id(&w, "a"));
+    let second = subtree(&w, by_id(&w, "c"));
+    passes(&w, 4);
+    assert!(none_free(&w, &first) && none_free(&w, &second));
+    assert_eq!(w.eval("r.toString() + '|' + r.startContainer.parentNode.id"), "wo|b");
+    assert_eq!(w.eval("s.startContainer.textContent + '|' + s.startContainer.parentNode.id"), "four|c");
+    // A range set in a subtree held weakly: strong again at once, and kept while the range lives.
+    w.eval("r2 = new Range(); r2.selectNodeContents(s.startContainer.parentNode)");
+    passes(&w, 2);
+    assert_eq!(w.eval("r2.toString()"), "three four");
+    w.eval("r = null");
+    passes(&w, 3);
+    assert!(all_free(&w, &first));
+    assert!(none_free(&w, &second));
+    w.eval("s = null; r2 = null");
+    passes(&w, 3);
+    assert!(all_free(&w, &second));
+}
+
+#[test]
+fn an_observed_element_script_let_go_of_is_freed_and_its_id_not_taken_for_it() {
+    let mut w = loaded();
+    if !holds_weakly(&w) {
+        return;
+    }
+    passes(&w, 2);
+    let before = dom(&w).live_nodes();
+    w.eval(
+        "seen = []; ro = new ResizeObserver((es) => { for (const e of es) seen.push(e.target.localName); }); io = new IntersectionObserver(() => {});
+         (() => { const d = document.createElement('div'); d.id = 'gone'; ro.observe(d); io.observe(d); })();",
+    );
+    let gone = by_id(&w, "gone");
+    passes(&w, 3);
+    assert_eq!(dom(&w).live_nodes(), before, "an observer does not keep its target");
+    end_quarantine(&w);
+    // Its id given to a new element of the page, laid out: the observers forgot it, they do not take it for theirs.
+    w.eval("fresh = document.createElement('section'); document.body.append(fresh)");
+    assert!(dom(&w).is_html(gone, "section"), "the new element did not get the freed id: the test proves nothing");
+    let host = dom(&w).host_id_of(gone).expect("a host id");
+    let rect = |y: f64| Laid { rect: [0.0, y, 400.0, 50.0], around: None, scrolls: None, drawn: None };
+    w.host.laid_out.insert(Box::leak(host.to_string().into_boxed_str()), rect(0.0));
+    w.host.laid_out.insert("3", rect(50.0));
+    w.eval("ro.observe(document.body)");
+    w.call("__lily_pump", "20");
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("seen.join()"), "body");
+}
+
+/// The list page whose iframes run their scripts.
+fn framed() -> World {
+    let w = World::new();
+    w.call("__lily_load", &LIST.replace("\"viewport\"", "\"frameScripts\":true,\"viewport\""));
+    w.call("__lily_run", "");
+    w.call("__lily_mutations", "");
+    w
+}
+
+#[test]
+fn a_subtree_whose_wrappers_two_realms_hold_is_kept_until_both_let_go() {
+    let w = framed();
+    if !holds_weakly(&w) {
+        return;
+    }
+    // The iframe's script makes a tree out of every document and hands one node of it to its parent.
+    let r = settle(
+        &w,
+        "const f = document.createElement('iframe'); f.id = 'f';
+         f.srcdoc = '<script>kept = document.createElement(\"div\"); kept.id = \"fd\"; kept.mark = \"frame\"; kept.innerHTML = \"<b id=fb>x</b>\"; parent.fromFrame = kept.firstChild;</' + 'script>';
+         document.body.append(f);
+         await new Promise((r) => setTimeout(r, 30));
+         return typeof fromFrame;",
+    );
+    assert_eq!(r, "\"object\"");
+    let nodes = subtree(&w, by_id(&w, "fd"));
+    passes(&w, 3);
+    assert!(none_free(&w, &nodes));
+    assert_eq!(w.eval("fromFrame.parentNode.mark + '|' + (fromFrame.ownerDocument !== document)"), "frame|true");
+    // The iframe lets go: the parent's node keeps the tree, and the wrapper the iframe's realm made, with its expando.
+    w.eval("document.getElementById('f').contentWindow.kept = null");
+    passes(&w, 3);
+    assert!(none_free(&w, &nodes));
+    assert_eq!(w.eval("fromFrame.parentNode.mark"), "frame");
+    w.eval("fromFrame = null");
+    passes(&w, 2);
+    assert!(all_free(&w, &nodes));
+}
+

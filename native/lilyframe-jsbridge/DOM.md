@@ -44,8 +44,8 @@ The native core and the JavaScript surface below are written; the old `dom.js` i
   tree, logging what it changes for the script side's records, steps, sanitizer and scripts; declarative shadow roots
   (the HTML methods, the page, streams); img load and error events; the window's named properties without a Proxy.
 - Left: WPT's `/common/` (about 500 subtests, not downloaded); scoped custom element registries (Edge 158 has them);
-  XPath; Attr nodes as range boundaries; freeing the detached nodes script reached (wrappers are held strongly: a
-  subtree with a node script ever touched stays; the others are freed, see below); speed (createElement and appendChild cost
+  XPath; Attr nodes as range boundaries; freeing a document script made once it reached one of its nodes, and a
+  detached shadow host's subtree (see below); speed (createElement and appendChild cost
   tens of microseconds; tests written for a JIT run past their budget); what a rendering host does (computed style,
   CSS animations, network timing).
 - A world with the DOM: 397 KB of bytecode, 17 to 25 ms on a loaded machine (11.4 ms before Streams, measured on a quiet
@@ -91,13 +91,30 @@ costs nothing to start. The parts that are big, hot or memory-bound are Rust.
 
 A node's wrapper is created the first time script reaches the node (so expandos survive: React keeps its fiber on the
 node), in one table the world's realms share (an iframe's realm and its parent see the same wrapper; the node keeps the
-realm it was first given), under `Symbol.for('lily.node')`. Nodes script never touched have no wrapper at all. Today the
-table holds its wrappers strongly, so a node that got one is marked held (`__dom.hold`) and never freed. The others
-are: at the end of the host's `__lily_mutations`, the arena frees each detached subtree with no held node, no shadow
-host and no template's contents in it (`Dom::reclaim`), every realm forgets what it kept by those ids, and the ids wait
-out a 5 s quarantine before new nodes get them (a task queued with a raw id finds its node gone, never another).
-Planned: a detached node's wrapper held weakly (`WeakRef`), and when it is collected (`FinalizationRegistry`) its
-subtree freed too. Strings are interned per world (tag and attribute names, class names, common values).
+realm it was first given), under `Symbol.for('lily.node')`. Nodes script never touched have no wrapper at all. A node
+that got one is marked held (`__dom.hold`), and its wrapper is held strongly while the node is in a document. At the end
+of the host's `__lily_mutations`, the arena frees each detached subtree with no held node and no shadow host in it
+(`Dom::reclaim`), a template's contents with their template; a live range's boundary or the focused, hovered or pressed
+node keeps its subtree for that pass only (`__dom.keep`). A detached subtree kept only by its held nodes is reported
+(`__dom.held`) and marked WEAK: its wrappers are held weakly from then on (`WeakRef`), and as one group, each keeping
+the others, so that script holding any of its nodes keeps the whole subtree and what every wrapper carries (expandos,
+listeners, the cached childNodes or style). Once the engine collects the group (`FinalizationRegistry`), the next pass
+unholds its nodes (`__dom.unhold`) and frees the subtree. Engines clear weak references in full collections only, which
+V8 may not run for minutes on a busy page (Scalpel's window reached 14,000 nodes in use between two, 769 after each):
+once the nodes made WEAK since the last one pass 2048, or half the live ones, the pass asks the engine for one
+(`__dom.collect`: V8's moderate memory pressure, which starts an incremental marking; QuickJS's cycle collection), and
+the same window then stays between 1,400 and 3,500 nodes in use, its arena flat at 4,942. A change to a WEAK subtree (an
+insertion, a removal, a shadow root, a range set in it) makes it strong first (`__dom.promoted`, read after each native
+mutator, and `__dom.promote`), before any script runs; the next pass weakens what is still detached. What script gets
+for a node (childNodes, children, style, dataset, classList, attributes and Attr nodes, live collections, a sheet, a
+StaticRange) holds its wrapper (`pins`) and is cached by it in WeakMaps; a task about to fire at a node (an image's load
+or error, a details toggle, a dialog's close) holds it until then; observers do not hold their targets, as in a browser.
+Every realm forgets what it kept by the freed ids, and the ids wait out a 5 s quarantine before new nodes get them (a
+task queued with a raw id finds its node gone, never another). quickjs-ng holds a FinalizationRegistry's unregister
+token strongly: the token is the WeakRef, never the wrapper (which would never be collected). Left: a document script
+made once it reached one of its nodes, and a detached shadow host's subtree, stay for the world's life; without WeakRef
+or FinalizationRegistry every wrapper stays strong. Strings are interned per world (tag and attribute names, class
+names, common values).
 
 ## The host
 

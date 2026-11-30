@@ -12,9 +12,12 @@
   // ranges' boundaries, which follow the tree's changes to nodes script never reached; the focused element, the
   // pointer's, :target's), so that a subtree is freed by a later pass once they moved on; after, what it keeps by the
   // freed ids forgotten, as the ids will be given to other nodes, which must not find the gone ones' state (a script
-  // marked already started, an image's request, a custom element's state, a name the window gives...). (The maps keyed
-  // by strings holding an id, tokenLists, collections, animated, are filled through wrappers only, and a node with a
-  // wrapper is never freed.) Registered weakly, as the ranges' hooks are (08-range.js): a retired realm goes.
+  // marked already started, an image's request, a custom element's state, a name the window gives, an observer's
+  // target...). A node is freed once script holds none of its subtree's wrappers (01-core.js, wrappers held weakly):
+  // what script gets for a node and may keep (its childNodes, style, dataset, classList, attributes, live collections,
+  // sheet, a StaticRange) holds the node's wrapper and is cached by it (`pins`, perNode), and goes with it; a task about
+  // to fire at a node holds its wrapper until then. Registered weakly, as the ranges' hooks are (08-range.js): a retired
+  // realm goes.
   {
     const keepNode = typeof N.keep === 'function' ? (id) => { if (id) N.keep(id); } : holdNode;
     const own = {
@@ -27,18 +30,22 @@
       },
       forget(freed) {
         for (const id of freed) {
-          childNodesCache.delete(id); childrenCache.delete(id); attrObjects.delete(id); namedMaps.delete(id);
           scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
-          computedDeclsCache.delete(id); manualAssigned.delete(id); styles.delete(id); computedStyles.delete(id);
-          datasets.delete(id); popoverOpen.delete(id); internals.delete(id); controls.delete(id); clicking.delete(id);
-          submitting.delete(id); imageRequests.delete(id); imageNaturals.delete(id); pendingToggles.delete(id);
-          parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id); assignedCache.delete(id);
-          ceStates.delete(id); isValues.delete(id); elementSheets.delete(id); opaqueOf.delete(id);
+          computedDeclsCache.delete(id); manualAssigned.delete(id); popoverOpen.delete(id); controls.delete(id);
+          clicking.delete(id); submitting.delete(id); imageRequests.delete(id); imageNaturals.delete(id);
+          pendingToggles.delete(id); parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id);
+          assignedCache.delete(id); ceStates.delete(id); isValues.delete(id); opaqueOf.delete(id);
           handlersScanned.delete(id);
           const names = namedElements.get(id);
           if (names) {
             for (const name of names) dropName(name);
             namedElements.delete(id);
+          }
+        }
+        for (const set of [resizeObservers, intersectionObservers]) {
+          for (const o of set) {
+            const targets = layoutObserverState.get(o).targets;
+            if (targets.size) for (const id of freed) targets.delete(id);
           }
         }
       },
@@ -48,9 +55,13 @@
     realms.add(new WeakRef(own));
   }
   const nativeReclaim = typeof N.reclaim === 'function' ? N.reclaim : null;
+  const nativeCollect = typeof N.collect === 'function' ? N.collect : null;
   // Called at the end of the host's call to __lily_mutations: no script of the page is under way, so no raw id is on a
   // stack (the main realm only, and not from inside one of its host calls). The ids a queued task or promise job keeps
   // find their nodes free for a while (QUARANTINE, src/dom/mod.rs: kind 0, wrapped as null) before they are given again.
+  // First the nodes whose wrappers were collected are unheld (their subtrees freed by this pass when nothing else holds
+  // them), last the subtrees found kept only by their held nodes have their wrappers held weakly (01-core.js), and the
+  // engine is asked for a collection once enough nodes wait for one (a later pass frees what it collected).
   function reclaimNodes() {
     if (!nativeReclaim || realmParent || hostDepth) return;
     const realms = [];
@@ -59,8 +70,15 @@
       if (hooks) realms.push(hooks);
       else shared.reclaimRealms.delete(ref);
     }
+    if (weak) { settleWeak(); unholdCollected(); }
     for (const hooks of realms) hooks.before();
     const freed = nativeReclaim.call(N);
+    if (weak) {
+      for (let i = 0; i < freed.length; i++) { weak.roots.delete(freed[i]); weak.refs.delete(freed[i]); }
+      weakenHeld(N.held());
+      // Enough nodes now wait for the engine to collect their wrappers: it is asked to (Dom::take_collect_advice).
+      if (nativeCollect) nativeCollect.call(N);
+    }
     if (freed.length) for (const hooks of realms) hooks.forget(freed);
   }
 

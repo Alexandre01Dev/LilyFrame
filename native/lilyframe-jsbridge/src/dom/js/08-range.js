@@ -20,9 +20,13 @@
   }
   const wrapBoundary = (id) => standInAttrs.get(id) ?? wrap(id);
   const rangeDocOf = (id) => (N.kind(id) === 9 ? id : N.owner(id));
+  // (After script set its boundaries: a live range keeps their subtrees, by raw id, their wrappers strong. Held by
+  // reclaimNodes's `before` for as long as the range lives; a boundary set in a WEAK subtree makes it strong now.)
   function fileRange(range) {
     const s = rangeState.get(range);
     if (!s || !s.ref) return;
+    strengthenNode(s.sn);
+    if (s.en !== s.sn) strengthenNode(s.en);
     const doc = rangeDocOf(s.sn);
     if (s.doc === doc) return;
     if (s.doc !== undefined) rangesByDoc.get(s.doc)?.delete(s.ref);
@@ -134,7 +138,8 @@
       }
       if (N.kind(sn) === 10 || N.kind(en) === 10) throw fail('InvalidNodeTypeError', 'A doctype cannot be a boundary.');
       const self = Object.create(new.target.prototype);
-      rangeState.set(self, { sn, so: Number(init.startOffset) >>> 0, en, eo: Number(init.endOffset) >>> 0 });
+      // (Holding its containers: their subtrees stay while script holds the range.)
+      rangeState.set(self, { sn, so: Number(init.startOffset) >>> 0, en, eo: Number(init.endOffset) >>> 0, pins: [init.startContainer, init.endContainer] });
       return self;
     }
   }

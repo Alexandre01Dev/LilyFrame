@@ -156,23 +156,38 @@ pub struct Node {
 pub const FREE: u16 = 1;
 /// A template element: its contents fragment is in `Dom::templates`.
 pub const TEMPLATE: u16 = 2;
-/// Script reached the node (a wrapper was made for it, `lfdom_hold`): it is never freed, whatever becomes of its tree.
+/// Script reached the node (a wrapper was made for it, `lfdom_hold`): its subtree is kept whole while the wrapper lives.
+/// Cleared by `unhold` once the script side found the wrapper collected.
 pub const HELD: u16 = 1 << 11;
+/// The node's subtree is out of every document and the script side holds its wrappers weakly (`reclaim` reported it,
+/// `held_report`): any change of its tree makes them strong again first (`promoted`).
+pub const WEAK: u16 = 1 << 12;
 /// How long a node `Dom::reclaim` freed stays out of use before its id is given to another node: a task the page queued
 /// with a node's raw id finds it free (refused by `ffi::valid`), not another node in its place.
 pub const QUARANTINE: std::time::Duration = std::time::Duration::from_secs(5);
 /// How many detached roots are noted before those put back in a tree are dropped from the list (`Dom::note_detached`).
 const DETACHED_CAP: usize = 4096;
+/// Nodes made WEAK since the script side's last collection past which it asks its engine for another (half the live
+/// nodes when that is more): `take_collect_advice`.
+const COLLECT_AFTER: usize = 2048;
 
 /// What `reclaim` does with a subtree out of its tree.
 enum Subtree {
     /// Nothing reaches it: freed.
     Free,
-    /// Script reached one of its nodes (or it is a shadow root, a template's contents, hosts a shadow tree): it stays.
+    /// Script reached some of its nodes: it stays while their wrappers live, which the script side then holds weakly
+    /// (reported in `held_report`).
     Held,
     /// The script side keeps one of its nodes by raw id for now: it stays this time, and is looked at again next time.
     Kept,
+    /// A document with nodes script reached, a shadow root, a template's contents, or a subtree hosting a shadow tree:
+    /// it stays, its wrappers strong.
+    Pinned,
 }
+
+/// How `held_report` tells the script side what to do with a subtree's wrappers.
+pub const HOLD_WEAKLY: u32 = 0;
+pub const HOLD_STRONGLY: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attr {
@@ -270,6 +285,21 @@ pub struct Dom {
     detached_cap: usize,
     /// The nodes `reclaim` freed, with when: their ids are given again once `QUARANTINE` passed.
     quarantine: std::collections::VecDeque<(Id, std::time::Instant)>,
+    /// A template's contents and a shadow root, by the element they hang from (`templates` and `shadows` the other
+    /// way): where `outer_root` climbs out of them.
+    outer: HashMap<Id, Id>,
+    /// The script side holds the wrappers of subtrees out of every document weakly (it has WeakRef and
+    /// FinalizationRegistry): `reclaim` reports them in `held_report`, `hold` notes the subtrees it reaches.
+    pub weak_wrappers: bool,
+    /// What the last `reclaim` found of the subtrees kept by their held nodes, for the script side: `[root, how,
+    /// count, ids...]` each, `how` HOLD_WEAKLY (the held `ids` follow: their wrappers are held weakly from now on, the
+    /// subtree is WEAK) or HOLD_STRONGLY (a WEAK subtree kept for another reason: its wrappers strong again).
+    pub held_report: Vec<u32>,
+    /// The roots of the WEAK subtrees a change of tree made strong again since the script side last asked
+    /// (`take_promoted`): their wrappers are to be held strongly before any script runs.
+    promoted: Vec<Id>,
+    /// Nodes made WEAK since the script side last asked its engine for a collection (`take_collect_advice`).
+    weak_owed: usize,
 }
 
 impl Default for Dom {
@@ -307,6 +337,11 @@ impl Dom {
             detached: Vec::new(),
             detached_cap: DETACHED_CAP,
             quarantine: std::collections::VecDeque::new(),
+            outer: HashMap::new(),
+            weak_wrappers: false,
+            held_report: Vec::new(),
+            promoted: Vec::new(),
+            weak_owed: 0,
         };
         dom.main = dom.create_document();
         dom.html_documents.insert(dom.main);
@@ -360,6 +395,7 @@ impl Dom {
             // Its contents belong to a document of their own (the template contents owner document), as in a browser.
             let fragment = self.alloc(Node { kind: FRAGMENT, owner, ..Node::default() });
             self.templates.insert(id, fragment);
+            self.outer.insert(fragment, id);
         }
         id
     }
@@ -458,6 +494,20 @@ impl Dom {
             at = self.nodes[at as usize].parent;
         }
         at
+    }
+
+    /// The root of the whole tree `id` is in, out of the template contents and shadow trees on the way (a template's
+    /// contents are in its tree, a shadow tree in its host's): a document, or the root of a subtree out of every one.
+    pub fn outer_root(&self, id: Id) -> Id {
+        let mut root = self.root_of(id);
+        // Bounded: a template's contents holding the template itself would be a loop (the DOM refuses the insertion).
+        for _ in 0..=self.outer.len() {
+            match self.outer.get(&root) {
+                Some(&up) => root = self.root_of(up),
+                None => break,
+            }
+        }
+        root
     }
 
     pub fn index_of(&self, id: Id) -> u32 {
@@ -696,6 +746,8 @@ impl Dom {
             self.note_detached(node);
             return;
         }
+        self.strengthen(node);
+        self.strengthen(parent);
         self.remove(node);
         let prev = if child == NONE { self.nodes[parent as usize].last } else { self.nodes[child as usize].prev };
         {
@@ -721,10 +773,11 @@ impl Dom {
 
     /// Takes `node` out of its parent.
     pub fn remove(&mut self, node: Id) {
-        let n = self.nodes[node as usize];
-        if n.parent == NONE {
+        if self.nodes[node as usize].parent == NONE {
             return;
         }
+        self.strengthen(node);
+        let n = self.nodes[node as usize];
         self.changed_remove(n.parent, node);
         if n.prev == NONE {
             self.nodes[n.parent as usize].first = n.next;
@@ -752,22 +805,125 @@ impl Dom {
     pub(crate) fn note_detached(&mut self, root: Id) {
         self.detached.push(root);
         if self.detached.len() > self.detached_cap {
-            let nodes = &self.nodes;
-            self.detached.retain(|&id| nodes[id as usize].parent == NONE && nodes[id as usize].flags & FREE == 0);
-            self.detached.sort_unstable();
-            self.detached.dedup();
+            let noted = std::mem::take(&mut self.detached);
+            self.detached = self.noted_roots(noted);
             self.detached_cap = (self.detached.len() * 2).max(DETACHED_CAP);
         }
     }
 
-    /// Script reached `id` (a wrapper was made for it): it is never freed.
-    pub fn hold(&mut self, id: Id) {
-        if let Some(n) = self.nodes.get_mut(id as usize)
-            && id != NONE
-            && n.flags & FREE == 0
-        {
-            n.flags |= HELD;
+    /// The roots of the subtrees the `noted` nodes are in now, once each: a node put back in a document's tree since
+    /// is no one's to free, a node put in another subtree out of every document has that subtree looked at.
+    fn noted_roots(&self, mut noted: Vec<Id>) -> Vec<Id> {
+        for id in noted.iter_mut() {
+            if self.nodes[*id as usize].flags & FREE != 0 {
+                *id = NONE;
+                continue;
+            }
+            let root = self.outer_root(*id);
+            // A document noted itself (a parser's scratch one) is looked at; one reached from a node noted is not.
+            *id = if root != *id && self.nodes[root as usize].kind == DOCUMENT { NONE } else { root };
         }
+        noted.retain(|&id| id != NONE);
+        noted.sort_unstable();
+        noted.dedup();
+        noted
+    }
+
+    /// Script reached `id` (a wrapper was made for it): its subtree is kept whole while the wrapper lives. The root of
+    /// its WEAK subtree when it is in one (the new wrapper is held weakly with the others), NONE otherwise; a subtree
+    /// out of every document is noted, for `reclaim` to report it held (or free it, its wrappers collected).
+    pub fn hold(&mut self, id: Id) -> Id {
+        let Some(n) = self.nodes.get_mut(id as usize) else { return NONE };
+        if id == NONE || n.flags & FREE != 0 {
+            return NONE;
+        }
+        n.flags |= HELD;
+        if n.flags & WEAK != 0 {
+            return self.outer_root(id);
+        }
+        if self.weak_wrappers {
+            let root = self.outer_root(id);
+            if self.nodes[root as usize].kind != DOCUMENT {
+                self.note_detached(root);
+            }
+        }
+        NONE
+    }
+
+    /// The script side found `id`'s wrapper collected: nothing holds the node any more, and its subtree is looked at
+    /// again by the next `reclaim`.
+    pub fn unhold(&mut self, id: Id) {
+        let Some(n) = self.nodes.get_mut(id as usize) else { return };
+        if id == NONE || n.flags & FREE != 0 {
+            return;
+        }
+        n.flags &= !HELD;
+        let root = self.outer_root(id);
+        if self.nodes[root as usize].kind != DOCUMENT {
+            self.note_detached(root);
+        }
+    }
+
+    /// `id`'s subtree made strong again when it is WEAK (its wrappers to be held strongly: something else than its own
+    /// wrappers reaches it now): its root, NONE when it was not WEAK.
+    pub fn promote(&mut self, id: Id) -> Id {
+        if id == NONE || (id as usize) >= self.nodes.len() {
+            return NONE;
+        }
+        self.strengthen(id)
+    }
+
+    /// When `id` is in a WEAK subtree, about to change or be reached otherwise: the subtree is strong again, its root
+    /// noted for `reclaim` (which weakens it again while still out of every document) and given to the script side
+    /// (`take_promoted`), which holds its wrappers strongly before any script runs. Its root, or NONE.
+    fn strengthen(&mut self, id: Id) -> Id {
+        if self.nodes[id as usize].flags & WEAK == 0 {
+            return NONE;
+        }
+        let root = self.outer_root(id);
+        self.mark_tree(root, false);
+        self.promoted.push(root);
+        self.note_detached(root);
+        root
+    }
+
+    /// Sets or clears WEAK on `root`'s subtree, with the contents of the templates in it.
+    fn mark_tree(&mut self, root: Id, weak: bool) {
+        let mut tops = vec![root];
+        while let Some(top) = tops.pop() {
+            let mut at = top;
+            while at != NONE {
+                let n = &mut self.nodes[at as usize];
+                if weak {
+                    n.flags |= WEAK;
+                } else {
+                    n.flags &= !WEAK;
+                }
+                if n.flags & TEMPLATE != 0
+                    && let Some(&contents) = self.templates.get(&at)
+                {
+                    tops.push(contents);
+                }
+                at = self.following(top, at);
+            }
+        }
+    }
+
+    /// Whether the script side should ask its engine for a collection now (and the count starts again): the subtrees made
+    /// WEAK since it last did hold more than `COLLECT_AFTER` nodes, or half the live ones. Their wrappers go only when the
+    /// engine collects, and an engine clears weak references in a full collection only, which a busy page's allocations
+    /// may not bring for minutes (V8's): until then the subtrees stay in the arena.
+    pub fn take_collect_advice(&mut self) -> bool {
+        if self.weak_owed < COLLECT_AFTER.max(self.live_nodes() / 2) {
+            return false;
+        }
+        self.weak_owed = 0;
+        true
+    }
+
+    /// The roots of the WEAK subtrees a change made strong again since the last call.
+    pub fn take_promoted(&mut self) -> Vec<Id> {
+        std::mem::take(&mut self.promoted)
     }
 
     /// Frees the subtrees taken out of their trees that nothing can reach any more, and gives their ids back (the script
@@ -778,6 +934,10 @@ impl Dom {
     ///
     /// `keep`: nodes the script side keeps by raw id for now (a range's boundary, the hovered or focused element): a
     /// subtree with one of them is kept for this pass only, and looked at again by the next.
+    ///
+    /// With `weak_wrappers`, a subtree kept only by its held nodes is reported in `held_report` and becomes WEAK: the
+    /// script side holds its wrappers weakly, and unholds each node whose wrapper was collected, so that the subtree
+    /// is freed by a later pass once script holds none of them.
     pub fn reclaim(&mut self, now: std::time::Instant, keep: &[Id]) -> Vec<Id> {
         while let Some(&(id, at)) = self.quarantine.front() {
             if now.saturating_duration_since(at) < QUARANTINE {
@@ -788,52 +948,69 @@ impl Dom {
         }
         let mut keep = keep.to_vec();
         keep.sort_unstable();
-        let mut roots = std::mem::take(&mut self.detached);
-        roots.sort_unstable();
-        roots.dedup();
+        let noted = std::mem::take(&mut self.detached);
+        let roots = self.noted_roots(noted);
+        self.held_report.clear();
         let mut freed = Vec::new();
+        let mut held = Vec::new();
         let mut again = Vec::new();
         for root in roots {
-            let n = self.nodes[root as usize];
-            if n.flags & FREE != 0 || n.parent != NONE || root == self.main {
+            if self.nodes[root as usize].flags & FREE != 0 || root == self.main {
                 continue;
             }
             let start = freed.len();
-            match self.subtree_to_free(root, &keep, &mut freed) {
+            held.clear();
+            let (what, weak) = self.subtree_to_free(root, &keep, &mut freed, &mut held);
+            match what {
                 Subtree::Free => {
                     for i in start..freed.len() {
                         let id = freed[i];
                         self.release(id);
                         self.quarantine.push_back((id, now));
                     }
+                    continue;
                 }
-                Subtree::Kept => {
+                Subtree::Held if self.weak_wrappers => {
+                    for i in start..freed.len() {
+                        self.nodes[freed[i] as usize].flags |= WEAK;
+                    }
+                    self.weak_owed += freed.len() - start;
+                    self.held_report.extend_from_slice(&[root, HOLD_WEAKLY, held.len() as u32]);
+                    self.held_report.extend_from_slice(&held);
                     freed.truncate(start);
-                    again.push(root);
+                    continue;
                 }
-                Subtree::Held => freed.truncate(start),
+                Subtree::Kept => again.push(root),
+                Subtree::Held | Subtree::Pinned => {}
             }
+            if weak {
+                for i in start..freed.len() {
+                    self.nodes[freed[i] as usize].flags &= !WEAK;
+                }
+                self.held_report.extend_from_slice(&[root, HOLD_STRONGLY, 0]);
+            }
+            freed.truncate(start);
         }
         self.detached.extend(again);
         freed
     }
 
-    /// `root`'s nodes, with the contents of the templates among them, into `out`, when none is held, kept or hosts a
-    /// shadow tree, and `root` is neither a template's contents nor a shadow root (reached from their element).
-    fn subtree_to_free(&self, root: Id, keep: &[Id], out: &mut Vec<Id>) -> Subtree {
-        if self.nodes[root as usize].kind == FRAGMENT
-            && (self.templates.values().any(|&c| c == root) || self.shadows.values().any(|&s| s == root))
-        {
-            return Subtree::Held;
-        }
+    /// `root`'s nodes, with the contents of the templates among them, into `out`, and the held ones into `held`: what
+    /// becomes of the subtree, and whether it is WEAK. `root` is a document or a subtree's root out of every one.
+    fn subtree_to_free(&self, root: Id, keep: &[Id], out: &mut Vec<Id>, held: &mut Vec<Id>) -> (Subtree, bool) {
+        // A shadow root or a template's contents is reached from its element (never noted itself: `outer_root`).
+        let mut pinned = self.outer.contains_key(&root);
         let mut kept = false;
+        let mut weak = false;
         let mut tops = vec![root];
         while let Some(top) = tops.pop() {
             for id in std::iter::once(top).chain(self.descendants(top)) {
                 let n = &self.nodes[id as usize];
-                if n.flags & HELD != 0 || self.shadows.contains_key(&id) {
-                    return Subtree::Held;
+                if n.flags & HELD != 0 {
+                    held.push(id);
                 }
+                weak |= n.flags & WEAK != 0;
+                pinned |= self.shadows.contains_key(&id);
                 kept |= keep.binary_search(&id).is_ok();
                 if n.flags & TEMPLATE != 0
                     && let Some(&contents) = self.templates.get(&id)
@@ -843,7 +1020,16 @@ impl Dom {
                 out.push(id);
             }
         }
-        if kept { Subtree::Kept } else { Subtree::Free }
+        let what = if pinned || (!held.is_empty() && self.nodes[root as usize].kind == DOCUMENT) {
+            Subtree::Pinned
+        } else if kept {
+            Subtree::Kept
+        } else if !held.is_empty() {
+            Subtree::Held
+        } else {
+            Subtree::Free
+        };
+        (what, weak)
     }
 
     /// Frees one node: its text or attributes, what the maps keep by it, its host id; it is FREE, every link NONE.
@@ -860,9 +1046,13 @@ impl Dom {
             }
             _ => {}
         }
-        if n.flags & TEMPLATE != 0 {
-            self.templates.remove(&id);
+        if n.flags & TEMPLATE != 0
+            && let Some(contents) = self.templates.remove(&id)
+            && self.outer.get(&contents) == Some(&id)
+        {
+            self.outer.remove(&contents);
         }
+        self.outer.remove(&id);
         self.ns_uris.remove(&id);
         if n.kind == DOCTYPE {
             self.doctype_ids.remove(&id);
@@ -1053,6 +1243,8 @@ impl Dom {
     /// `host` gets its shadow root: what the host saw of its own children is no longer shown (the root's are, as they
     /// come).
     pub fn attach_shadow(&mut self, host: Id, root: Id) {
+        // A subtree hosting a shadow tree is never freed (`Subtree::Pinned`): its wrappers strong again.
+        self.strengthen(host);
         self.version += 1;
         if self.in_main(host) && self.record_pause == 0 && !self.muted && self.kind(host) == ELEMENT {
             let shown: Vec<Id> = self.children(host).filter(|&c| matches!(self.kind(c), ELEMENT | TEXT | CDATA)).collect();
@@ -1063,6 +1255,7 @@ impl Dom {
             }
         }
         self.shadows.insert(host, root);
+        self.outer.insert(root, host);
     }
 
     /// Where the host sees a node's children: a shadow root's are its host's; None for an element whose own children

@@ -242,3 +242,209 @@ fn a_kept_subtree_put_back_in_the_page_is_not_freed_later() {
     assert_eq!(dom.node(row).parent, body);
     assert!(dom.text_content(body).ends_with("row 0.0 bold"));
 }
+
+// ---- Wrappers held weakly (`weak_wrappers`): a subtree kept only by its held nodes is reported, made WEAK, and freed
+// once the script side unholds them. ----
+
+/// A paragraph with a bold child, out of every document, script holding the bold one: (paragraph, bold, its text).
+fn held_paragraph(dom: &mut Dom) -> (Id, Id, Id) {
+    let main = dom.main;
+    let p = dom.create_element(main, NS_HTML, "", "p");
+    let b = dom.create_element(main, NS_HTML, "", "b");
+    let t = dom.create_text_like(main, TEXT, "bold");
+    dom.insert(b, t, NONE);
+    dom.insert(p, b, NONE);
+    dom.hold(b);
+    (p, b, t)
+}
+
+fn weak_dom() -> Dom {
+    let mut dom = Dom::new();
+    dom.weak_wrappers = true;
+    dom
+}
+
+#[test]
+fn a_held_subtree_out_of_every_document_is_reported_made_weak_and_freed_once_unheld() {
+    let mut dom = weak_dom();
+    page(&mut dom);
+    let (p, b, t) = held_paragraph(&mut dom);
+    let t0 = Instant::now();
+    // Never put in a document: noted when held, reported by the next pass with its held node.
+    assert!(dom.reclaim(t0, &[]).is_empty());
+    assert_eq!(dom.held_report, [p, HOLD_WEAKLY, 1, b]);
+    assert!([p, b, t].iter().all(|&id| dom.node(id).flags & WEAK != 0));
+    // A wrapper made for another of its nodes now: held weakly with the others (the subtree's root given).
+    assert_eq!(dom.hold(t), p);
+    // Nothing changed and nothing unheld: not looked at again.
+    assert!(dom.reclaim(t0, &[]).is_empty());
+    assert!(dom.held_report.is_empty());
+    // One wrapper collected: the subtree reported again, with the node still held.
+    dom.unhold(b);
+    assert!(dom.reclaim(t0, &[]).is_empty());
+    assert_eq!(dom.held_report, [p, HOLD_WEAKLY, 1, t]);
+    // The last collected: the subtree freed whole.
+    dom.unhold(t);
+    let mut freed = dom.reclaim(t0, &[]);
+    freed.sort_unstable();
+    assert_eq!(freed, [p, b, t]);
+    assert!(dom.held_report.is_empty());
+    assert!([p, b, t].iter().all(|&id| dom.node(id).flags == FREE));
+}
+
+#[test]
+fn without_weak_wrappers_a_held_subtree_is_kept_and_never_reported() {
+    let mut dom = Dom::new();
+    let (body, _) = page(&mut dom);
+    let (p, b, _) = held_paragraph(&mut dom);
+    dom.insert(body, p, NONE);
+    dom.remove(p);
+    assert!(dom.reclaim(Instant::now(), &[]).is_empty());
+    assert!(dom.held_report.is_empty());
+    assert_eq!(dom.node(b).flags & WEAK, 0);
+}
+
+#[test]
+fn a_change_to_a_weak_subtree_makes_it_strong_and_names_its_root_until_the_next_pass() {
+    let mut dom = weak_dom();
+    page(&mut dom);
+    let (p, b, t) = held_paragraph(&mut dom);
+    let t0 = Instant::now();
+    dom.reclaim(t0, &[]);
+    assert!(dom.take_promoted().is_empty());
+    // An insertion into it: strong again, its root for the script side to hold its wrappers strongly.
+    let i = dom.create_element(dom.main, NS_HTML, "", "i");
+    dom.insert(b, i, NONE);
+    assert_eq!(dom.take_promoted(), [p]);
+    assert!(dom.take_promoted().is_empty());
+    assert!([p, b, t, i].iter().all(|&id| dom.node(id).flags & WEAK == 0));
+    // Still out of every document: the next pass weakens it again, the new node with it.
+    dom.reclaim(t0, &[]);
+    assert_eq!(dom.held_report, [p, HOLD_WEAKLY, 1, b]);
+    assert!([p, b, t, i].iter().all(|&id| dom.node(id).flags & WEAK != 0));
+    // A removal from it: strong again, and the two subtrees looked at apart (the bold one keeps its held node).
+    dom.remove(b);
+    assert_eq!(dom.take_promoted(), [p]);
+    let mut freed = dom.reclaim(t0, &[]);
+    freed.sort_unstable();
+    assert_eq!(freed, [p]);
+    assert_eq!(dom.held_report, [b, HOLD_WEAKLY, 1, b]);
+    // `promote` (what the script side asks before it keeps a raw id, a range's boundary): the same.
+    assert_eq!(dom.promote(i), b);
+    assert_eq!(dom.promote(i), NONE);
+    assert_eq!(dom.take_promoted(), [b]);
+}
+
+#[test]
+fn a_weak_subtree_put_in_the_page_is_strong_and_never_reported() {
+    let mut dom = weak_dom();
+    let (body, _) = page(&mut dom);
+    let (p, b, _) = held_paragraph(&mut dom);
+    let t0 = Instant::now();
+    dom.reclaim(t0, &[]);
+    dom.insert(body, p, NONE);
+    assert_eq!(dom.take_promoted(), [p]);
+    assert!(dom.reclaim(t0, &[]).is_empty());
+    assert!(dom.held_report.is_empty());
+    assert_eq!(dom.node(b).flags & WEAK, 0);
+    // Taken out again: weak again.
+    dom.remove(p);
+    dom.reclaim(t0, &[]);
+    assert_eq!(dom.held_report, [p, HOLD_WEAKLY, 1, b]);
+}
+
+#[test]
+fn a_weak_subtree_kept_by_raw_id_is_strong_while_kept_and_weak_once_not() {
+    let mut dom = weak_dom();
+    page(&mut dom);
+    let (p, b, t) = held_paragraph(&mut dom);
+    let t0 = Instant::now();
+    dom.reclaim(t0, &[]);
+    assert_eq!(dom.hold(t), p);
+    // One wrapper collected, and the subtree kept by raw id this pass (the hovered element in it): its wrappers strong
+    // again, the subtree looked at by the next pass.
+    dom.unhold(b);
+    assert!(dom.reclaim(t0, &[t]).is_empty());
+    assert_eq!(dom.held_report, [p, HOLD_STRONGLY, 0]);
+    assert!([p, b, t].iter().all(|&id| dom.node(id).flags & WEAK == 0));
+    assert!(dom.reclaim(t0, &[t]).is_empty());
+    assert!(dom.held_report.is_empty(), "already strong: {:?}", dom.held_report);
+    // Nobody keeps it any more: weak again, kept by its held node.
+    assert!(dom.reclaim(t0, &[]).is_empty());
+    assert_eq!(dom.held_report, [p, HOLD_WEAKLY, 1, t]);
+}
+
+#[test]
+fn a_template_s_contents_and_a_shadow_tree_are_in_their_element_s_subtree() {
+    let mut dom = weak_dom();
+    let (body, _) = page(&mut dom);
+    let main = dom.main;
+    let div = dom.create_element(main, NS_HTML, "", "div");
+    let template = dom.create_element(main, NS_HTML, "", "template");
+    dom.insert(div, template, NONE);
+    let inside = dom.create_element(main, NS_HTML, "", "i");
+    let contents = dom.templates[&template];
+    dom.insert(contents, inside, NONE);
+    assert_eq!(dom.outer_root(inside), div);
+    // Script holds a node in the contents only: the div's whole subtree is reported, the contents with it.
+    dom.hold(inside);
+    let t0 = Instant::now();
+    assert!(dom.reclaim(t0, &[]).is_empty());
+    assert_eq!(dom.held_report, [div, HOLD_WEAKLY, 1, inside]);
+    assert!([div, template, contents, inside].iter().all(|&id| dom.node(id).flags & WEAK != 0));
+    // A change in the contents makes the whole subtree strong.
+    let more = dom.create_element(main, NS_HTML, "", "u");
+    dom.insert(contents, more, NONE);
+    assert_eq!(dom.take_promoted(), [div]);
+    assert_eq!(dom.node(template).flags & WEAK, 0);
+    dom.unhold(inside);
+    let freed = dom.reclaim(t0, &[]);
+    assert!([div, template, contents, inside, more].iter().all(|id| freed.contains(id)), "{freed:?}");
+    // A shadow host's subtree: its shadow tree is in it, and it is never freed (nor made weak).
+    let host = dom.create_element(main, NS_HTML, "", "div");
+    dom.insert(body, host, NONE);
+    let root = dom.create_fragment(main);
+    dom.attach_shadow(host, root);
+    let deep = dom.create_element(main, NS_HTML, "", "span");
+    dom.insert(root, deep, NONE);
+    assert_eq!(dom.outer_root(deep), main);
+    dom.remove(host);
+    assert_eq!(dom.outer_root(deep), host);
+    dom.hold(deep);
+    assert!(dom.reclaim(t0, &[]).is_empty());
+    assert!(dom.held_report.is_empty(), "{:?}", dom.held_report);
+    assert_eq!(dom.node(deep).flags & WEAK, 0);
+}
+
+#[test]
+fn the_script_side_is_told_to_collect_once_enough_nodes_wait_for_it() {
+    let mut dom = weak_dom();
+    page(&mut dom);
+    let main = dom.main;
+    let t0 = Instant::now();
+    assert!(!dom.take_collect_advice());
+    // Subtrees of 100 nodes, each held by its root, made weak pass after pass: one collection asked for once 2048 of
+    // them wait (the 21st subtree), and the count starts again.
+    let mut advised = Vec::new();
+    for round in 1..=30 {
+        let root = dom.create_element(main, NS_HTML, "", "div");
+        for _ in 0..99 {
+            let child = dom.create_element(main, NS_HTML, "", "span");
+            dom.insert(root, child, NONE);
+        }
+        dom.hold(root);
+        dom.reclaim(t0, &[]);
+        assert_eq!(dom.held_report[..3], [root, HOLD_WEAKLY, 1]);
+        if dom.take_collect_advice() {
+            advised.push(round);
+        }
+    }
+    assert_eq!(advised, [21]);
+    // Without weak wrappers, nothing is made weak: never asked.
+    let mut strong = Dom::new();
+    page(&mut strong);
+    let root = strong.create_element(strong.main, NS_HTML, "", "div");
+    strong.hold(root);
+    strong.reclaim(t0, &[]);
+    assert!(!strong.take_collect_advice());
+}
