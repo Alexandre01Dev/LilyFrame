@@ -9,6 +9,7 @@
 //!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
+//!             [--app-name <name>] [--app-id <id>] [--icon <file.png>]…
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
 mod app;
@@ -22,6 +23,7 @@ mod engine;
 #[cfg(windows)]
 mod heapprof;
 mod host;
+mod identity;
 mod js;
 mod media;
 mod webview;
@@ -265,6 +267,12 @@ struct Args {
     /// `--app`: the site shown as an installed app (`lilyframe_host::open_app`): its manifest's display mode, and with a
     /// Window Controls Overlay its own title bar beside the window's buttons (`app::AppChrome`).
     app: bool,
+    /// `--app-name`, `--app-id`, `--icon <png>` (repeated, one file a size): the app's name (macOS's menu bar), its id
+    /// (Windows' task-bar group, Linux's window class) and its icon (the Dock, each window on Windows and X11), over
+    /// what an app's manifest says (identity.rs).
+    app_name: Option<String>,
+    app_id: Option<String>,
+    icons: Vec<String>,
     /// `--project <folder>`: where the project's `froglet.fletproj` is looked for (at or above), for the optional
     /// modules it turns on (`frog add lilyframe_jsbridge`); by default the site's folder, or the bundle's.
     project: Option<String>,
@@ -534,6 +542,9 @@ fn parse() -> Result<Args, String> {
         capture: None,
         site: None,
         app: false,
+        app_name: None,
+        app_id: None,
+        icons: Vec::new(),
         project: None,
         page: "index.html".into(),
         eval: None,
@@ -609,6 +620,23 @@ fn parse() -> Result<Args, String> {
             "--batch" => a.batch = Some(value(&mut i)?),
             "--site" => a.site = Some(whole_site(value(&mut i)?)),
             "--app" => a.app = true,
+            "--app-name" => a.app_name = Some(value(&mut i)?),
+            "--app-id" => {
+                let id = value(&mut i)?;
+                if !identity::is_valid_id(&id) {
+                    return Err(format!(
+                        "--app-id {id}: 1 to {} letters, digits, '.', '_' or '-', not starting or ending with '.' (dev.example.App)",
+                        identity::MAX_ID_LENGTH
+                    ));
+                }
+                a.app_id = Some(id);
+            }
+            "--icon" => {
+                if a.icons.len() >= identity::MAX_IMAGES {
+                    return Err(format!("--icon: {} files at most", identity::MAX_IMAGES));
+                }
+                a.icons.push(value(&mut i)?);
+            }
             // What the user grants the page beyond the DOM (grants.rs): refused without it, whatever the page's path.
             "--grant" => {
                 let g = lilyframe_host::grants::Grants::parse_option(&value(&mut i)?)?;
@@ -1406,6 +1434,42 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     trace("scripts' world made");
 
+    // The app's name, id and icon (identity.rs), before its window: the id is a window hint (X11's WM_CLASS, Wayland's
+    // app_id), Windows wants the AppUserModelID before a window shows, and the icon given to the application reaches the
+    // window as it is made (the Dock at once on macOS). An engine without the exports opens the window as before.
+    let app_identity = identity::Request::resolve(
+        args.app_name.as_deref(),
+        args.app_id.as_deref(),
+        &args.icons,
+        electron_start.as_ref().and_then(|s| s.app_name.as_deref()),
+        opened.view.app_window.as_ref().map(|a| &a.manifest),
+    );
+    {
+        let mut skipped = Vec::new();
+        let icon = app_identity.icon(&mut skipped);
+        for why in &skipped {
+            eprintln!("froglight: icon image skipped: {why}");
+        }
+        let applied = identity::apply(e.optional.engine_set_app_identity, e.optional.window_set_icon_rgba, &app_identity, icon.as_ref());
+        if app_identity.name.is_some() || icon.is_some() {
+            println!(
+                "froglight: app {} ({}); name {}; icon {}",
+                app_identity.name.as_deref().unwrap_or("FrogLight"),
+                app_identity.id.as_deref().unwrap_or("no id"),
+                match applied.taken {
+                    None => "not given (this engine predates app identities)",
+                    Some(bits) if bits & 1 != 0 => "taken",
+                    Some(_) => "not used on this system",
+                },
+                match &icon {
+                    Some(icon) => format!("{} image(s), {}", icon.images().len(), identity::placement(applied.icon)),
+                    None => "none".into(),
+                }
+            );
+        }
+    }
+    trace("app identity given");
+
     sys::keep_window_while_busy();
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
@@ -1441,11 +1505,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // app's menu with About, Hide and Quit, then File, Edit, View, Window and Help). Put in place once the window is,
     // after GLFW's own; the page of an app's window (`--app`) may replace it (`lilyframe.menu`), a page browsed to never.
     if lilyframe_host::desktop::menu_available() {
-        let name = electron_start
-            .as_ref()
-            .and_then(|s| s.app_name.clone())
-            .or_else(|| opened.view.app_window.as_ref().and_then(|a| a.manifest.name.clone()))
-            .unwrap_or_else(|| "FrogLight".into());
+        // (`--app-name`, an Electron app's own name, its manifest's: identity.rs.)
+        let name = app_identity.name.clone().unwrap_or_else(|| "FrogLight".into());
         lilyframe_host::desktop::set_app_name(&name);
         // (An Electron window's menu is its main process's: `Menu.setApplicationMenu`, never its page's.)
         lilyframe_host::desktop::allow_page_menus(args.app && electron_start.is_none());
