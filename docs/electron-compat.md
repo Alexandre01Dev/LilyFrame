@@ -1189,6 +1189,12 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
     window.
 - **No Chromium surface**: no devtools, no printing, no `webview` tag, no `BrowserView`, no service workers, no shared
   textures, no `desktopCapturer`, no WebRTC beyond what LilyFrame has.
+- **Images in canvases** (the bridge's README, "Canvas"): `drawImage`, `createPattern` and `createImageBitmap` draw an
+  img's pixels (PNG, JPEG, GIF, BMP, WebP, ICO; macOS and Windows), turned by its EXIF orientation and with alpha as
+  Chromium's; an SVG image or a video draws nothing, an animated image its first frame, at the nearest pixel. An image
+  of the app's scheme, or of a page from the web, is asked of the main process again the first time a canvas draws it
+  (a request its session's `webRequest` listeners see): the page host keeps no copy of it for the bridge. One the
+  handler does not answer is asked for once.
 
 ## Environment
 
@@ -1477,7 +1483,14 @@ On the Rust side:
   - `a_style_sheet_link_fires_load_or_error`, `an_http_page_asks_for_its_own_origin_images_by_their_path`,
     `a_standard_scheme_has_an_origin_of_its_own` (Fluxer);
   - `a_long_text_is_parsed_in_linear_time` (a Cloudflare challenge frame's 665 KB inline script held Claude's window
-    for about 35 s).
+    for about 35 s);
+  - images in canvases: `a_site_image_loads_with_its_size_and_draws`, `blob_and_data_url_images_draw`,
+    `create_pattern_tiles_an_image`, `create_image_bitmap_decodes_a_blob_in_windows_and_workers`,
+    `a_broken_image_throws_when_drawn_and_decode_rejects_it`,
+    `a_missing_image_is_not_fetched_when_the_host_says_it_has_no_such_file` (a missing image of an app's scheme was
+    asked of its handler twice), `an_image_of_another_origin_is_drawn_into_a_canvas_and_taints_it`, and the others the
+    bridge's README lists; with lilyframe-host's `tests/canvas_images.rs` (`image.size` as an image shows, turned by its
+    EXIF orientation; `image.bytes`; an image's type in `fetch`).
 - FrogLight's page hosts (macOS): `view_out`'s `the_window_that_connects_last_takes_the_view` (a view moved to another
   window: the new window's layout and input taken, the old link closed, nothing of it kept),
   `an_empty_layout_keeps_the_size_the_page_had` (before, the page was laid out at its hidden window's 800 by 600 in
