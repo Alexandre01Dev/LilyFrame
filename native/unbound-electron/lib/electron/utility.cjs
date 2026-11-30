@@ -17,6 +17,7 @@ const { Worker } = require('node:worker_threads');
 const { EventEmitter } = require('node:events');
 const ports = require('./ports.cjs');
 const jsFlags = require('../js-flags.cjs');
+const { startedFrom } = require('../app-bundle.cjs');
 
 const CHILD = path.join(__dirname, '..', 'utility-child.cjs');
 
@@ -140,12 +141,16 @@ class UtilityProcess extends EventEmitter {
       thread = false;
       if (process.env.UNBOUND_ELECTRON_QUIET !== '1') process.stderr.write(`unbound-electron: the utility process ${serviceName} runs as a process, not a thread: ${why}\n`);
     }
+    // (macOS: started by the main process's bundle executable when it runs from one, as Electron's run from the app's,
+    // so that what needs a main bundle works in it too: lib/app-bundle.cjs.)
+    const bundled = thread ? null : startedFrom();
     this._child = thread
       ? new ThreadChild(childArgs, { env, execArgv, stdio, serviceName })
       : fork(CHILD, childArgs, {
           env,
           cwd: options.cwd,
           execArgv,
+          ...(bundled ? { execPath: bundled } : {}),
           serialization: 'advanced',
           stdio: [stdio === 'pipe' ? 'pipe' : 'ignore', stdio, stdio, 'ipc'],
         });

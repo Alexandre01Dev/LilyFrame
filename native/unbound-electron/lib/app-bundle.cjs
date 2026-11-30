@@ -140,4 +140,15 @@ function mainExecutable({ appPath, node = process.execPath, platform = process.p
   }
 }
 
-module.exports = { bundlesFolder, inBundle, appIdentity, bundleIdentifier, infoPlist, ensureBundle, mainExecutable };
+/**
+ * The bundle's executable this process was started by (macOS: the main process started again from its bundle, or a
+ * process started from it in turn), or null. Electron's utility processes and the forks of its Node run from the app's
+ * executable too (`process.execPath` is it there), so they have the main process's main bundle; here they are started
+ * by this path rather than by Node's (lib/electron/utility.cjs, lib/js-flags.cjs's forkOptions).
+ */
+function startedFrom({ argv0 = process.argv0, platform = process.platform } = {}) {
+  if (platform !== 'darwin' || typeof argv0 !== 'string' || !path.isAbsolute(argv0) || !inBundle(argv0)) return null;
+  return fs.existsSync(argv0) ? argv0 : null;
+}
+
+module.exports = { bundlesFolder, inBundle, appIdentity, bundleIdentifier, infoPlist, ensureBundle, mainExecutable, startedFrom };
