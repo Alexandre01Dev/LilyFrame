@@ -451,6 +451,76 @@ fn agents_are_counted_can_open_the_inspector_and_their_selection_is_announced() 
     assert!(o.inspector.take_events()[0].contains(r#""event":"agent""#));
 }
 
+/// The test page as a bundle with no DOM (its picture only, as FrogLight's start-up snapshot writes it): a page the core
+/// provider answers for, as it does for any document lilyframe-ui lays out without a DOM.
+fn open_core(tag: &str) -> (crate::Opened, DrawList) {
+    let dir = std::env::temp_dir().join(format!("lf-inspect-core-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let mut live = crate::live::LiveSite::open(&dir.to_string_lossy(), "index.html", 400.0, 300.0).unwrap();
+    let bytes = live.compile().unwrap().write_page();
+    std::fs::remove_dir_all(&dir).ok();
+    let mut opened = crate::open_bundle(crate::bundle::Bundle::parse(&bytes).unwrap(), Some(ViewOptions::default())).unwrap();
+    let mut list = DrawList::new();
+    list.track_owners = true;
+    opened.view.frame(&mut FakeHost, &mut list, WINDOW, 1.0).expect("a frame");
+    (opened, list)
+}
+
+#[test]
+fn a_page_without_a_dom_is_inspected_through_its_core_nodes() {
+    let (mut opened, mut list) = open_core("nodes");
+    assert!(opened.live.is_none() && opened.view.page.live().is_none(), "no DOM");
+    let mut inspector = Inspector::new();
+    let ask = |inspector: &mut Inspector, opened: &mut crate::Opened, list: &DrawList, request: &str| -> Json {
+        let mut t = Target { view: &mut opened.view, scripts: None, live: None, list: Some(list), info: HostInfo::default() };
+        inspector.handle(&json::parse(request).unwrap(), &mut t)
+    };
+    // What it offers: the tree, boxes, paint; no rules, no changes.
+    let hello = ask(&mut inspector, &mut opened, &list, r#"{"id":1,"op":"hello"}"#);
+    let hello = hello.get("result").unwrap();
+    assert_eq!(hello.get("kind").and_then(Json::str), Some("core"));
+    let features: Vec<&str> = hello.get("features").unwrap().array().iter().filter_map(Json::str).collect();
+    for f in ["tree", "overlay", "pick", "describe", "paint"] {
+        assert!(features.contains(&f), "{f}: {features:?}");
+    }
+    for f in ["rules", "edit", "hide", "remove", "console"] {
+        assert!(!features.contains(&f), "{f}: {features:?}");
+    }
+    // What painted the card's middle: a core node, named `n<index>`.
+    let painted = ask(&mut inspector, &mut opened, &list, r#"{"id":2,"op":"paint.at","x":100,"y":50}"#);
+    let items = painted.get("result").and_then(|r| r.get("items")).unwrap().array().to_vec();
+    let top = items.iter().find(|i| i.get("kind").and_then(Json::str) == Some("rect")).expect("a rectangle");
+    assert_eq!(top.get("rgba").and_then(Json::str), Some("#0000ffff"), "{top:?}");
+    let card = top.get("node").and_then(Json::str).expect("its node").to_string();
+    assert!(card.starts_with('n'), "{card}");
+    // Its description: the box the core laid out, its values, and no rules.
+    let d = ask(&mut inspector, &mut opened, &list, &format!(r#"{{"id":3,"op":"node.describe","node":"{card}"}}"#));
+    let d = d.get("result").unwrap_or_else(|| panic!("{d:?}"));
+    let rect: Vec<f64> = d.get("box").and_then(|b| b.get("rect")).unwrap().array().iter().map(|v| v.num().unwrap()).collect();
+    assert_eq!(rect, vec![10.0, 10.0, 214.0, 114.0]);
+    assert!(d.get("rules").map_or(true, |r| r.array().is_empty()));
+    // The tree reaches it: its path from the root, and the root's children.
+    let path = ask(&mut inspector, &mut opened, &list, &format!(r#"{{"id":4,"op":"tree.path","node":"{card}"}}"#));
+    let path: Vec<String> = path.get("result").unwrap().array().iter().filter_map(Json::str).map(str::to_string).collect();
+    assert!(path.len() >= 2 && path.last() == Some(&card), "{path:?}");
+    let root = ask(&mut inspector, &mut opened, &list, r#"{"id":5,"op":"tree.root"}"#);
+    assert!(root.get("result").is_some(), "{root:?}");
+    let parent = &path[path.len() - 2];
+    let children = ask(&mut inspector, &mut opened, &list, &format!(r#"{{"id":6,"op":"tree.children","node":"{parent}"}}"#));
+    assert!(children.get("result").unwrap().array().iter().any(|c| c.get("node").and_then(Json::str) == Some(card.as_str())));
+    // A change is refused and says why; the context still names the node.
+    let hidden = ask(&mut inspector, &mut opened, &list, &format!(r#"{{"id":7,"op":"node.hide","node":"{card}","how":"opacity"}}"#));
+    assert!(hidden.get("error").and_then(Json::str).is_some_and(|e| !e.is_empty()), "{hidden:?}");
+    let c = ask(&mut inspector, &mut opened, &list, &format!(r#"{{"id":8,"op":"agent.context","node":"{card}"}}"#));
+    assert_eq!(c.get("result").and_then(|r| r.get("selection")).and_then(Json::str), Some(card.as_str()));
+    // The overlay outlines it where the core laid it out.
+    ask(&mut inspector, &mut opened, &list, &format!(r#"{{"id":9,"op":"overlay.highlight","node":"{card}"}}"#));
+    let before = list.items.len();
+    inspector.draw_overlay(&mut opened.view, &mut FakeHost, &mut list, None);
+    assert!(list.items[before..].iter().any(|i| i.rgba == ACCENT && i.rect == Rect::new(10.0, 10.0, 214.0, 114.0)));
+}
+
 #[test]
 fn requests_that_cannot_be_answered_say_why() {
     let mut o = open("errors");
