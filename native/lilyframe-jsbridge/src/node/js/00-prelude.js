@@ -32,6 +32,15 @@
     }
   }
   const fail = (name, message) => new DOMException(message || name, name);
+  // A URL that does not parse (the DOM's URL throws it: src/dom/js/01-core.js has Chrome's): Node's ERR_INVALID_URL,
+  // with the input (and the base) it was given.
+  const invalidURL = (input, base, what) => {
+    const e = new TypeError('Invalid URL');
+    Object.defineProperty(e, 'code', { value: 'ERR_INVALID_URL', writable: true, enumerable: true, configurable: true });
+    e.input = String(input);
+    if (base !== undefined && what !== 'href') e.base = String(base);
+    return e;
+  };
 
   function systemUUID() {
     const b = new Uint8Array(16);

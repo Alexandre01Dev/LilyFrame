@@ -25,6 +25,29 @@
       return [o, cb];
     }
 
+    // A connect that failed, as Node words it: "connect ECONNREFUSED 127.0.0.1:1" with its address and port (the
+    // host's error is fs-shaped), "getaddrinfo ENOTFOUND host" for a name that does not resolve.
+    function connectError(e, target) {
+      if (!e || typeof e !== 'object' || !target) return e;
+      if (/^getaddrinfo ENOTFOUND /.test(e.message)) {
+        const err = new Error(`getaddrinfo ENOTFOUND ${target.host}`);
+        Object.assign(err, { errno: -3008, code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: target.host });
+        return err;
+      }
+      if (e.syscall !== 'connect') return e;
+      let address = target.path;
+      let port;
+      if (address === undefined) {
+        const m = /^(.*):(\d+)$/.exec(e.path || '');
+        address = m ? m[1] : target.host;
+        port = m ? Number(m[2]) : target.port;
+      }
+      const err = new Error(`connect ${e.code} ${address}${port === undefined ? '' : `:${port}`}`);
+      Object.assign(err, { errno: e.errno, code: e.code, syscall: 'connect', address });
+      if (port !== undefined) err.port = port;
+      return err;
+    }
+
     class Socket extends Duplex {
       constructor(o = {}) {
         super({ allowHalfOpen: !!o.allowHalfOpen, emitClose: false, autoDestroy: true, decodeStrings: true, readable: o.readable !== false, writable: o.writable !== false });
@@ -84,7 +107,7 @@
           },
           onError: (e) => {
             this._hadError = true;
-            this.destroy(e);
+            this.destroy(this.connecting ? connectError(e, this._target) : e);
           },
           onWritten: () => {
             const cb = this._written.shift();
@@ -107,10 +130,12 @@
         // A path that is there (http's Agent passes path: null for TCP).
         if (o.path) {
           this._unix = true;
+          this._target = { path: String(o.path) };
           lf.connect(id, String(o.path), '', 0);
         } else {
           const port = Number(o.port);
           if (!(port >= 0 && port < 65536)) throw nodeError(RangeError, 'ERR_SOCKET_BAD_PORT', `Port should be >= 0 and < 65536. Received ${o.port}.`);
+          this._target = { host: o.host || 'localhost', port };
           lf.connect(id, null, o.host || 'localhost', port);
         }
         if (o.timeout) this.setTimeout(o.timeout);
