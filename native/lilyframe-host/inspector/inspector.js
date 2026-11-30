@@ -755,6 +755,12 @@
 
   on('changed', () => refreshSoon());
   on('agent', (m) => $('#agent').classList.toggle('on', !!m.connected));
+  // An agent selected a node: shown here as if it had been picked (the tree opened down to it).
+  on('select', async (m) => {
+    if (!m.node || m.node === state.selected) return;
+    showView('elements');
+    await select(m.node, { reveal: true });
+  });
   on('docked', (m) => {
     state.dock = m.side;
     if (m.side !== 'window') state.docked = m.side;
@@ -1179,6 +1185,7 @@
       if (b) b.style.display = has(feature) ? '' : 'none';
     }
     emit('hello', hello);
+    $('#agent').classList.toggle('on', (hello.agents || 0) > 0);
     if (has('device')) $('#device-mode').style.display = '';
     showDevice(hello.device);
     dockIcon();

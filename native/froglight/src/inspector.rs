@@ -194,8 +194,12 @@ pub struct Panel {
     start_detached: bool,
     /// The UI's settings were read (once a run).
     prefs_loaded: bool,
-    /// The agent endpoint: the inspector's own window comes through it.
+    /// The agent endpoint: the inspector's own window comes through it, and agents (`--inspect-port`).
     server: Option<AgentServer>,
+    /// The endpoint serves agents (`serve_agents`): it stays while the window does, the inspector open or closed.
+    agents: bool,
+    /// The agents connected (their connection, their name), the inspector's own window not among them.
+    agent_conns: Vec<(u64, String)>,
     /// The inspector in a window of its own, while it is.
     window_ui: Option<WindowUi>,
     /// Its window failed to open this run: it is not tried again on its own (the settings asked for it).
@@ -212,6 +216,21 @@ pub struct Panel {
     page_held: bool,
     off_page: bool,
     page_pushed: bool,
+}
+
+/// Answers one connection's request (or batch) on the endpoint. When an agent's request changed the selection, the UI is
+/// told (`select`), so that it follows; its own window's requests are the UI's own and are not echoed.
+fn answer_agent(inspector: &mut Inspector, server: &mut AgentServer, agents: &[(u64, String)], id: u64, text: &str, target: &mut Target) {
+    let before = inspector.selected;
+    let answers = inspector.handle_batch(text, target);
+    if !answers.is_empty() {
+        server.send(id, &format!("[{}]", answers.join(",")));
+    }
+    if inspector.selected != before
+        && let Some((_, name)) = agents.iter().find(|(c, _)| *c == id)
+    {
+        inspector.selected_by(name);
+    }
 }
 
 /// The inspector in a window of its own: the process showing it, and its connection once its UI connected.
@@ -286,6 +305,8 @@ impl Panel {
             start_detached: std::env::var("LILY_INSPECT_DOCK").as_deref() == Ok("window"),
             prefs_loaded: false,
             server: None,
+            agents: false,
+            agent_conns: Vec::new(),
             window_ui: None,
             window_failed: false,
             asked: Vec::new(),
@@ -302,6 +323,25 @@ impl Panel {
     /// Whether the inspector is in a window of its own.
     pub fn detached(&self) -> bool {
         self.window_ui.is_some()
+    }
+
+    /// Serves the inspector's protocol to agents on `port` (`--inspect-port`, 0: any free one; docs/inspector.md,
+    /// "Plugins and agents"). The endpoint is bound now and stays while the window does, the inspector open or closed.
+    /// Its address and token are written to `agent.json` in the inspector's folder, which only this user can read: the
+    /// MCP bridge finds them there. Answers the address (with its token) and that file.
+    pub fn serve_agents(&mut self, port: u16) -> Result<(String, Option<PathBuf>), String> {
+        let mut server = AgentServer::bind(port).map_err(|e| format!("port {port}: {e}"))?;
+        let info = crate::snapshot::inspector_folder().and_then(|folder| server.write_info(&folder).ok());
+        let url = server.url();
+        self.server = Some(server);
+        self.agents = true;
+        Ok((url, info))
+    }
+
+    /// Whether an agent is connected now (the host then tracks which element drew each item, for `paint.at`, even
+    /// while the inspector is closed).
+    pub fn serves_agents(&self) -> bool {
+        self.agents && !self.agent_conns.is_empty()
     }
 
     pub fn is_open(&self) -> bool {
@@ -322,9 +362,19 @@ impl Panel {
             self.pages = None;
             self.resizing = None;
             self.over_edge = false;
-            self.window_ui = None;
-            self.asked.clear();
-            self.server = None;
+            if self.agents {
+                // The agents' endpoint stays (they are answered while the inspector is closed): only the inspector's
+                // window is let go.
+                if let Some(w) = self.window_ui.take()
+                    && let (Some(id), Some(server)) = (w.conn, self.server.as_mut())
+                {
+                    server.close(id);
+                }
+            } else {
+                self.window_ui = None;
+                self.asked.clear();
+                self.server = None;
+            }
             // Device mode ends with the inspector, as DevTools' does (it is remembered, and comes back when it opens).
             self.inspector.device.on = false;
             self.inspector.device_menu = false;
@@ -813,18 +863,30 @@ impl Panel {
                     {
                         w.conn = Some(id);
                         w.greet = true;
-                        wanted = true;
+                    } else {
+                        // An agent: the UI shows that one is connected.
+                        println!("inspector: agent {name:?} connected");
+                        self.agent_conns.push((id, name.clone()));
+                        self.inspector.agents = self.agent_conns.len();
+                        self.inspector.agent(true, &name);
                     }
+                    wanted = true;
                 }
                 AgentEvent::Request { id, text } => {
                     self.asked.push((id, text));
                     wanted = true;
                 }
-                AgentEvent::Left { id, .. } => {
+                AgentEvent::Left { id, name } => {
                     if let Some(w) = self.window_ui.as_mut()
                         && w.conn == Some(id)
                     {
                         w.gone = true;
+                        wanted = true;
+                    } else if let Some(i) = self.agent_conns.iter().position(|(c, _)| *c == id) {
+                        println!("inspector: agent {name:?} left");
+                        self.agent_conns.remove(i);
+                        self.inspector.agents = self.agent_conns.len();
+                        self.inspector.agent(!self.agent_conns.is_empty(), &name);
                         wanted = true;
                     }
                 }
@@ -893,6 +955,9 @@ impl Panel {
         self.frames.push_back(now);
         self.settle = self.settle.saturating_sub(1);
         if !self.open {
+            if self.agents {
+                self.serve_closed(list, page);
+            }
             return;
         }
         let Inspected { view, mut scripts, site, mut info } = page;
@@ -965,10 +1030,7 @@ impl Panel {
                     self.inspector.docked("window");
                 }
                 for (id, text) in std::mem::take(&mut self.asked) {
-                    let answers = self.inspector.handle_batch(&text, &mut target);
-                    if !answers.is_empty() {
-                        server.send(id, &format!("[{}]", answers.join(",")));
-                    }
+                    answer_agent(&mut self.inspector, server, &self.agent_conns, id, &text, &mut target);
                     self.settle = 3;
                 }
                 let news = self.inspector.take_events();
@@ -1014,6 +1076,7 @@ impl Panel {
             }
             self.settle = 3;
         }
+        self.inspector.open_request = false;
         if std::mem::take(&mut self.inspector.close_request) || self.window_ui.as_ref().is_some_and(|w| w.gone) {
             self.set_open(false);
             return;
@@ -1047,6 +1110,41 @@ impl Panel {
         }
         if let Some(pages) = self.pages.as_mut() {
             pages.frame(host, list, scale);
+        }
+    }
+
+    /// The inspector closed, agents connected: their requests answered against the page just drawn (`list`), the
+    /// events sent to them. What shows the user something (a node selected or highlighted, a draw item outlined, pick
+    /// mode, device mode, a side to dock at, `open`) opens the inspector, which shows it from its next frame.
+    fn serve_closed(&mut self, list: &DrawList, page: Inspected) {
+        self.poll_endpoint();
+        let Inspected { view, mut scripts, site, info } = page;
+        let asked = std::mem::take(&mut self.asked);
+        if !asked.is_empty() {
+            self.open_site(view, scripts.is_some(), site);
+        }
+        let Some(server) = self.server.as_mut() else { return };
+        {
+            let page_scripts = scripts.as_mut().map(|(s, w)| (&mut **s, &mut **w as &mut dyn JsWorld));
+            let mut target = Target { view: &mut *view, scripts: page_scripts, live: self.site.as_mut(), list: Some(list), info };
+            for (id, text) in asked {
+                answer_agent(&mut self.inspector, server, &self.agent_conns, id, &text, &mut target);
+            }
+        }
+        let events = self.inspector.take_events();
+        if !events.is_empty() {
+            server.broadcast(&format!("[{}]", events.join(",")));
+        }
+        if let Some(prefs) = self.inspector.take_prefs() {
+            self.save_prefs(&prefs);
+        }
+        self.inspector.close_request = false;
+        let i = &self.inspector;
+        let shows = i.open_request || i.highlight.is_some() || i.paint_highlight.is_some() || i.pick || i.device.on || i.dock_request.is_some();
+        self.inspector.open_request = false;
+        if shows {
+            // (A side to dock at is taken at the open inspector's first frame, as the UI's own request would be.)
+            self.set_open(true);
         }
     }
 
@@ -1402,6 +1500,71 @@ mod tests {
         poll_until(&mut q, "its end seen", |q| q.window_ui.as_ref().unwrap().failed);
         // While it is detached, the endpoint is looked at often.
         assert!(q.wake_at().is_some_and(|t| t <= Instant::now() + POLL_EVERY));
+    }
+
+    /// The next message an agent heard, as JSON (its answers and the events come as arrays).
+    fn heard(rx: &std::sync::mpsc::Receiver<Option<String>>, what: &str) -> lilyframe_host::json::Json {
+        let text = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("{what}")).expect(what);
+        lilyframe_host::json::parse(&text).unwrap_or_else(|| panic!("{what}: {text}"))
+    }
+
+    #[test]
+    fn agents_are_answered_while_the_inspector_is_closed_and_what_they_show_opens_it() {
+        use lilyframe_host::json::Json;
+        let dir = std::env::temp_dir().join(format!("froglight-agents-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body><div id=card class=card>A card</div><p>after</p></body>").unwrap();
+        let folder = dir.to_string_lossy().into_owned();
+        let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+        let list = DrawList::new();
+        // Closed, serving agents (as `serve_agents` leaves it, without writing agent.json in the user's cache).
+        let mut p = panel(false);
+        p.server = Some(AgentServer::bind(0).unwrap());
+        p.agents = true;
+        assert!(!p.serves_agents(), "no agent yet: the host tracks no owners");
+        let (client, rx) = connect(&mut p, "claude");
+        poll_until(&mut p, "the agent seen", |p| p.serves_agents());
+        assert_eq!(p.inspector.agents, 1);
+        let serve = |p: &mut Panel, opened: &mut lilyframe_host::Opened| {
+            let page = Inspected { view: &mut opened.view, scripts: None, site: Some((&folder, "index.html")), info: HostInfo::default() };
+            p.serve_closed(&list, page);
+        };
+        // A question is answered, the inspector stays closed; the events so far (it connected) go to it.
+        client.send(r##"[{"id":1,"op":"node.query","text":"#card","limit":1}]"##).unwrap();
+        poll_until(&mut p, "its request kept", |p| !p.asked.is_empty());
+        serve(&mut p, &mut opened);
+        let answer = heard(&rx, "an answer");
+        let node = answer.array()[0].get("result").and_then(|r| r.get("nodes")).map(|n| n.array()[0].get("node").and_then(Json::str).unwrap().to_string());
+        let node = node.expect("#card found");
+        let events = heard(&rx, "the events");
+        assert!(events.array().iter().any(|e| e.get("event").and_then(Json::str) == Some("agent")), "{events:?}");
+        assert!(!p.is_open());
+        // Selecting shows the user something: the inspector opens, and the UI is told who selected what.
+        client.send(&format!(r#"[{{"id":2,"op":"node.select","node":"{node}"}}]"#)).unwrap();
+        poll_until(&mut p, "its request kept", |p| !p.asked.is_empty());
+        serve(&mut p, &mut opened);
+        assert!(heard(&rx, "an answer").array()[0].get("result").is_some());
+        let events = heard(&rx, "the events");
+        let select = events.array().iter().find(|e| e.get("event").and_then(Json::str) == Some("select")).expect("a select event").clone();
+        assert_eq!(select.get("node").and_then(Json::str), Some(node.as_str()));
+        assert_eq!(select.get("by").and_then(Json::str), Some("claude"));
+        assert!(p.is_open(), "what an agent shows opens the inspector");
+        // Closed again, the agents' endpoint stays (it is not the inspector's window's).
+        p.set_open(false);
+        assert!(p.server.is_some() && p.serves_agents());
+        // An agent asking `open` opens it too.
+        client.send(r#"[{"id":3,"op":"open"}]"#).unwrap();
+        poll_until(&mut p, "its request kept", |p| !p.asked.is_empty());
+        serve(&mut p, &mut opened);
+        assert!(p.is_open());
+        p.set_open(false);
+        // It leaves: no agent left, and the UI is told.
+        drop(client);
+        poll_until(&mut p, "its leaving seen", |p| !p.serves_agents());
+        assert_eq!(p.inspector.agents, 0);
+        let events = p.inspector.take_events().join(",");
+        assert!(events.contains(r#""connected":false"#), "{events}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

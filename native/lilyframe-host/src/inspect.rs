@@ -119,9 +119,14 @@ pub struct Inspector {
     places: HashMap<ElementId, usize>,
     elements: HashMap<usize, ElementId>,
     places_key: (u64, usize, usize),
-    /// What the UI asked of the host itself: to dock it elsewhere (`right`, `bottom`, `window`), to close it.
+    /// What the UI asked of the host itself: to dock it elsewhere (`right`, `bottom`, `window`), to close it; what an
+    /// agent asked: to open it.
     pub dock_request: Option<String>,
     pub close_request: bool,
+    pub open_request: bool,
+    /// The agents connected to the host's endpoint (not the inspector's own window): `hello` says how many, so that a
+    /// UI opened while one is connected shows it.
+    pub agents: usize,
     /// What the UI remembers from one opening to the next (its panel, tab, splitter, side): kept here, not in the UI
     /// page's storage, so that it outlives the page, follows the inspector into a window of its own, and never mixes
     /// with the inspected application's storage. The host loads it (`load_prefs`) and saves what `take_prefs` gives.
@@ -648,9 +653,16 @@ impl Inspector {
         }
     }
 
-    /// An agent connected to the inspector or left (`agent`): the UI shows it.
+    /// An agent connected to the inspector or left (`agent`): the UI shows it. `connected`: whether one still is.
     pub fn agent(&mut self, connected: bool, name: &str) {
         self.event("agent", vec![("connected", Json::Bool(connected)), ("name", s(name))]);
+    }
+
+    /// Someone other than the UI (an agent, `by`) selected a node: the UI follows (`select {node, by}`). Not raised for
+    /// the UI's own `node.select`, which would race with its next one.
+    pub fn selected_by(&mut self, by: &str) {
+        let node = self.selected.map_or(Json::Null, |n| s(n.name()));
+        self.event("select", vec![("node", node), ("by", s(by))]);
     }
 
     /// The changes made so far, oldest first, as the UI lists them.
@@ -783,6 +795,10 @@ impl Inspector {
                 self.close_request = true;
                 Ok(ok())
             }
+            "open" => {
+                self.open_request = true;
+                Ok(ok())
+            }
             "prefs.set" => self.set_pref(r),
             "device.get" => {
                 let mut state = self.device.to_json();
@@ -850,6 +866,7 @@ impl Inspector {
             ("features", Json::Array(features.into_iter().map(s).collect())),
             ("changes", Json::Array(self.change_labels().into_iter().map(s).collect())),
             ("selected", self.selected.map_or(Json::Null, |n| s(n.name()))),
+            ("agents", n(self.agents as f64)),
             ("prefs", Json::Object(self.prefs.clone())),
             ("device", self.device.to_json()),
         ])

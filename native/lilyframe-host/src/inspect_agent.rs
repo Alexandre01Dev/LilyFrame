@@ -1,6 +1,6 @@
 //! The inspector served to agents (docs/inspector.md, "Plugins and agents"). It speaks the UI's protocol over a
 //! WebSocket on the loopback interface: `ws://127.0.0.1:<port>/inspector?token=…`. An LLM agent connects there,
-//! directly or through the MCP bridge (`tools/inspector-mcp.py`). It sends the same requests as the UI, gets the same
+//! directly or through the MCP bridge (`scripts/inspector-mcp.py`). It sends the same requests as the UI, gets the same
 //! answers, and gets the events, so it follows what the user picks.
 //!
 //! The server owns no thread. The host calls `poll` on its own loop, which:

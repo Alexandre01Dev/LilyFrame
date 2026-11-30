@@ -328,6 +328,9 @@ struct Args {
     grant: lilyframe_host::grants::Grants,
     /// --inspect: the inspector open from the start (inspector.rs, docs/inspector.md); F12 opens it at any time.
     inspect: bool,
+    /// `--inspect-port <port>` (or LILY_INSPECT_PORT): the inspector's protocol served to agents on the loopback
+    /// interface, the inspector open or not (docs/inspector.md, "Plugins and agents"); 0: any free port.
+    inspect_port: Option<u16>,
     /// --inspector-window: this FrogLight is another's inspector in a window of its own (inspector.rs's `RemoteUi`),
     /// started by it with its endpoint in LILY_INSPECTOR_REMOTE.
     inspector_window: bool,
@@ -587,6 +590,7 @@ fn parse() -> Result<Args, String> {
         net: None,
         grant: lilyframe_host::grants::Grants::none(),
         inspect: false,
+        inspect_port: std::env::var("LILY_INSPECT_PORT").ok().and_then(|p| p.trim().parse().ok()),
         inspector_window: false,
         self_test: false,
         exit_after: None,
@@ -807,6 +811,7 @@ fn parse() -> Result<Args, String> {
             "--steps-after" => a.steps_after = value(&mut i)?.parse().map_err(|_| "--steps-after ms")?,
             "--hidden" => a.hidden = true,
             "--inspect" => a.inspect = true,
+            "--inspect-port" => a.inspect_port = Some(value(&mut i)?.parse().map_err(|_| "--inspect-port <port>")?),
             "--inspector-window" => a.inspector_window = true,
             "--resident" => a.resident = true,
             "--quit-resident" => a.quit_resident = true,
@@ -884,6 +889,7 @@ fn inspector_window(args: &mut Args) -> Result<inspector::RemoteUi, String> {
     args.page = "index.html".to_owned();
     args.net = Some("off".to_owned());
     args.inspect = false;
+    args.inspect_port = None;
     args.resident = false;
     args.app = false;
     Ok(remote)
@@ -1638,6 +1644,19 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         js::JsBridge::with_capabilities("").map(|w| (Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>, None))
     });
     let mut inspector = inspector::Panel::new(Some(inspector_worlds), view_page_options.clone(), args.inspect, capture.is_some());
+    // Agents (--inspect-port): the endpoint's address printed with its token, which only who started FrogLight sees,
+    // and written to agent.json, where the MCP bridge (scripts/inspector-mcp.py) finds it.
+    if let Some(port) = args.inspect_port {
+        match inspector.serve_agents(port) {
+            Ok((url, info)) => {
+                println!("inspector: agents at {url}");
+                if let Some(info) = info {
+                    println!("inspector: agent endpoint written to {}", info.display());
+                }
+            }
+            Err(e) => eprintln!("froglight: --inspect-port: no agent endpoint ({e})"),
+        }
+    }
     // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
     // (the page laid out, so that scripts asking for boxes get them).
     let mut steps_seen = 0usize;
@@ -2801,7 +2820,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     let preload = electron_window.as_ref().and_then(|_| lilyframe_host::electron::preload());
                     // The inspector open with the page (--inspect): its network recorder goes first, so that the requests
                     // of the page's loading are seen too (inspect_panels.rs); opened later, it records from then on.
-                    let preload = match (args.inspect, preload) {
+                    let preload = match (args.inspect || args.inspect_port.is_some(), preload) {
                         (false, preload) => preload.map(|p| ("unbound-electron-preload.js", p)),
                         (true, None) => Some((lilyframe_host::inspect::panels::PANELS_FILE, lilyframe_host::inspect::panels::PANELS.to_string())),
                         (true, Some(p)) => Some((
@@ -2877,7 +2896,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         // (A frame of the host's begins: the raster images' textures drawn in it are kept, N5.)
         host.begin_frame();
         // (The inspector open: each item drawn says which element drew it.)
-        list.track_owners = inspector.is_open();
+        list.track_owners = inspector.is_open() || inspector.serves_agents();
         // Device mode: the stage under the page, the page at the device's place, its text rasterized at its scale.
         let device_scale = inspector.begin_page(&mut list);
         if device_scale != 1.0 {

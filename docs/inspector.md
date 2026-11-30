@@ -61,7 +61,7 @@ recompilations wherever the host can keep them so:
 | `tree.path {node}` | The ancestors' ids, root first, to reveal a picked node. |
 | `overlay.highlight {node, show}` | Draws (or clears) the node's boxes on the inspected screen. |
 | `overlay.pick {on}` | Pick mode: the host follows the pointer, highlights what is under it and swallows the click. Events `hovered {node}` and `picked {node}`. |
-| `node.select {node}` | The selection, outlined quietly on the page. |
+| `node.select {node}` | The selection, outlined quietly on the page. An agent's raises `select {node, by}`, so that the UI follows it (the UI's own raises nothing). |
 | `node.query {text, limit}` | The Elements search: a CSS selector's matches, or else every element and text node containing the text, ignoring case. `{nodes: [{node, label}], count, how}`. |
 | `node.describe {node}` | `{box, layout, computed, rules, inline, classes}`, as below. |
 | `style.toggle {node, rule, decl, on}` | A declaration of a rule switched off or back on. |
@@ -83,6 +83,13 @@ recompilations wherever the host can keep them so:
 | `idb.start {action, db, store, …}` / `idb.result {ticket}` | IndexedDB, below. |
 | `sources.list` / `sources.read {path}` or `{node}` | The Sources panel, below. |
 | `prefs.set {key, value}` / `dock {side}` / `close` | The UI's remembered settings, where it is docked (`right`, `bottom`, `window`), closing it. |
+| `open` | Opens the inspector (an agent's request: the UI is open already when it asks). |
+| `agent.context {node}` | What a model needs in one call, below. |
+
+The events, besides those above: `changed {label, count}` (a change made or undone), `device` (device mode's state),
+`docked {side}`, `pick {on}` (pick mode turned on or off by the host), `agent {connected, name}` (an agent came or
+left; `connected`: whether one still is) and `select {node, by}`. `hello` also answers `agents`, how many are
+connected, and `selected`, what the host has selected, so that a UI opened later shows both.
 
 `node.describe` gives:
 
@@ -230,10 +237,22 @@ The protocol is the extension surface. Anything that speaks it can inspect and c
   at 12 px in `currentColor`; a puzzle piece without one). Its `api` has `rpc(op, args)`, `on(event, f)`
   (`selected`, `hovered`, `picked`, `changed`), and the selection. A panel runs in the UI's page with the UI's
   rights, and nothing more.
-- **Agents.** `--inspect-port <port>` (or `LILY_INSPECT_PORT`) also serves the protocol on
-  `ws://127.0.0.1:<port>/inspector`, on the loopback interface only. Every connection must give the token the host
-  prints at start (`?token=`). An external program, such as an LLM agent, gets the same requests as the UI. It also
-  gets the events, so it follows what the user picks.
+- **Agents.** `--inspect-port <port>` (or `LILY_INSPECT_PORT`; 0 for any free port) also serves the protocol on
+  `ws://127.0.0.1:<port>/inspector`, on the loopback interface only. Every connection must give the token FrogLight
+  makes at start (`?token=`, or `Authorization: Bearer`); it prints the address with its token (`inspector: agents at
+  ws://…`) and writes both to `agent.json` in the inspector's folder (`LILYFRAME_CACHE/inspector`, else
+  `~/.cache/lilyframe/inspector`, LilyFrame's local application data on Windows), a file only the user can read,
+  removed when FrogLight ends. A handshake with an `Origin` header is refused, so no web page can reach it. An agent
+  gets the same requests as the UI, on the same undo stack, and the events, so it follows what the user picks.
+  - *The inspector closed*, agents are answered all the same, against the page as it was just drawn: a model can
+    read, query and change the page without the panel. What would show the user something opens the inspector,
+    which then shows it: `node.select`, `overlay.highlight` of a node, `paint.highlight`, `overlay.pick`, device mode
+    turned on, `dock`, `open`. Closing the inspector leaves the endpoint up.
+  - *The UI shows the agents*: a green "agent" pill in its toolbar while one is connected, and an agent's selection
+    is selected in the tree as a pick would be.
+  - With an agent connected, the host keeps which element drew each item (`paint.at`) even while the inspector is
+    closed; with none, it costs nothing.
+  - `--inspect-port` also installs the Network recorder before the page's scripts run, as `--inspect` does.
 - **`agent.context`** answers what a model needs in one call, kept small:
   - the page's title and address;
   - the selection's path, its outer HTML cut to a few kilobytes, its box, its rules with the overridden
@@ -241,18 +260,41 @@ The protocol is the extension surface. Anything that speaks it can inspect and c
   - its parent and children in one line each;
   - the console's last errors;
   - the changes made so far.
-- **The MCP bridge** (`tools/inspector-mcp.py`, standard library only) turns the WebSocket into an MCP server on
-  standard input and output. It exposes these tools: `inspect_context`, `inspect_select`, `inspect_describe`,
-  `inspect_tree`, `inspect_set_style`, `inspect_toggle_style`, `inspect_hide`, `inspect_undo`, `inspect_paint_at`,
-  `inspect_eval` and `inspect_device`. Claude Code, or any MCP client, then sees what the user selected and can try a fix live. Every
-  change goes on the same undo stack and shows in the UI's change list.
+- **The MCP bridge** (`scripts/inspector-mcp.py`, Python's standard library only) turns the WebSocket into an MCP
+  server on standard input and output. It connects at its first tool call (it can be started before FrogLight) and
+  again, from `agent.json`, when FrogLight was run again. Claude Code takes it with
+  `claude mcp add lily-inspector -- python3 <repository>/scripts/inspector-mcp.py`; `--url ws://…` (or
+  `LILY_INSPECT_URL`) names an endpoint, `--info <agent.json>` another file. Its tools:
+
+  | Tool | What it does |
+  |---|---|
+  | `inspect_context` | `agent.context`: what the user is looking at. A model calls it first. |
+  | `inspect_events` | The events since the last call; with `wait_seconds`, waits for the user to pick an element. |
+  | `inspect_select`, `inspect_highlight` | Shows the user an element (the inspector opens), by `node` or `selector`. |
+  | `inspect_query`, `inspect_tree`, `inspect_describe` | Finds elements, walks the tree, describes one (boxes, rules, computed values). |
+  | `inspect_set_style` | A property set: inline by default, `where: "rule"` in the rule that applies, or a named `rule` and `decl`. |
+  | `inspect_toggle_style` | A declaration switched off or on, by `property` or by `rule` and `decl`. |
+  | `inspect_set_class`, `inspect_set_attribute`, `inspect_hide`, `inspect_remove` | The other changes. |
+  | `inspect_undo`, `inspect_changes` | Undo (any number of steps), the changes left. |
+  | `inspect_paint_at` | What was drawn at a point, and by which element. |
+  | `inspect_eval`, `inspect_console` | JavaScript in the page (`$0` the selection), its console. |
+  | `inspect_device` | Device mode: its state and presets, or a device, a size, a rotation, a zoom. |
+  | `inspect_network`, `inspect_storage`, `inspect_sources`, `inspect_stats` | The panels' data. |
+  | `inspect_open` | Opens the inspector, docked at a side or in a window. |
+  | `inspect_request` | Any other request of the protocol (IndexedDB, `tree.path`…). |
+
+  Where a tool takes `node` or `selector`, neither means the selection. An answer is cut at 60,000 characters.
+  `scripts/inspector-mcp.test.py` tests it: its WebSocket frames, its MCP messages, each tool against a stand-in, a
+  stand-in endpoint over a socket (fragments, pings, a restart with another token), seeded random input for its
+  decoders, and, with `FROGLIGHT` naming a FrogLight binary, a session against FrogLight itself.
 
 ## Milestones
 
 1. **FrogLight** (this branch): this note; owner marks and `paint.at`; the `inspect` module with the page and core
    providers and the overlay; the compiler's matched rules and edit table; the UI; F12, Cmd+Alt+I and `--inspect`;
    unit tests for the protocol and the changes; a FrogLight test that shoots it. Then the panels from plugins, the
-   agent endpoint, `agent.context` and the MCP bridge.
+   agent endpoint, `agent.context` and the MCP bridge (done: `--inspect-port`, agents answered with the inspector
+   closed, `scripts/inspector-mcp.py`).
 2. **lilyframe-ui**: the core provider serves bundles and documents laid out by lilyframe-ui (read-only: tree, boxes,
    the core style's values, paint). An app built on lilyframe-ui gets the inspector through FrogLight's
    `ViewPages`.

@@ -424,6 +424,34 @@ fn a_models_context_carries_the_selection() {
 }
 
 #[test]
+fn agents_are_counted_can_open_the_inspector_and_their_selection_is_announced() {
+    let mut o = open("agents");
+    assert_eq!(o.result(r#"{"id":1,"op":"hello"}"#).get("agents").and_then(Json::num), Some(0.0));
+    // A host counts the agents connected: a UI opened later shows that one is.
+    o.inspector.agents = 2;
+    assert_eq!(o.result(r#"{"id":2,"op":"hello"}"#).get("agents").and_then(Json::num), Some(2.0));
+    // `open`: a request to the host, as `close` is.
+    assert!(!o.inspector.open_request);
+    o.result(r#"{"id":3,"op":"open"}"#);
+    assert!(o.inspector.open_request);
+    // The UI's own `node.select` raises no event (it would race with its next one); an agent's is announced by the host.
+    let card = o.id("card");
+    o.inspector.take_events();
+    o.result(&format!(r#"{{"id":4,"op":"node.select","node":"{card}"}}"#));
+    assert!(o.inspector.take_events().is_empty());
+    o.inspector.selected_by("claude");
+    let events = o.inspector.take_events();
+    assert_eq!(events.len(), 1);
+    let e = json::parse(&events[0]).unwrap();
+    assert_eq!(e.get("event").and_then(Json::str), Some("select"));
+    assert_eq!(e.get("node").and_then(Json::str), Some(card.as_str()));
+    assert_eq!(e.get("by").and_then(Json::str), Some("claude"));
+    // An agent connecting and leaving.
+    o.inspector.agent(true, "claude");
+    assert!(o.inspector.take_events()[0].contains(r#""event":"agent""#));
+}
+
+#[test]
 fn requests_that_cannot_be_answered_say_why() {
     let mut o = open("errors");
     for request in [

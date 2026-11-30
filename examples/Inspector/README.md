@@ -62,6 +62,26 @@ The inspector without scripts:
 native/froglight/target/release/froglight --site examples/Inspector/static --size 1280x760 --inspect
 ```
 
+## Agents
+
+FrogLight serves the inspector to agents with `--inspect-port` (0: any free port). An MCP client, Claude Code for
+one, then sees what you pick and can try a fix on the page while you watch:
+
+```bash
+native/froglight/target/release/froglight --site examples/Inspector/site --size 1280x760 --inspect-port 0
+```
+
+```bash
+claude mcp add lily-inspector -- python3 "$PWD/scripts/inspector-mcp.py"
+```
+
+FrogLight prints `inspector: agents at ws://127.0.0.1:<port>/inspector?token=…` and writes it to `agent.json`, where
+the bridge finds it. Then ask the model, for instance: "look at what I selected in the inspector and make the cards'
+corners square". It calls `inspect_context`, then `inspect_toggle_style` or `inspect_set_style`; the change shows at
+once and is in the Changes view, where Undo takes it back. The inspector can stay closed: the model's questions are
+answered all the same, and what it shows you (a selection, a highlight) opens it. A green "agent" pill in the
+toolbar says an agent is connected.
+
 ## Plugins
 
 `LILY_INSPECTOR_PLUGINS` names folders of plugin panels (`:`-separated, `;` on Windows); each `.js` file in them adds
