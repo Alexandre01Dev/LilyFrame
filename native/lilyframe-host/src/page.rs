@@ -326,6 +326,9 @@ pub struct Node {
     /// Its mix-blend-mode (BLEND: 1 multiply … 15 luminosity; 0 normal): drawn, with all it holds, as one picture blended
     /// with what is under it; a stacking context (the C# `LilyNode.Blend`).
     pub blend: u8,
+    /// Its own bars, a scrolling box's (SCROLLBAR): none drawn (`scrollbar-width: none`, `::-webkit-scrollbar` not
+    /// drawn), thin, `scrollbar-color`'s or `::-webkit-scrollbar`'s colours; None for the window's look.
+    pub scrollbar: Option<Box<lilyframe_compiler::computed::CompiledScrollbar>>,
     /// text-overflow: ellipsis on a block container that clips its overflow (TEXT_OVERFLOW): its lines that pass its
     /// content edge end in an ellipsis (the C# `LilyNode.TextOverflowEllipsis`).
     pub text_overflow: bool,
@@ -447,6 +450,9 @@ pub mod prop {
     /// A box's columns (document ABI 44): lf_ui_multicol, a u32 count, a u32 of flags, the column and rule widths
     /// (doubles), the rule's colour and style (u32). 50 is BOX_SHADOW.
     pub const MULTICOL: u16 = 51;
+    /// A scrolling box's own bars (the compiler's record.rs SCROLLBAR): a byte of flags, the colours they say follow,
+    /// the thumb's radius and inset (floats).
+    pub const SCROLLBAR: u16 = 53;
     pub const COUNT: usize = 28;
 }
 
@@ -819,6 +825,24 @@ impl Node {
                 self.backdrop = Some(Box::new(lilyframe_compiler::node::Backdrop { filter, opacity }));
             }
             prop::BLEND => self.blend = r.u8()?,
+            prop::SCROLLBAR => {
+                use lilyframe_compiler::record::scrollbar_flag::*;
+                let flags = r.u8()?;
+                let mut colour = |flag: u8| -> Option<Option<u32>> { Some(if flags & flag != 0 { Some(r.u32()?) } else { None }) };
+                let (thumb, track, thumb_hover, thumb_active) = (colour(THUMB)?, colour(TRACK)?, colour(THUMB_HOVER)?, colour(THUMB_ACTIVE)?);
+                let (thumb_radius, thumb_inset) = (f64::from(r.f32()?), f64::from(r.f32()?));
+                self.scrollbar = Some(Box::new(lilyframe_compiler::computed::CompiledScrollbar {
+                    thumb,
+                    track,
+                    thumb_radius,
+                    thumb_inset,
+                    webkit: flags & WEBKIT != 0,
+                    thin: flags & THIN != 0,
+                    thumb_hover,
+                    thumb_active,
+                    hidden: flags & HIDDEN != 0,
+                }));
+            }
             prop::TEXT_OVERFLOW => self.text_overflow = true,
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
             prop::MATH => {
@@ -1016,6 +1040,7 @@ impl Node {
             prop::CLIP_PATH => self.clip_path = from.clip_path.clone(),
             prop::BACKDROP => self.backdrop = from.backdrop.clone(),
             prop::BLEND => self.blend = from.blend,
+            prop::SCROLLBAR => self.scrollbar = from.scrollbar.clone(),
             prop::TEXT_OVERFLOW => self.text_overflow = from.text_overflow,
             prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
             prop::RADII_Y_PERCENT => self.radii_y_percent = from.radii_y_percent,
@@ -1111,6 +1136,7 @@ impl Node {
         check(prop::CLIP_PATH, self.clip_path == other.clip_path);
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
+        check(prop::SCROLLBAR, self.scrollbar == other.scrollbar);
         check(prop::TEXT_OVERFLOW, self.text_overflow == other.text_overflow);
         check(prop::BOX_SHADOW, self.shadows == other.shadows);
         check(prop::MATH, self.math == other.math);

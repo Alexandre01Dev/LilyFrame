@@ -163,6 +163,90 @@ impl ScrollbarStyle {
         }
     }
 
+    /// Whether this look's colours follow what is behind the bar: the stock macOS overlay look, as AppKit's knob style
+    /// and Chromium's overlay colour scheme do (`ScrollableArea::RecalculateOverlayScrollbarColorScheme`: the
+    /// background's lightness at most a half, light bars). A look a page or its user coloured keeps its colours.
+    pub fn follows_background(&self) -> bool {
+        let stock = Self::macos();
+        self.kind == ScrollbarKind::MacOS
+            && (self.thumb, self.thumb_hover, self.thumb_active, self.track_hover, self.track_line)
+                == (stock.thumb, stock.thumb_hover, stock.thumb_active, stock.track_hover, stock.track_line)
+    }
+
+    /// This look over a dark background (AppKit's light knob style): a light thumb on a dark track and a faint light
+    /// line, where the stock look's black thumb hardly showed and its hovered track was a white strip. A look whose
+    /// colours do not follow the background (`follows_background`) is returned as it is.
+    pub fn on_dark(&self) -> Self {
+        if !self.follows_background() {
+            return self.clone();
+        }
+        Self {
+            track_hover: 0x2B2B2BE6,
+            track_line: 0xFFFFFF1F,
+            thumb: 0xFFFFFF80,
+            thumb_hover: 0xFFFFFF99,
+            thumb_active: 0xFFFFFFB3,
+            ..self.clone()
+        }
+    }
+
+    /// This look as a scrolling box's own bars ask it (the compiler's `CompiledScrollbar`), `gutter` the room the box
+    /// was laid out with beside them. `::-webkit-scrollbar`: a bar of the page's own, Chromium's custom scrollbar (never
+    /// an overlay one): as wide as its room, its thumb inset by its border (its background clipped to its padding box),
+    /// rounded as it asks, its track's and thumb's colours (none drawn where it gives none), no arrows. Otherwise this
+    /// look: thinner for `scrollbar-width: thin` (a gutter look scaled to its thin gutter; an overlay one a 5 px thumb,
+    /// 8 px hovered), and `scrollbar-color`'s thumb in every state and its track (an overlay bar's track is the one it
+    /// shows hovered, without its line).
+    pub fn styled(&self, spec: &lilyframe_compiler::computed::CompiledScrollbar, gutter: f32) -> Self {
+        if spec.webkit {
+            let inset = spec.thumb_inset as f32;
+            let (thumb, track) = (spec.thumb.unwrap_or(0), spec.track.unwrap_or(0));
+            let hover = spec.thumb_hover.unwrap_or(thumb);
+            let across = (gutter - 2.0 * inset).max(0.0);
+            return Self {
+                gutter,
+                width: gutter,
+                thumb_width: across,
+                thumb_hover_width: across,
+                thumb_radius: (spec.thumb_radius as f32 - inset).max(0.0),
+                thumb_end_inset: inset,
+                min_thumb: (gutter * 2.0).max(10.0),
+                track,
+                track_hover: track,
+                thumb,
+                thumb_hover: hover,
+                thumb_active: spec.thumb_active.unwrap_or(hover),
+                ..Self::base(ScrollbarKind::Custom)
+            };
+        }
+        let mut look = self.clone();
+        if spec.thin {
+            if self.gutter > 0.0 {
+                let k = gutter / self.gutter;
+                look.gutter = gutter;
+                look.width = gutter;
+                look.thumb_width = (self.thumb_width * k).round().max(2.0);
+                look.thumb_hover_width = (self.thumb_hover_width * k).round().max(2.0);
+                look.arrow_length = (self.arrow_length * k).round();
+                look.arrow_glyph = (self.arrow_glyph * k).round();
+                look.arrow_shape = self.arrow_shape.as_ref().map(|shape| shape.iter().map(|v| v * k).collect());
+            } else {
+                (look.width, look.thumb_width, look.thumb_hover_width) = (11.0, 5.0, 8.0);
+            }
+        }
+        if let Some(thumb) = spec.thumb {
+            (look.thumb, look.thumb_hover, look.thumb_active) = (thumb, thumb, thumb);
+        }
+        if let Some(track) = spec.track {
+            if self.gutter > 0.0 {
+                look.track = track;
+            } else {
+                (look.track_hover, look.track_line) = (track, 0);
+            }
+        }
+        look
+    }
+
     pub fn linux() -> Self {
         Self {
             thumb_width: 7.0,
@@ -447,5 +531,83 @@ mod sideways_tests {
         assert_eq!(h.thumb, Rect::new(v.thumb.y, v.thumb.x, v.thumb.h, v.thumb.w));
         // Nothing to scroll sideways: no bar.
         assert!(!sideways.measure(Rect::new(0.0, 0.0, 1000.0, 800.0), 17.0, 1000.0, 0.0, 0.0).shown);
+    }
+}
+
+#[cfg(test)]
+mod dark_tests {
+    use super::*;
+
+    #[test]
+    fn the_macos_look_has_a_dark_variant_and_the_others_keep_theirs() {
+        let mac = ScrollbarStyle::macos();
+        assert!(mac.follows_background());
+        let dark = mac.on_dark();
+        // A light thumb (and lighter as it is hovered and held), a dark hovered track, the same sizes.
+        assert_eq!(dark.thumb & 0xFFFF_FF00, 0xFFFF_FF00);
+        assert!(dark.thumb & 0xFF < dark.thumb_hover & 0xFF && dark.thumb_hover & 0xFF < dark.thumb_active & 0xFF);
+        assert!((dark.track_hover >> 24) < 0x80, "{:08X}", dark.track_hover);
+        assert_eq!((dark.width, dark.thumb_width, dark.thumb_hover_width, dark.hide_after), (mac.width, mac.thumb_width, mac.thumb_hover_width, mac.hide_after));
+        // Its own colours: not followed again (a page's or a user's look is theirs).
+        assert!(!dark.follows_background());
+        assert_eq!(dark.on_dark(), dark);
+        // A coloured macOS look, and every other look, kept.
+        let coloured = ScrollbarStyle { thumb: 0x4CC2FFB3, ..ScrollbarStyle::macos() };
+        assert_eq!(coloured.on_dark(), coloured);
+        for other in [ScrollbarStyle::chrome(), ScrollbarStyle::windows11(), ScrollbarStyle::windows10(), ScrollbarStyle::linux(), ScrollbarStyle::custom()] {
+            assert!(!other.follows_background());
+            assert_eq!(other.on_dark(), other);
+        }
+    }
+}
+
+#[cfg(test)]
+mod styled_tests {
+    use super::*;
+    use lilyframe_compiler::computed::CompiledScrollbar;
+
+    #[test]
+    fn thin_bars_are_thinner_in_every_look() {
+        let thin = CompiledScrollbar { thin: true, ..Default::default() };
+        // A gutter look scaled to its thin gutter, arrows too.
+        let win = ScrollbarStyle::windows11();
+        let look = win.styled(&thin, win.thin_gutter());
+        assert_eq!((look.gutter, look.width), (10.0, 10.0));
+        assert!(look.thumb_width < win.thumb_width && look.arrow_length < win.arrow_length, "{look:?}");
+        assert_eq!((look.thumb, look.track), (win.thumb, win.track), "its colours kept");
+        // An overlay look keeps no gutter: a 5 px thumb, 8 px hovered.
+        let mac = ScrollbarStyle::macos();
+        let look = mac.styled(&thin, 0.0);
+        assert_eq!((look.gutter, look.thumb_width, look.thumb_hover_width), (0.0, 5.0, 8.0));
+        assert!(look.follows_background(), "a thin stock bar still follows the background");
+    }
+
+    #[test]
+    fn scrollbar_color_paints_the_thumb_in_every_state_and_the_track() {
+        let coloured = CompiledScrollbar { thumb: Some(0x336699FF), track: Some(0x112233FF), ..Default::default() };
+        let look = ScrollbarStyle::chrome().styled(&coloured, 15.0);
+        assert_eq!((look.thumb, look.thumb_hover, look.thumb_active, look.track), (0x336699FF, 0x336699FF, 0x336699FF, 0x112233FF));
+        // An overlay bar shows its track hovered, without its line; its colours are the page's (not followed).
+        let look = ScrollbarStyle::macos().styled(&coloured, 0.0);
+        assert_eq!((look.thumb, look.track_hover, look.track_line, look.track), (0x336699FF, 0x112233FF, 0, 0));
+        assert!(!look.follows_background());
+    }
+
+    #[test]
+    fn a_webkit_bar_is_the_pages_own() {
+        let webkit = CompiledScrollbar {
+            webkit: true,
+            thumb: Some(0x888888FF),
+            thumb_hover: Some(0x555555FF),
+            thumb_radius: 6.0,
+            thumb_inset: 2.0,
+            ..Default::default()
+        };
+        // Over any look, the macOS overlay one too: as wide as its room, no arrows, never fading.
+        let look = ScrollbarStyle::macos().styled(&webkit, 12.0);
+        assert_eq!(look.kind, ScrollbarKind::Custom);
+        assert_eq!((look.gutter, look.width, look.thumb_width, look.thumb_end_inset), (12.0, 12.0, 8.0, 2.0));
+        assert_eq!((look.arrow_length, look.hide_after, look.thumb_radius), (0.0, 0.0, 4.0));
+        assert_eq!((look.thumb, look.thumb_hover, look.thumb_active, look.track), (0x888888FF, 0x555555FF, 0x555555FF, 0));
     }
 }

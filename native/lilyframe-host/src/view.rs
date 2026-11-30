@@ -359,6 +359,16 @@ pub struct View {
     /// point is on top), and the thumb being dragged (box, sideways, the pointer's start, the box's scroll then).
     pub(crate) box_bars: HashMap<usize, (Scrollbar, Scrollbar)>,
     pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
+    /// Each scrolling box's step where its clip closes for the last time this frame (its bars drawn there, over all it
+    /// clips: `paint_order::last_clip_closes`), and the clip commands open while painting; kept from frame to frame.
+    bar_closes: HashMap<usize, usize>,
+    clip_commands: Vec<usize>,
+    /// The window's bars' look over a dark background (`ScrollbarStyle::on_dark`), vertical and sideways: made at its
+    /// first use, again once the look changes (`bar_style`).
+    dark_bars: Option<(ScrollbarStyle, ScrollbarStyle)>,
+    /// The looks boxes' own bars ask for (`ScrollbarStyle::styled`), by what they ask, the room they were laid out with
+    /// and whether over a dark background: made at their first use, again once the look changes (`bar_style`).
+    box_looks: Vec<(lilyframe_compiler::computed::CompiledScrollbar, f32, bool, ScrollbarStyle)>,
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
@@ -814,6 +824,10 @@ impl View {
             scroll_latch: None,
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
+            bar_closes: HashMap::new(),
+            clip_commands: Vec::new(),
+            dark_bars: None,
+            box_looks: Vec::new(),
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
             shadow_textures: crate::shadow::Cache::default(),
@@ -1018,6 +1032,8 @@ impl View {
         self.options.scrollbar = style.clone();
         self.hbar.style = style.clone();
         self.bar.style = style;
+        self.dark_bars = None;
+        self.box_looks.clear();
     }
 
     /// The deepest node at a point of the window (what a script's mouse event targets).
@@ -2537,7 +2553,11 @@ impl View {
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
         self.box_geometry.clear();
-        for step in steps.iter().copied() {
+        // Each scrolling box's bars where its clip closes for the last time: over the positioned boxes it clips too.
+        let (mut clip_commands, mut bar_closes) = (std::mem::take(&mut self.clip_commands), std::mem::take(&mut self.bar_closes));
+        paint_order::last_clip_closes(&steps, &raw_kinds, &owners, |n| self.user_scrolls(n), &mut clip_commands, &mut bar_closes);
+        clip_commands.clear();
+        for (k, step) in steps.iter().copied().enumerate() {
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
                 if step.layer_end {
@@ -2597,6 +2617,14 @@ impl View {
                 if clips > 0 {
                     close_clip(list, &mut clip_masks);
                     clips -= 1;
+                    let (items_before, clips_before) = (list.items.len(), list.clips.len());
+                    let closed = clip_commands.pop();
+                    if let Some(n) = self.bars_at_close(host, list, closed, k, &owners, &bar_closes, scale)
+                        && sideways != 0.0
+                        && self.fixed.as_ref().is_some_and(|f| f.contains(&n))
+                    {
+                        still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                    }
                 }
                 continue;
             }
@@ -2633,6 +2661,7 @@ impl View {
             if step.clip {
                 let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
                 clip_masks.push(masked);
+                clip_commands.push(step.command);
                 clips += 1;
                 if fixed_here {
                     still.push((items_before, list.items.len(), clips_before, list.clips.len()));
@@ -2668,6 +2697,7 @@ impl View {
                 core::PAINT_PUSH_CLIP => {
                     let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
                     clip_masks.push(masked);
+                    clip_commands.push(step.command);
                     clips += 1;
                     // A box that scrolls: its scrollport, where its bars go once its content is drawn.
                     if let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
@@ -2677,11 +2707,8 @@ impl View {
                 core::PAINT_POP_CLIP if clips > 0 => {
                     close_clip(list, &mut clip_masks);
                     clips -= 1;
-                    if let Some(n) = owner.filter(|&n| self.user_scrolls(n))
-                        && let Some(&(port, seen_port)) = self.scrollports.get(&n)
-                    {
-                        self.paint_box_bars(host, list, n, port, seen_port, scale);
-                    }
+                    let closed = clip_commands.pop();
+                    self.bars_at_close(host, list, closed, k, &owners, &bar_closes, scale);
                 }
                 _ => {}
             }
@@ -2692,6 +2719,7 @@ impl View {
         for _ in 0..clips {
             close_clip(list, &mut clip_masks);
         }
+        (self.clip_commands, self.bar_closes) = (clip_commands, bar_closes);
         for _ in 0..matrices {
             list.pop_matrix();
         }
@@ -4120,6 +4148,53 @@ impl View {
             && self.page.nodes.get(n).is_some_and(|node| node.text.is_none() && node.style.user_scrolls())
     }
 
+    /// Whether what is behind a box's bars is dark, its HSL lightness at most a half (Chromium's choice of the overlay
+    /// bars' colours, `RecalculateOverlayScrollbarColorScheme`): the first background at least half opaque from the box
+    /// out (its own, its parent's...); at the root, the canvas's (the root's, else its body's: CSS Backgrounds 3
+    /// §2.11.2). None at all: light.
+    pub(crate) fn dark_behind(&self, n: usize) -> bool {
+        let opaque = |rgba: u32| rgba & 0xFF >= 0x80;
+        let dark = |rgba: u32| {
+            let (r, g, b) = ((rgba >> 24) & 0xFF, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF);
+            r.max(g).max(b) + r.min(g).min(b) <= 255
+        };
+        let mut at = Some(n);
+        while let Some(i) = at {
+            let Some(node) = self.page.nodes.get(i) else { return false };
+            if opaque(node.style.rgba()) {
+                return dark(node.style.rgba());
+            }
+            if i == self.page.root() {
+                let body = node.children.iter().map(|&c| &self.page.nodes[c]).find(|c| c.tag.as_deref() == Some("body"));
+                return body.is_some_and(|b| opaque(b.style.rgba()) && dark(b.style.rgba()));
+            }
+            at = node.parent;
+        }
+        false
+    }
+
+    /// The bars of the box whose clip command `closed` just closed, at step `k`, when that is where its clip closes for the
+    /// last time (`closes`, `paint_order::last_clip_closes`): over all it clips. The box, when its bars were drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn bars_at_close(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        closed: Option<usize>,
+        k: usize,
+        owners: &[Option<usize>],
+        closes: &HashMap<usize, usize>,
+        scale: f32,
+    ) -> Option<usize> {
+        let n = closed.and_then(|c| owners.get(c).copied().flatten())?;
+        if closes.get(&n) != Some(&k) {
+            return None;
+        }
+        let &(port, seen) = self.scrollports.get(&n)?;
+        self.paint_box_bars(host, list, n, port, seen, scale);
+        Some(n)
+    }
+
     /// A scrolling box's bars in its scrollport `port`, over what it drew and under what comes after it: the vertical one
     /// when it scrolls down, the sideways one when it scrolls across (short of the corner), in the window's style; noted
     /// where they are seen (`seen`, the port moved by the page's sideways scroll) for the pointer. The C# host's
@@ -4129,7 +4204,36 @@ impl View {
         if state.max_x <= 0.0 && state.max_y <= 0.0 {
             return;
         }
-        let (style, hstyle) = (&self.bar.style, &self.hbar.style);
+        // The box's own bars: none drawn (scrollbar-width: none, ::-webkit-scrollbar not drawn), the box still scrolling.
+        let spec = self.page.nodes[n].scrollbar.as_deref().copied();
+        if spec.is_some_and(|s| s.hidden) {
+            self.box_geometry.retain(|g| g.0 != n);
+            return;
+        }
+        // Over a dark background, the look's dark colours (a light thumb on a dark track), as macOS and Chromium.
+        let dark = self.bar.style.follows_background() && self.dark_behind(n);
+        if dark && self.dark_bars.is_none() {
+            self.dark_bars = Some((self.bar.style.on_dark(), self.hbar.style.on_dark()));
+        }
+        let (base, hbase) = match &self.dark_bars {
+            Some((s, h)) if dark => (s, h),
+            _ => (&self.bar.style, &self.hbar.style),
+        };
+        // Thin, coloured or the page's own (scrollbar-width, scrollbar-color, ::-webkit-scrollbar): that look, both ways.
+        let own = spec.map(|spec| {
+            let gutter = self.page.nodes[n].style.scrollbar_width() as f32;
+            match self.box_looks.iter().position(|l| l.0 == spec && l.1 == gutter && l.2 == dark) {
+                Some(at) => at,
+                None => {
+                    self.box_looks.push((spec, gutter, dark, base.styled(&spec, gutter)));
+                    self.box_looks.len() - 1
+                }
+            }
+        });
+        let (style, hstyle) = match own {
+            Some(at) => (&self.box_looks[at].3, &self.box_looks[at].3),
+            None => (base, hbase),
+        };
         let (down, across) =
             self.box_bars.entry(n).or_insert_with(|| (Scrollbar::new(style.clone()), Scrollbar::new_horizontal(hstyle.clone())));
         if down.style != *style {
@@ -4186,6 +4290,13 @@ impl View {
         let z = self.bar_zoom() * self.pinch.scale();
         let mut own = DrawList::new();
         let target: &mut DrawList = if z == 1.0 { list } else { &mut own };
+        // Over a dark page, the look's dark colours (as a box's bars): swapped in while they are drawn, then back.
+        let dark = self.bar.style.follows_background() && self.dark_behind(self.page.root());
+        if dark {
+            let (s, h) = self.dark_bars.get_or_insert_with(|| (self.bar.style.on_dark(), self.hbar.style.on_dark()));
+            std::mem::swap(&mut self.bar.style, s);
+            std::mem::swap(&mut self.hbar.style, h);
+        }
         let g = self.bar_geometry_in_bar_units();
         self.bar.paint(target, &g, host, scale / z);
         // The sideways bar, its held arrow repeating as the vertical one's.
@@ -4204,6 +4315,10 @@ impl View {
         // Where two classic bars meet: the corner square in the track's colour, as Windows and Chromium fill it.
         if gx.shown && g.shown && self.hbar.style.gutter > 0.0 && self.hbar.style.track != 0 {
             target.rect(Rect::new(g.bar.x, gx.bar.y, g.bar.w + 1.0, gx.bar.h + 1.0), self.hbar.style.track, 0.0, None);
+        }
+        if dark && let Some((s, h)) = self.dark_bars.as_mut() {
+            std::mem::swap(&mut self.bar.style, s);
+            std::mem::swap(&mut self.hbar.style, h);
         }
         if z != 1.0 {
             own.scale_about(0.0, 0.0, 1.0 / z);
