@@ -314,6 +314,16 @@ impl Scrollbar {
         self.active = Instant::now();
     }
 
+    /// Until when it stays shown as it is before it fades (`hide_after` since it was last used); None when it is fading
+    /// or gone already, or does not fade now (a style that never hides it, the pointer over it, a drag).
+    pub fn held_until(&self) -> Option<Instant> {
+        if self.style.hide_after <= 0.0 || self.hot || self.dragging {
+            return None;
+        }
+        let end = self.active + std::time::Duration::from_secs_f64(self.style.hide_after);
+        (Instant::now() < end).then_some(end)
+    }
+
     pub fn visibility(&self) -> f32 {
         if self.style.hide_after <= 0.0 || self.hot || self.dragging {
             return 1.0;

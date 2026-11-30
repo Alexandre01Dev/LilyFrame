@@ -2306,8 +2306,7 @@ impl View {
             || self.hbar.pressed_arrow != 0
             || self.selecting
             || self.field_selecting
-            || (self.bar.style.hide_after > 0.0
-                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
+            || self.bars_changing()
             || self.frames_animating()
             || self.rasters_pending
             || self.transitions.active()
@@ -2343,10 +2342,24 @@ impl View {
 
     /// When the next frame is wanted at the latest (a caret's next blink).
     pub fn wake_at(&self) -> Option<Instant> {
-        match (self.wake, self.frames_wake_at()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.wake, self.frames_wake_at(), self.bars_held_until()].into_iter().flatten().min()
+    }
+
+    /// Whether an overlay scroll bar changes on screen now: one fading out, hovered or dragged. One shown at rest before
+    /// it fades changes nothing until then (`wake_at` has that moment), and one with nothing to scroll is not drawn: a
+    /// view counted them as animating, so its host asked for frames that drew the same picture, as fast as it could,
+    /// for the second and a quarter after a page opened or scrolled (a window's WebContentsView pages, opened while the
+    /// window runs, spun a core that long).
+    fn bars_changing(&self) -> bool {
+        let changing = |bar: &Scrollbar| bar.visibility() > 0.0 && bar.held_until().is_none();
+        self.bar.style.hide_after > 0.0
+            && (self.max_scroll_y() > 0.0 && changing(&self.bar) || self.max_scroll_x() > 0.0 && changing(&self.hbar))
+    }
+
+    /// When the overlay scroll bars shown at rest start to fade.
+    fn bars_held_until(&self) -> Option<Instant> {
+        let held = |bar: &Scrollbar, scrolls: bool| if scrolls { bar.held_until() } else { None };
+        [held(&self.bar, self.max_scroll_y() > 0.0), held(&self.hbar, self.max_scroll_x() > 0.0)].into_iter().flatten().min()
     }
 
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
