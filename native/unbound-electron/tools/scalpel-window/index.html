@@ -124,14 +124,23 @@
   /* (On the dark theme the badges' colours are light: their text dark.) */
   :root[data-theme="dark"] .badge { color: #10131a; }
 
-  /* ---- the bar on top ---- */
+  /* ---- the bar on top: the window's title bar too (no system one). Its first row is 48 pixels from the window's top,
+     the window's buttons centred in it, and keeps clear of them: env(titlebar-area-*) says where they are (macOS: on
+     the left, x past them; Windows, Linux: on the right, the area's width short of them; nothing without them). A
+     press on the header drags the window, but on what is pressed for something else. ---- */
   header {
     flex: none;
     background: var(--panel);
     border-bottom: 1px solid var(--line);
     padding: 10px 18px 10px;
+    app-region: drag;
+    -webkit-app-region: drag;
   }
-  .top { display: flex; align-items: center; gap: 14px; min-height: 28px; }
+  header button, header input, header .crumb, header .status > * { app-region: no-drag; -webkit-app-region: no-drag; }
+  .top {
+    display: flex; align-items: center; gap: 14px; min-height: 28px;
+    padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px);
+  }
   .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
   .brand .blade { width: 14px; height: 14px; border-radius: 3px 10px 3px 3px; background: var(--accent); transform: rotate(-20deg); }
   .crumbs { display: flex; align-items: center; gap: 6px; color: var(--muted); min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; }
@@ -792,6 +801,7 @@ function report(v) {
     measures: [...document.querySelectorAll('.measure')].map((m) => m.querySelector('.ml').textContent),
     valueHead: (document.querySelector('.tree-head .col-val, .tree-head .col-mb') || {}).textContent || null,
     hardware: [...document.querySelectorAll('.tile .tl')].map((d) => d.textContent),
+    titleBar: { inset: getComputedStyle(document.querySelector('.top')).paddingLeft, overlay: Boolean(navigator.windowControlsOverlay && navigator.windowControlsOverlay.visible) },
     explained: document.querySelectorAll('.tile .why').length,
     hardwareCompared: document.querySelectorAll('main .card:last-child table tr').length,
     sparks: document.querySelectorAll('main .spark i').length,

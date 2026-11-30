@@ -40,9 +40,21 @@ function savedTheme() {
 let theme = options.theme || savedTheme();
 const systemTheme = () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
 const darkNow = () => (theme === 'auto' ? systemTheme() : theme) === 'dark';
+// (The window has no system title bar: the page's header is the bar, the window's buttons over it — macOS's own in
+// its top left; Windows's and Linux's drawn by the host in its top right, in the bar's colours, changed with the
+// theme. TITLE_BAR is the header's first row, the buttons centred in it.)
+const TITLE_BAR = 48;
+const barColors = () => (darkNow() ? { color: '#1c1f26', symbolColor: '#e6e9ef' } : { color: '#ffffff', symbolColor: '#1b2130' });
 function sendTheme() {
-  if (win && !win.isDestroyed()) win.webContents.send('theme', { theme, system: systemTheme() });
+  if (!win || win.isDestroyed()) return;
+  win.webContents.send('theme', { theme, system: systemTheme() });
+  if (process.platform !== 'darwin') {
+    try {
+      win.setTitleBarOverlay({ ...barColors(), height: TITLE_BAR });
+    } catch {}
+  }
 }
+nativeTheme.on('updated', () => sendTheme());
 ipcMain.on('theme', (_event, name) => {
   if (!THEMES.includes(name)) return;
   theme = name;
@@ -148,6 +160,8 @@ app.whenReady().then(() => {
     height: 820,
     show: false,
     title: 'scalpel',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { ...barColors(), height: TITLE_BAR },
     backgroundColor: darkNow() ? '#14161b' : '#f5f6f8',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true },
   });

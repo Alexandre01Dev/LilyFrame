@@ -477,6 +477,10 @@ test('the LilyFrame window on a live tree: the list drawn, a tree opened by pid,
     // (Opened by its pid, named once sampled after its program.)
     assert.deepEqual(first.crumbs, ['running trees', `node ${target.pid}`]);
     assert.ok(parseFloat(first.total) > 30, `${first.total} MB`);
+    // (No system title bar: the header is the bar, its first row clear of the window's buttons the overlay says;
+    // a FrogLight from before title bars keeps the system's, and the row starts at the edge.)
+    if (first.titleBar.overlay && process.platform === 'darwin') assert.ok(parseFloat(first.titleBar.inset) >= 60, JSON.stringify(first.titleBar));
+    if (!first.titleBar.overlay) assert.equal(first.titleBar.inset, '0px', JSON.stringify(first.titleBar));
     assert.ok(first.rows >= 2, 'the tree and its roles');
     assert.ok(role.rows > first.rows, `a role opened: ${role.labels}`);
     assert.ok(marked.deltas >= marked.rows, `the mark: a difference on each line (${marked.deltas} for ${marked.rows})`);
