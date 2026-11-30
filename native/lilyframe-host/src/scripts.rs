@@ -164,6 +164,9 @@ struct HostData {
     frame: bool,
     /// What its page posted to the page around it (`frame.up`), for the frame's owner to hand on (`take_frame_outbox`).
     frame_outbox: Vec<String>,
+    /// The iframe of a page from the web this world runs, as the main process loaded it (`electron::load_frame`): its
+    /// requests, files and cookies are asked of the main process as that frame's (`electron::in_frame`).
+    web_frame: Option<crate::electron::WebFrame>,
     /// The user's own clipboard gesture being given to the page (`key_event`: Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X,
     /// Ctrl+Insert, Shift+Delete): during that call only, the clipboard is the user's to give or take.
     paste_gesture: bool,
@@ -632,13 +635,15 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // its address, a line, the cookie): its window's session's cookies, which its servers set too, as Chromium's
         // cookie store is the page's and the network's. None elsewhere: the page keeps its own (07-window.js).
         "cookie.get" => {
-            if !page || data.frame {
+            // (An iframe's page has the cookies of its own origin when the main process loaded it as a frame of its own,
+            // `web_frame`: the network's, as Chromium's cookie store is every frame's.)
+            if !page || (data.frame && data.web_frame.is_none()) {
                 return None;
             }
             crate::electron::cookie(arg, None)
         }
         "cookie.set" => {
-            if !page || data.frame {
+            if !page || (data.frame && data.web_frame.is_none()) {
                 return None;
             }
             let (url, line) = arg.split_once('\n')?;
@@ -1001,7 +1006,22 @@ impl Scripts {
         live: Option<crate::live::LiveSite>,
         name: &str,
     ) -> Scripts {
-        Self::start_world(world, view, dom, bytecode, viewport, live, name, crate::grants::Grants::none(), true, None)
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, crate::grants::Grants::none(), true, None, None)
+    }
+
+    /// As `start_named`, for an iframe of a page from the web whose document the main process loaded (`frame`,
+    /// `electron::load_frame`): its world asks the main process for its files, fetches and cookies as that frame's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_web_frame(
+        world: &mut dyn JsWorld,
+        view: &mut View,
+        dom: &Dom,
+        viewport: (f64, f64),
+        live: Option<crate::live::LiveSite>,
+        name: &str,
+        frame: crate::electron::WebFrame,
+    ) -> Scripts {
+        Self::start_world(world, view, dom, &[], viewport, live, name, crate::grants::Grants::none(), true, None, Some(frame))
     }
 
     /// As `start_named`, with what the host granted this world on the user's decision (`grants.rs`); the world must have
@@ -1019,7 +1039,7 @@ impl Scripts {
         name: &str,
         grants: crate::grants::Grants,
     ) -> Scripts {
-        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, None)
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, None, None)
     }
 
     /// `start_granted`, with a host's script run in the page's realm after its document is made and before any of its
@@ -1037,7 +1057,7 @@ impl Scripts {
         grants: crate::grants::Grants,
         preload: Option<(&str, &str)>,
     ) -> Scripts {
-        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, preload)
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, preload, None)
     }
 
     /// The scripts started, in an iframe's world (`frame`: messages to and from the page around it) or a page's.
@@ -1053,6 +1073,7 @@ impl Scripts {
         grants: crate::grants::Grants,
         frame: bool,
         preload: Option<(&str, &str)>,
+        web_frame: Option<crate::electron::WebFrame>,
     ) -> Scripts {
         let trusted_bytecode = grants.trusted_bytecode;
         let mut text_parent = HashMap::new();
@@ -1112,6 +1133,7 @@ impl Scripts {
                 grants,
                 frame,
                 frame_outbox: Vec::new(),
+                web_frame,
                 paste_gesture: false,
                 copy_gesture: false,
                 activated: 0,
@@ -1159,7 +1181,14 @@ impl Scripts {
             viewport.1,
             scripts.viewport.2,
             if dark { "dark" } else { "light" },
-            if frame { ",\"frame\":true" } else { "" },
+            // (Whether the page around is of another origin: this one opaque, or not its origin, as `target_matches`
+            // compares them; the frame's world reaches it as HTML's cross-origin WindowProxy then, 09-host.js.)
+            if frame {
+                let cross = view.origin.is_empty() || view.parent_origin.as_deref() != Some(view.origin.as_str());
+                format!(",\"frame\":true,\"crossOrigin\":{cross}")
+            } else {
+                String::new()
+            },
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);
@@ -1175,10 +1204,13 @@ impl Scripts {
     fn eval(&mut self, world: &mut dyn JsWorld, view: &mut View, code: &str, filename: &str) {
         self.sync_view_rebase(view);
         let me = self as *mut Scripts;
+        let web_frame = self.data.borrow().web_frame.clone();
         HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
-        let result = world.eval(code, filename);
-        let jobs = world.run_jobs();
-        let changes = world.call("__lily_mutations", "");
+        let (result, jobs, changes) = crate::electron::in_frame(web_frame.as_ref(), || {
+            let result = world.eval(code, filename);
+            let jobs = world.run_jobs();
+            (result, jobs, world.call("__lily_mutations", ""))
+        });
         HOST.with(|h| *h.borrow_mut() = None);
         if let Err(e) = &result {
             eprintln!("script: Uncaught {e} ({filename})");
@@ -1197,10 +1229,14 @@ impl Scripts {
         self.sync_view_rebase(view);
         let started = std::time::Instant::now();
         let me = self as *mut Scripts;
+        let web_frame = self.data.borrow().web_frame.clone();
         HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
-        let result = world.call(name, arg);
-        let jobs = world.run_jobs();
-        let changes = world.call("__lily_mutations", "");
+        // (An iframe from the web's world asks the main process as its frame's, `electron::in_frame`.)
+        let (result, jobs, changes) = crate::electron::in_frame(web_frame.as_ref(), || {
+            let result = world.call(name, arg);
+            let jobs = world.run_jobs();
+            (result, jobs, world.call("__lily_mutations", ""))
+        });
         // What the call asked for next (an event's handler requesting an animation frame, a timer): the host wakes for
         // it, not at the time the last pump gave (a click's frame waited for the next timer, seconds later).
         if name != "__lily_pump"

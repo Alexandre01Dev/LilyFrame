@@ -939,8 +939,36 @@ impl LiveSite {
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
         let options = CompileOptions { xhtml, math_budget, ..page_options(&root, &directory, base) };
-        let href = format!("{}{rest}", file_href(&file));
+        // (A file that stands for an address, a page from the web's or an app scheme's (`site::set_scheme_site`), is that
+        // address: a frame of `https://a.example` at `/frame.html` is `https://a.example/frame.html`, not a file: page.)
+        let href = match lilyframe_compiler::site::scheme_site_address(&file) {
+            Some(address) => format!("{address}{rest}"),
+            None => format!("{}{rest}", file_href(&file)),
+        };
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
+    }
+
+    /// The page of an iframe from the web whose document the main process loaded (`electron::load_frame`): its file
+    /// `file`, kept in the folder `root` that stands for its origin (`site::set_scheme_site`), at the address `href` it
+    /// ended at (query and fragment kept), for a frame of `width` by `height`. Its files are its origin's, asked of the
+    /// main process by address as the page's are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_web_frame(
+        root: &str,
+        file: &str,
+        href: &str,
+        no_scrolling: bool,
+        width: f64,
+        height: f64,
+        math_budget: Option<(std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, u64)>,
+    ) -> Result<LiveSite, String> {
+        let (width, height) = (width.max(1.0), height.max(1.0));
+        let root = lilyframe_compiler::site::full_path(root);
+        let file = lilyframe_compiler::site::full_path(file);
+        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
+        let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
+        let options = CompileOptions { math_budget, ..page_options(&root, &directory, desktop_options(width, height)) };
+        Ok(LiveSite::from_html(options, root, directory, href.to_owned(), &decode_text(&bytes), Some(no_scrolling), width, height))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -101,3 +101,41 @@ fn an_opaque_iframe_is_reached_by_star_only_and_says_null() {
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// HTML's cross-origin WindowProxy both ways, in a plain page (no Electron app: LilyFrame's own): a sandboxed iframe
+/// without allow-same-origin is of an opaque origin, its page in a world of its own, so the page reaches it only by
+/// the windows' cross-origin list (contentDocument null, its document a SecurityError) and it reaches the page around
+/// it the same way; their messages still go both ways, each `event.source` a window the other posts back to. (It
+/// failed before: the page read the frame's document, a copy parsed in its own world, and the frame read
+/// `parent.document` as undefined.)
+const CROSS_ORIGIN: &str = r#"<!doctype html><html><head><title>start</title></head><body>
+<iframe id=f sandbox="allow-scripts" srcdoc="<script>
+const t = (g) => { try { g(); return 'none'; } catch (e) { return e.name; } };
+addEventListener('message', (e) => e.source.postMessage('echo ' + e.data, '*'));
+parent.postMessage('frame: ' + [t(() => parent.document), t(() => top.location.href), t(() => parent.foo), String(parent === top)].join(' '), '*');
+</script>" style="width:200px;height:100px"></iframe>
+<script>
+const f = document.getElementById('f');
+const t = (g) => { try { g(); return 'none'; } catch (e) { return e.name; } };
+const seen = ['page: ' + [String(f.contentDocument), t(() => f.contentWindow.document), t(() => f.contentWindow.foo), String(f.contentWindow.closed)].join(' ')];
+addEventListener('message', (e) => {
+  seen.push(e.data + ' (' + e.origin + ' ' + (e.source === f.contentWindow) + ')');
+  if (e.data.startsWith('frame:')) e.source.postMessage('hi', '*');
+  else document.title = seen.join(', ');
+});
+</script></body></html>"#;
+
+#[test]
+fn an_opaque_iframe_and_its_page_reach_each_other_only_as_cross_origin_windows() {
+    let (Some(bridge), true) = (bridge(), fonts()) else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    let dir = site("frame-cross-origin", &[("index.html", CROSS_ORIGIN)]);
+    let host = LfhHost::new();
+    let view = open(&dir, "index.html", Some(&bridge), "");
+    let want = "page: null SecurityError SecurityError false, frame: SecurityError SecurityError SecurityError true (null true), echo hi (null true)";
+    assert_eq!(until_title(view, &host, want, 600), want);
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}
