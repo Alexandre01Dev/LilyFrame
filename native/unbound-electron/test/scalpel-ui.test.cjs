@@ -312,8 +312,11 @@ test('a pid typed that is gone: back to the list, said, the list asked for again
   assert.deepEqual(run(ui.initial(), { type: 'open', pid: -1 }).asked, []);
 });
 
-test('auto refresh: a sample when it is due and none is running; a tree that goes keeps its last sample, auto off', () => {
-  let { state } = run(opened(), '+', 'a');
+test('auto refresh: on once a tree is opened, a sample when it is due and none is running, a turns it off; a tree that goes keeps its last sample, auto off', () => {
+  assert.equal(ui.view(opened()).status.auto, true, 'on from the start');
+  assert.equal(ui.view(run(opened(), 'a').state).status.auto, false, 'a turns it off');
+  assert.deepEqual(run(opened(), 'a', { type: 'tick', now: AT + 60000 }).asked, [], 'off: no sample');
+  let { state } = run(opened(), '+');
   assert.equal(state.every, 10);
   assert.equal(ui.view(state).status.auto, true);
   let asked;
@@ -339,6 +342,38 @@ test('auto refresh: a sample when it is due and none is running; a tree that goe
   ({ state } = run(opened(), 'r', { type: 'error', effect: 'sample', message: 'sample: footprint failed' }));
   assert.equal(state.busy, 0);
   assert.equal(ui.view(state).message, 'sample: footprint failed');
+});
+
+test('the running trees list themselves again on their own: each `every` seconds (two at least), one list at a time, not while a pid is typed, the selection kept on its tree', () => {
+  let state = ui.initial({ trees: TREES, now: AT });
+  let asked;
+  ({ asked } = run(state, { type: 'tick', now: AT + 4000 }));
+  assert.deepEqual(asked, [], 'not due yet');
+  ({ state, asked } = run(state, { type: 'tick', now: AT + 5000 }));
+  assert.deepEqual(asked, [{ kind: 'list' }]);
+  assert.deepEqual(run(state, { type: 'tick', now: AT + 9000 }).asked, [], 'one list at a time');
+  // (The second tree selected; the new list has it first: the selection follows it.)
+  ({ state } = run(state, 'down'));
+  const second = TREES[1];
+  ({ state } = run(state, { type: 'trees', trees: [second, ...TREES.filter((t) => t !== second)] }));
+  assert.equal(ui.view(state).trees.items.findIndex((it) => it.selected), 0, 'the selection stays on its tree');
+  assert.equal(ui.view(state).trees.items[0].pid, second.pid);
+  // (The next list `every` seconds after the last one came, by the clock then: 5 s, 10 s.)
+  assert.deepEqual(run(state, { type: 'tick', now: AT + 9000 }).asked, []);
+  assert.deepEqual(run(state, { type: 'tick', now: AT + 10000 }).asked, [{ kind: 'list' }]);
+  // (A pid typed: no list under it.)
+  const typing = run(state, 'p').state;
+  assert.deepEqual(run(typing, { type: 'tick', now: AT + 99000 }).asked, [], 'not while a pid is typed');
+  // (A list that failed: said, and another one asked for next time.)
+  ({ state } = run(state, { type: 'tick', now: AT + 99000 }, { type: 'error', effect: 'list', message: 'list: ps failed' }));
+  assert.equal(state.listing, false);
+  assert.deepEqual(run(state, { type: 'tick', now: AT + 99000 }).asked, [{ kind: 'list' }]);
+  // (Every 30 s: lists that far apart; every 1 s: two seconds apart.)
+  assert.deepEqual(run(ui.initial({ trees: TREES, now: AT, every: 30 }), { type: 'tick', now: AT + 29000 }).asked, []);
+  assert.deepEqual(run(ui.initial({ trees: TREES, now: AT, every: 1 }), { type: 'tick', now: AT + 1000 }).asked, []);
+  assert.deepEqual(run(ui.initial({ trees: TREES, now: AT, every: 1 }), { type: 'tick', now: AT + 2000 }).asked, [{ kind: 'list' }]);
+  // (Not on another screen: a tree's own Auto there.)
+  assert.ok(!run(opened(), { type: 'tick', now: AT + 5000 }).asked.some((e) => e.kind === 'list'));
 });
 
 test('two trees compared: the other one picked from a list without the first, both sampled, side by side', () => {
@@ -410,7 +445,7 @@ test('a save done: the file written where the driver says, and said', async () =
 test("the terminal's lines: a title with the status, the selected line marked, cut to the height around it and to the width", () => {
   let state = run(opened(), 'e', 'end').state;
   const all = ui.renderText(ui.view(state));
-  assert.match(all[0], /^scalpel › running trees › unbound-electron 100   sampled 14:05:09$/);
+  assert.match(all[0], /^scalpel › running trees › unbound-electron 100   sampled 14:05:09 · auto 5 s$/);
   assert.ok(all.some((l) => /^unbound-electron 100: 2 processes, 363 MB footprint/.test(l)), 'the role table');
   const marked = all.filter((l) => l.startsWith('› '));
   assert.equal(marked.length, 1);

@@ -612,6 +612,10 @@ function initial(options = {}) {
     runs: 0,
     trees: options.trees || [],
     listed: Boolean(options.trees),
+    // (The running trees list themselves again on their own, each `every` seconds, two at least, while they are shown:
+    // `listing` while ps runs, `listedAt` the clock at the last list.)
+    listing: false,
+    listedAt: options.now || 0,
     procs: options.procs || null,
     every: options.every || 5,
     auto: false,
@@ -715,7 +719,7 @@ function confirmPick(s) {
     const keep = s.screens.filter((sc) => sc.name !== 'pick' && !(sc.name === 'trees' && sc.forCompare));
     return sample({ ...s, b: pickedSlot(rows, s.a.name), screens: [...keep, { name: 'compare', sel: 0 }], message: null }, 'b');
   }
-  const next = push({ ...patchHere(s, { picked: rows.map((r) => r.pid), typing: false }), a: pickedSlot(rows), b: null, mark: null, auto: false, open: [''] }, { name: 'tree', sel: '' });
+  const next = push({ ...patchHere(s, { picked: rows.map((r) => r.pid), typing: false }), a: pickedSlot(rows), b: null, mark: null, auto: true, open: [''] }, { name: 'tree', sel: '' });
   return sample(next, 'a');
 }
 
@@ -776,7 +780,8 @@ function openTree(s, t) {
     const next = { ...s, b: slotOf(t), screens: [...s.screens.slice(0, -1), { name: 'compare', sel: 0 }], message: null };
     return sample(next, 'b');
   }
-  const next = push({ ...s, a: slotOf(t), b: null, mark: null, auto: false, open: [''] }, { name: 'tree', sel: '' });
+  // (A tree opened samples itself again each `every` seconds, Auto on: a turns it off.)
+  const next = push({ ...s, a: slotOf(t), b: null, mark: null, auto: true, open: [''] }, { name: 'tree', sel: '' });
   return sample(next, 'a');
 }
 
@@ -1227,9 +1232,13 @@ function onSample(s, e) {
 function onEvent(s, e) {
   switch (e.type) {
     case 'trees': {
-      const next = { ...s, trees: e.trees, listed: true };
+      const next = { ...s, trees: e.trees, listed: true, listing: false, listedAt: s.now };
       const screen = here(next);
-      return screen.name === 'trees' ? patchHere(next, { sel: clamp(screen.sel, 0, choices(next).length) }) : next;
+      if (screen.name !== 'trees') return next;
+      // (The selection stays on its tree, though a new list has another order: the trees sorted by their RSS.)
+      const was = s.listed ? choices(s)[screen.sel] : null;
+      const again = was ? choices(next).findIndex((t) => t.pid === was.pid) : -1;
+      return patchHere(next, { sel: again >= 0 ? again : clamp(screen.sel, 0, choices(next).length) });
     }
     case 'sample':
       return onSample(s, e);
@@ -1249,13 +1258,18 @@ function onEvent(s, e) {
     }
     case 'tick': {
       const next = { ...s, now: e.now };
+      const screen = here(next);
+      if (screen.name === 'trees') {
+        const relist = next.listed && !next.listing && !typingIn(screen) && e.now - next.listedAt >= Math.max(2, next.every) * 1000;
+        return relist ? { ...ask(next, { kind: 'list' }), listing: true } : next;
+      }
       const due = next.auto && next.a && next.a.sample && !next.a.gone && !next.busy && e.now - next.a.at >= next.every * 1000;
       return due ? resample(next) : next;
     }
     case 'saved':
       return { ...s, message: tr('saved {file}', { file: e.file }) };
     case 'error':
-      return { ...s, busy: e.effect === 'sample' ? Math.max(0, s.busy - 1) : s.busy, message: e.message };
+      return { ...s, busy: e.effect === 'sample' ? Math.max(0, s.busy - 1) : s.busy, listing: e.effect === 'list' ? false : s.listing, message: e.message };
     case 'open':
       return Number.isInteger(e.pid) && e.pid > 0 ? openTree({ ...s, screens: s.screens.map((sc) => (sc.name === 'trees' ? { ...sc, typing: null } : sc)) }, treeForPid(s, e.pid)) : s;
     case 'pick': {
