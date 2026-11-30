@@ -28,15 +28,39 @@ test('the settings: each in a group, its default first, its options its own, wha
 });
 
 test("settings made sound: known ids and values only, a default left out, the more arguments a string cut to its length", () => {
-  assert.deepEqual(settings.normalize(null), { values: {}, extra: '' });
-  assert.deepEqual(settings.normalize('nonsense'), { values: {}, extra: '' });
+  assert.deepEqual(settings.normalize(null), { values: {}, userAgent: '', extra: '' });
+  assert.deepEqual(settings.normalize('nonsense'), { values: {}, userAgent: '', extra: '' });
   assert.deepEqual(
     settings.normalize({ values: { net: 'off', zoom: '125', bogus: 'on', pinchZoom: 'sideways', wheel: 'default' }, extra: 5 }),
-    { values: { net: 'off', zoom: '125' }, extra: '' },
+    { values: { net: 'off', zoom: '125' }, userAgent: '', extra: '' },
   );
   assert.equal(settings.normalize({ extra: 'x'.repeat(1000) }).extra.length, settings.EXTRA_MAX);
   assert.equal(settings.valueOf(null, 'net'), 'default');
   assert.equal(settings.valueOf({ values: { net: 'site' } }, 'net'), 'site');
+});
+
+test("the user agent: the user's to type, none offered; passed when not empty, on one line, its spaces round it left", () => {
+  const ua = settings.USER_AGENT;
+  assert.deepEqual([ua.id, ua.group, ua.label, ua.variable], ['userAgent', 'main', 'User agent', 'UNBOUND_ELECTRON_USER_AGENT']);
+  // (No value comes with scalpel: no options, an empty default, nothing in its texts that reads as a browser's.)
+  assert.equal(ua.options, undefined);
+  assert.equal(settings.normalize(null).userAgent, '');
+  assert.doesNotMatch(JSON.stringify(ua), /Mozilla|AppleWebKit|Gecko|Chrome\/|Safari\/|Firefox/);
+  assert.deepEqual(settings.runOf({ userAgent: '  Example/1.0 (x)  ' }), { args: [], env: { UNBOUND_ELECTRON_USER_AGENT: 'Example/1.0 (x)' }, problem: null });
+  for (const empty of ['', '   ', '\n\t', undefined, 7, null]) assert.deepEqual(settings.runOf({ userAgent: empty }).env, {}, JSON.stringify(empty));
+  assert.equal(settings.normalize({ userAgent: 'A\r\nB\u0000C\u007f D' }).userAgent, 'ABC D', 'on one line: it goes in a header');
+  assert.equal(settings.normalize({ userAgent: 'x'.repeat(1000) }).userAgent.length, ua.max);
+  assert.equal(settings.normalize({ extra: '--a\t--b' }).extra, '--a\t--b', "the more arguments' tabs kept: they split them");
+  assert.equal(settings.describe(settings.runOf({ userAgent: 'Example/1.0 (x)', extra: '--states off' })), '--states off UNBOUND_ELECTRON_USER_AGENT="Example/1.0 (x)"');
+  assert.deepEqual(settings.TEXTS.map((x) => x.id), ['userAgent', 'extra']);
+});
+
+test("scalpel's sources offer no user agent: none of a browser's anywhere in them", () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const tools = path.join(__dirname, '..', 'tools');
+  const files = [...fs.readdirSync(tools).filter((f) => f.startsWith('scalpel')).map((f) => path.join(tools, f)), path.join(tools, 'scalpel-window', 'index.html'), path.join(tools, 'scalpel-window', 'main.cjs')];
+  for (const file of files.filter((f) => fs.statSync(f).isFile())) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Mozilla\/|AppleWebKit\/|Gecko\/|Chrome\/\d|Safari\/\d|Firefox\/\d/, file);
 });
 
 test('a setting set, and stepped through its options both ways, round', () => {

@@ -647,13 +647,30 @@ test('keys from readline, and the options of the interface', () => {
   assert.equal(ui.keyName('\u001b', { name: 'escape' }), 'escape');
   assert.equal(ui.keyName('q', { name: 'q' }), 'q');
   assert.equal(ui.keyName('+', { name: undefined }), '+');
-  assert.deepEqual(ui.parseMenu([]), { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null });
-  assert.deepEqual(ui.parseMenu(['--menu', '--pid', '42', '--every', '2.5', '--json', 'o.json', '--top', '6', '--theme', 'dark']), { window: false, pid: 42, every: 2.5, json: 'o.json', top: 6, theme: 'dark', lang: null });
+  assert.deepEqual(ui.parseMenu([]), { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null, userAgent: null });
+  assert.deepEqual(ui.parseMenu(['--menu', '--pid', '42', '--every', '2.5', '--json', 'o.json', '--top', '6', '--theme', 'dark']), { window: false, pid: 42, every: 2.5, json: 'o.json', top: 6, theme: 'dark', lang: null, userAgent: null });
   assert.throws(() => ui.parseMenu(['--theme', 'blue']), /--theme takes auto, light or dark/);
   assert.equal(ui.parseMenu(['--window']).window, true);
   assert.throws(() => ui.parseMenu(['--pid', 'x']), /--pid needs a positive number/);
   assert.throws(() => ui.parseMenu(['--json']), /--json needs a file/);
   assert.throws(() => ui.parseMenu(['--case', 'a']), /unknown option --case/);
+});
+
+test('--user-agent <value>: the runs\' user agent this session, the value as given (on one line, trimmed); empty, LilyFrame\'s own', () => {
+  assert.equal(ui.parseMenu(['--user-agent', 'Example/1.0 (mine)']).userAgent, 'Example/1.0 (mine)');
+  assert.equal(ui.parseMenu(['--menu', '--user-agent=Example/2.0 (x=y)', '--lang', 'fr']).userAgent, 'Example/2.0 (x=y)');
+  assert.equal(ui.parseMenu(['--user-agent', ' A\r\nB ']).userAgent, 'AB');
+  assert.equal(ui.parseMenu(['--user-agent', '']).userAgent, '', 'given empty: LilyFrame\'s own, whatever the app has');
+  assert.equal(ui.parseMenu(['--user-agent=']).userAgent, '');
+  assert.throws(() => ui.parseMenu(['--user-agent']), /--user-agent needs a value/);
+  assert.throws(() => ui.parseMenu(['--user-agent', '--lang', 'fr']), /--user-agent needs a value/);
+  assert.throws(() => ui.parseMenu(['--agent', 'x']), /unknown option --agent \(the interface takes .*--user-agent\)/);
+  // (To the window as two arguments: its own unbound-electron, which reads Chromium's --user-agent=, keeps its own.)
+  assert.deepEqual(ui.windowArgs(['--window', '--user-agent=Example/1.0 (a b)', '--lang', 'fr']), ['--user-agent', 'Example/1.0 (a b)', '--lang', 'fr']);
+  assert.deepEqual(ui.windowArgs(['--user-agent', 'Example/1.0']), ['--user-agent', 'Example/1.0']);
+  // (The interface's state: every run's, the window's and the terminal's alike.)
+  assert.equal(ui.initial({ userAgent: 'Example/1.0' }).userAgent, 'Example/1.0');
+  assert.equal(ui.initial({}).userAgent, null);
 });
 
 const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');

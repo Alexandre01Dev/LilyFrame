@@ -1184,7 +1184,12 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   user`), the page's own clipboard (`--grant clipboard-write`, or `clipboard-read,clipboard-write`), and any other
   option typed (split on spaces, or a JSON array of strings). For its main process, variables: V8's own young
   generation (`UNBOUND_ELECTRON_JS_FLAGS` empty), utility processes as threads (`UNBOUND_ELECTRON_UTILITY_THREADS=1`),
-  the locale (`UNBOUND_ELECTRON_LOCALE`), errors only (`UNBOUND_ELECTRON_QUIET=1`). `↑` `↓` choose one, `←` `→` or a
+  the locale (`UNBOUND_ELECTRON_LOCALE`), errors only (`UNBOUND_ELECTRON_QUIET=1`), and the user agent, typed
+  (`UNBOUND_ELECTRON_USER_AGENT`, which `app.userAgentFallback`, the sessions and the pages start from): empty, LilyFrame's
+  own, and the variable is not passed, nor the one scalpel's own environment may hold. Scalpel offers no value for it,
+  no preset, no example: the user types theirs. `--user-agent <value>` (or `--user-agent=<value>`, in the terminal or the
+  window) gives it for every run until scalpel quits, in place of each app's field, which then shows it read-only and
+  keeps its own; `--user-agent ''` keeps LilyFrame's own. `↑` `↓` choose one, `←` `→` or a
   click its value, `0` puts them all back; the card says what each does and what the run will pass, flags and
   variables, to run it again by hand, and so does the run's first log line (`its settings: …`). They are kept for
   each app, by its bundle, and the window saves them in its `userData`, `run-settings.json`, when a run starts after

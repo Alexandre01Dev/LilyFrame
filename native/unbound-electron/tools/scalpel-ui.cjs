@@ -658,6 +658,9 @@ function initial(options = {}) {
     // starts after they changed, `settingsChanged`.)
     runSettings: options.runSettings && typeof options.runSettings === 'object' ? options.runSettings : {},
     settingsChanged: false,
+    // (scalpel's --user-agent: the user agent of every run this session, in place of the app's own field; null when it
+    // was not given, '' when it was given empty: LilyFrame's own.)
+    userAgent: typeof options.userAgent === 'string' ? options.userAgent : null,
     trees: options.trees || [],
     listed: Boolean(options.trees),
     // (The running trees list themselves again on their own, each `every` seconds, two at least, while they are shown:
@@ -997,7 +1000,7 @@ function startUnbound(s) {
   if (screen.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.problem }) };
   if (!screen.probe) return { ...s, message: tr("still reading {app}'s bundle…", { app: t.app }) };
   if (screen.probe.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.probe.problem }) };
-  const run = runSettings.runOf(settingsFor(s, t.bundle));
+  const run = runSettings.runOf(runSettingsOf(s, t.bundle));
   if (run.problem) return { ...patchHere(s, { sel: SETTING_ROWS.length - 1, typing: null }), message: tr('More FrogLight arguments: {problem}', { problem: tr(run.problem) }) };
   const passes = runSettings.describe(run);
   const id = (s.runs || 0) + 1;
@@ -1022,28 +1025,43 @@ function startUnbound(s) {
 }
 
 // (The rows of the run's settings, in the order ↑ and ↓ go through them: FrogLight's for its windows, unbound-electron's
-// for its main process, then the more FrogLight arguments, typed.)
-const SETTING_ROWS = [...runSettings.SETTINGS.map((x) => x.id), runSettings.EXTRA.id];
+// for its main process, then the typed ones, the user agent and the more FrogLight arguments.)
+const SETTING_ROWS = [...runSettings.SETTINGS.map((x) => x.id), ...runSettings.TEXTS.map((x) => x.id)];
+const TEXT_ROWS = new Set(runSettings.TEXTS.map((x) => x.id));
 const settingsFor = (s, bundle) => runSettings.normalize((s.runSettings || {})[bundle]);
+/** Whether a typed setting is the command line's this session (the user agent, --user-agent given): shown, not typed. */
+const fromOption = (s, id) => id === runSettings.USER_AGENT.id && typeof s.userAgent === 'string';
+/** The settings a run of the app passes: its own, its user agent --user-agent's when that was given. */
+const runSettingsOf = (s, bundle) => (fromOption(s, runSettings.USER_AGENT.id) ? { ...settingsFor(s, bundle), userAgent: s.userAgent } : settingsFor(s, bundle));
 
 /** The settings of the app offered changed by `f` (kept by its bundle; at their defaults, forgotten). */
 function patchSettings(s, f) {
   const { bundle } = here(s).target;
   const next = runSettings.normalize(f(settingsFor(s, bundle)));
   const all = { ...s.runSettings };
-  if (Object.keys(next.values).length || next.extra) all[bundle] = next;
+  if (Object.keys(next.values).length || next.extra || next.userAgent) all[bundle] = next;
   else delete all[bundle];
   return { ...s, runSettings: all, settingsChanged: true };
 }
 
+/** A typed setting's typing begun, what it says kept to be put back by esc; the user agent --user-agent gave is not typed. */
+function typeInto(s, id) {
+  const screen = here(s);
+  const sel = SETTING_ROWS.indexOf(id);
+  if (fromOption(s, id)) return { ...patchHere(s, { sel, typing: null }), message: tr("--user-agent gave the user agent: every run's until scalpel quits") };
+  const typing = screen.typing !== null && screen.typing !== undefined && SETTING_ROWS[screen.sel || 0] === id ? screen.typing : settingsFor(s, screen.target.bundle)[id];
+  return patchHere(s, { sel, typing });
+}
+
 function unboundKey(s, key) {
   const screen = here(s);
-  // (Typing the more FrogLight arguments: every key is text but ⏎, which ends it, and esc, which puts back what was.)
+  // (Typing a typed setting, the selected one: every key is text but ⏎, which ends it, and esc, which puts back what was.)
   if (screen.typing !== null && screen.typing !== undefined) {
+    const typed = SETTING_ROWS[screen.sel || 0];
     if (key === 'enter') return patchHere(s, { typing: null });
-    if (key === 'escape') return patchHere(patchSettings(s, (x) => ({ ...x, extra: screen.typing })), { typing: null });
-    if (key === 'backspace') return patchSettings(s, (x) => ({ ...x, extra: x.extra.slice(0, -1) }));
-    if (key === 'space' || key.length === 1) return patchSettings(s, (x) => ({ ...x, extra: `${x.extra}${key === 'space' ? ' ' : key}`.slice(0, runSettings.EXTRA_MAX) }));
+    if (key === 'escape') return patchHere(patchSettings(s, (x) => ({ ...x, [typed]: screen.typing })), { typing: null });
+    if (key === 'backspace') return patchSettings(s, (x) => ({ ...x, [typed]: x[typed].slice(0, -1) }));
+    if (key === 'space' || key.length === 1) return patchSettings(s, (x) => ({ ...x, [typed]: `${x[typed]}${key === 'space' ? ' ' : key}` }));
     if (key !== 'up' && key !== 'down') return s;
     s = patchHere(s, { typing: null });
   }
@@ -1052,8 +1070,8 @@ function unboundKey(s, key) {
   const last = SETTING_ROWS.length - 1;
   if (move !== undefined) return patchHere(s, { sel: clamp(Number.isFinite(move) ? (screen.sel || 0) + move : move > 0 ? last : 0, 0, last) });
   const id = SETTING_ROWS[screen.sel || 0];
-  if (id === runSettings.EXTRA.id) {
-    if (key === 'enter' || key === 'right' || key === 'l' || key === 'space') return patchHere(s, { typing: settingsFor(s, screen.target.bundle).extra });
+  if (TEXT_ROWS.has(id)) {
+    if (key === 'enter' || key === 'right' || key === 'l' || key === 'space') return typeInto(s, id);
   } else {
     if (key === 'right' || key === 'l' || key === 'space') return patchSettings(s, (x) => runSettings.stepped(x, id, 1));
     if (key === 'left' || key === 'h') return patchSettings(s, (x) => runSettings.stepped(x, id, -1));
@@ -1063,13 +1081,13 @@ function unboundKey(s, key) {
   return s;
 }
 
-/** A click on a setting: its row selected, and the option clicked chosen (the more arguments: typed). */
+/** A click on a setting: its row selected, and the option clicked chosen (a typed one: typed into). */
 function onSetting(s, e) {
   const screen = here(s);
   if (screen.name !== 'unbound') return s;
   const sel = SETTING_ROWS.indexOf(e.id);
   if (sel < 0) return s;
-  if (e.id === runSettings.EXTRA.id) return patchHere(s, { sel, typing: screen.typing ?? settingsFor(s, screen.target.bundle).extra });
+  if (TEXT_ROWS.has(e.id)) return typeInto(s, e.id);
   // (A click elsewhere ends the typing, what was typed kept.)
   const next = patchHere(s, { sel, typing: null });
   return e.value === undefined ? next : patchSettings(next, (x) => runSettings.withValue(x, e.id, e.value));
@@ -1490,9 +1508,12 @@ function onEvent(s, e) {
       return onUnbound(s, e);
     case 'setting':
       return onSetting(s, e);
-    case 'setting-text':
-      // (The window's field of the more FrogLight arguments, typed into: its whole text.)
-      return here(s).name === 'unbound' ? patchHere(patchSettings(s, (x) => ({ ...x, extra: String(e.text || '').slice(0, runSettings.EXTRA_MAX) })), { sel: SETTING_ROWS.length - 1 }) : s;
+    case 'setting-text': {
+      // (A typed setting's field in the window, typed into: its whole text; the more FrogLight arguments' when it names none.)
+      const id = TEXT_ROWS.has(e.id) ? e.id : runSettings.EXTRA.id;
+      if (here(s).name !== 'unbound' || fromOption(s, id)) return s;
+      return patchSettings(typeInto(s, id), (x) => ({ ...x, [id]: String(e.text || '') }));
+    }
     case 'setting-done':
       return here(s).name === 'unbound' && here(s).typing != null ? patchHere(s, { typing: null }) : s;
     case 'key':
@@ -1605,9 +1626,12 @@ function keysOf(s) {
         ['q', tr('back')],
       ];
     case 'unbound': {
-      if (screen.typing !== null && screen.typing !== undefined) return [['type', tr('FrogLight arguments')], ['⏎', tr('done')], ['esc', tr('cancel')]];
-      const onExtra = SETTING_ROWS[screen.sel || 0] === runSettings.EXTRA.id;
-      return [['↑↓', tr('a setting')], onExtra ? ['→', tr('type them')] : ['←→', tr('its value')], ['0', tr('defaults')], [onExtra ? 'x' : '⏎', tr('start')], lang, ['q', tr('cancel')]];
+      const id = SETTING_ROWS[screen.sel || 0];
+      const agent = id === runSettings.USER_AGENT.id;
+      if (screen.typing !== null && screen.typing !== undefined) return [['type', agent ? tr('the user agent') : tr('FrogLight arguments')], ['⏎', tr('done')], ['esc', tr('cancel')]];
+      const onText = TEXT_ROWS.has(id);
+      const change = !onText ? ['←→', tr('its value')] : fromOption(s, id) ? null : ['→', agent ? tr('type it') : tr('type them')];
+      return [['↑↓', tr('a setting')], change, ['0', tr('defaults')], [onText ? 'x' : '⏎', tr('start')], lang, ['q', tr('cancel')]].filter(Boolean);
     }
     default:
       return [];
@@ -2198,7 +2222,7 @@ function unboundView(s) {
 function settingsView(s) {
   const screen = here(s);
   const settings = settingsFor(s, screen.target.bundle);
-  const run = runSettings.runOf(settings);
+  const run = runSettings.runOf(runSettingsOf(s, screen.target.bundle));
   const sel = screen.sel || 0;
   const rows = runSettings.SETTINGS.map((x, index) => {
     const value = runSettings.valueOf(settings, x.id);
@@ -2216,14 +2240,34 @@ function settingsView(s) {
       selected: sel === index,
     };
   });
-  const E = runSettings.EXTRA;
+  // (The typed ones after: the user agent (--user-agent's, when given, shown and not typed), the more arguments.)
   const typing = screen.typing !== null && screen.typing !== undefined;
+  const texts = runSettings.TEXTS.map((x, k) => {
+    const index = rows.length + k;
+    const option = fromOption(s, x.id);
+    return {
+      index,
+      id: x.id,
+      group: x.group,
+      label: tr(x.label),
+      about: option ? `${tr(x.about)} ${tr('Given by --user-agent, for every run until scalpel quits.')}` : tr(x.about),
+      variable: x.variable,
+      text: option ? s.userAgent : settings[x.id],
+      placeholder: x.placeholder ? tr(x.placeholder) : null,
+      fromOption: option,
+      typing: typing && sel === index,
+      selected: sel === index,
+      problem: x.id === runSettings.EXTRA.id && run.problem ? tr(run.problem) : null,
+    };
+  });
   return {
     groups: runSettings.GROUPS.map((g) => ({ id: g.id, title: tr(g.title), about: tr(g.about), rows: rows.filter((r) => r.group === g.id) })),
-    extra: { index: rows.length, id: E.id, label: tr(E.label), about: tr(E.about), variable: E.variable, text: settings.extra, typing, selected: sel === rows.length, problem: run.problem ? tr(run.problem) : null },
-    about: sel < rows.length ? rows[sel].about : tr(E.about),
+    texts,
+    userAgent: texts.find((x) => x.id === runSettings.USER_AGENT.id),
+    extra: texts.find((x) => x.id === runSettings.EXTRA.id),
+    about: sel < rows.length ? rows[sel].about : texts[sel - rows.length].about,
     passes: run.problem ? '' : runSettings.describe(run),
-    changed: Object.keys(settings.values).length + (settings.extra.trim() ? 1 : 0),
+    changed: Object.keys(settings.values).length + texts.filter((x) => x.text.trim()).length,
   };
 }
 
@@ -2498,7 +2542,7 @@ function unboundBody(u, cols) {
 
 /** The run's settings in a terminal: a line each, › on the selected, its value in brackets, what it passes after. */
 function settingsLines(st, width) {
-  const label = Math.max(...st.groups.flatMap((g) => g.rows.map((r) => r.label.length)), st.extra.label.length) + 2;
+  const label = Math.max(...st.groups.flatMap((g) => g.rows.map((r) => r.label.length)), ...st.texts.map((x) => x.label.length)) + 2;
   const body = [`  ${tr('Its settings')}${colon().trimEnd()} ${st.changed ? tr('{n} changed', { n: st.changed }) : tr('as unbound-electron and FrogLight have them')}`];
   let selected = 0;
   const mark = (on) => (on ? '›' : ' ');
@@ -2510,10 +2554,12 @@ function settingsLines(st, width) {
       body.push(`  ${mark(r.selected)} ${r.label.padEnd(label)}${options}${r.changed ? `   ${r.flag || r.variable}` : ''}`);
     }
   }
-  const x = st.extra;
-  if (x.selected) selected = body.length;
-  body.push(`  ${mark(x.selected)} ${x.label.padEnd(label)}${x.text}${x.typing ? '▏' : x.text ? '' : '—'}`);
-  if (x.problem) body.push(`    ${' '.repeat(label)}${x.problem}`);
+  for (const x of st.texts) {
+    if (x.selected) selected = body.length;
+    const empty = x.typing || x.text ? '' : x.placeholder ? `— ${x.placeholder}` : '—';
+    body.push(`  ${mark(x.selected)} ${x.label.padEnd(label)}${x.text}${x.typing ? '▏' : empty}${x.fromOption ? '   --user-agent' : ''}`);
+    if (x.problem) body.push(`    ${' '.repeat(label)}${x.problem}`);
+  }
   body.push(...wrapText(st.about, width - 4).map((l) => `      ${l}`));
   if (st.passes) body.push(...wrapText(`${tr('passes')}${colon()}${st.passes}`, width - 4).map((l) => `    ${l}`));
   return { body, selected };
@@ -2823,9 +2869,13 @@ function keyName(str, key = {}) {
   return str || key.name || '';
 }
 
-/** Options of the interface: --menu (the terminal) or --window, --pid, --every, --json, --top, --theme, --lang. */
+/**
+ * Options of the interface: --menu (the terminal) or --window, --pid, --every, --json, --top, --theme, --lang, and
+ * --user-agent <value> (or --user-agent=<value>): the user agent of every unbound run this session, in place of the
+ * app's own "User agent" setting; an empty one, LilyFrame's own. The value is the user's: none is offered.
+ */
 function parseMenu(argv) {
-  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null };
+  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null, userAgent: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--menu') o.window = false;
@@ -2845,7 +2895,12 @@ function parseMenu(argv) {
       const lang = argv[++i];
       if (!i18n.LANGS.includes(lang)) throw new Error(`--lang takes ${i18n.LANGS.join(', ')}`);
       o.lang = lang;
-    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top, --theme, --lang)`);
+    } else if (a === '--user-agent' || a.startsWith('--user-agent=')) {
+      // (A value that is an option is the value forgotten: no user agent starts with --.)
+      const given = a === '--user-agent' ? argv[++i] : a.slice('--user-agent='.length);
+      if (given === undefined || given.startsWith('--')) throw new Error("--user-agent needs a value (an empty one: LilyFrame's own)");
+      o.userAgent = runSettings.textOf(runSettings.USER_AGENT.id, given).trim();
+    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top, --theme, --lang, --user-agent)`);
   }
   return o;
 }
@@ -2855,7 +2910,7 @@ function runTerminal(options = {}) {
   const readline = require('node:readline');
   const { stdin, stdout } = process;
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('the menu needs a terminal: run it in one, or use --pid or --case');
-  let state = initial({ every: options.every, json: options.json, top: options.top, lang: options.lang, now: Date.now() });
+  let state = initial({ every: options.every, json: options.json, top: options.top, lang: options.lang, userAgent: options.userAgent, now: Date.now() });
   let restored = false;
   let timer = null;
   const restore = () => {
@@ -2923,7 +2978,7 @@ function runTerminal(options = {}) {
 function openWindow(options = {}, argv = []) {
   const { spawn } = require('node:child_process');
   const launcher = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
-  const args = argv.filter((a) => a !== '--window');
+  const args = windowArgs(argv);
   const env = { UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', ...process.env };
   // (An unbound run started from the window turns the check on again: tools/scalpel-unbound.cjs.)
   if (!('UNBOUND_ELECTRON_BRIDGE_CHECK' in process.env)) env.SCALPEL_BRIDGE_CHECK_DEFAULTED = '1';
@@ -2932,6 +2987,14 @@ function openWindow(options = {}, argv = []) {
   if (icons.length) env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, icons);
   const child = spawn(process.execPath, [launcher, path.join(__dirname, 'scalpel-window'), ...args], { stdio: 'inherit', env });
   return new Promise((resolve) => child.on('exit', (code) => resolve((process.exitCode = code || 0))));
+}
+
+/**
+ * The window's arguments: scalpel's but --window, a --user-agent=<value> given as two. unbound-electron reads Chromium's
+ * `--user-agent=` on its own command line, and that user agent is the runs', not scalpel's window's.
+ */
+function windowArgs(argv) {
+  return argv.filter((a) => a !== '--window').flatMap((a) => (a.startsWith('--user-agent=') ? ['--user-agent', a.slice('--user-agent='.length)] : [a]));
 }
 
 /**
@@ -2998,6 +3061,7 @@ module.exports = {
   clock,
   keyName,
   parseMenu,
+  windowArgs,
   perform,
   listTrees,
   runTerminal,

@@ -290,7 +290,7 @@ function openPane({ slot = null, from = null, dir = null } = {}) {
   const lang = from ? from.state.lang : options.lang || savedLang();
   const p = {
     id,
-    state: ui.initial({ every: options.every, json: options.json, top: options.top, lang, now: Date.now(), panes: true, runSettings: runSettings || (runSettings = savedRunSettings()) }),
+    state: ui.initial({ every: options.every, json: options.json, top: options.top, lang, userAgent: options.userAgent, now: Date.now(), panes: true, runSettings: runSettings || (runSettings = savedRunSettings()) }),
     shown: '',
     closed: false,
   };

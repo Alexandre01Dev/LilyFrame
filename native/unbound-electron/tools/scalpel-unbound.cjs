@@ -238,11 +238,13 @@ function cleanup(run) {
 /**
  * The environment of a run: this one's, less what belongs to the process starting it, with the run's own, and what its
  * settings pass (tools/scalpel-run-settings.cjs's runOf: { args, env }): their variables, set even when empty, and
- * their FrogLight arguments after any UNBOUND_ELECTRON_FROGLIGHT_ARGS already has, as a JSON array.
+ * their FrogLight arguments after any UNBOUND_ELECTRON_FROGLIGHT_ARGS already has, as a JSON array. The user agent is
+ * the settings' alone (the app's "User agent", or scalpel's --user-agent): one this process has is not passed on, so
+ * that an empty setting is LilyFrame's own user agent, as it says.
  */
 function runEnv(base, own, settings = null) {
   const env = { ...base };
-  for (const name of ['UNBOUND_ELECTRON_QUIET', 'UNBOUND_ELECTRON_MAIN', 'UNBOUND_ELECTRON_SITE', 'UNBOUND_ELECTRON_JS_FLAGS_SET', 'UNBOUND_ELECTRON_HEAP_STATS', 'FROGLIGHT_STATS', 'SCALPEL_WINDOW_TEST', 'ELECTRON_RUN_AS_NODE']) delete env[name];
+  for (const name of ['UNBOUND_ELECTRON_QUIET', 'UNBOUND_ELECTRON_MAIN', 'UNBOUND_ELECTRON_SITE', 'UNBOUND_ELECTRON_JS_FLAGS_SET', 'UNBOUND_ELECTRON_HEAP_STATS', 'FROGLIGHT_STATS', 'SCALPEL_WINDOW_TEST', 'ELECTRON_RUN_AS_NODE', 'UNBOUND_ELECTRON_USER_AGENT']) delete env[name];
   // (The bridge check scalpel's own window turned off by default is on again: the app may need all of the bridge.)
   if (env.SCALPEL_BRIDGE_CHECK_DEFAULTED === '1') delete env.UNBOUND_ELECTRON_BRIDGE_CHECK;
   delete env.SCALPEL_BRIDGE_CHECK_DEFAULTED;

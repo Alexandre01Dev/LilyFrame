@@ -425,7 +425,7 @@ test("its settings: chosen on the confirmation by key or click, the more argumen
   ({ state } = run(state, 'enter', 'q', 'escape'));
   assert.deepEqual([settingsOf(state).extra.text, settingsOf(state).extra.typing], ['--states off', false], 'esc: what was put back');
   ({ state } = run(state, 'enter', 'up'));
-  assert.deepEqual([settingsOf(state).extra.typing, row(state, 'output').selected], [false, true], '↑ ends the typing');
+  assert.deepEqual([settingsOf(state).extra.typing, settingsOf(state).userAgent.selected], [false, true], '↑ ends the typing');
   // (The window's field: its whole text as it is typed; its focus gone, the typing ended; a click on it, typed.)
   ({ state } = run(state, { type: 'setting', id: 'extra' }, { type: 'setting-text', text: '[1' }));
   assert.deepEqual([settingsOf(state).extra.text, settingsOf(state).extra.typing, settingsOf(state).extra.problem, settingsOf(state).passes], ['[1', true, 'not a JSON array of strings', '']);
@@ -449,7 +449,7 @@ test("its settings: chosen on the confirmation by key or click, the more argumen
   assert.ok(lines.every((l) => l.length <= 110), lines.find((l) => l.length > 110));
   // (Started: the run told its settings, the window told to keep them; the run's lines say them.)
   ({ state, asked } = run(state, 'enter'));
-  const all = { '/Applications/Slack.app': { values: { net: '*', pinchZoom: 'off', zoom: '125', locale: 'fr-FR' }, extra: '--states off' } };
+  const all = { '/Applications/Slack.app': { values: { net: '*', pinchZoom: 'off', zoom: '125', locale: 'fr-FR' }, userAgent: '', extra: '--states off' } };
   assert.deepEqual(asked, [
     { kind: 'unbound', id: 1, pid: 500, bundle: '/Applications/Slack.app', settings: { args: ['--net', '*', '--pinch-zoom', 'off', '--zoom', '125', '--states', 'off'], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR' } } },
     { kind: 'run-settings', all },
@@ -477,6 +477,74 @@ test("its settings: chosen on the confirmation by key or click, the more argumen
   // (Given saved ones, as the window reads its file: made sound.)
   state = run(ui.initial({ trees: TREES, now: AT, runSettings: { '/Applications/Slack.app': { values: { zoom: '150', net: 'everywhere', bogus: '1' }, extra: 7 } } }), { type: 'unbound', pid: 500 }).state;
   assert.deepEqual([settingsOf(state).changed, settingsOf(state).passes], [1, '--zoom 150']);
+});
+
+test('its user agent: typed on the confirmation, or given by --user-agent, passed as UNBOUND_ELECTRON_USER_AGENT; empty, not passed at all', () => {
+  const settingsOf = (state) => ui.view(state).unbound.settings;
+  const offered = (options = {}) => run(ui.initial({ trees: TREES, now: AT, ...options }), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }).state;
+  const started = (state) => run(state, 'x').asked.find((e) => e.kind === 'unbound');
+  // (Its row: in the main process's group, after its options, before the more arguments; empty, nothing offered.)
+  let state = offered();
+  let st = settingsOf(state);
+  assert.deepEqual(st.texts.map((x) => [x.id, x.group]), [['userAgent', 'main'], ['extra', 'windows']]);
+  assert.deepEqual([st.userAgent.text, st.userAgent.placeholder, st.userAgent.variable, st.userAgent.fromOption], ['', "empty: LilyFrame's own user agent", 'UNBOUND_ELECTRON_USER_AGENT', false]);
+  ({ state } = run(state, 'end', 'up'));
+  st = settingsOf(state);
+  assert.deepEqual([st.userAgent.selected, st.passes], [true, '']);
+  assert.match(st.about, /in place of LilyFrame's own.*Empty: LilyFrame's own user agent/);
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === '→' && what === 'type it'));
+  assert.match(ui.renderText(ui.view(state), { cols: 110, height: 80 }).join('\n'), /› User agent +— empty: LilyFrame's own user agent$/m);
+  assert.equal(started(state).settings, undefined, 'empty: the run is given no user agent');
+  // (Typed: every key is text; ⏎ ends it; the run's environment has it, the app keeps it for its next run.)
+  ({ state } = run(state, 'enter', ...[...'Example/1.0 (mine)'].map((c) => (c === ' ' ? 'space' : c))));
+  assert.deepEqual(ui.view(state).keys.map(([k, what]) => [k, what]).slice(0, 1), [['type', 'the user agent']]);
+  ({ state } = run(state, 'enter'));
+  st = settingsOf(state);
+  assert.deepEqual([st.userAgent.text, st.userAgent.typing, st.changed, st.passes], ['Example/1.0 (mine)', false, 1, 'UNBOUND_ELECTRON_USER_AGENT="Example/1.0 (mine)"']);
+  let { asked } = run(state, 'x');
+  assert.deepEqual(asked.slice(0, 2), [
+    { kind: 'unbound', id: 1, pid: 500, bundle: '/Applications/Slack.app', settings: { args: [], env: { UNBOUND_ELECTRON_USER_AGENT: 'Example/1.0 (mine)' } } },
+    { kind: 'run-settings', all: { '/Applications/Slack.app': { values: {}, userAgent: 'Example/1.0 (mine)', extra: '' } } },
+  ]);
+  // (The window's field: its whole text, on one line (a header's), the spaces round it not passed; esc puts back what was.)
+  ({ state } = run(state, { type: 'setting', id: 'userAgent' }, { type: 'setting-text', id: 'userAgent', text: '  Other/2\r\n (x)\t ' }));
+  assert.deepEqual([settingsOf(state).userAgent.text, settingsOf(state).userAgent.typing], ['  Other/2 (x) ', true]);
+  assert.equal(settingsOf(state).passes, 'UNBOUND_ELECTRON_USER_AGENT="Other/2 (x)"');
+  assert.equal(started(state), undefined, 'while it is typed, x is text');
+  ({ state } = run(state, 'escape'));
+  assert.equal(settingsOf(state).userAgent.text, 'Example/1.0 (mine)');
+  // (Emptied, or only spaces: not passed, as if never set.)
+  ({ state } = run(state, { type: 'setting', id: 'userAgent' }, { type: 'setting-text', id: 'userAgent', text: '   ' }, { type: 'setting-done' }));
+  assert.deepEqual([settingsOf(state).passes, started(state).settings], ['', undefined]);
+  ({ state } = run(state, { type: 'setting-text', id: 'userAgent', text: 'Example/1.0' }, '0'));
+  assert.equal(settingsOf(state).userAgent.text, 'Example/1.00', 'while it is typed, 0 is text');
+  ({ state } = run(state, { type: 'setting-text', id: 'userAgent', text: 'Example/1.0' }, { type: 'setting-done' }, '0'));
+  assert.deepEqual([settingsOf(state).userAgent.text, state.runSettings], ['', {}], '0: back to its default, empty');
+  // (--user-agent: every run's this session, in place of the app's own, shown and not typed; given empty, LilyFrame's own.)
+  const saved = { '/Applications/Slack.app': { values: {}, userAgent: 'Saved/1', extra: '' } };
+  state = offered({ userAgent: 'Given/3 (option)', runSettings: saved });
+  st = settingsOf(state);
+  assert.deepEqual([st.userAgent.text, st.userAgent.fromOption, st.passes], ['Given/3 (option)', true, 'UNBOUND_ELECTRON_USER_AGENT="Given/3 (option)"']);
+  ({ state } = run(state, 'end', 'up', 'enter', { type: 'setting-text', id: 'userAgent', text: 'typed' }));
+  assert.deepEqual([settingsOf(state).userAgent.typing, settingsOf(state).userAgent.text, state.message], [false, 'Given/3 (option)', "--user-agent gave the user agent: every run's until scalpel quits"]);
+  assert.match(settingsOf(state).about, /Given by --user-agent/);
+  assert.ok(!ui.view(state).keys.some(([k]) => k === '→'), 'nothing to type');
+  assert.match(ui.renderText(ui.view(state), { cols: 110, height: 80 }).join('\n'), /› User agent +Given\/3 \(option\) +--user-agent$/m);
+  assert.deepEqual(started(state).settings.env, { UNBOUND_ELECTRON_USER_AGENT: 'Given/3 (option)' });
+  assert.equal(state.runSettings, saved, "the app's own kept as it was");
+  state = offered({ userAgent: '', runSettings: saved });
+  assert.deepEqual([settingsOf(state).userAgent.text, settingsOf(state).passes, started(state).settings], ['', '', undefined], '--user-agent empty: none passed');
+});
+
+test("a run's environment: the user agent its settings pass, and none of this process's when they pass none", () => {
+  const settings = require('../tools/scalpel-run-settings.cjs');
+  const base = { PATH: '/bin', UNBOUND_ELECTRON_USER_AGENT: 'Inherited/9' };
+  assert.equal(unbound.runEnv(base, {}, settings.runOf({ userAgent: 'Example/1.0' })).UNBOUND_ELECTRON_USER_AGENT, 'Example/1.0');
+  for (const given of [{ userAgent: '' }, { userAgent: '  ' }, {}, null]) {
+    const env = unbound.runEnv(base, {}, settings.runOf(given));
+    assert.ok(!('UNBOUND_ELECTRON_USER_AGENT' in env), JSON.stringify(given));
+  }
+  assert.ok(!('UNBOUND_ELECTRON_USER_AGENT' in unbound.runEnv(base, {})), 'no settings at all: none either');
 });
 
 // ---- live, on FrogLight ----
@@ -627,15 +695,15 @@ test("live: a run's settings reach its windows' FrogLight and its main process; 
   const pids = [];
   try {
     // (Its main process says what app.getLocale() answers: the setting's variable reached it.)
-    const bundle = helloBundle(dir, "require('electron').app.whenReady().then(() => console.log(`its locale: ${require('electron').app.getLocale()}`));\n");
+    const bundle = helloBundle(dir, "require('electron').app.whenReady().then(() => console.log(`its locale: ${require('electron').app.getLocale()}; its user agent: ${require('electron').app.userAgentFallback}`));\n");
     const events = [];
-    const settings = { args: ['--pinch-zoom', 'off', '--zoom', '125', '--net', 'site'], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR' } };
+    const settings = { args: ['--pinch-zoom', 'off', '--zoom', '125', '--net', 'site'], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR', UNBOUND_ELECTRON_USER_AGENT: 'Example/1.0 (the setting)' } };
     await unbound.start({ id: 1, bundle, settings }, (e) => events.push(e), { env });
     const started = events.find((e) => e.type === 'unbound-started');
     assert.ok(started, JSON.stringify(events));
     pids.push(started.pid);
     const log = () => events.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines);
-    assert.ok(log().includes('its settings: --pinch-zoom off --zoom 125 --net site UNBOUND_ELECTRON_LOCALE=fr-FR'), log().join('\n'));
+    assert.ok(log().includes('its settings: --pinch-zoom off --zoom 125 --net site UNBOUND_ELECTRON_LOCALE=fr-FR UNBOUND_ELECTRON_USER_AGENT="Example/1.0 (the setting)"'), log().join('\n'));
     const windows = await until(() => {
       const w = froglightsBelow(started.pid);
       return w.length ? w : null;
@@ -648,17 +716,20 @@ test("live: a run's settings reach its windows' FrogLight and its main process; 
     await new Promise((resolve) => setTimeout(resolve, 1500));
     assert.ok(alive(windows[0]) && !events.some((e) => e.type === 'unbound-exit'), `it went: ${log().join('\n')}`);
     assert.equal(runSettings.refusal(log()), null);
-    assert.ok(await until(() => log().some((l) => /its locale: fr-FR$/.test(l)), 5000), log().join('\n'));
+    assert.ok(await until(() => log().some((l) => /its locale: fr-FR; its user agent: Example\/1\.0 \(the setting\)$/.test(l)), 5000), log().join('\n'));
     assert.equal(unbound.stop(1), true);
     assert.ok(await until(() => events.find((e) => e.type === 'unbound-exit'), 10000), 'it ended');
     // (A value FrogLight refuses: its window says so and its usage, which the log carries and scalpel finds.)
     const second = [];
-    await unbound.start({ id: 2, bundle, settings: { args: ['--wheel', 'sideways'], env: {} } }, (e) => second.push(e), { env });
+    // (And no user agent in its settings: one scalpel's own environment has is not passed on, LilyFrame's is the app's.)
+    await unbound.start({ id: 2, bundle, settings: { args: ['--wheel', 'sideways'], env: {} } }, (e) => second.push(e), { env: { ...env, UNBOUND_ELECTRON_USER_AGENT: 'Inherited/9' } });
     const again = second.find((e) => e.type === 'unbound-started');
     assert.ok(again, JSON.stringify(second));
     pids.push(again.pid);
     const said = await until(() => runSettings.refusal(second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines)), 15000);
     assert.match(said || '', /^--wheel chromium\|instant/, second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).join('\n'));
+    const agent = await until(() => second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).find((l) => /its user agent: /.test(l)), 5000);
+    assert.match(agent || '', /its user agent: Mozilla\/5\.0 .*LilyFrame\/\S+ Electron\//, second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).join('\n'));
   } finally {
     unbound.stopAll();
     for (const pid of pids) killGroup(pid);
@@ -703,7 +774,7 @@ test('live: the LilyFrame window offers the option on a running fake Electron ap
     assert.match(confirm.caution, /not the best way to optimize an application/);
     assert.match(confirm.caution, /Froglet/);
     assert.equal(confirm.start, true, 'its bundle read: it can start');
-    assert.deepEqual(confirm.settings, { rows: 16, changed: 1, passes: '--zoom 125' }, 'its settings drawn, the one chosen');
+    assert.deepEqual(confirm.settings, { rows: 17, changed: 1, passes: '--zoom 125' }, 'its settings drawn, the one chosen');
     assert.equal(compared.screen, 'compare', JSON.stringify(compared));
     assert.equal(compared.run.phase, 'running', JSON.stringify(compared));
     assert.equal(compared.run.settings, '--zoom 125');

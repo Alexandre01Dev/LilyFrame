@@ -22,6 +22,8 @@
 //
 //   node tools/scalpel.cjs [--window] [--lang fr]            the interface, in a LilyFrame window (tools/scalpel-ui.cjs)
 //   node tools/scalpel.cjs --menu [--pid <pid>] [--every 5] [--json out.json] [--top 4] [--lang fr]   the same, in this terminal
+//        either with [--user-agent <value>]: the user agent of every unbound run started from it, in place of each
+//        app's "User agent" setting (UNBOUND_ELECTRON_USER_AGENT); empty, LilyFrame's own. scalpel offers no value.
 //   node tools/scalpel.cjs --pid <pid>                       the tree below a running process, now
 //   node tools/scalpel.cjs [--runs 1] [--at 40000] [--samples 3] [--interval 2000] [--top 4] [--json out.json]
 //        --case <name> <command…> [--case <name> <command…>]…   each started, left to settle, sampled, stopped
@@ -443,7 +445,7 @@ function parse(argv) {
   for (; i < argv.length && argv[i] !== '--case'; i++) {
     const name = argv[i].replace(/^--/, '');
     // (The interface's own options, given where it does not open: with no terminal to start from, it needs saying.)
-    if (name === 'lang' || name === 'theme') throw new Error(`${argv[i]} is the interface's: start it from a terminal, or add --window (its LilyFrame window) or --menu`);
+    if (name === 'lang' || name === 'theme' || name === 'user-agent' || name.startsWith('user-agent=')) throw new Error(`${argv[i]} is the interface's: start it from a terminal, or add --window (its LilyFrame window) or --menu`);
     if (!(name in options) || name === 'cases' || i + 1 >= argv.length) throw new Error(`unknown option ${argv[i]}`);
     if (name === 'pid') options.pid.push(Number(argv[++i]));
     else options[name] = name === 'json' ? argv[++i] : Number(argv[++i]);
@@ -467,7 +469,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function main() {
   const argv = process.argv.slice(2);
   const tty = process.stdin.isTTY && process.stdout.isTTY;
-  if (argv.includes('--menu') || argv.includes('--window') || ((argv.length === 0 || argv.every((a, i) => /^--(lang|theme)$/.test(a) || /^--(lang|theme)$/.test(argv[i - 1]))) && tty)) {
+  if (argv.includes('--menu') || argv.includes('--window') || ((argv.length === 0 || argv.every((a, i) => /^--(lang|theme|user-agent)$|^--user-agent=/.test(a) || /^--(lang|theme|user-agent)$/.test(argv[i - 1]))) && tty)) {
     // (The interface, tools/scalpel-ui.cjs: in a LilyFrame window unless --menu, or no FrogLight here.)
     const ui = require('./scalpel-ui.cjs');
     const options = ui.parseMenu(argv);

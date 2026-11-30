@@ -511,11 +511,17 @@
   .srow .seg button[data-value="default"] { font-style: italic; }
   .srow .seg button[data-value="default"].on { font-style: normal; }
   .srow .seg button:hover:not(.on) { background: var(--panel-2); color: var(--text); }
-  .srow.extra { margin-top: 10px; flex-direction: column; align-items: stretch; gap: 5px; padding-top: 6px; padding-bottom: 7px; }
-  .srow.extra .slabel { flex: none; }
-  #fargs { width: 100%; box-sizing: border-box; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font: 12px var(--mono); }
-  #fargs:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  #fargs.bad, #fargs.bad:focus { border-color: var(--up); }
+  /* (a typed setting: its label over its field, the whole column wide; the user agent in its group, the more arguments after) */
+  .srow.text { margin-top: 4px; flex-direction: column; align-items: stretch; gap: 5px; padding-top: 6px; padding-bottom: 7px; }
+  .srow.text.extra { margin-top: 10px; }
+  .srow.text .slabel { flex: none; }
+  .srow .sfrom { font: 500 10.5px/16px var(--mono); color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 0 5px; }
+  .stext { width: 100%; box-sizing: border-box; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font: 12px var(--mono); }
+  .stext::placeholder { color: var(--faint); }
+  .stext:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .stext.bad, .stext.bad:focus { border-color: var(--up); }
+  .stext[readonly] { background: transparent; border-style: dashed; color: var(--muted); }
+  .stext[readonly]:focus { border-color: var(--line); box-shadow: none; }
   .passes { margin: 10px 0 4px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); }
   .passes .plabel { display: block; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 3px; }
   .passes code { font: 11.5px/1.5 var(--mono); color: var(--text); overflow-wrap: anywhere; }
@@ -904,7 +910,9 @@ function drawTools(z, v) {
     t.push(`<span class="muted">${tr('Starting an Electron app again on unbound-electron, beside itself')}</span>`);
     t.push('<span class="gap" style="flex:1"></span>');
     if (u.settings.changed) t.push(tool('0', tr('Defaults')));
-    t.push(`<button class="tool primary" data-key="${u.settings.extra.selected ? 'x' : 'enter'}"${u.ready ? '' : ' disabled'}>${tr('Start on unbound-electron')}<kbd>${u.settings.extra.selected ? 'x' : '⏎'}</kbd></button>`);
+    // (On a typed setting ⏎ types, so x starts.)
+    const onText = u.settings.texts.some((x) => x.selected);
+    t.push(`<button class="tool primary" data-key="${onText ? 'x' : 'enter'}"${u.ready ? '' : ' disabled'}>${tr('Start on unbound-electron')}<kbd>${onText ? 'x' : '⏎'}</kbd></button>`);
   } else if (v.screen === 'split') {
     const st = v.status;
     const a = v.split.panes[0].tree;
@@ -1275,18 +1283,21 @@ function drawSettings(st) {
       <span class="slabel">${esc(r.label)}</span>
       <span class="seg">${r.options.map((o) => `<button class="${o.on ? 'on' : ''}" data-setting="${esc(r.id)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</span>
     </div>`;
-  const group = (g) => `<div class="sgroup"><h3>${esc(g.title)}</h3><p class="gabout">${esc(g.about)}</p>${g.rows.map(row).join('')}</div>`;
-  const x = st.extra;
-  const extra = `<div class="srow extra${x.selected ? ' sel' : ''}${x.text.trim() ? ' changed' : ''}" data-setting="extra" title="${esc(x.about)}">
-      <span class="slabel">${esc(x.label)}</span>
-      <input id="fargs" class="${x.problem ? 'bad' : ''}" autocomplete="off" spellcheck="false" placeholder="--states off --trim off" value="${esc(x.text)}">
+  // (A typed setting: a field, read only when the command line gave it (--user-agent), the tag saying so beside its label.)
+  const text = (x) => `<div class="srow text${x.id === 'extra' ? ' extra' : ''}${x.selected ? ' sel' : ''}${x.text.trim() ? ' changed' : ''}" data-setting="${esc(x.id)}" title="${esc(x.about)}">
+      <span class="slabel">${esc(x.label)}${x.fromOption ? '<span class="sfrom">--user-agent</span>' : ''}</span>
+      <input class="stext${x.problem ? ' bad' : ''}" data-text="${esc(x.id)}" autocomplete="off" spellcheck="false" placeholder="${esc(x.placeholder || '--states off --trim off')}" value="${esc(x.text)}"${x.fromOption ? ' readonly' : ''}>
     </div>`;
+  const texts = (id) => st.texts.filter((x) => x.group === id && x.id !== 'extra').map(text).join('');
+  const group = (g) => `<div class="sgroup"><h3>${esc(g.title)}</h3><p class="gabout">${esc(g.about)}</p>${g.rows.map(row).join('')}${texts(g.id)}</div>`;
+  const x = st.extra;
+  const extra = text(x);
   // (What the run will pass, flags then variables; while the more arguments do not read, why, since it cannot start.)
   const said = x.problem ? `<span class="sproblem">${esc(x.problem)}</span>` : st.passes ? `<code>${esc(st.passes)}</code>` : `<span class="none">${tr('nothing: as unbound-electron and FrogLight have them')}</span>`;
   const passes = `<div class="passes"><span class="plabel">${tr('passes')}</span>${said}</div>`;
   const [windows, main] = st.groups;
-  const selected = [...windows.rows, ...main.rows].find((r) => r.selected);
-  const which = selected ? selected.flag || selected.variable : x.variable;
+  const selected = [...windows.rows, ...main.rows, ...st.texts].find((r) => r.selected) || x;
+  const which = selected.flag || selected.variable;
   return `<div class="card settings">
     <div class="title">${tr('Its settings')}<span class="sub">${st.changed ? esc(tr('{n} changed', { n: st.changed })) : tr('as unbound-electron and FrogLight have them')}</span></div>
     <div class="sgrid">${group(windows)}<div>${group(main)}${extra}${passes}</div></div>
@@ -1478,13 +1489,15 @@ function drawZone(z) {
     filter.setSelectionRange(filter.value.length, filter.value.length);
   }
   focusAfter(focus);
-  // (The more FrogLight arguments: the field has the keys while the model says they are typed, its caret at the end.)
-  const fargs = zq(z, '#fargs');
-  if (fargs && v.unbound.settings.extra.typing) {
-    if (document.activeElement !== fargs) fargs.focus();
-    fargs.setSelectionRange(fargs.value.length, fargs.value.length);
-  } else if (fargs && document.activeElement === fargs) {
-    fargs.blur();
+  // (A typed setting: its field has the keys while the model says it is typed, its caret at the end; the others not.)
+  for (const field of z && z.r && v.unbound && v.unbound.settings ? z.r.main.querySelectorAll('.stext') : []) {
+    const said = v.unbound.settings.texts.find((x) => x.id === field.dataset.text);
+    if (said && said.typing) {
+      if (document.activeElement !== field) field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+    } else if (document.activeElement === field) {
+      field.blur();
+    }
   }
   // (The selection kept in sight: in its pane's rows, each pane's, on the split, drawn again with each view; in the
   // screen, elsewhere. A screen shown anew starts at its top, its summary first; then its selection is kept in sight as
@@ -2289,8 +2302,9 @@ document.addEventListener('keydown', (e) => {
     }
     closeLangMenu();
   }
-  // (The more FrogLight arguments: typed into as a field; Enter done, Esc puts back what was, an arrow moves on.)
-  if (target && target.id === 'fargs') {
+  // (A typed setting, the user agent or the more FrogLight arguments: typed into as a field; Enter done, Esc puts back
+  // what was, an arrow moves on.)
+  if (target && target.classList && target.classList.contains('stext')) {
     if (e.key === 'Enter' || e.key === 'Escape' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       sendTo(zoneOf(target), KEYS[e.key]);
@@ -2429,11 +2443,11 @@ document.addEventListener('dblclick', (e) => {
 
 document.addEventListener('input', (e) => {
   if (e.target && e.target.id === 'filter') sendTo(zoneOf(e.target), { type: 'filter', text: e.target.value });
-  if (e.target && e.target.id === 'fargs') sendTo(zoneOf(e.target), { type: 'setting-text', text: e.target.value });
+  if (e.target && e.target.classList && e.target.classList.contains('stext')) sendTo(zoneOf(e.target), { type: 'setting-text', id: e.target.dataset.text, text: e.target.value });
 });
-// (Leaving the field of the more arguments, by a click elsewhere, ends their typing; a redraw's blur does not.)
+// (Leaving a typed setting's field, by a click elsewhere, ends its typing; a redraw's blur does not.)
 document.addEventListener('focusout', (e) => {
-  if (!redrawing && e.target && e.target.id === 'fargs') sendTo(zoneOf(e.target), { type: 'setting-done' });
+  if (!redrawing && e.target && e.target.classList && e.target.classList.contains('stext')) sendTo(zoneOf(e.target), { type: 'setting-done' });
 });
 
 // (A pane's view: drawn in its box; one come before the panes' tree, the pane alone until it comes.)
