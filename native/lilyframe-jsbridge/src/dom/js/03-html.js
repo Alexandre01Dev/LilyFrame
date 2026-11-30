@@ -1283,8 +1283,11 @@
         return rememberImage({ url: href, kind: size[2] ? 'svg' : 'raster', w: size[0] | 0, h: size[1] | 0, from: 'fetch', held: 0 });
       }
     }
-    // A host that does not tell (an older one, an address an Electron app's main process answers): its bytes, read
-    // natively and let go.
+    // A host that does not tell (an older one; an address an Electron app's main process answers, whose handler gave
+    // no file): whether it has the file at all first ("1" or "0"; anything else, it cannot tell), so that a missing
+    // image is not asked of the handler a second time; then its bytes, read natively and let go.
+    const exists = hostCall('resource.exists', path);
+    if (exists === '0' || exists === 0 || exists === false) return null;
     const fetched = imageFetch(href);
     if (fetched !== undefined) {
       if (fetched === null) return null;
@@ -1293,9 +1296,6 @@
       if (/image\/svg\+xml/i.test(fetched.type)) return rememberImage({ url: href, kind: 'svg', w: 0, h: 0, held: 0 });
       return null;
     }
-    // Nor that: whether it has the file at all ("1" or "0"; anything else, it cannot tell).
-    const exists = hostCall('resource.exists', path);
-    if (exists === '0' || exists === 0 || exists === false) return null;
     return { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
   }
   // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.

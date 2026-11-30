@@ -1708,6 +1708,26 @@ fn a_broken_image_throws_when_drawn_and_decode_rejects_it() {
     assert_eq!(r, expected);
 }
 
+/// From a host that tells no image's size but whether it has the file, a missing image errors without its bytes being
+/// asked for (an Electron app's main process would ask its handler for it a second time), and a present one is read.
+/// (Before: `fetch` was asked first, the missing image's included.)
+#[test]
+fn a_missing_image_is_not_fetched_when_the_host_says_it_has_no_such_file() {
+    let mut w = World::new();
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    let before = w.host.ops.len();
+    let r = settle(&w, &format!("{IMAGES_JS} const [e, i] = await load('/img/missing.png'); return [e, i.complete, i.naturalWidth];"));
+    assert_eq!(r, r#"["error",true,0]"#);
+    let asked: Vec<&String> = w.host.ops[before..].iter().filter(|o| *o == "image.size" || *o == "resource.exists" || *o == "fetch").collect();
+    assert_eq!(asked, ["image.size", "resource.exists"]);
+    let (png, _) = png_4x3();
+    w.host.files.insert("img/a.png".into(), png);
+    w.host.no_image_size = true;
+    let r = settle(&w, &format!("{IMAGES_JS} const [e, i] = await load('/site/img/a.png'); return [e, i.naturalWidth, i.naturalHeight];"));
+    assert_eq!(r, r#"["load",4,3]"#);
+}
+
 /// srcset is chosen as the HTML Standard chooses (simplified): the density nearest at or above the device's pixel
 /// ratio, src counting as 1x; widths against the viewport's width in device pixels (`sizes` not parsed: 100vw).
 /// currentSrc is the URL chosen. (Before: currentSrc was the src attribute's URL, and srcset alone loaded nothing.)
