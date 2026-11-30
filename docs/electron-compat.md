@@ -1205,13 +1205,14 @@ was 391 MB, when the language servers (211 MB) and the window (360 MB) already m
 | A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
 | Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
 | The young generation's flag in the language servers | Measured: about 63 MB (TypeScript's servers 168 → 132 MB, JSON's 60 → 33 MB) | Done: unbound-electron's `child_process.fork` gives a fork of its Node the runtime's flags it lacks; the terminal's and the debugger's Node are not touched |
-| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest); the workers' scripts read once (269 → 250 MB with the ptrcomp bridge). Left: Malloc Small's 91 MB, textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
+| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest); the workers' scripts read once (269 → 250 MB with the ptrcomp bridge). The window's malloc broken down: VS Code's style sheets, held once, their indexes made compact (Malloc Small 83 → 78 MB; [The window's malloc](#the-windows-malloc)). Left: textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
 **60% is still out of reach in this scenario, by about 170 MB.** The best measured is 44% less than VS Code:
 - **The language servers** take 203 MB of the 428 MB budget, nearly all of it VS Code's JS (TypeScript's compiler
   and its program) at V8's compressed density.
 - **The window, 248 MB**, would have to lose most of what is left: V8's pages 89 MB (the page's heap and two
-  WebAssembly memories of VS Code's), malloc 85-92 MB (not broken down yet), graphics about 53 MB.
+  WebAssembly memories of VS Code's), malloc about 80 MB (most of it VS Code's style sheets: [The window's malloc](#the-windows-malloc)),
+  graphics about 53 MB.
 - **The main process, 149 MB**, holds four isolates: the main, the extension host, the shared process and the file
   watcher. About 30 MB of it are V8's freed pages that macOS keeps. Only a Node of the package's own can drop them
   (the bridge's remedy, linked into it).
@@ -1225,13 +1226,66 @@ The development (transpiled) build was not measured again. In the earlier run it
 bundled one: one module per source file, `--nolazy`, and `--inspect` on two of its processes. Measure the bundled
 build.
 
+#### The window's malloc
+
+**Recorded on 2026-11-30 at 03:21.** A wrapper started FrogLight alone with `MallocStackLogging=lite` (FrogLight's
+environment is the main process's). At 50 s, `heap` and `malloc_history -callTree -ignoreThreads` read the window's
+live blocks: 570,625 blocks and 96 MB, in 95 MB of Malloc Small. So it is live data, not fragmentation. By owner:
+
+| Owner | MB | What |
+| --- | --- | --- |
+| The cascade's rules | 24 | VS Code's 15,109 rules, 19,739 entries (one a selector): selectors 8.6, declarations 5.3, the entries 3.6, each rule's text 2.5, the ancestor filter's keys 1.8 |
+| Their indexes | 9.3 | The rule indexes 4.5 (28,601 small lists), the invalidation indexes 3.5 (25,803), the positional one 1.0 |
+| V8's ArrayBuffers | 8.4 | Mostly VS Code's minimap (`ImageData`) |
+| AppKit and the system | 9 | |
+| The compiler's caches per element | 6 | |
+| V8's own | 5 | Its pages' metadata 2.6, the isolate 1, ICU 1.5 |
+| The UI tree | 4.7 | |
+| The style sheets' texts | 3.7 | `workbench.desktop.main.css` is 1.75 MB of it (10,475 rules) |
+| The canvases' pixels | 2.8 | Kept to upload a texture again once the GPU's copy is evicted |
+
+No owner is big and avoidable: it is VS Code's CSS, held once. The indexes are held five times. The page keeps four
+cascades besides its own (`KEPT_CASCADES`), with their indexes: when a submenu's style sheet is added or taken out
+again, the page takes one back instead of indexing 15,000 rules again (about 20 ms). Their caches per element are
+small (165 KB for the four, measured), and they are emptied when the cascade is taken again.
+
+Two cuts, both in `lilyframe-compiler/src/cascade.rs`:
+- **The indexes keep every name's list in one array** (`Lists`). Before, each name had a `Vec` in a block of its own,
+  most of them holding one to three rules.
+- **A rule keeps only its selectors' text.** Its sheet's name, a long address, is shared, where it used to be written
+  again in every rule's text. Diagnostics still name a rule `<sheet>: <selectors>`.
+
+Measured with a counting allocator, on the workbench sheet alone (13,431 entries):
+
+| | Before | After |
+| --- | --- | --- |
+| The rules | 13.76 MB | 12.41 MB |
+| The rule index | 652 KB, 4,274 blocks | 371 KB, 43 blocks |
+| The state and condition indexes | 88 KB | 52 KB |
+| The invalidation index | 689 KB | 445 KB |
+
+The window, before and after in turns (03:43–03:49, load 4 to 12; three runs each, the third with `heap`):
+
+| | Before | After |
+| --- | --- | --- |
+| Malloc blocks (`heap`) | 539,878 | 488,756 (−51,122) |
+| Blocks under 16 KB | 41.2 MB | 38.6 MB |
+| Malloc Small, dirty | 82, 83, 84 MB | 74, 80, 81 MB |
+| Footprint | 243, 244 MB (and 261 MB with 56 MB of IOSurface) | 233, 239, 241 MB |
+
+The blocks over 16 KB vary from run to run by a few MB: they are V8's ArrayBuffers mostly. So the block count is the
+steady measure. The tests `the_rule_indexes_keep_their_lists_in_one_array` and
+`a_rule_does_not_keep_its_style_sheets_name_again` count the blocks and bytes held, and fail on the code before
+(3,002 blocks for 3,000 rules' index, 4,005 for the invalidation index, 184 KB for a long sheet name over 1,000 rules).
+
 ## Next steps
 
 1. Done: the built-in extensions, the editor's colours, the terminal, the Extensions view and an install, Save As and
    Open Recent ([Parity with the web edition](#parity-with-the-web-edition)). Next: the SCM view, a debug launch
    (debugpy activates), and an install from the gallery (a download: it needs the user's go-ahead).
 2. Memory ([What 60% would take](#what-60-would-take)): 44% less than VS Code measured (600 against 1069 MB, 2026-11-30).
-   Next: the window's malloc broken down, and the package's own Node with V8's freed pages dropped. Merged already:
+   The window's malloc is broken down ([The window's malloc](#the-windows-malloc)): VS Code's CSS, held once.
+   Next: the package's own Node with V8's freed pages dropped. Merged already:
    `lily/vscompiled-web-memory` (the window: 703 → 363 MB). Still to do: build a Node with pointer compression and bundle it
    (`build-node.sh --pointer-compression`, about 8 GB of free disk; Node 26.5's source is already downloaded, in
    `native/unbound-electron/target/node-ptrcomp/download/`).
