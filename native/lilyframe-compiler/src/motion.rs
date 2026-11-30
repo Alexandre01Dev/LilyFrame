@@ -397,6 +397,9 @@ pub mod field {
     pub const LENGTH: u32 = 32;
     /// Its text's size, letter spacing and line height (the keyframe's font), and its box's own font with them.
     pub const TEXT: u32 = 64;
+    /// Its visibility (`Keyframe::visibility`; record ANIMATION_VISIBILITY): an element's drawn visibility, held by
+    /// its compilation while the animation gives it (`CompiledPage::animate_visibility`).
+    pub const VISIBILITY: u32 = 128;
 }
 
 /// The kinds of a transition that are not lengths, numbered as the C# `LilyTransitionRunner.Kind` numbers them since
@@ -626,6 +629,7 @@ pub fn fields_of(property: &str) -> u32 {
         "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" => field::TRANSFORM,
         "opacity" => field::OPACITY,
         "font-size" | "letter-spacing" | "line-height" => field::TEXT,
+        "visibility" => field::VISIBILITY,
         _ => field::NONE,
         }
 }
@@ -664,6 +668,29 @@ pub struct Keyframe {
     /// known (a record without ANIMATION_TRANSFORMS, a keyframe the animation does not transform), which interpolates
     /// the matrices.
     pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
+    /// Its visibility (`node::VISIBLE`, `HIDDEN`, `COLLAPSE`). Where the animation names visibility its colours are
+    /// those of a visible element, which its runner fades out where it draws the element not visible.
+    pub visibility: u8,
+}
+
+/// Between two visibilities at an eased progress, as Blink's `CSSVisibilityInterpolationType` interpolates them
+/// (core/animation/css_visibility_interpolation_type.cc, `CSSVisibilityNonInterpolableValue::Visibility`): where one of
+/// them is visible, the first at 0 and before, the second at 1 and after, visible strictly between; between two that
+/// are not visible (hidden and collapse, which `MaybeMergeSingles` does not merge), the first before halfway and the
+/// second after (CSS's discrete animation).
+pub fn mix_visibility(from: u8, to: u8, p: f64) -> u8 {
+    use crate::node::VISIBLE;
+    if from == to {
+        from
+    } else if from != VISIBLE && to != VISIBLE {
+        if p < 0.5 { from } else { to }
+    } else if p <= 0.0 {
+        from
+    } else if p >= 1.0 {
+        to
+    } else {
+        VISIBLE
+    }
 }
 
 /// One animation of an element: its keyframes as the element's values, its timing, the fields its keyframes name.
@@ -790,6 +817,7 @@ impl Animation {
                         _ => None,
                     },
                     transform_source: None,
+                    visibility: mix_visibility(a.visibility, b.visibility, e),
                 };
             }
         }

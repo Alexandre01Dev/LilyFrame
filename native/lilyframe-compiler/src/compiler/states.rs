@@ -165,9 +165,11 @@ impl Compilation {
             }
             None => None,
         };
-        match drawn.filter(|&d| d != base) {
+        // (An animation's value is kept while it gives it, even where the element computes the same: a change of what
+        // it computes does not show through, as animations override the cascade.)
+        let animation = held.is_some_and(|h| h.animation);
+        match drawn.filter(|&d| d != base || animation) {
             Some(d) => {
-                let animation = held.is_some_and(|h| h.animation);
                 self.visibility_held.insert(element, HeldVisibility { drawn: d, base, animation });
                 (c.visible, c.collapsed) = d;
             }
@@ -303,7 +305,7 @@ impl Compilation {
             Some(d) => {
                 let base = self.visibility_held.get(&element).map(|h| h.base).or(current).unwrap_or(d);
                 if current == Some(d) {
-                    if d == base {
+                    if d == base && !animation {
                         self.visibility_held.remove(&element);
                     } else {
                         self.visibility_held.insert(element, HeldVisibility { drawn: d, base, animation });

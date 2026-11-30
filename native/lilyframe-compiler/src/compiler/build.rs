@@ -179,7 +179,14 @@ impl Compilation {
         if animates_opacity {
             animated_opacity = group_opacity;
         }
-        let before_finish = (lists.is_some() && !hidden && !none).then(|| c.clone());
+        // (Its keyframes are computed from its own visibility, not from the one an animation or a transition draws.)
+        let before_finish = (lists.is_some() && !hidden && !none).then(|| {
+            let mut before = c.clone();
+            if let Some(h) = self.visibility_held.get(&element) {
+                (before.visible, before.collapsed) = h.base;
+            }
+            before
+        });
         let best_effort = self.options.best_effort;
         let mut style = if hidden {
             let mut sink = HashSet::new();
@@ -2090,8 +2097,13 @@ impl Compilation {
                     this.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
                 }
                 let key_opacity = if opacity { k.opacity } else { own_opacity.unwrap_or(before.opacity) };
-                // The colours as the element is compiled (at opacity 1 when its opacity animates).
+                // The colours as the element is compiled (at opacity 1 when its opacity animates), as a visible
+                // element's: faded out below where the keyframe is not visible, unless the animation names visibility
+                // (its runner fades them out where it draws the element not visible, as Blink keeps a visible element's
+                // colours until its visibility changes).
                 k.opacity = before.opacity;
+                let visibility = crate::node::visibility_code(k.visible, k.collapsed);
+                k.visible = true;
                 let mut s = this.finish(&mut k, parent, is_root, tag, &mut ignored, true);
                 this.finish_paint(&mut s, &k, &mut ignored, false);
                 // Its transformation's functions, which the animation interpolates (as `finish` reads them).
@@ -2109,7 +2121,7 @@ impl Compilation {
                     offset,
                     rgba: s.rgba,
                     border_rgba: s.border_rgba,
-                    text_rgba: fade(k.color, if k.visible { k.group_opacity() } else { 0.0 }),
+                    text_rgba: fade(k.color, k.group_opacity()),
                     transform: s.transform,
                     opacity: key_opacity,
                     easing,
@@ -2123,6 +2135,7 @@ impl Compilation {
                         }
                     }),
                     transform_source: transform_source.map(Box::new),
+                    visibility,
                 }
             };
             let mut frames: Vec<Keyframe> = Vec::new();
@@ -2140,6 +2153,13 @@ impl Compilation {
             }
             if fields == field::NONE {
                 continue;
+            }
+            // A keyframe that is not visible, of an animation that does not name visibility: its colours faded out
+            // (as the element is drawn, which no runner changes).
+            if fields & field::VISIBILITY == 0 {
+                for f in frames.iter_mut().filter(|f| f.visibility != crate::node::VISIBLE) {
+                    (f.rgba, f.border_rgba, f.text_rgba) = (fade(f.rgba, 0.0), fade(f.border_rgba, 0.0), fade(f.text_rgba, 0.0));
+                }
             }
             // The functions only matter to an animation that moves the transformation.
             if fields & field::TRANSFORM == 0 {

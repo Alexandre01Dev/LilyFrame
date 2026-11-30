@@ -84,6 +84,10 @@ pub mod prop {
     /// visibility runs, which the host runs to its end (format 14 too: an older reader skips it, its colours faded as
     /// they are drawn).
     pub const VISIBILITY: u16 = 55;
+    /// After ANIMATIONS, when one of them names visibility (`motion::field::VISIBILITY`): each keyframe's visibility
+    /// (`Keyframe::visibility`), an i32, the animations' count, then for each its keyframes' count (i32) and a byte per
+    /// keyframe (format 14 too: an older reader skips it, the element's visibility then not animated).
+    pub const ANIMATION_VISIBILITY: u16 = 56;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
@@ -639,6 +643,17 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
                         for v in numbers {
                             b.f64(v);
                         }
+                    }
+                }
+            });
+        }
+        if animations.iter().any(|a| a.fields & crate::motion::field::VISIBILITY != 0) {
+            add(prop::ANIMATION_VISIBILITY, &|b| {
+                b.i32(animations.len() as i32);
+                for a in animations {
+                    b.i32(a.frames.len() as i32);
+                    for k in &a.frames {
+                        b.u8(k.visibility);
                     }
                 }
             });

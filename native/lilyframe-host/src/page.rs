@@ -429,6 +429,9 @@ pub mod prop {
     pub const TRANSFORM_SOURCE: u16 = 54;
     /// A box's or a text leaf's visibility when not visible, as drawn then as computed: two bytes (format 14 too).
     pub const VISIBILITY: u16 = 55;
+    /// After ANIMATIONS, when one names visibility: each keyframe's visibility, an i32 count of animations, then for
+    /// each an i32 count of keyframes and a byte each (format 14 too).
+    pub const ANIMATION_VISIBILITY: u16 = 56;
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix: twelve floats (format 13 too; an older reader skips it).
     pub const FILTER: u16 = 37;
@@ -864,6 +867,40 @@ impl Node {
                     }
                 }
             }
+            prop::ANIMATION_VISIBILITY => {
+                // Read whole first (a record that does not is refused); given to the keyframes of the animations read
+                // before it when they are as many.
+                let count = r.i32()?;
+                if !(0..=64).contains(&count) {
+                    return None;
+                }
+                let mut all: Vec<Vec<u8>> = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let frames = r.i32()?;
+                    if !(0..=1024).contains(&frames) {
+                        return None;
+                    }
+                    let mut codes = Vec::with_capacity(frames as usize);
+                    for _ in 0..frames {
+                        let code = r.u8()?;
+                        if code > lilyframe_compiler::node::COLLAPSE {
+                            return None;
+                        }
+                        codes.push(code);
+                    }
+                    all.push(codes);
+                }
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                    && animations.iter().zip(&all).all(|(a, c)| a.frames.len() == c.len())
+                {
+                    for (a, codes) in animations.iter_mut().zip(all) {
+                        for (k, code) in a.frames.iter_mut().zip(codes) {
+                            k.visibility = code;
+                        }
+                    }
+                }
+            }
             prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
             prop::FILTER => {
                 // Its colour matrix, unless its steps were read (FILTER_STEPS comes after it and wins).
@@ -1047,7 +1084,19 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
             if format >= 12 && r.u8()? != 0 {
                 font = Some(KeyframeFont { size: r.f64()?, line_height: r.f64()?, letter_spacing: r.f64()? });
             }
-            frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing, lengths: values, font, transform_source: None });
+            frames.push(Keyframe {
+                offset,
+                rgba,
+                border_rgba,
+                text_rgba,
+                transform,
+                opacity,
+                easing,
+                lengths: values,
+                font,
+                transform_source: None,
+                visibility: lilyframe_compiler::node::VISIBLE,
+            });
         }
         if frames.is_empty() {
             continue;
@@ -1112,7 +1161,7 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
-            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS => self.motion = from.motion.clone(),
+            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY => self.motion = from.motion.clone(),
             prop::TRANSFORM_SOURCE => self.transform_source = from.transform_source.clone(),
             prop::VISIBILITY => self.visibility = from.visibility,
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
@@ -1998,6 +2047,7 @@ mod animation_record_tests {
             lengths: Some(lengths),
             font: Some(lilyframe_compiler::motion::KeyframeFont { size: 16.0, line_height: 1.25, letter_spacing: 0.5 }),
             transform_source: None,
+            visibility: lilyframe_compiler::node::VISIBLE,
         }
     }
 

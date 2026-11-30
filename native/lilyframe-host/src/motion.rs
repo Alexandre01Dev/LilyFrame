@@ -139,13 +139,7 @@ const VISIBILITY: u8 = 254;
 /// gives it: its start at 0 and before, its end at 1 and after, visible between (one of them is: no other pair is
 /// interpolated).
 pub fn visibility_at(from: u8, to: u8, p: f64) -> u8 {
-    if p <= 0.0 {
-        from
-    } else if p >= 1.0 {
-        to
-    } else {
-        lilyframe_compiler::node::VISIBLE
-    }
+    lilyframe_compiler::motion::mix_visibility(from, to, p)
 }
 
 fn is_length(kind: u8) -> bool {
@@ -889,12 +883,13 @@ struct Held {
 }
 
 /// What an advance gathers: the nodes written to this frame (in order), the opacity of each element whose opacity an
-/// animation gives.
+/// animation gives, the visibility of each element whose visibility one names (None: none of them has an effect).
 #[derive(Default)]
 struct Frame {
     touched: HashSet<usize>,
     order: Vec<usize>,
     opacities: Vec<(usize, f64)>,
+    visibilities: Vec<(usize, Option<u8>)>,
 }
 
 /// A page's animations while they run (CSS Animations 1).
@@ -913,6 +908,11 @@ pub struct Animations {
     pub events: Events,
     /// A node gained a group opacity or lost one since this was last cleared (the paint order's layers change).
     pub layers_changed: bool,
+    /// The elements (their nodes) whose visibility an animation gives, as it last gave it.
+    visibility: HashMap<usize, u8>,
+    /// The elements whose visibility an animation gives otherwise than it is drawn, or gives no more (None): drawn so
+    /// by their page's compilation (`Page::animate_visibility`, as an animation's), which folds visibility into colours.
+    pub visibility_wanted: Vec<(usize, Option<u8>)>,
 }
 
 /// The node's held values, from its own at the first write of the frame.
@@ -963,13 +963,24 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
 /// An animation's values at a keyframe written to its node's held values (None: none, its node's own).
 fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: &Playing, at: Option<&Keyframe>) {
     let a = &p.animation;
+    // An animation of visibility: its colours are a visible element's, faded out where it is not visible (as its
+    // compilation draws the element, `Frame::visibilities`).
+    let names_visibility = a.fields & afield::VISIBILITY != 0;
+    let shown = |rgba: u32, k: &Keyframe| if names_visibility && k.visibility != lilyframe_compiler::node::VISIBLE { rgba & !0xFF } else { rgba };
+    if names_visibility {
+        let visibility = at.map(|k| k.visibility);
+        match frame.visibilities.iter_mut().find(|e| e.0 == p.node) {
+            Some(e) => e.1 = visibility.or(e.1),
+            None => frame.visibilities.push((p.node, visibility)),
+        }
+    }
     let h = hold(held, frame, page, p.node);
     if let Some(k) = at {
         if a.fields & afield::RGBA != 0 {
-            h.now.rgba = k.rgba;
+            h.now.rgba = shown(k.rgba, k);
         }
         if a.fields & afield::BORDER_RGBA != 0 {
-            h.now.border_rgba = k.border_rgba;
+            h.now.border_rgba = shown(k.border_rgba, k);
         }
         if a.fields & afield::TRANSFORM != 0 {
             h.now.transform = canonical(raw(&k.transform));
@@ -994,7 +1005,7 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
         for c in leaves() {
             let t = hold(held, frame, page, c);
             if let Some(k) = at {
-                t.now.text_rgba = k.text_rgba;
+                t.now.text_rgba = shown(k.text_rgba, k);
             }
         }
     }
@@ -1032,6 +1043,19 @@ impl Animations {
         !self.removed.is_empty() || self.playing.iter().any(|p| p.frozen.is_none() || p.dirty) || self.filled.iter().any(|p| p.dirty)
     }
 
+    /// Whether an animation gives an element's visibility (its node `n`): no transition of it runs then (CSS
+    /// Animations 1 §3: an animation overrides the element's value, which the transition would move).
+    pub fn gives_visibility(&self, n: usize) -> bool {
+        self.visibility.contains_key(&n)
+    }
+
+    /// Their values written once more at the next advance (a restyle of their nodes put their own values back).
+    pub fn rewrite(&mut self) {
+        for p in self.playing.iter_mut().chain(self.filled.iter_mut()) {
+            p.dirty = true;
+        }
+    }
+
     fn begin(&mut self, node: usize, animation: Rc<Animation>, now: f64) -> Playing {
         self.next_id += 1;
         let frozen = animation.paused.then_some(0.0);
@@ -1052,6 +1076,7 @@ impl Animations {
             });
         }
         self.held = std::mem::take(&mut self.held).into_iter().filter_map(|(n, h)| place(n).filter(|m| !fresh.contains(m)).map(|m| (m, h))).collect();
+        self.visibility = std::mem::take(&mut self.visibility).into_iter().filter_map(|(n, v)| place(n).map(|m| (m, v))).collect();
         let mut fresh: Vec<usize> = fresh.iter().copied().collect();
         fresh.sort_unstable();
         for n in fresh {
@@ -1250,6 +1275,22 @@ impl Animations {
         for (element, opacity) in std::mem::take(&mut frame.opacities) {
             self.layers_changed |= set_group_opacity(page, element, Some(opacity));
         }
+        // An animation of visibility: the element drawn so by its compilation (as an animation's, kept over its states'
+        // changes until it gives it no more), every point strictly between visible and not visible keyframes visible.
+        for (n, visibility) in std::mem::take(&mut frame.visibilities) {
+            match visibility {
+                Some(v) => {
+                    if self.visibility.insert(n, v) != Some(v) || page.nodes.get(n).is_some_and(|node| node.visibility[0] != v) {
+                        self.visibility_wanted.push((n, Some(v)));
+                    }
+                }
+                None => {
+                    if self.visibility.remove(&n).is_some() {
+                        self.visibility_wanted.push((n, None));
+                    }
+                }
+            }
+        }
         for &n in &frame.order {
             let h = self.held.get_mut(&n).expect("held");
             let node = &mut page.nodes[n];
@@ -1339,6 +1380,7 @@ mod tests {
                 lengths: Some(lengths),
                 font: None,
                 transform_source: None,
+                visibility: lilyframe_compiler::node::VISIBLE,
             }
         };
         Animation {
@@ -1487,6 +1529,44 @@ mod tests {
         assert_eq!(width(&page), UiLength::Points(100.0));
         t.advance(300.0, &mut page);
         assert_eq!(width(&page), UiLength::Points(300.0));
+    }
+
+    #[test]
+    fn a_keyframe_animation_gives_visibility_as_blink_draws_it() {
+        use lilyframe_compiler::node::{HIDDEN, VISIBLE};
+        // Visible to hidden over a second with a colour, its end kept: a visible element's colours throughout, faded out
+        // only where it is drawn hidden; its visibility asked of its compilation as an animation's.
+        let mut fading = widening();
+        fading.fields = af::VISIBILITY | af::RGBA;
+        fading.lengths = None;
+        fading.fill = Fill::Forwards;
+        (fading.frames[0].rgba, fading.frames[1].rgba) = (0x0000_FFFF, 0xFF00_00FF);
+        fading.frames[1].visibility = HIDDEN;
+        let mut page = page(Some(NodeMotion { transitions: None, animations: Some(vec![fading.clone()]), animated_opacity: None }));
+        // (The record carried the keyframes' visibility to the page: ANIMATION_VISIBILITY.)
+        let read = page.nodes[0].motion.as_ref().and_then(|m| m.animations.as_ref()).expect("its animation");
+        assert_eq!(read[0].frames.iter().map(|k| k.visibility).collect::<Vec<_>>(), vec![VISIBLE, HIDDEN]);
+        let mut a = Animations::default();
+        a.start(0.0, &page);
+        a.advance(0.0, &mut page);
+        assert_eq!(std::mem::take(&mut a.visibility_wanted), vec![(0, Some(VISIBLE))]);
+        assert!(a.gives_visibility(0));
+        a.advance(999.0, &mut page);
+        assert!(a.visibility_wanted.is_empty(), "visible until its end");
+        assert_eq!(page.nodes[0].style.rgba() & 0xFF, 0xFF);
+        a.advance(1000.0, &mut page);
+        assert_eq!(std::mem::take(&mut a.visibility_wanted), vec![(0, Some(HIDDEN))]);
+        assert_eq!(page.nodes[0].style.rgba(), 0xFF00_0000, "its end's colour, faded out");
+        // Its compilation draws it hidden: nothing more asked while its end is kept.
+        page.nodes[0].visibility = [HIDDEN, VISIBLE];
+        a.rewrite();
+        a.advance(1100.0, &mut page);
+        assert!(a.visibility_wanted.is_empty());
+        // Taken away by a state: given back.
+        a.restyle(1200.0, 0, None);
+        a.advance(1200.0, &mut page);
+        assert_eq!(std::mem::take(&mut a.visibility_wanted), vec![(0, None)]);
+        assert!(!a.gives_visibility(0));
     }
 
     #[test]

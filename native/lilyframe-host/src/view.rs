@@ -726,7 +726,7 @@ impl View {
     // A node after a change (`before`: its visibility then, as drawn and as computed; `current`: its colours then): its
     // colours given at once where its visibility as drawn changed (its compiler fades them out when it is not visible:
     // they must not move over a transition, as a browser's do not); an element's visibility over its transition
-    // (`Transitions::intercept_visibility`) where it named it or runs one.
+    // (`Transitions::intercept_visibility`) where it named it or runs one, and no animation gives it.
     fn intercept_visibility(&mut self, now: f64, n: usize, current: &mut crate::motion::Values, before: [u8; 2]) {
         let node = &self.page.nodes[n];
         let visibility = node.visibility;
@@ -737,7 +737,7 @@ impl View {
             }
             self.transitions.switch_colours(now, n, current, &target);
         }
-        if node.text.is_none() && (visibility[0] != visibility[1] || before != visibility) {
+        if node.text.is_none() && !self.animations.gives_visibility(n) && (visibility[0] != visibility[1] || before != visibility) {
             let specs = node.motion.as_ref().and_then(|m| m.transitions.clone());
             self.transitions.intercept_visibility(now, n, specs.as_deref(), visibility);
         }
@@ -965,7 +965,12 @@ impl View {
         if self.transitions.active() {
             moved.extend(self.transitions.advance(now, &mut self.page));
         }
-        self.draw_visibility_wanted();
+        // An element drawn with another visibility is compiled again: the animations' values of this moment written
+        // over what that restyled (its own values, under them), not drawn for a frame without them.
+        if self.draw_visibility_wanted() {
+            self.animations.rewrite();
+            moved.extend(self.animations.advance(now, &mut self.page));
+        }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
             self.invalidate_plan();
@@ -997,22 +1002,29 @@ impl View {
         }
     }
 
-    /// The elements whose visibility a transition has otherwise than they are drawn (`Transitions::visibility_wanted`):
-    /// drawn so by their page's compilation (`Page::animate_visibility`), what that restyles told the document. A
-    /// change that gives the page another tree places its nodes again: the rest wait for the next frame, which finds them
-    /// again.
-    fn draw_visibility_wanted(&mut self) {
-        let wanted = std::mem::take(&mut self.transitions.visibility_wanted);
-        for (n, visibility) in wanted {
+    /// The elements whose visibility a transition or an animation has otherwise than they are drawn
+    /// (`Transitions::visibility_wanted`, `Animations::visibility_wanted`, the animations' last: they override the
+    /// transitions): drawn so by their page's compilation (`Page::animate_visibility`), what that restyles told the
+    /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
+    /// the next frame, which finds them again (an animation's are asked for again then).
+    fn draw_visibility_wanted(&mut self) -> bool {
+        let transitions = std::mem::take(&mut self.transitions.visibility_wanted).into_iter().map(|(n, v)| (n, v, false));
+        let animations = std::mem::take(&mut self.animations.visibility_wanted).into_iter().map(|(n, v)| (n, v, true));
+        let mut restyled = false;
+        for (n, visibility, animation) in transitions.chain(animations).collect::<Vec<_>>() {
             if n >= self.page.nodes.len() {
                 continue;
             }
-            let changes = self.page.animate_visibility(n, visibility, false);
-            self.restyled(changes);
+            let changes = self.page.animate_visibility(n, visibility, animation);
+            restyled |= self.restyled(changes);
             if self.restructured() {
+                if animation {
+                    self.animations.rewrite();
+                }
                 break;
             }
         }
+        restyled
     }
 
     /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window
