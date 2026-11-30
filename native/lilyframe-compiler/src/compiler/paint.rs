@@ -1204,7 +1204,12 @@ impl Compilation {
     }
 
     /// A radius: pixels, or a percentage of the box's size.
+    /// A radius past 1e9 px is 1e9 (the core's bound, LF_UI_MAX_COORDINATE, past which it refuses the whole batch): one
+    /// larger than any box, drawn the same once the corners are scaled down to fit (CSS Backgrounds 3 §5.5). Tailwind 4's
+    /// `rounded-full`, `calc(infinity * 1px)`, is minified to `2147483647px`: Claude desktop's window page was refused
+    /// whole (status 4, INVALID_STYLE) once its style sheet was read.
     fn radius(&mut self, token: &str, c: &Computed) -> Option<(f64, f64)> {
+        const MAX_COORDINATE: f64 = 1e9;
         if let Some(p) = token.strip_suffix('%') {
             return parse_double(p).filter(|&p| p >= 0.0).map(|p| (0.0, p));
         }
@@ -1212,7 +1217,7 @@ impl Compilation {
         if token == "0" {
             return Some((0.0, 0.0));
         }
-        px(&p).filter(|&r| r >= 0.0).map(|r| (r, 0.0))
+        px(&p).filter(|&r| r >= 0.0).map(|r| (r.min(MAX_COORDINATE), 0.0))
     }
 
     /// The colour part of a border shorthand (left out: currentcolor).
