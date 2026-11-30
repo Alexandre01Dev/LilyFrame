@@ -446,11 +446,15 @@ impl ViewPages {
             return Err("this window cannot show another process's frames".into());
         };
         let link = view_link::connect(socket, &token, window, &rendezvous)?;
-        // (A page of this view drawn here, or an earlier link to its page host: replaced.)
+        // (A page of this view drawn here, or an earlier link to its page host: replaced. The earlier link's surfaces
+        // are gone with it: the compositor forgets them before it takes the new page host's.)
         if self.pages.iter().any(|p| p.id == id) {
             self.drop_page(host, id);
         }
-        self.remotes.retain(|r| r.id != id);
+        if self.remotes.iter().any(|r| r.id == id) {
+            self.remotes.retain(|r| r.id != id);
+            self.gone.push(id);
+        }
         let place = self.order.iter().find(|p| !p.plain && p.id == id).copied().unwrap_or(Placement {
             id,
             bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -521,8 +525,13 @@ impl ViewPages {
     }
 
     /// What the compositor shows, bottom to top: the plain views' backgrounds and the page hosts' frames, each seen.
+    /// None without a page host: the plain views' backgrounds are then drawn in the window's frame, between the pages
+    /// drawn there (`frame`), which a layer over the window would hide.
     pub fn layers(&self) -> Vec<Layer> {
         let mut out = Vec::new();
+        if !self.composited() {
+            return out;
+        }
         for place in &self.order {
             if !place.visible || place.shown().is_empty() {
                 continue;
@@ -582,7 +591,8 @@ impl ViewPages {
         self.focused
     }
 
-    /// One of the window's commands for its views (`viewPage`, `viewPageDrop`, `viewLayout`); false for any other.
+    /// One of the window's commands for its views (`viewPage`, `viewRemote`, `viewPageDrop`, `viewLayout`,
+    /// `viewFocus`); false for any other.
     pub fn command(&mut self, host: &mut dyn Host, text: &str) -> bool {
         let Some(cmd) = json::parse(text) else { return false };
         let id = cmd.get("id").and_then(Json::num).filter(|n| *n >= 1.0).map(|n| n as u64);
@@ -618,9 +628,15 @@ impl ViewPages {
                     eprintln!("electron: a viewRemote without its id or socket");
                     return true;
                 };
+                // (`window`: this window cannot show any page host's frames; else this page host could not be reached,
+                // and only its view's page is drawn here.)
+                let whole = self.remote_identity.is_none();
                 if let Err(why) = self.open_remote(host, id, socket) {
                     eprintln!("electron: the page host of view {id} cannot be shown here: {why}");
-                    crate::electron::send_event(&format!("{{\"ev\":\"view-remote-failed\",\"id\":{id},\"why\":{}}}", json::quote(&why)));
+                    crate::electron::send_event(&format!(
+                        "{{\"ev\":\"view-remote-failed\",\"id\":{id},\"window\":{whole},\"why\":{}}}",
+                        json::quote(&why)
+                    ));
                 }
             }
             "viewPageDrop" => {
@@ -629,6 +645,13 @@ impl ViewPages {
                 }
             }
             "viewLayout" => self.layout(&parse_layout(&cmd)),
+            // (`webContents.focus()` of a view whose page runs in a page host: that page has the keys, told so by its
+            // layout. One drawn here hears it on its own link, `before_frame`.)
+            "viewFocus" => {
+                if let Some(id) = id {
+                    self.focus(Some(id));
+                }
+            }
             _ => return false,
         }
         true
@@ -1489,6 +1512,61 @@ mod tests {
         }
         assert_eq!(gone, vec![5], "its page host gone, its layer goes");
         assert_eq!(pages.hit(150.0, 10.0), None);
+    }
+
+    /// Without a page host, a plain view's background is drawn in the window's frame between the pages drawn there: no
+    /// layer of the compositor (which is over the window's frame) would hide them.
+    #[test]
+    fn a_plain_view_s_background_is_a_layer_only_over_page_hosts_frames() {
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let plain = Placement { id: 0, bounds: Rect::new(0.0, 0.0, 400.0, 300.0), clip: Rect::new(0.0, 0.0, 400.0, 300.0), visible: true, background: 0x16A3_4AFF, plain: true };
+        pages.layout(&[plain]);
+        assert!(!pages.composited());
+        assert!(pages.layers().is_empty(), "drawn in the window's frame, not over it: {:?}", pages.layers());
+        let mut list = DrawList::new();
+        pages.frame(&mut NoHost, &mut list, 1.0);
+        assert!(list.items.iter().any(|i| i.kind == crate::draw::ItemKind::Rect && i.rgba == 0x16A3_4AFF), "in the frame");
+    }
+
+    /// `webContents.focus()` of a view whose page runs in a page host (`viewFocus`): its page has the keys, told so by
+    /// its layout, and the keys go to it.
+    #[cfg(unix)]
+    #[test]
+    fn web_contents_focus_gives_a_page_host_s_page_the_keys() {
+        let mut page_host = FakePageHost::new("focus");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.set_window(2.0, true);
+        pages.layout(&[placed(5, 0.0, 200.0)]);
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        let first = page_host.heard(1);
+        assert!(!Layout::parse(&first[0].1).unwrap().focused);
+        assert!(pages.command(&mut host, r#"{"op":"viewFocus","id":5}"#), "a view command");
+        assert_eq!(pages.focused(), Some(5));
+        let heard = page_host.heard(1);
+        let layout = heard.iter().find(|(k, _)| *k == crate::view_link::kind::LAYOUT).map(|(_, b)| Layout::parse(b).unwrap());
+        assert_eq!(layout.map(|l| l.focused), Some(true), "told it has the keys: {heard:?}");
+        assert_eq!(pages.key(&mut host, keys::A, keys::PRESS, 0, Some('a')), Some(true));
+        assert_eq!(page_host.inputs(1), vec![Input::Key { key: keys::A, action: keys::PRESS, mods: 0, typed: Some('a' as u32) }]);
+    }
+
+    /// A view's page host connected to again (the window told `viewRemote` once more): the earlier link is gone first,
+    /// so the compositor forgets its surfaces, and gives none of them back to the new page host.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_host_linked_again_is_gone_first() {
+        let mut page_host = FakePageHost::new("again");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.layout(&[placed(5, 0.0, 200.0)]);
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        page_host.heard(1);
+        assert!(pages.poll_remotes().gone.is_empty());
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        assert_eq!(pages.poll_remotes().gone, vec![5], "the earlier link's surfaces forgotten");
+        assert_eq!(pages.remotes().len(), 1);
     }
 
     /// A trackpad's scroll that began over one view's page stays with it over the other's, and one that began over the

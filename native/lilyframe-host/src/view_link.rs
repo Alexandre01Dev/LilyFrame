@@ -476,6 +476,8 @@ pub fn connect(path: &str, token: &str, window: u64, rendezvous: &str) -> Result
 pub struct Listener {
     path: std::path::PathBuf,
     accepted: Arc<Mutex<Vec<(Hello, Channel)>>>,
+    /// Given up (dropped): a window that connects now is let go at once.
+    given_up: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[cfg(unix)]
@@ -485,7 +487,8 @@ impl Listener {
         let _ = std::fs::remove_file(path);
         let listener = std::os::unix::net::UnixListener::bind(path).map_err(|e| format!("view link: {path}: {e}"))?;
         let accepted: Arc<Mutex<Vec<(Hello, Channel)>>> = Arc::new(Mutex::new(Vec::new()));
-        let (into, token) = (accepted.clone(), token.to_owned());
+        let given_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (into, token, over) = (accepted.clone(), token.to_owned(), given_up.clone());
         std::thread::Builder::new()
             .name("view link listener".into())
             .spawn(move || {
@@ -501,13 +504,19 @@ impl Listener {
                         continue;
                     };
                     if let Ok(channel) = Channel::new(stream) {
-                        into.lock().unwrap_or_else(|e| e.into_inner()).push((hello, channel));
+                        // (Given up meanwhile: the window sees its link close, the channel dropped.)
+                        let mut queue = into.lock().unwrap_or_else(|e| e.into_inner());
+                        if over.load(std::sync::atomic::Ordering::Acquire) {
+                            continue;
+                        }
+                        queue.push((hello, channel));
+                        drop(queue);
                         crate::plugins::wake();
                     }
                 }
             })
             .map_err(|e| format!("view link: {e}"))?;
-        Ok(Listener { path: path.into(), accepted })
+        Ok(Listener { path: path.into(), accepted, given_up })
     }
 
     /// The windows that connected since the last call, oldest first.
@@ -518,8 +527,13 @@ impl Listener {
 
 #[cfg(unix)]
 impl Drop for Listener {
+    /// No window connects any more, and those that did but were not taken see their link close (a page host that
+    /// cannot draw its view's page gives up its listener: its view's window then draws the page itself).
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        let mut accepted = self.accepted.lock().unwrap_or_else(|e| e.into_inner());
+        self.given_up.store(true, std::sync::atomic::Ordering::Release);
+        accepted.clear();
     }
 }
 
@@ -584,6 +598,23 @@ mod tests {
         assert!(drags_at(&regions, 362.0, 8.0), "a drag region inside it again");
         assert!(!drags_at(&regions, 10.0, 31.0), "below every region");
         assert!(!drags_at(&[], 1.0, 1.0));
+    }
+
+    /// A listener given up (a page host that cannot draw its view's page): a window that connected sees its link close,
+    /// though the listener never took it, and no other window can connect.
+    #[test]
+    fn a_listener_given_up_closes_the_links_it_had_not_taken() {
+        let folder = std::env::temp_dir().join(format!("lfh-view-link-given-up-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("view.sock");
+        let path = path.to_str().unwrap();
+        let listener = Listener::bind(path, "tok").unwrap();
+        let window = connect(path, "tok", 1, "org.lilyframe.views.none").unwrap();
+        assert!(wait_for(|| listener.accepted.lock().unwrap().len() == 1), "connected");
+        drop(listener);
+        assert!(wait_for(|| window.closed()), "the window sees its link close");
+        assert!(connect(path, "tok", 2, "org.lilyframe.views.none").is_err(), "no other connects");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
