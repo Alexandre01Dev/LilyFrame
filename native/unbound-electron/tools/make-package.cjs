@@ -38,7 +38,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { froglightPath, enginePath, bridgePath, platform, filesFor } = require('../lib/froglight.cjs');
 const slimIcu = require('./slim-icu.cjs');
-const { bridgeProblem } = require('../lib/bridge-check.cjs');
+const { bridgeProblem, bridgeStampCheck } = require('../lib/bridge-check.cjs');
 
 const NAME = 'unbound_electron';
 const ROOT = path.resolve(__dirname, '..');
@@ -365,6 +365,9 @@ function main() {
     if (isLibrary(given.bridge) && process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
       const problem = bridgeProblem(given.bridge, { instead: 'name another with --bridge' });
       if (problem) throw new Error(problem);
+      // (One that lacks commits of this checkout is packaged, with a warning: what the windows need is the features'.)
+      const age = bridgeStampCheck(given.bridge, { repo: REPO });
+      if (age && age.level === 'warn') process.stderr.write(`make-package: warning: ${age.text}\n`);
     }
     const { copied, saved, slimmed } = addPlatform(options.out, rid, given, { bundle: options.bundle, strip: options.strip, icu: options.icu });
     const notes = [given.node ? 'its own Node' : 'no Node of its own'];

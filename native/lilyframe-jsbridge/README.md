@@ -266,6 +266,31 @@ spans, each with page tables of its own (17 to 27 MB of page tables). The bridge
 while (`src/v8_pages.rs`, an `mmap` of its own); in the cage the pages are together anyway (1.1 MB of page tables), and
 that module, which then measured 10 to 14 MB worse at rest, is gone.
 
+## Build stamp
+
+Every build of the library, whatever its engine (QuickJS, `bellard`, `v8`), carries the commit it was built from:
+`lfjs_source_stamp()` returns it, and the library's bytes hold it after `lilyframe-jsbridge-source-stamp:`, ended by a
+NUL, for a tool that does not load the library. It is one of three forms:
+
+- the 40 hex digits of the last commit that touched `native/lilyframe-jsbridge`;
+- the same followed by `-dirty`, when that folder had changes not committed (`target/` is ignored, so a build never
+  makes it dirty);
+- `unknown`, without git (a tarball, a package's build), outside a repository that tracks the folder, or when git
+  fails. The build never fails because of the stamp.
+
+`build.rs` reads it with git and gives it to the crate as `LFJS_SOURCE_STAMP` (`src/stamp.rs`). It runs again when HEAD
+moves (a commit, a checkout, a merge) by watching `HEAD` and `logs/HEAD` in the checkout's git directory, which for a
+worktree is `.git/worktrees/<name>/` (`.git` is a file there). So the next build after a commit is stamped with it, and
+recompiles the crate (cargo recompiles whenever a build script runs again), with QuickJS's C too, about 11 s more for a
+QuickJS build. An edit of the Rust or the DOM's JavaScript alone does not run it again, so that QuickJS's C is not
+compiled again at every edit: `-dirty` is read when it does run, and can be missing on a build after such an edit, or
+stay after the edit is undone, until HEAD moves.
+
+unbound-electron reads the stamp before the app's first window (`native/unbound-electron/lib/bridge-check.cjs`): from a
+checkout, a bridge that lacks commits that touched this folder, or was built dirty, is a warning, and runs. What the
+windows need of the bridge is refused on its own, by lines of the DOM sources the bridge carries
+([electron-compat.md](../../docs/electron-compat.md#the-bridges-age)).
+
 ## The emulated DOM
 
 Its design is in [DOM.md](DOM.md). Rust holds the data and the heavy algorithms: an arena of compact nodes with

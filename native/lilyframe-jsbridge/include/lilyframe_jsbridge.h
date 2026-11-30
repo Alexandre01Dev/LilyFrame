@@ -73,6 +73,12 @@ typedef int (*lfjs_host)(void *user, lfjs *js, const char *op, size_t op_length,
 
 uint32_t lfjs_abi_version(void);
 const char *lfjs_engine_version(void);
+/*
+ * The build stamp (build.rs, src/stamp.rs): the last commit that touched native/lilyframe-jsbridge when this library was
+ * built (40 hex digits), the same followed by "-dirty" when that folder had uncommitted changes, or "unknown". Static.
+ * The library also carries it after the bytes "lilyframe-jsbridge-source-stamp:", for a tool that does not load it.
+ */
+const char *lfjs_source_stamp(void);
 
 /* A new world (memory_limit, stack_size in bytes, 0: QuickJS's defaults); NULL when it cannot start. */
 lfjs *lfjs_new(lfjs_host host, void *user, size_t memory_limit, size_t stack_size, uint32_t flags);
