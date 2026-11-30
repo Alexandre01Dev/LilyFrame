@@ -780,8 +780,9 @@
     getgroups: () => [info.gid],
     binding(name) { throw notSupported(`process.binding('${name}')`); },
     _linkedBinding(name) { throw notSupported(`process._linkedBinding('${name}')`); },
+    // N-API addons (src/node/napi.rs says which of its functions there are).
     dlopen(module, filename) {
-      throw nodeError(Error, 'ERR_DLOPEN_FAILED', `${filename}: native addons do not load in LillyFrame's node runtime`);
+      module.exports = lf.dlopen(String(filename), module.exports);
     },
     setUncaughtExceptionCaptureCallback(f) { captureCallback = f; },
     hasUncaughtExceptionCaptureCallback: () => captureCallback !== null,

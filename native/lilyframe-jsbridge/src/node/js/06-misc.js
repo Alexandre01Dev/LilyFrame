@@ -146,7 +146,13 @@
       blob: async (s) => new Blob([await collect(s)]),
     };
   });
-  defineBuiltin('stream/web', () => ({}));
+  // The WHATWG streams: the DOM's own (075-streams.js, in the runtime before 02-util.js), as Node's stream/web has them.
+  const webStreams = {
+    ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,
+    ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
+    TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,
+  };
+  defineBuiltin('stream/web', () => webStreams);
   defineBuiltin('events', () => EventEmitter);
   defineBuiltin('buffer', () => bufferModule);
   defineBuiltin('string_decoder', () => vendorModule('string_decoder'));
@@ -892,6 +898,44 @@
     throw Object.assign(new TypeError('fetch failed'), { cause: notSupported(`fetch (${url})`) });
   }
 
+  // WebSocket, a global since Node 22: it never connects, as with no network (as fetch; docs/node-isolate.md). What
+  // reads it (the extension host's proxy patch, `class extends WebSocket`) has its class and its prototype.
+  class WebSocket extends EventTarget {
+    constructor(url, protocols) {
+      super();
+      let u;
+      try { u = new URL(String(url)); } catch { throw fail('SyntaxError', `Failed to construct 'WebSocket': The URL '${url}' is invalid.`); }
+      if (u.protocol === 'http:') u.protocol = 'ws:';
+      else if (u.protocol === 'https:') u.protocol = 'wss:';
+      if (u.protocol !== 'ws:' && u.protocol !== 'wss:') throw fail('SyntaxError', `Failed to construct 'WebSocket': The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '${u.protocol}' is not allowed.`);
+      if (u.hash) throw fail('SyntaxError', `Failed to construct 'WebSocket': The URL contains a fragment identifier ('${u.hash}').`);
+      this.url = u.href;
+      this.protocol = '';
+      this.extensions = '';
+      this.bufferedAmount = 0;
+      this.binaryType = 'blob';
+      this.readyState = 0;
+      this.onopen = this.onmessage = this.onerror = this.onclose = null;
+      void protocols;
+      setTimeout(() => {
+        if (this.readyState === 3) return;
+        this.readyState = 3;
+        this.dispatchEvent(new Event('error'));
+        this.dispatchEvent(Object.assign(new Event('close'), { code: 1006, reason: '', wasClean: false }));
+      }, 0);
+    }
+    send() {
+      if (this.readyState === 0) throw fail('InvalidStateError', "Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.");
+    }
+    close() {
+      if (this.readyState < 2) this.readyState = 2;
+    }
+  }
+  ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach((name, value) => {
+    Object.defineProperty(WebSocket, name, { value, enumerable: true });
+    Object.defineProperty(WebSocket.prototype, name, { value, enumerable: true });
+  });
+
   {
     const define = (name, value) => Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
     define('Blob', Blob);
@@ -904,5 +948,7 @@
     define('Response', Response);
     define('FormData', FormData);
     define('fetch', fetch);
+    define('WebSocket', WebSocket);
+    for (const [name, value] of Object.entries(webStreams)) define(name, value);
     Object.defineProperty(G, 'crypto', { get: () => builtin('crypto').webcrypto, set(v) { define('crypto', v); }, configurable: true, enumerable: false });
   }

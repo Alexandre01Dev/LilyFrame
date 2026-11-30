@@ -11,6 +11,7 @@
 //! id, code)` is called on its thread once it has ended; `lfjs_node_stop(id)` ends one.
 
 mod io;
+pub mod napi;
 mod sys;
 
 use crate::code_cache;
@@ -173,6 +174,8 @@ fn runtime_source() -> &'static [u8] {
         text.push_str(part("  // ---- URL and URLSearchParams", "  // ---- Blob, File"));
         text.push_str(include_str!("js/vendor.js"));
         text.push_str(include_str!("js/01-process.js"));
+        text.push_str("\n  // ---- From the DOM's 075-streams.js: the WHATWG streams (stream/web, and globals as Node's). ----\n");
+        text.push_str(include_str!("../dom/js/075-streams.js"));
         text.push_str(include_str!("js/02-util.js"));
         text.push_str(include_str!("js/03-fs.js"));
         text.push_str(include_str!("js/04-net.js"));
@@ -336,7 +339,9 @@ fn report(tc: &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>, what: &str)
 fn boot(scope: &mut v8::PinScope<'_, '_>) -> Option<()> {
     let source = runtime_source();
     let code = v8::String::new_external_onebyte_static(scope, source)?;
-    let script = compile_script(scope, code, Some(source), "lilyframe:node/runtime.js")?;
+    // Named as Node's own modules are (`node:internal/...`): scripts that read their stack (to find their caller, to
+    // trim the runtime's frames) skip those frames, as they skip Node's.
+    let script = compile_script(scope, code, Some(source), "node:internal/lilyframe/runtime")?;
     let f = script.run(scope)?;
     let f = v8::Local::<v8::Function>::try_from(f).ok()?;
     let natives = natives(scope);
@@ -879,8 +884,33 @@ fn natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
         "moduleError" => n_module_error,
         "moduleRequests" => n_module_requests,
         "promiseState" => n_promise_state,
+        "dlopen" => n_dlopen,
     );
     o
+}
+
+/// `dlopen(filename, exports)`: loads the native addon at `filename` (napi.rs) onto `exports`, and answers its module's
+/// exports. What it cannot load throws an Error with the code ERR_DLOPEN_FAILED, as Node's.
+fn n_dlopen(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let path = str_arg(scope, &args, 0);
+    let exports = match v8::Local::<v8::Object>::try_from(args.get(1)) {
+        Ok(o) => o,
+        Err(_) => v8::Object::new(scope),
+    };
+    match napi::load(scope, &path, exports) {
+        Ok(v) => rv.set(v),
+        // What the addon threw is already pending.
+        Err(why) if why.is_empty() => {}
+        Err(why) => {
+            let m = s(scope, &why);
+            let e = v8::Exception::error(scope, m);
+            if let Ok(o) = v8::Local::<v8::Object>::try_from(e) {
+                let code = s(scope, "ERR_DLOPEN_FAILED");
+                set(scope, o, "code", code.into());
+            }
+            scope.throw_exception(e);
+        }
+    }
 }
 
 fn n_set_hooks(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
