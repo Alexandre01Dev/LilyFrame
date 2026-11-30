@@ -222,12 +222,12 @@ function screens(lang) {
   at('split', run(compared, 'w'));
   at('split, the other side, by group, a measure', run(compared, 'w', 'tab', 'down', 'right', 'g', { type: 'measure', key: 'cpu' }));
   at('split, a side loading', run({ ...compared, b: { ...compared.b, sample: null } }, 'w'));
-  const windowed = run(ui.initial({ trees: TREES, now: AT, lang, windows: true }), 'enter', { type: 'sample', slot: 'a', pid: 100, sample: sampleOf(), at: AT });
-  at('tree, windows', windowed);
-  at('tree, opened in a new window', run(windowed, 'n'));
-  at('trees, windows', ui.initial({ trees: TREES, now: AT, lang, windows: true }));
-  at('split, windows', run(windowed, 'c', { type: 'trees', trees: TREES }, 'enter', { type: 'sample', slot: 'b', pid: 400, sample: sampleOf({ grow: 20 }), at: AT }, 'w'));
-  at('adopted', run(ui.initial({ now: AT, lang, windows: true }), { type: 'adopt', slot: windowed.a }));
+  const paned = run(ui.initial({ trees: TREES, now: AT, lang, panes: true }), 'enter', { type: 'sample', slot: 'a', pid: 100, sample: sampleOf(), at: AT });
+  at('tree, panes', paned);
+  at('tree, opened in a new pane', run(paned, 'n'));
+  at('trees, panes', ui.initial({ trees: TREES, now: AT, lang, panes: true }));
+  at('split, panes', run(paned, 'c', { type: 'trees', trees: TREES }, 'enter', { type: 'sample', slot: 'b', pid: 400, sample: sampleOf({ grow: 20 }), at: AT }, 'w'));
+  at('adopted', run(ui.initial({ now: AT, lang, panes: true }), { type: 'adopt', slot: paned.a }));
   at('compare, a second tree gone', run(tree, 'c', { type: 'trees', trees: TREES }, 'enter', { type: 'sample', slot: 'b', pid: 400, sample: EMPTY, at: AT }));
   at('pick, listing', run(start(lang), 's'));
   const rows = ui.processRows(PS, ui.findTrees(PS, 900), 900);

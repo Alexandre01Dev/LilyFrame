@@ -677,9 +677,10 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 205 tests (`node --test test/*.test.cjs`; on 2026-11-30, with a JS bridge
-newer than the main checkout's in `FROG_JSBRIDGE`, 204 passed and 1 was skipped, the `frog` loop; the live
-`scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk has less):
+`cd native/unbound-electron && npm test` runs 216 tests (`node --test test/*.test.cjs`; on 2026-11-30, 214 passed, 1 was
+skipped, the `frog` loop, and 1 failed: `page-fetch`'s fetch, the main checkout's FrogLight and JS bridge then built
+without the page's `net` capability granted, nothing of this folder's; the live `scalpel-unbound` window's run keeps
+512 MB of disk free, and fails when the disk has less):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
@@ -734,7 +735,7 @@ newer than the main checkout's in `FROG_JSBRIDGE`, 204 passed and 1 was skipped,
   `scalpel-i18n`: scalpel's interface, its model driven on fixtures (`ps` and `footprint` outputs, trees, samples): the
   trees listed, named and listed again on their own, scalpel's own among them and cut out of the one around it, a tree opened down to its V8 spaces, the mark and its differences,
   two trees compared, then split into two trees side by side (each side its own lines, Tab, a click, the pivot and the
-  measure shared, both sampled), a tree asked for in a window of its own and adopted there, auto,
+  measure shared, both sampled), a tree asked for in a pane of its own and adopted there, auto,
   the JSON saved, back and quit, the terminal given back; the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
   FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app,
@@ -742,7 +743,13 @@ newer than the main checkout's in `FROG_JSBRIDGE`, 204 passed and 1 was skipped,
   `app.getLocale()`), kept for the app's next run, and FrogLight's refusal found in its log;
   every screen drawn in the five languages with no string missing, French's spaces before `: ; ? !`. And, when FrogLight
   is built, the LilyFrame window itself on a live tree, run hidden through `SCALPEL_WINDOW_TEST` (its steps, then one
-  report a screen).
+  report a screen), and tiled: split side by side and one above the other, a divider let go and moved from the
+  keyboard, the keys from pane to pane, a pane dragged by its grip to the middle of another (the drop shown, saying it
+  swaps; let go, the two swapped) then near another's edge (put beside it), panes closed back to one, each pane's box
+  measured in pixels; and the window's bar, a press on it dragging the window but on what does something.
+- `scalpel-tiles`: the panes' tree: split, closed, resized by its path, each pane's place, the pane beside one, a
+  divider moved from the keyboard, the way a pane is best split, two panes swapped, a pane dragged onto another's side
+  or middle, a tree read from anywhere made sound.
 - `scalpel-run-settings`: an unbound run's settings made sound from a saved file, stepped round, what they pass and how
   it is said, the more arguments read as `UNBOUND_ELECTRON_FROGLIGHT_ARGS` reads them, a refusal found; and every option
   of every window setting given to the real FrogLight, which reads them all before it needs a page: each one accepted.
@@ -1122,10 +1129,20 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   its own selection. One side has the keys at a time (Tab, or a click on it, gives them to the other); ⏎, →, ←, `e`
   and `1`–`9` act on that side, `g` and `v` on both, since the two stay grouped and measured alike to be read across.
   Both are sampled together (`r`, auto). `w` or `q` goes back to the table.
-- **New windows** (`n`, or the button in the window's title bar, on the list or a tree; in the split view, the side that
-  has the keys): the tree opens in a window of its own, its own model and its own keys, sampled at once, auto on, with
-  the history it had. `q` from its list closes that window, the app quitting with the last one; closing a window by its
-  button stops what it ran (an experimental run). Not in the terminal.
+- **Panes** (`n` on the list or a tree; in the split view, the side that has the keys): the window is tiled as i3 tiles
+  a screen (`tools/scalpel-tiles.cjs`, a tree of splits). The tree opens in a new pane beside the one with the keys,
+  side by side when that pane is wider than tall, one above the other when taller, its own model and its own keys,
+  sampled at once, auto on, with the history it had. The two buttons in the window's title bar split the pane with the
+  keys side by side or one above the other (its tree, or the list where it has none). Panes are drawn as Hyprland draws
+  its windows: gaps around and between them, rounded, a ring round each, the one with the keys in a gradient. A click
+  in a pane, or ⌥ and an arrow, gives it the keys; the dividers in the gaps are dragged to share the space again,
+  double-clicked to share it evenly, or moved with ⌥⇧ and an arrow. A pane is moved by the grip at the left of its head,
+  or pressed anywhere in it with ⌃ held, and dragged: over another pane, where it would go is drawn, half of that pane
+  on the side nearest the pointer (let go, the two share that place, the moved one on that side) or all of it in its
+  middle (let go, the two swap); Esc, or letting go elsewhere, leaves things as they were. A press on the window's bar
+  drags the window, but on its buttons, its fields and a crumb that goes back. A pane's × closes it, or `q` from its
+  list: what was beside it takes its place and the keys, the app quitting with the last one; closing stops what the
+  pane ran (an experimental run). One pane alone fills the window unframed, as before. Not in the terminal.
 - **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
   with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. Not VS
   Code: a run of it needs its own isolation (a portable folder, scratch data and extensions folders), which `x` says.

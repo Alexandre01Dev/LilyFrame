@@ -681,8 +681,8 @@ function initial(options = {}) {
     now: options.now || 0,
     json: options.json || null,
     top: options.top || 4,
-    // (Whether new windows can be opened (n): the LilyFrame window's, not the terminal's.)
-    windows: Boolean(options.windows),
+    // (Whether a tree can be split off into a pane of its own (n): the LilyFrame window's, not the terminal's.)
+    panes: Boolean(options.panes),
     effects: [],
     quit: false,
   };
@@ -1176,7 +1176,7 @@ function treesKey(s, key) {
     case 'x':
       return screen.forCompare ? s : offerUnbound(s, items[screen.sel]);
     case 'n':
-      return screen.forCompare || screen.sel >= items.length ? s : inNewWindow(s, slotOf(items[screen.sel]));
+      return screen.forCompare || screen.sel >= items.length ? s : inNewPane(s, slotOf(items[screen.sel]));
     case 'left':
     case 'q':
     case 'escape':
@@ -1252,7 +1252,7 @@ function treeKey(s, key) {
     case 'x':
       return s.a.gone ? { ...s, message: tr('{name} is gone: nothing to start again', { name: s.a.name }) } : offerUnbound(s, s.a);
     case 'n':
-      return inNewWindow(s, s.a);
+      return inNewPane(s, s.a);
     default: {
       if (/^[1-9]$/.test(key)) {
         const node = root.children[Number(key) - 1];
@@ -1300,15 +1300,15 @@ function splitKey(s, key) {
   const screen = here(s);
   if (BACK.has(key) || key === 'w') return pop(s);
   if (key === 'tab') return patchHere(s, { focus: screen.focus === 'a' ? 'b' : 'a' });
-  if (key === 'n') return inNewWindow(s, s[screen.focus]);
+  if (key === 'n') return inNewPane(s, s[screen.focus]);
   if (PANE_KEYS.has(key) || /^[1-9]$/.test(key)) return inPane(s, screen.focus, (p) => treeKey(p, key));
   return actionKey(s, key) || s;
 }
 
-/** A tree opened in a window of its own, which goes on by itself: the window's (main.cjs); nothing in the terminal. */
-function inNewWindow(s, x) {
-  if (!s.windows || !x) return s;
-  return { ...ask(s, { kind: 'window', slot: x }), message: tr('{name} opened in a new window', { name: x.name }) };
+/** A tree opened in a pane of its own, beside this one, going on by itself: the window's (main.cjs); not the terminal's. */
+function inNewPane(s, x) {
+  if (!s.panes || !x) return s;
+  return { ...ask(s, { kind: 'pane', slot: x }), message: tr('{name} opened in a new pane', { name: x.name }) };
 }
 
 function scrollKey(s, key, count) {
@@ -1444,7 +1444,7 @@ function onEvent(s, e) {
     case 'focus':
       return here(s).name === 'split' && (e.pane === 'a' || e.pane === 'b') ? patchHere(s, { focus: e.pane }) : s;
     case 'adopt': {
-      // (A tree a window gave to this one (n): shown at once, sampled again on its own, Auto on.)
+      // (A tree another pane gave to this one (n): shown at once, sampled again on its own, Auto on.)
       const x = e.slot;
       if (!x || x.pid === undefined || x.pid === null) return s;
       const next = push({ ...s, a: { ...x, gone: false, history: x.history || [] }, b: null, mark: null, auto: true, open: [''] }, { name: 'tree', sel: '' });
@@ -1544,7 +1544,7 @@ function keysOf(s) {
         ['s', tr('pick processes')],
         ['r', tr('list again')],
         ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', tr('unbound (experimental)')]] : []),
-        ...(s.windows && !screen.forCompare && screen.sel < choices(s).length ? [['n', tr('new window')]] : []),
+        ...(s.panes && !screen.forCompare && screen.sel < choices(s).length ? [['n', tr('new pane')]] : []),
         lang,
         ['q', screen.forCompare ? tr('back') : tr('quit')],
       ];
@@ -1568,7 +1568,7 @@ function keysOf(s) {
         ...(framesOffered(s.a) ? [['f', tr('frames')]] : []),
         ...(s.measure === 'memory' ? [['t', s.tables ? tr('hide tables') : tr('tables')]] : []),
         ['c', tr('compare')],
-        ...(s.windows ? [['n', tr('new window')]] : []),
+        ...(s.panes ? [['n', tr('new pane')]] : []),
         ...(unboundOffered(s.a) && !s.a.gone ? [['x', tr('unbound (experimental)')]] : []),
         ...sampling,
         lang,
@@ -1590,7 +1590,7 @@ function keysOf(s) {
         ['e', tr('open all')],
         ['g', s.pivot === 'role' ? (s.measure === 'memory' ? tr('by group') : tr('by part')) : tr('by role')],
         ['w', tr('the table')],
-        ...(s.windows ? [['n', tr('this side in a new window')]] : []),
+        ...(s.panes ? [['n', tr('this side in a new pane')]] : []),
         ['r', tr('sample both')],
         ['a', s.auto ? tr('auto off') : tr('auto')],
         ['s', tr('save')],

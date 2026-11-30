@@ -257,7 +257,7 @@ test("the JSON keeps the windows' files, and scalpel's printout says each window
 
 test('the window page draws the Frames: the tree card, the screen, the toolbar button, and reports them', () => {
   const page = fs.readFileSync(path.join(__dirname, '..', 'tools', 'scalpel-window', 'index.html'), 'utf8');
-  for (const needle of ['function drawFrames(f)', 'function framesCard(t)', 'parts.push(framesCard(t))', "tool('f', tr('Frames'))", "else if (v.frames) put('main', drawFrames(v.frames))", 'frames: { cards:']) assert.ok(page.includes(needle), needle);
+  for (const needle of ['function drawFrames(f)', 'function framesCard(t)', 'parts.push(framesCard(t))', "tool('f', tr('Frames'))", "else if (v.frames) put(z, 'main', drawFrames(v.frames))", 'frames: { cards:']) assert.ok(page.includes(needle), needle);
   // (Every stage has its colour.)
   for (const st of ui.STAGES) assert.ok(new RegExp(`${st.key}: 'var\\(--g-`).test(page), st.key);
 });

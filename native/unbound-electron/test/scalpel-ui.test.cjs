@@ -542,26 +542,26 @@ test('the split: both trees side by side, each its own lines and selection, Tab 
   assert.equal(v.b.pid, 400);
 });
 
-test('new windows: n asks for a tree in a window of its own, only where windows open (not the terminal), from a tree, a side of the split or the list; a window adopting a tree shows it at once, Auto on, the list behind it', () => {
+test('new panes: n asks for a tree in a pane of its own, only where panes open (not the terminal), from a tree, a side of the split or the list; a pane adopting a tree shows it at once, Auto on, the list behind it', () => {
   let { state, asked } = run(opened(), 'n');
-  assert.deepEqual(asked, [], 'the terminal opens no window');
+  assert.deepEqual(asked, [], 'the terminal opens no pane');
   assert.ok(!ui.view(state).keys.some(([k]) => k === 'n'));
-  ({ state, asked } = run(opened({ windows: true }), 'n'));
-  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid, Boolean(e.slot.sample)]), [['window', 100, true]], 'the tree as it is, its sample with it');
-  assert.equal(ui.view(state).screen, 'tree', 'this window stays where it is');
-  assert.equal(ui.view(state).message, 'unbound-electron 100 opened in a new window');
-  assert.ok(ui.view(state).keys.some(([k, what]) => k === 'n' && what === 'new window'));
+  ({ state, asked } = run(opened({ panes: true }), 'n'));
+  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid, Boolean(e.slot.sample)]), [['pane', 100, true]], 'the tree as it is, its sample with it');
+  assert.equal(ui.view(state).screen, 'tree', 'this pane stays where it is');
+  assert.equal(ui.view(state).message, 'unbound-electron 100 opened in a new pane');
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === 'n' && what === 'new pane'));
   const sampled = asked[0].slot;
   // (From the list: the tree selected, not sampled yet.)
-  ({ state, asked } = run(ui.initial({ trees: TREES, now: AT, windows: true }), 'down', 'n'));
-  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid, e.slot.sample]), [['window', 400, null]]);
+  ({ state, asked } = run(ui.initial({ trees: TREES, now: AT, panes: true }), 'down', 'n'));
+  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid, e.slot.sample]), [['pane', 400, null]]);
   const listed = asked[0].slot;
   // (From the split: the side in focus.)
-  ({ asked } = run(compared({ windows: true }), 'w', 'tab', 'n'));
-  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid]), [['window', 400]]);
-  assert.ok(ui.view(run(compared({ windows: true }), 'w').state).keys.some(([k]) => k === 'n'));
+  ({ asked } = run(compared({ panes: true }), 'w', 'tab', 'n'));
+  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid]), [['pane', 400]]);
+  assert.ok(ui.view(run(compared({ panes: true }), 'w').state).keys.some(([k]) => k === 'n'));
   // (Adopted: shown at once if it has a sample, sampled if not; again on its own, Auto on; q back to the list.)
-  const fresh = ui.initial({ now: AT, windows: true });
+  const fresh = ui.initial({ now: AT, panes: true });
   ({ state, asked } = run(fresh, { type: 'adopt', slot: sampled }));
   assert.deepEqual(asked, []);
   let v = ui.view(state);
@@ -704,4 +704,114 @@ test('the LilyFrame window on a live tree: the list drawn, a tree opened by pid,
     target.kill();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the LilyFrame window tiled: a tree split into panes side by side and one above the other, a divider moved by dragging and from the keyboard, the keys from pane to pane, panes dragged onto each other, closed back to one', { skip: missing.length ? `${missing.join(', ')} not built` : false, timeout: 90000 }, async () => {
+  // (A tree to split: a Node process of this test's own, never someone's app.)
+  const target = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    const tiles = (input) => ({ type: 'tiles', ...input });
+    const steps = [
+      { inputs: [tiles({ op: 'split', dir: 'row' })], wait: 2500 },
+      { inputs: [tiles({ op: 'split', dir: 'column' })], wait: 2500 },
+      { inputs: [tiles({ op: 'resize', path: '', ratio: 0.7 })], wait: 600 },
+      { inputs: [tiles({ op: 'nudge', direction: 'down' })], wait: 600 },
+      { inputs: [tiles({ op: 'move', direction: 'left' })], wait: 600 },
+      // (1 dragged by its grip to the middle of 3, held there; let go; then 2 let go near 3's left edge.)
+      { page: { move: { pane: 1, target: 3, at: [0.5, 0.5], release: false } }, wait: 600 },
+      { page: 'move-end', wait: 1200 },
+      { page: { move: { pane: 2, target: 3, at: [0.08, 0.5] } }, wait: 1200 },
+      { inputs: [tiles({ op: 'close', pane: 3 })], wait: 600 },
+      { inputs: [tiles({ op: 'close', pane: 2 })], wait: 600 },
+    ];
+    const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(ROOT, 'tools', 'scalpel-window'), '--pid', String(target.pid)], {
+      env: { ...process.env, SCALPEL_WINDOW_TEST: JSON.stringify(steps), UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    const code = await new Promise((resolve) => child.on('exit', resolve));
+    const line = stdout.split('\n').find((l) => l.startsWith('SCALPEL-WINDOW '));
+    assert.ok(line, `no report; stdout:\n${stdout}\nstderr:\n${stderr}`);
+    const reports = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
+    assert.equal(reports.length, 11, line);
+    const [alone, sides, three, dragged, nudged, moved, lifted, swapped, inserted, closed, back] = reports.map((r) => r.tiling);
+    const zone = (t, id) => t.zones.find((z) => z.id === id);
+    const right = ([x, , w]) => x + w;
+    const bottom = ([, y, , h]) => y + h;
+    // (One pane: the whole window, unframed, its crumbs in the window's bar; no divider, no keys for panes.)
+    assert.equal(alone.single, true, JSON.stringify(alone));
+    assert.equal(alone.shape, '1');
+    assert.equal(alone.gutters, 0);
+    assert.equal(zone(alone, 1).head, false, "a pane alone has the window's bar");
+    assert.deepEqual(zone(alone, 1).rect.slice(0, 2), [0, 0]);
+    assert.ok(!reports[0].keys.some((k) => k.includes('another pane')), reports[0].keys.join(' / '));
+    // (Split side by side: the tree in the new pane, given the keys; a gap around and between, half each.)
+    assert.equal(sides.shape, 'row(1,2)', JSON.stringify(sides));
+    assert.equal(sides.focused, 2);
+    assert.equal(sides.gutters, 1);
+    assert.equal(zone(sides, 2).crumb, `node ${target.pid}`, 'the same tree, adopted');
+    assert.equal(zone(sides, 2).screen, 'tree');
+    assert.ok(zone(sides, 1).head && zone(sides, 2).head, 'each pane its own head');
+    assert.deepEqual(zone(sides, 1).rect.slice(0, 2), [8, 8], 'the gap around');
+    assert.equal(zone(sides, 2).rect[0] - right(zone(sides, 1).rect), 8, 'the gap between');
+    assert.ok(Math.abs(zone(sides, 1).rect[2] - zone(sides, 2).rect[2]) <= 1, 'half each');
+    assert.ok(['another pane', '⌥⇧←↑↓→size', '⌃drag to move'].every((hint) => reports[1].keys.some((k) => k.includes(hint))), reports[1].keys.join(' / '));
+    // (The pane with the keys split one above the other: the new one under it.)
+    assert.equal(three.shape, 'row(1,column(2,3))', JSON.stringify(three));
+    assert.equal(three.focused, 3);
+    assert.equal(three.gutters, 2);
+    assert.equal(three.grips, 3, 'a grip in each head');
+    assert.equal(zone(three, 3).rect[1] - bottom(zone(three, 2).rect), 8);
+    assert.equal(zone(three, 3).rect[0], zone(three, 2).rect[0]);
+    // (A divider let go at 0.7 of the window, as a drag ends; then moved from the keyboard: 3's top edge down.)
+    const share = zone(dragged, 1).rect[2] / (zone(dragged, 1).rect[2] + zone(dragged, 2).rect[2]);
+    assert.ok(Math.abs(share - 0.7) < 0.01, `${share}`);
+    assert.ok(zone(nudged, 3).rect[3] < zone(nudged, 2).rect[3], `${zone(nudged, 3).rect} under ${zone(nudged, 2).rect}`);
+    // (⌥←: the keys to the pane on the left; the pane closed, what was beside it takes its place, the keys stay.)
+    assert.equal(moved.focused, 1);
+    assert.equal(zone(moved, 1).focused, true);
+    assert.equal(zone(moved, 3).focused, false);
+    // (1 dragged to the middle of 3: nothing moved yet, the drop shown over all of 3, saying it swaps; let go, the two
+    // in each other's place, the keys with the one moved. 2 let go near 3's left edge: 3 shares its place with it, 2 on
+    // the left.)
+    assert.deepEqual(lifted.drop && [lifted.drop.pane, lifted.drop.target, lifted.drop.side], [1, 3, 'center'], JSON.stringify(lifted));
+    assert.equal(lifted.drop.chip, 'Swap the two panes');
+    assert.ok(lifted.drop.box, 'the drop drawn');
+    assert.equal(lifted.shape, 'row(1,column(2,3))');
+    assert.equal(swapped.shape, 'row(3,column(2,1))', JSON.stringify(swapped));
+    assert.equal(swapped.drop, null);
+    assert.equal(swapped.focused, 1);
+    assert.deepEqual(zone(swapped, 1).rect, zone(nudged, 3).rect, "1 in 3's place");
+    assert.equal(inserted.shape, 'row(row(2,3),1)', JSON.stringify(inserted));
+    assert.equal(inserted.focused, 2);
+    assert.ok(right(zone(inserted, 2).rect) < zone(inserted, 3).rect[0], '2 on the left of 3');
+    assert.equal(closed.shape, 'row(2,1)', JSON.stringify(closed));
+    assert.equal(closed.focused, 2);
+    assert.equal(bottom(zone(closed, 2).rect), bottom(zone(closed, 1).rect), '2 as tall as the window again');
+    // (Back to one: unframed, the window's bar its again.)
+    assert.equal(back.single, true, JSON.stringify(back));
+    assert.equal(back.gutters, 0);
+    assert.equal(zone(back, 1).head, false);
+    assert.equal(reports[10].crumbs.at(-1), `node ${target.pid}`, "the first pane's tree, as it was");
+    assert.equal(code, 0, stderr);
+  } finally {
+    target.kill();
+  }
+});
+
+test("the window's bar drags the window but on what does something: its buttons, its fields, a crumb going back, the language's menu", () => {
+  const page = fs.readFileSync(path.join(ROOT, 'tools', 'scalpel-window', 'index.html'), 'utf8');
+  const css = page.slice(page.indexOf('<style>'), page.indexOf('</style>')).replace(/\/\*[\s\S]*?\*\//g, '');
+  // (Each rule saying app-region: its selectors, drag or no-drag. FrogLight takes the last region under the pointer, in
+  // the page's order: a no-drag one over something that does nothing keeps the press from the window, for nothing.)
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map((m) => ({ selectors: m[1].split(',').map((x) => x.trim()), region: (/(?:^|[;\s])app-region:\s*([\w-]+)/.exec(m[2]) || [])[1] }))
+    .filter((r) => r.region);
+  const of = (region) => rules.filter((r) => r.region === region).flatMap((r) => r.selectors);
+  assert.deepEqual(of('drag'), ['header', 'header .crumbs .crumb.last']);
+  assert.deepEqual(of('no-drag').sort(), ['.langmenu', 'header .crumb', 'header .langmenu', 'header button', 'header input']);
+  assert.ok(!of('no-drag').some((x) => /status|pill|brand|topgap|tools/.test(x)), 'what only says something drags the window');
 });
