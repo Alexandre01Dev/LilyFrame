@@ -443,10 +443,7 @@
     getSelection() { return this[ID] === N.main() ? G.getSelection() : null; }
     getAnimations() { return animationsOf(this[ID], false, true); }
     get timeline() { return documentTimeline(this[ID]); }
-    startViewTransition(callback) {
-      const done = Promise.resolve().then(() => callback && callback());
-      return { finished: done, ready: done, updateCallbackDone: done, skipTransition() {} };
-    }
+    startViewTransition(callbackOptions = undefined) { return startViewTransition(callbackOptions); }
     get onreadystatechange() { return handlerOf(this, 'readystatechange'); }
     set onreadystatechange(v) { setHandler(this, 'readystatechange', v); }
     get onvisibilitychange() { return handlerOf(this, 'visibilitychange'); }

@@ -1257,3 +1257,109 @@
       dirtyAnimations.delete(a);
     }
   }
+
+  // ---- View transitions (CSS View Transitions 1 and 2, Chromium's view_transition.cc). LilyFrame captures neither the
+  // old state nor the new one, so each transition is skipped as the specification skips one it cannot run ("skip the
+  // view transition"): the update callback still runs, as a task (the update callback queue); updateCallbackDone
+  // follows it; ready rejects with an AbortError, marked handled as Chromium marks it; finished follows
+  // updateCallbackDone (fulfilled with undefined, or rejected with its reason). ----
+
+  let constructTransition = false;
+  const viewTransitions = new WeakMap();
+  const transitionTypes = new WeakMap();
+  // A transition's types (a setlike of strings), its own Set behind it.
+  class ViewTransitionTypeSet {
+    constructor() {
+      if (!constructTransition) throw new TypeError('Illegal constructor');
+      transitionTypes.set(this, new Set());
+    }
+    get size() { return typesOf(this).size; }
+    has(type) { return typesOf(this).has(String(type)); }
+    add(type) { typesOf(this).add(String(type)); return this; }
+    delete(type) { return typesOf(this).delete(String(type)); }
+    clear() { typesOf(this).clear(); }
+    forEach(callback, thisArg = undefined) {
+      if (typeof callback !== 'function') throw new TypeError("Failed to execute 'forEach' on 'ViewTransitionTypeSet': The callback provided as parameter 1 is not a function.");
+      for (const type of [...typesOf(this)]) Reflect.apply(callback, thisArg, [type, type, this]);
+    }
+    entries() { return typesOf(this).entries(); }
+    keys() { return typesOf(this).values(); }
+    values() { return typesOf(this).values(); }
+    [Symbol.iterator]() { return typesOf(this).values(); }
+  }
+  function typesOf(set) {
+    const t = transitionTypes.get(set);
+    if (!t) throw new TypeError('Illegal invocation');
+    return t;
+  }
+  Object.defineProperty(ViewTransitionTypeSet.prototype, Symbol.toStringTag, { value: 'ViewTransitionTypeSet', configurable: true });
+  class ViewTransition {
+    constructor() {
+      if (!constructTransition) throw new TypeError('Illegal constructor');
+    }
+    get updateCallbackDone() { return transitionOf(this).updateCallbackDone.promise; }
+    get ready() { return transitionOf(this).ready.promise; }
+    get finished() { return transitionOf(this).finished.promise; }
+    get types() { return transitionOf(this).types; }
+    set types(value) {
+      const types = typesOf(transitionOf(this).types);
+      types.clear();
+      if (value !== null && value !== undefined) for (const type of value) types.add(String(type));
+    }
+    // (Skipped from its start: nothing more to skip.)
+    skipTransition() { transitionOf(this); }
+  }
+  function transitionOf(t) {
+    const v = viewTransitions.get(t);
+    if (!v) throw new TypeError('Illegal invocation');
+    return v;
+  }
+  Object.defineProperty(ViewTransition.prototype, Symbol.toStringTag, { value: 'ViewTransition', configurable: true });
+  // document.startViewTransition(callbackOptions): its argument a callback, or a StartViewTransitionOptions dictionary
+  // (its members in WebIDL's order: types, then update).
+  function startViewTransition(callbackOptions) {
+    const ctx = "Failed to execute 'startViewTransition' on 'Document': ";
+    let update = null, types = [];
+    if (typeof callbackOptions === 'function') update = callbackOptions;
+    else if (callbackOptions !== undefined && callbackOptions !== null) {
+      if (!isObject(callbackOptions)) throw new TypeError(ctx + "The provided value is not of type '(StartViewTransitionOptions or ViewTransitionUpdateCallback)'.");
+      const t = callbackOptions.types;
+      if (t !== undefined && t !== null) {
+        if (!isObject(t) || typeof t[Symbol.iterator] !== 'function') throw new TypeError(ctx + "Failed to read the 'types' property from 'StartViewTransitionOptions': The provided value cannot be converted to a sequence.");
+        for (const type of t) types.push(String(type));
+      }
+      const u = callbackOptions.update;
+      if (u !== undefined && u !== null) {
+        if (typeof u !== 'function') throw new TypeError(ctx + "Failed to read the 'update' property from 'StartViewTransitionOptions': The provided value is not a function.");
+        update = u;
+      }
+    }
+    constructTransition = true;
+    let transition, typeSet;
+    try {
+      transition = new ViewTransition();
+      typeSet = new ViewTransitionTypeSet();
+    } finally {
+      constructTransition = false;
+    }
+    for (const type of types) typesOf(typeSet).add(type);
+    const v = { updateCallbackDone: newPromise(), ready: newPromise(), finished: newPromise(), types: typeSet };
+    viewTransitions.set(transition, v);
+    // Skipped: ready rejected (handled), finished following updateCallbackDone.
+    markHandled(v.ready.promise);
+    v.ready.settled = true;
+    v.ready.reject(new DOMException('Transition was skipped', 'AbortError'));
+    Reflect.apply(promiseThen, v.updateCallbackDone.promise, [() => v.finished.resolve(undefined), (reason) => v.finished.reject(reason)]);
+    // The update callback, as a task.
+    queueTask(() => {
+      let result;
+      try {
+        result = update === null ? undefined : Reflect.apply(update, undefined, []);
+      } catch (e) {
+        v.updateCallbackDone.reject(e);
+        return;
+      }
+      Reflect.apply(promiseThen, NativePromise.resolve(result), [() => v.updateCallbackDone.resolve(undefined), (reason) => v.updateCallbackDone.reject(reason)]);
+    });
+    return transition;
+  }

@@ -343,3 +343,46 @@ fn animation_and_keyframe_effect_constructors() {
     // getAnimations with {subtree}: the body's descendants'.
     assert_eq!(w.eval("[document.body.getAnimations().length, document.body.getAnimations({subtree: true}).length, document.getAnimations().length].join()"), "0,1,1");
 }
+
+#[test]
+fn start_view_transition_settles_as_a_skipped_one() {
+    let w = page();
+    w.eval(
+        "var t = document.startViewTransition(() => { seen.push('update'); });
+         seen.push('started ' + (t instanceof ViewTransition) + ' ' + Object.prototype.toString.call(t));
+         t.updateCallbackDone.then((x) => seen.push('done ' + x));
+         t.ready.catch((e) => seen.push('ready ' + e.name + ' ' + e.message + ' ' + (e instanceof DOMException)));
+         t.finished.then((x) => seen.push('finished ' + x));
+         Promise.resolve().then(() => seen.push('microtask'));",
+    );
+    // Skipped at once: ready rejected; the update callback is a task, after the script and its microtasks.
+    assert_eq!(w.eval("seen.join(' | ')"), "started true [object ViewTransition] | ready AbortError Transition was skipped true | microtask");
+    w.call("__lily_pump", "1");
+    assert_eq!(w.eval("seen.slice(3).join(' | ')"), "update | done undefined | finished undefined");
+    // The options dictionary: its types (a setlike), its update callback; a rejected update rejects updateCallbackDone
+    // and finished with its reason, as a throwing one does.
+    w.eval(
+        "seen = [];
+         var u = document.startViewTransition({update: () => Promise.reject(new Error('no')), types: ['slide', 'x']});
+         seen.push([...u.types].join() + ' ' + u.types.has('slide') + ' ' + u.types.size);
+         u.updateCallbackDone.catch((e) => seen.push('done ' + e.message));
+         u.finished.catch((e) => seen.push('finished ' + e.message));
+         var v = document.startViewTransition(() => { throw new TypeError('boom'); });
+         v.updateCallbackDone.catch((e) => seen.push('done ' + e.name + ' ' + e.message));
+         v.finished.catch((e) => seen.push('finished ' + e.message));
+         var none = document.startViewTransition();
+         none.finished.then(() => seen.push('none finished'));",
+    );
+    w.call("__lily_pump", "2");
+    assert_eq!(w.eval("seen.join(' | ')"), "slide,x true 2 | done no | finished no | done TypeError boom | finished boom | none finished");
+    // What is not a callback nor a dictionary, or an update that is not a function: TypeErrors.
+    assert_eq!(
+        w.eval("try { document.startViewTransition({update: 1}); } catch (e) { e.name + ': ' + e.message }"),
+        "TypeError: Failed to execute 'startViewTransition' on 'Document': Failed to read the 'update' property from 'StartViewTransitionOptions': The provided value is not a function."
+    );
+    assert_eq!(w.eval("try { new ViewTransition(); } catch (e) { e.name + ': ' + e.message }"), "TypeError: Illegal constructor");
+    // A skipped transition nobody listens to reports nothing (ready's rejection is handled).
+    w.eval("document.startViewTransition(() => {}).skipTransition();");
+    w.call("__lily_pump", "3");
+    assert!(!w.host.console.iter().any(|m| m.contains("AbortError") || m.contains("skipped") || m.contains("Uncaught")), "{:?}", w.host.console);
+}
