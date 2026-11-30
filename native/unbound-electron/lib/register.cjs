@@ -74,6 +74,8 @@ function register({ kind = 'main' } = {}) {
     },
   });
   patchProcess(kind);
+  // (macOS: a native addon counting on a system library Electron's framework links finds it: lib/macos-libraries.cjs.)
+  require('./macos-libraries.cjs').install();
   registered = { kind };
   return registered;
 }
