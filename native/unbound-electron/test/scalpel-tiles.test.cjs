@@ -1,6 +1,6 @@
 'use strict';
 // How scalpel's window is shared between its panes (tools/scalpel-tiles.cjs): split, closed, resized by a divider or
-// from the keyboard, each pane's place, the pane beside one, a tree made sound.
+// from the keyboard, each pane's place, the pane beside one, a pane dragged onto another, a tree made sound.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const tiles = require('../tools/scalpel-tiles.cjs');
@@ -84,6 +84,30 @@ test('the way a pane is split: side by side when wider than tall, one above the 
   assert.equal(tiles.splitFor(1180, 760), 'row');
   assert.equal(tiles.splitFor(590, 760), 'column');
   assert.equal(tiles.splitFor(500, 500), 'row');
+});
+
+test('two panes swapped: each in the other\'s place, the splits and their ratios as they were', () => {
+  const t = tiles.resize(three(), '', 0.7);
+  const swapped = tiles.swap(t, 1, 3);
+  assert.equal(tiles.shape(swapped), 'row(3,column(2,1))');
+  assert.equal(swapped.ratio, 0.7);
+  assert.deepEqual(placeOf(swapped, 3), placeOf(t, 1));
+  assert.deepEqual(placeOf(swapped, 1), placeOf(t, 3));
+  assert.equal(tiles.swap(t, 1, 9).b, t.b, 'an unknown pane: the side without 1 untouched');
+});
+
+test('a pane dragged onto another: on its side, the target split there half each; at its centre, the two swapped', () => {
+  const t = three();
+  assert.equal(tiles.shape(tiles.move(t, 1, 3, 'center')), 'row(3,column(2,1))');
+  assert.equal(tiles.shape(tiles.move(t, 1, 3, 'left')), 'column(2,row(1,3))', '1 gone, 2 over 3 fills the window; 1 then on the left of 3');
+  assert.equal(tiles.shape(tiles.move(t, 1, 3, 'right')), 'column(2,row(3,1))');
+  assert.equal(tiles.shape(tiles.move(t, 3, 1, 'top')), 'row(column(3,1),2)');
+  assert.equal(tiles.shape(tiles.move(t, 3, 1, 'bottom')), 'row(column(1,3),2)');
+  assert.equal(tiles.shape(tiles.move(t, 2, 3, 'bottom')), 'row(1,column(3,2))', 'beside its own sibling: the two in the other order');
+  assert.deepEqual(placeOf(tiles.move(t, 1, 3, 'left'), 1), [0, 0.5, 0.5, 0.5]);
+  for (const [id, target, side] of [[1, 1, 'left'], [1, 9, 'left'], [9, 1, 'left'], [1, 3, 'diagonal']]) {
+    assert.equal(tiles.move(t, id, target, side), t, `${id} onto ${target}, ${side}: unchanged`);
+  }
 });
 
 test('a tree made sound: unknown and repeated panes out, a split left with one child replaced by it, ratios in range', () => {

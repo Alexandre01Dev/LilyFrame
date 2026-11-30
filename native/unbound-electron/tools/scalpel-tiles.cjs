@@ -2,7 +2,8 @@
 // How scalpel's window is shared between its panes, as a tiling window manager (i3) shares a screen: a tree whose
 // leaves are panes ({ pane: id }) and whose nodes split their space in two, side by side ({ dir: 'row' }) or one above
 // the other ({ dir: 'column' }), the first child given `ratio` of it. Splitting a pane puts the new one after it, half
-// each; closing one gives its space to what was beside it. A split's path is the way down to it from the top, one
+// each; closing one gives its space to what was beside it; dragging one onto another puts it on that side of it, or
+// swaps the two. A split's path is the way down to it from the top, one
 // letter a node: 'a' its first child, 'b' its second ('' the top). Nothing here draws: the page lays the tree out, the
 // main process keeps it.
 
@@ -140,6 +141,31 @@ function nudge(node, id, direction, step = 0.05) {
   return resize(node, own.splitPath, own.ratio + (forward ? step : -step));
 }
 
+/** The tree with panes `a` and `b` in each other's place, the splits as they were. */
+function swap(node, a, b) {
+  if (!node) return node;
+  if (isLeaf(node)) return node.pane === a ? leaf(b) : node.pane === b ? leaf(a) : node;
+  const x = swap(node.a, a, b);
+  const y = swap(node.b, a, b);
+  return x === node.a && y === node.b ? node : { ...node, a: x, b: y };
+}
+
+const SIDES = { left: ['row', true], right: ['row', false], top: ['column', true], bottom: ['column', false] };
+
+/**
+ * `id`'s pane taken to `target`'s (a pane dragged onto another): on `side` of it (left, right, top or bottom), the
+ * target split in two there, half each, what was beside `id` taking its old place; 'center', the two swapped. The tree
+ * as it was for a pane onto itself, an unknown one, or an unknown side.
+ */
+function move(node, id, target, side) {
+  const known = new Set(ids(node));
+  if (id === target || !known.has(id) || !known.has(target)) return node;
+  if (side === 'center') return swap(node, id, target);
+  const way = SIDES[side];
+  if (!way) return node;
+  return split(remove(node, id), target, id, way[0], { before: way[1] });
+}
+
 /** A tree read from anywhere made sound: known panes once each, splits with both children, ratios in range. */
 function normalize(node, known = null, seen = new Set()) {
   if (!node || typeof node !== 'object') return null;
@@ -160,4 +186,4 @@ function shape(node) {
   return isLeaf(node) ? String(node.pane) : `${node.dir}(${shape(node.a)},${shape(node.b)})`;
 }
 
-module.exports = { MIN, MAX, leaf, isLeaf, ids, split, remove, at, resize, rects, splitFor, neighbor, pathOf, nudge, normalize, shape };
+module.exports = { MIN, MAX, leaf, isLeaf, ids, split, remove, at, resize, rects, splitFor, neighbor, pathOf, nudge, swap, move, normalize, shape };
