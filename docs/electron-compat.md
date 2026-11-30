@@ -408,8 +408,12 @@ API: `node::InitializeOncePerProcess`, `CommonEnvironmentSetup` with Node's `Mul
 
 `lib/register.cjs` is loaded before the app. It installs a module resolution hook (`module.registerHooks`, for
 `require` and `import` alike). The hook answers `electron`, `electron/main`, `electron/common` and `electron/utility`
-with unbound-electron's module (`lib/electron/index.cjs`, `index.mjs`), loading each member when first used, as
-Electron's getters do.
+with unbound-electron's module (`lib/electron/index.cjs`), loading each member when first used, as Electron's getters
+do. An `import` of `electron` gets Electron's own URL, `electron:electron`, and an ES module made from the CommonJS
+one: `default`, and one named export per key of `require('electron')`, as Electron's ESM loader makes it
+(`['default', ...Object.keys(module.exports)]`). So a name `require` gives is never missing from an `import`, and a
+name Electron does not have fails to link as it would there. Electron 44's main-process names are all there
+(`ClipboardItem`, `ServiceWorkerMain` and `sharedTexture` among them, `test/electron-names.test.cjs`).
 
 It also answers Electron's `original-fs` with Node's `fs`. Electron's `fs` reads asar archives and `original-fs` does
 not; Node has no asar, so they are the same. An app's own hook can map `fs` to `node:original-fs`, as VS Code's
@@ -424,6 +428,40 @@ It adds the `process` members Electron adds:
 The launcher sets `process.argv` as Electron's, loads the main script (CommonJS or ES module), and emits `ready`
 once that module has run, its top-level awaits included. An ES module that awaits `app.whenReady()` at its top level
 gets it at once, since it would otherwise wait for itself.
+
+### macOS: an app bundle, and the system's libraries
+
+An Electron app on macOS counts on two things Electron's binary gives it and a bare Node does not.
+
+**An app bundle.** Electron's main process is always the executable of an app bundle (Electron.app's, or the
+packaged app's own), so `[NSBundle mainBundle]` is that bundle, and the system frameworks that need one work.
+`UNUserNotificationCenter` aborts a process that has none. Claude desktop's Swift addon asks for it as it loads, and
+took the main process down: "bundleProxyForCurrentProcess is nil: mainBundle.bundleURL file:///…/bin/". So the
+launcher (`bin/unbound-electron.js`, `lib/app-bundle.cjs`) makes a bundle for the app and starts the main process
+again from it, once and in place (`process.execve`, the same restart the V8 flags use).
+- The bundle is `$TMPDIR/unbound-electron/bundles/<identifier>.app`. Its `Contents/MacOS/<name>` is a symbolic link to
+  the Node, and its `Info.plist` names the app: `productName` or `name`, and `version`. Nothing is copied.
+- The system takes the main bundle from the path the process was started by, which is the link's. Node, its
+  libraries and `process.execPath` stay the link's target, so the app's forks of `process.execPath` run Node as before.
+- The identifier is `unbound-electron.<name>`, not the app's own. The app's own would share the real app's
+  preferences, notification settings and keychain items, which the system keys by identifier, whatever `HOME` is.
+  `UNBOUND_ELECTRON_BUNDLE_ID` sets another (a port that is the app).
+- It is an agent (`LSUIElement`): the main process has no Dock icon and no menu bar of its own; its windows' FrogLights
+  have them.
+- `UNBOUND_ELECTRON_APP_BUNDLE=0` runs the main process from its Node as it is. So does a Node already in a bundle (an
+  Electron's own, under `ELECTRON_RUN_AS_NODE`). If the bundle cannot be written, the launcher warns and runs the app
+  from its Node.
+- Utility processes do not run from a bundle: an addon that needs one there still aborts.
+
+**The system's libraries.** Electron's framework links about sixty system libraries and frameworks (AppKit,
+AuthenticationServices, Security, LocalAuthentication…). An addon built with `-undefined dynamic_lookup` can leave
+their symbols to the flat namespace and find them in Electron. In a bare Node, dyld refuses it: Bitwarden's
+`desktop-napi` failed with "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'".
+`lib/macos-libraries.cjs` wraps `process.dlopen`:
+- an addon is first loaded with every symbol bound at once (`RTLD_NOW`);
+- when that fails for a flat-namespace symbol, it loads every library Electron's framework links, once, then loads the
+  addon again as asked. The list (67) is the union of what Electron 39.2.6, 44.10.0 and 45.3.3 link;
+- any other error stands, so an addon is never started twice.
 
 ### The link between the main process and a window
 
@@ -459,6 +497,27 @@ A page is loaded from a `file:` URL, or from a URL of a custom scheme whose hand
   folder.
 - The title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`) make the window
   FrogLight's app window: see [the title bar](#the-title-bar).
+
+**Views** (`View`, `WebContentsView`, `ImageView`, a window's `contentView`). The tree is kept as Electron keeps it:
+- `addChildView` (a view already in a tree moves), `removeChildView` and `children`;
+- bounds (rounded, with `bounds-changed`) and visibility;
+- a window's `contentView` is a `WebContentsView` of the window's own webContents (`setContentView`,
+  `getContentView`).
+
+A `WebContentsView` has its WebContents from the start, as in Electron. Claude desktop keys a WeakMap on it and
+stopped there ("Invalid value used as weak map key") while it had none. Its page loads and runs in a hidden window of
+its own, a page host: its preload, IPC and load events work, and `BrowserWindow.fromWebContents` gives the window the
+view is in. Page hosts are not in `getAllWindows()`, are not announced by `browser-window-created`, and do not count
+for `window-all-closed`.
+
+**What is missing: the page is not drawn in the window the view is in.** FrogLight draws one page a window, and warns
+once ("a WebContentsView's page runs but is not shown in its window yet"). Claude desktop shows its pages that way, so
+its window stays blank. Drawing them needs FrogLight to lay out several pages in one window, at their views' bounds:
+host work, not started.
+
+**Remote pages are not loaded.** A window's page is a file: a `file:` URL, or a URL of the app's scheme whose handler
+gives a file. `loadURL('https://…')` fails with `ERR_UNKNOWN_URL_SCHEME` (Claude desktop's `https://claude.ai`). A
+page's own fetches do reach the network.
 
 ### The renderer: preload and IPC
 
@@ -514,6 +573,22 @@ once per address, and loads that file:
 
 A scheme counts as the app's when it is not a web scheme (`http`, `https`, `file`, `data`, `blob`, `about`, `lily`…)
 and is longer than one letter, since `C:` is a Windows drive.
+
+**Handlers that answer with a body are not served yet.** A `protocol.handle` handler answering with bytes, a string
+or a stream (a `Response` built from a body, not `net.fetch` of a file) gives the window no file. The page then fails
+with `ERR_UNKNOWN_URL_SCHEME` (-302). Fluxer (Electron 44) serves its whole app that way:
+- `fluxer-app://app/channels/@me`, an `index.html` written for each request, with a CSP nonce;
+- its assets, as streams;
+- an API proxy, over `POST`.
+
+It retries the load with a backoff and never gets a window. Serving it means work in the host (`lilyframe-host`,
+`lilyframe-compiler`) and a FrogLight rebuild, not in unbound-electron alone:
+1. a scheme request carrying its method, headers and body (`REQUEST {t:'protocol', url, method, headers, body}`),
+   answered with a status, headers, and either a file or the bytes (spooled to a private file, or sent in frames);
+2. the page's base URL kept as the scheme's URL, so that a relative address goes to the handler. Today
+   `site::resolve` maps a relative address to the site folder's files, and only an absolute address of the app's
+   scheme goes to the authority;
+3. `fetch` and XHR of the app's scheme with their methods and bodies.
 
 ### Menus, dialogs, zoom, the title bar
 
@@ -663,25 +738,27 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 | Module | State |
 | --- | --- |
-| `app` | Real: lifecycle, quit sequence, paths (`getPath`, `setPath`), name, version, locale, command-line switches, `whenReady`, `focus`, `relaunch` (a new main process). Accepted: the single-instance lock (always granted), badge, Dock menu, jump lists, login items |
-| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)). Not yet: navigation, child windows (see below) |
-| `webContents` | Real: `send`, `postMessage`, `ipc`, `loadURL`, `loadFile`, `executeJavaScript`, `insertCSS`, zoom, `getURL`, `getTitle`, `isLoading`, the load events. Accepted: devtools, printing, `capturePage` (an empty image) |
+| `app` | Real: lifecycle, quit sequence, paths (`getPath`, `setPath`), name, version, locale, command-line switches, `whenReady`, `focus`, `relaunch` (a new main process), `userAgentFallback`, `configureWebAuthn` (macOS: its options checked and kept, as Electron's; no platform authenticator behind them). Accepted: the single-instance lock (always granted), badge, Dock menu, jump lists, login items |
+| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)), `contentView` and `setContentView`. Not yet: navigation, child windows (see below) |
+| `View`, `WebContentsView`, `ImageView` | Partial: the tree, bounds and visibility as Electron keeps them; a `WebContentsView`'s page runs but is not drawn in its window ([Windows](#windows)) |
+| `webContents` | Real: `send`, `postMessage`, `ipc`, `loadURL`, `loadFile`, `executeJavaScript`, `insertCSS`, zoom, `getURL`, `getTitle`, `isLoading`, the load events, `userAgent` (its session's until it is set). Accepted: devtools, printing, `capturePage` (an empty image) |
 | `ipcMain` / `ipcRenderer` | Real: `send`, `on`, `once`, `invoke`, `handle`, `sendSync`, `postMessage` with ports, `sendTo` |
 | `contextBridge` | Partial: `exposeInMainWorld` defines the API on the page's window (no isolated world; see below) |
 | `MessageChannelMain`, `MessagePortMain` | Real, across the main process, windows and utility processes |
-| `utilityProcess` | Real |
+| `utilityProcess` | Real. A utility process's `electron` has `MessageChannelMain`, `MessagePortMain`, `net` and `systemPreferences`; not Electron 44's `LanguageModelUtility` and `localAIHandler` (an `import` of them fails to link) |
 | `protocol` | Real for handlers that answer with a file (`registerFileProtocol`, `protocol.handle` with `net.fetch('file:…')`), and for `registerSchemesAsPrivileged`. Not yet: handlers answering with bytes, a string or a stream |
-| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent. Accepted: cookies, cache, proxy (empty answers) |
+| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent (`app.userAgentFallback` until it is set; by default `Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/… Electron/… Safari/537.36`). Accepted: cookies, cache, proxy (empty answers) |
 | `Menu`, `MenuItem` | Real for the application menu and its roles. `Menu.popup` shows nothing (only its events) |
 | `dialog` | Real: `showOpenDialog`, `showSaveDialog` (and the sync forms), `showMessageBox`, `showErrorBox`. Partial: no `filters`, at most three message-box buttons |
 | `screen` | Real on macOS (`system_profiler`): displays, scale factor, work area. `UNBOUND_ELECTRON_SCREEN` overrides it |
 | `shell` | Real: `openExternal`, `openPath`, `showItemInFolder`, `trashItem` (the system's commands) |
 | `nativeTheme`, `systemPreferences` | Real: dark mode read from the system (`UNBOUND_ELECTRON_DARK` overrides it), accent colour, user defaults on macOS |
-| `clipboard` | Real for text (`pbcopy`/`pbpaste`, PowerShell, `wl-copy`/`xclip`). Other formats are kept in the process |
+| `clipboard` | Real for text (`pbcopy`/`pbpaste`, PowerShell, `wl-copy`/`xclip`). Other formats are kept in the process. Electron 44's `clipboard.read()` / `clipboard.write(items)` with `ClipboardItem` (promises, payloads by MIME type), beside the older `read(format)` / `write(data)` |
 | `nativeImage` | Images from files and buffers (a PNG's size read), `toPNG` / `toJPEG` of the bytes given, data URLs, empty images; no resizing or conversion |
-| `net` | `net.fetch` (`file:` and the network through Node's fetch); `isOnline` is always `true` |
+| `net` | `net.fetch` (`file:` and the network through Node's fetch); `net.request`, whose response is an `IncomingMessage`, a Readable as Electron's (`setEncoding`, `pipe`, `for await`, `set-cookie` as an array, `abort` and `aborted`); `isOnline` is always `true` |
 | `safeStorage` | Accepted: `isEncryptionAvailable()` is `false` (VS Code then stores secrets in plain text, as on a Linux desktop without a keyring) |
 | `powerMonitor`, `powerSaveBlocker`, `crashReporter`, `contentTracing`, `Notification`, `globalShortcut`, `Tray`, `TouchBar`, `autoUpdater`, `inAppPurchase`, `pushNotifications`, `desktopCapturer`, `ShareMenu` | Accepted |
+| `ServiceWorkerMain`, `sharedTexture` | The names only: `ServiceWorkerMain` cannot be constructed, as in Electron, and no session ever gives one (no service workers run); `sharedTexture`'s calls fail (FrogLight shares no GPU textures) |
 
 ## Not as in Electron
 
@@ -695,10 +772,14 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 - **Each window is its own process**, so on macOS each has its own Dock icon and its own menu bar copy.
 - **The IPC codec** copies shared references, throws on a cycle, and leaves out functions and symbols inside objects
   (the structured clone throws on them).
-- **Custom-scheme handlers** must answer with a file.
+- **Custom-scheme handlers** must answer with a file ([Custom schemes](#custom-schemes): what a body would take).
+- **A window's page is a file**: `loadURL` of an `http(s)` page fails with `ERR_UNKNOWN_URL_SCHEME`.
+- **macOS: only the main process runs from an app bundle**, not the utility processes
+  ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)).
 - **Dialogs** ignore `filters` and `securityScopedBookmarks`; a message box shows at most three buttons.
-- **No Chromium surface**: no devtools, no printing, no `webview` tag, no `BrowserView` / `WebContentsView`
-  contents, no `desktopCapturer`, no WebRTC beyond what LilyFrame has.
+- **No Chromium surface**: no devtools, no printing, no `webview` tag, no `BrowserView`, no `WebContentsView` page
+  drawn in its window (it runs, hidden), no service workers, no shared textures, no `desktopCapturer`, no WebRTC beyond
+  what LilyFrame has.
 
 ## Environment
 
@@ -708,6 +789,9 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
 | `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
 | `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). One asked for in another working folder or with a debugger at the start stays a process. Off by default ([Utility processes as threads](#utility-processes-as-threads)) |
+| `UNBOUND_ELECTRON_APP_BUNDLE=0` | macOS: the main process runs from its Node as it is, not from an app bundle made for the app ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)) |
+| `UNBOUND_ELECTRON_BUNDLE_ID` | macOS: that bundle's identifier. Default: `unbound-electron.<the app's name>`, so the real app's preferences, notification settings and keychain items are not shared |
+| `UNBOUND_ELECTRON_CLIPBOARD=process` | The clipboard's text kept in the process, the system's clipboard left alone (tests) |
 | `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LilyFrame checkout's |
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
@@ -731,7 +815,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 203 tests (`node --test test/*.test.cjs`; 202 passed and 1 skipped, the
+`cd native/unbound-electron && npm test` runs 223 tests (`node --test test/*.test.cjs`; 222 passed and 1 skipped, the
 `frog` loop, on 2026-11-30; the live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk
 has less):
 
@@ -740,6 +824,22 @@ has less):
 - `ports`: channels in one process, a port given to another, relayed between two, closed when its process goes;
 - `menu`: templates, roles, the quit role, checkbox and radio clicks;
 - `register`: resolution of `electron` for `require` and `import`, `node:original-fs` behind an app's own hook;
+- `electron-names`: every name of Electron 44's main-process module links from an `import`, whose keys are the
+  CommonJS module's; a name Electron lacks still fails to link; `ClipboardItem` and both forms of the clipboard's
+  `read` and `write`; `ServiceWorkerMain` and `sharedTexture` refusing as they should (Fluxer);
+- `web-contents-view`: a `WebContentsView` with a WebContents of its own, its page host none of the app's windows
+  (`getAllWindows`, `browser-window-created`, `window-all-closed`), `contentView`, views moving between parents
+  (Claude);
+- `configure-webauthn`: `app.configureWebAuthn` on macOS only, its options kept and a wrong one refused (Claude);
+- `app-bundle`: the bundle's link and `Info.plist`, its identifier, when there is none; and, on macOS, the main process
+  started again from it, its arguments and `process.execPath` unchanged (Claude);
+- `macos-libraries`: an addon failing for a flat-namespace symbol loaded again once the libraries are, any other error
+  left as it is and no addon started twice; on macOS, every library of the list the system's, and a real addon built
+  with `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden);
+- `user-agent`: `webContents.userAgent`, the session's and `app.userAgentFallback`, each following the one above it
+  (Bitwarden);
+- `net-request`: `net.request`'s response a Readable, against a local server: `setEncoding`, Electron's headers,
+  `pipe`, `for await`, a `POST`'s body, an abort under way (Bitwarden);
 - `utility`: a utility process, its parent port, a port given to it, its exit; the same as a thread
   (`UNBOUND_ELECTRON_UTILITY_THREADS`): which service names, its execArgv as resourceLimits, its exit code, and
   (`test/fixtures/thread-probe.mjs`):
@@ -1416,6 +1516,36 @@ steady measure. The tests `the_rule_indexes_keep_their_lists_in_one_array` and
 `a_rule_does_not_keep_its_style_sheets_name_again` count the blocks and bytes held, and fail on the code before
 (3,002 blocks for 3,000 rules' index, 4,005 for the invalidation index, 184 KB for a long sheet name over 1,000 rules).
 
+## Other Electron apps: Claude, Bitwarden, Fluxer
+
+Three installed apps, run on unbound-electron through scalpel's experimental run (`tools/scalpel-unbound.cjs`: a
+scratch home and profile, the apps' own data never read), with no sign-in, on 2026-11-30. Each fix is what Electron
+itself does; none is for one app.
+
+| App | Electron | What stopped it | Fixed by | Where it gets to |
+| --- | --- | --- | --- | --- |
+| Fluxer 2026.1124 | 44.10.0 | "The requested module 'electron' does not provide an export named 'ClipboardItem'" | The ES module of `electron` made from the CommonJS one's keys; Electron 44's names (`ClipboardItem` and the clipboard's promises, `ServiceWorkerMain`, `sharedTexture`) | Its main process runs and makes its window, whose page `fluxer-app://app/…` its handler serves as a body: `ERR_UNKNOWN_URL_SCHEME`, retried, no window shown ([Custom schemes](#custom-schemes)) |
+| Claude 6.28899 | 45.3.3 | "Invalid value used as weak map key", after the warning that a WebContentsView shows nothing | A `WebContentsView` has its WebContents from the start, its page in a hidden page host; the view tree ([Windows](#windows)) | — |
+| | | Then the process aborted: "bundleProxyForCurrentProcess is nil" (its Swift addon's notifications) | The main process runs from an app bundle ([macOS](#macos-an-app-bundle-and-the-systems-libraries)) | — |
+| | | Then "app.configureWebAuthn is not a function" | `app.configureWebAuthn` on macOS, as Electron 45 has it | Its window opens and stays up, blank: its pages are WebContentsViews, run but not drawn, and one of them is the remote `https://claude.ai` |
+| Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
+| | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
+| | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | Its login page, drawn ("Se connecter à Bitwarden"); nothing typed into it |
+
+What is left, beside the two host gaps above:
+- **Bitwarden** logs "path must be shorter than SUN_LEN" for its IPC socket, then "No handler registered for
+  'sshagent.clearkeys'". The socket is in its cache folder under the scratch home, and scalpel's scratch home is under
+  the system's long temporary folder (`/var/folders/…/scalpel-unbound-…/home/Library/Caches/com.bitwarden.desktop/s.af`,
+  past a Unix socket's 104 bytes). The missing SSH agent handler most likely follows from that failure (not checked).
+  Run from a real home, or a scratch home at a short path, the socket fits. That is scalpel's to change, not the
+  emulation's.
+- **Bitwarden's page**: its checkbox draws as a plain white box, and a dark band shows along the window's bottom
+  (LilyFrame's rendering, not looked into).
+- **Claude**: its window's page logs "'rel' has no supported tokens". A link's `relList.supports(…)` throws in the JS
+  bridge's DOM (`lily-dom.js`), as a `DOMTokenList` with no supported tokens does; Chromium's link `relList` has them
+  (`modulepreload`, `preload`…). That is `lilyframe-jsbridge`'s to fix.
+- None of the three was used past its first page: no sign-in, no vault, no messages.
+
 ## Next steps
 
 1. Done: the built-in extensions, the editor's colours, the terminal, the Extensions view and an install, Save As and
@@ -1433,6 +1563,8 @@ steady measure. The tests `the_rule_indexes_keep_their_lists_in_one_array` and
    `trafficLightPosition` and `setWindowButtonPosition` honoured whole.
 5. Startup time against VS Code's desktop and VsCompiled's web build.
 6. Handlers answering with bytes (`protocol.handle` returning a `Response` with a body), for apps that serve generated
-   content.
-7. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
+   content: Fluxer's whole app ([Custom schemes](#custom-schemes) says what it takes, in the host).
+7. A `WebContentsView`'s page drawn in its window, at its view's bounds (Claude desktop's pages), and remote
+   `http(s)` pages ([Other Electron apps](#other-electron-apps-claude-bitwarden-fluxer)).
+8. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
    system commands), but only macOS has been run, and the application menu has no menu bar there yet.
