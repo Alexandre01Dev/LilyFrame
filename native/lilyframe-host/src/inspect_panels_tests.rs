@@ -305,3 +305,11 @@ fn the_page_world_helpers_record_requests_and_change_storage_under_node() {
 fn the_panels_kit_writes_sizes_and_colours_code_under_node() {
     node_test("panels-kit.test.js", "panels-kit.js: all passed");
 }
+
+/// The inspector's UI under Node, its requests answered as a page, a bundle and an application's document answer them
+/// (inspector/inspector.test.js): a document keeps no style sheets though its nodes carry a tag (its role), and the
+/// Paint pane asks for a pixel of the document, not of the page.
+#[test]
+fn the_ui_says_what_a_document_keeps_under_node() {
+    node_test("inspector.test.js", "inspector.js: all passed");
+}

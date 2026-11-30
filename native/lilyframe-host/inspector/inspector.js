@@ -411,7 +411,8 @@
   function stylesPane(el) {
     const d = state.description;
     if (!d) { el.innerHTML = '<div class="empty">Select an element to see its rules.</div>'; return; }
-    if (!d.rules || (!d.rules.length && d.tag === undefined)) {
+    // A core node has no rules, tag or not (a document's nodes are tagged with their role).
+    if (!d.rules || (!d.rules.length && (d.tag === undefined || state.kind === 'core'))) {
       const kept = state.document ? 'A document keeps' : 'A bundle keeps';
       el.innerHTML = `<div class="empty">${state.kind === 'core' ? kept + ' no style sheets: see Computed and Layout.' : 'A text node has no rules.'}</div>`;
       return;
@@ -504,7 +505,7 @@
     if (p) html += `<span>${p.items.length} draw item${p.items.length === 1 ? '' : 's'} at ${num(p.x)}, ${num(p.y)}, the topmost first</span>`;
     html += '</div>';
     if (!p) {
-      html += '<div class="empty">Pick a pixel of the page: every rectangle, glyph, image and layer drawn over it, with the element that drew it.</div>';
+      html += `<div class="empty">Pick a pixel of the ${state.document ? 'document' : 'page'}: every rectangle, glyph, image and layer drawn over it, with the element that drew it.</div>`;
     } else {
       for (const it of p.items) {
         const rgba = it.rgba || '#00000000';
