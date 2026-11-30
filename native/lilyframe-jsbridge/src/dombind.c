@@ -65,6 +65,9 @@ uint32_t lfdom_by_host_id(DomWorld *w, double host);
 void lfdom_set_recording(DomWorld *w, uint32_t on);
 const char *lfdom_take_records(DomWorld *w, size_t *length);
 double lfdom_version(DomWorld *w);
+void lfdom_hold(DomWorld *w, uint32_t id);
+void lfdom_keep(DomWorld *w, uint32_t id);
+const uint32_t *lfdom_reclaim(DomWorld *w, size_t *length);
 const uint32_t *lfdom_query(DomWorld *w, uint32_t root, const char *sel, size_t n, uint32_t all, uint32_t *error, size_t *length);
 uint32_t lfdom_matches(DomWorld *w, uint32_t id, const char *sel, size_t n);
 uint32_t lfdom_closest(DomWorld *w, uint32_t id, const char *sel, size_t n, uint32_t *error);
@@ -437,6 +440,24 @@ FN(take_records)
 
 FN(version) { (void)this_val; (void)argc; (void)argv; return JS_NewFloat64(ctx, lfdom_version(W)); }
 
+FN(hold) { (void)this_val; lfdom_hold(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+/* A node kept by raw id for now: the next reclaim keeps its subtree, that time only. */
+FN(keep) { (void)this_val; lfdom_keep(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+
+/* The nodes nothing reaches any more, freed: their ids (src/dom/mod.rs, Dom::reclaim). */
+FN(reclaim)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const uint32_t *ids = lfdom_reclaim(W, &n);
+    JSValue array = JS_NewArray(ctx);
+    for (size_t i = 0; i < n; i++)
+        JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, ids[i]));
+    return array;
+}
+
 FN(elements)
 {
     (void)this_val;
@@ -804,6 +825,9 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("hostId", 1, js_host_id),
     JS_CFUNC_DEF("byHostId", 1, js_by_host_id),
     JS_CFUNC_DEF("setRecording", 1, js_set_recording),
+    JS_CFUNC_DEF("hold", 1, js_hold),
+    JS_CFUNC_DEF("keep", 1, js_keep),
+    JS_CFUNC_DEF("reclaim", 0, js_reclaim),
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("elements", 3, js_elements),

@@ -1112,7 +1112,8 @@
   // load only in a document with a browsing context (not DOMParser's, a template's or a dropped stream node's).
   // When `net` is granted (or `src` is a `blob:` URL), remote/blob bytes are fetched and registered in the host's
   // image cache (`image.put`) before `load` fires so dynamic icons (e.g. Open VSX extension icons) display natively.
-  const imageRequests = new Map(); // img id -> its latest request
+  const imageRequests = new Map(); // img id -> its latest request (a number no other request had, of any img)
+  let imageRequestCount = 0;
   const imageNaturals = new Map(); // img id -> [naturalWidth, naturalHeight]
   const remoteImageCache = new Map(); // rawSrc -> Promise<[number, number] | null> | [number, number] | null
   const MAX_REMOTE_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -1213,7 +1214,9 @@
     const srcset = N.getAttr(id, 'srcset');
     imageNaturals.delete(id);
     if (src === null && srcset === null) return;
-    const n = (imageRequests.get(id) || 0) + 1;
+    // (Numbered across the images: a request of an img freed since finds its id given to another img, whose own
+    // request has another number.)
+    const n = ++imageRequestCount;
     imageRequests.set(id, n);
     if (doc === N.main() && (srcset === null || srcset.trim() === '') && src !== null && src.trim() !== '') {
       const rawSrc = src.trim();

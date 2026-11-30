@@ -155,6 +155,8 @@
     for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
     retire(frames.get(iframe));
     const entry = { doc, window: null };
+    // (Its page and realm are kept by its id: never freed.)
+    holdNode(iframe);
     frames.set(iframe, entry);
     entry.window = frameWindow(iframe, doc);
     documents.get(doc).readyState = 'complete';
