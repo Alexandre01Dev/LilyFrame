@@ -1,0 +1,314 @@
+'use strict';
+// scalpel's experimental unbound option: an Electron app that is running, started a second time on unbound-electron,
+// so that both trees can be sampled side by side. Only the interface changes (FrogLight's windows instead of
+// Chromium's): the app's JavaScript backend still runs, in Node. It is a quick look, not a way to optimize an app; for
+// the best performance the backend is written in Froglet.
+//
+// The run never touches the app or its data:
+//   - its code is read from the bundle: Contents/Resources/app.asar, unpacked here in plain JS (Node's fs cannot read
+//     inside an archive), into <scratch>/resources/app.asar, a folder named as the archive, so that the paths an app
+//     builds from process.resourcesPath still hold; the bundle's other resources are linked beside it, app.asar.unpacked
+//     too. An app shipped as a Contents/Resources/app folder runs from there, as it is;
+//   - it gets a scratch home folder (HOME: unbound-electron's app.getPath follows os.homedir(), and takes no
+//     --user-data-dir), so it starts signed out, with a profile of its own, and the app's own stays as it was;
+//   - it runs as a packaged app runs (UNBOUND_ELECTRON_PACKAGED=1: app.isPackaged, no dev server looked for), its V8
+//     heaps written to <scratch>/heaps for scalpel;
+//   - it is a process group of its own: stopping it ends the main process, its FrogLight windows and anything they
+//     started, then the scratch folder is deleted. Whatever is still running when this process exits is killed then.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const MIB = 1048576;
+const LAUNCHER = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
+// (What the space left must keep after the unpacking: the app and its new profile have to fit, and the machine too.)
+const SPARE = 512 * MIB;
+
+const shortPath = (p) => String(p || '').split('/').filter(Boolean).slice(-2).join('/');
+const mb = (bytes) => (bytes / MIB).toFixed(1);
+
+// ---- asar archives ----
+
+/**
+ * An asar archive's header: its tree of entries and where the files' bytes start. The archive opens with two Chromium
+ * pickles: one holding the header's size, then the header, a pickle holding the JSON string of the tree.
+ */
+function readAsar(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(16);
+    if (fs.readSync(fd, head, 0, 16, 0) < 16) throw new Error(`${shortPath(file)} is not an asar archive (too short)`);
+    const headerSize = head.readUInt32LE(4);
+    const jsonSize = head.readUInt32LE(12);
+    if (head.readUInt32LE(0) !== 4 || jsonSize + 8 > headerSize || jsonSize > 256 * MIB) throw new Error(`${shortPath(file)} is not an asar archive`);
+    const json = Buffer.alloc(jsonSize);
+    if (fs.readSync(fd, json, 0, jsonSize, 16) < jsonSize) throw new Error(`${shortPath(file)}: its header is cut short`);
+    return { header: JSON.parse(json.toString('utf8')), base: 8 + headerSize };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * The entries of an archive's tree, parents first: { path, dir } | { path, link } | { path, size, offset, unpacked,
+ * executable }. A name that could step out of the folder it is unpacked to ('..', a slash, empty) is refused.
+ */
+function* asarEntries(node, under = '') {
+  for (const [name, entry] of Object.entries((node && node.files) || {})) {
+    const at = under ? `${under}/${name}` : name;
+    if (!name || name === '.' || name === '..' || /[/\\\0]/.test(name)) throw new Error(`the archive names an entry ${JSON.stringify(at)}: refused`);
+    if (entry.files) {
+      yield { path: at, dir: true };
+      yield* asarEntries(entry, at);
+    } else if (typeof entry.link === 'string') yield { path: at, link: entry.link };
+    else yield { path: at, size: Number(entry.size) || 0, offset: Number(entry.offset) || 0, unpacked: Boolean(entry.unpacked), executable: Boolean(entry.executable) };
+  }
+}
+
+/** How many files an archive holds and their bytes, unpacked ones included. */
+function asarSize(header) {
+  let files = 0;
+  let bytes = 0;
+  for (const e of asarEntries(header)) {
+    if (e.dir || e.link !== undefined) continue;
+    files++;
+    bytes += e.size;
+  }
+  return { files, bytes };
+}
+
+/**
+ * An archive unpacked into `dest` (made if missing): its folders, its files (an unpacked one copied from the
+ * `<archive>.unpacked` folder beside it, a clone where the disk can), its links (only to a place inside `dest`), the
+ * executable ones made executable. Returns { files, bytes }.
+ */
+function extractAsar(file, dest) {
+  const { header, base } = readAsar(file);
+  const root = path.resolve(dest);
+  fs.mkdirSync(root, { recursive: true });
+  const inside = (p) => {
+    const at = path.resolve(root, p);
+    if (at !== root && !at.startsWith(`${root}${path.sep}`)) throw new Error(`the archive points ${JSON.stringify(p)} out of its folder: refused`);
+    return at;
+  };
+  const fd = fs.openSync(file, 'r');
+  const buffer = Buffer.alloc(MIB);
+  let files = 0;
+  let bytes = 0;
+  try {
+    for (const e of asarEntries(header)) {
+      const to = inside(e.path);
+      if (e.dir) {
+        fs.mkdirSync(to, { recursive: true });
+        continue;
+      }
+      if (e.link !== undefined) {
+        fs.symlinkSync(path.relative(path.dirname(to), inside(e.link)) || '.', to);
+        continue;
+      }
+      if (e.unpacked) {
+        fs.copyFileSync(path.join(`${file}.unpacked`, e.path), to, fs.constants.COPYFILE_FICLONE);
+      } else {
+        const out = fs.openSync(to, 'w');
+        try {
+          for (let done = 0; done < e.size; ) {
+            const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, e.size - done), base + e.offset + done);
+            if (n <= 0) throw new Error(`${e.path}: the archive is cut short`);
+            fs.writeSync(out, buffer, 0, n);
+            done += n;
+          }
+        } finally {
+          fs.closeSync(out);
+        }
+      }
+      if (e.executable) fs.chmodSync(to, 0o755);
+      files++;
+      bytes += e.size;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { files, bytes };
+}
+
+// ---- an app's code ----
+
+/** The bytes free where the scratch folders go. */
+function freeBytes(dir = os.tmpdir()) {
+  try {
+    const s = fs.statfsSync(dir);
+    return s.bavail * s.bsize;
+  } catch {
+    return Infinity;
+  }
+}
+
+/**
+ * Where a bundle's app is and what starting it would take: { kind: 'asar' | 'folder', path, resources, files, bytes,
+ * free, problem }. `problem` says why it cannot start (no package.json, not enough space); a bundle without an app
+ * throws.
+ */
+function probe(bundle, { free = freeBytes() } = {}) {
+  const resources = path.join(bundle, 'Contents', 'Resources');
+  const asar = path.join(resources, 'app.asar');
+  const folder = path.join(resources, 'app');
+  if (fs.existsSync(asar) && fs.statSync(asar).isFile()) {
+    const { header } = readAsar(asar);
+    const { files, bytes } = asarSize(header);
+    let problem = null;
+    if (!header.files || !header.files['package.json']) problem = 'its archive has no package.json at its top: not an app unbound-electron can start';
+    else if (bytes + SPARE > free) problem = `unpacking it needs ${mb(bytes)} MB, and ${mb(Math.max(0, free))} MB are free`;
+    return { kind: 'asar', path: asar, resources, files, bytes, free, problem };
+  }
+  if (fs.existsSync(path.join(folder, 'package.json'))) return { kind: 'folder', path: folder, resources, files: null, bytes: 0, free, problem: null };
+  throw new Error(`no app.asar and no app folder in ${shortPath(resources)}: not an Electron app this can start`);
+}
+
+// ---- a run ----
+
+const runs = new Map();
+let exitHooked = false;
+
+function killGroup(pid, signal) {
+  // (Never -0 nor -NaN: -0 is this process's own group.)
+  if (!(Number.isInteger(pid) && pid > 1)) return false;
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cleanup(run) {
+  clearTimeout(run.timer);
+  runs.delete(run.id);
+  try {
+    fs.rmSync(run.dir, { recursive: true, force: true });
+  } catch {}
+}
+
+/** The environment of a run: this one's, less what belongs to the process starting it, with the run's own. */
+function runEnv(base, own) {
+  const env = { ...base };
+  for (const name of ['UNBOUND_ELECTRON_QUIET', 'UNBOUND_ELECTRON_MAIN', 'UNBOUND_ELECTRON_SITE', 'UNBOUND_ELECTRON_JS_FLAGS_SET', 'UNBOUND_ELECTRON_HEAP_STATS', 'FROGLIGHT_STATS', 'SCALPEL_WINDOW_TEST', 'ELECTRON_RUN_AS_NODE']) delete env[name];
+  // (The bridge check scalpel's own window turned off by default is on again: the app may need all of the bridge.)
+  if (env.SCALPEL_BRIDGE_CHECK_DEFAULTED === '1') delete env.UNBOUND_ELECTRON_BRIDGE_CHECK;
+  delete env.SCALPEL_BRIDGE_CHECK_DEFAULTED;
+  for (const [name, value] of Object.entries(own)) if (value) env[name] = value;
+  return env;
+}
+
+/** A stream's lines, given as they come, the last unfinished one at its end. */
+function lines(stream, give) {
+  let rest = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    const all = (rest + chunk).split(/\r?\n/);
+    rest = all.pop();
+    const full = all.filter((l) => l.trim());
+    if (full.length) give(full);
+  });
+  stream.on('end', () => rest.trim() && give([rest]));
+}
+
+/**
+ * The app of `bundle` started on unbound-electron, as said at the top. `dispatch` hears { type: 'unbound-log', id,
+ * lines }, { type: 'unbound-started', id, pid, dir }, { type: 'unbound-exit', id, code, signal } and
+ * { type: 'unbound-failed', id, message }. `env` is the environment to start from (this process's by default).
+ */
+async function start({ id, bundle }, dispatch, { env = process.env } = {}) {
+  const say = (...text) => dispatch({ type: 'unbound-log', id, lines: text });
+  const run = { id, dir: null, child: null, pid: null, stopped: false, timer: null };
+  runs.set(id, run);
+  if (!exitHooked) {
+    exitHooked = true;
+    process.on('exit', stopAll);
+  }
+  try {
+    const source = probe(bundle);
+    if (source.problem) throw new Error(source.problem);
+    // (FrogLight, the engine and the JS bridge are found before HOME moves: lib/froglight.cjs looks in the home folder.)
+    const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
+    const binaries = { UNBOUND_ELECTRON_FROGLIGHT: froglightPath(), FROG_ENGINE: enginePath(), FROG_JSBRIDGE: bridgePath() };
+    run.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scalpel-unbound-'));
+    let app = source.path;
+    let resources = source.resources;
+    if (source.kind === 'asar') {
+      say(`unpacking ${shortPath(source.path)}: ${source.files} files, ${mb(source.bytes)} MB, to ${run.dir}`);
+      // (A turn of the loop first, so that the view saying so is sent before the unpacking holds it.)
+      await new Promise((resolve) => setImmediate(resolve));
+      if (run.stopped) return cleanup(run);
+      resources = path.join(run.dir, 'resources');
+      app = path.join(resources, 'app.asar');
+      const done = extractAsar(source.path, app);
+      for (const entry of fs.readdirSync(source.resources)) {
+        if (entry !== 'app.asar') fs.symlinkSync(path.join(source.resources, entry), path.join(resources, entry));
+      }
+      say(`unpacked: ${done.files} files, ${mb(done.bytes)} MB`);
+    } else {
+      say(`its code is the folder ${shortPath(source.path)}: it runs from there, as it is`);
+    }
+    if (run.stopped) return cleanup(run);
+    const home = path.join(run.dir, 'home');
+    const heaps = path.join(run.dir, 'heaps');
+    fs.mkdirSync(home);
+    fs.mkdirSync(heaps);
+    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1' });
+    const child = spawn(process.execPath, [LAUNCHER, app], { cwd: home, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    run.child = child;
+    run.pid = child.pid;
+    lines(child.stdout, (l) => dispatch({ type: 'unbound-log', id, lines: l }));
+    lines(child.stderr, (l) => dispatch({ type: 'unbound-log', id, lines: l }));
+    child.on('error', (error) => {
+      dispatch({ type: 'unbound-failed', id, message: `unbound-electron did not start: ${error.message}` });
+      cleanup(run);
+    });
+    child.on('exit', (code, signal) => {
+      // (What the main process started and left behind, its windows among them, goes with it.)
+      killGroup(run.pid, 'SIGKILL');
+      dispatch({ type: 'unbound-exit', id, code, signal, stopped: run.stopped });
+      cleanup(run);
+    });
+    if (child.pid) {
+      say(`started on unbound-electron: pid ${child.pid}, home ${shortPath(home)}`);
+      dispatch({ type: 'unbound-started', id, pid: child.pid, dir: run.dir });
+    }
+  } catch (error) {
+    cleanup(run);
+    dispatch({ type: 'unbound-failed', id, message: error && error.message ? error.message : String(error) });
+  }
+}
+
+/** A run stopped: its group asked to end, killed 3 s later if it has not; its scratch folder deleted once it has. */
+function stop(id) {
+  const run = runs.get(id);
+  if (!run) return false;
+  run.stopped = true;
+  if (!run.child || run.child.exitCode !== null || run.child.signalCode !== null) {
+    if (!run.child) return true; // (still unpacking: start sees `stopped` and cleans up)
+    cleanup(run);
+    return true;
+  }
+  killGroup(run.pid, 'SIGTERM');
+  run.timer = setTimeout(() => killGroup(run.pid, 'SIGKILL'), 3000);
+  if (run.timer.unref) run.timer.unref();
+  return true;
+}
+
+/** Every run killed and its folder deleted, now (this process is exiting). */
+function stopAll() {
+  for (const run of [...runs.values()]) {
+    run.stopped = true;
+    if (run.pid) killGroup(run.pid, 'SIGKILL');
+    cleanup(run);
+  }
+}
+
+/** The runs going (their ids, pids and folders), for the tests. */
+function running() {
+  return [...runs.values()].map(({ id, pid, dir }) => ({ id, pid, dir }));
+}
+
+module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, start, stop, stopAll, running };

@@ -1,0 +1,1229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scalpel</title>
+<!-- The app's name and icons, for a FrogLight that reads a page's manifest (the Dock's icon on macOS). -->
+<link rel="manifest" href="manifest.json">
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --panel-2: #f9fafb;
+    --text: #1b2130;
+    --muted: #6a7386;
+    --faint: #9aa2b2;
+    --line: #e4e7ec;
+    --line-2: #eef0f3;
+    --accent: #3d63dd;
+    --accent-soft: #e8eefc;
+    --sel: #dfe7fb;
+    --track: #eef0f4;
+    --up: #c2412d;
+    --down: #1f8a4c;
+    --warn-bg: #fff6e0;
+    --warn: #8a5a00;
+    --g-js: #e08a00;
+    --g-dom: #7c4ddb;
+    --g-native: #2f6fe0;
+    --g-graphics: #12a07a;
+    --g-code: #5f6f86;
+    --g-files: #0f97b5;
+    --g-stacks: #d3437d;
+    --g-tables: #6a9a12;
+    --g-other: #a0a7b4;
+    --k-unbound: #3d63dd;
+    --k-vscode: #1f7fd0;
+    --k-froglight: #12a07a;
+    --k-electron: #7c4ddb;
+    --k-chromium: #c2560f;
+    --k-pid: #5f6f86;
+    --k-picked: #b5651d;
+    --mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
+  }
+  /* the dark theme: chosen (data-theme, set by the page from the window's choice), or the system's before one arrives */
+  :root[data-theme="dark"] {
+      --bg: #14161b;
+      --panel: #1c1f26;
+      --panel-2: #20242c;
+      --text: #e6e9ef;
+      --muted: #9aa3b5;
+      --faint: #6d7586;
+      --line: #2d323c;
+      --line-2: #262a33;
+      --accent: #7b9bff;
+      --accent-soft: #263255;
+      --sel: #2a3557;
+      --track: #262a33;
+      --up: #ff8a73;
+      --down: #5fd08f;
+      --warn-bg: #3a2f14;
+      --warn: #f3c86b;
+      --g-js: #f5a524;
+      --g-dom: #a585ff;
+      --g-native: #64a0ff;
+      --g-graphics: #3fd0a4;
+      --g-code: #93a3bb;
+      --g-files: #3cc4e2;
+      --g-stacks: #ff74aa;
+      --g-tables: #a6d64a;
+      --g-other: #737b8a;
+      --k-unbound: #7b9bff;
+      --k-vscode: #4fa8f0;
+      --k-froglight: #3fd0a4;
+      --k-electron: #a585ff;
+      --k-chromium: #f0894a;
+      --k-pid: #93a3bb;
+      --k-picked: #e8a15a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+      --bg: #14161b;
+      --panel: #1c1f26;
+      --panel-2: #20242c;
+      --text: #e6e9ef;
+      --muted: #9aa3b5;
+      --faint: #6d7586;
+      --line: #2d323c;
+      --line-2: #262a33;
+      --accent: #7b9bff;
+      --accent-soft: #263255;
+      --sel: #2a3557;
+      --track: #262a33;
+      --up: #ff8a73;
+      --down: #5fd08f;
+      --warn-bg: #3a2f14;
+      --warn: #f3c86b;
+      --g-js: #f5a524;
+      --g-dom: #a585ff;
+      --g-native: #64a0ff;
+      --g-graphics: #3fd0a4;
+      --g-code: #93a3bb;
+      --g-files: #3cc4e2;
+      --g-stacks: #ff74aa;
+      --g-tables: #a6d64a;
+      --g-other: #737b8a;
+      --k-unbound: #7b9bff;
+      --k-vscode: #4fa8f0;
+      --k-froglight: #3fd0a4;
+      --k-electron: #a585ff;
+      --k-chromium: #f0894a;
+      --k-pid: #93a3bb;
+      --k-picked: #e8a15a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  button { font: inherit; color: inherit; }
+
+  :root { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  /* (On the dark theme the badges' colours are light: their text dark.) */
+  :root[data-theme="dark"] .badge { color: #10131a; }
+
+  /* ---- the bar on top: the window's title bar too (no system one). Its first row is 48 pixels from the window's top,
+     the window's buttons centred in it, and keeps clear of them: env(titlebar-area-*) says where they are (macOS: on
+     the left, x past them; Windows, Linux: on the right, the area's width short of them; nothing without them). A
+     press on the header drags the window, but on what is pressed for something else. ---- */
+  header {
+    flex: none;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    padding: 10px 18px 10px;
+    app-region: drag;
+    -webkit-app-region: drag;
+  }
+  header button, header input, header .crumb, header .status > *, header .langmenu { app-region: no-drag; -webkit-app-region: no-drag; }
+  .top {
+    display: flex; align-items: center; gap: 14px; min-height: 28px;
+    padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px);
+  }
+  .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+  .brand .mark { width: 24px; height: 24px; margin: 0 -2px 0 -4px; }
+  .crumbs { display: flex; align-items: center; gap: 6px; color: var(--muted); min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; }
+  .crumbs .crumb { padding: 2px 6px; border-radius: 5px; cursor: pointer; }
+  .crumbs .crumb:hover { background: var(--line-2); color: var(--text); }
+  .crumbs .crumb.last { color: var(--text); font-weight: 600; cursor: default; }
+  .crumbs .crumb.last:hover { background: none; }
+  .crumbs .sep { color: var(--faint); }
+  .status { display: flex; gap: 6px; align-items: center; flex: none; }
+  .seg.theme { height: 24px; margin-left: 6px; }
+  .seg.theme button { padding: 0 9px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+  .seg.theme button.on { color: var(--accent); }
+  .seg.theme .disc { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; }
+  .seg.theme [data-theme="auto"] .disc { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+  .seg.theme [data-theme="dark"] .disc { background: currentColor; }
+  /* the language: a button with the current one's code, a menu of the five, each in its own words */
+  .lang { position: relative; flex: none; }
+  .langbtn { height: 24px; display: flex; align-items: center; gap: 5px; padding: 0 8px 0 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--muted); font-size: 12px; cursor: pointer; }
+  .langbtn:hover, .langbtn[aria-expanded="true"] { border-color: var(--faint); color: var(--text); }
+  .langbtn svg { width: 13px; height: 13px; flex: none; }
+  .langbtn .code { font-weight: 600; letter-spacing: 0.02em; }
+  .langbtn .caret { font-size: 8px; color: var(--faint); margin-left: 1px; }
+  .langmenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 200px; padding: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 30px rgba(16, 22, 36, 0.14), 0 1px 3px rgba(16, 22, 36, 0.08); app-region: no-drag; -webkit-app-region: no-drag; }
+  :root[data-theme="dark"] .langmenu { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4); }
+  .langmenu[hidden] { display: none; }
+  .langmenu button { display: flex; width: 100%; align-items: center; gap: 10px; border: 0; background: none; padding: 6px 9px; border-radius: 6px; cursor: pointer; text-align: left; }
+  .langmenu button:hover, .langmenu button:focus { background: var(--line-2); outline: none; }
+  .langmenu button.on { color: var(--accent); font-weight: 600; }
+  .langmenu .code { font: 10.5px var(--mono); color: var(--faint); width: 18px; }
+  .langmenu button.on .code { color: var(--accent); }
+  .langmenu .check { margin-left: auto; width: 12px; text-align: right; }
+  .langmenu .foot { margin: 4px 0 0; padding: 7px 9px 3px; border-top: 1px solid var(--line-2); color: var(--faint); font-size: 11.5px; }
+  .langmenu .foot kbd { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--panel-2); margin-right: 5px; }
+  .pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--line-2); color: var(--muted); white-space: nowrap; }
+  .pill.live { background: var(--accent-soft); color: var(--accent); }
+  .pill.mark { background: var(--warn-bg); color: var(--warn); }
+  .pill.gone { background: var(--up); color: #fff; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
+  .busy .dot { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.25; } }
+
+  .tools { display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap; align-items: center; }
+  .tool {
+    border: 1px solid var(--line);
+    background: var(--panel);
+    border-radius: 6px;
+    padding: 3px 9px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+  }
+  .tool:hover { border-color: var(--faint); }
+  .tool.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .tool[disabled] { opacity: 0.45; cursor: default; }
+  .tool kbd, .keys kbd {
+    font: 11px var(--mono);
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    padding: 0 4px;
+    background: var(--panel-2);
+  }
+  .tools .gap { flex: 1; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; height: 26px; }
+  .seg button { border: 0; background: var(--panel); padding: 0 10px; cursor: pointer; }
+  .seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .stepper { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 6px; height: 26px; }
+  .stepper button { border: 0; background: none; width: 24px; height: 24px; cursor: pointer; color: var(--muted); }
+  .stepper span { padding: 0 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+  .message { margin: 12px 18px 0; padding: 7px 12px; border-radius: 7px; background: var(--accent-soft); color: var(--text); flex: none; }
+
+  /* ---- the screen ---- */
+  main { flex: 1; overflow: auto; padding: 14px 18px 18px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; }
+  .card > .title { padding: 10px 14px 0; font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
+  .card > .title .sub { font-weight: 400; color: var(--muted); }
+  .card .body { padding: 10px 14px 12px; }
+  .num { font-family: var(--mono); font-size: 12px; text-align: right; white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .faint { color: var(--faint); }
+  .empty { padding: 28px; text-align: center; color: var(--muted); }
+
+  /* the summary: the total, the groups' bar, its legend */
+  .summary { display: flex; gap: 22px; align-items: center; padding: 14px; }
+  .total { flex: none; min-width: 150px; }
+  .total .big { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
+  .total .big small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .total .what { color: var(--muted); margin-top: 3px; }
+  .stack-wrap { flex: 1; min-width: 0; }
+  .stack { display: flex; height: 16px; border-radius: 5px; overflow: hidden; background: var(--track); }
+  .stack div { height: 100%; }
+  .stack div + div { border-left: 1px solid var(--panel); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 9px; }
+  .legend span { white-space: nowrap; }
+  .legend b { font-weight: 600; font-family: var(--mono); font-size: 12px; margin-left: 4px; }
+  .legend i { font-style: normal; color: var(--faint); font-family: var(--mono); font-size: 11px; margin-left: 4px; }
+  .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+
+  /* tables */
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: right; font-weight: 500; color: var(--muted); font-size: 12px; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th.l, td.l { text-align: left; }
+  td { padding: 4px 8px; border-bottom: 1px solid var(--line-2); }
+  tr.all td { font-weight: 600; border-bottom: 0; border-top: 1px solid var(--line); }
+  tr.sel td { background: var(--sel); }
+  tbody tr:hover td { background: var(--panel-2); }
+  tbody tr.sel:hover td { background: var(--sel); }
+  .delta.up { color: var(--up); }
+  .delta.down { color: var(--down); }
+
+  /* the spark tree */
+  .tree-head, .row { display: flex; align-items: center; gap: 10px; padding: 0 14px; }
+  .tree-head { color: var(--muted); font-size: 12px; height: 30px; border-bottom: 1px solid var(--line); }
+  .row { height: 26px; cursor: pointer; border-bottom: 1px solid var(--line-2); }
+  .row:hover { background: var(--panel-2); }
+  .row.sel { background: var(--sel); }
+  .row .what { flex: 1; min-width: 0; display: flex; align-items: center; white-space: nowrap; overflow: hidden; }
+  .row .twisty { width: 18px; flex: none; color: var(--muted); font-size: 13px; text-align: center; }
+  .row .key { font: 10px var(--mono); color: var(--faint); border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; margin-right: 6px; }
+  .row .label { overflow: hidden; text-overflow: ellipsis; }
+  .row .note { color: var(--faint); margin-left: 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+  .row.k-tree .label, .row.k-role .label { font-weight: 600; }
+  .row.k-group .label { font-weight: 550; }
+  .col-mb { width: 74px; flex: none; }
+  .col-share { width: 54px; flex: none; color: var(--muted); }
+  .col-bar { width: 190px; flex: none; }
+  .col-delta { width: 70px; flex: none; }
+  .track { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .fill { height: 100%; border-radius: 4px; background: var(--accent); min-width: 1px; }
+
+  /* the measures: what the tree is sized by */
+  .measures { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .measure { flex: 1 1 0; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 5px 11px 6px; cursor: pointer; text-align: left; min-width: 92px; }
+  .measure:hover { border-color: var(--faint); }
+  .measure.on { background: var(--accent-soft); border-color: var(--accent); }
+  .measure .ml { display: block; font-size: 11.5px; color: var(--muted); }
+  .measure.on .ml { color: var(--accent); font-weight: 600; }
+  .measure .mv { display: block; font: 600 13px var(--mono); margin-top: 1px; }
+  .measure.off .mv { color: var(--faint); font-weight: 400; }
+  .machine { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .about { color: var(--muted); margin: -4px 2px 12px; max-width: 900px; }
+  .about b { color: var(--text); font-weight: 600; }
+  .columns { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0 0 10px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font-size: 12px; }
+  .columns dt { font-weight: 600; }
+  .columns dd { margin: 0; color: var(--muted); }
+  td .why { display: block; color: var(--faint); font-size: 11.5px; max-width: 520px; white-space: normal; }
+  .col-val { width: 92px; flex: none; }
+
+  /* small graphs: the last samples, a bar each, the newest on the right */
+  .spark { display: flex; align-items: flex-end; justify-content: flex-end; gap: 1px; height: 16px; }
+  .spark i { flex: 1 1 0; min-width: 1px; background: currentColor; opacity: 0.45; border-radius: 1px 1px 0 0; }
+  .spark i.n { background: none; }
+  .spark i.e { background: var(--line); opacity: 1; height: 2px; border-radius: 0; }
+  .spark i:last-child { opacity: 1; }
+  .col-trend { width: 96px; flex: none; }
+  .measure .spark { height: 14px; margin-top: 5px; color: var(--faint); }
+  .measure.on .spark { color: var(--accent); }
+  .trendcol { flex: none; width: 260px; align-self: stretch; display: flex; flex-direction: column; justify-content: flex-end; border-left: 1px solid var(--line-2); padding-left: 18px; }
+  .trendcol .spark { height: 52px; color: var(--accent); }
+  .trendcol .axis { display: flex; justify-content: space-between; gap: 8px; color: var(--faint); font-size: 11px; margin-top: 4px; white-space: nowrap; }
+  .trendcol .head { color: var(--muted); font-size: 12px; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
+  .trendcol .head b { color: var(--text); font: 600 12px var(--mono); }
+  .trendcol .wait { color: var(--faint); font-size: 12px; }
+  .gauge-wrap { display: flex; flex-direction: column; gap: 3px; }
+  .gauge { display: flex; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .gauge div { height: 100%; }
+  .gauge div + div { border-left: 1px solid var(--panel); }
+  .gauge-of { color: var(--faint); font-size: 11px; white-space: nowrap; }
+  .gauge-of b { color: var(--muted); font: 600 11px var(--mono); margin-right: 4px; }
+
+  /* beyond memory: a tile a measure, its value first */
+  .card > .title .explain { margin-left: auto; align-self: center; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 10px; }
+  .tile { border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 9px; padding: 10px 12px 10px; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .tile .tl { color: var(--muted); font-size: 12px; }
+  .tile .tv { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* (Three lines kept for the details, the most a measure has, so the graphs line up across a row.) */
+  .tile .tds { display: flex; flex-direction: column; gap: 1px; min-height: calc(3 * 12px * 1.35 + 2px); }
+  .tile .td { color: var(--muted); font-size: 12px; line-height: 1.35; }
+  .tile .spark { height: 26px; color: var(--accent); padding-top: 4px; }
+  .tile .why { color: var(--faint); font-size: 11.5px; line-height: 1.4; border-top: 1px solid var(--line); padding-top: 7px; }
+  .tile.idle .tv { color: var(--faint); font-weight: 500; }
+  .tile.idle .spark { color: var(--faint); }
+  /* frames: what a FrogLight window says it draws (FROGLIGHT_STATS) */
+  .fbar { position: relative; height: 10px; border-radius: 3px; background: var(--track); }
+  .fbar .fstack { display: flex; height: 100%; border-radius: 3px; overflow: hidden; min-width: 2px; }
+  .fbar .fstack div { height: 100%; }
+  .fbar .fstack div + div { border-left: 1px solid var(--panel); }
+  .fbar .budget { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 1.5px dashed var(--up); opacity: 0.8; }
+  .miss { display: inline-block; font: 600 10.5px var(--mono); padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+  .miss.hard { background: var(--up); color: var(--panel); }
+  .miss.soft { color: var(--up); border: 1px solid var(--up); }
+  .miss.quiet { color: var(--faint); border: 1px solid var(--line); font-weight: 500; }
+  .stale { color: var(--warn); background: var(--warn-bg); border-radius: 5px; padding: 1px 7px; font-size: 12px; }
+  .brief { display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; }
+  .brief + .brief { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-2); }
+  .brief .who { font-weight: 600; }
+  .brief .spark { width: 140px; height: 18px; color: var(--accent); }
+  .frames-stages { margin: 12px 0 2px; }
+  .ftitle { display: flex; align-items: baseline; gap: 8px; font-weight: 600; padding: 16px 0 6px; }
+  .ftitle .sub { font-weight: 400; color: var(--muted); }
+  .frames-stages .head { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  td.frames-bar { width: 32%; min-width: 160px; }
+  .notyours { margin: 0 0 10px; padding: 7px 11px; border-radius: 7px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; }
+
+  /* the trees running */
+  .list .item { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
+  .list .item:hover { background: var(--panel-2); }
+  .list .item.sel { background: var(--sel); }
+  .list .n { width: 20px; flex: none; font: 11px var(--mono); color: var(--faint); text-align: center; }
+  .list .kind { width: 236px; flex: none; display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .badge { flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; color: #fff; white-space: nowrap; }
+  .tag { flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .tag.native { border-color: var(--k-froglight); color: var(--k-froglight); }
+  .tag.bridge { border-color: var(--g-js); color: var(--g-js); }
+  .tag.exp { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); text-transform: uppercase; letter-spacing: 0.04em; font-size: 9.5px; }
+  .list .name { font-weight: 600; min-width: 150px; }
+  .list .go { flex: none; width: 124px; display: flex; justify-content: flex-end; }
+  .tool.mini { height: 22px; padding: 1px 7px; font-size: 12px; gap: 5px; }
+  .list .label { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list .num { width: 96px; flex: none; }
+  .list .procs { width: 110px; flex: none; text-align: right; color: var(--muted); }
+  .list .procs .num { width: auto; font-weight: 600; color: var(--text); margin-right: 3px; }
+  .list .cpu { width: 64px; flex: none; color: var(--muted); }
+  .pidrow { display: flex; gap: 8px; align-items: center; padding: 12px 14px; }
+  .pidrow input {
+    font: 13px var(--mono);
+    width: 140px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--text);
+    outline: none;
+  }
+  .pidrow input:focus { border-color: var(--accent); }
+  .hint { color: var(--faint); font-size: 12px; padding: 0 14px 12px; }
+
+  /* processes picked by hand */
+  .pickbar { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .pickbar input {
+    font-size: 13px;
+    width: 320px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--text);
+    outline: none;
+  }
+  .pickbar input:focus { border-color: var(--accent); }
+  .pickbar .count { color: var(--muted); }
+  .pickbar .count b { color: var(--text); font-weight: 600; }
+  .plist .ghead { display: flex; align-items: center; padding: 12px 14px 5px; font-size: 11.5px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line-2); }
+  .plist .ghead .sw { border-radius: 50%; }
+  .plist .ghead i { font-style: normal; font-weight: 400; color: var(--faint); margin-left: 8px; }
+  .plist .prow { display: flex; align-items: center; gap: 12px; padding: 5px 14px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
+  .plist .prow:hover { background: var(--panel-2); }
+  .plist .prow.sel { background: var(--sel); }
+  .box { flex: none; width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid var(--faint); display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: transparent; }
+  .plist .prow.on .box { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .plist .pid { width: 62px; flex: none; color: var(--muted); }
+  .plist .prog { flex: 0 1 380px; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plist .role { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plist .rss { width: 84px; flex: none; }
+  .plist .rbar { width: 110px; flex: none; }
+  .more { padding: 10px 14px; color: var(--faint); font-size: 12px; }
+
+  /* the experimental unbound option */
+  .caution { display: flex; gap: 12px; padding: 14px; background: var(--warn-bg); border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+  .caution .sign { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--warn); color: var(--warn-bg); font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .caution h2 { margin: 0 0 4px; font-size: 14px; color: var(--warn); }
+  .caution p { margin: 0; max-width: 760px; }
+  .plan { padding: 6px 14px 4px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
+  .plan h3 { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 10px 0 6px; }
+  .plan ul { margin: 0; padding-left: 18px; }
+  .plan li { margin: 0 0 6px; }
+  .actions { display: flex; gap: 8px; align-items: center; padding: 10px 14px 14px; }
+  .tool.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tool.primary kbd { background: transparent; color: #fff; border-color: rgba(255, 255, 255, 0.5); }
+  .problem { color: var(--up); }
+  .run .head { display: flex; align-items: center; gap: 10px; padding: 10px 14px 0; }
+  .run .head b { font-size: 14px; }
+  .run .note { padding: 4px 14px 0; color: var(--muted); }
+  .log { margin: 8px 14px 12px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font: 11.5px/1.45 var(--mono); color: var(--muted); white-space: pre-wrap; word-break: break-all; max-height: 190px; overflow: auto; }
+  .pill.ended { background: var(--line-2); color: var(--text); }
+  .pill.failed { background: var(--up); color: #fff; }
+
+  /* the keys */
+  footer { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 7px 18px; }
+  .keys { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 12px; }
+  .keys span { white-space: nowrap; }
+  .keys kbd { margin-right: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <div class="brand"><img class="mark" src="icons/scalpel-64.png" alt="">Scalpel</div>
+    <div class="crumbs" id="crumbs"></div>
+    <div class="status" id="status"></div>
+    <div class="seg theme" id="theme" title="The window's theme (d)"><button data-theme="auto"><span class="disc"></span><span>Auto</span></button><button data-theme="light"><span class="disc"></span><span>Light</span></button><button data-theme="dark"><span class="disc"></span><span>Dark</span></button></div>
+    <div class="lang"><button class="langbtn" id="langbtn" aria-haspopup="menu" aria-expanded="false" title="The interface's language (L)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class="code" id="langcode">EN</span><span class="caret">▼</span></button><div class="langmenu" id="langmenu" role="menu" hidden></div></div>
+  </div>
+  <div class="tools" id="tools"></div>
+</header>
+<div id="message"></div>
+<main id="main"></main>
+<footer><div class="keys" id="keys"></div></footer>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const send = (input) => window.scalpel.input(input);
+let current = null;
+let testing = false;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// (The page's words, in the model's language: tr() is scalpel-i18n.cjs's, over the dictionary the window sends when
+// the language changes. The English is the key; a {name} is filled from `vars`, as given: escaped by the caller.)
+let lang = { lang: 'en', langs: ['en'], names: { en: 'English' }, dict: {} };
+const fillIn = (text, vars) => (vars ? String(text).replace(/\{(\w+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : m)) : String(text));
+const tr = (text, vars) => fillIn(Object.prototype.hasOwnProperty.call(lang.dict, text) ? lang.dict[text] : text, vars);
+const trn = (n, one, many, vars = {}) => tr(n === 1 ? one : many, { n, ...vars });
+// (Between a label and what it says: French puts an unbreakable space before its colon.)
+const colon = () => (lang.lang === 'fr' ? '\u00a0: ' : ': ');
+const mb = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
+const mb1 = (v) => v.toFixed(1);
+const pct = (share) => `${(share * 100).toFixed(1)}%`;
+// (A difference as a percentage, or as a ratio once it is past ten times: +158323% says less than ×1600.)
+const ratio = (r) => (r.pct === null ? '' : r.pct >= 900 ? `×${Math.round(r.b / r.a)}` : `${r.pct >= 0 ? '+' : '−'}${Math.abs(r.pct).toFixed(0)}%`);
+const color = (group) => (group ? `var(--g-${group})` : 'var(--accent)');
+const kindColor = (kind) => `var(--k-${kind === 'unbound-electron' ? 'unbound' : kind})`;
+function delta(v, isNew) {
+  if (isNew) return `<span class="delta up">${tr('new')}</span>`;
+  if (v === null || v === undefined) return '';
+  if (Math.abs(v) < 0.05) return '<span class="faint">·</span>';
+  return `<span class="delta ${v > 0 ? 'up' : 'down'}">${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}</span>`;
+}
+
+// (A non-memory measure's difference: its text, red when it grew, green when it shrank.)
+function deltaOf(r) {
+  if (r.deltaText === null || r.deltaText === undefined) return '';
+  if (r.isNew) return `<span class="delta up">${tr('new')}</span>`;
+  if (r.deltaText === '·') return '<span class="faint">·</span>';
+  return `<span class="delta ${r.delta > 0 ? 'up' : 'down'}">${esc(r.deltaText)}</span>`;
+}
+// (A small graph of the last samples: a bar each, oldest first; one not measured is a gap. None yet: an empty one, so
+// that what is beside it does not move when the second sample comes.)
+// Each graph has a fixed number of slots, filled from the right as samples come.
+function spark(sp, style = '', slots = 24) {
+  const heights = sp ? sp.heights.slice(-slots) : [];
+  const empty = '<i class="e"></i>'.repeat(slots - heights.length);
+  const bars = heights.map((h) => (h === null ? '<i class="n"></i>' : `<i style="height:${Math.max(6, h * 100).toFixed(1)}%"></i>`)).join('');
+  return `<span class="spark"${style ? ` style="${style}"` : ''}${sp ? ` title="${esc(tr('drawn from {low} to {high}; now {last}', sp))}"` : ''}>${empty}${bars}</span>`;
+}
+const HISTORY = 60;
+
+// (The tree's total over its last samples, beside its summary.)
+function trendCol(trend, label) {
+  if (!trend) return '';
+  if (!trend.spark) return `<div class="trendcol"><div class="head">${tr('How it went')}</div><div class="wait">${esc(trend.hint)}</div></div>`;
+  return `<div class="trendcol"><div class="head"><span>${esc(label || tr('How it went'))}</span><b>${esc(trend.spark.last)}</b></div>${spark(trend.spark, '', HISTORY)}<div class="axis"><span>${esc(trend.span)}</span><span>${esc(trend.spark.low)} – ${esc(trend.spark.high)}</span><span>${tr('now')}</span></div></div>`;
+}
+
+// (How full a line is: its segments, and what the whole is; the share said only where the value does not already say
+// it: 32.9% of one core is the value.)
+const SEGMENT = { performance: 'var(--accent)', efficiency: 'var(--g-graphics)', running: 'var(--accent)', all: 'var(--accent)' };
+function gauge(g, value) {
+  if (!g) return '';
+  const share = g.segments.reduce((sum, x) => sum + x.share, 0);
+  const segments = g.segments.map((x) => `<div style="width:${(Math.min(1, Math.max(0, x.share)) * 100).toFixed(2)}%;background:${SEGMENT[x.part] || 'var(--accent)'}" title="${esc(tr(x.part))}"></div>`).join('');
+  const said = pct(share) === value ? '' : `<b>${pct(share)}</b>`;
+  return `<span class="gauge-wrap"><span class="gauge">${segments}</span><span class="gauge-of">${said}${esc(g.whole)}</span></span>`;
+}
+
+// (The colours of a measure's parts, the tree's first level, in turn.)
+const PARTS = ['native', 'js', 'dom', 'graphics', 'files', 'stacks', 'tables', 'code', 'other'];
+
+// ---- the bar on top ----
+function drawHeader(v) {
+  // (The window's title — the system's window lists, Mission Control — follows the screen: its last crumb.)
+  const title = `Scalpel — ${v.crumbs[v.crumbs.length - 1] || tr('running trees')}`;
+  if (document.title !== title) document.title = title;
+  $('crumbs').innerHTML = v.crumbs
+    .map((c, i) => `${i ? '<span class="sep">›</span>' : ''}<span class="crumb${i === v.crumbs.length - 1 ? ' last' : ''}" data-depth="${i}">${esc(c)}</span>`)
+    .join('');
+  const st = v.status;
+  const pills = [];
+  if (st.busy) pills.push(`<span class="pill live busy"><span class="dot"></span>${tr('sampling')}</span>`);
+  else if (st.at && v.screen !== 'trees') pills.push(`<span class="pill">${esc(tr('sampled {at}', { at: st.at }))}</span>`);
+  if (st.gone) pills.push(`<span class="pill gone">${tr('gone')}</span>`);
+  if (st.auto && v.screen !== 'trees') pills.push(`<span class="pill live"><span class="dot"></span>${esc(tr('every {n} s', { n: st.every }))}</span>`);
+  if (st.mark && v.screen !== 'trees') pills.push(`<span class="pill mark">${esc(tr('mark {at}', { at: st.mark }))}</span>`);
+  $('status').innerHTML = pills.join('');
+  $('message').innerHTML = v.message ? `<div class="message">${esc(v.message)}</div>` : '';
+  // (The toolbar's buttons show their own keys: the footer keeps the others, moving through the screen.)
+  const onToolbar = new Set([...document.querySelectorAll('#tools [data-key]')].map((b) => b.dataset.key));
+  // (L, the language, is the picker's, on top.)
+  const keys = v.keys.filter(([k]) => k !== 'L' && !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one === '⏎' ? 'enter' : one)));
+  $('keys').innerHTML = [...keys, ['d', tr('theme')]].map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
+}
+
+const tool = (key, label, { on = false, disabled = false } = {}) => `<button class="tool${on ? ' on' : ''}" data-key="${esc(key)}"${disabled ? ' disabled' : ''}>${label}<kbd>${esc(key)}</kbd></button>`;
+
+function drawTools(v) {
+  const t = [];
+  const unboundTool = (on) => `<button class="tool" data-key="x"${on ? '' : ' disabled'}>${tr('Run on unbound-electron')}<span class="tag exp">${tr('experimental')}</span><kbd>x</kbd></button>`;
+  if (v.screen === 'trees') {
+    t.push(tool('r', tr('List again')));
+    t.push(tool('s', v.trees.forCompare === null ? tr('Pick processes') : tr('Pick processes to compare')));
+    const sel = v.trees.items.find((it) => it.selected);
+    if (v.trees.forCompare === null) t.push(unboundTool(sel && sel.unbound));
+  } else if (v.screen === 'pick') {
+    const p = v.pick;
+    const n = p.picked.count;
+    const what = n ? (p.forCompare !== null ? tr('Compare with the {n} picked', { n }) : tr('Open the {n} picked', { n })) : p.forCompare !== null ? tr('Compare with this one') : tr('Open this one');
+    t.push(`<button class="tool primary" data-key="enter"${n || p.rows.length ? '' : ' disabled'}>${what}<kbd>⏎</kbd></button>`);
+    const all = p.rows.length > 0 && p.rows.every((r) => r.ticked);
+    t.push(tool('a', all ? tr('Untick all shown') : tr('Tick all shown'), { disabled: !p.rows.length }));
+    t.push(tool('r', tr('List again')));
+  } else if (v.screen === 'unbound') {
+    t.push(`<span class="muted">${tr('Starting an Electron app again on unbound-electron, beside itself')}</span>`);
+  } else {
+    const st = v.status;
+    t.push(tool('r', v.screen === 'compare' ? tr('Sample both') : tr('Sample')));
+    if (v.screen === 'compare' && v.compare.unbound) t.push(tool('a', tr('Auto'), { on: st.auto }));
+    if (v.screen !== 'compare') {
+      t.push(tool('a', tr('Auto'), { on: st.auto, disabled: st.gone }));
+      t.push(`<div class="stepper"><button data-key="-">−</button><span>${st.every} s</span><button data-key="+">+</button></div>`);
+      t.push(tool('m', st.mark ? tr('Mark again') : tr('Mark')));
+      if (st.mark) t.push(tool('u', tr('Unmark')));
+    }
+    if (v.screen === 'tree' && v.tree && !v.tree.loading) {
+      const sel = v.tree.rows.find((r) => r.selected);
+      t.push(tool('i', tr('Process'), { disabled: !(sel && (sel.pid || sel.kind === 'role')) }));
+      t.push(tool('h', tr('V8 heaps'), { disabled: !v.tree.heaps }));
+      if (v.tree.framesOffered) t.push(tool('f', tr('Frames')));
+      t.push(tool('c', tr('Compare')));
+      if (v.tree.kind === 'electron') t.push(unboundTool(!st.gone));
+    }
+    t.push(tool('s', tr('Save JSON')));
+    if (v.screen === 'tree' && v.tree && !v.tree.loading) {
+      t.push('<span class="gap"></span>');
+      t.push(`<div class="seg"><button data-key="${v.tree.pivot === 'role' ? '' : 'g'}" class="${v.tree.pivot === 'role' ? 'on' : ''}">${tr('By role')}</button><button data-key="${v.tree.pivot === 'group' ? '' : 'g'}" class="${v.tree.pivot === 'group' ? 'on' : ''}">${v.tree.measure === 'memory' ? tr('By group') : tr('By part')}</button></div>`);
+      if (v.tree.measure === 'memory') t.push(tool('t', tr('Tables'), { on: v.tree.tables }));
+    }
+  }
+  $('tools').innerHTML = t.join('');
+}
+
+// ---- the screens ----
+function drawTrees(t) {
+  const items = t.items
+    .map(
+      (it) => `<div class="item${it.selected ? ' sel' : ''}" data-pick="${it.index}">
+        <span class="n">${it.n <= 9 ? it.n : ''}</span>
+        <span class="kind"><span class="badge" style="background:${kindColor(it.kind === 'froglight' && !it.native ? 'unbound-electron' : it.kind)}">${esc(it.kindLabel)}</span>${tags(it.tags)}</span>
+        <span class="name">${esc(it.name)}</span>
+        <span class="label">${esc(it.label)}</span>
+        <span class="procs">${trn(it.processes, '{n} process', '{n} processes', { n: `<b class="num">${it.processes}</b>` })}</span>
+        ${t.cpu ? `<span class="num cpu">${it.cpu === null ? '–' : `${it.cpu.toFixed(1)}%`}</span>` : ''}
+        <span class="num">${mb(it.rss)} MB</span>
+        <span class="go">${it.unbound ? `<button class="tool mini" data-unbound="${it.index}" title="${esc(tr('Start it again on unbound-electron, beside itself (experimental)'))}">${tr('Unbound')}<span class="tag exp">${tr('exp')}</span></button>` : ''}</span>
+      </div>`,
+    )
+    .join('');
+  const none = t.listed ? tr('Nothing running worth dissecting: no unbound-electron, VS Code, FrogLight or Electron app. Type a pid below.') : tr('Listing the processes…');
+  return `<div class="card">
+    <div class="title">${t.forCompare !== null ? tr('Compare {name} with…', { name: esc(t.forCompare) }) : tr('Running trees')}<span class="sub">${tr('RSS, a quick guide: the footprint is read when a tree is opened')}${t.cpu ? ` · ${tr("CPU: ps's recent average, 100% is one core")}` : ''}</span></div>
+    <div class="body" style="padding:8px 0 0"><div class="list">${items || `<div class="empty">${none}</div>`}</div>
+    <div class="pidrow${t.promptSelected ? ' sel' : ''}"><span class="muted">${tr('Or a pid:')}</span><input id="pid" inputmode="numeric" placeholder="12345" value="${esc(t.typing || '')}"><button class="tool" id="pidgo">${tr('Open')}</button></div></div>
+  </div>`;
+}
+
+// (Every process, from any tree or app, ticked by a click or by space: each tree's under its name, the others last.)
+function drawPick(p) {
+  const title = p.forCompare !== null ? tr('Processes to compare {name} with', { name: esc(p.forCompare) }) : tr('Pick processes');
+  const count = p.picked.count
+    ? `<span class="count">${tr('{n} picked · {mb} MB RSS', { n: `<b>${p.picked.count}</b>`, mb: `<b>${mb1(p.picked.rss)}</b>` })}</span>`
+    : `<span class="count">${tr('none picked yet: a click or space ticks a process')}</span>`;
+  const max = Math.max(...p.rows.map((r) => r.rss), 0.001);
+  let tree;
+  const rows = p.rows
+    .map((r) => {
+      const head = r.tree !== tree ? `<div class="ghead"><span class="sw" style="background:${r.kind ? kindColor(r.kind) : 'var(--faint)'}"></span>${r.tree ? esc(r.tree) : tr('Other processes')}<i>${r.tree ? tr('its processes, main first') : tr('in no tree scalpel knows')}</i></div>` : '';
+      tree = r.tree;
+      return `${head}<div class="prow${r.selected ? ' sel' : ''}${r.ticked ? ' on' : ''}" data-tick="${r.pid}">
+        <span class="box">✓</span>
+        <span class="num pid">${r.pid}</span>
+        <span class="prog">${esc(r.program)}</span>
+        <span class="role">${esc(r.role)}</span>
+        <span class="num rss">${mb1(r.rss)} MB</span>
+        <span class="rbar"><div class="track"><div class="fill" style="width:${((r.rss / max) * 100).toFixed(2)}%;background:${r.kind ? kindColor(r.kind) : 'var(--faint)'}"></div></div></span>
+      </div>`;
+    })
+    .join('');
+  const empty = !p.listed ? tr('Listing every process…') : p.filter ? tr('Nothing matches “{filter}”: Esc clears the filter.', { filter: esc(p.filter) }) : tr('No process to pick.');
+  return `<div class="card">
+    <div class="title">${title}<span class="sub">${tr('from any tree or app · RSS, a quick guide: their footprint is read once they are opened')}</span></div>
+    <div class="body" style="padding:0">
+      <div class="pickbar"><input id="filter" autocomplete="off" spellcheck="false" placeholder="${esc(tr('Filter by name, role, tree or pid'))}  ( / )" value="${esc(p.filter)}"><span class="muted">${p.listed ? tr('{n} of {total}', { n: p.matching, total: p.total }) : ''}</span><span class="gap" style="flex:1"></span>${count}</div>
+      <div class="plist">${rows || `<div class="empty">${empty}</div>`}</div>
+      ${p.more > 0 ? `<div class="more">${tr('… and {n} more: the filter narrows them', { n: p.more })}</div>` : ''}
+    </div>
+  </div>`;
+}
+
+// (A FrogLight tree's tags: native, and whether its windows run on the JS bridge.)
+const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : /bridge/.test(t) ? 'bridge' : ''}">${esc(tr(t))}</span>`).join('');
+
+function summaryCard(title, totalMB, what, groups, trend = null, trendLabel = '') {
+  const stack = groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('');
+  const legend = [...groups]
+    .sort((a, b) => b.mb - a.mb)
+    .map((g) => `<span><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)}<b>${mb1(g.mb)}</b><i>${pct(g.share)}</i></span>`)
+    .join('');
+  return `<div class="card"><div class="summary">
+    <div class="total"><div class="big">${mb1(totalMB)}<small>MB</small></div><div class="what">${what}</div></div>
+    <div class="stack-wrap"><div class="stack">${stack}</div><div class="legend">${legend}</div></div>
+    ${trendCol(trend, trendLabel)}
+  </div></div>`;
+}
+
+function roleTableCard(table) {
+  const head = `<tr><th class="l">${tr('role')}</th><th>×</th><th>${tr('total')}</th>${table.groups.map((g) => `<th><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)}</th>`).join('')}</tr>`;
+  const cell = (v) => `<td class="num${v < 0.5 ? ' faint' : ''}">${v < 0.5 ? '·' : mb(v)}</td>`;
+  const line = (r, cls = '') => `<tr class="${cls}"><td class="l">${esc(r.role)}</td><td class="num muted">${r.count}</td><td class="num"><b>${mb(r.total)}</b></td>${r.values.map(cell).join('')}</tr>`;
+  return `<div class="card"><div class="title">${tr('By role and group')}<span class="sub">MB</span></div><div class="body"><table>${head}${table.rows.map((r) => line(r)).join('')}${line(table.all, 'all')}</table></div></div>`;
+}
+
+function sinceCard(since) {
+  const chips = since.groups
+    .filter((g) => Math.abs(g.delta) >= 0.05)
+    .map((g) => `<span><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)} <b>${delta(g.delta)}</b></span>`)
+    .join('');
+  return `<div class="card"><div class="title">${tr('Since the mark')}<span class="sub">${esc(since.at)}</span></div><div class="body"><div class="legend" style="margin-top:0">
+    <span><b style="margin-left:0">${tr('total')} ${delta(since.total)}</b> MB</span>${chips || `<span class="muted">${tr('no group moved by 0.05 MB or more')}</span>`}</div></div></div>`;
+}
+
+// (The measures as tabs, each with the tree's total: a click sizes the tree by it.)
+const measuresBar = (t) =>
+  `<div class="measures">${t.measures
+    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}" data-measure="${esc(m.key)}" title="${esc(m.measured ? tr('Size the tree by {measure}', { measure: lang.lang === 'de' ? m.label : m.label.toLowerCase() }) : tr('Not measured in this sample: macOS only, and only for your own processes'))}"><span class="ml">${esc(m.label)}</span><span class="mv">${esc(m.text)}</span>${spark(m.spark)}</button>`)
+    .join('')}</div>${t.about ? `<div class="about"><b>${esc(t.measures.find((m) => m.selected).label)}</b>${colon()}${esc(t.about)}</div>` : ''}`;
+
+// (A measure other than memory: its total, the machine, the first level as a stacked bar.)
+function measureCard(t, what) {
+  const top = t.rows.filter((r) => r.depth === 1);
+  const colorOf = (i) => `var(--g-${PARTS[i % PARTS.length]})`;
+  const stack = top.map((r, i) => `<div style="width:${(r.share * 100).toFixed(3)}%;background:${colorOf(i)}" title="${esc(r.label)}"></div>`).join('');
+  const legend = top.map((r, i) => `<span><span class="sw" style="background:${colorOf(i)}"></span>${esc(r.label)}<b>${esc(r.text)}</b><i>${pct(r.share)}</i></span>`).join('');
+  const unmeasured = t.measured ? '' : `<div class="machine">${tr('Not measured in this sample: macOS gives it only for your own processes, and only on macOS.')}</div>`;
+  return `<div class="card"><div class="summary">
+    <div class="total"><div class="big">${esc(t.totalText)}${t.unit === 'MB' ? '<small>MB</small>' : ''}</div><div class="what">${what}</div></div>
+    <div class="stack-wrap"><div class="stack">${stack}</div><div class="legend">${legend}</div>${t.machine ? `<div class="machine">${esc(t.machine)}</div>` : ''}${unmeasured}</div>
+    ${trendCol(t.trend)}
+  </div></div>`;
+}
+
+function drawTree(t) {
+  if (t.loading) return `<div class="card"><div class="empty">${tr('Sampling {name}: one footprint call per process…', { name: esc(t.name) })}</div></div>`;
+  const parts = [];
+  const memory = t.measure === 'memory';
+  const kind = t.tags && t.tags.length ? `<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap"><span class="badge" style="background:${kindColor(t.kind === 'froglight' && !t.tags.includes('native') ? 'unbound-electron' : t.kind)}">${esc(t.kindLabel)}</span>${tags(t.tags)}</div>` : '';
+  const procs = trn(t.processes, '{n} process', '{n} processes');
+  const what = `${memory ? tr('footprint of {procs}', { procs }) : procs}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
+  parts.push(measuresBar(t));
+  if (memory) {
+    parts.push(summaryCard(t.name, t.total, what, t.groups, t.trend));
+    if (t.since) parts.push(sinceCard(t.since));
+    if (t.tables) parts.push(roleTableCard(t.table));
+  } else {
+    parts.push(measureCard(t, what));
+  }
+  parts.push(framesCard(t));
+  const marked = t.rows.some((r) => r.deltaText !== null && r.deltaText !== undefined);
+  const trends = t.rows.some((r) => r.spark);
+  const PALETTE = new Map(t.rows.filter((r) => r.depth === 1).map((r, i) => [r.id, `var(--g-${PARTS[i % PARTS.length]})`]));
+  // (Memory's bars wear their group's colour; another measure's, the colour of the first-level row they are under.)
+  const barColor = (r) => (memory ? color(r.group) : PALETTE.get(r.id) || PALETTE.get(r.id.split('/')[0]) || 'var(--accent)');
+  const rows = t.rows
+    .map((r) => {
+      const twisty = r.leaf ? '' : r.open ? '▾' : '▸';
+      return `<div class="row k-${r.kind}${r.selected ? ' sel' : ''}" data-id="${esc(r.id)}" data-pid="${r.pid || ''}">
+        <span class="what" style="padding-left:${r.depth * 18}px"><span class="twisty">${twisty}</span>${r.shortcut && r.shortcut <= 9 ? `<span class="key">${r.shortcut}</span>` : ''}<span class="label">${esc(r.label)}</span>${r.note ? `<span class="note">${esc(r.note)}</span>` : ''}</span>
+        <span class="num ${memory ? 'col-mb' : 'col-val'}">${memory ? mb1(r.mb) : esc(r.text)}</span>
+        <span class="num col-share">${pct(r.share)}</span>
+        <span class="col-bar"><div class="track"><div class="fill" style="width:${(r.share * 100).toFixed(2)}%;background:${barColor(r)}"></div></div></span>
+        ${trends ? `<span class="col-trend">${r.spark ? spark(r.spark, `color:${barColor(r)}`) : ''}</span>` : ''}
+        ${marked ? `<span class="num ${memory ? 'col-delta' : 'col-val'}">${memory ? delta(r.delta, r.isNew) : deltaOf(r)}</span>` : ''}
+      </div>`;
+    })
+    .join('');
+  const heading = tr(memory ? (t.pivot === 'role' ? 'By role, process, group and category' : 'By group, category and process') : t.pivot === 'role' ? 'By role, process and part' : 'By part and process');
+  parts.push(`<div class="card" id="spark">
+    <div class="tree-head"><span style="flex:1">${heading}</span><span class="num ${memory ? 'col-mb' : 'col-val'}">${esc(memory ? 'MB' : t.unit)}</span><span class="num col-share">${tr('share')}</span><span class="col-bar"></span>${trends ? `<span class="col-trend" style="text-align:right">${tr('how it went')}</span>` : ''}${marked ? `<span class="num ${memory ? 'col-delta' : 'col-val'}">Δ ${tr('mark')}</span>` : ''}</div>
+    ${rows}
+  </div>`);
+  if (t.gone) parts.push(`<div class="card"><div class="empty">${tr('This tree is gone: its last sample is shown.')}</div></div>`);
+  if (t.picked && t.picked.read < t.picked.asked) parts.push(`<div class="card"><div class="empty">${tr('{read} of the {asked} processes picked were read: the others are gone, or footprint may not read them (only your own processes).', t.picked)}</div></div>`);
+  return parts.join('');
+}
+
+function heapsTable(isolates, sel = -1) {
+  let n = 0;
+  const body = isolates
+    .map((iso) => {
+      const head = `<tr class="${n++ === sel ? 'sel' : ''}"><td class="l"><b>${esc(iso.name)}</b> <span class="muted">${esc(iso.who)}</span></td><td class="num"><b>${mb1(iso.physical)}</b></td><td class="num muted">${mb1(iso.used)}</td><td style="width:190px"></td></tr>`;
+      const spaces = iso.spaces
+        .map((sp) => `<tr class="${n++ === sel ? 'sel' : ''}"><td class="l" style="padding-left:26px">${esc(sp.name)}</td><td class="num">${mb1(sp.physical)}</td><td class="num muted">${mb1(sp.used)}</td><td><div class="track"><div class="fill" style="width:${iso.physical ? ((sp.physical / iso.physical) * 100).toFixed(2) : 0}%;background:var(--g-js)"></div></div></td></tr>`)
+        .join('');
+      return head + spaces;
+    })
+    .join('');
+  return `<table><tr><th class="l">${tr('isolate, space')}</th><th>${tr('in memory MB')}</th><th>${tr('live MB')}</th><th></th></tr>${body}</table>`;
+}
+
+// (Asking what each line and column means, and hiding it again: ?.)
+const explainButton = (on) => `<button class="tool mini explain${on ? ' on' : ''}" data-key="?">${on ? tr('Hide what they mean') : tr('What they mean')}<kbd>?</kbd></button>`;
+
+// (A measure as a tile: its value, how full it is, its details, how it went; what it is on asking, on hover always.)
+function tile(h, explain) {
+  return `<div class="tile${h.idle ? ' idle' : ''}" title="${esc(h.about)}">
+    <div class="tl">${esc(h.label)}</div>
+    <div class="tv">${esc(h.value)}</div>
+    ${gauge(h.gauge, h.value)}
+    <div class="tds">${h.details.map((d) => `<div class="td">${esc(d)}</div>`).join('')}</div>
+    ${spark(h.spark, '', 36)}
+    ${explain && h.about ? `<div class="why">${esc(h.about)}</div>` : ''}
+  </div>`;
+}
+
+function drawProcess(p) {
+  if (p.gone) return `<div class="card"><div class="empty">${tr('pid {pid} is not in the last sample any more', { pid: p.pid })}.</div></div>`;
+  const parts = [summaryCard('', p.footprint, `${tr('footprint')} · ${esc(p.role)} · pid ${p.pid} · ${esc(p.label)}`, p.groups, p.trend && { ...p.trend, hint: tr('its graph starts at the second sample') }, tr('Its footprint'))];
+  const rows = p.rows
+    .map(
+      (r) => `<tr class="${r.selected ? 'sel' : ''}">
+      <td class="l">${esc(r.name)}${r.name !== r.category ? ` <span class="faint">${esc(r.category)}</span>` : ''}</td>
+      <td class="l"><span class="sw" style="background:${color(r.group)}"></span>${esc(r.groupLabel)}</td>
+      <td class="num"><b>${mb1(r.dirty)}</b></td>
+      <td style="width:150px"><div class="track"><div class="fill" style="width:${(r.share * 100).toFixed(2)}%;background:${color(r.group)}"></div></div></td>
+      <td class="num muted">${mb1(r.clean)}</td><td class="num muted">${mb1(r.reclaimable)}</td><td class="num muted">${r.regions}</td>
+      ${p.marked ? `<td class="num">${delta(r.delta)}</td>` : ''}</tr>`,
+    )
+    .join('');
+  const columns = p.explain ? (p.columns || []).map((c) => `<dt>${esc(c.name || c.key)}</dt><dd>${esc(c.about)}</dd>`).join('') : '';
+  const about = Object.fromEntries((p.columns || []).map((c) => [c.key, c.about]));
+  const th = (key, text) => `<th title="${esc(about[key] || '')}">${text}</th>`;
+  parts.push(`<div class="card"><div class="title">${trn(p.rows.length, 'Its {n} category', 'Its {n} categories')}<span class="sub">${tr('the kinds of memory macOS tags, biggest first · MB, but regions')}</span>${explainButton(p.explain)}</div><div class="body">${columns ? `<dl class="columns">${columns}</dl>` : ''}<table>
+    <tr><th class="l">${tr('category')}</th><th class="l">${tr('group')}</th>${th('dirty', tr('dirty MB'))}<th class="l">${tr('share of its footprint')}</th>${th('clean', tr('clean MB'))}${th('reclaimable', tr('reclaimable MB'))}${th('regions', tr('regions'))}${p.marked ? `<th>Δ ${tr('mark')} MB</th>` : ''}</tr>${rows}</table></div></div>`);
+  if (p.hardware && p.hardware.length) {
+    const note = p.hardware.find((h) => h.key === 'note');
+    const tiles = p.hardware.filter((h) => h.key !== 'note').map((h) => tile(h, p.explain)).join('');
+    parts.splice(1, 0, `<div class="card"><div class="title">${tr('Beyond memory')}<span class="sub">${tr('what it takes of the machine, between two reads a second apart')}</span>${explainButton(p.explain)}</div><div class="body">${note ? `<div class="notyours">${esc(note.text)}</div>` : ''}<div class="tiles">${tiles}</div></div></div>`);
+  }
+  if (p.heaps.length) parts.push(`<div class="card"><div class="title">${tr('Its V8 heaps')}<span class="sub">UNBOUND_ELECTRON_HEAP_STATS</span></div><div class="body">${heapsTable(p.heaps)}</div></div>`);
+  return parts.join('');
+}
+
+function drawHeaps(h) {
+  if (h.hint) return `<div class="card"><div class="empty">${esc(h.hint)}</div></div>`;
+  return `<div class="card"><div class="title">${tr("The V8 heaps of unbound-electron's isolates")}<span class="sub">${tr('space by space, in memory and live')}</span></div><div class="body">${heapsTable(h.isolates, h.sel)}</div></div>`;
+}
+
+// ---- a FrogLight window's frames ----
+const STAGE_COLOR = { input: 'var(--g-files)', steps: 'var(--g-tables)', scripts: 'var(--g-js)', view: 'var(--g-dom)', draw: 'var(--g-graphics)', present: 'var(--g-native)' };
+const msText = (v) => (typeof v !== 'number' || !Number.isFinite(v) ? '–' : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+const agoText = (s) => (typeof s !== 'number' ? '–' : s < 60 ? `${s.toFixed(s < 10 ? 1 : 0)} s` : `${Math.floor(s / 60)} min${Math.round(s % 60) ? ` ${Math.round(s % 60)} s` : ''}`);
+const missBadge = (f) => (!f.drawn ? `<span class="miss quiet">${tr('not drawn')}</span>` : f.missed === 30 ? `<span class="miss hard">${tr('30 Hz missed')}</span>` : f.missed === 60 ? `<span class="miss soft">${tr('60 Hz missed')}</span>` : '');
+const BUDGET = 1000 / 60;
+
+// (A frame's stages as one bar, as long as its work against the table's longest; the dashed line is 16.7 ms.)
+function frameBar(f, scale) {
+  const segments = f.stages.filter((st) => st.ms > 0).map((st) => `<div style="width:${(st.share * 100).toFixed(2)}%;background:${STAGE_COLOR[st.key]}" title="${esc(`${st.key} ${msText(st.ms)} ms`)}"></div>`).join('');
+  const budget = BUDGET <= scale ? `<i class="budget" style="left:${((BUDGET / scale) * 100).toFixed(2)}%" title="${esc(tr('16.7 ms: a 60 Hz frame'))}"></i>` : '';
+  return `<div class="fbar"><div class="fstack" style="width:${Math.min(100, (f.work / scale) * 100).toFixed(2)}%">${segments}</div>${budget}</div>`;
+}
+
+function framesTable(title, sub, rows, start, sel) {
+  if (!rows.length) return '';
+  const scale = Math.max(BUDGET * 1.25, ...rows.map((r) => r.work));
+  const body = rows
+    .map((r, k) => {
+      const ms = Object.fromEntries(r.stages.map((st) => [st.key, st.ms]));
+      return `<tr class="${start + k === sel ? 'sel' : ''}"><td class="num muted">${r.frame ?? '–'}</td><td class="num muted">${r.at === null ? '–' : r.at.toFixed(2)}</td><td class="num"><b>${msText(r.work)}</b></td><td class="frames-bar">${frameBar(r, scale)}</td>${['scripts', 'view', 'draw', 'present', 'input', 'steps'].map((key) => `<td class="num${ms[key] ? '' : ' faint'}">${msText(ms[key])}</td>`).join('')}<td class="num muted">${r.events ?? '–'}</td><td>${missBadge(r)}</td></tr>`;
+    })
+    .join('');
+  return `<div class="ftitle">${esc(title)}<span class="sub">${esc(sub)}</span></div><table><tr><th>${tr('frame')}</th><th>${tr('at s')}</th><th>${tr('work ms')}</th><th class="l">${tr('its stages')}</th>${['scripts', 'view', 'draw', 'present', 'input', 'steps'].map((key) => `<th><span class="sw" style="background:${STAGE_COLOR[key]}"></span>${key}</th>`).join('')}<th>${tr('events')}</th><th></th></tr>${body}</table>`;
+}
+
+function windowCard(w, f, start) {
+  const i = w.interval;
+  const about = Object.fromEntries(f.about.map((a) => [a.key, a.about]));
+  const tiles = [];
+  if (i) {
+    tiles.push({ label: i.seconds === null ? tr('Frames a second') : tr('Frames a second, the last {s} s', { s: i.seconds.toFixed(1) }), value: i.fps === null ? '–' : i.fps.toFixed(1), details: [tr('{drawn} drawn, {not} not', { drawn: i.presented ?? '–', not: i.skipped ?? '–' }), i.worked === null ? '' : tr('working {pct} of the time', { pct: pct(i.worked) }), w.presented === null ? '' : tr('since it started: {drawn} drawn, {not} not', { drawn: w.presented, not: w.skipped ?? '–' })].filter(Boolean), spark: w.trend.fps, about: about['drawn, not drawn'] });
+    tiles.push({ label: tr('Over 16.7 ms'), value: i.over60 === null ? '–' : String(i.over60), idle: !i.over60, details: [i.over30 === null ? '' : tr('{n} over 33.3 ms', { n: i.over30 }), tr('frames that missed a 60 Hz frame'), tr('over the last interval')].filter(Boolean), spark: null, about: about['over 16.7 ms'] });
+    if (i.work) tiles.push({ label: tr('Work, p99'), value: `${msText(i.work.p99)} ms`, details: [`p50 ${msText(i.work.p50)} · p90 ${msText(i.work.p90)} ms`, `max ${msText(i.work.max)} ms`, trn(i.work.count, '{n} frame', '{n} frames')], spark: w.trend.p99, about: about.work });
+    if (i.gap) tiles.push({ label: tr('Gap between presents, p50'), value: `${msText(i.gap.p50)} ms`, details: [`p90 ${msText(i.gap.p90)} · p99 ${msText(i.gap.p99)} ms`, `max ${msText(i.gap.max)} ms`, trn(i.gap.count, '{n} gap', '{n} gaps')], spark: null, about: about.gap });
+  }
+  if (w.gpu) {
+    const g = w.gpu;
+    const held = (g.layerMB || 0) + (g.imageMB || 0);
+    tiles.push({ label: tr('On the GPU'), value: `${mb1(held)} MB`, details: [g.layerTargets === null ? '' : `${trn(g.layerTargets, '{n} layer target', '{n} layer targets')}${g.layerMB === null ? '' : ` · ${mb1(g.layerMB)} MB`}`, g.images === null ? '' : `${trn(g.images, '{n} image', '{n} images')}${g.imageMB === null ? '' : ` · ${mb1(g.imageMB)} MB`}`, g.glyphs === null ? '' : g.glyphFaces === null ? tr('{n} glyphs', { n: g.glyphs }) : tr('{n} glyphs in {faces} faces', { n: g.glyphs, faces: g.glyphFaces })].filter(Boolean), spark: null, about: tr('the textures its layers are drawn into, the images it made textures of, the glyphs it rasterized') });
+  }
+  if (w.js) tiles.push({ label: tr('JS heaps'), value: `${mb1(w.js.used)} MB`, gauge: w.jsShare === null ? null : { segments: [{ part: 'all', share: w.jsShare }], whole: tr('of its {mb} MB footprint', { mb: mb1(w.footprint) }) }, details: [tr('live, of {mb} MB in {worlds}', { mb: mb1(w.js.total), worlds: trn(w.js.worlds.length, '{n} world', '{n} worlds') }), w.js.engine ? tr('engine: {engine}', { engine: w.js.engine }) : ''].filter(Boolean), spark: null, about: tr("the JS bridge's heaps: the page's world and each worker's, beside the footprint scalpel read of the process") });
+  else if (w.footprint !== null) tiles.push({ label: tr('Footprint'), value: `${mb1(w.footprint)} MB`, details: [w.resident === null ? '' : tr('{mb} MB resident', { mb: mb1(w.resident) }), tr('no JS heaps in its file: an older JS bridge')].filter(Boolean), spark: null, about: '' });
+  const stages = i && i.stages.length
+    ? `<div class="frames-stages"><div class="head"><span>${tr("Where the last interval's work went")}</span><span class="num">${msText(i.stages.reduce((sum, st) => sum + st.ms, 0))} ms</span></div><div class="stack">${i.stages.filter((st) => st.ms > 0).map((st) => `<div style="width:${(st.share * 100).toFixed(3)}%;background:${STAGE_COLOR[st.key]}" title="${esc(st.about)}"></div>`).join('')}</div>
+      <div class="legend">${[...i.stages].filter((st) => st.ms > 0).sort((x, y) => y.ms - x.ms).map((st) => `<span title="${esc(st.about)}"><span class="sw" style="background:${STAGE_COLOR[st.key]}"></span>${esc(st.key)}<b>${msText(st.ms)}</b><i>${pct(st.share)}</i></span>`).join('')}</div></div>`
+    : '';
+  const worlds = w.js && w.js.worlds.length > 1
+    ? `<table style="margin-top:12px"><tr><th class="l">${tr('JS world')}</th><th>${tr('live MB')}</th><th>${tr('heap MB')}</th><th>${tr('external MB')}</th><th>${tr('code MB')}</th><th></th></tr>${w.js.worlds.map((x) => `<tr><td class="l">${esc(x.name)}</td><td class="num"><b>${mb1(x.used)}</b></td><td class="num muted">${mb1(x.total)}</td><td class="num muted">${x.external === null ? '–' : mb1(x.external)}</td><td class="num muted">${x.code === null ? '–' : mb1(x.code)}</td><td style="width:180px"><div class="track"><div class="fill" style="width:${(x.share * 100).toFixed(2)}%;background:var(--g-js)"></div></div></td></tr>`).join('')}</table>`
+    : '';
+  const recent = i ? framesTable(i.seconds === null ? tr('The slowest of the last interval') : tr('The slowest of the last {s} s', { s: i.seconds.toFixed(1) }), tr('each with its stages, slowest first · the dashed line is 16.7 ms'), i.slowest, start, f.sel) : '';
+  const all = framesTable(tr('The slowest since it started'), tr('the worst frames it has had'), w.slowest, start + (i ? i.slowest.length : 0), f.sel);
+  const sub = [w.size, w.up !== null ? tr('up {ago}', { ago: agoText(w.up) }) : null].filter(Boolean).join(' · ');
+  return `<div class="card"><div class="title">${esc(w.who)} <span class="muted" style="font-weight:400">${esc(w.label === 'froglight' ? '' : w.label)}</span><span class="sub">${esc(sub)}</span>${w.stale ? `<span class="stale">${esc(tr('its file is {ago} old: the window no longer writes it', { ago: agoText(w.age) }))}</span>` : ''}${explainButton(f.explain)}</div>
+    <div class="body"><div class="tiles">${tiles.map((h) => tile(h, f.explain)).join('')}</div>${stages}${worlds}${recent}${all}</div></div>`;
+}
+
+function drawFrames(f) {
+  if (f.hint) return `<div class="card"><div class="empty">${esc(f.hint)}</div></div>`;
+  let start = 0;
+  const cards = f.windows.map((w) => {
+    const card = windowCard(w, f, start);
+    start += (w.interval ? w.interval.slowest.length : 0) + w.slowest.length;
+    return card;
+  });
+  // (Asked what they mean: each tile says it in itself; the tables' columns and the stages, here.)
+  const columns = [...f.about.filter((a) => a.key === 'at s' || a.key === 'events'), ...f.stages];
+  const legend = f.explain ? `<div class="card"><div class="title">${tr("The tables' columns")}<span class="sub">${tr("a frame's stages, in the order FrogLight does them")}</span></div><div class="body"><dl class="columns" style="margin:0">${columns.map((a) => `<dt>${esc(a.name || a.key)}</dt><dd>${esc(a.about)}</dd>`).join('')}</dl></div></div>` : '';
+  return legend + cards.join('');
+}
+
+// (The tree's FrogLight windows, a line each: how fast they drew, their slowest, their JS beside their footprint.)
+function framesCard(t) {
+  if (!t.windows || !t.windows.length) return '';
+  const lines = t.windows
+    .map((w) => {
+      const chip = (label, value) => (value === null || value === undefined ? '' : `<span>${esc(label)}<b>${esc(value)}</b></span>`);
+      return `<div class="brief"><span class="who">${esc(w.who)}</span>${w.label === 'froglight' ? '' : `<span class="muted">${esc(w.label)}</span>`}${w.size ? `<span class="muted">${esc(w.size)}</span>` : ''}
+        <span class="legend" style="margin:0">${chip(tr('frames/s'), w.fps === null ? null : w.fps.toFixed(1))}${chip(tr('over 16.7 ms'), w.over60 === null ? null : String(w.over60))}${chip(tr('work p99'), w.p99 === null ? null : `${msText(w.p99)} ms`)}${chip(tr('slowest'), w.worst === null ? null : `${msText(w.worst)} ms`)}${chip('JS', w.js === null ? null : w.footprint === null ? `${mb1(w.js)} MB` : tr('{mb} of {of} MB', { mb: mb1(w.js), of: mb1(w.footprint) }))}</span>
+        ${w.spark ? spark(w.spark, '', 30) : ''}${w.stale ? `<span class="stale">${esc(tr('file {ago} old', { ago: agoText(w.age) }))}</span>` : ''}</div>`;
+    })
+    .join('');
+  return `<div class="card"><div class="title">${tr('Frames')}<span class="sub">${t.windows.length === 1 ? tr('what its FrogLight window says it draws, over the last two seconds') : tr('what its FrogLight windows say they draw, over the last two seconds')}</span><button class="tool mini explain" data-key="f">${tr('Open')}<kbd>f</kbd></button></div><div class="body">${lines}</div></div>`;
+}
+
+function runCard(u) {
+  if (!u) return '';
+  const pill = { starting: 'live busy', running: 'live', ended: 'ended', failed: 'failed' }[u.phase];
+  return `<div class="card run">
+    <div class="head"><b>${esc(tr('{app} on unbound-electron', { app: u.app }))}</b><span class="tag exp">${tr('experimental')}</span><span class="pill ${pill}">${u.phase === 'starting' || u.phase === 'running' ? '<span class="dot"></span>' : ''}${esc(u.state)}</span><span style="flex:1"></span><button class="tool" data-key="q">${tr('Stop the run')}<kbd>q</kbd></button></div>
+    <div class="note">${esc(u.warning)}</div>
+    ${u.error ? `<div class="note problem">${esc(u.error)}</div>` : ''}
+    <div class="log">${u.log.length ? u.log.map(esc).join('\n') : tr('nothing written yet')}</div>
+  </div>`;
+}
+
+function drawUnbound(u) {
+  const list = (items) => `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`;
+  const go = u.ready
+    ? `<button class="tool primary" data-key="enter">${tr('Start on unbound-electron')}<kbd>⏎</kbd></button>`
+    : `<button class="tool primary" disabled>${u.reading ? tr('Reading the bundle…') : tr('It cannot start')}</button>`;
+  return `<div class="card">
+    <div class="caution"><div class="sign">!</div><div><h2>${esc(u.title)}</h2><p>${esc(u.warning)}</p></div></div>
+    <div class="title" style="padding-top:12px">${esc(u.app)}<span class="sub">pid ${u.pid} · ${esc(u.bundle)}</span></div>
+    <div class="plan"><div><h3>${tr('What it does')}</h3>${list(u.steps)}</div><div><h3>${tr('Its limits')}</h3>${list(u.limits)}</div></div>
+    ${u.problem ? `<div class="note problem" style="padding:0 14px">${esc(tr('It cannot start: {problem}', { problem: u.problem }))}</div>` : ''}
+    <div class="actions">${go}<button class="tool" data-key="q">${tr('Cancel')}<kbd>q</kbd></button></div>
+  </div>`;
+}
+
+function drawCompare(c) {
+  if (c.loading) return `${runCard(c.unbound)}<div class="card"><div class="empty">${esc(c.waiting)}</div></div>`;
+  const head = (what) => `<tr><th class="l">${what}</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>${tr('difference')}</th><th></th></tr>`;
+  const table = (what, rows, total) => {
+    const max = Math.max(...rows.map((r) => Math.max(r.a, r.b)), 0.001);
+    const barOf = (v, key, second) => `<td style="width:140px"><div class="track"><div class="fill" style="width:${((v / max) * 100).toFixed(2)}%;background:${key ? color(key) : second ? 'var(--accent)' : 'var(--faint)'}"></div></div></td>`;
+    const line = (r, cls = '') => `<tr class="${cls}">
+      <td class="l">${r.key ? `<span class="sw" style="background:${color(r.key)}"></span>` : ''}${esc(r.label)}</td>
+      <td class="num">${mb(r.a)}</td>${cls ? '<td></td>' : barOf(r.a, r.key, false)}
+      <td class="num">${mb(r.b)}</td>${cls ? '<td></td>' : barOf(r.b, r.key, true)}
+      <td class="num">${delta(r.delta)}</td><td class="num muted">${ratio(r)}</td></tr>`;
+    return `<table>${head(what)}${rows.map((r) => line(r)).join('')}${total ? line(total, 'all') : ''}</table>`;
+  };
+  return `${runCard(c.unbound)}<div class="card"><div class="title">${tr('Side by side')}<span class="sub">${tr('MB · {a} and {b} processes · the difference is the second less the first', { a: c.processes[0], b: c.processes[1] })}</span></div><div class="body">${table(tr('group'), c.rows, c.total)}</div></div>
+  <div class="card"><div class="title">${tr('By role')}<span class="sub">MB</span></div><div class="body">${table(tr('role'), c.roles, null)}</div></div>
+  ${c.categories && c.categories.length ? `<div class="card" id="bycategory"><div class="title">${tr('By category')}<span class="sub">${tr("MB · each summed over its processes, biggest first · the colour is its group's")}</span></div><div class="body">${table(tr('category'), c.categories, null)}</div></div>` : ''}
+  ${hardwareCompare(c)}`;
+}
+
+// (Both trees on every measure beyond memory, at their last samples.)
+function hardwareCompare(c) {
+  if (!c.hardware || !c.hardware.length) return '';
+  const rows = c.hardware
+    .map((h) => {
+      const max = Math.max(h.a || 0, h.b || 0, 1e-9);
+      const bar = (v, second) => `<td style="width:140px"><div class="track"><div class="fill" style="width:${v === null ? 0 : ((v / max) * 100).toFixed(2)}%;background:${second ? 'var(--accent)' : 'var(--faint)'}"></div></div></td>`;
+      const r = h.ratio === null ? '' : `${h.ratio.toFixed(2)}×`;
+      return `<tr><td class="l">${esc(h.label)}${h.about ? `<span class="why">${esc(h.about)}</span>` : ''}</td><td class="num">${esc(h.aText)}</td>${bar(h.a, false)}<td class="num">${esc(h.bText)}</td>${bar(h.b, true)}<td class="num muted">${r}</td></tr>`;
+    })
+    .join('');
+  return `<div class="card"><div class="title">${tr('Beyond memory')}<span class="sub">${tr('CPU, GPU, energy, disk, network and threads at the last samples · – is not measured')}</span></div><div class="body"><table>
+    <tr><th class="l">${tr('measure')}</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>${tr('second / first')}</th></tr>${rows}</table></div></div>`;
+}
+
+// ---- drawing a view, keeping the selected line in sight ----
+function draw(v) {
+  current = v;
+  drawTools(v);
+  drawHeader(v);
+  const main = $('main');
+  const focusedPid = document.activeElement && document.activeElement.id === 'pid';
+  const typed = focusedPid ? document.activeElement.value : null;
+  const focusedFilter = document.activeElement && document.activeElement.id === 'filter';
+  if (v.trees) main.innerHTML = drawTrees(v.trees);
+  else if (v.pick) main.innerHTML = drawPick(v.pick);
+  else if (v.tree) main.innerHTML = drawTree(v.tree);
+  else if (v.process) main.innerHTML = drawProcess(v.process);
+  else if (v.heaps) main.innerHTML = drawHeaps(v.heaps);
+  else if (v.frames) main.innerHTML = drawFrames(v.frames);
+  else if (v.compare) main.innerHTML = drawCompare(v.compare);
+  else if (v.unbound) main.innerHTML = drawUnbound(v.unbound);
+  const log = main.querySelector('.log');
+  if (log) log.scrollTop = log.scrollHeight;
+  if (focusedPid && $('pid')) {
+    $('pid').value = typed;
+    $('pid').focus();
+  }
+  // (The filter keeps the focus and its caret at the end while it is typed into: the model holds the text.)
+  if (focusedFilter && $('filter')) {
+    const f = $('filter');
+    f.focus();
+    f.setSelectionRange(f.value.length, f.value.length);
+  }
+  const sel = main.querySelector('.sel');
+  if (sel) {
+    const top = sel.offsetTop - main.offsetTop;
+    if (top < main.scrollTop + 40) main.scrollTop = Math.max(0, top - 40);
+    else if (top + sel.offsetHeight > main.scrollTop + main.clientHeight - 40) main.scrollTop = top + sel.offsetHeight - main.clientHeight + 40;
+  }
+  if (testing && !v.status.busy && !(v.trees && !v.trees.listed)) report(v);
+}
+
+function report(v) {
+  const rows = [...document.querySelectorAll('.row')];
+  window.scalpel.report({
+    seq: v.seq,
+    screen: v.screen,
+    crumbs: [...document.querySelectorAll('.crumb')].map((c) => c.textContent),
+    items: document.querySelectorAll('.list .item').length,
+    rows: rows.length,
+    labels: rows.slice(0, 12).map((r) => r.querySelector('.label').textContent),
+    selected: (document.querySelector('.row.sel .label') || {}).textContent || null,
+    bars: rows.slice(0, 6).map((r) => r.querySelector('.fill').style.width),
+    deltas: document.querySelectorAll('.col-delta').length,
+    categories: document.querySelectorAll('main table tr').length,
+    total: (document.querySelector('.total .big') || {}).textContent || null,
+    message: v.message,
+    kinds: [...document.querySelectorAll('.list .item .kind')].map((k) => k.textContent),
+    unboundButtons: document.querySelectorAll('[data-unbound]').length,
+    caution: (document.querySelector('.caution') || {}).textContent || null,
+    start: Boolean(document.querySelector('.actions [data-key="enter"]')),
+    run: v.compare && v.compare.unbound ? { phase: v.compare.unbound.phase, pid: v.compare.unbound.pid, dir: v.compare.unbound.dir, log: v.compare.unbound.lines } : null,
+    compared: v.compare && !v.compare.loading ? v.compare.processes : null,
+    measure: v.tree && !v.tree.loading ? v.tree.measure : null,
+    theme: document.documentElement.dataset.theme,
+    themeChosen: theme.theme,
+    background: getComputedStyle(document.body).backgroundColor,
+    about: (document.querySelector('.about') || {}).textContent || null,
+    columns: [...document.querySelectorAll('.columns dt')].map((d) => d.textContent),
+    measures: [...document.querySelectorAll('.measure')].map((m) => m.querySelector('.ml').textContent),
+    valueHead: (document.querySelector('.tree-head .col-val, .tree-head .col-mb') || {}).textContent || null,
+    hardware: [...document.querySelectorAll('.tile .tl')].map((d) => d.textContent),
+    titleBar: { inset: getComputedStyle(document.querySelector('.top')).paddingLeft, overlay: Boolean(navigator.windowControlsOverlay && navigator.windowControlsOverlay.visible) },
+    explained: document.querySelectorAll('.tile .why').length,
+    hardwareCompared: document.querySelectorAll('main .card:last-child table tr').length,
+    sparks: document.querySelectorAll('main .spark i').length,
+    trend: Boolean(document.querySelector('.trendcol .spark i')),
+    gauges: [...document.querySelectorAll('.gauge-of')].map((g) => g.textContent),
+    pick: v.pick ? { rows: document.querySelectorAll('.plist .prow').length, ticked: document.querySelectorAll('.plist .prow.on').length, groups: [...document.querySelectorAll('.plist .ghead')].map((g) => g.firstChild.nextSibling.textContent), filter: ($('filter') || {}).value, go: (document.querySelector('#tools .primary') || {}).textContent || null } : null,
+    categoriesCompared: document.querySelectorAll('#bycategory tr').length,
+    lang: { lang: lang.lang, html: document.documentElement.lang, code: $('langcode').textContent, open: langMenuOpen(), options: [...document.querySelectorAll('#langmenu [data-lang]')].map((b) => b.textContent), checked: [...document.querySelectorAll('#langmenu [aria-checked="true"]')].map((b) => b.dataset.lang) },
+    title: document.title,
+    tools: [...document.querySelectorAll('#tools button')].map((b) => b.textContent),
+    keys: [...document.querySelectorAll('#keys span')].map((k) => k.textContent),
+    themes: [...document.querySelectorAll('#theme button')].map((b) => b.textContent),
+    text: $('main').innerText.slice(0, 4000),
+    frames: { cards: document.querySelectorAll('main .fbar').length, tiles: [...document.querySelectorAll('main .tile .tl')].map((d) => d.textContent), briefs: document.querySelectorAll('main .brief').length, stages: document.querySelectorAll('.frames-stages .legend span').length },
+  });
+}
+
+// ---- the theme: auto (the system's), light or dark; the window keeps the choice ----
+let theme = { theme: 'auto', system: 'light' };
+const THEMES = ['auto', 'light', 'dark'];
+function applyTheme() {
+  document.documentElement.dataset.theme = theme.theme === 'auto' ? theme.system : theme.theme;
+  for (const b of document.querySelectorAll('#theme button')) b.classList.toggle('on', b.dataset.theme === theme.theme);
+}
+function chooseTheme(name) {
+  theme = { ...theme, theme: name };
+  applyTheme();
+  if (window.scalpel.theme) window.scalpel.theme(name);
+}
+applyTheme();
+// (Told before the first view: a test's first report already carries it.)
+if (window.scalpel.onTheme) window.scalpel.onTheme((t) => { theme = t; applyTheme(); });
+
+// ---- the language: the model's; the page is sent its dictionary when it changes, before the view that speaks it ----
+const THEME_WORDS = { auto: 'Auto', light: 'Light', dark: 'Dark' };
+function applyLang() {
+  document.documentElement.lang = lang.lang;
+  for (const b of document.querySelectorAll('#theme button')) b.lastChild.textContent = tr(THEME_WORDS[b.dataset.theme]);
+  $('theme').title = tr("The window's theme (d)");
+  $('langbtn').title = tr("The interface's language (L)");
+  $('langcode').textContent = lang.lang.toUpperCase();
+  $('langmenu').innerHTML = lang.langs
+    .map((code) => `<button role="menuitemradio" aria-checked="${code === lang.lang}" class="${code === lang.lang ? 'on' : ''}" data-lang="${code}"><span class="code">${code.toUpperCase()}</span>${esc(lang.names[code])}<span class="check">${code === lang.lang ? '✓' : ''}</span></button>`)
+    .join('') + `<div class="foot"><kbd>L</kbd>${esc(tr('the next one, from the keyboard'))}</div>`;
+}
+const langMenuOpen = () => !$('langmenu').hidden;
+function openLangMenu() {
+  $('langmenu').hidden = false;
+  $('langbtn').setAttribute('aria-expanded', 'true');
+  const on = document.querySelector('#langmenu button.on') || document.querySelector('#langmenu button');
+  if (on) on.focus();
+}
+function closeLangMenu() {
+  if (!langMenuOpen()) return;
+  $('langmenu').hidden = true;
+  $('langbtn').setAttribute('aria-expanded', 'false');
+  if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#langmenu')) document.activeElement.blur();
+}
+function chooseLang(code) {
+  closeLangMenu();
+  if (code && code !== lang.lang) send({ type: 'lang', lang: code });
+}
+applyLang();
+if (window.scalpel.onLang) window.scalpel.onLang((l) => { lang = l; applyLang(); });
+
+// ---- input: keys and clicks to the model ----
+const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'enter', Escape: 'escape', ' ': 'space', PageUp: 'pageup', PageDown: 'pagedown', Home: 'home', End: 'end', Backspace: 'backspace' };
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const target = e.target;
+  // (The language's menu, open: the arrows move through it, Enter or space chooses, Esc closes it; another key closes
+  // it and goes on.)
+  if (langMenuOpen()) {
+    const items = [...document.querySelectorAll('#langmenu [data-lang]')];
+    const at = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const down = e.key === 'ArrowDown';
+      items[at < 0 ? (down ? 0 : items.length - 1) : (at + (down ? 1 : items.length - 1)) % items.length].focus();
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      chooseLang(at >= 0 ? items[at].dataset.lang : null);
+      return;
+    }
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      closeLangMenu();
+      $('langbtn').focus();
+      return;
+    }
+    closeLangMenu();
+  }
+  if (target && target.id === 'pid') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      openPid();
+    } else if (e.key === 'Escape') {
+      target.blur();
+    }
+    return;
+  }
+  // (The pick's filter: typed into as a field; Enter done, Esc clears it then leaves it, an arrow moves the list.)
+  if (target && target.id === 'filter') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      target.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (target.value) send({ type: 'filter', text: '' });
+      else target.blur();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      target.blur();
+      send(KEYS[e.key]);
+    }
+    return;
+  }
+  if (e.key === '/' && current && current.screen === 'pick' && $('filter')) {
+    e.preventDefault();
+    $('filter').focus();
+    return;
+  }
+  if (e.key === 'd') {
+    e.preventDefault();
+    chooseTheme(THEMES[(THEMES.indexOf(theme.theme) + 1) % THEMES.length]);
+    return;
+  }
+  if (e.key === 'p' && current && current.screen === 'trees' && $('pid')) {
+    e.preventDefault();
+    $('pid').focus();
+    return;
+  }
+  const key = KEYS[e.key] || (e.key.length === 1 ? e.key : null);
+  if (!key) return;
+  e.preventDefault();
+  send(key);
+});
+function openPid() {
+  const pid = Number(($('pid') || {}).value);
+  if (Number.isInteger(pid) && pid > 0) send({ type: 'open', pid });
+}
+document.addEventListener('click', (e) => {
+  const at = (sel) => e.target.closest && e.target.closest(sel);
+  let el;
+  if ((el = at('#langbtn'))) {
+    if (langMenuOpen()) closeLangMenu();
+    else openLangMenu();
+    return;
+  }
+  if ((el = at('#langmenu [data-lang]'))) {
+    chooseLang(el.dataset.lang);
+    return;
+  }
+  if (at('#langmenu')) return;
+  closeLangMenu();
+  if ((el = at('#theme [data-theme]'))) {
+    chooseTheme(el.dataset.theme);
+  } else if ((el = at('[data-measure]'))) {
+    send({ type: 'measure', key: el.dataset.measure });
+  } else if ((el = at('[data-unbound]'))) {
+    send({ type: 'unbound', index: Number(el.dataset.unbound) });
+  } else if ((el = at('[data-tick]'))) {
+    send({ type: 'check', pid: Number(el.dataset.tick) });
+  } else if ((el = at('[data-key]'))) {
+    if (el.dataset.key && !el.disabled) send(el.dataset.key);
+  } else if ((el = at('.crumb'))) {
+    if (!el.classList.contains('last')) send({ type: 'back', depth: Number(el.dataset.depth) });
+  } else if ((el = at('[data-pick]'))) {
+    send({ type: 'pick', index: Number(el.dataset.pick) });
+  } else if ((el = at('#pidgo'))) {
+    openPid();
+  } else if ((el = at('.row'))) {
+    send({ type: 'toggle', id: el.dataset.id });
+  }
+});
+document.addEventListener('dblclick', (e) => {
+  const row = e.target.closest && e.target.closest('.row');
+  if (row && row.dataset.pid) send({ type: 'process', pid: Number(row.dataset.pid) });
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'filter') send({ type: 'filter', text: e.target.value });
+});
+
+window.scalpel.onView(draw);
+// (A test's run: reported. A step's `page` is something done on the page itself, as a click would: lang-menu opens the
+// language's menu.)
+window.scalpel.onTest &&
+  window.scalpel.onTest((what) => {
+    testing = true;
+    if (what === 'lang-menu') openLangMenu();
+  });
+window.scalpel.ready();
+</script>
+</body>
+</html>
