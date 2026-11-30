@@ -677,10 +677,11 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 216 tests (`node --test test/*.test.cjs`; on 2026-11-30, 214 passed, 1 was
-skipped, the `frog` loop, and 1 failed: `page-fetch`'s fetch, the main checkout's FrogLight and JS bridge then built
-without the page's `net` capability granted, nothing of this folder's; the live `scalpel-unbound` window's run keeps
-512 MB of disk free, and fails when the disk has less):
+`cd native/unbound-electron && npm test` runs 221 tests (`node --test test/*.test.cjs`; on 2026-11-30, 218 passed, 1 was
+skipped, the `frog` loop, and 2 failed: `page-fetch`'s fetch, the main checkout's FrogLight and JS bridge then built
+without the page's `net` capability granted, nothing of this folder's, and `scalpel-hardware`'s live CPU reading, which
+measures this process busy for 400 ms and read 7 % while every file ran at once, passing alone; the live
+`scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk has less):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
