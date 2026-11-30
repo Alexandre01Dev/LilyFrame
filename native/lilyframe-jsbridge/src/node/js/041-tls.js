@@ -464,6 +464,24 @@
 
     // ---- SecureContext: what a session is made with ----
 
+    // NODE_EXTRA_CA_CERTS: a PEM file of certificates trusted besides the system's roots, wherever no `ca` replaces
+    // them (Node reads it as it starts; read here when the first context is made).
+    let extraCerts;
+    function extraCACerts() {
+      if (extraCerts !== undefined) return extraCerts;
+      extraCerts = null;
+      const file = process.env.NODE_EXTRA_CA_CERTS;
+      if (file) {
+        try {
+          const ders = certificatesOf(builtin('fs').readFileSync(file), 'NODE_EXTRA_CA_CERTS');
+          if (ders.length) extraCerts = ders;
+        } catch (e) {
+          process.emitWarning(`Ignoring extra certs from \`${file}\`, load failed: ${e.message}`);
+        }
+      }
+      return extraCerts;
+    }
+
     const VERSIONS = { TLSv1: 4, 'TLSv1.1': 7, 'TLSv1.2': 8, 'TLSv1.3': 10 };
     const VERSION_NAMES = { 4: 'TLSv1', 7: 'TLSv1.1', 8: 'TLSv1.2', 10: 'TLSv1.3' };
     class SecureContext {
@@ -484,6 +502,7 @@
         }
         if (options.pfx) throw nodeError(Error, 'ERR_LILYFRAME_UNSUPPORTED', "pfx (PKCS#12) is not supported by LilyFrame's node runtime: give key and cert");
         if (options.ca) this.ca = certificatesOf(options.ca, 'options.ca');
+        else if (extraCACerts()) { this.ca = extraCACerts().slice(); this.caOnly = false; }
         if (options.cert) this.chain = certificatesOf(options.cert, 'options.cert');
         if (options.key) {
           const keys = Array.isArray(options.key) ? options.key : [options.key];
