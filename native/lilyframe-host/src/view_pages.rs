@@ -138,6 +138,11 @@ pub struct ViewPage {
 }
 
 impl ViewPage {
+    /// Whether it loaded (its scripts started, `did-finish-load` said).
+    pub fn loaded(&self) -> bool {
+        self.loaded
+    }
+
     /// Whether its scripts started (or it has none and drew its first frame): the page loaded.
     fn has_loaded(&self) -> bool {
         self.session.started() || (!self.session.has_world() && self.view.frames >= 1)
@@ -433,27 +438,34 @@ impl ViewPages {
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, scale: f32) {
         for page in &mut self.pages {
             let shown = page.place.shown();
-            if !page.place.visible || shown.is_empty() {
+            let seen = page.place.visible && !shown.is_empty();
+            // A page not shown (its view hidden, out of the window, of no size yet) is laid out all the same, unseen,
+            // until it has loaded: its scripts start after its first frame, and Electron loads a hidden view's page (an
+            // app often shows a view once its page has loaded).
+            if !seen && page.loaded {
                 continue;
             }
-            list.push_clip(shown);
-            if page.place.background & 0xFF != 0 {
-                list.rect(page.place.bounds, page.place.background, 0.0, None);
+            let mut unseen = DrawList::new();
+            let target = if seen { &mut *list } else { &mut unseen };
+            let size = page.size();
+            let bounds = if seen { page.place.bounds } else { Rect::new(page.place.bounds.x, page.place.bounds.y, size.0 as f32, size.1 as f32) };
+            target.push_clip(if seen { shown } else { bounds });
+            if seen && page.place.background & 0xFF != 0 {
+                target.rect(page.place.bounds, page.place.background, 0.0, None);
             }
             page.images.begin_frame();
             let swapped = host.swap_images(&mut page.images);
-            let bounds = page.place.bounds;
             let (linked, id) = (page.linked, page.id);
             let view = &mut page.view;
             let drawn = if linked {
-                crate::electron::with_page(id, || view.frame(host, list, bounds, scale))
+                crate::electron::with_page(id, || view.frame(host, target, bounds, scale))
             } else {
-                view.frame(host, list, bounds, scale)
+                view.frame(host, target, bounds, scale)
             };
             if swapped {
                 host.swap_images(&mut page.images);
             }
-            list.pop_clip();
+            target.pop_clip();
             if let Err(e) = drawn {
                 eprintln!("electron: the page of view {id}: {}", e.0);
             }
@@ -568,15 +580,16 @@ impl ViewPages {
         }
     }
 
-    /// A key (GLFW's), with the character it types: the focused page's, true when there is one (the window's page then
-    /// hears nothing of it).
-    pub fn key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32, typed: Option<char>) -> bool {
-        let Some(id) = self.focused else { return false };
-        let Some(page) = self.pages.iter_mut().find(|q| q.id == id) else { return false };
+    /// A key (GLFW's), with the character it types: the focused page's, when there is one (the window's page then hears
+    /// nothing of it): whether that page took it (its scripts cancelled it, so the character GLFW gives next is not
+    /// typed). None: no view's page is focused.
+    pub fn key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32, typed: Option<char>) -> Option<bool> {
+        let id = self.focused?;
+        let page = self.pages.iter_mut().find(|q| q.id == id)?;
         let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-        as_page(linked, id, || session.key(view, host, key, action, mods, typed));
+        let taken = as_page(linked, id, || session.key(view, host, key, action, mods, typed));
         self.settle = 3;
-        true
+        Some(taken)
     }
 
     /// A character typed: the focused page's, true when there is one.

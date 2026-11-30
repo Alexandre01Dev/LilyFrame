@@ -158,14 +158,14 @@ fn two_view_pages_are_drawn_at_their_bounds_and_each_hears_its_own_input() {
     assert!(heard(&events, 1, "down").is_empty());
     assert_eq!(pages.focused(), Some(2), "a press focuses the page");
     // The keys go to it.
-    assert!(pages.key(&mut host, 65, 1, 0, Some('a')));
+    assert!(pages.key(&mut host, 65, 1, 0, Some('a')).is_some());
     assert_eq!((keys(&events, 1), keys(&events, 2)), (0, 1));
     // Between the two views: the window's page's (nobody focused stays focused there until a press on it).
     let route = pages.pointer(&mut host, pointer(PointerKind::Down, 210.0, 30.0), 0);
     assert_eq!(route, Default::default(), "the window's page's press");
     pages.pointer(&mut host, pointer(PointerKind::Up, 210.0, 30.0), 0);
     assert_eq!(pages.focused(), None, "a press on the window's page takes the keys back");
-    assert!(!pages.key(&mut host, 65, 1, 0, Some('a')));
+    assert!(pages.key(&mut host, 65, 1, 0, Some('a')).is_none());
 
     // A press that began on the left page holds the pointer until it is released, wherever it goes.
     pages.pointer(&mut host, pointer(PointerKind::Down, 10.0, 10.0), 0);
@@ -212,5 +212,33 @@ fn a_view_page_is_clipped_by_the_views_around_it() {
     assert!(clip >= 0, "drawn within a clip");
     assert_eq!(pages.hit(130.0, 10.0), None, "past its clip, not its page's");
     assert_eq!(pages.hit(110.0, 10.0), Some(5));
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+/// A view's page not shown yet (its view of no size, or hidden) is laid out all the same until it has loaded: its
+/// scripts start and it says it loaded, as Electron loads a hidden view's page. Before, a page never shown never
+/// started, and the app's loadURL waited for it forever. Nothing of it is drawn.
+#[test]
+fn a_view_page_not_shown_yet_loads_unseen() {
+    let events: Heard = Rc::new(RefCell::new(Vec::new()));
+    let worlds = {
+        let events = events.clone();
+        Rc::new(move || Some((Box::new(Events(1, events.clone())) as Box<dyn lilyframe_host::scripts::JsWorld>, None)))
+    };
+    let mut pages = ViewPages::new(Some(worlds), Grants::none(), ViewOptions::default());
+    let mut host = FakeHost;
+    let folder = site("unseen", "#ff00ff");
+    pages.open_page(&mut host, 1, &folder, "index.html", (200.0, 100.0), None, false).unwrap();
+    let mut hidden = place(1, 0.0, 0.0);
+    hidden.visible = false;
+    pages.layout(&[hidden]);
+    for _ in 0..3 {
+        pages.before_frame(&mut host);
+        let mut list = DrawList::new();
+        pages.frame(&mut host, &mut list, 1.0);
+        assert!(!list.items.iter().any(|i| i.rgba == 0xFF00_FFFF), "nothing of a hidden page drawn");
+    }
+    assert!(pages.page(1).unwrap().view.frames >= 1, "laid out unseen");
+    assert!(pages.page(1).unwrap().loaded(), "its scripts started: it loaded");
     std::fs::remove_dir_all(&folder).ok();
 }
