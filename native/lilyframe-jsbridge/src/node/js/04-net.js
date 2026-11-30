@@ -76,7 +76,10 @@
             this.push(buf);
           },
           onEnd: () => {
+            // read(0), as Node's onStreamRead: a socket nobody reads (no 'data' listener, nothing buffered) ends too,
+            // and so is destroyed, and its server's close can come.
             this.push(null);
+            this.read(0);
           },
           onError: (e) => {
             this._hadError = true;

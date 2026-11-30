@@ -179,7 +179,10 @@
     async bytes() { return new Uint8Array(this._bytes); }
     async text() { return this._bytes.toString('utf8'); }
     slice(start = 0, end = this.size, type = '') { return new Blob([this._bytes.subarray(start, end)], { type }); }
-    stream() { throw notSupported('Blob.stream (web streams)'); }
+    stream() {
+      const bytes = new Uint8Array(this._bytes);
+      return new ReadableStream({ type: 'bytes', start(c) { if (bytes.length) c.enqueue(bytes); c.close(); } });
+    }
     get [Symbol.toStringTag]() { return 'Blob'; }
   }
   class File extends Blob {

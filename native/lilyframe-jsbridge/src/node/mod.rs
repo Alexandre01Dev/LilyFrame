@@ -231,10 +231,14 @@ fn run(options_json: String, stdio: bool, trim_after: Option<Duration>, tx: Send
         tc.perform_microtask_checkpoint();
         global
     };
-    let mut last_event = Instant::now();
+    // At rest is judged by how long scripts ran in the last `trimAfter`, not by whether anything came: a program
+    // talking to a peer gets its keep-alives (VS Code's IPC sends one every 5 s each way), and they cost it nothing.
+    let mut window = Instant::now();
+    let mut busy = Duration::ZERO;
     let mut trimmed = false;
     let rx = rx;
     while st().exit_code.is_none() && !st().stop.load(Ordering::SeqCst) {
+        let ran = Instant::now();
         let next = {
             v8::scope!(let hs, &mut isolate);
             let ctx = v8::Local::new(hs, &context);
@@ -250,6 +254,7 @@ fn run(options_json: String, stdio: bool, trim_after: Option<Duration>, tx: Send
         if let Some(platform) = crate::v8world::platform() {
             while v8::Platform::pump_message_loop(platform, &mut isolate, false) {}
         }
+        busy += ran.elapsed();
         // Wakes for the next timer, the platform's delayed tasks (at most a second away: V8's memory reducer, its
         // GC's idle work) and the idle trim.
         let mut wait = Duration::from_secs(1);
@@ -263,8 +268,7 @@ fn run(options_json: String, stdio: bool, trim_after: Option<Duration>, tx: Send
             Err(RecvTimeoutError::Disconnected) => break,
         };
         if let Some(first) = first {
-            last_event = Instant::now();
-            trimmed = false;
+            let ran = Instant::now();
             v8::scope!(let hs, &mut isolate);
             let ctx = v8::Local::new(hs, &context);
             let scope = &mut v8::ContextScope::new(hs, ctx);
@@ -278,14 +282,20 @@ fn run(options_json: String, stdio: bool, trim_after: Option<Duration>, tx: Send
                 }
                 n += 1;
             }
-        } else if let Some(after) = st().trim_after
-            && !trimmed
-            && last_event.elapsed() >= after
+            busy += ran.elapsed();
+        }
+        if let Some(after) = st().trim_after
+            && window.elapsed() >= after
         {
-            // At rest: the heap given back to the system, once until the next event (the bridge's pages are
-            // trimmed so, lilyjs_trim).
-            trimmed = true;
-            isolate.low_memory_notification();
+            // At rest (scripts ran under 1 % of the window): the heap given back to the system, once until the
+            // program works again (the bridge's pages are trimmed so, lilyjs_trim).
+            let rest = busy < after / 100;
+            if rest && !trimmed {
+                isolate.low_memory_notification();
+            }
+            trimmed = rest;
+            window = Instant::now();
+            busy = Duration::ZERO;
         }
     }
     let code = st().exit_code.unwrap_or(if st().stop.load(Ordering::SeqCst) { 143 } else { 0 });

@@ -615,8 +615,7 @@ pub unsafe extern "C" fn napi_define_class(
         template.set_class_name(name);
     }
     let prototype = template.prototype_template(scope);
-    // The prototype's methods and accessors take only the class's instances as `this` (else "Illegal invocation"), as
-    // Node's.
+    // The prototype's methods take only the class's instances as `this` (else "Illegal invocation"), as Node's.
     let signature = v8::Signature::new(scope, template);
     let mut statics = Vec::new();
     for d in descriptors {
@@ -626,8 +625,9 @@ pub unsafe extern "C" fn napi_define_class(
         }
         let Some(name) = descriptor_name(scope, d) else { return done(env, NAME_EXPECTED) };
         if d.getter.is_some() || d.setter.is_some() {
-            let getter = d.getter.map(|g| v8::FunctionTemplate::builder(trampoline).data(function_data(scope, env, g, d.data)).signature(signature).build(scope));
-            let setter = d.setter.map(|s| v8::FunctionTemplate::builder(trampoline).data(function_data(scope, env, s, d.data)).signature(signature).build(scope));
+            // Accessors take any `this`, as Node's (their native's unwrap fails for another object).
+            let getter = d.getter.map(|g| v8::FunctionTemplate::builder(trampoline).data(function_data(scope, env, g, d.data)).build(scope));
+            let setter = d.setter.map(|s| v8::FunctionTemplate::builder(trampoline).data(function_data(scope, env, s, d.data)).build(scope));
             prototype.set_accessor_property(name, getter, setter, attributes(d.attributes, true));
         } else if let Some(method) = d.method {
             let method = v8::FunctionTemplate::builder(trampoline).data(function_data(scope, env, method, d.data)).signature(signature).build(scope);
