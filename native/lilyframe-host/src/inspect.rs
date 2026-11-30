@@ -28,6 +28,10 @@ use device::Device;
 #[path = "inspect_panels.rs"]
 pub mod panels;
 
+#[path = "inspect_document.rs"]
+pub mod document;
+
+
 /// A node as the protocol names it: `e<id>`, an element (or text) of the page's DOM by its index there, the same
 /// across the page's compilations; `n<index>`, a core node of a page without a DOM (a bundle), by its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1876,10 +1880,7 @@ impl Inspector {
     /// items' outlines dashed, and a tag with its name and size; the draw item `paint.highlight` named, outlined.
     pub fn draw_overlay(&mut self, view: &mut View, host: &mut dyn Host, list: &mut DrawList, dom: Option<&Dom>) {
         list.mark_owner(None);
-        if let Some(r) = self.paint_highlight {
-            list.rect(r, 0x00A2_FF33, 0.0, None);
-            list.ring(r, 0x00A2_FFFF, 1.0, 0.0);
-        }
+        self.draw_paint_highlight(list);
         let Some((node, p, target, b)) = self.highlight.and_then(|node| {
             let p = self.page_node(view, node)?;
             let (r, b) = Self::drawn_box(view, p)?;
@@ -1890,19 +1891,55 @@ impl Inspector {
         };
         let now = std::time::Instant::now();
         let (r, alpha) = self.glide.at(target, now, self.motion);
-        let (fresh, pulse) = (self.glide.fresh(now), self.glide.pulse(now));
         let radii: Corners = view.page.nodes[p].radii_in(f64::from(r.w), f64::from(r.h)).map(|v| v as f32);
-        if self.quiet && !self.pick {
+        let layout = layout_name(view.page.nodes[p].style.display());
+        // A flex or grid container's items (only when the boxes are drawn, not the quiet selection).
+        let mut items = Vec::new();
+        if layout.is_some() && !self.quiet_now() {
+            for c in view.page.nodes[p].children.clone().into_iter().take(256) {
+                if let Some((cr, _)) = Self::drawn_box(view, c) {
+                    items.push(cr);
+                }
+            }
+        }
+        let name = match (node, dom) {
+            (NodeRef::Element(e), Some(d)) if e < d.nodes.len() => label_of(d, e),
+            _ => view.page.nodes[p].tag.clone().unwrap_or_else(|| "box".into()),
+        };
+        let side = |v: [f64; 4]| v.map(|x| x as f32);
+        let shown = ShownBox { target, r, alpha, radii, margin: side(b.margin), border: side(b.border), padding: side(b.padding), layout, items, name };
+        self.paint_box(host, list, view.bounds, shown, now);
+    }
+
+    /// The draw item `paint.highlight` named, outlined.
+    fn draw_paint_highlight(&self, list: &mut DrawList) {
+        if let Some(r) = self.paint_highlight {
+            list.rect(r, 0x00A2_FF33, 0.0, None);
+            list.ring(r, 0x00A2_FFFF, 1.0, 0.0);
+        }
+    }
+
+    /// Whether the highlight is drawn as the quiet selection (an outline), not with its boxes.
+    fn quiet_now(&self) -> bool {
+        self.quiet && !self.pick
+    }
+
+    /// Draws the highlighted box (a page's node, a document's): quietly outlined when it is the selection at rest; else
+    /// the rest of `bounds` dimmed a little, its margin, border, padding and content in DevTools' colours (the margin and
+    /// padding hatched, as design tools draw spacing), its outline in the accent with a soft glow (round where its corners
+    /// are), its flex or grid items' outlines dashed, and a tag with its name and size.
+    fn paint_box(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, shown: ShownBox, now: std::time::Instant) {
+        let ShownBox { target, r, alpha, radii, margin: m, border: bd, padding: pd, layout, items, name } = shown;
+        let (fresh, pulse) = (self.glide.fresh(now), self.glide.pulse(now));
+        if self.quiet_now() {
             draw_selection(list, r, radii, alpha, fresh, pulse);
             return;
         }
-        let side = |v: [f64; 4]| v.map(|x| x as f32);
-        let (m, bd, pd) = (side(b.margin), side(b.border), side(b.padding));
         let margin = Rect::new(r.x - m[0], r.y - m[1], r.w + m[0] + m[2], r.h + m[1] + m[3]);
         let padding = Rect::new(r.x + bd[0], r.y + bd[1], (r.w - bd[0] - bd[2]).max(0.0), (r.h - bd[1] - bd[3]).max(0.0));
         let content = Rect::new(padding.x + pd[0], padding.y + pd[1], (padding.w - pd[0] - pd[2]).max(0.0), (padding.h - pd[1] - pd[3]).max(0.0));
         // The rest of the page a shade darker, so that the node stands out.
-        spotlight(list, view.bounds, margin, faded(SCRIM, alpha));
+        spotlight(list, bounds, margin, faded(SCRIM, alpha));
         // DevTools' colours, lighter, the spacing hatched over them: margin orange, border yellow, padding green, content
         // blue. Inside the border box, its round corners cut them.
         band(list, margin, r, faded(MARGIN_TINT, alpha));
@@ -1917,31 +1954,42 @@ impl Inspector {
         glow(list, r, radii, alpha * (0.8 + 0.8 * fresh), 6.0 + 5.0 * fresh);
         list.ring_corners(r, faded(ACCENT, alpha), 1.5, radii, list.pixel_scale);
         // A flex or grid container's items, dashed.
-        let display = view.page.nodes[p].style.display();
-        let layout = match display {
-            crate::style::DISPLAY_FLEX | crate::style::DISPLAY_INLINE_FLEX => Some("flex"),
-            crate::style::DISPLAY_GRID | crate::style::DISPLAY_INLINE_GRID => Some("grid"),
-            _ => None,
-        };
-        if layout.is_some() {
-            for c in view.page.nodes[p].children.clone().into_iter().take(256) {
-                if let Some((cr, _)) = Self::drawn_box(view, c) {
-                    dashed_outline(list, cr, faded(ITEM_LINE, alpha));
-                }
-            }
+        for item in items {
+            dashed_outline(list, item, faded(ITEM_LINE, alpha));
         }
         // The tag: its name, its size, and whether it lays its children out in a row or a grid.
-        let name = match (node, dom) {
-            (NodeRef::Element(e), Some(d)) if e < d.nodes.len() => label_of(d, e),
-            _ => view.page.nodes[p].tag.clone().unwrap_or_else(|| "box".into()),
-        };
         let size = format!("{} × {}", fmt_px(target.w), fmt_px(target.h));
-        draw_tag(host, list, view.bounds, r, &name, &size, layout, alpha);
+        draw_tag(host, list, bounds, r, &name, &size, layout, alpha);
     }
 
     /// Whether the overlay is still moving (its host draws another frame).
     pub fn overlay_moving(&self) -> bool {
         self.motion && self.highlight.is_some() && self.glide.moving()
+    }
+}
+
+/// The box the overlay shows: where it is going (`target`) and where it is drawn now on its way (`r`, faded in by
+/// `alpha`), its corners there, its margin, border and padding (left, top, right, bottom), how it lays its children out
+/// and their boxes, its name.
+struct ShownBox {
+    target: Rect,
+    r: Rect,
+    alpha: f32,
+    radii: Corners,
+    margin: [f32; 4],
+    border: [f32; 4],
+    padding: [f32; 4],
+    layout: Option<&'static str>,
+    items: Vec<Rect>,
+    name: String,
+}
+
+/// `flex` or `grid` for a container that lays its children out so (the overlay's chip, its dashed items).
+fn layout_name(display: u32) -> Option<&'static str> {
+    match display {
+        crate::style::DISPLAY_FLEX | crate::style::DISPLAY_INLINE_FLEX => Some("flex"),
+        crate::style::DISPLAY_GRID | crate::style::DISPLAY_INLINE_GRID => Some("grid"),
+        _ => None,
     }
 }
 

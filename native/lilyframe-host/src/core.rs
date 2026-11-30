@@ -340,6 +340,38 @@ pub struct LayoutBox {
     pub drawn_height: f64,
 }
 
+/// `lf_ui_tree_node` (`lf_ui_document_read_tree`, additive to document ABI 49): one node of a document's whole tree, in
+/// tree pre-order; its strings in the call's text buffer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct TreeNode {
+    pub node: NodeId,
+    /// The parent's entry, `u32::MAX` for the root.
+    pub parent: u32,
+    pub depth: u32,
+    pub role: u32,
+    /// `TREE_TEXT`, `TREE_LABEL`.
+    pub flags: u32,
+    pub text_start: u32,
+    pub text_length: u32,
+    pub label_start: u32,
+    pub label_length: u32,
+}
+
+/// `lf_ui_tree_info`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct TreeInfo {
+    pub document_revision: u64,
+    pub node_count: u32,
+    pub text_bytes: u32,
+}
+
+/// A text leaf: `text_start`, `text_length` name its string.
+pub const TREE_TEXT: u32 = 1;
+/// `label_start`, `label_length` name its label.
+pub const TREE_LABEL: u32 = 2;
+
 pub const BOX_LAID_OUT: u32 = 1;
 pub const BOX_SCROLLS: u32 = 2;
 pub const BOX_FIXED: u32 = 4;
@@ -472,6 +504,9 @@ const _: () = {
     assert!(size_of::<PointerResult>() == 24);
     assert!(size_of::<Scroll>() == 48);
     assert!(size_of::<LayoutBox>() == 264);
+    assert!(size_of::<TreeNode>() == 48);
+    assert!(size_of::<TreeInfo>() == 16);
+    assert!(size_of::<Style>() == crate::style::STYLE_SIZE);
     assert!(size_of::<FontMetrics>() == 40);
     assert!(size_of::<GlyphAdvance>() == 16);
     assert!(size_of::<KernPair>() == 16);
@@ -524,6 +559,24 @@ unsafe extern "C" {
         boxes: *mut LayoutBox,
         box_capacity: u32,
         out: *mut PointerResult,
+    ) -> u32;
+    /// Each node's committed style as the host sent it (all zero for a node no longer in the document).
+    pub fn lf_ui_document_read_styles(
+        document: *mut Document,
+        nodes: *const NodeId,
+        node_count: u32,
+        styles: *mut Style,
+        style_capacity: u32,
+        out: *mut PointerResult,
+    ) -> u32;
+    /// The whole tree (every live node, in pre-order), with text leaves' strings and labels.
+    pub fn lf_ui_document_read_tree(
+        document: *mut Document,
+        nodes: *mut TreeNode,
+        node_capacity: u32,
+        text: *mut u8,
+        text_capacity: u32,
+        out: *mut TreeInfo,
     ) -> u32;
     pub fn lf_ui_document_read_paint(
         document: *mut Document,
