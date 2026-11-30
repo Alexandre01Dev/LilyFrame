@@ -126,7 +126,8 @@ A dark, dense panel, docked on the right by default (Cmd+Alt+I or F12; `--inspec
 The protocol is the extension surface. Anything that speaks it can inspect and change a page the way the UI does.
 
 - **Panels.** The UI loads panels from `inspector/plugins/*.js` and from the folders named in `LILY_INSPECTOR_PLUGINS`.
-  A panel calls `inspector.addPanel({id, title, render(element, api)})`. Its `api` has `rpc(op, args)`, `on(event, f)`
+  A panel calls `inspector.addPanel({id, title, icon, render(element, api)})` (`icon`, optional: an SVG's markup, drawn
+  at 12 px in `currentColor`; a puzzle piece without one). Its `api` has `rpc(op, args)`, `on(event, f)`
   (`selected`, `hovered`, `picked`, `changed`), and the selection. A panel runs in the UI's page with the UI's
   rights, and nothing more.
 - **Agents.** `--inspect-port <port>` (or `LILY_INSPECT_PORT`) also serves the protocol on

@@ -89,7 +89,7 @@ input {
 
 .grow { flex: 1; }
 
-/* The bar: the pick tool, the panels as tabs (as in DevTools), the tools at the end. */
+/* The bar: the pick tool, the panels as pills (as the inspector first had them), the tools at the end. */
 
 .bar {
   display: flex;
@@ -111,6 +111,7 @@ input {
   background: var(--line);
 }
 
+/* Icon buttons: the icon brightens and moves a little under the pointer, the button gives under a press. */
 .tool {
   position: relative;
   display: flex;
@@ -121,15 +122,21 @@ input {
   height: 28px;
   border-radius: 7px;
   color: var(--dim);
-  transition: background-color 120ms ease-out, opacity 120ms ease-out, transform 120ms ease-out;
+  transition: background-color 140ms ease-out, color 140ms ease-out, opacity 140ms ease-out, transform 120ms ease-out;
 }
 
-.tool:hover { background: var(--raised); }
-.tool:active { transform: scale(0.92); }
+.tool svg { transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.tool:hover { background: var(--raised); color: var(--text); }
+.tool:hover svg { transform: scale(1.1); }
+.tool:active { transform: scale(0.9); }
 .tool:disabled { opacity: 0.35; cursor: default; }
-.tool:disabled:hover { background: none; }
+.tool:disabled:hover { background: none; color: var(--dim); }
+.tool:disabled:hover svg { transform: none; }
 .tool:disabled:active { transform: none; }
-.tool.on { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.tool.on { background: var(--accent-soft); color: var(--accent); }
+#undo:not(:disabled):hover svg { transform: rotate(-25deg); }
+#close:hover { background: rgba(255, 123, 123, 0.13); color: var(--err); }
+#close:hover svg { transform: rotate(90deg); }
 
 /* Pick mode: the button rings while the page waits for a click. */
 #pick.on::after {
@@ -144,45 +151,63 @@ input {
   animation: ping 1.2s ease-out infinite;
 }
 
-/* Tabs, the panels' and the side pane's: the one shown is bright and underlined, and the line slides to the next. */
+/* Pills, the panels' and the side pane's: the one shown sits on a raised pill, which slides (and settles with a small
+   bounce) to the next one chosen; its icon takes the accent and pops. */
 .tabstrip {
   position: relative;
   display: flex;
-  align-items: stretch;
-  align-self: stretch;
+  align-items: center;
+  gap: 2px;
   flex: none;
   min-width: 0;
 }
 
 .tabstrip button {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
+  gap: 6px;
+  height: 26px;
   padding: 0 10px;
+  border-radius: 7px;
   color: var(--dim);
   font-weight: 500;
   white-space: nowrap;
-  border-bottom: 2px solid transparent;
-  transition: color 140ms ease-out, background-color 140ms ease-out, border-color 160ms ease-out;
+  transition: color 160ms ease-out, background-color 160ms ease-out, transform 120ms ease-out;
 }
 
-.tabstrip button:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); }
-.tabstrip button.on { color: var(--text); border-bottom-color: var(--accent); }
-/* The sliding line placed, the tab's own steps aside. */
-.tabstrip.has-ink button.on { border-bottom-color: transparent; }
+.tabstrip button svg { flex: none; opacity: 0.75; transition: opacity 160ms ease-out, transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.tabstrip button:hover { color: var(--text); background: rgba(255, 255, 255, 0.045); }
+.tabstrip button:hover svg { opacity: 1; transform: translateY(-1px); }
+.tabstrip button:active { transform: scale(0.95); }
+.tabstrip button.on { color: var(--text); background: var(--raised); }
+.tabstrip button.on svg { opacity: 1; color: var(--accent); animation: nudge 360ms ease-out; }
+/* The sliding pill placed, the tab's own background steps aside. */
+.tabstrip.has-ink button.on, .tabstrip.has-ink button.on:hover { background: transparent; }
 
 .ink {
   display: none;
   position: absolute;
-  bottom: 0;
+  z-index: 0;
+  top: 50%;
   left: 0;
   width: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--accent);
-  transition: left 220ms ease-out, width 220ms ease-out;
+  height: 26px;
+  margin-top: -13px;
+  border-radius: 7px;
+  background: var(--raised);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: left 300ms cubic-bezier(0.34, 1.3, 0.64, 1), width 300ms cubic-bezier(0.34, 1.3, 0.64, 1);
 }
 
 .has-ink .ink { display: block; }
+
+@keyframes nudge {
+  0% { transform: scale(0.7) rotate(-10deg); }
+  55% { transform: scale(1.18) rotate(4deg); }
+  100% { transform: scale(1) rotate(0); }
+}
 
 .count {
   margin-left: 6px;
@@ -519,13 +544,14 @@ input {
 }
 
 .tabs {
-  height: 34px;
-  padding: 0 4px;
+  height: 36px;
+  padding: 0 6px;
   border-bottom: 1px solid var(--line-soft);
   overflow: hidden;
 }
 
-.tabs button { padding: 0 9px; font-size: 11.5px; }
+.tabs button { height: 24px; padding: 0 9px; gap: 5px; font-size: 11.5px; }
+.tabs .ink { height: 24px; margin-top: -12px; }
 
 .side { flex: 1; min-height: 0; overflow: auto; }
 .pane { display: none; padding: 8px 0 16px; }

@@ -128,9 +128,8 @@
     const a = on.getBoundingClientRect();
     const b = nav.getBoundingClientRect();
     if (!a.width) return;
-    const inset = Math.min(10, a.width / 4);
-    ink.style.left = `${a.left - b.left + nav.scrollLeft + inset}px`;
-    ink.style.width = `${Math.max(0, a.width - 2 * inset)}px`;
+    ink.style.left = `${a.left - b.left + nav.scrollLeft}px`;
+    ink.style.width = `${a.width}px`;
     nav.classList.add('has-ink');
   }
   function placeInks() {
@@ -221,8 +220,8 @@
     return false;
   }
 
-  const EYE = '<svg viewBox="0 0 16 16" width="13" height="13"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="#c9ced8" stroke-width="1.2"/><circle cx="8" cy="8" r="2" fill="#c9ced8"/><path d="M3 13L13 3" stroke="#c9ced8" stroke-width="1.2"/></svg>';
-  const BIN = '<svg viewBox="0 0 16 16" width="13" height="13"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5" fill="none" stroke="#c9ced8" stroke-width="1.2"/></svg>';
+  const EYE = '<svg viewBox="0 0 16 16" width="13" height="13"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8" r="2" fill="currentColor"/><path d="M3 13L13 3" stroke="currentColor" stroke-width="1.2"/></svg>';
+  const BIN = '<svg viewBox="0 0 16 16" width="13" height="13"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
 
   function rowMarkup(id) {
     const n = state.nodes.get(id);
@@ -954,9 +953,9 @@
   $('#close').addEventListener('click', () => rpc('close').catch(fail));
 
   const DOCK_ICONS = {
-    right: '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="#c9ced8" stroke-width="1.2"/><rect x="9" y="3" width="5" height="10" fill="#c9ced8"/></svg>',
-    bottom: '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="#c9ced8" stroke-width="1.2"/><rect x="2" y="9" width="12" height="4" fill="#c9ced8"/></svg>',
-    window: '<svg viewBox="0 0 16 16" width="16" height="16"><path d="M4 5.5H2.6a1.1 1.1 0 00-1.1 1.1v6.3a1.1 1.1 0 001.1 1.1h6.3a1.1 1.1 0 001.1-1.1v-1.4" fill="none" stroke="#c9ced8" stroke-width="1.2"/><rect x="5.5" y="1.5" width="9" height="8.5" rx="1.3" fill="none" stroke="#c9ced8" stroke-width="1.2"/><rect x="6" y="2" width="8" height="2" fill="#c9ced8"/></svg>',
+    right: '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="9" y="3" width="5" height="10" fill="currentColor"/></svg>',
+    bottom: '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2" y="9" width="12" height="4" fill="currentColor"/></svg>',
+    window: '<svg viewBox="0 0 16 16" width="16" height="16"><path d="M4 5.5H2.6a1.1 1.1 0 00-1.1 1.1v6.3a1.1 1.1 0 001.1 1.1h6.3a1.1 1.1 0 001.1-1.1v-1.4" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="5.5" y="1.5" width="9" height="8.5" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="6" y="2" width="8" height="2" fill="currentColor"/></svg>',
   };
 
   function dockIcon() {
@@ -1035,7 +1034,7 @@
   let dragging = null;
   split.addEventListener('mousedown', (e) => {
     const pane = $('.tree-pane');
-    const wide = getComputedStyle($('#elements')).flexDirection === 'row';
+    const wide = wideLayout();
     dragging = { wide, start: wide ? e.clientX : e.clientY, size: wide ? pane.offsetWidth : pane.offsetHeight };
     split.classList.add('drag');
     e.preventDefault();
@@ -1057,8 +1056,14 @@
     dragging = null;
   });
 
+  // Whether the panes sit side by side (inspector.css's `min-width: 760px`), read from the viewport rather than from
+  // the computed style: that would lay the page out there and then, a whole layout in the middle of a script.
+  function wideLayout() {
+    return (window.innerWidth || 0) >= 760;
+  }
+
   function applySplit() {
-    const wide = getComputedStyle($('#elements')).flexDirection === 'row';
+    const wide = wideLayout();
     const share = prefs.split && prefs.split[wide ? 'row' : 'column'];
     $('.tree-pane').style.flex = share > 0.05 && share < 0.95 ? `0 0 ${Math.round(share * 1000) / 10}%` : '';
   }
@@ -1077,6 +1082,8 @@
     escape: esc,
   };
 
+  const PLUGIN_ICON = '<svg viewBox="0 0 16 16" width="12" height="12"><path d="M2.75 5.75h2.5a1.5 1.5 0 113 0h2.5v2.5a1.5 1.5 0 110 3v2.5h-8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+
   globalThis.inspector = Object.freeze({
     addPanel(panel) {
       if (!panel || !panel.id || typeof panel.render !== 'function') throw new Error('a panel has an id, a title and render(element, api)');
@@ -1084,7 +1091,9 @@
       plugins.set(id, panel);
       const b = document.createElement('button');
       b.dataset.tab = id;
-      b.textContent = panel.title || panel.id;
+      // Its icon (an SVG's markup, `icon`), or the extensions' puzzle piece, beside its title.
+      const icon = typeof panel.icon === 'string' && panel.icon.trim().startsWith('<svg') ? panel.icon : PLUGIN_ICON;
+      b.innerHTML = icon + esc(panel.title || panel.id);
       $('#tabs').insertBefore(b, $('#tabs .ink'));
       const p = document.createElement('div');
       p.className = 'pane';

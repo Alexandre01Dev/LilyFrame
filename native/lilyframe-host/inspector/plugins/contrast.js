@@ -4,6 +4,7 @@
 inspector.addPanel({
   id: 'contrast',
   title: 'Contrast',
+  icon: '<svg viewBox="0 0 16 16" width="12" height="12"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2.5a5.5 5.5 0 010 11z" fill="currentColor"/></svg>',
   async render(el, api) {
     const esc = api.escape;
     const d = api.description;
