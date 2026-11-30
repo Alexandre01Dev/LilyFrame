@@ -10,7 +10,7 @@
 //! its scripts or its site, and the last frame's draw list. The answers and the events go back to the UI (or to an
 //! agent) as JSON.
 
-use crate::draw::{DrawList, ItemKind, Rect};
+use crate::draw::{Corners, DrawList, ItemKind, Rect, Shape};
 use crate::json::{self, Json};
 use crate::live::LiveSite;
 use crate::scripts::{JsWorld, Scripts};
@@ -148,25 +148,30 @@ struct Glide {
     to: Option<Rect>,
     from: Option<Rect>,
     since: Option<std::time::Instant>,
+    /// When a node was last picked: a ripple runs out from its box (`PULSE_MS`).
+    pulse: Option<std::time::Instant>,
 }
 
 /// The most the UI's remembered settings may weigh, as JSON.
 const PREFS_MAX: usize = 16 * 1024;
 
-/// How long the overlay's box takes to reach a new node, and to fade in.
-const GLIDE_MS: f32 = 140.0;
-const FADE_MS: f32 = 110.0;
+/// How long the overlay's box takes to reach a new node (overshooting it a little, as if sprung), to fade in when it
+/// appears, to glow brighter on arriving, and the ripple a pick sends out.
+const GLIDE_MS: f32 = 260.0;
+const FADE_MS: f32 = 180.0;
+const POP_MS: f32 = 380.0;
+const PULSE_MS: f32 = 640.0;
 
 impl Glide {
     /// The box to draw at `now` for one at `target`, and the overlay's opacity (0 to 1).
     fn at(&mut self, target: Rect, now: std::time::Instant, motion: bool) -> (Rect, f32) {
         if !motion {
-            *self = Glide { to: Some(target), from: None, since: None };
+            *self = Glide { to: Some(target), ..Glide::default() };
             return (target, 1.0);
         }
         if self.to != Some(target) {
             let shown = self.to.map(|_| self.shown(now).0);
-            *self = Glide { to: Some(target), from: shown, since: Some(now) };
+            *self = Glide { to: Some(target), from: shown, since: Some(now), pulse: self.pulse };
         }
         self.shown(now)
     }
@@ -175,13 +180,26 @@ impl Glide {
         let Some(to) = self.to else { return (Rect::default(), 0.0) };
         let ms = self.since.map_or(f32::INFINITY, |t| now.duration_since(t).as_secs_f32() * 1000.0);
         match self.from {
-            Some(from) => (glide_rect(from, to, ease_out(ms / GLIDE_MS)), 1.0),
+            Some(from) => (glide_rect(from, to, ease_out_back(ms / GLIDE_MS)), 1.0),
             None => (to, ease_out(ms / FADE_MS)),
         }
     }
 
+    /// How fresh the node shown is: 1 the moment the box sets off for it (or appears on it), down to 0 once it has
+    /// settled. The glow is brighter and wider while it is.
+    fn fresh(&self, now: std::time::Instant) -> f32 {
+        self.since.map_or(0.0, |t| 1.0 - ease_out(now.duration_since(t).as_secs_f32() * 1000.0 / POP_MS))
+    }
+
+    /// How far a pick's ripple has run (0 to 1), while it runs.
+    fn pulse(&self, now: std::time::Instant) -> Option<f32> {
+        let k = now.duration_since(self.pulse?).as_secs_f32() * 1000.0 / PULSE_MS;
+        (k < 1.0).then_some(k)
+    }
+
     fn moving(&self) -> bool {
-        self.since.is_some_and(|t| t.elapsed().as_secs_f32() * 1000.0 < GLIDE_MS.max(FADE_MS))
+        let now = std::time::Instant::now();
+        self.since.is_some_and(|t| t.elapsed().as_secs_f32() * 1000.0 < GLIDE_MS.max(FADE_MS).max(POP_MS)) || self.pulse(now).is_some()
     }
 }
 
@@ -191,13 +209,23 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// An ease-out that runs a little past its end and comes back (CSS's `cubic-bezier(0.34, 1.3, 0.64, 1)` near enough,
+/// under 4 % over): faster off the mark than `ease_out`, and the box lands as if on a spring rather than sliding to a
+/// stop. 0 at 0, 1 at 1 and past it.
+pub fn ease_out_back(t: f32) -> f32 {
+    const C1: f32 = 1.0;
+    const C3: f32 = C1 + 1.0;
+    let u = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + C3 * u.powi(3) + C1 * u.powi(2)
+}
+
 /// A rectangle `p` of the way from `a` to `b`.
 pub fn glide_rect(a: Rect, b: Rect, p: f32) -> Rect {
     let mix = |x: f32, y: f32| x + (y - x) * p;
-    Rect::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w), mix(a.h, b.h))
+    Rect::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w).max(0.0), mix(a.h, b.h).max(0.0))
 }
 
-/// A colour with its alpha multiplied by `a`.
+/// A colour with its alpha multiplied by `a` (0 to 1).
 fn faded(rgba: u32, a: f32) -> u32 {
     if a >= 1.0 { rgba } else { (rgba & !0xFF) | (((rgba & 0xFF) as f32) * a.max(0.0)).round() as u32 }
 }
@@ -1815,6 +1843,9 @@ impl Inspector {
             self.pick = false;
             self.quiet = true;
             if let Some(node) = node {
+                if self.motion {
+                    self.glide.pulse = Some(std::time::Instant::now());
+                }
                 self.selected = Some(node);
                 self.event("picked", vec![("node", s(node.name())), ("x", n(x as f64)), ("y", n(y as f64))]);
             }
@@ -1822,9 +1853,10 @@ impl Inspector {
         true
     }
 
-    /// Draws the overlay over the view's frame (after it, in the same list): the highlighted node's margin, border,
-    /// padding and content as DevTools colours them, its flex or grid items' outlines, and a tag with its name and size;
-    /// the draw item `paint.highlight` named, outlined.
+    /// Draws the overlay over the view's frame (after it, in the same list): the page around the highlighted node dimmed a
+    /// little, its margin, border, padding and content in DevTools' colours (the margin and padding hatched, as design
+    /// tools draw spacing), its outline in the accent with a soft glow (round where its corners are), its flex or grid
+    /// items' outlines dashed, and a tag with its name and size; the draw item `paint.highlight` named, outlined.
     pub fn draw_overlay(&mut self, view: &mut View, host: &mut dyn Host, list: &mut DrawList, dom: Option<&Dom>) {
         list.mark_owner(None);
         if let Some(r) = self.paint_highlight {
@@ -1839,9 +1871,12 @@ impl Inspector {
             self.glide = Glide::default();
             return;
         };
-        let (r, alpha) = self.glide.at(target, std::time::Instant::now(), self.motion);
+        let now = std::time::Instant::now();
+        let (r, alpha) = self.glide.at(target, now, self.motion);
+        let (fresh, pulse) = (self.glide.fresh(now), self.glide.pulse(now));
+        let radii: Corners = view.page.nodes[p].radii_in(f64::from(r.w), f64::from(r.h)).map(|v| v as f32);
         if self.quiet && !self.pick {
-            draw_selection(list, r, alpha);
+            draw_selection(list, r, radii, alpha, fresh, pulse);
             return;
         }
         let side = |v: [f64; 4]| v.map(|x| x as f32);
@@ -1849,28 +1884,42 @@ impl Inspector {
         let margin = Rect::new(r.x - m[0], r.y - m[1], r.w + m[0] + m[2], r.h + m[1] + m[3]);
         let padding = Rect::new(r.x + bd[0], r.y + bd[1], (r.w - bd[0] - bd[2]).max(0.0), (r.h - bd[1] - bd[3]).max(0.0));
         let content = Rect::new(padding.x + pd[0], padding.y + pd[1], (padding.w - pd[0] - pd[2]).max(0.0), (padding.h - pd[1] - pd[3]).max(0.0));
-        // DevTools' colours: margin orange, border yellow, padding green, content blue.
-        band(list, margin, r, faded(0xF6B2_6BA8, alpha));
-        band(list, r, padding, faded(0xFFE5_99A8, alpha));
-        band(list, padding, content, faded(0x93C4_7D8C, alpha));
-        list.rect(content, faded(0x6FA8_DCA8, alpha), 0.0, None);
-        list.ring(r, faded(ACCENT, alpha), 1.0, 0.0);
-        // A flex or grid container's items, outlined.
+        // The rest of the page a shade darker, so that the node stands out.
+        spotlight(list, view.bounds, margin, faded(SCRIM, alpha));
+        // DevTools' colours, lighter, the spacing hatched over them: margin orange, border yellow, padding green, content
+        // blue. Inside the border box, its round corners cut them.
+        band(list, margin, r, faded(MARGIN_TINT, alpha));
+        hatch_band(list, margin, r, faded(MARGIN_LINE, alpha));
+        let rounded = list.push_rounded_clip(r, radii, list.pixel_scale);
+        band(list, r, padding, faded(BORDER_TINT, alpha));
+        band(list, padding, content, faded(PADDING_TINT, alpha));
+        hatch_band(list, padding, content, faded(PADDING_LINE, alpha));
+        list.rect(content, faded(CONTENT_TINT, alpha), 0.0, None);
+        list.pop_rounded_clip(rounded);
+        // Its outline, glowing brighter and wider as it arrives.
+        glow(list, r, radii, alpha * (0.8 + 0.8 * fresh), 6.0 + 5.0 * fresh);
+        list.ring_corners(r, faded(ACCENT, alpha), 1.5, radii, list.pixel_scale);
+        // A flex or grid container's items, dashed.
         let display = view.page.nodes[p].style.display();
-        if matches!(display, crate::style::DISPLAY_FLEX | crate::style::DISPLAY_INLINE_FLEX | crate::style::DISPLAY_GRID | crate::style::DISPLAY_INLINE_GRID) {
+        let layout = match display {
+            crate::style::DISPLAY_FLEX | crate::style::DISPLAY_INLINE_FLEX => Some("flex"),
+            crate::style::DISPLAY_GRID | crate::style::DISPLAY_INLINE_GRID => Some("grid"),
+            _ => None,
+        };
+        if layout.is_some() {
             for c in view.page.nodes[p].children.clone().into_iter().take(256) {
                 if let Some((cr, _)) = Self::drawn_box(view, c) {
-                    list.ring(cr, faded(0xA020_F0C0, alpha), 1.0, 0.0);
+                    dashed_outline(list, cr, faded(ITEM_LINE, alpha));
                 }
             }
         }
-        // The tag: its name, and its size.
+        // The tag: its name, its size, and whether it lays its children out in a row or a grid.
         let name = match (node, dom) {
             (NodeRef::Element(e), Some(d)) if e < d.nodes.len() => label_of(d, e),
             _ => view.page.nodes[p].tag.clone().unwrap_or_else(|| "box".into()),
         };
         let size = format!("{} × {}", fmt_px(target.w), fmt_px(target.h));
-        draw_tag(host, list, view.bounds, r, &name, &size, alpha);
+        draw_tag(host, list, view.bounds, r, &name, &size, layout, alpha);
     }
 
     /// Whether the overlay is still moving (its host draws another frame).
@@ -1879,18 +1928,126 @@ impl Inspector {
     }
 }
 
-/// The overlay's accent: the outline of the box it shows, the selection's.
+/// The overlay's accent: the outline of the box it shows, the selection's, their glow.
 const ACCENT: u32 = 0x4C8D_FFFF;
+/// What dims the page around the box the overlay shows.
+const SCRIM: u32 = 0x0A10_2026;
+/// The box model as DevTools colours it (margin orange, border yellow, padding green, content blue), lighter, with the
+/// lines that hatch the margin and the padding.
+const MARGIN_TINT: u32 = 0xF6B2_6B4C;
+const MARGIN_LINE: u32 = 0xE8913A99;
+const BORDER_TINT: u32 = 0xFFD8_6699;
+const PADDING_TINT: u32 = 0x7CC4_7A40;
+const PADDING_LINE: u32 = 0x4FA8_4F99;
+const CONTENT_TINT: u32 = 0x6FA8_DC6E;
+/// A flex or grid container's items' dashed outlines.
+const ITEM_LINE: u32 = 0xA855_F7CC;
 
-/// The selection at rest: an outline, a faint tint, and a handle at each corner, so the element stays readable.
-fn draw_selection(list: &mut DrawList, r: Rect, alpha: f32) {
-    list.rect(r, faded(0x4C8D_FF14, alpha), 0.0, None);
-    list.ring(r, faded(ACCENT, alpha), 1.5, 0.0);
-    let k = 5.0;
+/// A rectangle grown by `d` on every side (shrunk, for `d` below 0).
+fn grown(r: Rect, d: f32) -> Rect {
+    Rect::new(r.x - d, r.y - d, (r.w + 2.0 * d).max(0.0), (r.h + 2.0 * d).max(0.0))
+}
+
+/// The accent's light around a box (its corners `radii`), `reach` wide: rings a pixel wide whose light falls off
+/// smoothly away from it (no step shows).
+fn glow(list: &mut DrawList, r: Rect, radii: Corners, strength: f32, reach: f32) {
+    let rings = reach.clamp(1.0, 16.0).round() as usize;
+    for i in 0..rings {
+        let d = i as f32 + 1.0;
+        let a = 0.22 * strength * (1.0 - i as f32 / rings as f32).powi(2);
+        list.ring_corners(grown(r, d), faded(ACCENT, a.min(1.0)), 1.0, radii.map(|v| v + d), list.pixel_scale);
+    }
+}
+
+/// Everything in `bounds` but `hole`, in `rgba`: the page around the box the overlay shows, a shade darker.
+fn spotlight(list: &mut DrawList, bounds: Rect, hole: Rect, rgba: u32) {
+    // Its pieces meet on whole device pixels, where no two antialiased edges leave a seam.
+    let s = list.pixel_scale.max(1.0);
+    let snap = |v: f32| (v * s).round() / s;
+    let (x0, y0, x1, y1) = (snap(hole.x), snap(hole.y), snap(hole.right()), snap(hole.bottom()));
+    let hole = Rect::new(x0, y0, x1 - x0, y1 - y0).intersect(&bounds);
+    if hole.is_empty() {
+        list.rect(bounds, rgba, 0.0, None);
+        return;
+    }
+    list.rect(Rect::new(bounds.x, bounds.y, bounds.w, hole.y - bounds.y), rgba, 0.0, None);
+    list.rect(Rect::new(bounds.x, hole.bottom(), bounds.w, bounds.bottom() - hole.bottom()), rgba, 0.0, None);
+    list.rect(Rect::new(bounds.x, hole.y, hole.x - bounds.x, hole.h), rgba, 0.0, None);
+    list.rect(Rect::new(hole.right(), hole.y, bounds.right() - hole.right(), hole.h), rgba, 0.0, None);
+}
+
+/// Hatching: diagonal lines `HATCH_GAP` apart over `area`, fixed to the screen (a box gliding under them reveals them,
+/// they do not crawl with it). At most `HATCH_MAX` lines.
+fn hatch(list: &mut DrawList, area: Rect, rgba: u32) {
+    if area.w < 1.0 || area.h < 1.0 || rgba & 0xFF == 0 {
+        return;
+    }
+    const S: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    // The lines' own space is the screen turned 45°: across them `u`, along them `v`.
+    let corners = [(area.x, area.y), (area.right(), area.y), (area.x, area.bottom()), (area.right(), area.bottom())];
+    let u = corners.map(|(x, y)| (x + y) * S);
+    let v = corners.map(|(x, y)| (y - x) * S);
+    let (u0, u1) = (u.iter().copied().fold(f32::INFINITY, f32::min), u.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+    let (v0, v1) = (v.iter().copied().fold(f32::INFINITY, f32::min), v.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+    list.push_clip(area);
+    list.push_matrix([S, S, -S, S, 0.0, 0.0]);
+    let mut k = (u0 / HATCH_GAP).floor() * HATCH_GAP;
+    let mut lines = 0;
+    while k <= u1 && lines < HATCH_MAX {
+        list.rect(Rect::new(k, v0, 1.0, v1 - v0), rgba, 0.0, None);
+        k += HATCH_GAP;
+        lines += 1;
+    }
+    list.pop_matrix();
+    list.pop_clip();
+}
+
+const HATCH_GAP: f32 = 6.0;
+const HATCH_MAX: usize = 1024;
+
+/// The band between two rectangles, one inside the other, hatched (`hatch`, side by side).
+fn hatch_band(list: &mut DrawList, outer: Rect, inner: Rect, rgba: u32) {
+    for part in band_parts(outer, inner) {
+        hatch(list, part, rgba);
+    }
+}
+
+/// An outline in dashes where the renderer draws them, a fainter plain one elsewhere.
+fn dashed_outline(list: &mut DrawList, r: Rect, rgba: u32) {
+    if list.round_shapes {
+        // Each side dashed (two bits a side from bit 4, 1: dashed), all four drawn.
+        const DASHED: u32 = (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10);
+        list.shape(r, rgba, Shape { widths: [1.0; 4], ..Shape::default() }, DASHED);
+    } else {
+        list.ring(r, faded(rgba, 0.6), 1.0, 0.0);
+    }
+}
+
+/// The selection at rest: a faint tint, the accent's outline and glow, and a handle at each corner, so the element stays
+/// readable; a pick's ripple (`pulse`, how far it has run) runs out from it and flashes it.
+fn draw_selection(list: &mut DrawList, r: Rect, radii: Corners, alpha: f32, fresh: f32, pulse: Option<f32>) {
+    let scale = list.pixel_scale;
+    list.rect_corners(r, faded(0x4C8D_FF14, alpha), radii, scale);
+    if let Some(k) = pulse {
+        let left = (1.0 - k).powi(2);
+        list.rect_corners(r, faded(0x4C8D_FF40, alpha * left), radii, scale);
+        for (delay, reach) in [(0.0f32, 24.0f32), (0.16, 12.0)] {
+            let k = ((k - delay) / (1.0 - delay)).clamp(0.0, 1.0);
+            if k <= 0.0 || k >= 1.0 {
+                continue;
+            }
+            let d = 2.0 + reach * ease_out(k);
+            list.ring_corners(grown(r, d), faded(ACCENT, alpha * 0.75 * (1.0 - k).powi(2)), 1.5 * (1.0 - k) + 0.75, radii.map(|v| v + d), scale);
+        }
+    }
+    glow(list, r, radii, alpha * (0.7 + 0.8 * fresh), 6.0 + 5.0 * fresh);
+    list.ring_corners(r, faded(ACCENT, alpha), 1.5, radii, scale);
+    let k = 6.0;
     for (x, y) in [(r.x, r.y), (r.right(), r.y), (r.x, r.bottom()), (r.right(), r.bottom())] {
         let h = Rect::new(x - k / 2.0, y - k / 2.0, k, k);
-        list.rect(h, faded(0xFFFF_FFFF, alpha), 1.0, None);
-        list.ring(h, faded(ACCENT, alpha), 1.0, 1.0);
+        list.rect(grown(h, 1.0), faded(0x0000_0026, alpha), 2.5, None);
+        list.rect(h, faded(0xFFFF_FFFF, alpha), 1.5, None);
+        list.ring(h, faded(ACCENT, alpha), 1.25, 1.5);
     }
 }
 
@@ -1901,12 +2058,22 @@ fn fmt_px(v: f32) -> String {
 
 /// The band between two rectangles, one inside the other.
 fn band(list: &mut DrawList, outer: Rect, inner: Rect, rgba: u32) {
+    for part in band_parts(outer, inner) {
+        list.rect(part, rgba, 0.0, None);
+    }
+}
+
+/// The band between two rectangles as four: its top and bottom across, its left and right between them.
+fn band_parts(outer: Rect, inner: Rect) -> [Rect; 4] {
     let (l, t) = ((inner.x - outer.x).max(0.0), (inner.y - outer.y).max(0.0));
     let (r, b) = ((outer.right() - inner.right()).max(0.0), (outer.bottom() - inner.bottom()).max(0.0));
-    list.rect(Rect::new(outer.x, outer.y, outer.w, t), rgba, 0.0, None);
-    list.rect(Rect::new(outer.x, outer.bottom() - b, outer.w, b), rgba, 0.0, None);
-    list.rect(Rect::new(outer.x, outer.y + t, l, (outer.h - t - b).max(0.0)), rgba, 0.0, None);
-    list.rect(Rect::new(outer.right() - r, outer.y + t, r, (outer.h - t - b).max(0.0)), rgba, 0.0, None);
+    let middle = (outer.h - t - b).max(0.0);
+    [
+        Rect::new(outer.x, outer.y, outer.w, t),
+        Rect::new(outer.x, outer.bottom() - b, outer.w, b),
+        Rect::new(outer.x, outer.y + t, l, middle),
+        Rect::new(outer.right() - r, outer.y + t, r, middle),
+    ]
 }
 
 /// The face the overlay's tag is written in, and its file: the platform's interface face.
@@ -1965,42 +2132,80 @@ fn label_parts(name: &str) -> Vec<(String, u32)> {
     parts
 }
 
-/// The tag over (or under) the highlighted box: a dark pill with the node's label (its tag, id and classes in their
-/// colours) and its size.
-fn draw_tag(host: &mut dyn Host, list: &mut DrawList, bounds: Rect, r: Rect, name: &str, size: &str, alpha: f32) {
+/// The tag over (or under) the highlighted box: a dark pill pointing at it, with an accent dot, the node's label (its tag,
+/// id and classes in their colours), its size, and a chip saying `flex` or `grid` for a container that lays its children
+/// out so. It follows the box as it glides, and rises into place as it fades in.
+#[allow(clippy::too_many_arguments)]
+fn draw_tag(host: &mut dyn Host, list: &mut DrawList, bounds: Rect, r: Rect, name: &str, size: &str, layout: Option<&str>, alpha: f32) {
     let name = preview(name, 60);
     let parts = label_parts(&name);
-    let gap = 10.0;
+    let (pad, dot, gap, h, radius) = (10.0, 7.0, 8.0, 26.0, 8.0);
     let w1 = tag_text(host, None, &name, 0.0, 0.0, 0);
     let w2 = tag_text(host, None, size, 0.0, 0.0, 0);
-    let (pad, h) = (9.0, 24.0);
-    let w = pad + w1 + gap + w2 + pad;
+    let chip_w = layout.map_or(0.0, |l| tag_text(host, None, l, 0.0, 0.0, 0) + 12.0);
+    let w = pad + dot + gap + w1 + gap + 1.0 + gap + w2 + if chip_w > 0.0 { gap + chip_w } else { 0.0 } + pad;
     let mut x = r.x.max(bounds.x + 4.0);
     if x + w > bounds.right() - 4.0 {
         x = (bounds.right() - 4.0 - w).max(bounds.x + 4.0);
     }
-    let above = r.y - h - 7.0;
-    let y = if above >= bounds.y + 2.0 {
-        above
-    } else if r.bottom() + 7.0 + h <= bounds.bottom() {
-        r.bottom() + 7.0
+    let notch = 9.0;
+    let above = r.y - h - notch;
+    let (y, points_down) = if above >= bounds.y + 2.0 {
+        (above, true)
+    } else if r.bottom() + notch + h <= bounds.bottom() {
+        (r.bottom() + notch, false)
     } else {
-        bounds.y + 4.0
+        (bounds.y + 4.0, true)
     };
+    // Rising into place (towards the box) as it fades in.
+    let rise = (1.0 - alpha) * 6.0;
+    let y = if points_down { y - rise } else { y + rise };
     let pill = Rect::new(x, y, w, h);
+    let fill = faded(0x1418_1FF2, alpha);
     // Its shadow, softer away from it.
-    list.rect(Rect::new(pill.x - 1.0, pill.y + 1.0, pill.w + 2.0, pill.h + 3.0), faded(0x0000_0024, alpha), 8.0, None);
-    list.rect(Rect::new(pill.x, pill.y + 1.0, pill.w, pill.h + 1.0), faded(0x0000_0040, alpha), 7.0, None);
-    list.rect(pill, faded(0x1618_1DF5, alpha), 7.0, None);
-    list.ring(pill, faded(0xFFFF_FF1C, alpha), 1.0, 7.0);
+    for d in [10.0f32, 7.0, 5.0, 3.5, 2.0, 1.0] {
+        let s = Rect::new(pill.x - d, pill.y - d + d * 0.5 + 1.0, pill.w + 2.0 * d, pill.h + 2.0 * d);
+        list.rect(s, faded(0x0000_000A, alpha), radius + d, None);
+    }
+    // The notch that points at the box: a square turned 45°, half under the pill.
+    let tip_x = (r.x + (r.w / 2.0).min(18.0)).clamp(pill.x + radius + 4.0, (pill.right() - radius - 4.0).max(pill.x + radius + 4.0));
+    let tip_y = if points_down { pill.bottom() } else { pill.y };
+    let k = 4.5;
+    const S: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    list.push_matrix([S, S, -S, S, tip_x, tip_y]);
+    list.rect(Rect::new(-k, -k, 2.0 * k, 2.0 * k), fill, 1.5, None);
+    list.pop_matrix();
+    list.rect(pill, fill, radius, None);
+    // A sheen over its top half, and its edge.
+    list.rect(Rect::new(pill.x + 1.0, pill.y + 1.0, pill.w - 2.0, h / 2.0 - 1.0), faded(0xFFFF_FF08, alpha), radius - 1.0, Some(2.0));
+    list.ring(pill, faded(0xFFFF_FF1F, alpha), 1.0, radius);
     let baseline = (pill.y + h / 2.0 + TAG_SIZE * 0.35).round();
-    let mut pen = pill.x + pad;
+    // The accent dot, with its halo.
+    let cy = pill.y + h / 2.0;
+    let d = Rect::new(pill.x + pad, cy - dot / 2.0, dot, dot);
+    list.rect(grown(d, 2.5), faded(0x4C8D_FF40, alpha), dot / 2.0 + 2.5, None);
+    list.rect(d, faded(ACCENT, alpha), dot / 2.0, None);
+    let mut pen = d.right() + gap;
     for (text, colour) in &parts {
         pen += tag_text(host, Some(list), text, pen, baseline, faded(*colour, alpha));
     }
     // A thin rule between the label and the size.
-    list.rect(Rect::new((pill.x + pad + w1 + gap / 2.0).round(), pill.y + 6.0, 1.0, h - 12.0), faded(0xFFFF_FF1F, alpha), 0.0, None);
-    tag_text(host, Some(list), size, pill.x + pad + w1 + gap, baseline, faded(0xA7AE_BBFF, alpha));
+    let rule_x = (pill.x + pad + dot + gap + w1 + gap).round();
+    list.rect(Rect::new(rule_x, pill.y + 7.0, 1.0, h - 14.0), faded(0xFFFF_FF24, alpha), 0.0, None);
+    let size_x = rule_x + 1.0 + gap;
+    let mut after = size_x;
+    for (i, piece) in size.split(" × ").enumerate() {
+        if i > 0 {
+            after += tag_text(host, Some(list), " × ", after, baseline, faded(0x6B72_80FF, alpha));
+        }
+        after += tag_text(host, Some(list), piece, after, baseline, faded(0xC9CED8FF, alpha));
+    }
+    if let Some(l) = layout {
+        let chip = Rect::new((after + gap).round(), pill.y + 5.0, chip_w, h - 10.0);
+        list.rect(chip, faded(0xA855_F733, alpha), 4.0, None);
+        list.ring(chip, faded(0xA855_F766, alpha), 1.0, 4.0);
+        tag_text(host, Some(list), l, chip.x + 6.0, baseline, faded(0xD8B4_FEFF, alpha));
+    }
 }
 
 /// The draw items of `list` over a point, the topmost first: (index, where it lands on screen, how many layers it is

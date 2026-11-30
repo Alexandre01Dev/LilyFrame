@@ -26,7 +26,14 @@ This note is the design. [froglight.md](froglight.md#the-inspector) says how to 
   compiled in the process (the DOM, the cascade, the core's boxes, the draw list), and the core provider, for bundles
   and lilyframe-ui documents (the core's nodes and their styles, with no DOM and no rules). FrogUI's provider is C#.
 - **The overlay** (the boxes of the element under the pointer, its size tag) is drawn by the inspected host over its
-  own frame, after the page and before the inspector, so it never changes the page.
+  own frame, after the page and before the inspector, so it never changes the page. It keeps DevTools' colours (margin
+  orange, border yellow, padding green, content blue), lighter, with the margin and padding hatched as design tools
+  draw spacing; the rest of the page is dimmed a shade; the element's outline follows its rounded corners and glows; a
+  flex or grid container's items are dashed. The tag is a dark pill pointing at the box: the label (tag, `#id`,
+  `.class` in their colours), the size, and a `flex` or `grid` chip. With motion on (FrogLight: unless
+  `LILY_INSPECT_MOTION=0`), the box springs from one element to the next in 260 ms (an ease-out that overshoots by
+  under 4 %), glows brighter as it arrives, fades in where it appears (the tag rising into place), and a pick sends two
+  rings rippling out from the chosen element. The selection at rest is only outlined, tinted and given corner handles.
 - **The transport** carries the same JSON both ways:
   - *In the process* (FrogLight). The UI is a page in a `ViewPages` of its own, docked beside the inspected page or in
     its own window. It queues its requests in `__lilyInspectorOutbox`. Each frame, the host takes them with

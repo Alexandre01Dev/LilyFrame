@@ -381,8 +381,26 @@ fn the_overlay_draws_the_boxes_over_the_frame() {
     o.inspector.draw_overlay(&mut o.opened.view, &mut FakeHost, &mut o.list, Some(&dom));
     let drawn = &o.list.items[before..];
     // The margin's top band, the content's rectangle.
-    assert!(drawn.iter().any(|i| i.rgba == 0xF6B2_6BA8 && i.rect == Rect::new(0.0, 0.0, 234.0, 10.0)), "{drawn:?}");
-    assert!(drawn.iter().any(|i| i.rgba == 0x6FA8_DCA8 && i.rect == Rect::new(17.0, 17.0, 200.0, 100.0)));
+    assert!(drawn.iter().any(|i| i.rgba == MARGIN_TINT && i.rect == Rect::new(0.0, 0.0, 234.0, 10.0)), "{drawn:?}");
+    assert!(drawn.iter().any(|i| i.rgba == CONTENT_TINT && i.rect == Rect::new(17.0, 17.0, 200.0, 100.0)));
+    // The margin and the padding hatched: lines turned 45°, each within its band.
+    for (line, band) in [(MARGIN_LINE, Rect::new(0.0, 0.0, 234.0, 134.0)), (PADDING_LINE, Rect::new(12.0, 12.0, 210.0, 110.0))] {
+        let lines: Vec<_> = drawn.iter().filter(|i| i.rgba == line).collect();
+        assert!(lines.len() > 20, "{line:08x}: {} lines", lines.len());
+        assert!(lines.iter().all(|i| i.matrix != 0 && i.clip >= 0));
+        for i in &lines {
+            let clip = o.list.clips[i.clip as usize];
+            assert!(clip.x >= band.x && clip.right() <= band.right() + 0.01 && clip.y >= band.y && clip.bottom() <= band.bottom() + 0.01, "{clip:?}");
+        }
+    }
+    // The page around the box dimmed, the box itself not: above its margin, and beside it.
+    let scrim: Vec<Rect> = drawn.iter().filter(|i| i.rgba == SCRIM).map(|i| i.rect).collect();
+    assert!(scrim.contains(&Rect::new(0.0, 134.0, 400.0, 166.0)), "{scrim:?}");
+    assert!(scrim.contains(&Rect::new(234.0, 0.0, 166.0, 134.0)), "{scrim:?}");
+    assert!(scrim.iter().all(|r| r.intersect(&Rect::new(0.0, 0.0, 234.0, 134.0)).is_empty()));
+    // Its outline in the accent, glowing out from it.
+    assert!(drawn.iter().any(|i| i.rgba == ACCENT && i.rect == Rect::new(10.0, 10.0, 214.0, 114.0)));
+    assert!(drawn.iter().any(|i| i.rgba >> 8 == ACCENT >> 8 && i.rgba & 0xFF < 0xFF && i.rect.x < 10.0), "a glow around it");
     // Nothing of it belongs to the page.
     for i in before..o.list.items.len() {
         assert_eq!(o.list.owner_of(i).1, None);
@@ -474,19 +492,102 @@ fn the_selection_at_rest_is_outlined_not_covered() {
     o.inspector.draw_overlay(&mut o.opened.view, &mut FakeHost, &mut o.list, Some(&dom));
     let drawn = &o.list.items[before..];
     let border_box = Rect::new(10.0, 10.0, 214.0, 114.0);
-    assert!(!drawn.iter().any(|i| i.rgba == 0x6FA8_DCA8), "its content is not covered: {drawn:?}");
+    assert!(!drawn.iter().any(|i| i.rgba == CONTENT_TINT), "its content is not covered: {drawn:?}");
+    assert!(!drawn.iter().any(|i| i.rgba == SCRIM), "nor the page dimmed");
     assert!(drawn.iter().any(|i| i.rgba == ACCENT && i.rect == border_box), "it is outlined: {drawn:?}");
-    assert_eq!(drawn.iter().filter(|i| i.rgba == 0xFFFF_FFFF && i.rect.w == 5.0).count(), 4, "a handle at each corner");
+    assert_eq!(drawn.iter().filter(|i| i.rgba == 0xFFFF_FFFF && i.rect.w == 6.0).count(), 4, "a handle at each corner");
     // Hovered in the tree, its boxes are drawn again.
     o.result(&format!(r#"{{"id":2,"op":"overlay.highlight","node":"{card}"}}"#));
     let before = o.list.items.len();
     o.inspector.draw_overlay(&mut o.opened.view, &mut FakeHost, &mut o.list, Some(&dom));
-    assert!(o.list.items[before..].iter().any(|i| i.rgba == 0x6FA8_DCA8));
+    assert!(o.list.items[before..].iter().any(|i| i.rgba == CONTENT_TINT));
     // Left, the selection is quiet again.
     o.result(&format!(r#"{{"id":3,"op":"overlay.highlight","node":"{card}","quiet":true}}"#));
     let before = o.list.items.len();
     o.inspector.draw_overlay(&mut o.opened.view, &mut FakeHost, &mut o.list, Some(&dom));
-    assert!(!o.list.items[before..].iter().any(|i| i.rgba == 0x6FA8_DCA8));
+    assert!(!o.list.items[before..].iter().any(|i| i.rgba == CONTENT_TINT));
+}
+
+#[test]
+fn a_pick_sends_a_ripple_out_from_the_selection() {
+    use std::time::{Duration, Instant};
+    let mut o = open("ripple");
+    o.inspector.motion = true;
+    o.result(r#"{"id":1,"op":"overlay.pick","on":true}"#);
+    assert!(o.inspector.pick_pointer(&o.opened.view, 100.0, 50.0, false));
+    assert!(o.inspector.glide.pulse.is_none(), "hovering sends none");
+    assert!(o.inspector.pick_pointer(&o.opened.view, 100.0, 50.0, true));
+    assert!(o.inspector.glide.pulse.is_some() && o.inspector.overlay_moving(), "the press does, and the host draws it");
+    // (Drawn now, it is fading in from nothing: the overlay was not drawn while it was hovered.)
+    let dom = o.opened.live.as_ref().unwrap().dom().clone();
+    o.inspector.draw_overlay(&mut o.opened.view, &mut FakeHost, &mut o.list, Some(&dom));
+    // Its first ring has left the border box (10, 10, 214, 114) already, or will within the ripple's time.
+    let later = Instant::now() + Duration::from_millis(200);
+    let k = o.inspector.glide.pulse(later).unwrap();
+    assert!(k > 0.2 && k < 0.5, "{k}");
+    let mut l = DrawList::new();
+    draw_selection(&mut l, Rect::new(10.0, 10.0, 214.0, 114.0), [0.0; 4], 1.0, 0.0, Some(k));
+    assert!(l.items.iter().any(|i| i.kind == ItemKind::Ring && i.rgba >> 8 == ACCENT >> 8 && i.rect.x < 0.0), "a ring well out of the box");
+    // Run out, it is gone.
+    assert_eq!(o.inspector.glide.pulse(Instant::now() + Duration::from_millis(700)), None);
+    // Without motion, no ripple.
+    let mut o = open("ripple-still");
+    o.result(r#"{"id":1,"op":"overlay.pick","on":true}"#);
+    assert!(o.inspector.pick_pointer(&o.opened.view, 100.0, 50.0, true));
+    assert!(o.inspector.glide.pulse.is_none() && !o.inspector.overlay_moving());
+}
+
+#[test]
+fn hatching_stays_in_its_band_and_is_bounded() {
+    let mut l = DrawList::new();
+    hatch(&mut l, Rect::new(10.0, 20.0, 60.0, 8.0), 0x1122_33FF);
+    let n = l.items.len();
+    // About one line every HATCH_GAP across the band's diagonal extent.
+    let expected = ((60.0f32 + 8.0) * std::f32::consts::FRAC_1_SQRT_2 / HATCH_GAP) as usize;
+    assert!(n >= expected && n <= expected + 2, "{n} lines, {expected} expected");
+    assert!(l.items.iter().all(|i| i.matrix != 0 && l.clips[i.clip as usize] == Rect::new(10.0, 20.0, 60.0, 8.0)));
+    assert!(!l.has_matrix() && l.current_clip().is_none(), "its matrix and clip popped");
+    // Nothing for an empty band, at most HATCH_MAX lines for a huge one.
+    let mut l = DrawList::new();
+    hatch(&mut l, Rect::new(0.0, 0.0, 0.0, 50.0), 0x1122_33FF);
+    hatch(&mut l, Rect::new(0.0, 0.0, 50.0, 0.5), 0x1122_33FF);
+    assert!(l.items.is_empty());
+    hatch(&mut l, Rect::new(0.0, 0.0, 1e6, 1e6), 0x1122_33FF);
+    assert_eq!(l.items.len(), HATCH_MAX);
+    // A band's four parts cover it exactly, not the inside.
+    let (outer, inner) = (Rect::new(0.0, 0.0, 100.0, 50.0), Rect::new(10.0, 5.0, 70.0, 30.0));
+    let parts = band_parts(outer, inner);
+    let area: f32 = parts.iter().map(|r| r.w * r.h).sum();
+    assert_eq!(area, 100.0 * 50.0 - 70.0 * 30.0);
+    assert!(parts.iter().all(|r| r.intersect(&inner).is_empty()));
+}
+
+#[test]
+fn the_tag_points_at_its_box_and_names_its_layout() {
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    let pill = |l: &DrawList| l.items.iter().find(|i| i.rgba == 0x1418_1FF2 && i.matrix == 0).map(|i| i.rect).unwrap();
+    let notch = |l: &DrawList| l.items.iter().find(|i| i.rgba == 0x1418_1FF2 && i.matrix != 0).is_some();
+    // Room above: above it, its notch pointing down at it.
+    let mut l = DrawList::new();
+    let r = Rect::new(40.0, 100.0, 120.0, 40.0);
+    draw_tag(&mut FakeHost, &mut l, bounds, r, "div.row", "120 × 40", Some("flex"), 1.0);
+    let p = pill(&l);
+    assert!(p.bottom() < r.y && p.x == r.x, "{p:?}");
+    assert!(notch(&l));
+    assert!(l.items.iter().any(|i| i.rgba == 0xA855_F733), "a flex chip");
+    // None above: under it.
+    let mut l = DrawList::new();
+    let r = Rect::new(380.0, 10.0, 20.0, 20.0);
+    draw_tag(&mut FakeHost, &mut l, bounds, r, "span", "20 × 20", None, 1.0);
+    let p = pill(&l);
+    assert!(p.y > r.bottom() && p.right() <= bounds.right() - 4.0 + 0.01, "kept in the view: {p:?}");
+    assert!(!l.items.iter().any(|i| i.rgba == 0xA855_F733), "no chip for a box that is not flex or grid");
+    // Fading in, it rises towards its box.
+    let mut l = DrawList::new();
+    let r = Rect::new(40.0, 100.0, 120.0, 40.0);
+    draw_tag(&mut FakeHost, &mut l, bounds, r, "div", "1 × 1", None, 0.5);
+    let half = l.items.iter().find(|i| i.rgba >> 8 == 0x1418_1F && i.matrix == 0 && i.rect.h == 26.0).map(|i| i.rect).unwrap();
+    assert_eq!(half.y, 100.0 - 26.0 - 9.0 - 3.0, "{half:?}");
 }
 
 #[test]
@@ -496,6 +597,20 @@ fn the_overlay_glides_to_the_next_node_and_fades_in() {
     assert_eq!(ease_out(1.0), 1.0);
     assert_eq!(ease_out(2.0), 1.0);
     assert!(ease_out(0.5) > 0.5, "it starts fast");
+    // The glide's curve: faster off the mark still, a little past its end (under 4 %), and back.
+    assert_eq!(ease_out_back(0.0), 0.0);
+    assert_eq!(ease_out_back(1.0), 1.0);
+    assert_eq!(ease_out_back(-1.0), 0.0);
+    assert_eq!(ease_out_back(3.0), 1.0);
+    assert!(ease_out_back(0.1) > ease_out(0.1));
+    let peak = (0..=1000).map(|i| ease_out_back(i as f32 / 1000.0)).fold(0.0f32, f32::max);
+    assert!(peak > 1.02 && peak < 1.04, "{peak}");
+    let mut last = 0.0;
+    for i in 0..=1000 {
+        let v = ease_out_back(i as f32 / 1000.0);
+        assert!(v >= last || v >= 1.0, "it only turns back past its end");
+        last = v;
+    }
     let ms = |n: u64| Duration::from_millis(n);
     let (a, b) = (Rect::new(0.0, 0.0, 100.0, 100.0), Rect::new(100.0, 50.0, 200.0, 100.0));
     let t0 = Instant::now();
@@ -503,13 +618,16 @@ fn the_overlay_glides_to_the_next_node_and_fades_in() {
     assert_eq!(g.at(a, t0, true), (a, 0.0), "it appears where its node is, and fades in");
     assert_eq!(g.at(a, t0 + ms(400), true), (a, 1.0));
     assert_eq!(g.at(b, t0 + ms(400), true), (a, 1.0), "to the next node, it leaves from where it was");
-    let (half, _) = g.at(b, t0 + ms(470), true);
-    let want = glide_rect(a, b, ease_out(0.5));
+    assert_eq!(g.fresh(t0 + ms(400)), 1.0, "fresh as it sets off");
+    let (half, _) = g.at(b, t0 + ms(465), true);
+    let want = glide_rect(a, b, ease_out_back(0.25));
     assert!((half.x - want.x).abs() < 0.5 && (half.w - want.w).abs() < 0.5, "{half:?} {want:?}");
     assert!(half.x > 50.0 && half.x < 100.0);
+    assert!(g.fresh(t0 + ms(465)) > 0.0 && g.fresh(t0 + ms(465)) < 1.0);
+    assert_eq!(g.fresh(t0 + ms(400 + POP_MS as u64)), 0.0, "settled");
     // Sent elsewhere on its way, it leaves from where it is.
     let c = Rect::new(0.0, 300.0, 10.0, 10.0);
-    let (from, _) = g.at(c, t0 + ms(470), true);
+    let (from, _) = g.at(c, t0 + ms(465), true);
     assert!((from.x - half.x).abs() < 0.5 && (from.y - half.y).abs() < 0.5);
     assert_eq!(g.at(c, t0 + ms(1000), true), (c, 1.0));
     // Without motion, at once.
