@@ -32,7 +32,7 @@ test('a bridge with every line, one without, one without some, and a line that s
     fs.writeFileSync(some, Buffer.concat([noise, Buffer.from(BRIDGE_FEATURES[1].text), noise]));
     assert.deepEqual(bridgeLacks(all), []);
     assert.deepEqual(bridgeLacks(none), BRIDGE_FEATURES);
-    assert.deepEqual(bridgeLacks(some).map((f) => f.what), [BRIDGE_FEATURES[0].what, BRIDGE_FEATURES[2].what]);
+    assert.deepEqual(bridgeLacks(some).map((f) => f.what), BRIDGE_FEATURES.filter((_, i) => i !== 1).map((f) => f.what));
     assert.equal(bridgeProblem(all), null);
 
     // Chunks of 1000 bytes: the first line starts at 3000 - 10, in one chunk, and ends in the next.
@@ -45,7 +45,8 @@ test('a bridge with every line, one without, one without some, and a line that s
     // What is said: the file, when it was built, what it lacks, since when, and what to do.
     const problem = bridgeProblem(none);
     assert.match(problem, new RegExp(`the JS bridge ${none.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(built \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC\\)`));
-    assert.match(problem, /lacks an import map a script inserts; MessagePorts transferred by window\.postMessage; blob: and data: modules \(LilyFrame c3bcea4e\)/);
+    assert.ok(problem.includes(`lacks ${BRIDGE_FEATURES.map((f) => f.what).join('; ')} (LilyFrame ${[...new Set(BRIDGE_FEATURES.map((f) => f.since))].join(', ')})`), problem);
+    assert.match(problem, /lacks an import map a script inserts; MessagePorts transferred by window\.postMessage; blob: and data: modules; /);
     assert.match(problem, /Make this unbound_electron package again/);
     assert.match(problem, /FROG_JSBRIDGE/);
 

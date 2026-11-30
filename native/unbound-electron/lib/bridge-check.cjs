@@ -16,6 +16,7 @@ const BRIDGE_FEATURES = [
   { what: 'an import map a script inserts', since: 'c3bcea4e', file: '09-host.js', text: 'else addImportMap(N.string(id, 4));' },
   { what: 'MessagePorts transferred by window.postMessage', since: 'c3bcea4e', file: '07-window.js', text: 'messageInto(message, options.transfer)' },
   { what: 'blob: and data: modules', since: 'c3bcea4e', file: '09-host.js', text: '/^(blob|data):/i.test(url) ? workerScriptText(url)' },
+  { what: "a page's navigator.userAgent as its webContents' user agent", since: 'b69d853b', file: '07-window.js', text: 'get userAgent() { return pageUserAgent || defaultUserAgent; },' },
 ];
 
 const known = new Map();
