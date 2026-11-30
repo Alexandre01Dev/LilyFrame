@@ -12,6 +12,8 @@
 // server, behind a redirect, whose script, style sheet, image, module, fetch and cookies report what they saw.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
@@ -22,9 +24,15 @@ const INTERNAL = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'protocol.cjs
 const COOKIES = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'cookies.cjs'));
 const NETWORK = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'network.cjs'));
 
-/** `body` run in a main process of its own (no window is loaded, so no FrogLight starts), with `serve(handler)`. */
+/**
+ * `body` run in a main process of its own (no window is loaded, so no FrogLight starts), with `serve(handler)`. Its
+ * `userData` is a folder of its own, deleted after it: the default session's lasting cookies are kept there, never in
+ * the user's own Application Support.
+ */
 function probe(body) {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-remote-page-'));
   const script = `require(${JSON.stringify(REGISTER)}).register({ kind: 'main' });
+require('electron').app.setPath('userData', process.env.REMOTE_PAGE_USER_DATA);
 process.emitWarning = () => {};
 const http = require('node:http');
 // An HTTP server on 127.0.0.1 for the probe: its base address.
@@ -38,7 +46,11 @@ const closedPort = () => new Promise((resolve) => {
   server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolve(port)); });
 });
 (async () => { ${body} })().then((out) => { process.stdout.write(JSON.stringify(out)); process.exit(0); }, (e) => { process.stdout.write(JSON.stringify({ error: String(e && e.stack || e) })); process.exit(0); });`;
-  return JSON.parse(execFileSync(process.execPath, ['--input-type=commonjs', '-e', script], { encoding: 'utf8', timeout: 30000 }));
+  try {
+    return JSON.parse(execFileSync(process.execPath, ['--input-type=commonjs', '-e', script], { encoding: 'utf8', timeout: 30000, env: { ...process.env, REMOTE_PAGE_USER_DATA: userData } }));
+  } finally {
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
 }
 
 test("the cookie store keeps a server's cookies by RFC 6265's rules and gives the page's document.cookie its own", () => {
@@ -99,6 +111,8 @@ test("session.cookies is Electron's: get, set, remove, the changed event, and a 
     await jar.set({ url: 'not a url', name: 'x', value: 'y' }).catch((e) => (invalid = e.message));
     await jar.remove('https://app.example.com/', 'temp');
     const after = (await jar.get({})).map((c) => c.name);
+    await jar.flushStore();
+    const defaultFile = fs.existsSync(path.join(require('electron').app.getPath('userData'), 'unbound-cookies.json'));
     // A persistent store: its lasting cookies written, read back by another store.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-cookies-'));
     const file = path.join(dir, 'unbound-cookies.json');
@@ -109,7 +123,7 @@ test("session.cookies is Electron's: get, set, remove, the changed event, and a 
     const second = new CookieStore(file);
     const kept = second.header('https://s.example.com/');
     fs.rmSync(dir, { recursive: true, force: true });
-    return { all, byName: byName.map((c) => c.name), byUrl: byUrl.map((c) => c.name), invalid, after, changes, kept };`);
+    return { all, byName: byName.map((c) => c.name), byUrl: byUrl.map((c) => c.name), invalid, after, changes, kept, defaultFile };`);
   assert.equal(out.error, undefined, out.error);
   const token = out.all.find((c) => c.name === 'token');
   assert.equal(token.value, 'abc');
@@ -127,6 +141,7 @@ test("session.cookies is Electron's: get, set, remove, the changed event, and a 
   assert.deepEqual(out.after, ['token']);
   assert.deepEqual(out.changes, [['token', 'explicit', false], ['temp', 'explicit', false], ['temp', 'explicit', true]]);
   assert.equal(out.kept, 'keep=1', 'a session cookie is not kept on disk');
+  assert.equal(out.defaultFile, true, "the default session's lasting cookies are kept in its userData");
 });
 
 test("a window's request of the web is the network's through its session: a browser's headers, its cookies, its listeners", () => {
