@@ -1,7 +1,7 @@
 //! Native addons (`process.dlopen`, `require` of a `.node` file) over the runtime's isolate: the part of Node's C API
 //! (`js_native_api.h`, `node_api.h`, N-API) that addons built on node-addon-api reach for. An addon is a library linked
 //! with `-undefined dynamic_lookup`: its `napi_*` calls are bound, when it is loaded, to the first image of the process
-//! that exports them globally. These are the bridge's; the bridge was loaded `RTLD_LOCAL` (FrogLight's, LillyFrame
+//! that exports them globally. These are the bridge's; the bridge was loaded `RTLD_LOCAL` (FrogLight's, LilyFrame
 //! host's), so it is made global first (`promote`), once.
 //!
 //! What a `napi_value` is: a V8 `Local` of the scope of the native running (the addon's call, the module's `register`),

@@ -1,6 +1,6 @@
 (function (natives, optionsText) {
   'use strict';
-  // LillyFrame's node runtime (src/node/mod.rs): Node's API for a script run on an isolate of the bridge's, over the
+  // LilyFrame's node runtime (src/node/mod.rs): Node's API for a script run on an isolate of the bridge's, over the
   // natives the host gives it (`natives`, kept as `lf`). The script's options (`optionsText`, JSON): main, args,
   // execPath, execArgv, env, cwd. docs/node-isolate.md says what it has of Node and what it lacks.
   //
@@ -61,7 +61,7 @@
   const invalidArgType = (name, expected, actual) =>
     nodeError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${name}" argument must be ${expected}. Received${describe(actual)}`);
   const notSupported = (what) =>
-    nodeError(Error, 'ERR_LILYFRAME_UNSUPPORTED', `${what} is not supported by LillyFrame's node runtime`);
+    nodeError(Error, 'ERR_LILYFRAME_UNSUPPORTED', `${what} is not supported by LilyFrame's node runtime`);
   const errnoNames = Object.create(null);
   for (const k of Object.keys(info.errno)) errnoNames[info.errno[k]] = k;
   // An error as libuv's: `code: message, syscall 'path'`.

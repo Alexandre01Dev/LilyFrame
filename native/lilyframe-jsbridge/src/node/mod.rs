@@ -1,4 +1,4 @@
-//! LillyFrame's node runtime: a script written for Node (an ESM or CommonJS program, with `fs`, `child_process`, `net`
+//! LilyFrame's node runtime: a script written for Node (an ESM or CommonJS program, with `fs`, `child_process`, `net`
 //! and the rest of Node's modules it uses) run on an isolate of its own, on a thread of its own, in the host's process
 //! instead of a node process beside it. VsCompiled's extension host runs on it (docs/node-isolate.md): the isolate
 //! shares the bridge's V8, its pointer cage and its code cache, and costs no process of its own.
@@ -13,6 +13,7 @@
 mod io;
 pub mod napi;
 mod sys;
+mod tls;
 
 use crate::code_cache;
 use io::{Sock, WriteCmd, Writer};
@@ -179,6 +180,7 @@ fn runtime_source() -> &'static [u8] {
         text.push_str(include_str!("js/02-util.js"));
         text.push_str(include_str!("js/03-fs.js"));
         text.push_str(include_str!("js/04-net.js"));
+        text.push_str(include_str!("js/041-tls.js"));
         text.push_str(include_str!("js/042-http.js"));
         text.push_str(include_str!("js/05-child.js"));
         text.push_str(include_str!("js/06-misc.js"));
@@ -896,6 +898,13 @@ fn natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
         "moduleRequests" => n_module_requests,
         "promiseState" => n_promise_state,
         "dlopen" => n_dlopen,
+        "tlsCreate" => n_tls_create,
+        "tlsFeed" => n_tls_feed,
+        "tlsWrite" => n_tls_write,
+        "tlsClose" => n_tls_close,
+        "tlsInfo" => n_tls_info,
+        "tlsFree" => n_tls_free,
+        "tlsRoots" => n_tls_roots,
     );
     o
 }
@@ -1268,6 +1277,136 @@ fn n_set_no_delay(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     if let Some(sk) = st().socks.get(&id) {
         sk.set_no_delay(on);
     }
+}
+
+// ---- TLS (tls.rs): sessions in memory, fed by the JavaScript TLSSocket with what its transport received. ----
+
+fn byte_arrays(scope: &mut v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Vec<Vec<u8>> {
+    let Ok(a) = v8::Local::<v8::Array>::try_from(v) else { return Vec::new() };
+    (0..a.length())
+        .filter_map(|i| a.get_index(scope, i))
+        .filter_map(|e| v8::Local::<v8::ArrayBufferView>::try_from(e).ok())
+        .map(|view| view_bytes(view, 0, usize::MAX))
+        .collect()
+}
+
+fn tls_error<'s>(scope: &mut v8::PinScope<'s, '_>, code: i32, message: &str) -> v8::Local<'s, v8::Value> {
+    let m = s(scope, message);
+    let e = v8::Exception::error(scope, m);
+    if let Ok(o) = v8::Local::<v8::Object>::try_from(e) {
+        let c = num(scope, code as f64);
+        set(scope, o, "osstatus", c);
+    }
+    e
+}
+
+/// `tlsCreate(server, servername, alpn[], min, max, chain[], keyKind ('rsa' | 'ec' | ''), keyBytes, ca[] | null,
+/// caOnly, requestCert)`: a session's id; what the engine refuses (a key that does not go with its certificate) throws.
+fn n_tls_create(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let servername = str_arg(scope, &args, 1);
+    let alpn = strings(scope, args.get(2));
+    let chain = byte_arrays(scope, args.get(5));
+    let kind = str_arg(scope, &args, 6);
+    let key = match v8::Local::<v8::ArrayBufferView>::try_from(args.get(7)) {
+        Ok(view) if !kind.is_empty() => Some((kind == "rsa", view_bytes(view, 0, usize::MAX))),
+        _ => None,
+    };
+    let ca = if args.get(8).is_array() { Some(byte_arrays(scope, args.get(8))) } else { None };
+    let o = tls::Options {
+        server: args.get(0).is_true(),
+        servername: if servername.is_empty() { None } else { Some(servername) },
+        alpn,
+        min: num_arg(scope, &args, 3) as u32,
+        max: num_arg(scope, &args, 4) as u32,
+        chain,
+        key,
+        ca,
+        ca_only: args.get(9).is_true(),
+        request_cert: args.get(10).is_true(),
+    };
+    match tls::create(o) {
+        Ok(id) => rv.set(num(scope, id as f64)),
+        Err(why) => throw_text(scope, &why),
+    }
+}
+
+/// `tlsFeed(id, bytes | null)`: [state, bytes to send | null, plaintext | null, error | null] (tls::Fed).
+fn n_tls_feed(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let id = num_arg(scope, &args, 0) as u32;
+    let fed = match v8::Local::<v8::ArrayBufferView>::try_from(args.get(1)) {
+        Ok(view) => with_view(view, 0, usize::MAX, |b| tls::feed(id, Some(b))),
+        Err(_) => tls::feed(id, None),
+    };
+    let null: v8::Local<v8::Value> = v8::null(scope).into();
+    let state = num(scope, fed.state as f64);
+    let out: v8::Local<v8::Value> = if fed.out.is_empty() { null } else { bytes_value(scope, fed.out).into() };
+    let plain: v8::Local<v8::Value> = if fed.plain.is_empty() { null } else { bytes_value(scope, fed.plain).into() };
+    let error = match &fed.error {
+        Some((code, m)) => tls_error(scope, *code, m),
+        None => null,
+    };
+    rv.set(v8::Array::new_with_elements(scope, &[state, out, plain, error]).into());
+}
+
+/// `tlsWrite(id, plaintext)`: the records to send.
+fn n_tls_write(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let id = num_arg(scope, &args, 0) as u32;
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(1)) else { return };
+    match with_view(view, 0, usize::MAX, |b| tls::write(id, b)) {
+        Ok(out) => rv.set(bytes_value(scope, out).into()),
+        Err((code, m)) => {
+            let e = tls_error(scope, code, &m);
+            scope.throw_exception(e);
+        }
+    }
+}
+
+fn n_tls_close(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let id = num_arg(scope, &args, 0) as u32;
+    let out = tls::close(id);
+    rv.set(bytes_value(scope, out).into());
+}
+
+/// `tlsInfo(id)`: {protocol, cipher, alpn, peer: [DER...], verifyCode, verifyMessage, servername}.
+fn n_tls_info(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let id = num_arg(scope, &args, 0) as u32;
+    let Some(i) = tls::info(id) else { return };
+    let o = v8::Object::new(scope);
+    let null: v8::Local<v8::Value> = v8::null(scope).into();
+    let v = num(scope, i.protocol as f64);
+    set(scope, o, "protocol", v);
+    let v = num(scope, i.cipher as f64);
+    set(scope, o, "cipher", v);
+    let v: v8::Local<v8::Value> = match &i.alpn {
+        Some(a) => s(scope, a).into(),
+        None => null,
+    };
+    set(scope, o, "alpn", v);
+    let peer: Vec<v8::Local<v8::Value>> = i.peer.into_iter().map(|d| bytes_value(scope, d).into()).collect();
+    let v = v8::Array::new_with_elements(scope, &peer);
+    set(scope, o, "peer", v.into());
+    let (code, message): (v8::Local<v8::Value>, v8::Local<v8::Value>) = match &i.verify {
+        Some((c, m)) => (num(scope, *c as f64), s(scope, m).into()),
+        None => (null, null),
+    };
+    set(scope, o, "verifyCode", code);
+    set(scope, o, "verifyMessage", message);
+    let v: v8::Local<v8::Value> = match &i.servername {
+        Some(n) => s(scope, n).into(),
+        None => null,
+    };
+    set(scope, o, "servername", v);
+    rv.set(o.into());
+}
+
+fn n_tls_free(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = num_arg(scope, &args, 0) as u32;
+    tls::free(id);
+}
+
+fn n_tls_roots(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let roots: Vec<v8::Local<v8::Value>> = tls::roots().into_iter().map(|d| bytes_value(scope, d).into()).collect();
+    rv.set(v8::Array::new_with_elements(scope, &roots).into());
 }
 
 fn strings(scope: &mut v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Vec<String> {

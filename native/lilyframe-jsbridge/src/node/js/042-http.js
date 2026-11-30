@@ -47,6 +47,7 @@
       'MKACTIVITY', 'MKCALENDAR', 'MKCOL', 'MOVE', 'NOTIFY', 'OPTIONS', 'PATCH', 'POST', 'PROPFIND', 'PROPPATCH', 'PURGE', 'PUT',
       'QUERY', 'REBIND', 'REPORT', 'SEARCH', 'SOURCE', 'SUBSCRIBE', 'TRACE', 'UNBIND', 'UNLINK', 'UNLOCK', 'UNSUBSCRIBE'];
     const KNOWN_METHODS = new Set([...METHODS, 'PRI']);
+    const METHOD_PREFIXES = [...KNOWN_METHODS];
 
     const TOKEN = /^[\^_`a-zA-Z\-0-9!#$%&'*+.|~]+$/;
     const INVALID_HEADER_CHAR = /[^\t\x20-\x7e\x80-\xff]/;
@@ -135,6 +136,7 @@
                 const at = all.indexOf('\r\n\r\n', Math.max(0, before - 3), 'latin1');
                 if (at === -1) {
                   if (all.length > this.maxHeaderSize) throw parseError('HPE_HEADER_OVERFLOW', 'Header overflow');
+                  this._checkStart(all);
                   this.head = Buffer.from(all);
                   i = n;
                   break;
@@ -224,6 +226,20 @@
           throw e;
         }
         return n;
+      }
+      // What llhttp rejects at its first bytes, before a line is whole: a start no method begins (a TLS hello sent to
+      // a plain server), a response not begun by 'HTTP/'. Waiting for the line would wait for ever.
+      _checkStart(all) {
+        const s = all.toString('latin1', 0, Math.min(all.length, 24));
+        if (this.type === REQUEST) {
+          const word = /^[^ \r\n]*/.exec(s)[0];
+          const whole = word.length < s.length;
+          if (whole ? !KNOWN_METHODS.has(word) : !METHOD_PREFIXES.some((m) => m.startsWith(word))) {
+            throw parseError('HPE_INVALID_METHOD', 'Invalid method encountered');
+          }
+        } else if (!'HTTP/'.startsWith(s.slice(0, 5))) {
+          throw parseError('HPE_INVALID_CONSTANT', 'Expected HTTP/');
+        }
       }
       _headers(text) {
         const lines = text.split('\r\n');

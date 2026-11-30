@@ -327,7 +327,7 @@
     lookup[promisifyCustom] = (host, o) => new Promise((resolve, reject) => lookup(host, o, (e, address, family) => (e ? reject(e) : resolve(Array.isArray(address) ? address : { address, family }))));
     const unsupported = (name) => (...args) => {
       const cb = args.pop();
-      const e = nodeError(Error, 'ENOTIMP', `dns.${name} is not supported by LillyFrame's node runtime`);
+      const e = nodeError(Error, 'ENOTIMP', `dns.${name} is not supported by LilyFrame's node runtime`);
       if (typeof cb === 'function') process.nextTick(cb, e);
     };
     const names = ['resolve', 'resolve4', 'resolve6', 'resolveAny', 'resolveCname', 'resolveCaa', 'resolveMx', 'resolveNaptr', 'resolveNs', 'resolvePtr', 'resolveSoa', 'resolveSrv', 'resolveTxt', 'reverse', 'lookupService'];
@@ -345,45 +345,9 @@
     class Resolver { constructor() { for (const n of names) this[n] = dns[n]; } cancel() {} getServers() { return []; } setServers() {} setLocalAddress() {} }
     dns.Resolver = Resolver;
     const p = { lookup: lookup[promisifyCustom], setDefaultResultOrder: dns.setDefaultResultOrder, getDefaultResultOrder: dns.getDefaultResultOrder, getServers: () => [], setServers: () => {} };
-    for (const n of names) p[n] = () => Promise.reject(nodeError(Error, 'ENOTIMP', `dns.${n} is not supported by LillyFrame's node runtime`));
+    for (const n of names) p[n] = () => Promise.reject(nodeError(Error, 'ENOTIMP', `dns.${n} is not supported by LilyFrame's node runtime`));
     p.Resolver = class extends Resolver {};
     dns.promises = p;
     return dns;
   });
   defineBuiltin('dns/promises', () => builtin('dns').promises);
-
-  // ---- tls: a stub until 041-tls.js. ----
-
-  const unsupportedRequest = (what) => nodeError(Error, 'ERR_LILYFRAME_UNSUPPORTED', `${what} is not supported by LillyFrame's node runtime yet`);
-  defineBuiltin('tls', () => {
-    const net = builtin('net');
-    class TLSSocket extends net.Socket {
-      constructor(socket, o) {
-        super(o);
-        this.encrypted = true;
-        this.authorized = false;
-        process.nextTick(() => this.destroy(unsupportedRequest('TLS')));
-      }
-      getPeerCertificate() { return {}; }
-      getCipher() { return null; }
-      getProtocol() { return null; }
-    }
-    class SecureContext { constructor(o) { this.context = {}; this.options = o; } }
-    return {
-      TLSSocket, SecureContext,
-      Server: class Server extends net.Server {},
-      createServer: (o, l) => new net.Server(o, l),
-      connect: (...args) => {
-        const s = new TLSSocket(null, {});
-        if (typeof args[args.length - 1] === 'function') s.once('secureConnect', args[args.length - 1]);
-        return s;
-      },
-      createSecureContext: (o) => new SecureContext(o),
-      checkServerIdentity: () => undefined,
-      getCiphers: () => [],
-      rootCertificates: Object.freeze([]),
-      getCACertificates: () => [],
-      setDefaultCACertificates: () => {},
-      DEFAULT_ECDH_CURVE: 'auto', DEFAULT_MIN_VERSION: 'TLSv1.2', DEFAULT_MAX_VERSION: 'TLSv1.3', DEFAULT_CIPHERS: '',
-    };
-  });

@@ -620,7 +620,7 @@ pub fn fs(op: &str, a: &[Arg]) -> Done {
             t.pop();
             Ok(Payload::Str(String::from_utf8_lossy(&t).into_owned()))
         }
-        _ => Err(Failure::text(libc::ENOSYS, &format!("fs.{op} is not implemented by LillyFrame's node runtime"))),
+        _ => Err(Failure::text(libc::ENOSYS, &format!("fs.{op} is not implemented by LilyFrame's node runtime"))),
     }
 }
 

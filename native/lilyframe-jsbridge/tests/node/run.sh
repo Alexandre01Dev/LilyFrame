@@ -3,7 +3,8 @@
 #   bash tests/node/run.sh [case...]
 # LFJS_NODE: the runtime's runner (examples/node.rs; default target/release/examples/node, built with
 #   cargo build --release --features v8 --example node); NODE: the real node (default: node on PATH).
-# The addon case needs a C compiler (cc): addon/addon.c is built into addon/build/addon.node first.
+# The addon case needs a C compiler (cc): addon/addon.c is built into addon/build/addon.node first. The TLS cases need
+# openssl, for their certificates (tls/build).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 crate=$(cd "$here/../.." && pwd)
@@ -18,6 +19,8 @@ case "$(uname)" in
   Darwin) cc -O1 -bundle -undefined dynamic_lookup -o "$here/addon/build/addon.node" "$here/addon/addon.c" ;;
   *) cc -O1 -shared -fPIC -o "$here/addon/build/addon.node" "$here/addon/addon.c" ;;
 esac || { echo "the addon did not build"; exit 2; }
+# The TLS cases' certificates, made fresh each run (openssl: tls/make-certs.sh), the same for both runtimes.
+bash "$here/tls/make-certs.sh" "$here/tls/build" || { echo "the TLS certificates were not made (OPENSSL=...)"; exit 2; }
 cases=("$@")
 [ ${#cases[@]} -gt 0 ] || cases=($(cd "$here/cases" && ls *.js *.mjs))
 out=$(mktemp -d)
