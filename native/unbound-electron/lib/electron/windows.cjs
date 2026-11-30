@@ -938,6 +938,7 @@ class BrowserWindow extends EventEmitter {
   _layoutViews() {
     if (this._destroyed) return;
     const views = [];
+    const traced = process.env.UNBOUND_ELECTRON_TRACE_VIEWS ? [] : null;
     const root = this._contentView;
     if (root) {
       const { width, height } = this.getContentBounds();
@@ -956,7 +957,10 @@ class BrowserWindow extends EventEmitter {
           const host = wc && wc._view === child && wc._win && wc._win._pageHost && !wc._win._destroyed ? wc._win : null;
           if (host) {
             if (host._hostWindow !== this && host._site) this._hostView(host, host._site);
-            if (host._hostWindow === this) views.push({ id: host.id, ...box, clip: inner, visible: shown, background: child._background || null });
+            if (host._hostWindow === this) {
+              views.push({ id: host.id, ...box, clip: inner, visible: shown, background: child._background || null });
+              if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
+            }
           }
           walk(child, box.x, box.y, inner, shown);
         }
@@ -964,6 +968,7 @@ class BrowserWindow extends EventEmitter {
       walk(root, 0, 0, { x: 0, y: 0, width, height }, root._visible !== false);
     }
     if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views });
+    if (traced) traceViews(this, views, traced);
   }
   _frame(kind, body) {
     let msg;
@@ -1640,6 +1645,26 @@ function viewsChanged(...views) {
       win._scheduleLayout();
     }
   }
+}
+
+/**
+ * UNBOUND_ELECTRON_TRACE_VIEWS: a window's views as it lays them out, bottom to top, each time that changes (on stderr):
+ * each one's page, whether it is shown (`states`: hidden itself or by a parent), its box and its clip in the window.
+ */
+function traceViews(win, views, states) {
+  const pages = new Map([...win._hosted].map((h) => [h.id, h]));
+  const line = views
+    .map((v, i) => {
+      const page = pages.get(v.id);
+      const url = page && page.webContents ? page.webContents.getURL() : '';
+      const box = `${v.x},${v.y} ${v.width}x${v.height}`;
+      const clipped = v.clip.width !== v.width || v.clip.height !== v.height ? ` clipped to ${v.clip.x},${v.clip.y} ${v.clip.width}x${v.clip.height}` : '';
+      return `\n  view ${v.id} ${states[i]} at ${box}${clipped}: ${url}`;
+    })
+    .join('');
+  if (line === win._tracedViews) return;
+  win._tracedViews = line;
+  process.stderr.write(`unbound-electron: window ${win.id}'s views (${views.length})${line}\n`);
 }
 
 /** The BrowserWindow a view is in (through its parents), or null. */
