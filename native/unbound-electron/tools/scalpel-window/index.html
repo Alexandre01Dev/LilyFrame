@@ -480,6 +480,35 @@
   .run .head b { font-size: 14px; }
   .run .note { padding: 4px 14px 0; color: var(--muted); }
   .log { margin: 8px 14px 12px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font: 11.5px/1.45 var(--mono); color: var(--muted); white-space: pre-wrap; word-break: break-all; max-height: 190px; overflow: auto; }
+  .run .settings-used { padding: 4px 14px 0; color: var(--muted); }
+  .run .settings-used code { font: 11.5px/1.45 var(--mono); color: var(--text); word-break: break-all; }
+  /* the run's settings: two columns, a row a setting, its options a segmented control, what it passes in mono */
+  .settings .title .tool { margin-left: auto; }
+  .sgrid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 0 22px; padding: 0 14px 4px; }
+  .sgroup h3 { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 10px 0 2px; }
+  .sgroup .gabout { margin: 0 0 6px; color: var(--faint); font-size: 11.5px; }
+  .srow { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 3px 8px; margin: 0 -8px; border-radius: 7px; cursor: default; }
+  .srow.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .srow .slabel { flex: 0 0 136px; font-weight: 500; }
+  .srow.changed .slabel::after { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 6px; vertical-align: 1px; }
+  .srow .seg { flex: 0 1 auto; flex-wrap: wrap; height: auto; min-height: 24px; }
+  .srow .seg button { font-size: 12px; padding: 3px 9px; color: var(--muted); white-space: nowrap; }
+  .srow .seg button.on { color: var(--accent); }
+  .srow .seg button[data-value="default"] { font-style: italic; }
+  .srow .seg button[data-value="default"].on { font-style: normal; }
+  .srow .seg button:hover:not(.on) { background: var(--panel-2); color: var(--text); }
+  .srow .sflag { margin-left: auto; font: 11px var(--mono); color: var(--accent); white-space: nowrap; }
+  .srow.extra { margin-top: 10px; align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
+  .srow.extra .slabel { padding-top: 4px; }
+  #fargs { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: 12px var(--mono); }
+  #fargs:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .srow .sproblem { color: var(--up); font-size: 11.5px; margin-top: 3px; }
+  .passes { margin: 10px 0 4px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); }
+  .passes .plabel { display: block; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 3px; }
+  .passes code { font: 11.5px/1.5 var(--mono); color: var(--text); word-break: break-all; }
+  .passes .none { color: var(--faint); }
+  .sabout { margin: 2px 14px 0; padding: 9px 0 0; border-top: 1px solid var(--line-2); color: var(--muted); min-height: 34px; }
+  .sabout code { font: 11.5px var(--mono); color: var(--accent); margin-right: 6px; }
   .pill.ended { background: var(--line-2); color: var(--text); }
   .pill.failed { background: var(--up); color: #fff; }
 
@@ -651,7 +680,11 @@ function drawTools(v) {
     t.push(tool('a', all ? tr('Untick all shown') : tr('Tick all shown'), { disabled: !p.rows.length }));
     t.push(tool('r', tr('List again')));
   } else if (v.screen === 'unbound') {
+    const u = v.unbound;
     t.push(`<span class="muted">${tr('Starting an Electron app again on unbound-electron, beside itself')}</span>`);
+    t.push('<span class="gap" style="flex:1"></span>');
+    if (u.settings.changed) t.push(tool('0', tr('Defaults')));
+    t.push(`<button class="tool primary" data-key="${u.settings.extra.selected ? 'x' : 'enter'}"${u.ready ? '' : ' disabled'}>${tr('Start on unbound-electron')}<kbd>${u.settings.extra.selected ? 'x' : '⏎'}</kbd></button>`);
   } else if (v.screen === 'split') {
     const st = v.status;
     const a = v.split.panes[0].tree;
@@ -996,6 +1029,7 @@ function runCard(u) {
   return `<div class="card run">
     <div class="head"><b>${esc(tr('{app} on unbound-electron', { app: u.app }))}</b><span class="tag exp">${tr('experimental')}</span><span class="pill ${pill}">${u.phase === 'starting' || u.phase === 'running' ? '<span class="dot"></span>' : ''}${esc(u.state)}</span><span style="flex:1"></span><button class="tool" data-key="q">${tr('Stop the run')}<kbd>q</kbd></button></div>
     <div class="note">${esc(u.warning)}</div>
+    ${u.settings ? `<div class="settings-used">${tr('its settings')}${colon()}<code>${esc(u.settings)}</code></div>` : ''}
     ${u.error ? `<div class="note problem">${esc(u.error)}</div>` : ''}
     <div class="log">${u.log.length ? u.log.map(esc).join('\n') : tr('nothing written yet')}</div>
   </div>`;
@@ -1010,8 +1044,32 @@ function drawUnbound(u) {
     <div class="caution"><div class="sign">!</div><div><h2>${esc(u.title)}</h2><p>${esc(u.warning)}</p></div></div>
     <div class="title" style="padding-top:12px">${esc(u.app)}<span class="sub">pid ${u.pid} · ${esc(u.bundle)}</span></div>
     <div class="plan"><div><h3>${tr('What it does')}</h3>${list(u.steps)}</div><div><h3>${tr('Its limits')}</h3>${list(u.limits)}</div></div>
-    ${u.problem ? `<div class="note problem" style="padding:0 14px">${esc(tr('It cannot start: {problem}', { problem: u.problem }))}</div>` : ''}
-    <div class="actions">${go}<button class="tool" data-key="q">${tr('Cancel')}<kbd>q</kbd></button></div>
+    ${u.problem ? `<div class="note problem" style="padding:0 14px 12px">${esc(tr('It cannot start: {problem}', { problem: u.problem }))}</div>` : ''}
+  </div>
+  ${drawSettings(u.settings)}
+  <div class="actions" style="padding:2px 0 14px">${go}<button class="tool" data-key="q">${tr('Cancel')}<kbd>q</kbd></button></div>`;
+}
+
+function drawSettings(st) {
+  const row = (r) => `<div class="srow${r.selected ? ' sel' : ''}${r.changed ? ' changed' : ''}" data-setting="${esc(r.id)}" title="${esc(r.about)}">
+      <span class="slabel">${esc(r.label)}</span>
+      <span class="seg">${r.options.map((o) => `<button class="${o.on ? 'on' : ''}" data-setting="${esc(r.id)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</span>
+      ${r.changed ? `<code class="sflag">${esc(r.flag || r.variable)}</code>` : ''}
+    </div>`;
+  const group = (g) => `<div class="sgroup"><h3>${esc(g.title)}</h3><p class="gabout">${esc(g.about)}</p>${g.rows.map(row).join('')}</div>`;
+  const x = st.extra;
+  const extra = `<div class="srow extra${x.selected ? ' sel' : ''}${x.text.trim() ? ' changed' : ''}" data-setting="extra" title="${esc(x.about)}">
+      <span class="slabel">${esc(x.label)}</span>
+      <span style="flex:1;min-width:0;display:flex;flex-direction:column"><input id="fargs" autocomplete="off" spellcheck="false" placeholder="--states off --trim off" value="${esc(x.text)}">${x.problem ? `<span class="sproblem">${esc(x.problem)}</span>` : ''}</span>
+    </div>`;
+  const passes = `<div class="passes"><span class="plabel">${tr('passes')}</span>${st.passes ? `<code>${esc(st.passes)}</code>` : `<span class="none">${tr('nothing: as unbound-electron and FrogLight have them')}</span>`}</div>`;
+  const [windows, main] = st.groups;
+  const selected = [...windows.rows, ...main.rows].find((r) => r.selected);
+  const which = selected ? selected.flag || selected.variable : x.variable;
+  return `<div class="card settings">
+    <div class="title">${tr('Its settings')}<span class="sub">${st.changed ? esc(tr('{n} changed', { n: st.changed })) : tr('as unbound-electron and FrogLight have them')}</span></div>
+    <div class="sgrid">${group(windows)}<div>${group(main)}${extra}${passes}</div></div>
+    <div class="sabout"><code>${esc(which)}</code>${esc(st.about)}</div>
   </div>`;
 }
 
@@ -1122,6 +1180,8 @@ const FOCUS_REGIONS = ['tools', 'keys', 'main', 'crumbs', 'status', 'winbtn', 'm
 // numbers, not the toolbar or the footer, whose buttons then stay as they are, hovered, focused, pressed: a click
 // whose press and release fell either side of a redraw was lost, the button under the pointer another.)
 const drawnHTML = new Map();
+// (True while the confirmation of an unbound run is written again: see the focusout of its field.)
+let redrawing = false;
 function put(id, html) {
   if (drawnHTML.get(id) === html) return;
   drawnHTML.set(id, html);
@@ -1160,7 +1220,15 @@ function draw(v) {
   else if (v.frames) put('main', drawFrames(v.frames));
   else if (v.compare) put('main', drawCompare(v.compare));
   else if (v.split) put('main', drawSplit(v.split));
-  else if (v.unbound) put('main', drawUnbound(v.unbound));
+  else if (v.unbound) {
+    // (The field of the more FrogLight arguments is written again as it is typed: its blur then is no leaving it.)
+    redrawing = true;
+    try {
+      put('main', drawUnbound(v.unbound));
+    } finally {
+      redrawing = false;
+    }
+  }
   main.classList.toggle('split-main', Boolean(v.split));
   drawGlow(v.tint);
   const log = main.querySelector('.log');
@@ -1176,6 +1244,14 @@ function draw(v) {
     f.setSelectionRange(f.value.length, f.value.length);
   }
   focusAfter(focus);
+  // (The more FrogLight arguments: the field has the keys while the model says they are typed, its caret at the end.)
+  const fargs = $('fargs');
+  if (fargs && v.unbound.settings.extra.typing) {
+    if (document.activeElement !== fargs) fargs.focus();
+    fargs.setSelectionRange(fargs.value.length, fargs.value.length);
+  } else if (fargs && document.activeElement === fargs) {
+    fargs.blur();
+  }
   // (The selection kept in sight: in its pane's rows, each pane's, on the split; in the screen, elsewhere.)
   const keepInSight = (box, sel) => {
     if (!box || !sel) return;
@@ -1207,7 +1283,10 @@ function report(v) {
     unboundButtons: document.querySelectorAll('[data-unbound]').length,
     caution: (document.querySelector('.caution') || {}).textContent || null,
     start: Boolean(document.querySelector('.actions [data-key="enter"]')),
-    run: v.compare && v.compare.unbound ? { phase: v.compare.unbound.phase, pid: v.compare.unbound.pid, dir: v.compare.unbound.dir, log: v.compare.unbound.lines } : null,
+    settings: document.querySelector('.sgrid')
+      ? { rows: document.querySelectorAll('.srow').length, changed: document.querySelectorAll('.srow.changed').length, passes: (document.querySelector('.passes code') || {}).textContent || null }
+      : null,
+    run: v.compare && v.compare.unbound ? { phase: v.compare.unbound.phase, pid: v.compare.unbound.pid, dir: v.compare.unbound.dir, log: v.compare.unbound.lines, settings: v.compare.unbound.settings } : null,
     compared: v.compare && !v.compare.loading ? v.compare.processes : null,
     measure: v.tree && !v.tree.loading ? v.tree.measure : null,
     theme: document.documentElement.dataset.theme,
@@ -1313,6 +1392,14 @@ document.addEventListener('keydown', (e) => {
     }
     closeLangMenu();
   }
+  // (The more FrogLight arguments: typed into as a field; Enter done, Esc puts back what was, an arrow moves on.)
+  if (target && target.id === 'fargs') {
+    if (e.key === 'Enter' || e.key === 'Escape' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      send(KEYS[e.key]);
+    }
+    return;
+  }
   if (target && target.id === 'pid') {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -1393,6 +1480,10 @@ document.addEventListener('click', (e) => {
     send({ type: 'measure', key: el.dataset.measure });
   } else if ((el = at('[data-unbound]'))) {
     send({ type: 'unbound', index: Number(el.dataset.unbound) });
+  } else if ((el = at('[data-value]'))) {
+    send({ type: 'setting', id: el.dataset.setting, value: el.dataset.value });
+  } else if ((el = at('[data-setting]'))) {
+    send({ type: 'setting', id: el.dataset.setting });
   } else if ((el = at('[data-tick]'))) {
     send({ type: 'check', pid: Number(el.dataset.tick) });
   } else if ((el = at('[data-key]'))) {
@@ -1416,6 +1507,11 @@ document.addEventListener('dblclick', (e) => {
 
 document.addEventListener('input', (e) => {
   if (e.target && e.target.id === 'filter') send({ type: 'filter', text: e.target.value });
+  if (e.target && e.target.id === 'fargs') send({ type: 'setting-text', text: e.target.value });
+});
+// (Leaving the field of the more arguments, by a click elsewhere, ends their typing; a redraw's blur does not.)
+document.addEventListener('focusout', (e) => {
+  if (!redrawing && e.target && e.target.id === 'fargs') send({ type: 'setting-done' });
 });
 
 window.scalpel.onView(draw);

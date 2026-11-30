@@ -106,6 +106,28 @@ function sendLang(w, lang) {
   w.win.webContents.send('lang', { lang, langs: i18n.LANGS, names: i18n.NAMES, dict: i18n.dictionary(lang) });
 }
 
+// (An unbound run's settings, by app: the ones last started with, kept like the theme (a test's run neither reads
+// nor writes them), given to each window's model and saved when a run starts after they changed.)
+const runSettingsFile = () => path.join(app.getPath('userData'), 'run-settings.json');
+function savedRunSettings() {
+  if (TEST) return {};
+  try {
+    const all = JSON.parse(fs.readFileSync(runSettingsFile(), 'utf8'));
+    return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
+  } catch {
+    return {};
+  }
+}
+let runSettings = null;
+function saveRunSettings(all) {
+  runSettings = all;
+  if (TEST) return;
+  try {
+    fs.mkdirSync(path.dirname(runSettingsFile()), { recursive: true });
+    fs.writeFileSync(runSettingsFile(), `${JSON.stringify(all, null, 2)}\n`);
+  } catch {}
+}
+
 // (The windows, by their page's webContents' id: each its BrowserWindow, its model's state, the last view sent (to
 // send only what changed) and the language its page was last sent. The first is the one a test's run reports.)
 const windows = new Map();
@@ -153,6 +175,7 @@ function apply(w, input) {
   const to = (next) => dispatch(w, next);
   for (const e of effects) {
     if (e.kind === 'window') openWindow({ slot: e.slot, from: w });
+    else if (e.kind === 'run-settings') saveRunSettings(e.all);
     else ui.perform(e, to, { self: process.pid, write: w.write });
   }
   if (w.state.quit) {
@@ -258,7 +281,7 @@ function openWindow({ slot = null, from = null } = {}) {
   const w = {
     id: win.webContents.id,
     win,
-    state: ui.initial({ every: options.every, json: options.json, top: options.top, lang, now: Date.now(), windows: true }),
+    state: ui.initial({ every: options.every, json: options.json, top: options.top, lang, now: Date.now(), windows: true, runSettings: runSettings || (runSettings = savedRunSettings()) }),
     shown: '',
     sentLang: null,
     closed: false,

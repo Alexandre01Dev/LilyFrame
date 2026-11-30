@@ -15,10 +15,14 @@
 //     heaps written to <scratch>/heaps for scalpel;
 //   - it is a process group of its own: stopping it ends the main process, its FrogLight windows and anything they
 //     started, then the scratch folder is deleted. Whatever is still running when this process exits is killed then.
+//
+// Its settings, chosen before it starts (tools/scalpel-run-settings.cjs), pass FrogLight's options to every window
+// (UNBOUND_ELECTRON_FROGLIGHT_ARGS) and unbound-electron's variables to its main process; its log says them first.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const runSettings = require('./scalpel-run-settings.cjs');
 
 const MIB = 1048576;
 const LAUNCHER = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
@@ -189,14 +193,25 @@ function cleanup(run) {
   } catch {}
 }
 
-/** The environment of a run: this one's, less what belongs to the process starting it, with the run's own. */
-function runEnv(base, own) {
+/**
+ * The environment of a run: this one's, less what belongs to the process starting it, with the run's own, and what its
+ * settings pass (tools/scalpel-run-settings.cjs's runOf: { args, env }): their variables, set even when empty, and
+ * their FrogLight arguments after any UNBOUND_ELECTRON_FROGLIGHT_ARGS already has, as a JSON array.
+ */
+function runEnv(base, own, settings = null) {
   const env = { ...base };
   for (const name of ['UNBOUND_ELECTRON_QUIET', 'UNBOUND_ELECTRON_MAIN', 'UNBOUND_ELECTRON_SITE', 'UNBOUND_ELECTRON_JS_FLAGS_SET', 'UNBOUND_ELECTRON_HEAP_STATS', 'FROGLIGHT_STATS', 'SCALPEL_WINDOW_TEST', 'ELECTRON_RUN_AS_NODE']) delete env[name];
   // (The bridge check scalpel's own window turned off by default is on again: the app may need all of the bridge.)
   if (env.SCALPEL_BRIDGE_CHECK_DEFAULTED === '1') delete env.UNBOUND_ELECTRON_BRIDGE_CHECK;
   delete env.SCALPEL_BRIDGE_CHECK_DEFAULTED;
   for (const [name, value] of Object.entries(own)) if (value) env[name] = value;
+  if (settings) {
+    for (const [name, value] of Object.entries(settings.env || {})) env[name] = String(value);
+    if (settings.args && settings.args.length) {
+      const before = env.UNBOUND_ELECTRON_FROGLIGHT_ARGS ? runSettings.extraArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS).args : [];
+      env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = JSON.stringify([...before, ...settings.args]);
+    }
+  }
   return env;
 }
 
@@ -216,9 +231,10 @@ function lines(stream, give) {
 /**
  * The app of `bundle` started on unbound-electron, as said at the top. `dispatch` hears { type: 'unbound-log', id,
  * lines }, { type: 'unbound-started', id, pid, dir }, { type: 'unbound-exit', id, code, signal } and
- * { type: 'unbound-failed', id, message }. `env` is the environment to start from (this process's by default).
+ * { type: 'unbound-failed', id, message }. `settings` is what the run's settings pass ({ args, env }, none by default);
+ * `env` the environment to start from (this process's by default).
  */
-async function start({ id, bundle }, dispatch, { env = process.env } = {}) {
+async function start({ id, bundle, settings = null }, dispatch, { env = process.env } = {}) {
   const say = (...text) => dispatch({ type: 'unbound-log', id, lines: text });
   const run = { id, dir: null, child: null, pid: null, stopped: false, timer: null };
   runs.set(id, run);
@@ -255,7 +271,8 @@ async function start({ id, bundle }, dispatch, { env = process.env } = {}) {
     const heaps = path.join(run.dir, 'heaps');
     fs.mkdirSync(home);
     fs.mkdirSync(heaps);
-    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1' });
+    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1' }, settings);
+    if (settings && (settings.args.length || Object.keys(settings.env).length)) say(`its settings: ${runSettings.describe(settings)}`);
     const child = spawn(process.execPath, [LAUNCHER, app], { cwd: home, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     run.child = child;
     run.pid = child.pid;

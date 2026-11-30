@@ -2,9 +2,10 @@
 // scalpel's FrogLight labels and its experimental unbound option (tools/scalpel-unbound.cjs, tools/scalpel-ui.cjs):
 // FrogLight said as what it runs (native, or unbound-electron's) and whether it is on the JS bridge; asar archives read
 // and unpacked in plain JS, refusing what would step out of their folder; a bundle probed; a run's environment; the
-// model's flow, from the confirmation to the comparison and the run stopped. Then, when FrogLight, the engine and the
-// JS bridge are built (macOS): a fake Electron app's code started for real on unbound-electron and stopped, and the
-// LilyFrame window driving the whole option on a fake Electron app that is running.
+// model's flow, from the confirmation to the comparison and the run stopped; the run's settings, chosen, passed, kept.
+// Then, when FrogLight, the engine and the JS bridge are built (macOS): a fake Electron app's code started for real on
+// unbound-electron and stopped, its settings reaching its window, FrogLight refusing one found, and the LilyFrame
+// window driving the whole option on a fake Electron app that is running, a setting chosen.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -220,6 +221,17 @@ test("a run's environment: what belongs to the one starting it left out, the win
   assert.deepEqual(unbound.runEnv(base, { UNBOUND_ELECTRON_HEAP_STATS: '/run/heaps', FROGLIGHT_STATS: '/run/heaps' }).FROGLIGHT_STATS, '/run/heaps');
   // (A check turned off by the person stays off.)
   assert.equal(unbound.runEnv({ UNBOUND_ELECTRON_BRIDGE_CHECK: '0' }, {}).UNBOUND_ELECTRON_BRIDGE_CHECK, '0');
+  // (Its settings: their variables set, an empty one too, the one starting it's quiet left out but theirs kept; their
+  // FrogLight arguments after those already given, as a JSON array.)
+  const settings = { args: ['--zoom', '125', '--grant', 'clipboard-read,clipboard-write'], env: { UNBOUND_ELECTRON_JS_FLAGS: '', UNBOUND_ELECTRON_QUIET: '1' } };
+  assert.deepEqual(unbound.runEnv({ PATH: '/bin', UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' }, {}, settings), {
+    PATH: '/bin',
+    UNBOUND_ELECTRON_FROGLIGHT_ARGS: '["--hidden","--zoom","125","--grant","clipboard-read,clipboard-write"]',
+    UNBOUND_ELECTRON_JS_FLAGS: '',
+    UNBOUND_ELECTRON_QUIET: '1',
+  });
+  assert.equal(unbound.runEnv({ UNBOUND_ELECTRON_FROGLIGHT_ARGS: '["--title", "My app"]' }, {}, { args: ['--net', 'off'], env: {} }).UNBOUND_ELECTRON_FROGLIGHT_ARGS, '["--title","My app","--net","off"]');
+  assert.deepEqual(unbound.runEnv({ UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' }, {}, { args: [], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR' } }), { UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden', UNBOUND_ELECTRON_LOCALE: 'fr-FR' });
 });
 
 test('the option offered: Electron apps only, each other kind told why; the confirmation says it is not the best way', () => {
@@ -334,16 +346,105 @@ test('a run that never got going: it failed, or went before its first sample; th
   assert.match(ui.view(state).compare.waiting, /ended before it was sampled/);
 });
 
+test("its settings: chosen on the confirmation by key or click, the more arguments typed, passed to the run, kept for the app's next one", () => {
+  const offered = () => run(ui.initial({ trees: TREES, now: AT }), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }).state;
+  const settingsOf = (state) => ui.view(state).unbound.settings;
+  const row = (state, id) => settingsOf(state).groups.flatMap((g) => g.rows).find((r) => r.id === id);
+  let state = offered();
+  let st = settingsOf(state);
+  assert.deepEqual(st.groups.map((g) => [g.id, g.rows.length]), [['windows', 11], ['main', 4]]);
+  assert.deepEqual([st.changed, st.passes, row(state, 'net').selected, st.extra.text, st.extra.typing], [0, '', true, '', false]);
+  assert.match(st.about, /What the page's scripts may reach/);
+  assert.deepEqual(row(state, 'net').options.map((o) => [o.label, o.on]), [['default', true], ['the web', false], ['its files', false], ['none', false]]);
+  assert.deepEqual(row(state, 'zoom').options.map((o) => o.label).slice(0, 3), ['default', '75%', '90%']);
+  // (→ and ← step the selected one; ↓ to the next, space steps it too.)
+  ({ state } = run(state, 'right', 'right'));
+  assert.deepEqual([row(state, 'net').value, row(state, 'net').changed, settingsOf(state).passes], ['site', true, '--net site']);
+  ({ state } = run(state, 'left', 'down', 'down', 'space', 'space'));
+  assert.deepEqual([row(state, 'net').value, row(state, 'pinchZoom').value, row(state, 'pinchZoom').selected], ['*', 'off', true]);
+  assert.match(settingsOf(state).about, /The pinch magnifies the page/);
+  // (A click: an option chosen, its row selected; a value it has not, nothing.)
+  ({ state } = run(state, { type: 'setting', id: 'zoom', value: '125' }, { type: 'setting', id: 'locale', value: 'fr-FR' }, { type: 'setting', id: 'wheel', value: 'sideways' }));
+  assert.deepEqual([row(state, 'zoom').value, row(state, 'locale').value, row(state, 'wheel').value, row(state, 'wheel').selected], ['125', 'fr-FR', 'default', true]);
+  assert.equal(settingsOf(state).passes, '--net * --pinch-zoom off --zoom 125 UNBOUND_ELECTRON_LOCALE=fr-FR');
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === '←→' && what === 'its value'));
+  // (The more arguments: the last row, ⏎ types them, every key is text, L too; ⏎ ends; esc puts back what was.)
+  ({ state } = run(state, 'end'));
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === '→' && what === 'type them'));
+  ({ state } = run(state, 'enter', ...[...'--states offL'].map((c) => (c === ' ' ? 'space' : c)), 'backspace'));
+  st = settingsOf(state);
+  assert.deepEqual([st.extra.text, st.extra.typing, st.extra.selected, state.lang], ['--states off', true, true, 'en']);
+  assert.deepEqual(ui.view(state).keys.map(([k]) => k), ['type', '⏎', 'esc']);
+  ({ state } = run(state, 'enter'));
+  assert.deepEqual([settingsOf(state).extra.typing, settingsOf(state).changed], [false, 5]);
+  ({ state } = run(state, 'enter', 'q', 'escape'));
+  assert.deepEqual([settingsOf(state).extra.text, settingsOf(state).extra.typing], ['--states off', false], 'esc: what was put back');
+  ({ state } = run(state, 'enter', 'up'));
+  assert.deepEqual([settingsOf(state).extra.typing, row(state, 'output').selected], [false, true], '↑ ends the typing');
+  // (The window's field: its whole text as it is typed; its focus gone, the typing ended; a click on it, typed.)
+  ({ state } = run(state, { type: 'setting', id: 'extra' }, { type: 'setting-text', text: '[1' }));
+  assert.deepEqual([settingsOf(state).extra.text, settingsOf(state).extra.typing, settingsOf(state).extra.problem, settingsOf(state).passes], ['[1', true, 'not a JSON array of strings', '']);
+  ({ state } = run(state, { type: 'setting-done' }, 'home'));
+  assert.equal(settingsOf(state).extra.typing, false);
+  // (Ones that do not read: no start, the row selected, said why.)
+  let asked;
+  ({ state, asked } = run(state, 'x'));
+  assert.deepEqual([asked, names(state), settingsOf(state).extra.selected], [[], ['trees', 'unbound'], true]);
+  assert.equal(state.message, 'More FrogLight arguments: not a JSON array of strings');
+  // (The terminal: a line a setting, the selected marked, the value in brackets, its flag when changed, what it passes.)
+  ({ state } = run(state, { type: 'setting-text', text: '--states off' }, { type: 'setting-done' }, 'home'));
+  let lines = ui.renderText(ui.view(state), { cols: 110, height: 80 });
+  const text = lines.join('\n');
+  assert.match(text, /Its settings: 5 changed/);
+  assert.match(text, /› Network +default \[the web\] its files none +--net/);
+  assert.match(text, /  Zoom at start +default 75% 90% 110% \[125%\] 150% 200% +--zoom/);
+  assert.match(text, /  Locale +default en-US \[fr-FR\] .* UNBOUND_ELECTRON_LOCALE/);
+  assert.match(text, /  More FrogLight arguments +--states off$/m);
+  assert.match(text, /passes: --net \* --pinch-zoom off --zoom 125 --states off UNBOUND_ELECTRON_LOCALE=fr-FR/);
+  assert.ok(lines.every((l) => l.length <= 110), lines.find((l) => l.length > 110));
+  // (Started: the run told its settings, the window told to keep them; the run's lines say them.)
+  ({ state, asked } = run(state, 'enter'));
+  const all = { '/Applications/Slack.app': { values: { net: '*', pinchZoom: 'off', zoom: '125', locale: 'fr-FR' }, extra: '--states off' } };
+  assert.deepEqual(asked, [
+    { kind: 'unbound', id: 1, pid: 500, bundle: '/Applications/Slack.app', settings: { args: ['--net', '*', '--pinch-zoom', 'off', '--zoom', '125', '--states', 'off'], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR' } } },
+    { kind: 'run-settings', all },
+    { kind: 'sample', slot: 'a', pid: 500 },
+  ]);
+  assert.equal(ui.view(state).compare.unbound.settings, '--net * --pinch-zoom off --zoom 125 --states off UNBOUND_ELECTRON_LOCALE=fr-FR');
+  ({ state } = run(state, { type: 'sample', slot: 'a', pid: 500, sample: sampleOf(500), at: AT }, { type: 'unbound-started', id: 1, pid: 900 }));
+  lines = ui.renderText(ui.view(state), { cols: 120 });
+  assert.ok(lines.some((l) => /its settings: --net \* --pinch-zoom off/.test(l)), lines.join('\n'));
+  // (A window's FrogLight refusing them: said, whether its two lines come together or apart.)
+  const refused = "FrogLight refused its arguments (--wheel chromium|instant|<px>|<pct>%): change the run's settings";
+  const usage = 'usage: froglight <page.lfb> [--size WxH] [--scroll y] … (see docs/froglight.md)';
+  assert.equal(run(state, { type: 'unbound-log', id: 1, lines: ['froglight: --wheel chromium|instant|<px>|<pct>%', usage] }).state.message, refused);
+  assert.equal(run(state, { type: 'unbound-log', id: 1, lines: ['froglight: --wheel chromium|instant|<px>|<pct>%'] }, { type: 'unbound-log', id: 1, lines: [usage] }).state.message, refused);
+  assert.equal(run(state, { type: 'unbound-log', id: 1, lines: ['all is well'] }).state.message, null);
+  // (The app's next run: its settings kept, not saved again; 0 puts them all back to their defaults, forgotten.)
+  ({ state, asked } = run(state, 'q', 'x', { type: 'unbound-probe', pid: 500, probe: PROBE }));
+  assert.deepEqual([settingsOf(state).changed, settingsOf(state).passes.startsWith('--net *')], [5, true]);
+  ({ asked } = run(state, 'enter'));
+  assert.deepEqual(asked.map((e) => e.kind), ['unbound']);
+  ({ state, asked } = run(state, '0'));
+  assert.deepEqual([settingsOf(state).changed, state.runSettings], [0, {}]);
+  ({ asked } = run(state, 'enter'));
+  assert.deepEqual(asked, [{ kind: 'unbound', id: 2, pid: 500, bundle: '/Applications/Slack.app' }, { kind: 'run-settings', all: {} }]);
+  // (Given saved ones, as the window reads its file: made sound.)
+  state = run(ui.initial({ trees: TREES, now: AT, runSettings: { '/Applications/Slack.app': { values: { zoom: '150', net: 'everywhere', bogus: '1' }, extra: 7 } } }), { type: 'unbound', pid: 500 }).state;
+  assert.deepEqual([settingsOf(state).changed, settingsOf(state).passes], [1, '--zoom 150']);
+});
+
 // ---- live, on FrogLight ----
 
 const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
 const missing = [process.platform !== 'darwin' && 'macOS (footprint)', !froglightPath() && 'FrogLight', process.platform === 'darwin' && !enginePath() && 'the engine', !bridgePath() && 'the JS bridge'].filter(Boolean);
 const LIVE = { skip: missing.length ? `${missing.join(', ')} not built` : false, timeout: 90000 };
 
-/** examples/hello packed as an Electron app ships its code, in a fake bundle. */
-function helloBundle(dir) {
+/** examples/hello packed as an Electron app ships its code, in a fake bundle (`first`: code run before its main.js's). */
+function helloBundle(dir, first = '') {
   const hello = path.join(ROOT, 'examples', 'hello');
   const tree = Object.fromEntries(fs.readdirSync(hello).map((f) => [f, fs.readFileSync(path.join(hello, f), 'utf8')]));
+  tree['main.js'] = `${first}${tree['main.js']}`;
   return fakeBundle(dir, { name: 'Hello', asar: tree });
 }
 
@@ -427,6 +528,61 @@ test('live: a fake Electron app started on unbound-electron, its window on the J
   }
 });
 
+/** A process's command line (ps), or '' when it is gone. */
+const commandOf = (pid) => {
+  try {
+    return execFileSync('/bin/ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+  } catch {
+    return '';
+  }
+};
+
+test("live: a run's settings reach its windows' FrogLight and its main process; FrogLight refusing one is found in its log", LIVE, async () => {
+  const runSettings = require('../tools/scalpel-run-settings.cjs');
+  const dir = tmp('unbound-settings');
+  const env = { ...process.env, UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden', UNBOUND_ELECTRON_BRIDGE_CHECK: '0' };
+  const pids = [];
+  try {
+    // (Its main process says what app.getLocale() answers: the setting's variable reached it.)
+    const bundle = helloBundle(dir, "require('electron').app.whenReady().then(() => console.log(`its locale: ${require('electron').app.getLocale()}`));\n");
+    const events = [];
+    const settings = { args: ['--pinch-zoom', 'off', '--zoom', '125', '--net', 'site'], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR' } };
+    await unbound.start({ id: 1, bundle, settings }, (e) => events.push(e), { env });
+    const started = events.find((e) => e.type === 'unbound-started');
+    assert.ok(started, JSON.stringify(events));
+    pids.push(started.pid);
+    const log = () => events.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines);
+    assert.ok(log().includes('its settings: --pinch-zoom off --zoom 125 --net site UNBOUND_ELECTRON_LOCALE=fr-FR'), log().join('\n'));
+    const windows = await until(() => {
+      const w = froglightsBelow(started.pid);
+      return w.length ? w : null;
+    });
+    assert.ok(windows, `no FrogLight below ${started.pid}: ${log().join('\n')}`);
+    // (Its window's command line: the run's own arguments, then --hidden from the environment, then the settings'.)
+    const command = commandOf(windows[0]);
+    assert.match(command, /--hidden --pinch-zoom off --zoom 125 --net site$/, command);
+    // (It stays up with them: FrogLight took them.)
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.ok(alive(windows[0]) && !events.some((e) => e.type === 'unbound-exit'), `it went: ${log().join('\n')}`);
+    assert.equal(runSettings.refusal(log()), null);
+    assert.ok(await until(() => log().some((l) => /its locale: fr-FR$/.test(l)), 5000), log().join('\n'));
+    assert.equal(unbound.stop(1), true);
+    assert.ok(await until(() => events.find((e) => e.type === 'unbound-exit'), 10000), 'it ended');
+    // (A value FrogLight refuses: its window says so and its usage, which the log carries and scalpel finds.)
+    const second = [];
+    await unbound.start({ id: 2, bundle, settings: { args: ['--wheel', 'sideways'], env: {} } }, (e) => second.push(e), { env });
+    const again = second.find((e) => e.type === 'unbound-started');
+    assert.ok(again, JSON.stringify(second));
+    pids.push(again.pid);
+    const said = await until(() => runSettings.refusal(second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines)), 15000);
+    assert.match(said || '', /^--wheel chromium\|instant/, second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).join('\n'));
+  } finally {
+    unbound.stopAll();
+    for (const pid of pids) killGroup(pid);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('live: the LilyFrame window offers the option on a running fake Electron app, starts it, compares both, stops it on quit', LIVE, async () => {
   const dir = tmp('unbound-window');
   const bundle = helloBundle(dir);
@@ -446,7 +602,7 @@ test('live: the LilyFrame window offers the option on a running fake Electron ap
   try {
     const listed = await until(() => ui.findTrees(execFileSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command='], { encoding: 'utf8' })).find((t) => t.pid === appPid && t.processes === 2), 10000);
     assert.equal(listed && listed.kind, 'electron', 'the fake app listed as Electron, its helper in its tree');
-    const steps = [{ inputs: [{ type: 'unbound', pid: appPid }], wait: 800 }, { inputs: ['enter'], until: 'running' }];
+    const steps = [{ inputs: [{ type: 'unbound', pid: appPid }, { type: 'setting', id: 'zoom', value: '125' }], wait: 800 }, { inputs: ['enter'], until: 'running' }];
     child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(ROOT, 'tools', 'scalpel-window'), '--every', '1'], {
       env: { ...process.env, SCALPEL_WINDOW_TEST: JSON.stringify(steps), UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -464,8 +620,10 @@ test('live: the LilyFrame window offers the option on a running fake Electron ap
     assert.match(confirm.caution, /not the best way to optimize an application/);
     assert.match(confirm.caution, /Froglet/);
     assert.equal(confirm.start, true, 'its bundle read: it can start');
+    assert.deepEqual(confirm.settings, { rows: 16, changed: 1, passes: '--zoom 125' }, 'its settings drawn, the one chosen');
     assert.equal(compared.screen, 'compare', JSON.stringify(compared));
     assert.equal(compared.run.phase, 'running', JSON.stringify(compared));
+    assert.equal(compared.run.settings, '--zoom 125');
     runPid = compared.run.pid;
     assert.ok(compared.compared && compared.compared[1] >= 2, `the run's tree, its window in it: ${JSON.stringify(compared.compared)}`);
     assert.equal(code, 0, stderr);

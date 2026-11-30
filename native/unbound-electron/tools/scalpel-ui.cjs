@@ -38,6 +38,7 @@ const { execFile } = require('node:child_process');
 const scalpel = require('./scalpel.cjs');
 const hw = require('./scalpel-hardware.cjs');
 const i18n = require('./scalpel-i18n.cjs');
+const runSettings = require('./scalpel-run-settings.cjs');
 const { roleOf } = require('./measure-tree.cjs');
 
 const { tr, trn, colon } = i18n;
@@ -653,6 +654,10 @@ function initial(options = {}) {
     screens: [{ name: 'trees', sel: 0, typing: null, forCompare: false }],
     unbound: null,
     runs: 0,
+    // (An unbound run's settings, by the app's bundle: kept from one run to the next, and saved by the window when one
+    // starts after they changed, `settingsChanged`.)
+    runSettings: options.runSettings && typeof options.runSettings === 'object' ? options.runSettings : {},
+    settingsChanged: false,
     trees: options.trees || [],
     listed: Boolean(options.trees),
     // (The running trees list themselves again on their own, each `every` seconds, two at least, while they are shown:
@@ -983,7 +988,7 @@ function offerUnbound(s, t) {
   if (!t) return { ...s, message: tr('x starts an Electron app on unbound-electron: select one') };
   if (!unboundOffered(t)) return { ...s, message: whyNotUnbound(t) };
   const target = { pid: t.pid, kind: t.kind, name: t.name, app: appName(t), label: t.label || '', bundle: t.bundle };
-  return ask(push(s, { name: 'unbound', target, probe: null, problem: null }), { kind: 'unbound-probe', pid: t.pid, bundle: t.bundle });
+  return ask(push(s, { name: 'unbound', target, probe: null, problem: null, sel: 0, typing: null }), { kind: 'unbound-probe', pid: t.pid, bundle: t.bundle });
 }
 
 /** The run started: the app's tree and the run's, side by side, sampled every few seconds. */
@@ -993,6 +998,9 @@ function startUnbound(s) {
   if (screen.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.problem }) };
   if (!screen.probe) return { ...s, message: tr("still reading {app}'s bundle…", { app: t.app }) };
   if (screen.probe.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.probe.problem }) };
+  const run = runSettings.runOf(settingsFor(s, t.bundle));
+  if (run.problem) return { ...patchHere(s, { sel: SETTING_ROWS.length - 1, typing: null }), message: tr('More FrogLight arguments: {problem}', { problem: tr(run.problem) }) };
+  const passes = runSettings.describe(run);
   const id = (s.runs || 0) + 1;
   // (From the app's tree, that tree is kept, its sample and mark too; from the list, it is opened under the comparison.)
   const keep = Boolean(s.a && s.a.pid === t.pid && s.a.sample && s.screens[1] && s.screens[1].name === 'tree');
@@ -1004,18 +1012,68 @@ function startUnbound(s) {
     mark: keep ? s.mark : null,
     open: keep ? s.open : [''],
     auto: true,
-    unbound: { id, app: t.app, of: t.pid, pid: null, dir: null, phase: 'starting', log: [], exit: null, error: null, source: screen.probe },
+    unbound: { id, app: t.app, of: t.pid, pid: null, dir: null, phase: 'starting', log: [], exit: null, error: null, source: screen.probe, settings: passes },
     screens: [s.screens[0], keep ? s.screens[1] : { name: 'tree', sel: '' }, { name: 'compare', sel: 0 }],
     message: null,
+    settingsChanged: false,
   };
-  next = ask(next, { kind: 'unbound', id, pid: t.pid, bundle: t.bundle });
+  next = ask(next, { kind: 'unbound', id, pid: t.pid, bundle: t.bundle, ...(passes ? { settings: { args: run.args, env: run.env } } : {}) });
+  if (s.settingsChanged) next = ask(next, { kind: 'run-settings', all: s.runSettings });
   return keep ? next : sample(next, 'a');
 }
 
+// (The rows of the run's settings, in the order ↑ and ↓ go through them: FrogLight's for its windows, unbound-electron's
+// for its main process, then the more FrogLight arguments, typed.)
+const SETTING_ROWS = [...runSettings.SETTINGS.map((x) => x.id), runSettings.EXTRA.id];
+const settingsFor = (s, bundle) => runSettings.normalize((s.runSettings || {})[bundle]);
+
+/** The settings of the app offered changed by `f` (kept by its bundle; at their defaults, forgotten). */
+function patchSettings(s, f) {
+  const { bundle } = here(s).target;
+  const next = runSettings.normalize(f(settingsFor(s, bundle)));
+  const all = { ...s.runSettings };
+  if (Object.keys(next.values).length || next.extra) all[bundle] = next;
+  else delete all[bundle];
+  return { ...s, runSettings: all, settingsChanged: true };
+}
+
 function unboundKey(s, key) {
-  if (BACK.has(key) || key === 'left') return pop(s);
+  const screen = here(s);
+  // (Typing the more FrogLight arguments: every key is text but ⏎, which ends it, and esc, which puts back what was.)
+  if (screen.typing !== null && screen.typing !== undefined) {
+    if (key === 'enter') return patchHere(s, { typing: null });
+    if (key === 'escape') return patchHere(patchSettings(s, (x) => ({ ...x, extra: screen.typing })), { typing: null });
+    if (key === 'backspace') return patchSettings(s, (x) => ({ ...x, extra: x.extra.slice(0, -1) }));
+    if (key === 'space' || key.length === 1) return patchSettings(s, (x) => ({ ...x, extra: `${x.extra}${key === 'space' ? ' ' : key}`.slice(0, runSettings.EXTRA_MAX) }));
+    if (key !== 'up' && key !== 'down') return s;
+    s = patchHere(s, { typing: null });
+  }
+  if (BACK.has(key)) return pop(s);
+  const move = { up: -1, k: -1, down: 1, j: 1, home: -Infinity, end: Infinity }[key];
+  const last = SETTING_ROWS.length - 1;
+  if (move !== undefined) return patchHere(s, { sel: clamp(Number.isFinite(move) ? (screen.sel || 0) + move : move > 0 ? last : 0, 0, last) });
+  const id = SETTING_ROWS[screen.sel || 0];
+  if (id === runSettings.EXTRA.id) {
+    if (key === 'enter' || key === 'right' || key === 'l' || key === 'space') return patchHere(s, { typing: settingsFor(s, screen.target.bundle).extra });
+  } else {
+    if (key === 'right' || key === 'l' || key === 'space') return patchSettings(s, (x) => runSettings.stepped(x, id, 1));
+    if (key === 'left' || key === 'h') return patchSettings(s, (x) => runSettings.stepped(x, id, -1));
+  }
+  if (key === '0') return patchSettings(s, () => null);
   if (key === 'enter' || key === 'x') return startUnbound(s);
   return s;
+}
+
+/** A click on a setting: its row selected, and the option clicked chosen (the more arguments: typed). */
+function onSetting(s, e) {
+  const screen = here(s);
+  if (screen.name !== 'unbound') return s;
+  const sel = SETTING_ROWS.indexOf(e.id);
+  if (sel < 0) return s;
+  if (e.id === runSettings.EXTRA.id) return patchHere(s, { sel, typing: screen.typing ?? settingsFor(s, screen.target.bundle).extra });
+  // (A click elsewhere ends the typing, what was typed kept.)
+  const next = patchHere(s, { sel, typing: null });
+  return e.value === undefined ? next : patchSettings(next, (x) => runSettings.withValue(x, e.id, e.value));
 }
 
 /** What the run's events change: its pid (then its tree sampled), its output, its end. Another run's are ignored. */
@@ -1031,8 +1089,13 @@ function onUnbound(s, e) {
       const b = slotOf({ pid: e.pid, kind: 'unbound-electron', name: `${u.app} · unbound-electron ${e.pid}`, label: tr('experimental') });
       return sample({ ...s, unbound: { ...u, pid: e.pid, dir: e.dir || null, phase: 'running' }, b }, 'b');
     }
-    case 'unbound-log':
-      return { ...s, unbound: { ...u, log: [...u.log, ...(e.lines || []).map(String)].slice(-LOG_LINES) } };
+    case 'unbound-log': {
+      const lines = (e.lines || []).map(String);
+      const log = [...u.log, ...lines].slice(-LOG_LINES);
+      // (A window's FrogLight that refused an argument, a setting's or one typed, says so and its usage, then ends.)
+      const refused = runSettings.refusal(log.slice(-(lines.length + 1)));
+      return { ...s, unbound: { ...u, log }, ...(refused ? { message: tr("FrogLight refused its arguments ({problem}): change the run's settings", { problem: refused }) } : {}) };
+    }
     case 'unbound-exit': {
       const how = e.signal ? tr('ended ({signal})', { signal: e.signal }) : tr('ended, code {code}', { code: e.code });
       return { ...s, unbound: { ...u, phase: 'ended', exit: { code: e.code ?? null, signal: e.signal || null } }, b: s.b ? { ...s.b, gone: true } : s.b, message: tr('{app} on unbound-electron {how}: its log is below', { app: u.app, how }) };
@@ -1269,7 +1332,7 @@ function rowCount(s) {
 }
 
 /** Whether a screen is being typed into (a pid, a filter): its keys are letters then, L too. */
-const typingIn = (screen) => (screen.name === 'trees' && screen.typing !== null && screen.typing !== undefined) || (screen.name === 'pick' && Boolean(screen.typing));
+const typingIn = (screen) => ((screen.name === 'trees' || screen.name === 'unbound') && screen.typing !== null && screen.typing !== undefined) || (screen.name === 'pick' && Boolean(screen.typing));
 
 /** The interface in another language, said in it. */
 function inLang(s, lang) {
@@ -1418,6 +1481,13 @@ function onEvent(s, e) {
     case 'unbound-exit':
     case 'unbound-failed':
       return onUnbound(s, e);
+    case 'setting':
+      return onSetting(s, e);
+    case 'setting-text':
+      // (The window's field of the more FrogLight arguments, typed into: its whole text.)
+      return here(s).name === 'unbound' ? patchHere(patchSettings(s, (x) => ({ ...x, extra: String(e.text || '').slice(0, runSettings.EXTRA_MAX) })), { sel: SETTING_ROWS.length - 1 }) : s;
+    case 'setting-done':
+      return here(s).name === 'unbound' && here(s).typing != null ? patchHere(s, { typing: null }) : s;
     case 'key':
       return onKey(s, e.key);
     case 'lang':
@@ -1527,8 +1597,11 @@ function keysOf(s) {
         lang,
         ['q', tr('back')],
       ];
-    case 'unbound':
-      return [['⏎', tr('start')], lang, ['q', tr('cancel')]];
+    case 'unbound': {
+      if (screen.typing !== null && screen.typing !== undefined) return [['type', tr('FrogLight arguments')], ['⏎', tr('done')], ['esc', tr('cancel')]];
+      const onExtra = SETTING_ROWS[screen.sel || 0] === runSettings.EXTRA.id;
+      return [['↑↓', tr('a setting')], onExtra ? ['→', tr('type them')] : ['←→', tr('its value')], ['0', tr('defaults')], [onExtra ? 'x' : '⏎', tr('start')], lang, ['q', tr('cancel')]];
+    }
     default:
       return [];
   }
@@ -2026,7 +2099,7 @@ function unboundStatus(s) {
   const u = s.unbound;
   if (!u) return null;
   const state = { starting: () => tr('starting…'), running: () => tr('running, pid {pid}', { pid: u.pid }), ended: () => (u.exit && u.exit.signal ? tr('ended ({signal})', { signal: u.exit.signal }) : tr('ended, code {code}', { code: u.exit ? u.exit.code : '?' })), failed: () => tr('did not start') }[u.phase]();
-  return { app: u.app, phase: u.phase, state, pid: u.pid, dir: u.dir, error: u.error, log: u.log.slice(-12), lines: u.log.length, warning: tr(UNBOUND.warning) };
+  return { app: u.app, phase: u.phase, state, pid: u.pid, dir: u.dir, error: u.error, log: u.log.slice(-12), lines: u.log.length, warning: tr(UNBOUND.warning), settings: u.settings || '' };
 }
 
 /** What the comparison waits for, said. */
@@ -2108,6 +2181,40 @@ function unboundView(s) {
     reading: !probe && !problem,
     ready: Boolean(probe && !probe.problem),
     problem: problem || (probe && probe.problem) || null,
+    settings: settingsView(s),
+  };
+}
+
+/** The run's settings as the confirmation shows them: by group, each with its options, what it passes, the typed ones. */
+function settingsView(s) {
+  const screen = here(s);
+  const settings = settingsFor(s, screen.target.bundle);
+  const run = runSettings.runOf(settings);
+  const sel = screen.sel || 0;
+  const rows = runSettings.SETTINGS.map((x, index) => {
+    const value = runSettings.valueOf(settings, x.id);
+    return {
+      index,
+      id: x.id,
+      group: x.group,
+      label: tr(x.label),
+      about: tr(x.about),
+      flag: x.flag || null,
+      variable: x.variable || null,
+      value,
+      changed: value !== 'default',
+      options: x.options.map((o) => ({ value: o.value, label: o.name || tr(o.label), on: o.value === value })),
+      selected: sel === index,
+    };
+  });
+  const E = runSettings.EXTRA;
+  const typing = screen.typing !== null && screen.typing !== undefined;
+  return {
+    groups: runSettings.GROUPS.map((g) => ({ id: g.id, title: tr(g.title), about: tr(g.about), rows: rows.filter((r) => r.group === g.id) })),
+    extra: { index: rows.length, id: E.id, label: tr(E.label), about: tr(E.about), variable: E.variable, text: settings.extra, typing, selected: sel === rows.length, problem: run.problem ? tr(run.problem) : null },
+    about: sel < rows.length ? rows[sel].about : tr(E.about),
+    passes: run.problem ? '' : runSettings.describe(run),
+    changed: Object.keys(settings.values).length + (settings.extra.trim() ? 1 : 0),
   };
 }
 
@@ -2372,9 +2479,35 @@ function unboundBody(u, cols) {
   const width = Math.max(40, Math.min(100, (cols || 100) - 8));
   const items = (list) => list.flatMap((text) => wrapText(text, width - 2).map((l, i) => `   ${i ? '  ' : '- '}${l}`));
   const body = [`  ${tr('{app} (pid {pid}) on unbound-electron', { app: u.app, pid: u.pid })}`, '', `  ! ${u.title}`, ...wrapText(u.warning, width).map((l) => `    ${l}`), '', `  ${tr('What it does')}${colon().trimEnd()}`, ...items(u.steps), '', `  ${tr('Its limits')}:`, ...items(u.limits), ''];
+  const { body: settings, selected } = settingsLines(u.settings, width);
+  const at = body.length;
+  body.push(...settings, '');
   if (u.problem) body.push(`  ${tr('It cannot start: {problem}', { problem: u.problem })}`);
   else body.push(`  ${u.reading ? tr('reading the bundle…') : tr('⏎ starts it, q cancels.')}`);
-  return { body, selected: -1 };
+  return { body, selected: at + selected };
+}
+
+/** The run's settings in a terminal: a line each, › on the selected, its value in brackets, what it passes after. */
+function settingsLines(st, width) {
+  const label = Math.max(...st.groups.flatMap((g) => g.rows.map((r) => r.label.length)), st.extra.label.length) + 2;
+  const body = [`  ${tr('Its settings')}${colon().trimEnd()} ${st.changed ? tr('{n} changed', { n: st.changed }) : tr('as unbound-electron and FrogLight have them')}`];
+  let selected = 0;
+  const mark = (on) => (on ? '›' : ' ');
+  for (const g of st.groups) {
+    body.push(`   ${g.title}`);
+    for (const r of g.rows) {
+      if (r.selected) selected = body.length;
+      const options = r.options.map((o) => (o.on ? `[${o.label}]` : o.label)).join(' ');
+      body.push(`  ${mark(r.selected)} ${r.label.padEnd(label)}${options}${r.changed ? `   ${r.flag || r.variable}` : ''}`);
+    }
+  }
+  const x = st.extra;
+  if (x.selected) selected = body.length;
+  body.push(`  ${mark(x.selected)} ${x.label.padEnd(label)}${x.text}${x.typing ? '▏' : x.text ? '' : '—'}`);
+  if (x.problem) body.push(`    ${' '.repeat(label)}${x.problem}`);
+  body.push(...wrapText(st.about, width - 4).map((l) => `      ${l}`));
+  if (st.passes) body.push(...wrapText(`${tr('passes')}${colon()}${st.passes}`, width - 4).map((l) => `    ${l}`));
+  return { body, selected };
 }
 
 /** An unbound run's lines above its comparison: its state, the reminder, the end of its output. */
@@ -2383,6 +2516,7 @@ function runLines(u, cols) {
   return [
     `  ${tr('{app} on unbound-electron, experimental: {state}', { app: u.app, state: u.state })}${u.error ? `${colon()}${u.error}` : ''}`,
     ...wrapText(u.warning, width).map((l) => `    ${l}`),
+    ...(u.settings ? wrapText(`${tr('its settings')}${colon()}${u.settings}`, width).map((l) => `    ${l}`) : []),
     ...(u.log.length ? [`  ${tr('its output, the last lines:')}`, ...u.log.slice(-6).map((l) => `  │ ${l}`)] : []),
     '',
   ];

@@ -677,8 +677,8 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 196 tests (`node --test test/*.test.cjs`; on 2026-11-30, with a JS bridge
-newer than the main checkout's in `FROG_JSBRIDGE`, 195 passed and 1 was skipped, the `frog` loop; the live
+`cd native/unbound-electron && npm test` runs 205 tests (`node --test test/*.test.cjs`; on 2026-11-30, with a JS bridge
+newer than the main checkout's in `FROG_JSBRIDGE`, 204 passed and 1 was skipped, the `frog` loop; the live
 `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk has less):
 
 - `codec`: every type the codec carries, and its refusals;
@@ -737,10 +737,15 @@ newer than the main checkout's in `FROG_JSBRIDGE`, 195 passed and 1 was skipped,
   measure shared, both sampled), a tree asked for in a window of its own and adopted there, auto,
   the JSON saved, back and quit, the terminal given back; the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
-  FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app;
+  FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app,
+  its settings chosen by key, click and typing, passed to its windows' FrogLight and its main process (the app saying
+  `app.getLocale()`), kept for the app's next run, and FrogLight's refusal found in its log;
   every screen drawn in the five languages with no string missing, French's spaces before `: ; ? !`. And, when FrogLight
   is built, the LilyFrame window itself on a live tree, run hidden through `SCALPEL_WINDOW_TEST` (its steps, then one
   report a screen).
+- `scalpel-run-settings`: an unbound run's settings made sound from a saved file, stepped round, what they pass and how
+  it is said, the more arguments read as `UNBOUND_ELECTRON_FROGLIGHT_ARGS` reads them, a refusal found; and every option
+  of every window setting given to the real FrogLight, which reads them all before it needs a page: each one accepted.
 
 `tools/vscode-parity.cjs` runs one scenario on VsCompiled's web and desktop editions and prints one table (see
 [Parity with the web edition](#parity-with-the-web-edition)); it needs both built.
@@ -1124,6 +1129,22 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
 - **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
   with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. Not VS
   Code: a run of it needs its own isolation (a portable folder, scratch data and extensions folders), which `x` says.
+  Before it starts, its confirmation sets **its settings** (`tools/scalpel-run-settings.cjs`), each at `default` first,
+  which passes nothing. For every window of the app, FrogLight's options, appended to `UNBOUND_ELECTRON_FROGLIGHT_ARGS`
+  as a JSON array: the network (`--net`: the web, `*`, every origin but the local network; its files, `site`; none,
+  `off`; by default an Electron renderer's, every origin and the local network), the page's zoom (`--page-zoom`), the
+  trackpad's pinch (`--pinch-zoom`), Ctrl and the wheel (`--wheel-zoom`), the zoom at start (`--zoom`), the wheel's
+  scrolling (`--wheel`), whose scroll bars (`--scrollbar`), light or dark (`--color-scheme`, and
+  `UNBOUND_ELECTRON_DARK` for `nativeTheme`), the GPU interface (`--renderer`), the whole home folder (`--folder-access
+  user`), the page's own clipboard (`--grant clipboard-write`, or `clipboard-read,clipboard-write`), and any other
+  option typed (split on spaces, or a JSON array of strings). For its main process, variables: V8's own young
+  generation (`UNBOUND_ELECTRON_JS_FLAGS` empty), utility processes as threads (`UNBOUND_ELECTRON_UTILITY_THREADS=1`),
+  the locale (`UNBOUND_ELECTRON_LOCALE`), errors only (`UNBOUND_ELECTRON_QUIET=1`). `↑` `↓` choose one, `←` `→` or a
+  click its value, `0` puts them all back; the card says what each does and what the run will pass, flags and
+  variables, to run it again by hand, and so does the run's first log line (`its settings: …`). They are kept for
+  each app, by its bundle, and the window saves them in its `userData`, `run-settings.json`, when a run starts after
+  they changed. A window's FrogLight refusing an option (it prints `froglight: <problem>` and its usage, then ends) is
+  found in the log and said: change the run's settings.
 
 A tree opened samples itself again every 5 s (auto, on from the start: `a` stops it and starts it again, `+` and `−`
 change the interval), `r` samples at once, `m` marks a sample and
