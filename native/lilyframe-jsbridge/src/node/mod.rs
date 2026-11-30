@@ -8,11 +8,15 @@
 //! JavaScript, with the npm modules Node's own are compatible with (vendor.js: events, buffer, readable-stream...).
 //!
 //! The C API (lib.rs): `lfjs_node_start(options, length, on_exit, user)` starts one and gives its id; `on_exit(user,
-//! id, code)` is called on its thread once it has ended; `lfjs_node_stop(id)` ends one.
+//! id, code)` is called on its thread once it has ended; `lfjs_node_stop(id)` ends one. `lfjs_node_start_piped` takes
+//! an `on_output` besides, which gets what the program writes and sends (its stdout, its stderr, `process.send`), and
+//! `lfjs_node_input` gives it its stdin and its messages: how a page's `lilyframe.node` talks to its program.
 
 mod io;
 pub mod napi;
 mod sys;
+#[cfg(test)]
+mod tests;
 
 use crate::code_cache;
 use io::{Sock, WriteCmd, Writer};
@@ -26,6 +30,24 @@ use std::time::{Duration, Instant};
 use sys::{Arg, Failure, Payload};
 
 pub type LfjsNodeExit = Option<unsafe extern "C" fn(user: *mut c_void, id: u32, code: i32)>;
+
+/// `on_output(user, id, kind, bytes, length)`, called on the program's own thread for what it gives its host
+/// (`lfjs_node_start_piped`): `OUT_STDOUT`, `OUT_STDERR`, `OUT_MESSAGE` (`process.send`: its JSON, UTF-8) and
+/// `OUT_DISCONNECT` (`process.disconnect`: no bytes).
+pub type LfjsNodeOutput = Option<unsafe extern "C" fn(user: *mut c_void, id: u32, kind: i32, bytes: *const u8, length: usize)>;
+
+/// What a program gives its host (`LfjsNodeOutput`'s kinds; the stdio ones are its descriptors' numbers).
+pub const OUT_STDOUT: i32 = 1;
+pub const OUT_STDERR: i32 = 2;
+pub const OUT_MESSAGE: i32 = 3;
+pub const OUT_DISCONNECT: i32 = 4;
+
+/// What a host gives a program (`lfjs_node_input`'s kinds): bytes for its stdin, its stdin's end, a message for its
+/// `process.on('message')` (JSON, UTF-8), the host's end of the channel.
+pub const IN_STDIN: i32 = 0;
+pub const IN_STDIN_END: i32 = 1;
+pub const IN_MESSAGE: i32 = 3;
+pub const IN_DISCONNECT: i32 = 4;
 
 /// What reaches the isolate from the threads beside it.
 pub enum Event {
@@ -41,7 +63,18 @@ pub enum Event {
     Written(u32),
     /// A child's end: its code, or the signal that ended it.
     Exited(u32, Option<i32>, Option<i32>),
+    /// What the host gives the program (`input`): its kind (`IN_*`) and bytes.
+    Input(i32, Vec<u8>),
     Stop,
+}
+
+/// The host a program reports to: its id and where what it writes goes (`on_output` and its pointer; None: the host
+/// process's own stdout and stderr, as `stdio` says).
+#[derive(Clone, Copy)]
+struct Host {
+    id: u32,
+    output: LfjsNodeOutput,
+    user: usize,
 }
 
 struct Running {
@@ -83,6 +116,7 @@ struct Uncached {
 struct State {
     options_json: String,
     stdio: bool,
+    host: Host,
     trim_after: Option<Duration>,
     events: Sender<Event>,
     stop: Arc<AtomicBool>,
@@ -109,10 +143,12 @@ fn st() -> &'static mut State {
     unsafe { &mut *STATE.with(|s| s.get()) }
 }
 
-/// Starts a runtime; its id (0 when the options are not JSON).
-pub fn start(options: &str, on_exit: LfjsNodeExit, user: *mut c_void) -> u32 {
+/// Starts a runtime; its id (0 when the options are not JSON). With `on_output`, what it writes and sends goes there
+/// rather than to the host process's stdout and stderr.
+pub fn start(options: &str, on_exit: LfjsNodeExit, on_output: LfjsNodeOutput, user: *mut c_void) -> u32 {
     let Ok(json) = crate::json::Json::parse(options) else { return 0 };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let host = Host { id, output: on_output, user: user as usize };
     let stdio = json.get("stdio").and_then(|s| s.str()).is_none_or(|s| s != "ignore");
     let trim_after = json.get("trimAfter").and_then(|t| t.num()).filter(|t| *t > 0.0).map(|t| Duration::from_millis(t as u64));
     let name = json.get("name").and_then(|n| n.str()).unwrap_or("lfjs-node").to_string();
@@ -122,7 +158,7 @@ pub fn start(options: &str, on_exit: LfjsNodeExit, user: *mut c_void) -> u32 {
     let (ready_tx, ready_rx) = mpsc::channel::<Option<(v8::IsolateHandle, Arc<AtomicBool>)>>();
     let events = tx.clone();
     let spawned = std::thread::Builder::new().name(name).stack_size(8 * 1024 * 1024).spawn(move || {
-        let code = run(options, stdio, trim_after, tx, rx, ready_tx);
+        let code = run(options, stdio, host, trim_after, tx, rx, ready_tx);
         RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.id != id);
         if let Some(f) = on_exit {
             // SAFETY: the host's callback, with the pointer it gave.
@@ -149,6 +185,12 @@ pub fn stop(id: u32) {
         let _ = r.events.send(Event::Stop);
         r.handle.terminate_execution();
     }
+}
+
+/// Gives a running program what its host sends it (`IN_*`); false when no program has that id (it ended).
+pub fn input(id: u32, kind: i32, bytes: Vec<u8>) -> bool {
+    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    running.iter().find(|r| r.id == id).is_some_and(|r| r.events.send(Event::Input(kind, bytes)).is_ok())
 }
 
 /// How many run (the tests wait for theirs to end).
@@ -188,7 +230,15 @@ fn runtime_source() -> &'static [u8] {
     })
 }
 
-fn run(options_json: String, stdio: bool, trim_after: Option<Duration>, tx: Sender<Event>, rx: mpsc::Receiver<Event>, ready: Sender<Option<(v8::IsolateHandle, Arc<AtomicBool>)>>) -> i32 {
+fn run(
+    options_json: String,
+    stdio: bool,
+    host: Host,
+    trim_after: Option<Duration>,
+    tx: Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    ready: Sender<Option<(v8::IsolateHandle, Arc<AtomicBool>)>>,
+) -> i32 {
     crate::v8world::initialize();
     let mut isolate = v8::Isolate::new(v8::CreateParams::default());
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
@@ -200,6 +250,7 @@ fn run(options_json: String, stdio: bool, trim_after: Option<Duration>, tx: Send
     let mut state = Box::new(State {
         options_json,
         stdio,
+        host,
         trim_after,
         events: tx,
         stop,
@@ -422,6 +473,14 @@ fn deliver(scope: &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>, e: Even
             };
             (8, id, c, sg)
         }
+        // The host's input (01-process.js: 9 stdin's bytes, 10 its end, 11 a message's JSON, 12 the channel closed).
+        Event::Input(kind, bytes) => match kind {
+            IN_STDIN => (9, 0, bytes_value(scope, bytes).into(), null),
+            IN_STDIN_END => (10, 0, null, null),
+            IN_MESSAGE => (11, 0, s(scope, &String::from_utf8_lossy(&bytes)).into(), null),
+            IN_DISCONNECT => (12, 0, null, null),
+            _ => return,
+        },
         Event::Stop => {
             st().stop.store(true, Ordering::SeqCst);
             return;
@@ -976,14 +1035,27 @@ fn n_info(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8
     rv.set(s(scope, &text).into());
 }
 
+/// `print(kind, text | bytes)`: the program's stdout (1) and stderr (2) and, piped, its messages (3, `process.send`'s
+/// JSON) and its channel's end (4): to the host's `on_output` when it gave one, else stdout and stderr to the host
+/// process's own (as `stdio` says) and the rest nowhere.
 fn n_print(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
     use std::io::Write;
-    if !st().stdio {
+    let fd = num_arg(scope, &args, 0) as i32;
+    let host = st().host;
+    let piped = host.output.is_some() && (OUT_STDOUT..=OUT_DISCONNECT).contains(&fd);
+    if !piped && (!st().stdio || fd > OUT_STDERR) {
         return;
     }
-    let fd = num_arg(scope, &args, 0) as i32;
+    if piped && fd <= OUT_STDERR && !st().stdio {
+        return;
+    }
     let v = args.get(1);
     let bytes = if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) { view_bytes(view, 0, usize::MAX) } else { v.to_rust_string_lossy(scope).into_bytes() };
+    if let (true, Some(f)) = (piped, host.output) {
+        // SAFETY: the host's callback with the pointer it gave, the bytes alive for the call.
+        unsafe { f(host.user as *mut c_void, host.id, fd, bytes.as_ptr(), bytes.len()) };
+        return;
+    }
     if fd == 1 {
         let _ = std::io::stdout().write_all(&bytes);
         let _ = std::io::stdout().flush();

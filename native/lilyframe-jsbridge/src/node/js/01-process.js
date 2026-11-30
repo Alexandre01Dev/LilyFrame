@@ -638,6 +638,11 @@
         case 6: { const h = handles.get(id); if (h) h.onAccept(a); break; }
         case 7: { const h = handles.get(id); if (h) h.onWritten(); break; }
         case 8: { const h = handles.get(id); if (h) h.onExit(a, b); break; }
+        // The host's input (lfjs_node_input): stdin's bytes and end, a message, the channel closed.
+        case 9: if (options.stdio === 'pipe') stdinPipe().onData(toBuffer(a)); break;
+        case 10: if (options.stdio === 'pipe') stdinPipe().onEnd(); break;
+        case 11: if (options.ipc) channelMessage(a); break;
+        case 12: if (options.ipc) channelClosed(false); break;
       }
     } catch (e) {
       uncaught(e);
@@ -821,8 +826,40 @@
   }
   process.stdout = stdioStream(1);
   process.stderr = stdioStream(2);
-  // stdin: nothing comes from it (the host's is not the script's).
-  {
+  // stdin, piped (`stdio: 'pipe'`: what the host gives with lfjs_node_input, lilyframe.node's write and end): a Readable,
+  // as Node's net.Socket over a pipe, made when first read or given something. As libuv's handle, it keeps the loop
+  // alive while it is read (flowing, or asked for), not while it is only there or paused. Otherwise nothing comes from
+  // it (the host's stdin is not the script's).
+  let stdinState = null;
+  function stdinPipe() {
+    if (stdinState !== null) return stdinState;
+    const { Readable } = builtin('stream');
+    let refd = false, ended = false;
+    const ref = (on) => {
+      on = on && !ended;
+      if (on === refd) return;
+      refd = on;
+      if (on) loopRefs++;
+      else loopRefs--;
+    };
+    const stdin = new Readable({ read() { ref(true); } });
+    const pause = stdin.pause;
+    Object.assign(stdin, {
+      fd: 0, isTTY: false,
+      pause() { ref(false); return pause.call(stdin); },
+      unref() { ref(false); return stdin; }, ref() { return stdin; }, setRawMode() { return stdin; },
+    });
+    stdin.on('close', () => { ended = true; ref(false); });
+    stdinState = {
+      stream: stdin,
+      onData: (bytes) => { if (!ended) stdin.push(bytes); },
+      onEnd: () => { if (ended) return; ended = true; ref(false); stdin.push(null); },
+    };
+    return stdinState;
+  }
+  if (options.stdio === 'pipe') {
+    Object.defineProperty(process, 'stdin', { get: () => stdinPipe().stream, set(v) { stdinState = { stream: v, onData() {}, onEnd() {} }; }, enumerable: true, configurable: true });
+  } else {
     const stdin = new EventEmitter();
     Object.assign(stdin, {
       fd: 0, isTTY: false, readable: true, writable: false,
@@ -832,6 +869,76 @@
     process.stdin = stdin;
   }
   Object.setPrototypeOf(process, EventEmitter.prototype);
+  // The channel to the host (`ipc`: lilyframe.node's send and messages), as a child `fork` started with `serialization:
+  // 'json'` has it: process.send, the 'message' and 'disconnect' events, process.connected, process.channel. As Node's,
+  // it keeps the loop alive while 'message' or 'disconnect' has listeners (and channel.unref() was not called).
+  let channelListeners = 0, channelRefd = false, channelHeld = true;
+  function channelRef() {
+    const want = process.connected && channelHeld && channelListeners > 0;
+    if (want === channelRefd) return;
+    channelRefd = want;
+    if (want) loopRefs++;
+    else loopRefs--;
+  }
+  function channelMessage(text) {
+    if (!process.connected) return;
+    let message;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      return;
+    }
+    process.emit('message', message, undefined);
+  }
+  // The channel's end: the program's own disconnect tells the host (print 4); the host's does not come back.
+  function channelClosed(mine) {
+    if (!process.connected) return;
+    process.connected = false;
+    if (mine) lf.print(4, '');
+    channelRef();
+    process.nextTick(() => process.emit('disconnect'));
+  }
+  if (options.ipc) {
+    process.connected = true;
+    process.channel = {
+      fd: 3,
+      ref() { channelHeld = true; channelRef(); },
+      unref() { channelHeld = false; channelRef(); },
+    };
+    process.on('newListener', (name) => {
+      if (name === 'message' || name === 'disconnect') {
+        channelListeners++;
+        channelRef();
+      }
+    });
+    process.on('removeListener', (name) => {
+      if (name === 'message' || name === 'disconnect') {
+        channelListeners--;
+        channelRef();
+      }
+    });
+    process.send = function send(message, handle, opts, callback) {
+      if (typeof handle === 'function') callback = handle;
+      else if (typeof opts === 'function') callback = opts;
+      if (message === undefined) throw invalidArgType('message', 'one of type string, object, number, or boolean', message);
+      if (!process.connected) {
+        const e = nodeError(Error, 'ERR_IPC_CHANNEL_CLOSED', 'Channel closed');
+        if (typeof callback === 'function') process.nextTick(callback, e);
+        else process.nextTick(() => process.emit('error', e));
+        return false;
+      }
+      lf.print(3, JSON.stringify(message));
+      if (typeof callback === 'function') process.nextTick(callback, null);
+      return true;
+    };
+    process.disconnect = function disconnect() {
+      if (!process.connected) {
+        process.emit('error', nodeError(Error, 'ERR_IPC_DISCONNECTED', 'IPC channel is already disconnected'));
+        return;
+      }
+      channelClosed(true);
+    };
+  }
   // Node's signals reach the host, not the script: listening for them is allowed and does nothing.
 
   // ---- performance (perf_hooks') ----
