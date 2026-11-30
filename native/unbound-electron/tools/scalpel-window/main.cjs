@@ -22,6 +22,9 @@ const i18n = require('../scalpel-i18n.cjs');
 const ICON = path.join(__dirname, 'icons', 'scalpel-512.png');
 
 const TEST = process.env.SCALPEL_WINDOW_TEST ? JSON.parse(process.env.SCALPEL_WINDOW_TEST) : null;
+// (SCALPEL_TRACE=1: each input the page sends and each view sent back, with the time since the epoch, on stderr: how
+// soon the window hears of a key, and answers.)
+const trace = process.env.SCALPEL_TRACE ? (what) => process.stderr.write(`scalpel: ${(Date.now() / 1000).toFixed(3)} ${what}\n`) : () => {};
 let options;
 try {
   options = ui.parseMenu(process.argv.slice(2).filter((a) => a !== '--window'));
@@ -112,6 +115,7 @@ function send() {
   shown = text;
   sendLang(v.lang);
   win.webContents.send('view', { ...v, seq: ++seq });
+  trace(`view ${seq} sent (${v.screen})`);
 }
 
 /** A file saved where the person says (the system's dialog, the model's name proposed); a test's where it is told. */
@@ -141,7 +145,10 @@ function dispatch(input) {
   if (apply(input)) send();
 }
 
-ipcMain.on('input', (_event, input) => dispatch(input));
+ipcMain.on('input', (_event, input) => {
+  trace(`input ${JSON.stringify(input)}`);
+  dispatch(input);
+});
 ipcMain.on('ready', () => {
   if (TEST && win) win.webContents.send('test');
   sendTheme();

@@ -438,9 +438,18 @@
 
   /* the keys */
   footer { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 7px 18px; }
-  .keys { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 12px; }
-  .keys span { white-space: nowrap; }
-  .keys kbd { margin-right: 4px; }
+  .keys { display: flex; flex-wrap: wrap; gap: 2px 4px; color: var(--muted); font-size: 12px; margin: 0 -7px; }
+  /* (Each hint a button, the key it says: pressed when clicked. A hint with several keys, a button for each.) */
+  .keys .hint { display: inline-flex; align-items: center; white-space: nowrap; padding: 2px 7px; border-radius: 6px; }
+  /* (The font and colour said outright: LilyFrame gave a button its own, inherit or not, brighter and larger than the
+     hints that are only said.) */
+  .keys button { font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: var(--muted); background: none; border: 0; margin: 0; cursor: pointer; }
+  .keys button.hint:hover, .keys .hk:hover { background: var(--accent-soft); color: var(--accent); }
+  .keys button.hint:hover kbd, .keys .hk:hover kbd { color: var(--accent); border-color: var(--accent); }
+  .keys button.hint:active, .keys .hk:active { transform: translateY(1px); }
+  .keys .hk { padding: 1px; border-radius: 5px; display: inline-flex; }
+  .keys .hint > * { margin-right: 2px; }
+  .keys .hint > :last-child { margin-right: 5px; }
 </style>
 </head>
 <body>
@@ -531,9 +540,9 @@ function drawHeader(v) {
   // (The window's title — the system's window lists, Mission Control — follows the screen: its last crumb.)
   const title = `Scalpel — ${v.crumbs[v.crumbs.length - 1] || tr('running trees')}`;
   if (document.title !== title) document.title = title;
-  $('crumbs').innerHTML = v.crumbs
+  put('crumbs', v.crumbs
     .map((c, i) => `${i ? '<span class="sep">›</span>' : ''}<span class="crumb${i === v.crumbs.length - 1 ? ' last' : ''}" data-depth="${i}">${esc(c)}</span>`)
-    .join('');
+    .join(''));
   const st = v.status;
   const pills = [];
   if (st.busy) pills.push(`<span class="pill live busy"><span class="dot"></span>${tr('sampling')}</span>`);
@@ -541,13 +550,29 @@ function drawHeader(v) {
   if (st.gone) pills.push(`<span class="pill gone">${tr('gone')}</span>`);
   if (st.auto && v.screen !== 'trees') pills.push(`<span class="pill live"><span class="dot"></span>${esc(tr('every {n} s', { n: st.every }))}</span>`);
   if (st.mark && v.screen !== 'trees') pills.push(`<span class="pill mark">${esc(tr('mark {at}', { at: st.mark }))}</span>`);
-  $('status').innerHTML = pills.join('');
-  $('message').innerHTML = v.message ? `<div class="message">${esc(v.message)}</div>` : '';
+  put('status', pills.join(''));
+  put('message', v.message ? `<div class="message">${esc(v.message)}</div>` : '');
   // (The toolbar's buttons show their own keys: the footer keeps the others, moving through the screen.)
   const onToolbar = new Set([...document.querySelectorAll('#tools [data-key]')].map((b) => b.dataset.key));
   // (L, the language, is the picker's, on top.)
   const keys = v.keys.filter(([k]) => k !== 'L' && !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one === '⏎' ? 'enter' : one)));
-  $('keys').innerHTML = [...keys, ['d', tr('theme')]].map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
+  put('keys', [...keys, ['d', tr('theme')]].map(drawHint).join(''));
+}
+
+// (The footer's hints are buttons, a click the key they say. A hint with one key is one button; one with several, ↑↓
+// or + −, a button for each key, its words said once; a range, 1-9, and words, type, are only said.)
+const HINT_KEYS = { '↑': 'up', '↓': 'down', '←': 'left', '→': 'right', '⏎': 'enter', esc: 'escape', space: 'space', '−': '-' };
+function hintKeys(text) {
+  return text
+    .split(' ')
+    .flatMap((part) => (/^[↑↓←→]+$/.test(part) ? [...part] : [part]))
+    .map((shown) => ({ shown, key: HINT_KEYS[shown] || (shown.length === 1 ? shown : null) }));
+}
+function drawHint([k, what]) {
+  const keys = hintKeys(k);
+  if (keys.length === 1 && keys[0].key) return `<button class="hint" data-key="${esc(keys[0].key)}" title="${esc(k)}"><kbd>${esc(k)}</kbd>${esc(what)}</button>`;
+  const kbds = keys.map((x) => (x.key ? `<button class="hk" data-key="${esc(x.key)}" title="${esc(x.shown)}"><kbd>${esc(x.shown)}</kbd></button>` : `<kbd>${esc(x.shown)}</kbd>`)).join('');
+  return `<span class="hint">${kbds}${esc(what)}</span>`;
 }
 
 const tool = (key, label, { on = false, disabled = false } = {}) => `<button class="tool${on ? ' on' : ''}" data-key="${esc(key)}"${disabled ? ' disabled' : ''}>${label}<kbd>${esc(key)}</kbd></button>`;
@@ -595,7 +620,7 @@ function drawTools(v) {
       if (v.tree.measure === 'memory') t.push(tool('t', tr('Tables'), { on: v.tree.tables }));
     }
   }
-  $('tools').innerHTML = t.join('');
+  put('tools', t.join(''));
 }
 
 // ---- the screens ----
@@ -957,23 +982,57 @@ function hardwareCompare(c) {
     <tr><th class="l">${tr('measure')}</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>${tr('second / first')}</th></tr>${rows}</table></div></div>`;
 }
 
+// ---- the focus, kept through a redraw ----
+// (Each view redraws the toolbar, the footer and the main panel: the button or the line that had the focus, a button
+// just clicked say, is gone, another in its place. A browser then gives the focus to the body; LilyFrame keeps it on
+// the element gone, and a key goes to what has the focus: to that element, out of the page, where no listener hears
+// it. Every key after a redraw was lost that way; one held down was heard only once it repeated, after the next
+// redraw: with Auto on, the window seemed to need each key held. So the focus is moved by hand: to the element that
+// took the gone one's place (same region, same tag, same data attributes), else to nothing, the body's, where the
+// keys reach the page. document.activeElement is null once its element is out of the page: it is read before.)
+const FOCUS_REGIONS = ['tools', 'keys', 'main', 'crumbs', 'status', 'message'];
+// (A region is written again only when what it shows changed: a view sent each second for a new sample changes the
+// numbers, not the toolbar or the footer, whose buttons then stay as they are, hovered, focused, pressed: a click
+// whose press and release fell either side of a redraw was lost, the button under the pointer another.)
+const drawnHTML = new Map();
+function put(id, html) {
+  if (drawnHTML.get(id) === html) return;
+  drawnHTML.set(id, html);
+  $(id).innerHTML = html;
+}
+const dataOf = (el) => (el.getAttributeNames ? el.getAttributeNames() : []).filter((n) => n.startsWith('data-')).map((n) => `${n}=${el.getAttribute(n)}`).join('&');
+function focusBefore() {
+  const el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return null;
+  const region = FOCUS_REGIONS.find((id) => $(id) && $(id).contains(el));
+  return { el, region, tag: el.tagName, data: dataOf(el) };
+}
+function focusAfter(was) {
+  if (!was || was.el.isConnected) return;
+  const region = was.region && $(was.region);
+  const again = region && [...region.getElementsByTagName(was.tag)].find((el) => dataOf(el) === was.data && !el.disabled);
+  if (again) again.focus();
+  else was.el.blur();
+}
+
 // ---- drawing a view, keeping the selected line in sight ----
 function draw(v) {
   current = v;
+  const focus = focusBefore();
   drawTools(v);
   drawHeader(v);
   const main = $('main');
   const focusedPid = document.activeElement && document.activeElement.id === 'pid';
   const typed = focusedPid ? document.activeElement.value : null;
   const focusedFilter = document.activeElement && document.activeElement.id === 'filter';
-  if (v.trees) main.innerHTML = drawTrees(v.trees);
-  else if (v.pick) main.innerHTML = drawPick(v.pick);
-  else if (v.tree) main.innerHTML = drawTree(v.tree);
-  else if (v.process) main.innerHTML = drawProcess(v.process);
-  else if (v.heaps) main.innerHTML = drawHeaps(v.heaps);
-  else if (v.frames) main.innerHTML = drawFrames(v.frames);
-  else if (v.compare) main.innerHTML = drawCompare(v.compare);
-  else if (v.unbound) main.innerHTML = drawUnbound(v.unbound);
+  if (v.trees) put('main', drawTrees(v.trees));
+  else if (v.pick) put('main', drawPick(v.pick));
+  else if (v.tree) put('main', drawTree(v.tree));
+  else if (v.process) put('main', drawProcess(v.process));
+  else if (v.heaps) put('main', drawHeaps(v.heaps));
+  else if (v.frames) put('main', drawFrames(v.frames));
+  else if (v.compare) put('main', drawCompare(v.compare));
+  else if (v.unbound) put('main', drawUnbound(v.unbound));
   const log = main.querySelector('.log');
   if (log) log.scrollTop = log.scrollHeight;
   if (focusedPid && $('pid')) {
@@ -986,6 +1045,7 @@ function draw(v) {
     f.focus();
     f.setSelectionRange(f.value.length, f.value.length);
   }
+  focusAfter(focus);
   const sel = main.querySelector('.sel');
   if (sel) {
     const top = sel.offsetTop - main.offsetTop;
@@ -1036,7 +1096,7 @@ function report(v) {
     lang: { lang: lang.lang, html: document.documentElement.lang, code: $('langcode').textContent, open: langMenuOpen(), options: [...document.querySelectorAll('#langmenu [data-lang]')].map((b) => b.textContent), checked: [...document.querySelectorAll('#langmenu [aria-checked="true"]')].map((b) => b.dataset.lang) },
     title: document.title,
     tools: [...document.querySelectorAll('#tools button')].map((b) => b.textContent),
-    keys: [...document.querySelectorAll('#keys span')].map((k) => k.textContent),
+    keys: [...document.querySelectorAll('#keys .hint')].map((k) => k.textContent),
     themes: [...document.querySelectorAll('#theme button')].map((b) => b.textContent),
     text: $('main').innerText.slice(0, 4000),
     frames: { cards: document.querySelectorAll('main .fbar').length, tiles: [...document.querySelectorAll('main .tile .tl')].map((d) => d.textContent), briefs: document.querySelectorAll('main .brief').length, stages: document.querySelectorAll('.frames-stages .legend span').length },
@@ -1145,19 +1205,8 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (e.key === '/' && current && current.screen === 'pick' && $('filter')) {
+  if (pageKey(e.key)) {
     e.preventDefault();
-    $('filter').focus();
-    return;
-  }
-  if (e.key === 'd') {
-    e.preventDefault();
-    chooseTheme(THEMES[(THEMES.indexOf(theme.theme) + 1) % THEMES.length]);
-    return;
-  }
-  if (e.key === 'p' && current && current.screen === 'trees' && $('pid')) {
-    e.preventDefault();
-    $('pid').focus();
     return;
   }
   const key = KEYS[e.key] || (e.key.length === 1 ? e.key : null);
@@ -1165,6 +1214,22 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   send(key);
 });
+// (The keys the page does itself, typed or clicked in the footer: the theme, and the fields' focus. True when done.)
+function pageKey(key) {
+  if (key === '/' && current && current.screen === 'pick' && $('filter')) {
+    $('filter').focus();
+    return true;
+  }
+  if (key === 'd') {
+    chooseTheme(THEMES[(THEMES.indexOf(theme.theme) + 1) % THEMES.length]);
+    return true;
+  }
+  if (key === 'p' && current && current.screen === 'trees' && $('pid')) {
+    $('pid').focus();
+    return true;
+  }
+  return false;
+}
 function openPid() {
   const pid = Number(($('pid') || {}).value);
   if (Number.isInteger(pid) && pid > 0) send({ type: 'open', pid });
@@ -1192,7 +1257,7 @@ document.addEventListener('click', (e) => {
   } else if ((el = at('[data-tick]'))) {
     send({ type: 'check', pid: Number(el.dataset.tick) });
   } else if ((el = at('[data-key]'))) {
-    if (el.dataset.key && !el.disabled) send(el.dataset.key);
+    if (el.dataset.key && !el.disabled && !pageKey(el.dataset.key)) send(el.dataset.key);
   } else if ((el = at('.crumb'))) {
     if (!el.classList.contains('last')) send({ type: 'back', depth: Number(el.dataset.depth) });
   } else if ((el = at('[data-pick]'))) {
