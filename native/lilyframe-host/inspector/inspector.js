@@ -79,6 +79,8 @@
 
   const state = {
     kind: 'page',
+    // A retained document an application draws itself (hello.document): read-only, without style sheets.
+    document: false,
     features: [],
     rootId: null,
     nodes: new Map(), // id → { row, children: [ids] | null, parent, depth }
@@ -410,7 +412,8 @@
     const d = state.description;
     if (!d) { el.innerHTML = '<div class="empty">Select an element to see its rules.</div>'; return; }
     if (!d.rules || (!d.rules.length && d.tag === undefined)) {
-      el.innerHTML = `<div class="empty">${state.kind === 'core' ? 'A bundle keeps no style sheets: see Computed and Layout.' : 'A text node has no rules.'}</div>`;
+      const kept = state.document ? 'A document keeps' : 'A bundle keeps';
+      el.innerHTML = `<div class="empty">${state.kind === 'core' ? kept + ' no style sheets: see Computed and Layout.' : 'A text node has no rules.'}</div>`;
       return;
     }
     const editable = d.editable && has('edit');
@@ -1171,13 +1174,14 @@
     let hello;
     try { hello = await rpc('hello'); } catch (e) { fail(e); return; }
     state.kind = hello.kind;
+    state.document = hello.document === true;
     state.features = hello.features || [];
     if (has('prefs') && hello.prefs && typeof hello.prefs === 'object') {
       for (const k of Object.keys(prefs)) delete prefs[k];
       Object.assign(prefs, hello.prefs);
     }
     document.title = 'Inspector — ' + (hello.title || hello.url || hello.host);
-    $('#page-kind').textContent = hello.kind === 'core' ? 'bundle · read-only' : has('edit') ? '' : 'read-only';
+    $('#page-kind').textContent = hello.kind === 'core' ? (state.document ? 'document · read-only' : 'bundle · read-only') : has('edit') ? '' : 'read-only';
     // Each panel as the page allows: no console or storage without scripts, no sources without a site.
     const needs = { console: 'console', sources: 'sources', network: 'network', performance: 'performance', application: 'storage' };
     for (const [view, feature] of Object.entries(needs)) {
