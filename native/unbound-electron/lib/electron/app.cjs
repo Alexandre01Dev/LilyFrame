@@ -467,6 +467,27 @@ class App extends EventEmitter {
   setToastActivatorCLSID() {}
 }
 
+if (process.platform === 'darwin') {
+  /**
+   * Electron's `app.configureWebAuthn(options)` (macOS): the platform authenticators Web Authentication requests may
+   * use, Touch ID (`touchID: { keychainAccessGroup, promptReason? }`) and the system's passkeys (`platformPasskeys`;
+   * null or left out keeps the previous setting). The settings are checked and kept as Electron keeps them; no page is
+   * served by them yet, FrogLight's pages have no Web Authentication (docs/electron-compat.md).
+   */
+  App.prototype.configureWebAuthn = function configureWebAuthn(options) {
+    if (options === null || typeof options !== 'object') throw new TypeError('configureWebAuthn expects an options object');
+    const next = { ...(this._webAuthn || { touchID: null, platformPasskeys: false }) };
+    if (options.touchID != null) {
+      const { keychainAccessGroup, promptReason } = options.touchID;
+      if (typeof keychainAccessGroup !== 'string' || keychainAccessGroup === '') throw new TypeError('touchID.keychainAccessGroup must be a non-empty string');
+      if (promptReason !== undefined && typeof promptReason !== 'string') throw new TypeError('touchID.promptReason must be a string');
+      next.touchID = { keychainAccessGroup, promptReason: promptReason === undefined ? 'verify your identity on $1' : promptReason };
+    }
+    if (options.platformPasskeys != null) next.platformPasskeys = !!options.platformPasskeys;
+    this._webAuthn = next;
+  };
+}
+
 const app = new App();
 
 module.exports = { app, App };
