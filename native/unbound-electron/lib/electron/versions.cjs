@@ -31,8 +31,8 @@ function systemVersion() {
 
 /**
  * The user's own user agent, when they gave one: UNBOUND_ELECTRON_USER_AGENT, else Chromium's `--user-agent=` switch on
- * the command line (content/public/common/content_switches.cc, kUserAgent). It stands in for the default below, as the
- * switch does for Chromium's, and an app still builds on it as it would on the default (Claude desktop appends its own
+ * the command line (content/public/common/content_switches.cc, kUserAgent), else LILYFRAME_USER_AGENT (LilyFrame's own
+ * setting). It stands in for the default below, as the switch does for Chromium's, and an app still builds on it as it would on the default (Claude desktop appends its own
  * name to app.userAgentFallback). It is the user's setting (scalpel's "User agent" field and its `--user-agent` option
  * set the variable): unbound-electron never supplies a value for it.
  */
@@ -41,7 +41,9 @@ function userAgentOverride() {
   if (env && env.trim()) return env.trim();
   const arg = process.argv.find((a) => a.startsWith('--user-agent='));
   const value = arg ? arg.slice('--user-agent='.length).trim() : '';
-  return value || null;
+  if (value) return value;
+  const lilyframeOwn = process.env.LILYFRAME_USER_AGENT;
+  return (lilyframeOwn && lilyframeOwn.trim()) || null;
 }
 
 /** The default user agent (app.userAgentFallback's until an app sets one; a session's and a page's until they do). */

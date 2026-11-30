@@ -92,6 +92,8 @@ impl LiveStates {
 
     fn placed(mut page: CompiledPage, at: Placement, epoch: u64) -> LiveStates {
         page.set_restructures(true);
+        // Its host runs the transitions of visibility: a change holds what is drawn while one runs.
+        page.set_holds_visibility(true);
         LiveStates { page, at, epoch, whole: whole_by_default(), how: "" }
     }
 
@@ -153,6 +155,36 @@ impl LiveStates {
         let before = self.page.restructured();
         let (_, patched) = self.page.set_dark(dark);
         self.restyled(before, patched)
+    }
+
+    /// An element's visibility (`node`, its node's place) drawn as `drawn`, or as it computes it (None): a transition's
+    /// or an animation's of this moment (`CompiledPage::animate_visibility`); the records of the nodes that changed.
+    pub fn animate_visibility(&mut self, node: usize, drawn: Option<u8>, animation: bool) -> Restyled {
+        let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
+        let before = self.page.restructured();
+        let (_, patched) = self.page.animate_visibility(id, drawn, animation);
+        self.restyled(before, patched)
+    }
+
+    /// The declarations the host's animations give an element (`node`, its node's place) now
+    /// (`CompiledPage::animate_declarations`).
+    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Restyled {
+        let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
+        let before = self.page.restructured();
+        let (_, patched) = self.page.animate_declarations(id, declarations);
+        self.restyled(before, patched)
+    }
+
+    /// A script's keyframes compiled for an element (`node`, its node's place) as its `@keyframes` would be
+    /// (`CompiledPage::script_effect`).
+    pub fn script_effect(
+        &mut self,
+        node: usize,
+        keyframes: &[lilyframe_compiler::motion::ScriptKeyframe],
+        timing: &lilyframe_compiler::motion::ScriptTiming,
+    ) -> Result<lilyframe_compiler::motion::ScriptEffect, String> {
+        let Some(&id) = self.at.nodes.get(node) else { return Err("no element there".into()) };
+        self.page.script_effect(id, keyframes, timing)
     }
 
     /// The page for a window of this size; the records of the nodes that changed.
@@ -773,8 +805,11 @@ pub fn recompile_into(
         if !frames.is_empty() {
             view.give_frames(frames, &|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
         }
+        // (The messages waiting for its iframes or from them follow them.)
+        view.renumber_frame_messages(&|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
     } else {
         view.retired_frames.extend(frames.into_values());
+        view.renumber_frame_messages(&|_| None);
     }
     Ok(dom)
 }
@@ -930,8 +965,36 @@ impl LiveSite {
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
         let options = CompileOptions { xhtml, math_budget, ..page_options(&root, &directory, base) };
-        let href = format!("{}{rest}", file_href(&file));
+        // (A file that stands for an address, a page from the web's or an app scheme's (`site::set_scheme_site`), is that
+        // address: a frame of `https://a.example` at `/frame.html` is `https://a.example/frame.html`, not a file: page.)
+        let href = match lilyframe_compiler::site::scheme_site_address(&file) {
+            Some(address) => format!("{address}{rest}"),
+            None => format!("{}{rest}", file_href(&file)),
+        };
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
+    }
+
+    /// The page of an iframe from the web whose document the main process loaded (`electron::load_frame`): its file
+    /// `file`, kept in the folder `root` that stands for its origin (`site::set_scheme_site`), at the address `href` it
+    /// ended at (query and fragment kept), for a frame of `width` by `height`. Its files are its origin's, asked of the
+    /// main process by address as the page's are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_web_frame(
+        root: &str,
+        file: &str,
+        href: &str,
+        no_scrolling: bool,
+        width: f64,
+        height: f64,
+        math_budget: Option<(std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, u64)>,
+    ) -> Result<LiveSite, String> {
+        let (width, height) = (width.max(1.0), height.max(1.0));
+        let root = lilyframe_compiler::site::full_path(root);
+        let file = lilyframe_compiler::site::full_path(file);
+        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
+        let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
+        let options = CompileOptions { math_budget, ..page_options(&root, &directory, desktop_options(width, height)) };
+        Ok(LiveSite::from_html(options, root, directory, href.to_owned(), &decode_text(&bytes), Some(no_scrolling), width, height))
     }
 
     #[allow(clippy::too_many_arguments)]

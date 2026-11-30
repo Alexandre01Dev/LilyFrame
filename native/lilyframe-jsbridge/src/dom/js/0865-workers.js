@@ -585,10 +585,10 @@
           fireEvent(worker, new ErrorEvent('error', { message: String(e.message || ''), filename: String(e.filename || href), lineno: e.lineno | 0, colno: e.colno | 0, cancelable: true }));
           return;
         }
-        fireEvent(worker, new MessageEvent('message', { data: m.data, ports: m.ports }));
+        fireEvent(worker, postedMessage('message', { data: m.data, ports: m.ports }));
       });
       const failed = (e) => {
-        hostCall('console', ['error', `Worker ${href}: ${e && (e.stack || e.message) || e}`]);
+        hostCall('console', '[' + hostString('error') + ',' + hostString(`Worker ${href}: ${consoleDetail ? e && (e.stack || e.message) || e : exceptionText(e)}`) + ']');
         fireEvent(worker, new ErrorEvent('error', { message: String(e && e.message || e), filename: href }));
       };
       queueTask(() => {
@@ -613,6 +613,7 @@
       });
     }
     postMessage(message, transfer) {
+      postMessageArity(arguments.length, 'Worker');
       const s = workerState.get(this);
       if (s.closed) return;
       postNative(s.port, message, transfer);
@@ -667,7 +668,7 @@
         const scope = G;
         nativePorts.set(o.port, scope);
         let closed = false;
-        receivers.set(scope, (m) => { if (!closed) fireEvent(scope, new MessageEvent('message', { data: m.data, ports: m.ports })); });
+        receivers.set(scope, (m) => { if (!closed) fireEvent(scope, postedMessage('message', { data: m.data, ports: m.ports })); });
         // A window's own globals go: a worker has no document, no window, no host's files, no clipboard, no opener.
         const keep = (k) => (engineGlobals && engineGlobals.has(k)) || WORKER_SCOPE.has(k);
         for (const k of Object.getOwnPropertyNames(G)) {
@@ -710,7 +711,10 @@
         own('location', location);
         // (What its OffscreenCanvases drew before the message goes first: on a thread of its own, the page could take the
         // message before the frames the worker sends at the end of its turn.)
-        own('postMessage', (message, transfer) => { if (!closed) { takeCanvases(); postNative(o.port, message, transfer); } });
+        own('postMessage', function postMessage(message, transfer) {
+          postMessageArity(arguments.length, 'DedicatedWorkerGlobalScope');
+          if (!closed) { takeCanvases(); postNative(o.port, message, transfer); }
+        });
         // (Its thread ends after this turn.)
         own('close', () => { closed = true; try { hostCall('lily.worker.close'); } catch { /* ending */ } });
         own('importScripts', (...urls) => {
@@ -742,7 +746,7 @@
           try { postNative(o.port, null, undefined, { message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno }); } catch { /* the page is gone */ }
         };
         const failed = (e) => {
-          hostCall('console', ['error', `Worker ${o.href}: ${e && (e.stack || e.message) || e}`]);
+          hostCall('console', '[' + hostString('error') + ',' + hostString(`Worker ${o.href}: ${consoleDetail ? e && (e.stack || e.message) || e : exceptionText(e)}`) + ']');
           try { postNative(o.port, null, undefined, { message: String(e && e.message || e), filename: o.href }); } catch { /* gone */ }
         };
         try {

@@ -164,6 +164,9 @@ struct HostData {
     frame: bool,
     /// What its page posted to the page around it (`frame.up`), for the frame's owner to hand on (`take_frame_outbox`).
     frame_outbox: Vec<String>,
+    /// The iframe of a page from the web this world runs, as the main process loaded it (`electron::load_frame`): its
+    /// requests, files and cookies are asked of the main process as that frame's (`electron::in_frame`).
+    web_frame: Option<crate::electron::WebFrame>,
     /// The user's own clipboard gesture being given to the page (`key_event`: Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X,
     /// Ctrl+Insert, Shift+Delete): during that call only, the clipboard is the user's to give or take.
     paste_gesture: bool,
@@ -311,6 +314,9 @@ pub fn css_supports(arg: &str) -> Option<bool> {
     }
 }
 
+/// The page's timeline's time at the scripts' clock's 0 (Web Animations' times are the scripts' clock plus this).
+const PAGE_TIME_OFFSET: f64 = 1.0;
+
 /// A host operation the DOM asked for (`__lily_host(op, arg)`), answered from the view being run; `None`: no answer.
 /// A host's `lfjs_host` callback calls this.
 pub fn host_op(op: &str, arg: &str) -> Option<String> {
@@ -322,6 +328,49 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
     // view, which uses the view and itself for nothing else meanwhile.
     let view = unsafe { &mut *view };
+    if op == "anim.values" {
+        // `Animation.commitStyles`: a script animation's values at a local time, as its runner has them, in the order of
+        // its keyframes' properties (`{"u": uid, "t": local time}`).
+        let asked = json::parse(arg)?;
+        let values = view.script_animation_values(asked.get("u")?.str()?, asked.get("t")?.num()?)?;
+        let fields: Vec<String> = values.iter().map(|(p, v)| format!("{}:{}", json::quote(p), json::quote(v))).collect();
+        return Some(format!("{{{}}}", fields.join(",")));
+    }
+    if op == "anim.list" {
+        // `Document.getAnimations()`, `Element.getAnimations()`: the page's CSS transitions and animations (`{}`: all;
+        // `{"u": uid}`: that one), their times on the page's timeline.
+        let only = json::parse(arg).and_then(|a| a.get("u").and_then(Json::str).map(str::to_string));
+        let lead = view.motion_now() - unsafe { &*scripts }.clock(view);
+        let data = data.borrow();
+        let number = |v: f64| if v.is_finite() { format!("{v}") } else { "null".to_string() };
+        let time = |v: Option<f64>, page: bool| v.map_or("null".to_string(), |v| number(if page { v - lead + PAGE_TIME_OFFSET } else { v }));
+        let entries: Vec<String> = view
+            .css_animation_list()
+            .into_iter()
+            .filter(|l| only.as_ref().is_none_or(|u| *u == l.uid))
+            .filter_map(|l| {
+                let element = element_of(&view.page, &data.node_element, l.node)?;
+                Some(format!(
+                    r#"{{"u":{},"k":"{}","i":{element},"n":{},"x":{},"g":{},"t":{{"d":{},"de":{},"n":{},"di":"{}","fi":"{}"}},"s":{{"st":{},"h":{},"r":{}}},"c":{}}}"#,
+                    json::quote(&l.uid),
+                    if l.animation { 'a' } else { 't' },
+                    json::quote(&l.name),
+                    l.index,
+                    time(Some(l.generation), !l.animation),
+                    number(l.duration),
+                    number(l.delay),
+                    number(l.iterations),
+                    l.direction,
+                    l.fill,
+                    time(l.start, true),
+                    time(l.hold, false),
+                    number(l.rate),
+                    l.scripted as u8,
+                ))
+            })
+            .collect();
+        return Some(format!("[{}]", entries.join(",")));
+    }
     if op == "reflow" {
         // A script asks where something is after changing the page (a forced reflow, as a browser does it): what it
         // changed applied now (the records it gives) and the page laid out, before the question it asks next.
@@ -632,13 +681,15 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // its address, a line, the cookie): its window's session's cookies, which its servers set too, as Chromium's
         // cookie store is the page's and the network's. None elsewhere: the page keeps its own (07-window.js).
         "cookie.get" => {
-            if !page || data.frame {
+            // (An iframe's page has the cookies of its own origin when the main process loaded it as a frame of its own,
+            // `web_frame`: the network's, as Chromium's cookie store is every frame's.)
+            if !page || (data.frame && data.web_frame.is_none()) {
                 return None;
             }
             crate::electron::cookie(arg, None)
         }
         "cookie.set" => {
-            if !page || data.frame {
+            if !page || (data.frame && data.web_frame.is_none()) {
                 return None;
             }
             let (url, line) = arg.split_once('\n')?;
@@ -1001,7 +1052,22 @@ impl Scripts {
         live: Option<crate::live::LiveSite>,
         name: &str,
     ) -> Scripts {
-        Self::start_world(world, view, dom, bytecode, viewport, live, name, crate::grants::Grants::none(), true, None)
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, crate::grants::Grants::none(), true, None, None)
+    }
+
+    /// As `start_named`, for an iframe of a page from the web whose document the main process loaded (`frame`,
+    /// `electron::load_frame`): its world asks the main process for its files, fetches and cookies as that frame's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_web_frame(
+        world: &mut dyn JsWorld,
+        view: &mut View,
+        dom: &Dom,
+        viewport: (f64, f64),
+        live: Option<crate::live::LiveSite>,
+        name: &str,
+        frame: crate::electron::WebFrame,
+    ) -> Scripts {
+        Self::start_world(world, view, dom, &[], viewport, live, name, crate::grants::Grants::none(), true, None, Some(frame))
     }
 
     /// As `start_named`, with what the host granted this world on the user's decision (`grants.rs`); the world must have
@@ -1019,7 +1085,7 @@ impl Scripts {
         name: &str,
         grants: crate::grants::Grants,
     ) -> Scripts {
-        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, None)
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, None, None)
     }
 
     /// `start_granted`, with a host's script run in the page's realm after its document is made and before any of its
@@ -1037,7 +1103,7 @@ impl Scripts {
         grants: crate::grants::Grants,
         preload: Option<(&str, &str)>,
     ) -> Scripts {
-        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, preload)
+        Self::start_world(world, view, dom, bytecode, viewport, live, name, grants, false, preload, None)
     }
 
     /// The scripts started, in an iframe's world (`frame`: messages to and from the page around it) or a page's.
@@ -1053,6 +1119,7 @@ impl Scripts {
         grants: crate::grants::Grants,
         frame: bool,
         preload: Option<(&str, &str)>,
+        web_frame: Option<crate::electron::WebFrame>,
     ) -> Scripts {
         let trusted_bytecode = grants.trusted_bytecode;
         let mut text_parent = HashMap::new();
@@ -1112,6 +1179,7 @@ impl Scripts {
                 grants,
                 frame,
                 frame_outbox: Vec::new(),
+                web_frame,
                 paste_gesture: false,
                 copy_gesture: false,
                 activated: 0,
@@ -1159,7 +1227,14 @@ impl Scripts {
             viewport.1,
             scripts.viewport.2,
             if dark { "dark" } else { "light" },
-            if frame { ",\"frame\":true" } else { "" },
+            // (Whether the page around is of another origin: this one opaque, or not its origin, as `target_matches`
+            // compares them; the frame's world reaches it as HTML's cross-origin WindowProxy then, 09-host.js.)
+            if frame {
+                let cross = view.origin.is_empty() || view.parent_origin.as_deref() != Some(view.origin.as_str());
+                format!(",\"frame\":true,\"crossOrigin\":{cross}")
+            } else {
+                String::new()
+            },
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);
@@ -1175,10 +1250,13 @@ impl Scripts {
     fn eval(&mut self, world: &mut dyn JsWorld, view: &mut View, code: &str, filename: &str) {
         self.sync_view_rebase(view);
         let me = self as *mut Scripts;
+        let web_frame = self.data.borrow().web_frame.clone();
         HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
-        let result = world.eval(code, filename);
-        let jobs = world.run_jobs();
-        let changes = world.call("__lily_mutations", "");
+        let (result, jobs, changes) = crate::electron::in_frame(web_frame.as_ref(), || {
+            let result = world.eval(code, filename);
+            let jobs = world.run_jobs();
+            (result, jobs, world.call("__lily_mutations", ""))
+        });
         HOST.with(|h| *h.borrow_mut() = None);
         if let Err(e) = &result {
             eprintln!("script: Uncaught {e} ({filename})");
@@ -1197,10 +1275,14 @@ impl Scripts {
         self.sync_view_rebase(view);
         let started = std::time::Instant::now();
         let me = self as *mut Scripts;
+        let web_frame = self.data.borrow().web_frame.clone();
         HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
-        let result = world.call(name, arg);
-        let jobs = world.run_jobs();
-        let changes = world.call("__lily_mutations", "");
+        // (An iframe from the web's world asks the main process as its frame's, `electron::in_frame`.)
+        let (result, jobs, changes) = crate::electron::in_frame(web_frame.as_ref(), || {
+            let result = world.call(name, arg);
+            let jobs = world.run_jobs();
+            (result, jobs, world.call("__lily_mutations", ""))
+        });
         // What the call asked for next (an event's handler requesting an animation frame, a timer): the host wakes for
         // it, not at the time the last pump gave (a click's frame waited for the next timer, seconds later).
         if name != "__lily_pump"
@@ -1734,6 +1816,7 @@ impl Scripts {
                     self.bind(&dom);
                 }
                 self.remap_canvases(view);
+                self.rebind_animations(view);
             }
             // Not shown as the image before it (the audit's counter-check of 2026-11-25, M-1): shown no more, and why.
             Err(e) => {
@@ -1854,6 +1937,13 @@ impl Scripts {
         node_element.extend(element_node.iter().map(|(&e, &n)| (n, e)));
         drop(data);
         self.remap_canvases(view);
+        self.rebind_animations(view);
+    }
+
+    /// The scripts' animations' elements found at their nodes again (the page's tree changed, or it was compiled again).
+    fn rebind_animations(&self, view: &mut View) {
+        let data = self.data.borrow();
+        view.rebind_script_animations(&|e| data.element_node.get(&e).copied());
     }
 
     /// The canvases' nodes after the page's tree changed (their elements' ids stay).
@@ -1906,9 +1996,11 @@ impl Scripts {
             return;
         };
         let mut fields: Vec<(i32, Option<String>, Option<(usize, usize)>)> = Vec::new();
+        let mut animations: Vec<&Json> = Vec::new();
         for m in list.array() {
             let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
             match m.get("o").and_then(Json::str) {
+                Some("anim") => animations.push(m),
                 Some("prop") if m.get("n").and_then(Json::str) == Some("value") => {
                     if let (Some(e), Some(v)) = (id("i"), m.get("v").and_then(Json::str)) {
                         fields.push((e, Some(v.to_string()), None));
@@ -1923,11 +2015,99 @@ impl Scripts {
             }
         }
         self.apply_records(view, records);
+        // The page's animations (Web Animations), once the batch's changes are in its tree (an element animated as it is
+        // inserted has its node), on the motion clock: `lead` is its lead over the scripts' clock (0 in a capture).
+        if !animations.is_empty() {
+            self.sync_view_rebase(view);
+            let lead = view.motion_now() - self.clock(view);
+            for m in animations {
+                self.animation_record(view, m, lead);
+            }
+        }
         for (element, value, selection) in fields {
             let node = self.data.borrow().element_node.get(&element).copied();
             if let Some(n) = node {
                 view.script_field(n, value.as_deref(), selection);
             }
+        }
+    }
+
+    /// A script animation's record (`o: 'anim'`, from the bridge's 0867-animations.js): `set` its effect (its target's
+    /// host id `i`, its keyframes `f`, its timing `t`, its time `s`), `state` its time, `cancel` it. Its times are the
+    /// page's timeline's (the scripts' clock plus `PAGE_TIME_OFFSET`, 1 ms), moved to the motion clock by `lead`.
+    fn animation_record(&mut self, view: &mut View, m: &Json, lead: f64) {
+        use lilyframe_compiler::motion::{Direction, Easing, Fill, ScriptKeyframe, ScriptTiming};
+        let Some(uid) = m.get("u").and_then(Json::str) else { return };
+        let clock = |s: Option<&Json>| {
+            let num = |k: &str| s.and_then(|s| s.get(k)).and_then(Json::num);
+            crate::motion::ScriptClock { start: num("st").map(|st| st - PAGE_TIME_OFFSET + lead), hold: num("h"), rate: num("r").unwrap_or(1.0) }
+        };
+        // A CSS animation's or transition's (`a…`, `t…`: a `CSSAnimation`, a `CSSTransition`): its time and its
+        // cancelling are the scripts', its effect is its style's.
+        if crate::view::css_uid(uid).is_some() {
+            match m.get("k").and_then(Json::str) {
+                Some("state") => {
+                    view.control_css_animation(uid, clock(m.get("s")));
+                }
+                Some("cancel") => {
+                    view.cancel_css_animation(uid);
+                }
+                _ => {}
+            }
+            return;
+        }
+        match m.get("k").and_then(Json::str) {
+            Some("set") => {
+                let element = m.get("i").and_then(Json::int).map(|v| v as i32).unwrap_or(-1);
+                let node = self.data.borrow().element_node.get(&element).copied();
+                let easing = |v: Option<&Json>| v.and_then(Json::str).and_then(Easing::parse).unwrap_or_else(Easing::linear);
+                let keyframes = m
+                    .get("f")
+                    .map(Json::array)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|k| ScriptKeyframe {
+                        offset: k.get("o").and_then(Json::num).unwrap_or(0.0),
+                        easing: easing(k.get("e")),
+                        declarations: k
+                            .get("d")
+                            .map(Json::array)
+                            .unwrap_or(&[])
+                            .iter()
+                            .filter_map(|d| Some((d.array().first()?.str()?.to_string(), d.array().get(1)?.str()?.to_string())))
+                            .collect(),
+                    })
+                    .collect();
+                let t = m.get("t");
+                let num = |k: &str| t.and_then(|t| t.get(k)).and_then(Json::num);
+                let word = |k: &str| t.and_then(|t| t.get(k)).and_then(Json::str).unwrap_or("");
+                // (JSON has no infinity: a duration or an iteration count of null is infinite.)
+                let infinite = |k: &str| t.and_then(|t| t.get(k)).is_some_and(Json::is_null);
+                let timing = ScriptTiming {
+                    duration: if infinite("d") { f64::INFINITY } else { num("d").unwrap_or(0.0) },
+                    delay: num("de").unwrap_or(0.0),
+                    end_delay: num("ed").unwrap_or(0.0),
+                    iterations: if infinite("n") { f64::INFINITY } else { num("n").unwrap_or(1.0) },
+                    iteration_start: num("s").unwrap_or(0.0),
+                    direction: match word("di") {
+                        "reverse" => Direction::Reverse,
+                        "alternate" => Direction::Alternate,
+                        "alternate-reverse" => Direction::AlternateReverse,
+                        _ => Direction::Normal,
+                    },
+                    fill: match word("fi") {
+                        "forwards" => Fill::Forwards,
+                        "backwards" => Fill::Backwards,
+                        "both" => Fill::Both,
+                        _ => Fill::None,
+                    },
+                    easing: easing(t.and_then(|t| t.get("e"))),
+                };
+                view.set_script_animation(uid, element, node, keyframes, timing, clock(m.get("s")));
+            }
+            Some("state") => view.script_animation_clock(uid, clock(m.get("s"))),
+            Some("cancel") => view.cancel_script_animation(uid),
+            _ => {}
         }
     }
 

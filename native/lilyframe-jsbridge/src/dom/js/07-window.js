@@ -234,6 +234,8 @@
     const time = frameDue;
     frameDue = null;
     runScrollSteps();
+    // HTML's "update animations and send events" (0867-animations.js).
+    updateAnimations(time + PAGE_TIME_OFFSET);
     const callbacks = [...frameCallbacks];
     frameCallbacks.clear();
     for (const [, cb] of callbacks) runTask(() => cb(time + PAGE_TIME_OFFSET));
@@ -241,6 +243,8 @@
       renderingWanted = false;
       runTask(() => updateLayoutObservers(time + PAGE_TIME_OFFSET));
     }
+    // The animations played or paused before it ready with its time, as Blink's PendingAnimations::Update.
+    commitPendingAnimations();
   }
   function requestAnimationFrame(callback) {
     if (typeof callback !== 'function') throw new TypeError("Failed to execute 'requestAnimationFrame': parameter 1 is not of type 'FrameRequestCallback'.");
@@ -389,6 +393,7 @@
       portState.set(this, { other: null, native: null, started: false, queue: [], closed: false, detached: false });
     }
     postMessage(message, transfer) {
+      postMessageArity(arguments.length, 'MessagePort');
       const s = portState.get(this);
       if (s.closed) return;
       if (s.native) { sendNative(s.native, message, transfer); return; }
@@ -419,7 +424,7 @@
     const s = portState.get(port);
     if (s.closed) return;
     if (!s.started) { s.queue.push([data, ports]); return; }
-    fireEvent(port, new MessageEvent('message', { data, ports }));
+    fireEvent(port, postedMessage('message', { data, ports }));
   }
   const channelPorts = new WeakMap();
   class MessageChannel {
@@ -444,24 +449,33 @@
     }
     get name() { return this._name; }
     postMessage(message) {
+      postMessageArity(arguments.length, 'BroadcastChannel');
       if (this._closed) throw fail('InvalidStateError', 'The channel is closed.');
       const data = structuredCloneValue(message);
-      for (const c of broadcastChannels) if (c !== this && c._name === this._name && !c._closed) queueTask(() => fireEvent(c, new MessageEvent('message', { data, origin: G.location.origin })));
+      for (const c of broadcastChannels) if (c !== this && c._name === this._name && !c._closed) queueTask(() => fireEvent(c, postedMessage('message', { data, origin: G.location.origin })));
     }
     close() { this._closed = true; broadcastChannels.delete(this); }
     get onmessage() { return handlerOf(this, 'message'); }
     set onmessage(v) { setHandler(this, 'message', v); }
   }
+  // Every postMessage (Window's, MessagePort's, Worker's, a worker's scope's, BroadcastChannel's) has its message as a
+  // required argument: called with none, it throws before anything is posted, as Blink's generated bindings do
+  // (v8_window.cc and the others, from window.idl's `postMessage(any message, …)`). A page that probes `postMessage()`
+  // gets this TypeError, never a message event of its own.
+  function postMessageArity(count, iface) {
+    if (count === 0) throw new TypeError(`Failed to execute 'postMessage' on '${iface}': 1 argument required, but only 0 present.`);
+  }
   // (`postMessage(message, targetOrigin, transfer)` or `postMessage(message, { targetOrigin, transfer })`: the ports the
   // transfer list names arrive as the event's `ports`, as an Electron preload hands a page its MessagePorts.)
   function postMessage(message, targetOrigin, transfer) {
+    postMessageArity(arguments.length, 'Window');
     const options = typeof targetOrigin === 'object' && targetOrigin !== null ? targetOrigin : { targetOrigin, transfer };
     const origin = options.targetOrigin === undefined ? '/' : String(options.targetOrigin);
     if (origin !== '*' && origin !== '/' && origin !== G.location.origin) {
       try { if (new URL(origin).origin !== G.location.origin) return; } catch { throw fail('SyntaxError', `'${origin}' is not a valid origin.`); }
     }
     const { data, ports } = messageInto(message, options.transfer);
-    const task = () => fireEvent(G, new MessageEvent('message', { data, origin: G.location.origin, source: G, ports }));
+    const task = () => fireEvent(G, postedMessage('message', { data, origin: G.location.origin, source: G, ports }));
     task.lilyMessage = true;
     queueTask(task);
     hostCall('post', JSON.stringify(typeof data === 'string' ? data : (() => { try { return JSON.stringify(data); } catch { return String(data); } })()));
@@ -2577,6 +2591,15 @@
   delete ShadowRoot.prototype.adoptedStyleSheets;
 
   // ---- console (the host's), and the rest of the window. ----
+  //
+  // The console as V8's (v8/src/inspector/v8-console.cc), with the text V8ConsoleMessage::createForConsoleAPI makes for
+  // Blink to give the console's client (Chromium's log, Electron's 'console-message'): each argument as
+  // V8ValueStringBuilder writes it (consoleText, 01-core.js), joined with a space; nothing without arguments, or the
+  // method's own text ("console.trace", "console.group"...); no %-formats (DevTools' frontend reads them, V8 does not)
+  // and no group indentation (the frontend's too); each call at the level V8 gives its type. Nothing the page passes is
+  // asked anything (no getter, toString, trap or `stack`), as nothing is in Chromium without DevTools attached.
+  // LFJS_CONSOLE_DETAIL (set, and not "0") keeps the developer's text this console printed before: errors' stacks,
+  // objects as JSON, elements' HTML, %-formats, group indentation, which read what the page passes.
 
   function formatValue(a, depth = 0) {
     if (typeof a === 'string') return depth ? JSON.stringify(a) : a;
@@ -2627,8 +2650,8 @@
   const timersByLabel = new Map();
   let groupDepth = 0;
   const log = (level) => (...args) => hostCall('console', [level, '  '.repeat(groupDepth) + formatArgs(args)]);
-  for (const level of ['log', 'info', 'warn', 'error', 'debug']) consoleObject[level] = log(level);
-  Object.assign(consoleObject, {
+  if (consoleDetail) for (const level of ['log', 'info', 'warn', 'error', 'debug']) consoleObject[level] = log(level);
+  if (consoleDetail) Object.assign(consoleObject, {
     trace: (...args) => hostCall('console', ['debug', formatArgs(args) + '\n' + (new Error().stack || '')]),
     assert: (ok, ...args) => { if (!ok) consoleObject.error('Assertion failed:', ...args); },
     table: (data) => consoleObject.log(data),
@@ -2645,6 +2668,72 @@
     clear: () => {},
     profile: () => {}, profileEnd: () => {}, timeStamp: () => {},
   });
+  else {
+    const apply = Reflect.apply, mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapHas = Map.prototype.has, mapDelete = Map.prototype.delete;
+    // One message to the console's client: `args` from `from` on, each as V8 writes it, joined with a space.
+    const report = (level, args, from) => {
+      let text = '';
+      for (let i = from; i < args.length; i++) text += (i > from ? ' ' : '') + consoleText(args[i]);
+      hostCall('console', '[' + hostString(level) + ',' + hostString(text) + ']');
+    };
+    const say = (level, text) => hostCall('console', '[' + hostString(level) + ',' + hostString(text) + ']');
+    // A label (count, time...): V8's firstArgToString, a string as it is, undefined as "default", anything else through
+    // ToString (WebIDL's DOMString, which Chromium converts too: a throwing toString throws from the call).
+    const labelOf = (args) => (args.length < 1 || args[0] === undefined ? 'default' : typeof args[0] === 'string' ? args[0] : `${args[0]}`);
+    // The level V8 gives each type (createForConsoleAPI: debug, count and timeEnd are debug; error and assert, error;
+    // warn, warning; log, log; the others, info).
+    Object.assign(consoleObject, {
+      debug(...args) { if (args.length) report('debug', args, 0); },
+      error(...args) { if (args.length) report('error', args, 0); },
+      info(...args) { if (args.length) report('info', args, 0); },
+      log(...args) { if (args.length) report('log', args, 0); },
+      warn(...args) { if (args.length) report('warn', args, 0); },
+      dir(...args) { if (args.length) report('info', args, 0); },
+      dirxml(...args) { if (args.length) report('info', args, 0); },
+      table(...args) { if (args.length) report('info', args, 0); },
+      trace(...args) { if (args.length) report('info', args, 0); else say('info', 'console.trace'); },
+      group(...args) { if (args.length) report('info', args, 0); else say('info', 'console.group'); },
+      groupCollapsed(...args) { if (args.length) report('info', args, 0); else say('info', 'console.groupCollapsed'); },
+      groupEnd(...args) { if (args.length) report('info', args, 0); else say('info', 'console.groupEnd'); },
+      clear() {},
+      assert(...args) {
+        if (args.length > 0 && args[0]) return;
+        if (args.length < 2) say('error', 'console.assert');
+        else report('error', args, 1);
+      },
+      count(...args) {
+        const label = labelOf(args);
+        const n = (apply(mapGet, counts, [label]) || 0) + 1;
+        apply(mapSet, counts, [label, n]);
+        say('debug', label + ': ' + n);
+      },
+      countReset(...args) {
+        const label = labelOf(args);
+        if (apply(mapHas, counts, [label])) apply(mapSet, counts, [label, 0]);
+        else say('warn', "Count for '" + label + "' does not exist");
+      },
+      time(...args) {
+        const label = labelOf(args);
+        if (apply(mapHas, timersByLabel, [label])) say('warn', "Timer '" + label + "' already exists");
+        else apply(mapSet, timersByLabel, [label, clock]);
+      },
+      timeLog(...args) {
+        const label = labelOf(args);
+        if (!apply(mapHas, timersByLabel, [label])) { say('warn', "Timer '" + label + "' does not exist"); return; }
+        let text = label + ': ' + (clock - apply(mapGet, timersByLabel, [label])) + ' ms';
+        for (let i = 1; i < args.length; i++) text += ' ' + consoleText(args[i]);
+        say('log', text);
+      },
+      timeEnd(...args) {
+        const label = labelOf(args);
+        if (!apply(mapHas, timersByLabel, [label])) { say('warn', "Timer '" + label + "' does not exist"); return; }
+        const elapsed = clock - apply(mapGet, timersByLabel, [label]);
+        apply(mapDelete, timersByLabel, [label]);
+        say('debug', label + ': ' + elapsed + ' ms');
+      },
+      profile() {}, profileEnd() {}, timeStamp() {},
+    });
+  }
 
   const performanceEntries = [];
   const performanceObject = Object.create(EventTarget.prototype, {
@@ -2673,10 +2762,17 @@
 
   // crypto (cryptoObject): 076-crypto.js.
 
+  // The user agent: the host's for this page when it gives one (`userAgent` in its first __lily_load: an Electron app's
+  // webContents' user agent, as Chromium's renderer takes its frame's at commit), else the user's own for the process
+  // (LILYFRAME_USER_AGENT, which FrogLight's --user-agent sets, as Chromium's --user-agent switch), else the bridge's
+  // own, as Chromium says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).
+  const defaultUserAgent = (typeof N.userAgent === 'function' && N.userAgent()) || `Mozilla/5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36`;
+  let pageUserAgent = null;
   const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
-    // As Chromium says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).
-    userAgent: `Mozilla/5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36`,
-    appName: 'Netscape', appCodeName: 'Mozilla', appVersion: `5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'})`, product: 'Gecko', productSub: '20030107',
+    get userAgent() { return pageUserAgent || defaultUserAgent; },
+    // Everything in the user agent past its first "/", as Blink's NavigatorID::appVersion (navigator_id.cc).
+    get appVersion() { const agent = pageUserAgent || defaultUserAgent; return agent.slice(agent.indexOf('/') + 1); },
+    appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko', productSub: '20030107',
     vendor: '', vendorSub: '', platform: lilyMacintosh ? 'MacIntel' : 'Win32', language: 'fr-FR', languages: Object.freeze(['fr-FR', 'fr', 'en']), onLine: true,
     cookieEnabled: true, hardwareConcurrency: 4, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false,
     deviceMemory: 8,

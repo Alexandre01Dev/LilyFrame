@@ -60,10 +60,12 @@ impl TransitionSpec {
         }
         let mut specs: Option<Vec<TransitionSpec>> = None;
         for (i, property) in properties.iter().enumerate() {
-            let duration = time(&durations[i % durations.len()]).unwrap_or(0.0);
+            let duration = time(&durations[i % durations.len()]).unwrap_or(0.0).max(0.0);
             let delay = time(&delays[i % delays.len()]).unwrap_or(0.0);
-            // A transition that ends as it starts changes nothing (its value is applied at once, §3).
-            if duration <= 0.0 || property == "none" {
+            // A transition whose combined duration (its duration, at least 0, and its delay) is not over 0 changes
+            // nothing: its value is applied at once (§3). One of no duration after a delay runs: its value comes at the
+            // delay's end (`visibility 0s .3s`, which keeps a menu shown while it fades).
+            if duration + delay <= 0.0 || property == "none" {
                 continue;
             }
             let easing = Easing::parse(&easings[i % easings.len()]).unwrap_or_else(Easing::ease);
@@ -215,14 +217,40 @@ impl Easing {
     }
 
     pub fn at(&self, input: f64) -> f64 {
+        self.at_flagged(input, false)
+    }
+
+    /// The output at `input` with the before flag (CSS Easing 1 §3.1.1, Web Animations 1 §4.10.1: set when an effect is
+    /// in its before phase going forwards, or in its after phase going backwards): a step function then does not jump at
+    /// a step's edge. Outside 0 to 1 (an effect's easing that overshoots, given to a keyframe's), a cubic Bézier goes on
+    /// along its end tangents as Chromium's `gfx::CubicBezier::Solve` does, `linear(…)` along its first or last segment.
+    pub fn at_flagged(&self, input: f64, before: bool) -> f64 {
         match self {
             Easing::CubicBezier(x1, y1, x2, y2) => {
                 let (x1, y1, x2, y2) = (*x1, *y1, *x2, *y2);
                 if input <= 0.0 {
-                    return if x1 > 0.0 { y1 / x1 * input } else { 0.0 };
+                    let gradient = if x1 > 0.0 {
+                        y1 / x1
+                    } else if y1 == 0.0 && x2 > 0.0 {
+                        y2 / x2
+                    } else if y1 == 0.0 && y2 == 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    return gradient * input;
                 }
                 if input >= 1.0 {
-                    return 1.0;
+                    let gradient = if x2 < 1.0 {
+                        (y2 - 1.0) / (x2 - 1.0)
+                    } else if y2 == 1.0 && x1 < 1.0 {
+                        (y1 - 1.0) / (x1 - 1.0)
+                    } else if y2 == 1.0 && y1 == 1.0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    return 1.0 + gradient * (input - 1.0);
                 }
                 let t = solve_x(x1, x2, input);
                 sample(y1, y2, t)
@@ -232,6 +260,9 @@ impl Easing {
                 let mut current = (input * count as f64).floor();
                 if matches!(position, StepPosition::JumpStart | StepPosition::JumpBoth) {
                     current += 1.0;
+                }
+                if before && (input * count as f64).rem_euclid(1.0) == 0.0 {
+                    current -= 1.0;
                 }
                 let jumps = match position {
                     StepPosition::JumpBoth => count + 1,
@@ -249,6 +280,15 @@ impl Easing {
             Easing::Linear(points) => {
                 if points.len() < 2 {
                     return input;
+                }
+                // Before its first point or after its last, along the segment there (CSS Easing 2 §2.1.2).
+                let along = |a: (f64, f64), b: (f64, f64)| if a.0 == b.0 { b.1 } else { a.1 + (b.1 - a.1) * (input - a.0) / (b.0 - a.0) };
+                let n = points.len();
+                if input < points[0].0 && input < 0.0 {
+                    return along(points[0], points[1]);
+                }
+                if input > points[n - 1].0 && input > 1.0 {
+                    return along(points[n - 2], points[n - 1]);
                 }
                 if input <= points[0].0 {
                     return points[0].1;
@@ -395,6 +435,11 @@ pub mod field {
     pub const LENGTH: u32 = 32;
     /// Its text's size, letter spacing and line height (the keyframe's font), and its box's own font with them.
     pub const TEXT: u32 = 64;
+    /// Its visibility (`Keyframe::visibility`; record ANIMATION_VISIBILITY): an element's drawn visibility, held by
+    /// its compilation while the animation gives it (`CompiledPage::animate_visibility`).
+    pub const VISIBILITY: u32 = 128;
+    /// Its box-shadow (`Keyframe::shadows`; record ANIMATION_SHADOWS), which the host paints.
+    pub const SHADOW: u32 = 256;
 }
 
 /// The kinds of a transition that are not lengths, numbered as the C# `LilyTransitionRunner.Kind` numbers them since
@@ -624,6 +669,8 @@ pub fn fields_of(property: &str) -> u32 {
         "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" => field::TRANSFORM,
         "opacity" => field::OPACITY,
         "font-size" | "letter-spacing" | "line-height" => field::TEXT,
+        "visibility" => field::VISIBILITY,
+        "box-shadow" => field::SHADOW,
         _ => field::NONE,
         }
 }
@@ -657,6 +704,66 @@ pub struct Keyframe {
     pub lengths: Option<Vec<UiLength>>,
     /// Its font (format 12).
     pub font: Option<KeyframeFont>,
+    /// Its transformation's functions (`translate`, `rotate`, `scale`, the `transform` list and the origin), which
+    /// the animation interpolates as Blink does (rotate(0) to rotate(360deg) turns once); None where they are not
+    /// known (a record without ANIMATION_TRANSFORMS, a keyframe the animation does not transform), which interpolates
+    /// the matrices.
+    pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
+    /// Its visibility (`node::VISIBLE`, `HIDDEN`, `COLLAPSE`). Where the animation names visibility its colours are
+    /// those of a visible element, which its runner fades out where it draws the element not visible.
+    pub visibility: u8,
+    /// Its box-shadow (colours resolved), where the animation names box-shadow; None otherwise.
+    pub shadows: Option<Vec<crate::node::Shadow>>,
+}
+
+/// Between two visibilities at an eased progress, as Blink's `CSSVisibilityInterpolationType` interpolates them
+/// (core/animation/css_visibility_interpolation_type.cc, `CSSVisibilityNonInterpolableValue::Visibility`): where one of
+/// them is visible, the first at 0 and before, the second at 1 and after, visible strictly between; between two that
+/// are not visible (hidden and collapse, which `MaybeMergeSingles` does not merge), the first before halfway and the
+/// second after (CSS's discrete animation).
+pub fn mix_visibility(from: u8, to: u8, p: f64) -> u8 {
+    use crate::node::VISIBLE;
+    if from == to {
+        from
+    } else if from != VISIBLE && to != VISIBLE {
+        if p < 0.5 { from } else { to }
+    } else if p <= 0.0 {
+        from
+    } else if p >= 1.0 {
+        to
+    } else {
+        VISIBLE
+    }
+}
+
+/// Two box-shadow lists at an eased progress, as Blink's `ShadowListInterpolationType` interpolates them
+/// (core/animation/css_shadow_list_interpolation_type.cc, with `ListInterpolationFunctions::kPadToLargest` and
+/// core/animation/shadow_interpolation_functions.cc): the shorter list padded with neutral shadows (no offset, blur or
+/// spread, transparent, inset as the other's), each pair's offsets, blur (not below 0) and spread by number and colours
+/// as colours (premultiplied, `mix`). None where a pair's inset differs (`ShadowInterpolationFunctions::
+/// ShadowsAreCompatible`): not interpolable, so not transitioned (CSS Transitions 1 §3) and discrete in an animation.
+pub fn mix_shadows(from: &[crate::node::Shadow], to: &[crate::node::Shadow], p: f64) -> Option<Vec<crate::node::Shadow>> {
+    use crate::node::Shadow;
+    let neutral = |inset: bool| Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, rgba: Some(0), inset };
+    let lerp = |a: f64, b: f64| a + (b - a) * p;
+    (0..from.len().max(to.len()))
+        .map(|i| {
+            let (a, b) = match (from.get(i), to.get(i)) {
+                (Some(a), Some(b)) => (a.clone(), b.clone()),
+                (Some(a), None) => (a.clone(), neutral(a.inset)),
+                (None, Some(b)) => (neutral(b.inset), b.clone()),
+                (None, None) => unreachable!(),
+            };
+            (a.inset == b.inset).then(|| Shadow {
+                x: lerp(a.x, b.x),
+                y: lerp(a.y, b.y),
+                blur: lerp(a.blur, b.blur).max(0.0),
+                spread: lerp(a.spread, b.spread),
+                rgba: Some(mix(a.rgba.unwrap_or(0), b.rgba.unwrap_or(0), p)),
+                inset: a.inset,
+            })
+        })
+        .collect()
 }
 
 /// One animation of an element: its keyframes as the element's values, its timing, the fields its keyframes name.
@@ -673,6 +780,30 @@ pub struct Animation {
     pub fields: u32,
     /// The lengths its keyframes move (their kinds, in order).
     pub lengths: Option<Vec<u8>>,
+    /// Web Animations' timing beyond CSS's (Web Animations 1 §4.7 and §4.10): where its iterations start
+    /// (`iterationStart`, in iterations), the time after its active interval (`endDelay`, ms) and the easing of each
+    /// whole iteration (the effect's `easing`). A CSS animation's are 0, 0 and linear: its keyframes ease (CSS
+    /// Animations 1 §4, Blink's `CSSAnimations` gives its effect a linear timing function).
+    pub iteration_start: f64,
+    pub end_delay: f64,
+    pub easing: Easing,
+}
+
+/// Where an animation effect is in its time (Web Animations 1 §4.6.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Before,
+    Active,
+    After,
+}
+
+/// An effect sampled at a local time (Web Animations 1 §4.8 to §4.10, Blink's core/animation/timing.cc
+/// `Timing::CalculateTimings`): its phase, its iteration and its transformed progress (None: no effect then).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampled {
+    pub phase: Phase,
+    pub iteration: f64,
+    pub progress: Option<f64>,
 }
 
 /// Whether two lists name the same animations with the same timing (a restyle that leaves them as they are; the C#
@@ -693,64 +824,115 @@ pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool
 }
 
 impl Animation {
-    /// Where the animation is `time` milliseconds after it started: the directed progress through its keyframes (0 to
-    /// 1), or None when it has no effect then (before its delay, after its end, without a fill there).
-    pub fn progress(&self, time: f64) -> Option<f64> {
-        let active = time - self.delay;
-        let total = if self.iterations == f64::INFINITY { f64::INFINITY } else { self.duration * self.iterations };
-        let (overall, iteration);
-        if active < 0.0 {
-            if !matches!(self.fill, Fill::Backwards | Fill::Both) {
-                return None;
-            }
-            (overall, iteration) = (0.0, 0.0);
-        } else if active >= total {
-            if !matches!(self.fill, Fill::Forwards | Fill::Both) {
-                return None;
-            }
-            // The end of its last iteration: a whole count ends at 1 of the last, a fraction where it stops (§4.3).
-            let overall = self.iterations;
-            let iteration =
-                if self.iterations > 0.0 && self.iterations == self.iterations.floor() { self.iterations - 1.0 } else { self.iterations.floor() };
-            let fraction = overall - iteration;
-            return Some(self.directed(iteration, if self.iterations == 0.0 { 0.0 } else if fraction == 0.0 { 1.0 } else { fraction }));
-        } else {
-            overall = if self.duration <= 0.0 { 0.0 } else { active / self.duration };
-            iteration = overall.floor();
-        }
-        Some(self.directed(iteration, overall - iteration))
+    /// Its active duration (Web Animations 1 §4.7.4): its iteration duration times its iteration count, 0 when either is.
+    pub fn active_duration(&self) -> f64 {
+        if self.duration <= 0.0 || self.iterations <= 0.0 { 0.0 } else { self.duration * self.iterations }
     }
 
-    fn directed(&self, iteration: f64, progress: f64) -> f64 {
-        let odd = (iteration as i64) & 1 == 1;
-        let reversed = match self.direction {
-            Direction::Reverse => true,
-            Direction::Alternate => odd,
-            Direction::AlternateReverse => !odd,
-            Direction::Normal => false,
+    /// Its end time (§4.6.1): its delay, active duration and end delay, not below 0.
+    pub fn end_time(&self) -> f64 {
+        (self.delay + self.active_duration() + self.end_delay).max(0.0)
+    }
+
+    /// The effect at local time `local` (ms), its animation playing `forwards` (a playback rate of 0 or more) or
+    /// backwards: Web Animations 1 §4.6 to §4.10 as Blink's `Timing::CalculateTimings` computes them (phase, active time,
+    /// overall and simple iteration progress with `iterationStart`, current iteration, directed progress, then the
+    /// effect's easing with the before flag). A CSS animation's (iteration start 0, end delay 0, linear easing, forwards)
+    /// is what `progress` gives.
+    pub fn sample(&self, local: f64, forwards: bool) -> Sampled {
+        let active_duration = self.active_duration();
+        let end = self.end_time();
+        let before_active = self.delay.min(end).max(0.0);
+        let active_after = (self.delay + active_duration).min(end).max(0.0);
+        let phase = if local < before_active || (!forwards && local == before_active) {
+            Phase::Before
+        } else if local > active_after || (forwards && local == active_after) {
+            Phase::After
+        } else {
+            Phase::Active
         };
-        if reversed { 1.0 - progress } else { progress }
+        let backwards_fill = matches!(self.fill, Fill::Backwards | Fill::Both);
+        let forwards_fill = matches!(self.fill, Fill::Forwards | Fill::Both);
+        let active = match phase {
+            Phase::Before => backwards_fill.then(|| (local - self.delay).max(0.0)),
+            Phase::Active => Some(local - self.delay),
+            Phase::After => forwards_fill.then(|| (local - self.delay).min(active_duration).max(0.0)),
+        };
+        let Some(active) = active else {
+            // (No effect; its iteration as Blink keeps it, for the API's computed timing.)
+            return Sampled { phase, iteration: f64::NAN, progress: None };
+        };
+        let mut overall = if self.duration <= 0.0 {
+            if phase == Phase::Before { 0.0 } else { self.iterations }
+        } else {
+            active / self.duration
+        };
+        overall += self.iteration_start;
+        let mut simple = if overall.is_infinite() { self.iteration_start.rem_euclid(1.0) } else { overall.rem_euclid(1.0) };
+        if simple == 0.0 && phase != Phase::Before && active == active_duration && self.iterations != 0.0 {
+            simple = 1.0;
+        }
+        let iteration = if phase == Phase::After && self.iterations.is_infinite() {
+            f64::INFINITY
+        } else if simple == 1.0 {
+            overall.floor() - 1.0
+        } else {
+            overall.floor()
+        };
+        let reversed = match self.direction {
+            Direction::Normal => false,
+            Direction::Reverse => true,
+            Direction::Alternate | Direction::AlternateReverse => {
+                let d = if self.direction == Direction::AlternateReverse { iteration + 1.0 } else { iteration };
+                d.is_finite() && d.rem_euclid(2.0) != 0.0
+            }
+        };
+        let directed = if reversed { 1.0 - simple } else { simple };
+        let before = (phase == Phase::Before && !reversed) || (phase == Phase::After && reversed);
+        Sampled { phase, iteration, progress: Some(self.easing.at_flagged(directed, before)) }
+    }
+
+    /// Where the animation is `time` milliseconds after it started: the directed progress through its keyframes (0 to
+    /// 1), or None when it has no effect then (before its delay, after its end, without a fill there). A CSS
+    /// animation's; `sample` is Web Animations' in full (the same for one of CSS's timing).
+    pub fn progress(&self, time: f64) -> Option<f64> {
+        self.sample(time, true).progress
     }
 
     /// The values at a directed progress: between the keyframes around it, eased by the earlier one's timing function.
     pub fn at(&self, progress: f64) -> Keyframe {
         let f = &self.frames;
-        if progress <= f[0].offset {
+        // Before 0 or after 1 (an effect's easing that overshoots: a script's), the first or the last interval goes on:
+        // Blink's `InterpolationEffect` applies them from -∞ and to +∞, and interpolates past their ends.
+        let outside = (progress < 0.0 || progress > 1.0) && f.len() >= 2;
+        // At the first keyframe's offset itself the values are still interpolated (at 0), as Blink does: a transform
+        // from none is then an identity transform, not none, so the box keeps its stacking context as each cycle starts.
+        if (progress < f[0].offset && !outside) || f.len() < 2 {
             return f[0].clone();
         }
         for i in 1..f.len() {
             if progress <= f[i].offset || i == f.len() - 1 {
                 let (a, b) = (&f[i - 1], &f[i]);
                 let span = b.offset - a.offset;
-                let p = if span <= 0.0 { 1.0 } else { ((progress - a.offset) / span).clamp(0.0, 1.0) };
+                let p = if span <= 0.0 {
+                    1.0
+                } else if outside {
+                    (progress - a.offset) / span
+                } else {
+                    ((progress - a.offset) / span).clamp(0.0, 1.0)
+                };
                 let e = a.easing.at(p);
                 return Keyframe {
                     offset: progress,
                     rgba: mix(a.rgba, b.rgba, e),
                     border_rgba: mix(a.border_rgba, b.border_rgba, e),
                     text_rgba: mix(a.text_rgba, b.text_rgba, e),
-                    transform: interpolate_transform(&a.transform, &b.transform, e),
-                    opacity: a.opacity + (b.opacity - a.opacity) * e,
+                    transform: match (&a.transform_source, &b.transform_source) {
+                        (Some(from), Some(to)) => from.interpolate(to, e).map(|m| m.to_ui()).unwrap_or_default(),
+                        _ => interpolate_transform(&a.transform, &b.transform, e),
+                    },
+                    // (Clamped to 0 to 1 as Blink's style builder clamps opacity, when an easing overshoots.)
+                    opacity: (a.opacity + (b.opacity - a.opacity) * e).clamp(0.0, 1.0),
                     easing: a.easing.clone(),
                     lengths: match (&a.lengths, &b.lengths) {
                         (Some(la), Some(lb)) => {
@@ -777,11 +959,219 @@ impl Animation {
                         }
                         _ => None,
                     },
+                    transform_source: None,
+                    visibility: mix_visibility(a.visibility, b.visibility, e),
+                    // (Lists that do not interpolate, a pair one inset and one not: the first before halfway.)
+                    shadows: match (&a.shadows, &b.shadows) {
+                        (Some(x), Some(y)) => Some(mix_shadows(x, y, e).unwrap_or_else(|| if e < 0.5 { x.clone() } else { y.clone() })),
+                        _ => None,
+                    },
                 };
             }
         }
         f[f.len() - 1].clone()
     }
+}
+
+/// A keyframe a script gives (Web Animations 1 §5.3.3, as `KeyframeEffect`'s processed keyframes: its offset computed,
+/// its easing parsed, its properties by their CSS names with the values the script wrote).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptKeyframe {
+    pub offset: f64,
+    pub easing: Easing,
+    pub declarations: Vec<(String, String)>,
+}
+
+/// A script's effect timing (Web Animations 1 §5.2, `EffectTiming` resolved: `fill: auto` is none, `duration: auto` 0).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptTiming {
+    pub duration: f64,
+    pub delay: f64,
+    pub end_delay: f64,
+    pub iterations: f64,
+    pub iteration_start: f64,
+    pub direction: Direction,
+    pub fill: Fill,
+    pub easing: Easing,
+}
+
+impl Default for ScriptTiming {
+    fn default() -> ScriptTiming {
+        ScriptTiming {
+            duration: 0.0,
+            delay: 0.0,
+            end_delay: 0.0,
+            iterations: 1.0,
+            iteration_start: 0.0,
+            direction: Direction::Normal,
+            fill: Fill::None,
+            easing: Easing::linear(),
+        }
+    }
+}
+
+/// A property of a script's keyframes that its runner does not interpolate, applied as Blink applies a property whose
+/// values do not interpolate (core/animation/css_default_interpolation_type.cc, a `DiscreteInterpolation`): the earlier
+/// keyframe's value until the eased halfway of each interval, the later one's from there. Its keyframes: offset, easing
+/// to the next, value (None: the element's own, a neutral keyframe the effect did not give).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Discrete {
+    pub property: String,
+    pub keys: Vec<(f64, Easing, Option<String>)>,
+}
+
+impl Discrete {
+    /// Its value at a transformed progress (None: the element's own).
+    pub fn at(&self, progress: f64) -> Option<&str> {
+        let k = &self.keys;
+        if k.len() < 2 {
+            return k.first().and_then(|x| x.2.as_deref());
+        }
+        let outside = !(0.0..=1.0).contains(&progress);
+        if progress < k[0].0 && !outside {
+            return k[0].2.as_deref();
+        }
+        for i in 1..k.len() {
+            if progress <= k[i].0 || i == k.len() - 1 {
+                let (a, b) = (&k[i - 1], &k[i]);
+                let span = b.0 - a.0;
+                let p = if span <= 0.0 {
+                    1.0
+                } else if outside {
+                    (progress - a.0) / span
+                } else {
+                    ((progress - a.0) / span).clamp(0.0, 1.0)
+                };
+                return if a.1.at(p) < 0.5 { a.2.as_deref() } else { b.2.as_deref() };
+            }
+        }
+        k[k.len() - 1].2.as_deref()
+    }
+}
+
+impl ScriptTiming {
+    /// An animation of no keyframes with this timing: what samples a script effect's transformed progress where no part
+    /// of it does (its discrete properties alone: `Discrete::at`).
+    pub fn sampler(&self) -> Animation {
+        Animation {
+            name: String::new(),
+            frames: Vec::new(),
+            duration: self.duration,
+            delay: self.delay,
+            iterations: self.iterations,
+            direction: self.direction,
+            fill: self.fill,
+            paused: false,
+            fields: field::NONE,
+            lengths: None,
+            iteration_start: self.iteration_start,
+            end_delay: self.end_delay,
+            easing: self.easing.clone(),
+        }
+    }
+}
+
+/// A number as CSS serializes it (at most six significant digits, no trailing zeros: Blink's
+/// `FormatNumber`).
+fn css_number(x: f64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return "0".into();
+    }
+    let digits = 6 - 1 - x.abs().log10().floor() as i32;
+    let scale = 10f64.powi(digits.clamp(0, 12));
+    let rounded = (x * scale).round() / scale;
+    format!("{rounded}")
+}
+
+/// A colour (RGBA) as CSS serializes a computed one: `rgb(r, g, b)` opaque, else `rgba(r, g, b, a)` with the alpha as
+/// Blink gives an 8-bit one (two decimals where they give the byte back, three otherwise).
+pub fn css_color(rgba: u32) -> String {
+    let (r, g, b, a) = (rgba >> 24, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF, rgba & 0xFF);
+    if a == 255 {
+        return format!("rgb({r}, {g}, {b})");
+    }
+    let two = (a as f64 / 255.0 * 100.0).round() / 100.0;
+    let alpha = if (two * 255.0).round() as u32 == a { two } else { (a as f64 / 255.0 * 1000.0).round() / 1000.0 };
+    format!("rgba({r}, {g}, {b}, {})", css_number(alpha))
+}
+
+/// A length as CSS gives a computed one: pixels, a percentage, `calc()` of both, `auto`.
+fn css_length(l: &UiLength) -> Option<String> {
+    Some(match l.unit {
+        UiLengthUnit::Points => format!("{}px", css_number(l.value)),
+        UiLengthUnit::Percent => format!("{}%", css_number(l.value)),
+        UiLengthUnit::Auto => "auto".into(),
+        UiLengthUnit::Calc => format!("calc({}% + {}px)", css_number(l.calc_percent() as f64), css_number(l.value)),
+        _ => return None,
+    })
+}
+
+/// A property's value in a keyframe (one an animation interpolated: `Animation::at`) as CSS gives it computed, for what
+/// `Animation.commitStyles` writes: opacity a number, the colours `rgb()`/`rgba()`, a transformation `matrix()` (a 2D
+/// one, of no percentage), the lengths, the font's size and letter spacing, visibility its keyword. None for what the
+/// keyframe keeps in no form CSS can be given back in (the caller takes the keyframes' own text).
+pub fn css_value_of(property: &str, k: &Keyframe) -> Option<String> {
+    use crate::node::{COLLAPSE, HIDDEN};
+    let lengths = lengths_of(property);
+    if !lengths.is_empty() && fields_of(property) == field::LENGTH {
+        let all = k.lengths.as_ref()?;
+        let parts: Option<Vec<String>> = lengths.iter().map(|&kind| all.get((kind - length::WIDTH) as usize).and_then(css_length)).collect();
+        let parts = parts?;
+        // A shorthand of four equal sides gives one.
+        return Some(if parts.iter().all(|p| p == &parts[0]) { parts[0].clone() } else { parts.join(" ") });
+    }
+    Some(match property {
+        "opacity" => css_number(k.opacity),
+        "background-color" => css_color(k.rgba),
+        "color" => css_color(k.text_rgba),
+        "border-color" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => css_color(k.border_rgba),
+        "transform" | "-webkit-transform" => {
+            let t = &k.transform;
+            if t.ew != 0.0 || t.fw != 0.0 || t.eh != 0.0 || t.fh != 0.0 {
+                return None;
+            }
+            let m = [t.a, t.b, t.c, t.d, t.e, t.f].map(css_number);
+            format!("matrix({})", m.join(", "))
+        }
+        "font-size" => format!("{}px", css_number(k.font?.size)),
+        "letter-spacing" => {
+            let spacing = k.font?.letter_spacing;
+            if spacing == 0.0 { "normal".into() } else { format!("{}px", css_number(spacing)) }
+        }
+        "visibility" => match k.visibility {
+            HIDDEN => "hidden".into(),
+            COLLAPSE => "collapse".into(),
+            _ => "visible".into(),
+        },
+        _ => return None,
+    })
+}
+
+/// A script's keyframe effect compiled for the element it targets: its parts (each an `Animation` of the properties
+/// that share their keyframes, Blink's property-specific keyframes: a property a keyframe does not give is interpolated
+/// between the keyframes that do, not taken as the element's own there), the properties it applies discretely, and those
+/// it ignores (what Blink ignores in keyframes: `CSSAnimations::IsAnimationAffectingProperty`, the animation and
+/// transition properties).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ScriptEffect {
+    pub parts: Vec<Animation>,
+    pub discrete: Vec<Discrete>,
+    pub ignored: Vec<String>,
+}
+
+/// Whether Blink ignores this property in an animation's keyframes (core/animation/css/css_animations.cc
+/// `IsAnimationAffectingProperty`, and the animation and transition properties, which are not animatable).
+pub fn ignored_in_keyframes(property: &str) -> bool {
+    property.starts_with("animation")
+        || property.starts_with("transition")
+        || property.starts_with("view-timeline")
+        || property.starts_with("scroll-timeline")
+        || property.starts_with("container")
+        || matches!(
+            property,
+            "contain" | "direction" | "text-combine-upright" | "text-orientation" | "timeline-scope" | "unicode-bidi" | "will-change"
+                | "writing-mode" | "-webkit-writing-mode" | "all"
+        )
 }
 
 /// Two packed RGBA colours (red in the high byte) mixed in premultiplied sRGB (CSS Color 4 §12.3).
@@ -798,17 +1188,27 @@ pub fn mix(from: u32, to: u32, p: f64) -> u32 {
     (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | (a * 255.0).round_ties_even().clamp(0.0, 255.0) as u32
 }
 
-/// Between two transformations, number by number (none as the identity). None only between two nones: while a
-/// transformation moves, the box keeps one, the identity included (document ABI 43: a stacking context and a containing
-/// block, as Blink's `HasCurrentTransformRelatedAnimation` in core/style/computed_style.h @158.0.8127.100).
+/// Between two transformations known only as matrices (none as the identity), as Chromium's `Transform::Blend` mixes
+/// two matrices: decomposed into translation, rotation, skew and scale, these mixed, the rotation the shorter way
+/// round (`compiler::transform::blend_matrices`); one or the other, switching halfway, when one is singular (Blink's
+/// fallback to discrete interpolation). Where the functions are known, `TransformSource::interpolate` is faithful and
+/// this is not: a rotation of 360° is no rotation here, and the origin, folded into the matrices, moves on the way.
+/// None only between two nones: while a transformation moves, the box keeps one, the identity included (document ABI
+/// 43: a stacking context and a containing block, as Blink's `HasCurrentTransformRelatedAnimation` in
+/// core/style/computed_style.h @158.0.8127.100).
 pub fn interpolate_transform(from: &UiTransform, to: &UiTransform, p: f64) -> UiTransform {
+    use crate::compiler::transform::{blend_matrices, CssTransform};
     if from.is_none() && to.is_none() {
         return UiTransform::default();
     }
     let a = if from.is_none() { UiTransform::IDENTITY } else { *from };
     let b = if to.is_none() { UiTransform::IDENTITY } else { *to };
-    let l = |x: f64, y: f64| x + (y - x) * p;
-    UiTransform::new(l(a.a, b.a), l(a.b, b.b), l(a.c, b.c), l(a.d, b.d), l(a.e, b.e), l(a.f, b.f), l(a.ew, b.ew), l(a.fw, b.fw), l(a.eh, b.eh), l(a.fh, b.fh))
+    let css = |t: &UiTransform| CssTransform { a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f, ew: t.ew, fw: t.fw, eh: t.eh, fh: t.fh };
+    match blend_matrices(&css(&a), &css(&b), p) {
+        Some(m) => m.to_ui(),
+        None if p < 0.5 => a,
+        None => b,
+    }
 }
 
 /// The animation-* lists of an element, from the shorthand (§3.10) or its longhands.

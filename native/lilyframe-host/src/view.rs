@@ -574,8 +574,12 @@ struct Plan {
 struct Adoption {
     animations: crate::motion::Animations,
     before: HashMap<usize, usize>,
-    was: HashMap<usize, (crate::motion::Values, Option<f64>)>,
+    was: HashMap<usize, Drawn>,
 }
+
+/// How a node was drawn before a change: its colours, transformation, lengths and font, its group opacity, its
+/// transformation's functions (what its transitions start from), its visibility (`Node::visibility`).
+type Drawn = (crate::motion::Values, Option<f64>, Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>, [u8; 2]);
 
 /// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
 #[derive(Debug, Clone, Copy)]
@@ -615,11 +619,10 @@ impl View {
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
             (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
-        self.previous = Some(Box::new(Previous {
-            nodes: std::mem::take(&mut old.page.nodes),
-            transitions: std::mem::take(&mut old.transitions),
-            animations: std::mem::take(&mut old.animations),
-        }));
+        // (The scripts' animations go on in this page's runner at once: their scripts find their elements again.)
+        let mut animations = std::mem::take(&mut old.animations);
+        self.animations.carry_scripts(&mut animations);
+        self.previous = Some(Box::new(Previous { nodes: std::mem::take(&mut old.page.nodes), transitions: std::mem::take(&mut old.transitions), animations }));
         drop(old);
         self.bounds = bounds;
         self.scroll_y = scroll;
@@ -642,7 +645,7 @@ impl View {
             let n = &old[prev];
             let mut values = crate::motion::Values::of(&n.style, n.text_style.rgba);
             values.font = crate::motion::font_of(&n.text_style);
-            was.insert(new, (values, n.group_opacity));
+            was.insert(new, (values, n.group_opacity, n.transform_source.clone(), n.visibility));
         };
         for (prev, node) in old.iter().enumerate() {
             if node.text.is_some() {
@@ -726,6 +729,57 @@ impl View {
             && crate::motion::align_strut(&mut self.page, n, &target_style)
         {
             self.doc.restyle(&self.page, p, crate::style::field::CONTENT, 0);
+        }
+    }
+
+    // A node after a change (`before`: its visibility then, as drawn and as computed; `current`: its colours then): its
+    // colours given at once where its visibility as drawn changed (its compiler fades them out when it is not visible:
+    // they must not move over a transition, as a browser's do not); an element's visibility over its transition
+    // (`Transitions::intercept_visibility`) where it named it or runs one, and no animation gives it.
+    fn intercept_visibility(&mut self, now: f64, n: usize, current: &mut crate::motion::Values, before: [u8; 2]) {
+        let node = &self.page.nodes[n];
+        let visibility = node.visibility;
+        if visibility[0] != before[0] {
+            let mut target = crate::motion::Values::of(&node.style, node.text_style.rgba);
+            if node.text.is_none() {
+                target.text_rgba = current.text_rgba;
+            }
+            self.transitions.switch_colours(now, n, current, &target);
+        }
+        if node.text.is_none() && !self.animations.gives_visibility(n) && (visibility[0] != visibility[1] || before != visibility) {
+            let specs = node.motion.as_ref().and_then(|m| m.transitions.clone());
+            self.transitions.intercept_visibility(now, n, specs.as_deref(), visibility);
+        }
+    }
+
+    // A box's box-shadow after a change (`before`: as it was drawn), over its transition (`Transitions::intercept_shadows`):
+    // the shadows of this moment drawn while one runs.
+    fn intercept_shadows(&mut self, now: f64, n: usize, before: Option<&[lilyframe_compiler::node::Shadow]>) {
+        let node = &self.page.nodes[n];
+        if node.text.is_some() {
+            return;
+        }
+        let after = node.shadows.as_deref().cloned().unwrap_or_default();
+        let specs = node.motion.as_ref().and_then(|m| m.transitions.clone());
+        if let Some(list) = self.transitions.intercept_shadows(now, n, specs.as_deref(), before.unwrap_or(&[]), &after) {
+            self.page.nodes[n].shadows = (!list.is_empty()).then(|| Box::new(list));
+        }
+    }
+
+    // A box's outline colour after a change (`before`: as it was drawn, None without an outline), over its transition
+    // (`Transitions::intercept_outline`): the colour of this moment drawn while one runs. An outline that appears or goes
+    // (its style none, or 0 wide) has no colour to move from or to (its colour is the target's at once), nor do the
+    // inset, outset, groove and ridge styles, whose sides' shades the compiler gives (not interpolated).
+    fn intercept_outline(&mut self, now: f64, n: usize, before: Option<u32>) {
+        let node = &self.page.nodes[n];
+        let after = node.outline.as_deref().filter(|o| o.sides.is_none()).map(|o| o.rgba);
+        let specs = match (before, after) {
+            (Some(_), Some(_)) if node.text.is_none() => node.motion.as_ref().and_then(|m| m.transitions.clone()),
+            _ => None,
+        };
+        let shown = self.transitions.intercept_outline(now, n, specs.as_deref(), before.unwrap_or(0), after.unwrap_or(0));
+        if let (Some(rgba), Some(outline)) = (shown.filter(|_| after.is_some()), self.page.nodes[n].outline.as_deref_mut()) {
+            outline.rgba = rgba;
         }
     }
 
@@ -924,6 +978,72 @@ impl View {
         }
     }
 
+    /// A script's animation set (Web Animations: `Element.animate`; its effect's keyframes, timing or target changed):
+    /// its keyframes compiled for its element's node (`Page::script_effect`, as the page's `@keyframes` are), run with
+    /// the page's animations, over them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_script_animation(
+        &mut self,
+        uid: &str,
+        element: i32,
+        node: Option<usize>,
+        keyframes: Vec<lilyframe_compiler::motion::ScriptKeyframe>,
+        timing: lilyframe_compiler::motion::ScriptTiming,
+        clock: crate::motion::ScriptClock,
+    ) {
+        let effect = node.filter(|&n| n < self.page.nodes.len()).map(|n| {
+            self.page.script_effect(n, &keyframes, &timing).unwrap_or_else(|why| {
+                eprintln!("console.warn: a script's animation draws nothing: {why}");
+                Default::default()
+            })
+        });
+        self.animations.set_script(uid, element, node, keyframes, timing, effect, clock);
+    }
+
+    /// A script animation's time changed (played, paused, sought, reversed, finished, its rate updated).
+    pub fn script_animation_clock(&mut self, uid: &str, clock: crate::motion::ScriptClock) {
+        self.animations.script_clock(uid, clock);
+    }
+
+    /// A script animation cancelled, or removed (replaced): its values taken away.
+    pub fn cancel_script_animation(&mut self, uid: &str) {
+        self.animations.cancel_script(uid);
+    }
+
+    /// The page's CSS transitions and animations as its scripts are told of them (the bridge's `anim.list`, their
+    /// `CSSTransition`s and `CSSAnimation`s), their times on the motion clock.
+    pub fn css_animation_list(&self) -> Vec<crate::motion::CssListed> {
+        let mut list = self.transitions.list();
+        list.extend(self.animations.list(&self.page));
+        list
+    }
+
+    /// A CSS animation's (`a<uid>`) or transition's (`t<uid>`, `t<uid>.<i>`) time as a script set it (neither a start
+    /// nor a time held: cancelled). False: no such one.
+    pub fn control_css_animation(&mut self, uid: &str, clock: crate::motion::ScriptClock) -> bool {
+        let now = self.motion_now();
+        match css_uid(uid) {
+            Some(('a', n)) => self.animations.control_css(n, clock, now),
+            Some(('t', n)) => self.transitions.control(n, clock, now),
+            _ => false,
+        }
+    }
+
+    /// A CSS animation or transition cancelled by a script (`cancel()`). False: no such one.
+    pub fn cancel_css_animation(&mut self, uid: &str) -> bool {
+        let now = self.motion_now();
+        match css_uid(uid) {
+            Some(('a', n)) => self.animations.cancel_css(n, now),
+            Some(('t', n)) => self.transitions.cancel(n, now),
+            _ => false,
+        }
+    }
+
+    /// The scripts' animations' elements found again by the scripts (their page's tree changed, or it was compiled again).
+    pub fn rebind_script_animations(&mut self, node_of: &dyn Fn(i32) -> Option<usize>) {
+        self.animations.rebind_scripts(node_of);
+    }
+
     /// The transitions' and animations' clock, in milliseconds.
     pub(crate) fn motion_now(&self) -> f64 {
         if let Some(parent) = self.motion_clock {
@@ -948,12 +1068,43 @@ impl View {
                 self.animations.start(now, &self.page);
             }
         }
+        // The scripts' animations whose keyframes are to be compiled for their nodes (set, moved, restyled).
+        if self.animations.scripts_stale() {
+            let page = &mut self.page;
+            self.animations.compile_scripts(&mut |node, keyframes, timing| {
+                page.script_effect(node, keyframes, timing).unwrap_or_else(|why| {
+                    eprintln!("console.warn: a script's animation draws nothing: {why}");
+                    Default::default()
+                })
+            });
+        }
         let mut moved = Vec::new();
         if self.animations.active() {
             moved.extend(self.animations.advance(now, &mut self.page));
         }
+        // What the animations drive, no transition draws (CSS Transitions 1 §3).
+        if self.transitions.masked != self.animations.driven {
+            self.transitions.masked.clone_from(&self.animations.driven);
+        }
         if self.transitions.active() {
             moved.extend(self.transitions.advance(now, &mut self.page));
+        }
+        // A transition an animation drives ended under it: its end is the animations' own value, written over again.
+        if std::mem::take(&mut self.transitions.ended_under_animation) {
+            self.animations.rewrite();
+            moved.extend(self.animations.advance(now, &mut self.page));
+        }
+        // An element drawn with another visibility is compiled again: the animations' values of this moment written
+        // over what that restyled (its own values, under them), not drawn for a frame without them.
+        if self.draw_visibility_wanted() {
+            self.animations.rewrite();
+            moved.extend(self.animations.advance(now, &mut self.page));
+        }
+        // An element given other declarations by a script animation (its discrete properties) is compiled again: the
+        // same, the animations' values written over what that restyled.
+        if self.draw_declarations_wanted() {
+            self.animations.rewrite();
+            moved.extend(self.animations.advance(now, &mut self.page));
         }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
@@ -986,6 +1137,57 @@ impl View {
         }
     }
 
+    /// The elements whose visibility a transition or an animation has otherwise than they are drawn
+    /// (`Transitions::visibility_wanted`, `Animations::visibility_wanted`, the animations' last: they override the
+    /// transitions): drawn so by their page's compilation (`Page::animate_visibility`), what that restyles told the
+    /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
+    /// the next frame, which finds them again (an animation's are asked for again then).
+    fn draw_visibility_wanted(&mut self) -> bool {
+        let transitions = std::mem::take(&mut self.transitions.visibility_wanted).into_iter().map(|(n, v)| (n, v, false));
+        let animations = std::mem::take(&mut self.animations.visibility_wanted).into_iter().map(|(n, v)| (n, v, true));
+        let mut restyled = false;
+        for (n, visibility, animation) in transitions.chain(animations).collect::<Vec<_>>() {
+            if n >= self.page.nodes.len() {
+                continue;
+            }
+            let changes = self.page.animate_visibility(n, visibility, animation);
+            restyled |= self.restyled(changes);
+            if self.restructured() {
+                if animation {
+                    self.animations.rewrite();
+                }
+                break;
+            }
+        }
+        restyled
+    }
+
+    /// The elements a script animation gives other declarations (`Animations::declarations_wanted`, its discrete
+    /// properties): restyled by their page's compilation (`Page::animate_declarations`), what that restyled told the
+    /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
+    /// the next frame, which asks for them again.
+    fn draw_declarations_wanted(&mut self) -> bool {
+        let mut wanted = std::mem::take(&mut self.animations.declarations_wanted).into_iter();
+        let mut restyled = false;
+        while let Some((n, declarations)) = wanted.next() {
+            if n >= self.page.nodes.len() {
+                continue;
+            }
+            let changes = self.page.animate_declarations(n, &declarations);
+            restyled |= self.restyled(changes);
+            if self.restructured() {
+                self.animations.declarations_untold(wanted.collect());
+                break;
+            }
+        }
+        restyled
+    }
+
+    /// A script animation's values at a local time, as `Animation.commitStyles` writes them (`Animations::script_values`).
+    pub fn script_animation_values(&self, uid: &str, local: f64) -> Option<Vec<(String, String)>> {
+        self.animations.script_values(uid, local)
+    }
+
     /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window
     /// (true while there is no box yet).
     fn near_window(&self, n: usize) -> bool {
@@ -1015,6 +1217,11 @@ impl View {
         let now = self.motion_now();
         for c in changes {
             let n = c.node;
+            let mut before = c.before;
+            self.intercept_visibility(now, n, &mut before, c.before_visibility);
+            self.intercept_shadows(now, n, c.before_shadows.as_deref().map(Vec::as_slice));
+            self.intercept_outline(now, n, c.before_outline);
+            let c = &crate::page::Changed { before, ..c.clone() };
             // Its group opacity (a state fading it) over its opacity transition.
             if let Some(was) = c.opacity {
                 self.intercept_opacity(now, n, was);
@@ -1025,7 +1232,8 @@ impl View {
                     continue;
                 }
                 let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
-                let shown = self.transitions.intercept(now, n, specs.as_deref(), &c.before, &target);
+                let sources = (c.before_source.as_deref(), self.page.nodes[n].transform_source.as_deref());
+                let shown = self.transitions.intercept(now, n, specs.as_deref(), &c.before, &target, sources);
                 if shown != target {
                     crate::motion::write(&mut self.page.nodes[n].style, &shown);
                 }
@@ -2055,7 +2263,7 @@ impl View {
         }
         // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
-        let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
+        let drawn: HashMap<usize, Drawn> = change
             .records
             .iter()
             .filter_map(|&(n, _)| change.was(n).map(|o| (n, o)))
@@ -2063,7 +2271,7 @@ impl View {
                 let node = self.page.nodes.get(o)?;
                 let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
                 values.font = crate::motion::font_of(&node.text_style);
-                Some((n, (values, node.group_opacity)))
+                Some((n, (values, node.group_opacity, node.transform_source.clone(), node.visibility)))
             })
             .collect();
         let paged = std::time::Instant::now();
@@ -2167,6 +2375,8 @@ impl View {
         if !frames.is_empty() {
             self.give_frames(frames, &place);
         }
+        // (And the messages waiting for them or from them, with them.)
+        self.renumber_frame_messages(&place);
         self.iframe_nodes = None;
         self.selection.reset();
         self.invalidate_plan();
@@ -2201,15 +2411,18 @@ impl View {
 
     // Nodes a change restyled (`drawn`: how each was drawn before): each one's colours, transformation, lengths, font and
     // group opacity moved over its transitions from there, the document told.
-    fn restyled_over_transitions(&mut self, now: f64, drawn: HashMap<usize, (crate::motion::Values, Option<f64>)>) {
+    fn restyled_over_transitions(&mut self, now: f64, drawn: HashMap<usize, Drawn>) {
         let mut nodes: Vec<usize> = drawn.keys().copied().collect();
         nodes.sort_unstable();
         for n in nodes {
-            let Some((values, opacity)) = drawn.get(&n) else { continue };
+            let Some((values, opacity, source, visibility)) = drawn.get(&n) else { continue };
             // (A node the page no longer has moves over nothing.)
             if n >= self.page.nodes.len() {
                 continue;
             }
+            let mut values = *values;
+            self.intercept_visibility(now, n, &mut values, *visibility);
+            let values = &values;
             if self.page.nodes[n].text.is_some() {
                 self.intercept_text(now, n, values);
                 continue;
@@ -2222,7 +2435,8 @@ impl View {
                 continue;
             }
             let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
-            let shown = self.transitions.intercept(now, n, specs.as_deref(), values, &target);
+            let sources = (source.as_deref(), self.page.nodes[n].transform_source.as_deref());
+            let shown = self.transitions.intercept(now, n, specs.as_deref(), values, &target, sources);
             let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
             if fields == 0 {
                 continue;
@@ -2245,6 +2459,10 @@ impl View {
                 let list = self.page.nodes[c.node].motion.as_ref().and_then(|m| m.animations.clone());
                 self.animations.restyle(now, c.node, list.as_deref());
             }
+        }
+        // A script animation's neutral keyframes are its element's own values: compiled again over the restyle.
+        for c in changes.iter().filter(|c| c.fields != 0 || c.animations) {
+            self.animations.restyled_script_node(c.node);
         }
         self.intercept_transitions(&changes);
         const COLOURS: u32 = crate::style::field::RGBA | crate::style::field::TEXT_RGBA | crate::style::field::BORDER_RGBA;
@@ -5197,3 +5415,11 @@ mod border_shape_tests {
 #[cfg(test)]
 #[path = "hit_stacking_tests.rs"]
 mod hit_stacking_tests;
+
+/// A CSS animation's or transition's uid as the scripts have it (`a<n>`, `t<n>`, `t<n>.<property index>`): its kind and
+/// its runner's number.
+pub(crate) fn css_uid(uid: &str) -> Option<(char, u32)> {
+    let kind = uid.chars().next().filter(|c| matches!(c, 'a' | 't'))?;
+    let number = uid[1..].split('.').next()?;
+    Some((kind, number.parse().ok()?))
+}

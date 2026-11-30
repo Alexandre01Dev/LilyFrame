@@ -1,0 +1,65 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>A view</title>
+<style>
+  html, body { margin: 0; height: 100%; font-family: -apple-system, system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; box-sizing: border-box; }
+  body.counter { background: #dbeafe; color: #1e3a8a; }
+  body.busy { background: #fef3c7; color: #78350f; }
+  .bar { height: 40px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 16px;
+    font-size: 13px; font-weight: 600; -webkit-app-region: drag; }
+  .counter .bar { background: #1e3a8a; color: #dbeafe; }
+  .busy .bar { background: #78350f; color: #fef3c7; }
+  .bar button { -webkit-app-region: no-drag; width: 52px; height: 26px; border: 0; border-radius: 6px; font: inherit;
+    background: rgba(255, 255, 255, 0.18); color: inherit; }
+  main { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .count { font-size: 56px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .line { font-size: 13px; opacity: 0.8; }
+</style>
+</head>
+<body>
+  <div class="bar" id="bar"><span id="title">A view</span><button id="button">here</button></div>
+  <main>
+    <div class="count" id="count">0</div>
+    <div class="line" id="born"></div>
+    <div class="line" id="last">nothing heard yet</div>
+  </main>
+<script>
+  // role=counter: counts every 100 ms from its load (what a move between windows must keep); role=busy: a press on it
+  // blocks its script for two seconds. Each says to the main process what it hears.
+  const role = new URLSearchParams(location.search).get('role') || '?';
+  const say = (channel, info) => window.alive && window.alive.say(channel, { role, ...info });
+  document.body.className = role;
+  document.getElementById('title').textContent = role === 'counter' ? 'Counting since its load' : 'Blocks 2 s when pressed';
+  const born = Math.random().toString(36).slice(2, 10);
+  document.getElementById('born').textContent = `page ${born}`;
+  let count = 0;
+  setInterval(() => {
+    count += 1;
+    document.getElementById('count').textContent = String(count);
+    say('tick', { born, count, t: Date.now() });
+  }, 100);
+  const heard = (text) => (document.getElementById('last').textContent = text);
+  for (const type of ['mousedown', 'mouseup']) {
+    document.addEventListener(type, (e) => {
+      const on = e.target.id === 'button' ? 'button' : e.target.closest('#bar') ? 'bar' : 'page';
+      heard(`${type} on the ${on} at ${e.clientX}, ${e.clientY}`);
+      say('pointer', { born, type, on, x: e.clientX, y: e.clientY, t: Date.now() });
+      if (role === 'busy' && type === 'mousedown' && on === 'page') {
+        const from = Date.now();
+        while (Date.now() - from < 2000) {}
+        say('blocked', { born, from, to: Date.now() });
+      }
+    });
+  }
+  document.addEventListener('wheel', (e) => {
+    heard(`wheel ${Math.round(e.deltaX)}, ${Math.round(e.deltaY)}${e.ctrlKey ? ' with ctrl' : ''}`);
+    say('wheel', { born, dx: e.deltaX, dy: e.deltaY, ctrl: e.ctrlKey, x: e.clientX, y: e.clientY });
+  }, { passive: true });
+  addEventListener('resize', () => say('size', { born, width: innerWidth, height: innerHeight }));
+  say('ready', { born, width: innerWidth, height: innerHeight });
+</script>
+</body>
+</html>

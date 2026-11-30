@@ -41,6 +41,18 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## Written: `z-index` from a math function, Rust only (no ABI change)
+
+`paint::z_index` reads `z-index` as Blink does (longhands_custom.cc's ZIndex::ParseSingleValue takes
+css_parsing_utils::ConsumeInteger, a math function of the number type included): an integer literal as before, or a
+`calc()`, `min()`, `max()` or `clamp()` that `values::resolve_math` reduces to a number, rounded to the nearest integer
+(CSSMathFunctionValue::ComputeInteger) and held in an i32. One with a length or a percentage is no integer. Before, only
+the literal was read: Tailwind's `-z-[1]` (`z-index: calc(1 * -1)`) left the box at auto, so the layer a button keeps
+its fill in under its label (claude.ai's cookie banner, `isolate` buttons) was painted over the label. Tests:
+`tests/z_index_math.rs`, and the host's `negative_z_under_content.rs` (the paint order of a negative layer in each kind
+of stacking context, and out of a positioned box that is none). Not done: the C# compiler's copy; `opacity` and the
+other number properties of `apply_paint` still read a literal only.
+
 ## Written: document ABI 49, Rust only (`lily/fix-filter-input-overflow`: the core, the Rust host, this compiler, the C# interop's constant and `UiContain.Compressible`)
 
 No size changes: the style's `contain` word's bit 8, `LF_UI_CONTAIN_COMPRESSIBLE` (no CSS value), is a form control
@@ -203,6 +215,149 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   each rule style, span, breaks, a :hover and a media query changing the columns), the ABI 41/43 case page, bs5-album,
   h5up-stellar (columns in its CSS), h5up-editorial: NODE, STAT and MDIA identical.
 - Tests: `tests/multicol.rs` (the C# `MulticolTests`, the same cases).
+
+## Transformations interpolated as Chromium does (written here first: the C# runners still mix matrices)
+
+- Keyframes and transitions of `transform`, `translate`, `rotate` and `scale` interpolate their functions, as Blink
+  does, and no longer the ten numbers of their matrices. With the matrices, a spinner (`@keyframes spin { to {
+  transform: rotate(360deg) } }`, Tailwind's `animate-spin`) did not turn: it went between two identities. A rotation
+  shrank its box on the way, and a chevron turned about its centre drifted half its size off on the way.
+  - The lists use `TransformOperations::Blend` (platform/transforms/transform_operations.cc, `transform::blend_list`).
+    Functions match by primitive (translateX and translate are one, skewX and skew two), and the shorter list is
+    padded with identities. The rest of both lists is blended as one matrix. A function or a rest that does not blend
+    (a singular matrix) switches the whole list halfway, or only the rest when it depends on the box's size.
+  - Rotations use `Rotation::Slerp`. About a common axis (or from a zero angle) the angles are mixed, so 0 to 360deg
+    turns once; otherwise the quaternions are slerped. `translate`, `rotate` and `scale` each start from their own
+    none, and are composed translate, rotate, scale, then the list, about `transform-origin`.
+  - Matrices alone (an older record, or a transition that interrupts one run by matrices) are blended as
+    `gfx::Transform::Blend` blends them: `Decompose2d`, then the translation, scale and skew are mixed and the
+    rotation's quaternion slerped (`transform::blend_matrices`, `motion::interpolate_transform`).
+  - A transition's transform-origin moves with it only when a transition names `transform-origin` (or `all`), as
+    Blink transitions it as a property of its own. An interrupted transition starts the next from its functions of
+    that moment (`TransformSource::blend`). Two lists that draw one matrix are still two values: rotate(0) to
+    rotate(360deg) transitions and turns once.
+  - At an animation's first keyframe the values are interpolated too (at 0): an animation from none gives an identity
+    transform, not none, as each cycle starts. The box keeps its stacking context, as in Blink.
+- Records:
+  - ANIMATION_TRANSFORMS (54), after ANIMATIONS, carries each keyframe's functions.
+  - TRANSFORM_SOURCE (55) carries an element's own functions, written only when they draw the element's very matrix.
+  - Both are written with `TransformSource::encode`. An older reader skips them and mixes the matrices.
+- Not as in Chromium:
+  - 3D functions are flattened before a rest is blended as a matrix (Chrome decomposes the rest in 3D: a rest with a
+    rotateX differs).
+  - `perspective()` draws nothing.
+  - `transform-origin` changing alone is not transitioned (it is not one of the kinds a transition moves).
+  - A reversed transition's shortening compares the ends' matrices, not their lists.
+- Tests:
+  - `tests/transform_animation.rs`: a spinner turns; functions blend by primitive and rotate about their axis;
+    matrices blend by decomposition; the records carry the functions.
+  - The unit tests in `compiler::transform`.
+  - `lilyframe_host::motion`'s `a_transformation_transitions_by_its_functions`: a chevron turns about its centre,
+    there and back, and rotate(0) to rotate(360deg) turns.
+  - `lilyframe_host::page`'s record round trips.
+
+## Animations and transitions beyond transforms, as Chromium runs them (Rust only: the C# runners do none of this)
+
+- Now as Blink:
+  - `visibility` (`CSSVisibilityInterpolationType`), in transitions and keyframes: every point strictly between visible
+    and hidden is visible, its ends are its ends (an overshooting easing too), hidden and collapse switch at 0.5. The
+    compiler folds visibility into colours, so it holds what is drawn (`visibility_held`,
+    `CompiledPage::animate_visibility`) and the host asks for it (`visibility_wanted`). Keyframes carry it
+    (`ANIMATION_VISIBILITY`, 57; `VISIBILITY`, 56). An animation naming visibility records a visible element's colours,
+    and its runner fades them where it draws the element hidden.
+  - `box-shadow` (`ShadowListInterpolationType`, `ListInterpolationFunctions::kPadToLargest`,
+    `ShadowInterpolationFunctions::ShadowsAreCompatible`), in transitions and keyframes (`ANIMATION_SHADOWS`, 58). Lists
+    are padded with transparent zero shadows of the other's inset, colours are premultiplied, and blur stays at 0 or
+    more. An inset mismatch does not transition, and in keyframes it is discrete at 0.5. See `motion::mix_shadows`.
+  - `outline-color` (`CSSColorInterpolationType`) in transitions. The host paints it. `outline`, `all` and `opacity` name
+    it too.
+  - Opacity is clamped to [0,1] after an overshooting easing (Blink's style builder).
+  - A transition of 0 s with a delay waits for its delay (combined duration > 0).
+- Not yet, documented rather than faked:
+  - `filter` / `backdrop-filter` (`CSSFilterListInterpolationType`, `FilterInterpolationFunctions`). The record holds
+    merged colour matrices and steps (`Filter::parse_with` merges adjacent colour functions), so the functions are
+    lost. Doing this needs a record of the function list (a new tag) and the host to rebuild steps, layers and opacity
+    each frame. Lists would be matched by function and padded with initial values (0 for grayscale, sepia, invert,
+    hue-rotate and blur; 1 for brightness, contrast, opacity and saturate). A mismatch is discrete.
+  - `text-shadow`: recorded as filter ops on text leaves; same plan.
+  - `text-decoration-color` (host-drawn, `TextStyle::decoration_rgba`, 0 = the text's colour) has no transition kind.
+    It needs a text-leaf kind resolving 0 to the colour at each end.
+  - `outline-color` in keyframes, or when an outline appears or goes (no colour to move from). Inset, outset, groove and
+    ridge outlines also switch at once, because their sides' shades are the compiler's. `outline-width` and
+    `outline-offset` are not interpolated.
+  - `fill` / `stroke`: SVG is rasterised by lilyframe-svg as an image, with no node to move.
+  - Discrete properties at 50% (`transition-behavior: allow-discrete`, `display`, `@starting-style`): no runner.
+    `display` changes at once.
+  - Bundled pages (no compilation in the process) switch `visibility` at once: nothing can draw what they hold.
+- Tests:
+  - `tests/visibility_transition.rs`, `tests/visibility_animation.rs`, `tests/interpolation.rs` (opacity clamp, shadow
+    lists, keyframe shadows).
+  - `lilyframe_host::motion`'s `a_visibility_transitions_as_blink_draws_it`,
+    `a_zero_duration_transition_waits_for_its_delay`, `a_keyframe_animation_gives_visibility_as_blink_draws_it`,
+    `a_box_shadow_transitions_as_blink_draws_it`, `a_keyframe_animation_moves_box_shadows`,
+    `an_overshooting_easing_keeps_opacity_within_0_and_1`, `an_outline_colour_transitions_as_blink_draws_it`.
+
+## Web Animations (`Element.animate`), as Chromium runs them (the Rust host and the JS bridge; checked on V8)
+
+- How it is split: the timing state machine is the bridge's (`lilyframe-jsbridge/src/dom/js/0867-animations.js`, after
+  Blink's `animation.cc`, `keyframe_effect.cc`, `effect_input.cc`, `timing_input.cc`); the interpolation is the host's
+  alone. The bridge sends `anim` records (`set`: keyframes, timing, time state; `state`: start time, hold time, rate;
+  `cancel`). The host compiles the keyframes for the element's node with the `@keyframes` builder
+  (`CompiledPage::script_effect`) and runs them after the CSS animations, in creation order (Blink's composite order).
+- Now as Blink:
+  - `Animation`, `KeyframeEffect`, `AnimationEffect`, `AnimationTimeline`, `DocumentTimeline`,
+    `AnimationPlaybackEvent`: both keyframe forms, offsets, per-keyframe easing, the timing dictionary in WebIDL order
+    with Chromium's errors; play, pause, reverse, finish, cancel, updatePlaybackRate, currentTime and startTime,
+    playState, pending, ready and finished (AbortError on cancel), the finish, cancel and remove events, replaceState,
+    persist, commitStyles; `getAnimations()` on elements (`{subtree}`), shadow roots and the document;
+    `document.timeline`.
+  - `CSSAnimation` and `CSSTransition` (CSS Animations 2, CSS Transitions 2): `getAnimations()` lists the host's CSS
+    animations and transitions (the `anim.list` op: each with its uid, `a<n>` or `t<n>`, its owning element, its name or
+    property, its place in `animation-name` or its generation, its timing and its time) before the script animations,
+    in Blink's composite order (`Animation::HasLowerCompositeOrdering`: transitions by owning element in tree order,
+    generation, then property name; CSS animations by owning element, then place in `animation-name`), the same object
+    each time, with `animationName` and `transitionProperty`; their constructors throw (`Illegal constructor`).
+    `playState` and `pending` flush the style first. Their effect is a `KeyframeEffect` on the owning element with the
+    CSS timing (a transition fills backwards; both ease linearly, their keyframes carrying the timing function).
+  - A script controls them: play, pause, reverse, finish, `currentTime`, `startTime`, `playbackRate` and
+    `updatePlaybackRate` send the time as `state` records of their uid, which the host's runner then keeps (its
+    `animation-play-state` no longer moves the animation, as Blink's `ignore_css_play_state_`); `cancel()` sends a
+    `cancel` record: animationcancel or transitioncancel, the values taken away (a transition's element at what it
+    computes, with no transitionend), and a cancelled CSS animation stays idle while its element lists its name. One
+    the host stops listing that no script set is cancelled (its style took it away), unless finished.
+  - Web Animations 1 §4.6 to §4.10 timing (`Animation::sample`): iterationStart, endDelay, the effect easing with the
+    before flag. An overshooting easing interpolates past the first and last keyframes.
+  - A property the runner cannot interpolate is applied discretely, never dropped: flipped at the eased half of its
+    interval, through the cascade's animations origin (`CompiledPage::animate_declarations`: over normal declarations,
+    under important ones; layout and `var()` follow).
+  - A transition skips a property an animation writes, and no transition starts on an animated property
+    (css-transitions-1 §3, Blink's `CalculateTransitionActiveInterpolations`).
+  - Events are dispatched in enqueue order (Chromium's), after a microtask checkpoint, before the rAF callbacks.
+  - `document.startViewTransition` is a skipped transition: the callback runs as a task, `ready` rejects with an
+    AbortError (marked handled), `updateCallbackDone` and `finished` follow the callback.
+- Not yet, documented rather than faked:
+  - A `CSSAnimation`'s or `CSSTransition`'s `getKeyframes()` is empty, and a change of its effect by script (timing,
+    keyframes, target) is not drawn: the host runs its style's. Seeking one or changing its rate also stops its
+    `animation-play-state` from moving it (Blink lets play-state go on after a seek). The colours of a transition of
+    several properties (a border's four sides) are one running transition in the host: listed once per property
+    (`t<n>.<i>`), their time is shared. A CSS animation reversed by script sends no CSS events, and one paused by
+    script at its end stays in the runner (finished, its fill drawn).
+  - `composite: 'add'` and `'accumulate'` are read and given back, but drawn as `'replace'`.
+  - No real view transition (no capture, no `::view-transition` pseudo-elements). No scroll or view timelines.
+  - A `pseudoElement` target is kept but not drawn.
+  - Properties Blink interpolates that the runner does not (`filter`, `text-shadow`, `font-weight`, `z-index`,
+    `clip-path`, `background-position`, ...) are discrete.
+  - Keyframe values are read back as given, not re-serialised.
+  - `commitStyles` commits this animation's values only (not the effect stack under it). Between keyframes, a
+    transform is given as `matrix()` and a property the runner neither interpolates nor serialises as the discrete
+    flip's keyframe text.
+  - Replacement compares property names as written, not their longhands.
+  - The end of a running animation is found by a timer at its expected end, not by a frame at vsync.
+  - Pages without a compilation in the process (bundles) draw no script animation.
+- Tests: `tests/web_animations.rs` here; `lilyframe-host/tests/script_animations.rs` (a fake world, and the real
+  bridge with `LFH_JSBRIDGE`); `lilyframe_host::motion`'s script animation tests and
+  `a_css_animation_and_a_transition_paused_and_seeked_by_script`; `lilyframe-jsbridge`'s `src/tests/web_animations.rs`
+  (`get_animations_orders_transitions_css_animations_then_scripts`).
 
 ## Checked (document ABIs 41 and 43 sent, with the C# host's `lf-lily-hosts-abi43` 007a6bb4)
 

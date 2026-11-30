@@ -30,8 +30,16 @@
   // through a global): `park(module)` keeps the module's compiled code natively under a random token (undefined for what
   // is not a module, by its internal slots), `claim(token)` makes it a Module of the realm that claims it, once.
   const wasmClone = typeof N.wasm === 'function' ? N.wasm() : undefined;
+  // What a value is, by its internal type, asked of the engine and never of the value (V8's v8::Value brand checks,
+  // QuickJS's class ids): the console's text and an exception's (textOf, below) run nothing of the page's. Where it was
+  // made, for a native error, from the stack the engine captured then (V8's bridge only; QuickJS's stack is data).
+  const nativeValueKind = globalThis.__lily_value_kind;
+  const nativeErrorWhere = globalThis.__lily_error_where;
+  // LFJS_CONSOLE_DETAIL: the console's detailed text for developers (07-window.js), told by the engine to every realm.
+  const consoleDetail = globalThis.__lily_console_detail === true;
   for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm',
-    '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary', '__lily_base64', '__lily_time_zone']) delete globalThis[k];
+    '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary', '__lily_base64', '__lily_time_zone', '__lily_value_kind',
+    '__lily_error_where', '__lily_console_detail']) delete globalThis[k];
   // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.
   const engineGlobals = workerOptions ? new Set(Object.getOwnPropertyNames(globalThis)) : null;
   const G = globalThis;
@@ -110,6 +118,9 @@
     NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13,
     NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20,
     URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
+  // The name and message of a DOMException the DOM made (its own data, read as Blink's DOMException::ToStringForConsole
+  // reads its fields, no getter of the page's run), or undefined; set below when the DOM defines DOMException itself.
+  let domExceptionData = () => undefined;
   const DOMException = G.DOMException || (() => {
     const exceptionData = new WeakMap();
     // (Taken now: a page that replaces String, Reflect or WeakMap's methods does not change the names of the errors
@@ -123,7 +134,11 @@
       return e;
     }
     exceptionData.get = (e) => apply(dataGet, exceptionData, [e]);
-    DOMException.prototype = Object.create(Error.prototype, { constructor: { value: DOMException, writable: true, configurable: true } });
+    domExceptionData = exceptionData.get;
+    // Its class string is DOMException, as WebIDL's (an interface prototype object's @@toStringTag: §3.7.3) and
+    // Chromium's: `Object.prototype.toString.call(e)`, and the console's text of one (V8 writes it so).
+    DOMException.prototype = Object.create(Error.prototype, { constructor: { value: DOMException, writable: true, configurable: true },
+      [Symbol.toStringTag]: { value: 'DOMException', configurable: true } });
     Object.setPrototypeOf(DOMException, Error);
     accessors(DOMException.prototype, {
       name: { get() { return exceptionData.get(this)?.name ?? 'Error'; } },
@@ -138,6 +153,171 @@
     constants(DOMException, LEGACY);
     return DOMException;
   })();
+  // ---- Values as text, as V8 writes them, running nothing of the page's. ----
+  //
+  // consoleText(v): a console argument as V8's V8ValueStringBuilder writes it (v8/src/inspector/v8-console-message.cc),
+  // which V8ConsoleMessage::createForConsoleAPI applies to each argument and joins with a space: the text Blink gives
+  // Chromium's log and Electron's 'console-message'. exceptionText(v): an uncaught exception as V8 writes it in its
+  // message, Object::NoSideEffectsToString (v8/src/objects/objects.cc), and a DOMException as Blink's
+  // DOMException::ToStringForConsole (V8Initializer's message handler). errorWhere(e): where a native error was made.
+  // Where V8's console would call a getter, a toString or a trap the page put there (on a Date, a function, an error, a
+  // regular expression; an array's element; @@toStringTag), only data properties and internal slots are read here,
+  // with intrinsics taken now: V8's text for what the page left as the engine made it, and nothing the page can see run
+  // (no getter, no toString or valueOf, no Error.prepareStackTrace, no proxy trap).
+  const textOf = (() => {
+    const apply = Reflect.apply, ownDescriptor = Object.getOwnPropertyDescriptor, protoOf = Object.getPrototypeOf;
+    const hasOwn = Object.prototype.hasOwnProperty, toStr = String, tagKey = Symbol.toStringTag;
+    const errorToString = Error.prototype.toString, objectToString = Object.prototype.toString;
+    const stringSlice = String.prototype.slice, stringIndexOf = String.prototype.indexOf, regExpExec = RegExp.prototype.exec;
+    const getterOf = (o, k) => { const d = o && ownDescriptor(o, k); return d ? d.get : undefined; };
+    const UNBOX = { __proto__: null, number: Number.prototype.valueOf, string: String.prototype.valueOf, boolean: Boolean.prototype.valueOf,
+      symbol: Symbol.prototype.valueOf, bigint: typeof BigInt === 'function' ? BigInt.prototype.valueOf : undefined };
+    const symbolDescription = getterOf(Symbol.prototype, 'description');
+    const dateText = Date.prototype.toString, functionText = Function.prototype.toString;
+    const regExpSource = getterOf(RegExp.prototype, 'source');
+    const FLAGS = [['hasIndices', 'd'], ['global', 'g'], ['ignoreCase', 'i'], ['multiline', 'm'], ['dotAll', 's'], ['unicode', 'u'],
+      ['unicodeSets', 'v'], ['sticky', 'y']].map(([k, c]) => [getterOf(RegExp.prototype, k), c]).filter(([g]) => g);
+    // A DOMException of the engine's (QuickJS-ng's intrinsic): its own getters, called on one only. The DOM's own (V8,
+    // Bellard's QuickJS) is read from its data (domExceptionData).
+    const domName = getterOf(DOMException.prototype, 'name'), domMessage = getterOf(DOMException.prototype, 'message');
+    // (Without the engine's brand checks, an older glue: every object an object.)
+    const kindOf = typeof nativeValueKind === 'function' ? nativeValueKind : (v) => (isObject(v) ? 'object' : 'primitive');
+    const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
+    const BUILTIN_TAG = { __proto__: null, array: 'Array', arguments: 'Arguments', function: 'Function', error: 'Error', boolean: 'Boolean',
+      number: 'Number', string: 'String', date: 'Date', regexp: 'RegExp', domexception: 'DOMException' };
+    // A property's value when it is data, looked up as V8's JSReceiver::GetDataProperty does: along the prototype
+    // chain, an accessor or a proxy on the way giving undefined.
+    function dataProperty(o, key) {
+      for (let p = o, n = 0; p !== null && n < 100000; n++) {
+        if (kindOf(p) === 'proxy') return undefined;
+        const d = ownDescriptor(p, key);
+        if (d !== undefined) return apply(hasOwn, d, ['value']) ? d.value : undefined;
+        p = protoOf(p);
+      }
+      return undefined;
+    }
+    const ownData = (o, key) => { const d = ownDescriptor(o, key); return d !== undefined && apply(hasOwn, d, ['value']) ? d.value : undefined; };
+    function symbolText(v) {
+      if (symbolDescription === undefined) return toStr(v);
+      const d = apply(symbolDescription, v, []);
+      return 'Symbol(' + (d === undefined ? '' : d) + ')';
+    }
+    const primitiveText = (v, otherwise) => (isObject(v) || typeof v === 'symbol' ? otherwise : toStr(v));
+    // Error.prototype.toString's joining (ECMA-262 §20.5.3.4).
+    const joinError = (name, message) => (name === '' ? message : message === '' ? name : name + ': ' + message);
+    function regExpText(re) {
+      let flags = '';
+      for (let i = 0; i < FLAGS.length; i++) if (apply(FLAGS[i][0], re, [])) flags += FLAGS[i][1];
+      return '/' + apply(regExpSource, re, []) + '/' + flags;
+    }
+    // Object.prototype.toString's text, its @@toStringTag a data property's.
+    function objectTag(v, kind) {
+      const tag = dataProperty(v, tagKey);
+      return '[object ' + (typeof tag === 'string' ? tag : BUILTIN_TAG[kind] || 'Object') + ']';
+    }
+    function domException(v, kind) {
+      if (kind === 'domexception') return domName && domMessage ? { __proto__: null, name: apply(domName, v, []), message: apply(domMessage, v, []) } : undefined;
+      return kind === 'error' ? domExceptionData(v) : undefined;
+    }
+    // V8ValueStringBuilder::append: false when an array goes past V8's bounds (10000 items in all, 32 deep), which makes
+    // the whole argument's text empty, as V8's.
+    function append(state, v, ignoreNullish) {
+      if (ignoreNullish && (v === null || v === undefined)) return true;
+      let kind = isObject(v) ? kindOf(v) : 'primitive';
+      const unbox = kind === 'primitive' ? undefined : UNBOX[kind];
+      if (unbox !== undefined) { v = apply(unbox, v, []); kind = 'primitive'; }
+      if (kind === 'primitive') {
+        state.text += typeof v === 'symbol' ? symbolText(v) : typeof v === 'bigint' ? toStr(v) + 'n' : toStr(v);
+        return true;
+      }
+      if (kind === 'array') return appendArray(state, v);
+      if (kind === 'proxy') state.text += '[object Proxy]';
+      else if (kind === 'date') state.text += apply(dateText, v, []);
+      else if (kind === 'function') state.text += apply(functionText, v, []);
+      else if (kind === 'regexp') state.text += regExpText(v);
+      else if (kind === 'error' && domException(v, kind) === undefined) {
+        const name = dataProperty(v, 'name'), message = dataProperty(v, 'message');
+        state.text += joinError(name === undefined ? 'Error' : primitiveText(name, 'Error'), message === undefined ? '' : primitiveText(message, ''));
+      } else state.text += objectTag(v, kind);
+      return true;
+    }
+    function appendArray(state, array) {
+      for (let n = state.visited; n !== null; n = n.next) if (n.array === array) return true;
+      const length = ownData(array, 'length');
+      if (length > state.budget || state.depth > 32) return false;
+      state.budget -= length;
+      state.visited = { __proto__: null, array, next: state.visited };
+      state.depth++;
+      let ok = true;
+      for (let i = 0; i < length; i++) {
+        if (i) state.text += ',';
+        if (!append(state, dataProperty(array, toStr(i)), true)) { ok = false; break; }
+      }
+      state.depth--;
+      state.visited = state.visited.next;
+      return ok;
+    }
+    function consoleText(v) {
+      const state = { __proto__: null, text: '', budget: 10000, depth: 0, visited: null };
+      return append(state, v, false) ? state.text : '';
+    }
+    function exceptionText(v) {
+      if (!isObject(v)) return typeof v === 'symbol' ? symbolText(v) : toStr(v);
+      const kind = kindOf(v);
+      const dom = domException(v, kind);
+      if (dom !== undefined) return dom.name + ': ' + dom.message;
+      if (kind === 'function') {
+        const s = apply(functionText, v, []);
+        return s.length > 128 ? apply(stringSlice, s, [0, 111]) + '...<omitted>...' + apply(stringSlice, s, [s.length - 2]) : s;
+      }
+      if (kind !== 'proxy') {
+        const toString = dataProperty(v, 'toString');
+        if (kind === 'error' || toString === errorToString) {
+          const name = dataProperty(v, 'name'), message = dataProperty(v, 'message');
+          return joinError(typeof name === 'string' ? name : '', typeof message === 'string' ? message : '');
+        }
+        if (toString === objectToString) {
+          const ctor = dataProperty(v, 'constructor');
+          const name = typeof ctor === 'function' && kindOf(ctor) === 'function' ? dataProperty(ctor, 'name') : undefined;
+          if (typeof name === 'string' && name !== '') return '#<' + name + '>';
+        }
+      }
+      return objectTag(v, kind);
+    }
+    // A frame of a QuickJS stack ("    at f (file:line:column)"; "at file:line:column").
+    const FRAME = /\((.+):(\d+):(\d+)\)\s*$/, BARE_FRAME = /at (\S+):(\d+):(\d+)\s*$/;
+    const errorStack = getterOf(Error.prototype, 'stack');
+    function stackWhere(stack) {
+      for (let at = 0; at < stack.length;) {
+        let end = apply(stringIndexOf, stack, ['\n', at]);
+        if (end < 0) end = stack.length;
+        const line = apply(stringSlice, stack, [at, end]);
+        const m = apply(regExpExec, FRAME, [line]) || apply(regExpExec, BARE_FRAME, [line]);
+        if (m && m[1] !== '<null>') return [m[1], +m[2], +m[3]];
+        at = end + 1;
+      }
+      return undefined;
+    }
+    // [file, line, column] (1-based) of where an exception was made, for its ErrorEvent, or undefined: V8's, from the
+    // stack it captured (__lily_error_where); QuickJS's, its own data (fileName, lineNumber: a SyntaxError's) or its
+    // stack, a string made as the error was (an own data property, or ng's [[ErrorData]] through the stack getter taken
+    // now). Never V8's `stack`, which formats on reading, through the page's Error.prepareStackTrace.
+    function errorWhere(e) {
+      if (!isObject(e) || kindOf(e) === 'proxy') return undefined;
+      let where;
+      if (typeof nativeErrorWhere === 'function') where = nativeErrorWhere(e);
+      else {
+        let stack = ownData(e, 'stack');
+        if (stack === undefined && errorStack !== undefined && kindOf(e) === 'error') stack = apply(errorStack, e, []);
+        if (typeof stack === 'string') where = stackWhere(stack);
+      }
+      const file = ownData(e, 'fileName'), line = ownData(e, 'lineNumber'), column = ownData(e, 'columnNumber');
+      return [typeof file === 'string' && file ? file : where ? where[0] : '', typeof line === 'number' && line > 0 ? line : where ? where[1] : 0,
+        typeof column === 'number' ? column : where ? where[2] : 0];
+    }
+    return { __proto__: null, consoleText, exceptionText, errorWhere };
+  })();
+  const consoleText = textOf.consoleText, exceptionText = textOf.exceptionText, errorWhere = textOf.errorWhere;
   const fail = (name, message) => new DOMException(message || name, name);
   // A URL that does not parse, in Chrome's words (the node runtime has Node's: src/node/js/00-prelude.js). `what` is
   // 'base' for the base, 'href' for the href setter.

@@ -136,6 +136,10 @@ struct lilyjs {
     /* The realm whose script is in the host call in progress (lilyjs_calling_realm): 0 the main one, else its index + 1,
        and its kind. */
     int calling_realm, calling_kind;
+    /* The internal classes value_kind_call tells apart, by the class ids of values made as the world's first realm was
+       made (kind_classes set then): a runtime keeps one id per built-in class for all its contexts. */
+    JSClassID kind_class[11];
+    int kind_classes;
 };
 
 /*
@@ -1439,11 +1443,77 @@ static JSValue time_zone_call(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewStringLen(ctx, name, n);
 }
 
+/* The classes of value_kind_call, as made below: a Proxy, a RegExp, the five boxed primitives, the two kinds of
+   arguments object (unmapped, mapped), a Date, a DOMException (ng's intrinsic; none under Bellard's QuickJS, whose
+   DOM defines its own as an Error: class id 0, which names nothing). */
+static const char *const KIND_NAMES[11] = { "proxy", "regexp", "number", "string", "boolean", "symbol", "bigint",
+                                            "arguments", "arguments", "date", "domexception" };
+
+/* Takes the class ids of value_kind_call's classes from values made in a realm no script has run in yet (so with the
+   intrinsics as the engine made them), once a world. */
+static void learn_kind_classes(lilyjs *js, JSContext *ctx)
+{
+    static const char source[] =
+        "[new Proxy({}, {}), /a/, new Number(0), new String(''), new Boolean(false), Object(Symbol()), Object(0n),"
+        " (function () { 'use strict'; return arguments; })(), (function (a) { return arguments; })(0), new Date(0),"
+        " typeof DOMException === 'function' ? new DOMException('') : 0]";
+    if (js->kind_classes)
+        return;
+    js->kind_classes = 1;
+    JSValue list = JS_Eval(ctx, source, sizeof source - 1, "<lily-kinds>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(list)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return;
+    }
+    for (uint32_t i = 0; i < 11; i++) {
+        JSValue v = JS_GetPropertyUint32(ctx, list, i);
+        js->kind_class[i] = JS_IsObject(v) ? JS_GetClassID(v) : 0;
+        JS_FreeValue(ctx, v);
+    }
+    JS_FreeValue(ctx, list);
+}
+
+/* __lily_value_kind(v): what a value is by its internal class, as the engine tells it (no getter, trap or toString of
+   the page's runs), for the console's text and an exception's (01-core.js's textOf, as V8's V8ValueStringBuilder and
+   Object::NoSideEffectsToString tell them apart; v8world.rs's value_kind_call, the same names). */
+static JSValue value_kind_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    (void)this_val;
+    JSValueConst v = argc > 0 ? argv[0] : JS_UNDEFINED;
+    if (!JS_IsObject(v))
+        return JS_NewString(ctx, "primitive");
+    JSClassID id = JS_GetClassID(v);
+    const char *kind = "object";
+    if (id != 0 && id == js->kind_class[0])
+        kind = "proxy";
+    else if (id != 0 && id == js->kind_class[10])
+        kind = "domexception";
+    else if (JS_IsError(v))
+        kind = "error";
+#ifdef LILYJS_BELLARD
+    else if (JS_IsArray(ctx, v) > 0)
+#else
+    else if (JS_IsArray(v))
+#endif
+        kind = "array";
+    else if (JS_IsFunction(ctx, v))
+        kind = "function";
+    else {
+        for (int i = 1; i < 10; i++) {
+            if (id != 0 && id == js->kind_class[i]) {
+                kind = KIND_NAMES[i];
+                break;
+            }
+        }
+    }
+    return JS_NewString(ctx, kind);
+}
+
 /* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, its host entries, new realms
    (a worker's: nested workers only), bytes and base64, the time zone. */
 static void install_globals(lilyjs *js, JSContext *ctx, int kind)
 {
-    (void)js;
     JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx, global, "__lily_host", JS_NewCFunction(ctx, host_call, "__lily_host", 2));
     JS_SetPropertyStr(ctx, global, "__lily_eval", JS_NewCFunction(ctx, eval_call, "__lily_eval", 3));
@@ -1455,6 +1525,12 @@ static void install_globals(lilyjs *js, JSContext *ctx, int kind)
     JS_SetPropertyStr(ctx, global, "__lily_binary", JS_NewCFunction(ctx, binary_call, "__lily_binary", 1));
     JS_SetPropertyStr(ctx, global, "__lily_base64", JS_NewCFunction(ctx, base64_call, "__lily_base64", 1));
     JS_SetPropertyStr(ctx, global, "__lily_time_zone", JS_NewCFunction(ctx, time_zone_call, "__lily_time_zone", 0));
+    learn_kind_classes(js, ctx);
+    JS_SetPropertyStr(ctx, global, "__lily_value_kind", JS_NewCFunction(ctx, value_kind_call, "__lily_value_kind", 1));
+    /* LFJS_CONSOLE_DETAIL (set, and not "0"): the console's detailed text, the developer's (07-window.js). */
+    const char *detail = getenv("LFJS_CONSOLE_DETAIL");
+    if (detail != NULL && detail[0] != '\0' && strcmp(detail, "0") != 0)
+        JS_SetPropertyStr(ctx, global, "__lily_console_detail", JS_TRUE);
     JS_FreeValue(ctx, global);
 }
 

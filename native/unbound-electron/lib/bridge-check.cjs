@@ -39,6 +39,14 @@ const BRIDGE_FEATURES = [
   { what: "an http page's own files asked for by their path", since: '850b85bc', file: '09-host.js', text: 'if (u.protocol === page.protocol && u.host === page.host && /^(https?|file):$/.test(page.protocol))' },
   { what: "a standard scheme's origin", since: '6a05598c', file: '09-host.js', text: "for (const scheme of m.standardSchemes) if (typeof scheme === 'string'" },
   { what: "a web page's cookies and navigations as its main process's", since: '6b062b5c', file: '07-window.js', text: 'const ownNetwork = networkPage && /^https?:/i.test(target.href);' },
+  { what: "a page's navigator.userAgent as its webContents' user agent", since: 'b69d853b', file: '07-window.js', text: 'get userAgent() { return pageUserAgent || defaultUserAgent; },' },
+  { what: "the user's own user agent setting (LILYFRAME_USER_AGENT)", since: '6ca8167c', file: '07-window.js', text: "const defaultUserAgent = (typeof N.userAgent === 'function' && N.userAgent()) ||" },
+  { what: "another origin's iframe as HTML's cross-origin WindowProxy", since: 'b5304054', file: '086-frames.js', text: "const crossOriginFallback = new Set(['then', Symbol.toStringTag" },
+  { what: "postMessage needs its message, and an undefined message arrives as undefined", since: 'eca8abf0', file: '07-window.js', text: "postMessageArity(arguments.length, 'Window');" },
+  { what: 'Web Animations: Element.animate, Animation, KeyframeEffect, document.timeline', since: 'b4ab2e63', file: '0867-animations.js', text: 'function animateElement(element, keyframes, options) {' },
+  { what: 'document.startViewTransition as a skipped view transition (ViewTransition, its promises)', since: 'fd6af6d3', file: '0867-animations.js', text: "v.ready.reject(new DOMException('Transition was skipped', 'AbortError'));" },
+  { what: 'CSSAnimation and CSSTransition in getAnimations, controlled by script', since: '0175053f', file: '0867-animations.js', text: 'function cssAnimationsOf(root, subtree, scope) {' },
+  { what: "the console as V8 writes it, running nothing of the page's (LFJS_CONSOLE_DETAIL for the detailed text)", since: '064eb6a8', file: '07-window.js', text: "else say('info', 'console.trace');" },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */

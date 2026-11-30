@@ -43,6 +43,34 @@ pub struct RestylePass {
     pub(super) counters_unknown: bool,
 }
 
+/// An element's visibility drawn otherwise than it computes it (`Compilation::visibility_held`): as `Computed::visible`
+/// and `collapsed`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HeldVisibility {
+    pub drawn: (bool, bool),
+    pub base: (bool, bool),
+    /// Given by the host's animation of it (kept until the host gives it back), not held by a change for a transition.
+    pub animation: bool,
+}
+
+/// Whether an element's transitions (its after-change style's, CSS Transitions 1 §3) run its visibility from `from` to
+/// `to`: one of them visible (Blink's `CSSVisibilityInterpolationType::MaybeMergeSingles` merges no other pair: hidden
+/// to collapse is discrete, not transitioned), and the last transition naming it, or all, lasting longer than 0 with
+/// its delay (CSS Transitions 1 §3: its combined duration).
+pub(crate) fn transitions_visibility(c: &Computed, from: (bool, bool), to: (bool, bool)) -> bool {
+    if from == to || !(from.0 || to.0) {
+        return false;
+    }
+    let m = c.motion.as_deref();
+    let specs = crate::motion::TransitionSpec::of(
+        m.and_then(|m| m.transition_properties.as_deref()),
+        m.and_then(|m| m.transition_durations.as_deref()),
+        m.and_then(|m| m.transition_easings.as_deref()),
+        m.and_then(|m| m.transition_delays.as_deref()),
+    );
+    specs.is_some_and(|specs| specs.iter().rev().find(|s| s.covers("visibility")).is_some_and(|s| s.duration.max(0.0) + s.delay > 0.0))
+}
+
 /// A node the pass keeps as it is (it and what is under it): nothing changed for it.
 const KEPT_NAME: &str = "\0kept";
 
@@ -112,6 +140,50 @@ impl Compilation {
         let id = self.tree.add_node(stand_in);
         self.pass.as_mut().unwrap().stand_ins.insert(id, old);
         Some(id)
+    }
+
+    /// An element's visibility as it is drawn, given what it computes (`c`, changed to what is drawn): Blink's
+    /// `CSSVisibilityInterpolationType` applied, where a transition of it starts from what was drawn, every point inside
+    /// it visible. A change (`pass`) that makes an element compute another visibility than the one drawn holds the drawn
+    /// one when a transition of it runs (on a live page, whose host runs the transition and gives it back at its end,
+    /// `CompiledPage::animate_visibility`); a change that does not change it keeps what is held; one that changes it
+    /// again starts another transition from what is drawn (or none: what it computes, at once). What the host gives
+    /// (a transition's value of the moment, an animation's) is drawn as it is. The value inherited is the one drawn,
+    /// as an animated value is.
+    pub(super) fn compute_visibility(&mut self, element: ElementId, c: &mut Computed) {
+        let base = (c.visible, c.collapsed);
+        let set = self.visibility_set.remove(&element);
+        let held = self.visibility_held.get(&element).copied();
+        let drawn = match held {
+            Some(h) if set || h.animation => Some(h.drawn),
+            None if set => None,
+            Some(h) if h.base == base => Some(h.drawn),
+            Some(h) => transitions_visibility(c, h.drawn, base).then_some(h.drawn),
+            None if self.holds_visibility => {
+                let before = self.pass.as_ref().and_then(|p| p.before.get(&element)).map(|b| (b.visible, b.collapsed));
+                before.filter(|&b| transitions_visibility(c, b, base))
+            }
+            None => None,
+        };
+        // (An animation's value is kept while it gives it, even where the element computes the same: a change of what
+        // it computes does not show through, as animations override the cascade.)
+        let animation = held.is_some_and(|h| h.animation);
+        match drawn.filter(|&d| d != base || animation) {
+            Some(d) => {
+                self.visibility_held.insert(element, HeldVisibility { drawn: d, base, animation });
+                (c.visible, c.collapsed) = d;
+            }
+            None => {
+                self.visibility_held.remove(&element);
+            }
+        }
+    }
+
+    /// What an element's node records of its visibility (`Node::visibility`): as drawn (`c`), and as computed.
+    pub(super) fn visibility_of(&self, element: ElementId, c: &Computed) -> [u8; 2] {
+        let drawn = crate::node::visibility_code(c.visible, c.collapsed);
+        let base = self.visibility_held.get(&element).map_or(drawn, |h| crate::node::visibility_code(h.base.0, h.base.1));
+        [drawn, base]
     }
 
     /// An element computed again: what is under it is built again too when what it inherits changed.
@@ -220,6 +292,55 @@ impl Compilation {
         }
         set_states((None, None, None, false));
         if restyled.is_empty() { 0 } else { self.rebuild(restyled, patched) }
+    }
+
+    /// An element's visibility drawn as the host gives it (`CompiledPage::animate_visibility`), or as it computes it
+    /// (None); returns how many nodes changed.
+    fn animate_visibility(&mut self, node: NodeId, drawn: Option<u8>, animation: bool, patched: &mut HashSet<NodeId>) -> usize {
+        let Some(element) = self.element_of_node(Some(node)) else { return 0 };
+        let decode = |v: u8| (v == crate::node::VISIBLE, v == crate::node::COLLAPSE);
+        // What is drawn now, and what the element computes.
+        let current = self.computed.get(&element).map(|c| (c.visible, c.collapsed));
+        match drawn.map(decode) {
+            Some(d) => {
+                let base = self.visibility_held.get(&element).map(|h| h.base).or(current).unwrap_or(d);
+                if current == Some(d) {
+                    if d == base && !animation {
+                        self.visibility_held.remove(&element);
+                    } else {
+                        self.visibility_held.insert(element, HeldVisibility { drawn: d, base, animation });
+                    }
+                    return 0;
+                }
+                self.visibility_held.insert(element, HeldVisibility { drawn: d, base, animation });
+            }
+            None => {
+                if self.visibility_held.remove(&element).is_none() {
+                    return 0;
+                }
+            }
+        }
+        self.visibility_set.insert(element);
+        let count = self.rebuild(HashSet::from([element]), patched);
+        self.visibility_set.remove(&element);
+        count
+    }
+
+    /// The declarations the host's animations give an element now (`CompiledPage::animate_declarations`); returns how
+    /// many nodes changed.
+    fn animate_declarations(&mut self, node: NodeId, declarations: &[(String, String)], patched: &mut HashSet<NodeId>) -> usize {
+        let Some(element) = self.element_of_node(Some(node)) else { return 0 };
+        let list: Vec<crate::css_parser::Declaration> =
+            declarations.iter().map(|(p, v)| crate::css_parser::Declaration { property: p.clone(), value: v.clone(), important: false }).collect();
+        if self.animated.get(&element).map_or(list.is_empty(), |old| *old == list) {
+            return 0;
+        }
+        if list.is_empty() {
+            self.animated.remove(&element);
+        } else {
+            self.animated.insert(element, list);
+        }
+        self.rebuild(HashSet::from([element]), patched)
     }
 
     /// The page for a viewport of this size: the rules whose media condition now answers otherwise, and the lengths in
@@ -480,6 +601,7 @@ impl Compilation {
                     self.computed.remove(&e);
                     self.hidden_elements.remove(&e);
                     self.viewport_elements.remove(&e);
+                    self.visibility_held.remove(&e);
                 }
                 self.moved_to_viewport.remove(&n);
                 self.viewport_inputs.remove(&n);
@@ -634,8 +756,11 @@ impl Compilation {
                 || self.tree[old].selectable != self.tree[fresh].selectable
                 || self.tree[old].no_pointer != self.tree[fresh].no_pointer
                 || self.tree[old].page_look != self.tree[fresh].page_look
+                || self.tree[old].visibility != self.tree[fresh].visibility
             {
                 self.tree[old].text = text;
+                // Its element's visibility as drawn (its colour faded with it).
+                self.tree[old].visibility = self.tree[fresh].visibility;
                 self.tree[old].line_height_fixed = self.tree[fresh].line_height_fixed;
                 // Whether it is selectable, and hit (pointer-events, visibility: a text leaf shown again by a width).
                 (self.tree[old].selectable, self.tree[old].no_pointer) = (self.tree[fresh].selectable, self.tree[fresh].no_pointer);
@@ -757,6 +882,18 @@ impl Compilation {
                 if **motion == crate::node::NodeMotion::default() {
                     self.tree[old].motion = None;
                 }
+            }
+            // Its transformation's functions (a state turning it: a chevron's :hover), what a transition of it
+            // interpolates: patched with its matrix, and alone where they differ while the matrix does not (rotate(0)
+            // to rotate(360deg)).
+            // Its visibility as drawn and as computed (a transition of it runs while they differ).
+            if self.tree[old].visibility != self.tree[fresh].visibility {
+                self.tree[old].visibility = self.tree[fresh].visibility;
+                changed = true;
+            }
+            if self.tree[old].transform_source != self.tree[fresh].transform_source {
+                self.tree[old].transform_source = self.tree[fresh].transform_source.clone();
+                changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             if o.grid != f.grid || o.grid_placement != f.grid_placement {
@@ -1147,6 +1284,54 @@ impl CompiledPage {
         let mut patched = HashSet::new();
         let count = self.with_compilation("colour scheme", |c| c.set_dark(dark, &mut patched)).unwrap_or(0);
         (count, patched)
+    }
+
+    /// An element's visibility (`node`, its node or one of its text leaves) drawn as `drawn` (`node::VISIBLE`,
+    /// `HIDDEN`, `COLLAPSE`), or as it computes it again (None): what a transition of it or an animation gives at a
+    /// moment (Blink's `CSSVisibilityInterpolationType`), set by the host that runs them (`animation`: kept until the
+    /// host gives it back, whatever a change makes it compute). How many nodes changed, and which.
+    pub fn animate_visibility(&mut self, node: NodeId, drawn: Option<u8>, animation: bool) -> (usize, HashSet<NodeId>) {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation("visibility", |c| c.animate_visibility(node, drawn, animation, &mut patched)).unwrap_or(0);
+        (count, patched)
+    }
+
+    /// The declarations the host's animations give an element (`node`, its node or one of its text leaves) at this
+    /// moment, for the properties their runner does not interpolate (a script animation's discrete ones, flipped at the
+    /// eased half of each interval: `motion::Discrete`), as the property, then the value as the keyframe gives it; none:
+    /// none any more. Applied as the cascade's animations origin (CSS Cascade 5 §6.1: over the element's normal
+    /// declarations, under its important ones), the element and what inherits from it restyled, as a declared value is
+    /// (layout follows, and so do `var()`s of a custom property). Kept over the element's later restyles until the host
+    /// gives it others. How many nodes changed, and which.
+    pub fn animate_declarations(&mut self, node: NodeId, declarations: &[(String, String)]) -> (usize, HashSet<NodeId>) {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation("animated declarations", |c| c.animate_declarations(node, declarations, &mut patched)).unwrap_or(0);
+        (count, patched)
+    }
+
+    /// A script's keyframe effect on the element whose node is `node` (`Element.animate`, `new KeyframeEffect`), compiled
+    /// as its CSS animations' keyframes are (`Compilation::script_effect`), the page left as it was. Err without a
+    /// compilation, or when the node is no element's.
+    pub fn script_effect(
+        &mut self,
+        node: NodeId,
+        keyframes: &[crate::motion::ScriptKeyframe],
+        timing: &crate::motion::ScriptTiming,
+    ) -> Result<crate::motion::ScriptEffect, String> {
+        self.with_compilation("script animation", |c| {
+            let element = c.element_of.get(&node).copied().ok_or_else(|| "no element's node".to_string())?;
+            c.script_effect(element, keyframes, timing)
+        })
+        .unwrap_or_else(|| Err("the page has no compilation".into()))
+    }
+
+    /// Whether a change that makes an element compute another visibility holds the one drawn while a transition of it
+    /// runs (`Compilation::compute_visibility`): a live page's, whose host runs the transitions (false by default: a
+    /// bundle's states are compiled in no time).
+    pub fn set_holds_visibility(&mut self, on: bool) {
+        if let Some(c) = self.compilation.as_mut() {
+            c.holds_visibility = on;
+        }
     }
 
     /// The window widths from `from` to `to` where a media condition answers otherwise than one pixel narrower.

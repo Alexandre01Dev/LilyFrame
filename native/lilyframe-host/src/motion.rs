@@ -11,8 +11,9 @@ use std::rc::Rc;
 
 use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
-    mix_length, Animation, Easing, Fill, Keyframe, TransitionSpec,
+    mix_length, Animation, Direction, Discrete, Easing, Fill, Keyframe, ScriptEffect, ScriptKeyframe, ScriptTiming, TransitionSpec,
 };
+use lilyframe_compiler::compiler::transform::TransformSource;
 use lilyframe_compiler::ui::{UiLength, UiLengthUnit, UiTransform};
 
 use crate::page::{Page, TextStyle};
@@ -129,9 +130,40 @@ const FONT_SIZE: u8 = kind::FONT_SIZE;
 const LETTER_SPACING: u8 = kind::LETTER_SPACING;
 const LINE_HEIGHT: u8 = kind::LINE_HEIGHT;
 const KINDS: std::ops::RangeInclusive<u8> = 0..=(length::WIDTH + length::COUNT as u8 - 1);
+/// An element's visibility (its values `lilyframe_compiler::node::VISIBLE`, `HIDDEN`, `COLLAPSE` as points), which a
+/// transition moves as Blink's `CSSVisibilityInterpolationType` does (`visibility_at`): not a field of its style (the
+/// compiler folds it into its colours), drawn by its page's compilation (`Transitions::visibility_wanted`).
+const VISIBILITY: u8 = 254;
+/// A box's box-shadow (its node's `shadows`, which the host paints), which a transition moves as Blink's
+/// `ShadowListInterpolationType` does (`lilyframe_compiler::motion::mix_shadows`): its lists on its `Running::shadows`.
+const SHADOW: u8 = 253;
+/// A box's outline colour (its node's `outline`, which the host paints at its `PAINT_OUTLINE` command), which a
+/// transition moves as Blink's `CSSColorInterpolationType` does (`mix`, premultiplied): its outline's other values (its
+/// width, offset and style, not interpolated here) are its target's at once.
+const OUTLINE: u8 = 252;
+
+/// A kind's bit in a node's mask of what its animations drive (`Animations::driven`, `Transitions::masked`).
+fn mask_bit(kind: u8) -> u64 {
+    match kind {
+        VISIBILITY => 1 << 63,
+        SHADOW => 1 << 62,
+        OUTLINE => 1 << 61,
+        k if k < 61 => 1 << k,
+        _ => 0,
+    }
+}
+
+type Shadows = Vec<lilyframe_compiler::node::Shadow>;
+
+/// A visibility between `from` and `to` at an eased progress, as Blink's `CSSVisibilityNonInterpolableValue::Visibility`
+/// gives it: its start at 0 and before, its end at 1 and after, visible between (one of them is: no other pair is
+/// interpolated).
+pub fn visibility_at(from: u8, to: u8, p: f64) -> u8 {
+    lilyframe_compiler::motion::mix_visibility(from, to, p)
+}
 
 fn is_length(kind: u8) -> bool {
-    kind >= length::WIDTH
+    kind >= length::WIDTH && kind < length::WIDTH + length::COUNT as u8
 }
 
 /// A text leaf's kind (its text style's): its colour, font size, letter spacing, line height.
@@ -232,6 +264,9 @@ fn toggles(a: &[f64; 10], b: &[f64; 10]) -> bool {
 /// on quarter pixels, lengths (and spacings, line heights, opacities) of one unit by number, else the first before
 /// halfway and the second after.
 fn interpolate(kind: u8, from: Value, to: Value, p: f64) -> Value {
+    if kind == VISIBILITY {
+        return points(visibility_at(from.length.value as u8, to.length.value as u8, p) as f64);
+    }
     if is_length(kind) {
         return Value { length: mix_length(kind, &from.length, &to.length, p), ..NONE };
     }
@@ -239,7 +274,9 @@ fn interpolate(kind: u8, from: Value, to: Value, p: f64) -> Value {
         FONT_SIZE => return points(mix_font_size(from.length.value, to.length.value, p)),
         LETTER_SPACING | LINE_HEIGHT | OPACITY => {
             return if interpolable(&from.length, &to.length) {
-                points(from.length.value + (to.length.value - from.length.value) * p)
+                let v = from.length.value + (to.length.value - from.length.value) * p;
+                // An opacity kept within 0 and 1 when an easing overshoots, as Blink's style builder clamps it.
+                points(if kind == OPACITY { v.clamp(0.0, 1.0) } else { v })
             } else if p < 0.5 {
                 from
             } else {
@@ -279,6 +316,15 @@ fn spec(specs: &[TransitionSpec], kind: u8, text_leaf: bool) -> Option<&Transiti
 /// The CSS properties a field's transition is of, as Chromium names them in its events: the longhands it moves (a
 /// border's colour is its four sides'), `opacity` for one folded into the colours or a group opacity.
 fn properties_of(kind: u8, property: &str) -> Vec<String> {
+    if kind == VISIBILITY {
+        return vec!["visibility".into()];
+    }
+    if kind == SHADOW {
+        return vec!["box-shadow".into()];
+    }
+    if kind == OUTLINE && property != "opacity" {
+        return vec!["outline-color".into()];
+    }
     if is_length(kind) {
         return vec![length_property(kind).to_string()];
     }
@@ -360,15 +406,83 @@ struct Running {
     target: usize,
     properties: Vec<String>,
     started: bool,
+    // A transformation's functions at its ends, interpolated as Blink does (`TransformSource::blend`); None where one
+    // is not known (its matrices are then blended).
+    sources: Option<Box<(TransformSource, TransformSource)>>,
+    // A box-shadow's lists: from, to, and where it started from (§3.1, as `reversing_start`).
+    shadows: Option<Box<[Shadows; 3]>>,
+    // As the page's scripts see it (CSS Transitions 2, a `CSSTransition`): its uid (`t<uid>`, shared by the runnings of
+    // one transition: an element's text leaves, the colours an opacity folds into), the time it began (its generation:
+    // the transitions of one style change share it), its time as a script set it (Web Animations: its rate, its time
+    // held), whether a script controls it, cancelled it (its end written at the next advance), or changed its time
+    // (written at the next advance though held).
+    uid: u32,
+    generation: f64,
+    rate: f64,
+    frozen: Option<f64>,
+    scripted: bool,
+    cancelled: bool,
+    dirty: bool,
 }
 
 impl Running {
+    /// Its current time (Web Animations 1 §4.4.4): from the time it began (its delay starts there), at its rate, or as
+    /// held.
+    fn current(&self, now: f64) -> f64 {
+        self.frozen.unwrap_or((now - (self.start - self.delay)) * self.rate)
+    }
+
+    /// How far into its duration it is (negative in its delay); as the clock gives it while no script changed its time.
+    fn active_time(&self, now: f64) -> f64 {
+        match self.frozen {
+            None if self.rate == 1.0 => now - self.start,
+            _ => self.current(now) - self.delay,
+        }
+    }
+
     fn progress(&self, now: f64) -> f64 {
-        if self.duration <= 0.0 { 1.0 } else { ((now - self.start) / self.duration).clamp(0.0, 1.0) }
+        let active = self.active_time(now);
+        // One of no duration: at its start until its delay is over (transitions fill backwards), then at its end.
+        if self.duration <= 0.0 {
+            if active >= 0.0 { 1.0 } else { 0.0 }
+        } else {
+            (active / self.duration).clamp(0.0, 1.0)
+        }
     }
 
     fn at(&self, now: f64) -> Value {
-        interpolate(self.kind, self.from, self.to, self.easing.at(self.progress(now)))
+        let p = self.easing.at(self.progress(now));
+        match &self.sources {
+            Some(s) => Value { transform: canonical(raw(&s.0.interpolate(&s.1, p).map(|m| m.to_ui()).unwrap_or_default())), ..NONE },
+            None => interpolate(self.kind, self.from, self.to, p),
+        }
+    }
+
+    /// Its box-shadow now (at its end once over; its start while delayed: transitions fill backwards).
+    fn shadows_at(&self, now: f64) -> Option<Shadows> {
+        let lists = self.shadows.as_deref()?;
+        let progress = self.progress(now);
+        if progress >= 1.0 {
+            return Some(lists[1].clone());
+        }
+        let p = self.easing.at(progress);
+        Some(lilyframe_compiler::motion::mix_shadows(&lists[0], &lists[1], p).unwrap_or_else(|| lists[(p >= 0.5) as usize].clone()))
+    }
+
+    /// Its transformation's functions now (what a transition replacing it starts from), when it has them.
+    fn source_at(&self, now: f64) -> Option<TransformSource> {
+        self.sources.as_ref().map(|s| s.0.blend(&s.1, self.easing.at(self.progress(now))))
+    }
+}
+
+/// A transformation's functions, given with its values `v` (`Page`'s TRANSFORM_SOURCE): those when they draw its very
+/// matrix, none's when it has none, else not known (None).
+fn source_of(given: Option<&TransformSource>, v: &Values) -> Option<TransformSource> {
+    let matrix = canonical(v.transform);
+    match given {
+        Some(s) if canonical(raw(&s.matrix().map(|m| m.to_ui()).unwrap_or_default())) == matrix => Some(s.clone()),
+        _ if ui(&matrix).is_none() => TransformSource::of(None, None, None, None, None, &lilyframe_compiler::compiler::transform::compiled_length),
+        _ => None,
     }
 }
 
@@ -380,12 +494,27 @@ pub struct Transitions {
     pub events: Events,
     /// A node gained a group opacity or lost one since this was last cleared (the paint order's layers change).
     pub layers_changed: bool,
+    /// The elements (their nodes) whose visibility a transition has otherwise than they are drawn, found by `advance`
+    /// and `intercept_visibility`: the visibility to draw them with (None: as they compute it, the transition over),
+    /// which their page's compilation gives them (`Page::animate_visibility`, by the view).
+    pub visibility_wanted: Vec<(usize, Option<u8>)>,
+    /// What the animations drive (`Animations::driven`, given by the view each frame): a transition of it is not drawn
+    /// and none starts (CSS Transitions 1 §3 "Application of transitions": the animation's value overrides the
+    /// transition's; Blink's `CalculateTransitionActiveInterpolations` drops the transition's interpolation of a property
+    /// an animation affects, and `CanCalculateTransitionUpdateForProperty` starts none). It keeps running, its events
+    /// with it.
+    pub masked: HashMap<usize, u64>,
+    /// A transition an animation drives ended: its end value was written (what the element computes, under the
+    /// animation), which the view writes the animations over again in the same frame (their own values taken from it).
+    pub ended_under_animation: bool,
+    /// The last uid given to a transition (`Running::uid`).
+    next_uid: u32,
 }
 
 impl Transitions {
     /// Whether a transition runs: the window must be drawn again.
     pub fn active(&self) -> bool {
-        !self.running.is_empty()
+        self.running.iter().any(|r| r.frozen.is_none() || r.dirty || r.cancelled)
     }
 
     /// The page's nodes numbered again (its scripts changed its tree): each transition follows its node, its events its
@@ -406,6 +535,11 @@ impl Transitions {
         self.running.iter().any(|r| r.node == node)
     }
 
+    // Whether an animation drives this kind of this node (`masked`).
+    fn is_masked(&self, node: usize, kind: u8) -> bool {
+        self.masked.get(&node).is_some_and(|m| m & mask_bit(kind) != 0)
+    }
+
     fn find(&self, node: usize, kind: u8) -> Option<usize> {
         self.running.iter().position(|r| r.node == node && r.kind == kind)
     }
@@ -415,7 +549,7 @@ impl Transitions {
     fn emit(events: &mut Events, r: &Running, kind: &'static str, now: f64) {
         let elapsed = match kind {
             "transitionend" => r.duration,
-            "transitioncancel" => (now - r.start).clamp(0.0, r.duration),
+            "transitioncancel" => r.active_time(now).clamp(0.0, r.duration),
             _ => (-r.delay).max(0.0).min(r.duration),
         };
         for property in &r.properties {
@@ -432,7 +566,11 @@ impl Transitions {
                 continue;
             }
             let r = self.running.remove(i);
-            if now >= r.start + r.duration {
+            if r.cancelled {
+                // (Cancelled by a script: its transitioncancel was given then.)
+                continue;
+            }
+            if r.active_time(now) >= r.duration {
                 if !r.started {
                     Self::emit(&mut self.events, &r, "transitionstart", now);
                 }
@@ -449,9 +587,18 @@ impl Transitions {
 
     /// An element going from `current` to `target` (a state, or anything restyling it): the values to give it now, its
     /// transitioned fields where they are at this moment (the transitions started or retargeted to the target), the
-    /// others at the target. `specs` are the after-change style's transitions.
-    pub fn intercept(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, current: &Values, target: &Values) -> Values {
-        self.intercept_kinds(now, node, node, specs, false, current, target)
+    /// others at the target. `specs` are the after-change style's transitions; `sources` its transformation's
+    /// functions before and after (`Node::transform_source`), which a transition of it interpolates as Blink does.
+    pub fn intercept(
+        &mut self,
+        now: f64,
+        node: usize,
+        specs: Option<&[TransitionSpec]>,
+        current: &Values,
+        target: &Values,
+        sources: (Option<&TransformSource>, Option<&TransformSource>),
+    ) -> Values {
+        self.intercept_kinds(now, node, node, specs, false, current, target, sources)
     }
 
     /// A text leaf's colour and font going from `current` to `target` (`parent` its element, which its events go to, whose
@@ -468,7 +615,7 @@ impl Transitions {
         current: &Values,
         target: &Values,
     ) -> Values {
-        let mut shown = self.intercept_kinds(now, leaf, parent.unwrap_or(leaf), specs, true, current, target);
+        let mut shown = self.intercept_kinds(now, leaf, parent.unwrap_or(leaf), specs, true, current, target, (None, None));
         if line_height_fixed && self.find(leaf, LINE_HEIGHT).is_none() && target.font[1] > 0.0 && shown.font[0] > 0.0 {
             shown.font[1] = target.font[1] * target.font[0] / shown.font[0];
         }
@@ -485,10 +632,11 @@ impl Transitions {
         leaf_kinds: bool,
         current: &Values,
         target: &Values,
+        sources: (Option<&TransformSource>, Option<&TransformSource>),
     ) -> Values {
         let mut shown = *target;
         let Some(specs) = specs.filter(|s| !s.is_empty()) else {
-            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds);
+            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds && !matches!(r.kind, VISIBILITY | SHADOW | OUTLINE));
             return shown;
         };
         for kind in KINDS {
@@ -497,13 +645,44 @@ impl Transitions {
             if is_text(kind) != leaf_kinds || kind == OPACITY {
                 continue;
             }
+            // Driven by an animation: no transition starts, a running one is left as it is (`masked`).
+            if self.is_masked(node, kind) {
+                continue;
+            }
             let old = self.find(node, kind);
-            let from = match old {
+            let mut from = match old {
                 Some(i) => self.running[i].at(now),
                 None => of(kind, current),
             };
             let to = of(kind, target);
-            if from == to && old.is_none() {
+            // A transformation's functions at both ends (CSS Transforms 2 §10), when known: from where a running
+            // transition of it is, or the element's before; to its after. Its transform-origin moves with them only
+            // when a transition names it, as Blink transitions it as a property of its own.
+            let sources = match kind {
+                TRANSFORM => {
+                    let before = match old {
+                        Some(i) => self.running[i].source_at(now),
+                        None => source_of(sources.0, current),
+                    };
+                    match (before, source_of(sources.1, target)) {
+                        (Some(mut a), Some(b)) => {
+                            if !specs.iter().any(|s| s.property == "transform-origin" || s.property == "all") {
+                                a.origin = b.origin;
+                            }
+                            from = Value { transform: canonical(raw(&a.matrix().map(|m| m.to_ui()).unwrap_or_default())), ..NONE };
+                            Some(Box::new((a, b)))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            // The same value: no transition (two functions drawing one matrix are not, rotate(0) and rotate(360deg)).
+            let same = match &sources {
+                Some(s) => s.0 == s.1,
+                None => from == to,
+            };
+            if same && old.is_none() {
                 continue;
             }
             let Some(spec) = spec(specs, kind, leaf_kinds) else {
@@ -518,6 +697,7 @@ impl Transitions {
             }
             if let Some(i) = old
                 && self.running[i].to == to
+                && self.running[i].sources.as_ref().map(|s| &s.1) == sources.as_ref().map(|s| &s.1)
             {
                 // Already going there (§3: a running transition to the same value goes on).
                 with(&mut shown, kind, from);
@@ -525,10 +705,14 @@ impl Transitions {
             }
             let Some((duration, delay, shortening, reversing_start)) = self.timing(now, old, spec, from, to) else { continue };
             self.remove(now, node, kind);
-            if duration <= 0.0 || from == to {
+            // (Its combined duration not over 0: the new value at once, §3.)
+            if duration + delay <= 0.0 || same {
                 continue;
             }
             self.begin(now, node, kind, from, to, (duration, delay, shortening, reversing_start), spec, event_target);
+            if let Some(r) = self.running.last_mut() {
+                r.sources = sources;
+            }
             with(&mut shown, kind, from);
         }
         shown
@@ -542,8 +726,7 @@ impl Transitions {
             && self.running[i].reversing_start == to
         {
             let r = &self.running[i];
-            let progress = ((now - r.start) / r.duration).clamp(0.0, 1.0);
-            let output = r.easing.at(progress);
+            let output = r.easing.at(r.progress(now));
             shortening = (output * r.shortening + (1.0 - r.shortening)).abs().clamp(0.0, 1.0);
             duration *= shortening;
             if delay < 0.0 {
@@ -557,6 +740,15 @@ impl Transitions {
     #[allow(clippy::too_many_arguments)]
     fn begin(&mut self, now: f64, node: usize, kind: u8, from: Value, to: Value, timing: (f64, f64, f64, Value), spec: &TransitionSpec, target: usize) {
         let (duration, delay, shortening, reversing_start) = timing;
+        let properties = properties_of(kind, &spec.property);
+        // One transition of the style change for the scripts: its element's runnings of the same properties begun now.
+        let uid = match self.running.iter().find(|r| r.target == target && r.generation == now && r.properties == properties) {
+            Some(r) => r.uid,
+            None => {
+                self.next_uid += 1;
+                self.next_uid
+            }
+        };
         let started = Running {
             node,
             kind,
@@ -569,17 +761,141 @@ impl Transitions {
             reversing_start,
             shortening,
             target,
-            properties: properties_of(kind, &spec.property),
+            properties,
             started: false,
+            sources: None,
+            shadows: None,
+            uid,
+            generation: now,
+            rate: 1.0,
+            frozen: None,
+            scripted: false,
+            cancelled: false,
+            dirty: false,
         };
         Self::emit(&mut self.events, &started, "transitionrun", now);
         self.running.push(started);
+    }
+
+    /// A node whose visibility as drawn changed (its colours faded in or out by its compiler, which folds its visibility
+    /// into them): its colours given at once, as Blink switches its visibility (its colours do not change), the running
+    /// transitions of them ended there. `current` takes the target's colours (nothing to move from).
+    pub fn switch_colours(&mut self, now: f64, node: usize, current: &mut Values, target: &Values) {
+        self.remove_where(now, |r| r.node == node && matches!(r.kind, RGBA | BORDER | TEXT));
+        (current.rgba, current.border_rgba, current.text_rgba) = (target.rgba, target.border_rgba, target.text_rgba);
+    }
+
+    /// An element after a change, its visibility as drawn and as it computes it (`Node::visibility`): while they differ
+    /// (its compiler held what was drawn, a transition of its visibility naming it, CSS Transitions 1 §3), a transition
+    /// runs from what is drawn to what it computes, at each moment drawn as Blink's `CSSVisibilityInterpolationType`
+    /// gives it (`visibility_at`: a box hidden by a state stays visible until its transition's end, a box shown by one
+    /// is from its start). A transition going there already goes on (what is drawn may be its end already); one going
+    /// elsewhere is replaced by one from what is drawn (shortened when it goes back, §3.1), or cancelled when the
+    /// element is drawn as it computes.
+    pub fn intercept_visibility(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, visibility: [u8; 2]) {
+        if self.is_masked(node, VISIBILITY) {
+            return;
+        }
+        let [drawn, computed] = visibility;
+        let to = points(computed as f64);
+        let old = self.find(node, VISIBILITY);
+        if old.is_some_and(|i| self.running[i].to == to) {
+            return;
+        }
+        if drawn == computed {
+            self.remove(now, node, VISIBILITY);
+            return;
+        }
+        let from = points(drawn as f64);
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| s.covers("visibility"));
+        let timing = spec.and_then(|spec| self.timing(now, old, spec, from, to));
+        self.remove(now, node, VISIBILITY);
+        match (spec, timing) {
+            (Some(spec), Some(timing)) if timing.0 + timing.1 > 0.0 => self.begin(now, node, VISIBILITY, from, to, timing, spec, node),
+            // (None runs: drawn as it computes.)
+            _ => self.visibility_wanted.push((node, None)),
+        }
+    }
+
+    /// A box's box-shadow changed from `before` (as drawn) to `after` (CSS Transitions 1 §3): the shadows to draw it with
+    /// now when a transition of it runs, where its element's transitions name `box-shadow` (or all) for longer than 0
+    /// with their delay and the lists interpolate (`mix_shadows`: a pair of shadows one inset and one not do not, and the
+    /// value changes at once, as in Blink); None to draw `after`. One running to `after` already goes on; one going
+    /// back to where it started is shortened (§3.1).
+    pub fn intercept_shadows(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, before: &[lilyframe_compiler::node::Shadow], after: &[lilyframe_compiler::node::Shadow]) -> Option<Shadows> {
+        if self.is_masked(node, SHADOW) {
+            return None;
+        }
+        let old = self.find(node, SHADOW);
+        if let Some(i) = old
+            && self.running[i].shadows.as_ref().is_some_and(|l| l[1] == after)
+        {
+            return self.running[i].shadows_at(now);
+        }
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| s.covers("box-shadow"));
+        let interpolable = before != after && lilyframe_compiler::motion::mix_shadows(before, after, 0.5).is_some();
+        let (Some(spec), true) = (spec, interpolable) else {
+            self.remove(now, node, SHADOW);
+            return None;
+        };
+        // Going back to where the running one started: shortened by how far that one got (§3.1).
+        let (mut duration, mut delay, mut shortening, mut reversing_start) = (spec.duration, spec.delay, 1.0, before.to_vec());
+        if let Some(r) = old.map(|i| &self.running[i])
+            && let Some(lists) = r.shadows.as_deref()
+            && lists[2] == after
+        {
+            let output = r.easing.at(r.progress(now));
+            shortening = (output * r.shortening + (1.0 - r.shortening)).abs().clamp(0.0, 1.0);
+            duration *= shortening;
+            if delay < 0.0 {
+                delay *= shortening;
+            }
+            reversing_start = lists[1].clone();
+        }
+        self.remove(now, node, SHADOW);
+        if duration + delay <= 0.0 {
+            return None;
+        }
+        self.begin(now, node, SHADOW, NONE, NONE, (duration, delay, shortening, NONE), spec, node);
+        let r = self.running.last_mut()?;
+        r.shadows = Some(Box::new([before.to_vec(), after.to_vec(), reversing_start]));
+        r.shadows_at(now)
+    }
+
+    /// A box's outline colour changed from `before` (as drawn) to `after` (CSS Transitions 1 §3): the colour to draw it
+    /// with now when a transition of it runs, where its element's transitions name `outline-color`, `outline` (or all;
+    /// `opacity` too, which its compiler folds into it, as a border's) for longer than 0 with their delay; None to draw
+    /// `after`. One running to `after` already goes on; one going back to where it started is shortened (§3.1).
+    pub fn intercept_outline(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, before: u32, after: u32) -> Option<u32> {
+        let old = self.find(node, OUTLINE);
+        let (from, to) = (Value { rgba: before, ..NONE }, Value { rgba: after, ..NONE });
+        if let Some(i) = old
+            && self.running[i].to == to
+        {
+            return Some(self.running[i].at(now).rgba);
+        }
+        let names = ["outline-color", "outline", "opacity"];
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| names.iter().any(|&p| s.covers(p)));
+        let (Some(spec), true) = (spec, before != after) else {
+            self.remove(now, node, OUTLINE);
+            return None;
+        };
+        let timing = self.timing(now, old, spec, from, to)?;
+        self.remove(now, node, OUTLINE);
+        if timing.0 + timing.1 <= 0.0 {
+            return None;
+        }
+        self.begin(now, node, OUTLINE, from, to, timing, spec, node);
+        Some(before)
     }
 
     /// A box's group opacity going from `current` to `target` (None: none, 1): the opacity to give it now, where its
     /// opacity transition is at this moment when its element's transitions name `opacity`; the target otherwise. The node
     /// keeps a group opacity while one moves (the C# `InterceptOpacity`).
     pub fn intercept_opacity(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, current: Option<f64>, target: Option<f64>) -> Option<f64> {
+        if self.is_masked(node, OPACITY) {
+            return target;
+        }
         let old = self.find(node, OPACITY);
         let from = match old {
             Some(i) => self.running[i].at(now),
@@ -598,7 +914,7 @@ impl Transitions {
         }
         let Some(timing) = self.timing(now, old, spec, from, to) else { return target };
         self.remove(now, node, OPACITY);
-        if timing.0 <= 0.0 {
+        if timing.0 + timing.1 <= 0.0 {
             return target;
         }
         self.begin(now, node, OPACITY, from, to, timing, spec, node);
@@ -617,11 +933,35 @@ impl Transitions {
         while i > 0 {
             i -= 1;
             let r = &self.running[i];
-            let progress = r.progress(now);
+            // Cancelled by a script: its effect taken away, the element at what it computes (its end), as Blink does.
+            let progress = if r.cancelled { 1.0 } else { r.progress(now) };
             let value = if progress >= 1.0 { r.to } else { r.at(now) };
             let (node, kind) = (r.node, r.kind);
-            if node < page.nodes.len() {
-                if kind == OPACITY {
+            // One an animation drives runs on, not drawn (`masked`); at its end its value is the element's, under the
+            // animation (written, and the animations written over it again: `ended_under_animation`).
+            let masked = self.is_masked(node, kind);
+            self.ended_under_animation |= masked && progress >= 1.0;
+            if node < page.nodes.len() && (!masked || progress >= 1.0) {
+                if kind == SHADOW {
+                    // Its box-shadow of this moment, which the host paints (nothing for the core).
+                    if let Some(list) = r.shadows_at(now) {
+                        page.nodes[node].shadows = (!list.is_empty()).then(|| Box::new(list));
+                    }
+                } else if kind == OUTLINE {
+                    // Its outline's colour of this moment, which the host paints (nothing for the core).
+                    if let Some(outline) = page.nodes[node].outline.as_deref_mut() {
+                        outline.rgba = value.rgba;
+                    }
+                } else if kind == VISIBILITY {
+                    // Its visibility of this moment, or the one it computes once over: drawn by its page's compilation
+                    // when it is not drawn so (`visibility_wanted`).
+                    let [drawn, computed] = page.nodes[node].visibility;
+                    let at = value.length.value as u8;
+                    let wanted = (progress < 1.0 && at != computed).then_some(at);
+                    if wanted.unwrap_or(computed) != drawn {
+                        self.visibility_wanted.push((node, wanted));
+                    }
+                } else if kind == OPACITY {
                     // Its group opacity: drawn as its layer's alpha (the window is drawn again while this runs).
                     self.layers_changed |= set_group_opacity(page, node, Some(value.length.value));
                 } else if is_text(kind) {
@@ -654,7 +994,12 @@ impl Transitions {
             }
             // Out of its delay: started; at its end: ended (both in one frame for one shorter than a frame).
             let r = &mut self.running[i];
-            if !r.started && now >= r.start {
+            r.dirty = false;
+            if r.cancelled {
+                self.running.remove(i);
+                continue;
+            }
+            if !r.started && r.active_time(now) >= 0.0 {
                 r.started = true;
                 Self::emit(&mut self.events, r, "transitionstart", now);
             }
@@ -690,6 +1035,70 @@ impl Transitions {
         out
     }
 
+    /// A transition's time as a script set it (Web Animations 1 §4.4, a `CSSTransition` played, paused, sought, its rate
+    /// changed): its time 0 on the motion clock (its delay starts there) while it plays, its time held, its rate; neither
+    /// (idle) cancels it. Its runnings (its text leaves', the colours an opacity folds into) all follow. False: none.
+    pub fn control(&mut self, uid: u32, clock: ScriptClock, now: f64) -> bool {
+        if clock.start.is_none() && clock.hold.is_none() {
+            return self.cancel(uid, now);
+        }
+        let mut found = false;
+        for r in self.running.iter_mut().filter(|r| r.uid == uid && !r.cancelled) {
+            if let Some(start) = clock.start {
+                r.start = start + r.delay;
+            }
+            (r.frozen, r.rate, r.scripted, r.dirty) = (clock.hold, clock.rate, true, true);
+            found = true;
+        }
+        found
+    }
+
+    /// A transition cancelled by a script (`CSSTransition.cancel()`): transitioncancel now, at its active time; its effect
+    /// taken away at the next advance (its element at what it computes, the transition's end, as in Blink), with no
+    /// transitionend. False: none.
+    pub fn cancel(&mut self, uid: u32, now: f64) -> bool {
+        let mut found = false;
+        for r in self.running.iter_mut().filter(|r| r.uid == uid && !r.cancelled) {
+            Self::emit(&mut self.events, r, "transitioncancel", now);
+            (r.cancelled, r.dirty) = (true, true);
+            found = true;
+        }
+        found
+    }
+
+    /// The running transitions as the scripts are told of them (`CssListed`): one per transition, one per property of
+    /// one moving several (a border's colours: `t<uid>.<i>` after the first, their time shared), the cancelled ones
+    /// left out.
+    pub fn list(&self) -> Vec<CssListed> {
+        let mut out: Vec<CssListed> = Vec::new();
+        let mut seen: HashSet<u32> = HashSet::new();
+        for r in self.running.iter().filter(|r| !r.cancelled) {
+            if !seen.insert(r.uid) {
+                continue;
+            }
+            for (i, property) in r.properties.iter().enumerate() {
+                out.push(CssListed {
+                    uid: if i == 0 { format!("t{}", r.uid) } else { format!("t{}.{i}", r.uid) },
+                    animation: false,
+                    node: r.target,
+                    name: property.clone(),
+                    index: 0,
+                    generation: r.generation,
+                    duration: r.duration,
+                    delay: r.delay,
+                    iterations: 1.0,
+                    direction: "normal",
+                    fill: "backwards",
+                    start: r.frozen.is_none().then_some(r.start - r.delay),
+                    hold: r.frozen,
+                    rate: r.rate,
+                    scripted: r.scripted,
+                });
+            }
+        }
+        out
+    }
+
     /// The page compiled again (its scripts changed it): each transition goes on on its node's new node (`now`, an
     /// element's or the same text leaf of it), its events' target the new element; one whose node has none any more is
     /// dropped, its element gone.
@@ -717,11 +1126,60 @@ struct Playing {
     iteration: f64,
     // Its values to write once more (begun, carried to a node compiled again, paused).
     dirty: bool,
+    // As the page's scripts see it (CSS Animations 2, a `CSSAnimation`): its uid (`a<uid>`, kept while its element lists
+    // its name), its playback rate, whether a script controls its time (its play-state then no longer does: Blink's
+    // `ignore_css_play_state_`), whether a script cancelled it (idle while its name is listed, until played again).
+    uid: u32,
+    rate: f64,
+    scripted: bool,
+    cancelled: bool,
 }
 
 impl Playing {
     fn time(&self, now: f64) -> f64 {
-        self.frozen.unwrap_or(now - self.start)
+        self.frozen.unwrap_or((now - self.start) * self.rate)
+    }
+}
+
+/// A CSS animation or transition as the page's scripts are told of it (the bridge's `anim.list`, their `CSSAnimation`s
+/// and `CSSTransition`s): its uid, its element's node, its animation's name or its property, its place in its element's
+/// `animation-name` (an animation's) and the time it began (a transition's generation), its timing (CSS's: a
+/// transition's fills backwards), its time on the motion clock (its start, None while held; its time held; its rate),
+/// and whether a script controls it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CssListed {
+    pub uid: String,
+    pub animation: bool,
+    pub node: usize,
+    pub name: String,
+    pub index: usize,
+    pub generation: f64,
+    pub duration: f64,
+    pub delay: f64,
+    pub iterations: f64,
+    pub direction: &'static str,
+    pub fill: &'static str,
+    pub start: Option<f64>,
+    pub hold: Option<f64>,
+    pub rate: f64,
+    pub scripted: bool,
+}
+
+fn direction_name(d: Direction) -> &'static str {
+    match d {
+        Direction::Normal => "normal",
+        Direction::Reverse => "reverse",
+        Direction::Alternate => "alternate",
+        Direction::AlternateReverse => "alternate-reverse",
+    }
+}
+
+fn fill_name(f: Fill) -> &'static str {
+    match f {
+        Fill::None => "none",
+        Fill::Forwards => "forwards",
+        Fill::Backwards => "backwards",
+        Fill::Both => "both",
     }
 }
 
@@ -742,15 +1200,22 @@ struct Held {
     own_strut: [f64; 3],
     written_strut: [f64; 3],
     strut: [f64; 3],
+    // Its box-shadow, once an animation moves it: its own, what this last wrote, this frame's.
+    shadows: bool,
+    own_shadows: Option<Box<Shadows>>,
+    written_shadows: Option<Box<Shadows>>,
+    now_shadows: Option<Box<Shadows>>,
 }
 
 /// What an advance gathers: the nodes written to this frame (in order), the opacity of each element whose opacity an
-/// animation gives.
+/// animation gives, the visibility of each element whose visibility one names (None: none of them has an effect).
 #[derive(Default)]
 struct Frame {
     touched: HashSet<usize>,
     order: Vec<usize>,
     opacities: Vec<(usize, f64)>,
+    visibilities: Vec<(usize, Option<u8>)>,
+    driven: HashMap<usize, u64>,
 }
 
 /// A page's animations while they run (CSS Animations 1).
@@ -765,10 +1230,75 @@ pub struct Animations {
     removed: Vec<Playing>,
     held: HashMap<usize, Held>,
     next_id: u64,
+    /// The last uid given to a CSS animation (`Playing::uid`).
+    next_uid: u32,
     /// Their events (start, iteration, end, cancel) since they were last taken.
     pub events: Events,
     /// A node gained a group opacity or lost one since this was last cleared (the paint order's layers change).
     pub layers_changed: bool,
+    /// The elements (their nodes) whose visibility an animation gives, as it last gave it.
+    visibility: HashMap<usize, u8>,
+    /// The elements whose visibility an animation gives otherwise than it is drawn, or gives no more (None): drawn so
+    /// by their page's compilation (`Page::animate_visibility`, as an animation's), which folds visibility into colours.
+    pub visibility_wanted: Vec<(usize, Option<u8>)>,
+    /// The scripts' animations (`Element.animate`), in the order they were made: over the CSS ones (Web Animations 1
+    /// §5.4.2, the composite order: a CSS animation sorts before a script's), a later one over an earlier one.
+    scripted: Vec<Scripted>,
+    /// What the animations wrote with an effect at their last advance, by node (bits of `mask_bit`): what transitions
+    /// leave alone (`Transitions::masked`).
+    pub driven: HashMap<usize, u64>,
+    /// The declarations the script animations give their elements (their nodes) for the properties the runner does not
+    /// interpolate (`Discrete`), as last given.
+    declared: HashMap<usize, Vec<(String, String)>>,
+    /// The elements whose declarations those give otherwise than they last did (none: none any more): drawn so by their
+    /// page's compilation (`Page::animate_declarations`, the cascade's animations origin).
+    pub declarations_wanted: Vec<(usize, Vec<(String, String)>)>,
+    /// A script animation that may give declarations was taken away: the next advance says what remains.
+    declarations_due: bool,
+}
+
+/// No node: a script animation's element has none (out of the tree, or not found again yet).
+const NO_NODE: usize = usize::MAX;
+
+/// A script animation's time on the motion clock, as its scripts keep it (Web Animations 1 §4.4): the clock's time at its
+/// local time 0 while it plays, or its local time held (paused, pending, finished), and its playback rate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScriptClock {
+    pub start: Option<f64>,
+    pub hold: Option<f64>,
+    pub rate: f64,
+}
+
+impl ScriptClock {
+    /// Its local time now (Web Animations 1 §4.4.4, its current time): held, or from its start at its rate; None while
+    /// it has neither (idle: no effect).
+    pub fn local(&self, now: f64) -> Option<f64> {
+        self.hold.or_else(|| self.start.map(|s| (now - s) * self.rate))
+    }
+
+    fn moving(&self) -> bool {
+        self.hold.is_none() && self.start.is_some() && self.rate != 0.0
+    }
+}
+
+/// A script's animation (Web Animations 1: an `Animation` playing a `KeyframeEffect`): its element (the scripts' id) and
+/// node, its keyframes and timing (compiled again for its node when its element is restyled or moves), what they
+/// compiled to (`ScriptEffect`'s parts, each run as a CSS animation's keyframes are), its time.
+#[derive(Clone)]
+struct Scripted {
+    uid: String,
+    element: i32,
+    node: usize,
+    keyframes: Rc<Vec<ScriptKeyframe>>,
+    timing: ScriptTiming,
+    parts: Vec<Playing>,
+    discrete: Vec<Discrete>,
+    /// Its timing with no keyframes: its transformed progress, for its discrete properties.
+    sampler: Rc<Animation>,
+    clock: ScriptClock,
+    // Its keyframes to compile again for its node (it moved, its element was restyled); its values to write again.
+    stale: bool,
+    dirty: bool,
 }
 
 /// The node's held values, from its own at the first write of the frame.
@@ -812,6 +1342,12 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
             }
         }
         h.now = h.own;
+        if h.shadows {
+            if !h.has_written || node.shadows != h.written_shadows {
+                h.own_shadows = node.shadows.clone();
+            }
+            h.now_shadows = h.own_shadows.clone();
+        }
     }
     h
 }
@@ -819,16 +1355,65 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
 /// An animation's values at a keyframe written to its node's held values (None: none, its node's own).
 fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: &Playing, at: Option<&Keyframe>) {
     let a = &p.animation;
+    // What it drives while it has an effect (`Animations::driven`): no transition of it is drawn.
+    if at.is_some() {
+        let mut bits = 0;
+        for (f, k) in [(afield::RGBA, RGBA), (afield::BORDER_RGBA, BORDER), (afield::TRANSFORM, TRANSFORM), (afield::OPACITY, OPACITY), (afield::VISIBILITY, VISIBILITY), (afield::SHADOW, SHADOW)] {
+            if a.fields & f != 0 {
+                bits |= mask_bit(k);
+            }
+        }
+        for &k in a.lengths.iter().flatten() {
+            bits |= mask_bit(k);
+        }
+        *frame.driven.entry(p.node).or_default() |= bits;
+        let mut leaf = 0;
+        if a.fields & afield::TEXT_RGBA != 0 {
+            leaf |= mask_bit(TEXT);
+        }
+        if a.fields & afield::TEXT != 0 {
+            leaf |= mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT);
+        }
+        if leaf != 0 {
+            for &c in page.nodes[p.node].children.iter().filter(|&&c| page.nodes[c].text.is_some()) {
+                *frame.driven.entry(c).or_default() |= leaf;
+            }
+        }
+    }
+    // An animation of visibility: its colours are a visible element's, faded out where it is not visible (as its
+    // compilation draws the element, `Frame::visibilities`).
+    let names_visibility = a.fields & afield::VISIBILITY != 0;
+    let shown = |rgba: u32, k: &Keyframe| if names_visibility && k.visibility != lilyframe_compiler::node::VISIBLE { rgba & !0xFF } else { rgba };
+    if names_visibility {
+        let visibility = at.map(|k| k.visibility);
+        match frame.visibilities.iter_mut().find(|e| e.0 == p.node) {
+            Some(e) => e.1 = visibility.or(e.1),
+            None => frame.visibilities.push((p.node, visibility)),
+        }
+    }
     let h = hold(held, frame, page, p.node);
     if let Some(k) = at {
         if a.fields & afield::RGBA != 0 {
-            h.now.rgba = k.rgba;
+            h.now.rgba = shown(k.rgba, k);
         }
         if a.fields & afield::BORDER_RGBA != 0 {
-            h.now.border_rgba = k.border_rgba;
+            h.now.border_rgba = shown(k.border_rgba, k);
         }
         if a.fields & afield::TRANSFORM != 0 {
             h.now.transform = canonical(raw(&k.transform));
+        }
+    }
+    // Its box-shadow: none drawn where the animation draws the element not visible.
+    if a.fields & afield::SHADOW != 0 {
+        if !h.shadows {
+            let own = page.nodes[p.node].shadows.clone();
+            (h.own_shadows, h.written_shadows, h.now_shadows, h.shadows) = (own.clone(), own.clone(), own, true);
+        }
+        if let Some(k) = at
+            && let Some(list) = &k.shadows
+        {
+            let hidden = names_visibility && k.visibility != lilyframe_compiler::node::VISIBLE;
+            h.now_shadows = (!list.is_empty() && !hidden).then(|| Box::new(list.clone()));
         }
     }
     if let Some(kinds) = &a.lengths {
@@ -850,7 +1435,7 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
         for c in leaves() {
             let t = hold(held, frame, page, c);
             if let Some(k) = at {
-                t.now.text_rgba = k.text_rgba;
+                t.now.text_rgba = shown(k.text_rgba, k);
             }
         }
     }
@@ -885,13 +1470,206 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
 impl Animations {
     /// Whether an animation still changes something, or has values to write: the window must be drawn again.
     pub fn active(&self) -> bool {
-        !self.removed.is_empty() || self.playing.iter().any(|p| p.frozen.is_none() || p.dirty) || self.filled.iter().any(|p| p.dirty)
+        !self.removed.is_empty()
+            || self.playing.iter().any(|p| p.frozen.is_none() || p.dirty)
+            || self.filled.iter().any(|p| p.dirty)
+            || self.scripted.iter().any(|s| s.dirty || s.stale || s.clock.moving())
+            || self.declarations_due
+    }
+
+    /// A script's animation set (`Element.animate`, its effect's keyframes, timing or target changed): `effect` its
+    /// keyframes compiled for `node` (None: compiled when it has a node, `compile_scripts`). One of the same uid is
+    /// replaced in its place (the composite order is the order the scripts made them), its values taken away first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_script(&mut self, uid: &str, element: i32, node: Option<usize>, keyframes: Vec<ScriptKeyframe>, timing: ScriptTiming, effect: Option<ScriptEffect>, clock: ScriptClock) {
+        let mut s = Scripted {
+            uid: uid.to_string(),
+            element,
+            node: node.unwrap_or(NO_NODE),
+            keyframes: Rc::new(keyframes),
+            sampler: Rc::new(timing.sampler()),
+            timing,
+            parts: Vec::new(),
+            discrete: Vec::new(),
+            clock,
+            stale: true,
+            dirty: true,
+        };
+        if let Some(effect) = effect {
+            self.give_effect(&mut s, effect);
+        }
+        match self.scripted.iter().position(|x| x.uid == uid) {
+            Some(i) => {
+                let old = std::mem::replace(&mut self.scripted[i], s);
+                self.removed.extend(old.parts);
+                self.declarations_due |= !old.discrete.is_empty();
+            }
+            None => self.scripted.push(s),
+        }
+    }
+
+    fn give_effect(&mut self, s: &mut Scripted, effect: ScriptEffect) {
+        s.parts = effect
+            .parts
+            .into_iter()
+            .map(|a| {
+                self.next_id += 1;
+                // (No CSS events: its scripts give its own, phase 2 says nothing more is to be reported.)
+                Playing { id: self.next_id, node: s.node, animation: Rc::new(a), start: 0.0, frozen: None, phase: 2, iteration: 0.0, dirty: true, uid: 0, rate: 1.0, scripted: false, cancelled: false }
+            })
+            .collect();
+        s.discrete = effect.discrete;
+        (s.stale, s.dirty) = (false, true);
+    }
+
+    /// A script animation's time changed (played, paused, sought, reversed, finished, its rate updated).
+    pub fn script_clock(&mut self, uid: &str, clock: ScriptClock) {
+        if let Some(s) = self.scripted.iter_mut().find(|s| s.uid == uid) {
+            (s.clock, s.dirty) = (clock, true);
+        }
+    }
+
+    /// A script animation cancelled (or removed, replaced by another): its values taken away.
+    pub fn cancel_script(&mut self, uid: &str) {
+        if let Some(i) = self.scripted.iter().position(|s| s.uid == uid) {
+            let s = self.scripted.remove(i);
+            self.removed.extend(s.parts);
+            self.declarations_due |= !s.discrete.is_empty();
+        }
+    }
+
+    /// A script animation's values at a local time (`Animation.commitStyles`, the bridge's `anim.values`), each property
+    /// of its keyframes as CSS gives it computed where the runner interpolates it (`motion::css_value_of`), else as its
+    /// keyframes give it (where the transformed progress is on a keyframe giving it, that keyframe's text; between two,
+    /// the one the discrete flip gives). A property whose value there is the element's own (a neutral keyframe's) is not
+    /// given. None for no such animation, or one with no effect at that time.
+    pub fn script_values(&self, uid: &str, local: f64) -> Option<Vec<(String, String)>> {
+        let s = self.scripted.iter().find(|s| s.uid == uid)?;
+        let progress = s.sampler.sample(local, s.clock.rate >= 0.0).progress?;
+        let mut properties: Vec<&str> = Vec::new();
+        for k in s.keyframes.iter() {
+            for (p, _) in &k.declarations {
+                if !properties.contains(&p.as_str()) && !lilyframe_compiler::motion::ignored_in_keyframes(p) {
+                    properties.push(p);
+                }
+            }
+        }
+        let mut values = Vec::new();
+        for p in properties {
+            // Its keyframes, as a discrete track has them (neutral ones at 0 and 1 where none gives it).
+            let mut keys: Vec<(f64, Easing, Option<String>)> = s
+                .keyframes
+                .iter()
+                .filter_map(|k| k.declarations.iter().rev().find(|d| d.0 == p).map(|d| (k.offset, k.easing.clone(), Some(d.1.clone()))))
+                .collect();
+            if keys.first().is_none_or(|k| k.0 > 0.0) {
+                keys.insert(0, (0.0, Easing::linear(), None));
+            }
+            if keys.last().is_none_or(|k| k.0 < 1.0) {
+                keys.push((1.0, Easing::linear(), None));
+            }
+            let on_key = keys.iter().rev().find(|k| k.0 == progress).map(|k| k.2.clone());
+            let interpolated = || {
+                let moved = lilyframe_compiler::motion::fields_of(p);
+                s.parts.iter().filter(|a| moved != 0 && a.animation.fields & moved != 0).find_map(|a| lilyframe_compiler::motion::css_value_of(p, &a.animation.at(progress)))
+            };
+            let value = match on_key {
+                Some(text) => text,
+                None => interpolated().or_else(|| Discrete { property: p.to_string(), keys }.at(progress).map(str::to_string)),
+            };
+            if let Some(v) = value {
+                values.push((p.to_string(), v));
+            }
+        }
+        Some(values)
+    }
+
+    /// Whether a script animation's keyframes are to be compiled (`compile_scripts`).
+    pub fn scripts_stale(&self) -> bool {
+        self.scripted.iter().any(|s| s.stale && s.node != NO_NODE)
+    }
+
+    /// The script animations whose keyframes are to be compiled again for their nodes (`compile`: a node's effect, its
+    /// page's `Page::script_effect`), their values taken away first.
+    pub fn compile_scripts(&mut self, compile: &mut dyn FnMut(usize, &[ScriptKeyframe], &ScriptTiming) -> ScriptEffect) {
+        let mut scripted = std::mem::take(&mut self.scripted);
+        for s in scripted.iter_mut().filter(|s| s.stale && s.node != NO_NODE) {
+            self.removed.extend(std::mem::take(&mut s.parts));
+            let effect = compile(s.node, &s.keyframes, &s.timing);
+            self.give_effect(s, effect);
+        }
+        self.scripted = scripted;
+    }
+
+    /// The script animations' elements found again (`node_of`: an element's node now; the scripts' places after their
+    /// page's tree changed or it was compiled again): one whose node changed is compiled again for its new one; one whose
+    /// element has none keeps its time with no effect (Blink runs it on, drawing nothing).
+    pub fn rebind_scripts(&mut self, node_of: &dyn Fn(i32) -> Option<usize>) {
+        for s in self.scripted.iter_mut() {
+            let node = node_of(s.element).unwrap_or(NO_NODE);
+            if node != s.node {
+                (s.node, s.stale, s.dirty) = (node, true, true);
+                // (Its parts' values were on another node, which another page's or the renumbering's own values hold.)
+                s.parts.clear();
+            }
+        }
+    }
+
+    /// A node restyled (its own values written again): its script animations compiled again (their neutral keyframes
+    /// are its own values) and written again.
+    pub fn restyled_script_node(&mut self, node: usize) {
+        for s in self.scripted.iter_mut().filter(|s| s.node == node) {
+            (s.stale, s.dirty) = (true, true);
+        }
+    }
+
+    /// The script animations of a page compiled again, carried to its new runner (their nodes found again by
+    /// `rebind_scripts`).
+    pub fn carry_scripts(&mut self, from: &mut Animations) {
+        let mut carried = std::mem::take(&mut from.scripted);
+        for s in carried.iter_mut() {
+            (s.node, s.stale, s.dirty) = (NO_NODE, true, true);
+            s.parts.clear();
+        }
+        carried.append(&mut self.scripted);
+        self.scripted = carried;
+    }
+
+    /// Whether an animation gives an element's visibility (its node `n`): no transition of it runs then (CSS
+    /// Animations 1 §3: an animation overrides the element's value, which the transition would move).
+    pub fn gives_visibility(&self, n: usize) -> bool {
+        self.visibility.contains_key(&n)
+    }
+
+    /// Declarations wanted that were not told (the page's tree changed before them): asked for again at the next advance,
+    /// on the nodes renumbered by then.
+    pub fn declarations_untold(&mut self, untold: Vec<(usize, Vec<(String, String)>)>) {
+        for (n, list) in untold {
+            if list.is_empty() {
+                // (Given none any more: what it last had is something, which the next advance takes away.)
+                self.declared.insert(n, vec![(String::new(), String::new())]);
+            } else {
+                self.declared.remove(&n);
+            }
+        }
+        self.declarations_due = true;
+    }
+
+    /// Their values written once more at the next advance (a restyle of their nodes put their own values back).
+    pub fn rewrite(&mut self) {
+        for p in self.playing.iter_mut().chain(self.filled.iter_mut()) {
+            p.dirty = true;
+        }
+        for s in self.scripted.iter_mut() {
+            s.dirty = true;
+        }
     }
 
     fn begin(&mut self, node: usize, animation: Rc<Animation>, now: f64) -> Playing {
         self.next_id += 1;
+        self.next_uid += 1;
         let frozen = animation.paused.then_some(0.0);
-        Playing { id: self.next_id, node, animation, start: now, frozen, phase: 0, iteration: 0.0, dirty: true }
+        Playing { id: self.next_id, node, animation, start: now, frozen, phase: 0, iteration: 0.0, dirty: true, uid: self.next_uid, rate: 1.0, scripted: false, cancelled: false }
     }
 
     /// The page's nodes numbered again (its scripts changed its tree): each animation follows its node, those of the
@@ -907,7 +1685,28 @@ impl Animations {
                 None => false,
             });
         }
+        // A script animation follows its node, compiled again where the node is new or styled again; one whose node was
+        // taken out has none (until `rebind_scripts` finds its element again).
+        for s in self.scripted.iter_mut().filter(|s| s.node != NO_NODE) {
+            match place(s.node) {
+                Some(n) => {
+                    s.node = n;
+                    for p in s.parts.iter_mut() {
+                        p.node = n;
+                    }
+                    if fresh.contains(&n) {
+                        (s.stale, s.dirty) = (true, true);
+                    }
+                }
+                None => {
+                    (s.node, s.stale) = (NO_NODE, true);
+                    s.parts.clear();
+                }
+            }
+        }
         self.held = std::mem::take(&mut self.held).into_iter().filter_map(|(n, h)| place(n).filter(|m| !fresh.contains(m)).map(|m| (m, h))).collect();
+        self.visibility = std::mem::take(&mut self.visibility).into_iter().filter_map(|(n, v)| place(n).map(|m| (m, v))).collect();
+        self.declared = std::mem::take(&mut self.declared).into_iter().filter_map(|(n, d)| place(n).map(|m| (m, d))).collect();
         let mut fresh: Vec<usize> = fresh.iter().copied().collect();
         fresh.sort_unstable();
         for n in fresh {
@@ -928,7 +1727,7 @@ impl Animations {
     }
 
     // An animation of a node carried on from the one of the same name it had (its time and its events, paused or running
-    // as it is now listed), or begun now.
+    // as it is now listed, unless a script controls its time; cancelled by a script, it stays so), or begun now.
     fn carried(&mut self, node: usize, animation: Rc<Animation>, old: &[Playing], kept: &mut HashSet<u64>, now: f64) -> Playing {
         let Some(prev) = old.iter().find(|p| p.animation.name == animation.name && !kept.contains(&p.id)) else {
             return self.begin(node, animation, now);
@@ -936,17 +1735,35 @@ impl Animations {
         kept.insert(prev.id);
         self.next_id += 1;
         let (paused, mut start, mut frozen) = (animation.paused, prev.start, prev.frozen);
-        if paused && frozen.is_none() {
+        if prev.scripted {
+            // (Its play-state is ignored: the script's time goes on.)
+        } else if paused && frozen.is_none() {
             frozen = Some(now - start);
         } else if !paused && let Some(held) = frozen {
             (frozen, start) = (None, now - held);
         }
-        Playing { id: self.next_id, node, animation, start, frozen, phase: prev.phase, iteration: prev.iteration, dirty: true }
+        Playing {
+            id: self.next_id,
+            node,
+            animation,
+            start,
+            frozen,
+            phase: prev.phase,
+            iteration: prev.iteration,
+            dirty: true,
+            uid: prev.uid,
+            rate: prev.rate,
+            scripted: prev.scripted,
+            cancelled: prev.cancelled,
+        }
     }
 
     // Where an animation goes: running (or paused) until its end has been reported, then its end kept or done.
     fn place(&mut self, mut p: Playing, now: f64) {
-        if p.phase < 2 || p.frozen.is_some() || !ended(&p.animation, p.time(now)) {
+        if p.cancelled {
+            p.dirty = false;
+            self.done.push(p);
+        } else if p.phase < 2 || p.frozen.is_some() || p.rate <= 0.0 || !ended(&p.animation, p.time(now)) {
             self.playing.push(p);
         } else if matches!(p.animation.fill, Fill::Forwards | Fill::Both) {
             self.filled.push(p);
@@ -1012,6 +1829,7 @@ impl Animations {
             was.entry(p.node).or_default().push(p.clone());
         }
         self.next_id = self.next_id.max(previous.next_id);
+        self.next_uid = self.next_uid.max(previous.next_uid);
         let mut kept = HashSet::new();
         for (n, node) in page.nodes.iter().enumerate() {
             let Some(animations) = node.motion.as_ref().and_then(|m| m.animations.as_ref()) else { continue };
@@ -1029,6 +1847,87 @@ impl Animations {
                 Self::cancelled(&mut self.events, p, target, now);
             }
         }
+    }
+
+    /// A CSS animation's time as a script set it (Web Animations 1 §4.4, a `CSSAnimation` played, paused, sought, its
+    /// rate changed): its time 0 on the motion clock while it plays, its time held, its rate; neither (idle) cancels it.
+    /// From then on its play-state no longer moves it. One a script cancelled plays again from its events' start; one
+    /// ended runs again. False: none.
+    pub fn control_css(&mut self, uid: u32, clock: ScriptClock, now: f64) -> bool {
+        if clock.start.is_none() && clock.hold.is_none() {
+            return self.cancel_css(uid, now);
+        }
+        if let Some(p) = self.playing.iter_mut().find(|p| p.uid == uid) {
+            Self::set_time(p, clock);
+            return true;
+        }
+        for i in [1, 2] {
+            let list = if i == 1 { &mut self.filled } else { &mut self.done };
+            let Some(at) = list.iter().position(|p| p.uid == uid) else { continue };
+            let mut p = list.remove(at);
+            if p.cancelled {
+                (p.cancelled, p.phase, p.iteration) = (false, 0, 0.0);
+            }
+            Self::set_time(&mut p, clock);
+            self.playing.push(p);
+            return true;
+        }
+        false
+    }
+
+    fn set_time(p: &mut Playing, clock: ScriptClock) {
+        if let Some(start) = clock.start {
+            p.start = start;
+        }
+        (p.frozen, p.rate, p.scripted, p.dirty) = (clock.hold, clock.rate, true, true);
+    }
+
+    /// A CSS animation cancelled by a script (`CSSAnimation.cancel()`): animationcancel (when it had not ended), its
+    /// values taken away; it stays cancelled while its element lists its name. False: none.
+    pub fn cancel_css(&mut self, uid: u32, now: f64) -> bool {
+        for i in [0, 1] {
+            let list = if i == 0 { &mut self.playing } else { &mut self.filled };
+            let Some(at) = list.iter().position(|p| p.uid == uid) else { continue };
+            let mut p = list.remove(at);
+            Self::cancelled(&mut self.events, &p, p.node, now);
+            self.removed.push(p.clone());
+            (p.cancelled, p.dirty) = (true, false);
+            self.done.push(p);
+            return true;
+        }
+        false
+    }
+
+    /// The CSS animations as the scripts are told of them (`CssListed`): those running, paused or keeping their end, not
+    /// those ended without a fill nor those a script cancelled; `page` gives each its place in its element's
+    /// `animation-name`.
+    pub fn list(&self, page: &Page) -> Vec<CssListed> {
+        self.playing
+            .iter()
+            .chain(self.filled.iter())
+            .filter(|p| !p.cancelled && p.uid != 0)
+            .map(|p| {
+                let a = &p.animation;
+                let names = page.nodes.get(p.node).and_then(|n| n.motion.as_ref()).and_then(|m| m.animations.as_deref()).unwrap_or(&[]);
+                CssListed {
+                    uid: format!("a{}", p.uid),
+                    animation: true,
+                    node: p.node,
+                    name: a.name.clone(),
+                    index: names.iter().position(|n| n.name == a.name).unwrap_or(names.len()),
+                    generation: 0.0,
+                    duration: a.duration,
+                    delay: a.delay,
+                    iterations: a.iterations,
+                    direction: direction_name(a.direction),
+                    fill: fill_name(a.fill),
+                    start: p.frozen.is_none().then_some(p.start),
+                    hold: p.frozen,
+                    rate: p.rate,
+                    scripted: p.scripted,
+                }
+            })
+            .collect()
     }
 
     // Its events at this time (§4.2): animationstart out of its delay, animationiteration at each new iteration (one a
@@ -1081,16 +1980,56 @@ impl Animations {
         let mut finished: Vec<u64> = Vec::new();
         for p in self.playing.iter_mut() {
             let time = p.time(now);
-            if p.frozen.is_none() {
+            // (Its events as its time goes forwards; one a script holds tells where it was put, as Blink's phases do.)
+            if p.rate > 0.0 && (p.frozen.is_none() || p.scripted) {
                 Self::report(&mut self.events, p, time);
             }
-            let at = p.animation.progress(time).map(|d| p.animation.at(d));
+            let at = p.animation.sample(time, p.rate >= 0.0).progress.map(|d| p.animation.at(d));
             write_at(&mut self.held, &mut frame, page, p, at.as_ref());
             p.dirty = false;
-            if p.frozen.is_none() && ended(&p.animation, time) {
+            if p.frozen.is_none() && p.rate > 0.0 && ended(&p.animation, time) {
                 finished.push(p.id);
             }
         }
+        // The scripts' animations, over the CSS ones, at their local time (before or after their active interval as their
+        // rate goes: Web Animations 1 §4.6.2's animation direction).
+        for s in self.scripted.iter_mut() {
+            s.dirty = false;
+            if s.node == NO_NODE || s.node >= page.nodes.len() {
+                continue;
+            }
+            let Some(local) = s.clock.local(now) else { continue };
+            for part in &s.parts {
+                let at = part.animation.sample(local, s.clock.rate >= 0.0).progress.map(|d| part.animation.at(d));
+                write_at(&mut self.held, &mut frame, page, part, at.as_ref());
+            }
+        }
+        // Their discrete properties: the declarations each gives its element at this moment (a later animation's over an
+        // earlier one's), told to the page's compilation where they changed.
+        let mut declared: HashMap<usize, Vec<(String, String)>> = HashMap::new();
+        for s in self.scripted.iter().filter(|s| !s.discrete.is_empty() && s.node != NO_NODE && s.node < page.nodes.len()) {
+            let Some(local) = s.clock.local(now) else { continue };
+            let Some(progress) = s.sampler.sample(local, s.clock.rate >= 0.0).progress else { continue };
+            for d in &s.discrete {
+                if let Some(value) = d.at(progress) {
+                    let list = declared.entry(s.node).or_default();
+                    list.retain(|(p, _)| p != &d.property);
+                    list.push((d.property.clone(), value.to_string()));
+                }
+            }
+        }
+        for (&n, list) in &declared {
+            if self.declared.get(&n) != Some(list) {
+                self.declarations_wanted.push((n, list.clone()));
+            }
+        }
+        for &n in self.declared.keys() {
+            if !declared.contains_key(&n) {
+                self.declarations_wanted.push((n, Vec::new()));
+            }
+        }
+        self.declared = declared;
+        self.declarations_due = false;
         for id in finished {
             if let Some(i) = self.playing.iter().position(|p| p.id == id) {
                 let p = self.playing.remove(i);
@@ -1105,6 +2044,22 @@ impl Animations {
         // again while it runs).
         for (element, opacity) in std::mem::take(&mut frame.opacities) {
             self.layers_changed |= set_group_opacity(page, element, Some(opacity));
+        }
+        // An animation of visibility: the element drawn so by its compilation (as an animation's, kept over its states'
+        // changes until it gives it no more), every point strictly between visible and not visible keyframes visible.
+        for (n, visibility) in std::mem::take(&mut frame.visibilities) {
+            match visibility {
+                Some(v) => {
+                    if self.visibility.insert(n, v) != Some(v) || page.nodes.get(n).is_some_and(|node| node.visibility[0] != v) {
+                        self.visibility_wanted.push((n, Some(v)));
+                    }
+                }
+                None => {
+                    if self.visibility.remove(&n).is_some() {
+                        self.visibility_wanted.push((n, None));
+                    }
+                }
+            }
         }
         for &n in &frame.order {
             let h = self.held.get_mut(&n).expect("held");
@@ -1138,15 +2093,24 @@ impl Animations {
             if h.lengths {
                 h.written.lengths = h.now.lengths;
             }
+            // Its box-shadow, which the host paints (nothing for the core).
+            if h.shadows {
+                if node.shadows != h.now_shadows {
+                    node.shadows = h.now_shadows.clone();
+                }
+                h.written_shadows = h.now_shadows.clone();
+            }
             (h.written.rgba, h.written.border_rgba, h.written.transform, h.has_written) = (h.now.rgba, h.now.border_rgba, h.now.transform, true);
             if f != 0 {
                 changed.push((n, f, toggled));
             }
         }
-        // What no animation writes to any more keeps the values written above: what was held of it is forgotten.
-        if self.playing.is_empty() {
+        // What no animation writes to any more keeps the values written above: what was held of it is forgotten (a script
+        // animation's own values are kept while it lasts: cancelled, it gives them back).
+        if self.playing.is_empty() && self.scripted.is_empty() {
             self.held.clear();
         }
+        self.driven = frame.driven;
         changed
     }
 }
@@ -1194,6 +2158,9 @@ mod tests {
                 easing: Easing::linear(),
                 lengths: Some(lengths),
                 font: None,
+                transform_source: None,
+                visibility: lilyframe_compiler::node::VISIBLE,
+                shadows: None,
             }
         };
         Animation {
@@ -1207,6 +2174,9 @@ mod tests {
             paused: false,
             fields: af::LENGTH,
             lengths: Some(vec![length::WIDTH]),
+            iteration_start: 0.0,
+            end_delay: 0.0,
+            easing: Easing::linear(),
         }
     }
 
@@ -1218,7 +2188,7 @@ mod tests {
         let mut target = current;
         target.lengths[0] = UiLength::Points(300.0);
         let mut t = Transitions::default();
-        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target);
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
         assert_eq!(shown.lengths[0], UiLength::Points(100.0));
         write(&mut page.nodes[0].style, &shown);
         let moved = t.advance(200.0, &mut page);
@@ -1234,6 +2204,263 @@ mod tests {
     }
 
     #[test]
+    fn a_transformation_transitions_by_its_functions() {
+        use lilyframe_compiler::compiler::transform::{compiled_length, TransformSource};
+        let source = |t: &str| TransformSource::of(Some(t), None, None, None, None, &compiled_length).unwrap();
+        let matrix = |s: &TransformSource| raw(&s.matrix().unwrap().to_ui());
+        let close = |a: [f64; 10], b: [f64; 10]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        let spec = TransitionSpec { property: "transform".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() };
+        let specs = Some(std::slice::from_ref(&spec));
+        let drawn = |page: &Page| Values::of(&page.nodes[0].style, 0).transform;
+        // A chevron turned (none to rotate(180deg), about its centre): halfway a quarter turn about its centre, where
+        // its matrices blended would have moved it half its size off.
+        let mut page = page(None);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let turned = source("rotate(180deg)");
+        let mut target = current;
+        target.transform = matrix(&turned);
+        let mut t = Transitions::default();
+        let shown = t.intercept(0.0, 0, specs, &current, &target, (None, Some(&turned)));
+        write(&mut page.nodes[0].style, &shown);
+        t.advance(200.0, &mut page);
+        assert!(close(drawn(&page), matrix(&source("rotate(90deg)"))), "{:?}", drawn(&page));
+        // Turned back from there: from its functions of this moment, back about its centre in half the time (§3.1).
+        let shown = t.intercept(200.0, 0, specs, &Values::of(&page.nodes[0].style, 0), &current, (Some(&turned), None));
+        write(&mut page.nodes[0].style, &shown);
+        t.advance(300.0, &mut page);
+        assert!(close(drawn(&page), matrix(&source("rotate(45deg)"))), "{:?}", drawn(&page));
+        t.advance(400.0, &mut page);
+        assert_eq!(drawn(&page), [0.0; 10]);
+        // Two functions drawing one matrix are two values: rotate(0) to rotate(360deg) turns once.
+        let mut t = Transitions::default();
+        let (still, round) = (source("rotate(0deg)"), source("rotate(360deg)"));
+        let (mut at_rest, mut turned_once) = (current, current);
+        (at_rest.transform, turned_once.transform) = (matrix(&still), matrix(&round));
+        t.intercept(0.0, 0, specs, &at_rest, &turned_once, (Some(&still), Some(&round)));
+        t.advance(100.0, &mut page);
+        assert!(close(drawn(&page), matrix(&source("rotate(90deg)"))), "{:?}", drawn(&page));
+    }
+
+    #[test]
+    fn a_box_shadow_transitions_as_blink_draws_it() {
+        use lilyframe_compiler::node::Shadow;
+        let shadow = |y: f64, blur: f64, rgba: u32, inset: bool| Shadow { x: 0.0, y, blur, spread: 0.0, rgba: Some(rgba), inset };
+        let spec = TransitionSpec { property: "box-shadow".into(), duration: 1000.0, delay: 0.0, easing: Easing::linear() };
+        let mut page = page(None);
+        let lifted = vec![shadow(8.0, 16.0, 0x0000_00FF, false)];
+        let mut t = Transitions::default();
+        // From none: drawn from none at its start, half way at its middle (the colour fading in), as it is at its end.
+        let shown = t.intercept_shadows(0.0, 0, Some(std::slice::from_ref(&spec)), &[], &lifted);
+        assert_eq!(shown, Some(vec![shadow(0.0, 0.0, 0, false)]));
+        page.nodes[0].shadows = shown.map(Box::new);
+        t.advance(500.0, &mut page);
+        assert_eq!(page.nodes[0].shadows.as_deref(), Some(&vec![shadow(4.0, 8.0, 0x0000_0080, false)]));
+        let mut events = Vec::new();
+        t.advance(1000.0, &mut page);
+        events.extend(t.events.take().into_iter().map(|e| (e.kind, e.name)));
+        assert_eq!(page.nodes[0].shadows.as_deref(), Some(&lifted));
+        assert!(!t.active());
+        assert!(events.contains(&("transitionend", "box-shadow".to_string())));
+        // Back to none half way through: shortened to the time it ran (§3.1), padded to the largest list.
+        t.intercept_shadows(2000.0, 0, Some(std::slice::from_ref(&spec)), &[], &lifted);
+        t.advance(2250.0, &mut page);
+        let drawn = page.nodes[0].shadows.as_deref().cloned().unwrap_or_default();
+        t.intercept_shadows(2250.0, 0, Some(std::slice::from_ref(&spec)), &drawn, &[]);
+        t.advance(2500.0, &mut page);
+        assert_eq!(page.nodes[0].shadows, None, "back where it started after 250 ms, not 1 s");
+        // One inset and one not: not interpolable, the value at once.
+        let inset = vec![shadow(8.0, 16.0, 0x0000_00FF, true)];
+        assert_eq!(t.intercept_shadows(3000.0, 0, Some(std::slice::from_ref(&spec)), &lifted, &inset), None);
+        // Not named by the transitions: at once.
+        let opacity = TransitionSpec { property: "opacity".into(), ..spec.clone() };
+        assert_eq!(t.intercept_shadows(3000.0, 0, Some(std::slice::from_ref(&opacity)), &[], &lifted), None);
+        assert!(!t.active());
+    }
+
+    #[test]
+    fn a_keyframe_animation_moves_box_shadows() {
+        use lilyframe_compiler::node::Shadow;
+        let ring = |spread: f64, rgba: u32| Shadow { x: 0.0, y: 0.0, blur: 0.0, spread, rgba: Some(rgba), inset: false };
+        let mut pulse = widening();
+        pulse.fields = af::SHADOW;
+        pulse.lengths = None;
+        (pulse.frames[0].shadows, pulse.frames[1].shadows) = (Some(vec![]), Some(vec![ring(10.0, 0xFF00_00FF)]));
+        let mut page = page(Some(NodeMotion { transitions: None, animations: Some(vec![pulse]), animated_opacity: None }));
+        // (The record carried them to the page: ANIMATION_SHADOWS.)
+        let read = page.nodes[0].motion.as_ref().and_then(|m| m.animations.as_ref()).expect("its animation");
+        assert_eq!(read[0].frames[1].shadows, Some(vec![ring(10.0, 0xFF00_00FF)]));
+        let mut a = Animations::default();
+        a.start(0.0, &page);
+        a.advance(500.0, &mut page);
+        assert_eq!(page.nodes[0].shadows.as_deref(), Some(&vec![ring(5.0, 0xFF00_0080)]));
+        // Taken away by a state: its own shadows (none) again.
+        a.restyle(600.0, 0, None);
+        a.advance(600.0, &mut page);
+        assert_eq!(page.nodes[0].shadows, None);
+    }
+
+    #[test]
+    fn an_outline_colour_transitions_as_blink_draws_it() {
+        use lilyframe_compiler::node::{BorderLine, Outline};
+        // A box outlined in red (its compiled record carries its outline to the page), focused: blue.
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.outline = Some(Box::new(Outline { width: 2.0, offset: 0.0, rgba: 0xFF00_00FF, auto: false, line: BorderLine::Solid, sides: None }));
+        let id = tree.add_node(node);
+        let record = lilyframe_compiler::record::record(&tree, id, &HashMap::from([(id, 0)]));
+        let mut page = Page::from_bundle(&crate::bundle::Bundle { nodes: vec![(-1, record)], ..Default::default() }).expect("the page");
+        let (red, blue) = (0xFF00_00FFu32, 0x0000_FFFFu32);
+        assert_eq!(page.nodes[0].outline.as_ref().map(|o| o.rgba), Some(red));
+        let spec = TransitionSpec { property: "outline-color".into(), duration: 1000.0, delay: 0.0, easing: Easing::linear() };
+        let mut t = Transitions::default();
+        let drawn = |page: &Page| page.nodes[0].outline.as_ref().map(|o| o.rgba);
+        // Drawn red at its start, half way (premultiplied, as Blink's CSSColorInterpolationType) at its middle, blue at
+        // its end.
+        assert_eq!(t.intercept_outline(0.0, 0, Some(std::slice::from_ref(&spec)), red, blue), Some(red));
+        t.advance(500.0, &mut page);
+        assert_eq!(drawn(&page), Some(mix(red, blue, 0.5)));
+        let mut events = Vec::new();
+        t.advance(1000.0, &mut page);
+        events.extend(t.events.take().into_iter().map(|e| (e.kind, e.name)));
+        assert_eq!(drawn(&page), Some(blue));
+        assert!(!t.active());
+        assert!(events.contains(&("transitionend", "outline-color".to_string())));
+        // Back to red a quarter of the way: shortened to the time it ran (§3.1).
+        t.intercept_outline(2000.0, 0, Some(std::slice::from_ref(&spec)), blue, red);
+        t.advance(2250.0, &mut page);
+        let now = drawn(&page).unwrap();
+        assert_eq!(t.intercept_outline(2250.0, 0, Some(std::slice::from_ref(&spec)), now, blue), Some(now));
+        t.advance(2500.0, &mut page);
+        assert_eq!(drawn(&page), Some(blue), "back where it started after 250 ms, not 1 s");
+        // `outline` and `opacity` (folded into it) name it too; what does not, does not.
+        for (property, moves) in [("outline", true), ("opacity", true), ("border-color", false)] {
+            let named = TransitionSpec { property: property.into(), ..spec.clone() };
+            let mut t = Transitions::default();
+            assert_eq!(t.intercept_outline(0.0, 0, Some(std::slice::from_ref(&named)), red, blue).is_some(), moves, "{property}");
+        }
+    }
+
+    #[test]
+    fn an_overshooting_easing_keeps_opacity_within_0_and_1() {
+        assert_eq!(interpolate(OPACITY, points(0.0), points(1.0), 1.2).length.value, 1.0);
+        assert_eq!(interpolate(OPACITY, points(1.0), points(0.0), 1.2).length.value, 0.0);
+        assert_eq!(interpolate(OPACITY, points(0.0), points(1.0), 0.25).length.value, 0.25);
+        // (Not a letter spacing, which may be negative.)
+        assert_eq!(interpolate(LETTER_SPACING, points(0.0), points(1.0), -0.5).length.value, -0.5);
+    }
+
+    #[test]
+    fn a_visibility_transitions_as_blink_draws_it() {
+        use lilyframe_compiler::node::{HIDDEN, VISIBLE};
+        // Blink's CSSVisibilityNonInterpolableValue::Visibility: its start at 0, its end at 1, visible between.
+        assert_eq!(visibility_at(VISIBLE, HIDDEN, 0.999), VISIBLE);
+        assert_eq!(visibility_at(HIDDEN, VISIBLE, 0.001), VISIBLE);
+        assert_eq!(visibility_at(HIDDEN, VISIBLE, 0.0), HIDDEN);
+        assert_eq!(visibility_at(VISIBLE, HIDDEN, 1.0), HIDDEN);
+        let spec = |duration: f64, delay: f64| TransitionSpec { property: "visibility".into(), duration, delay, easing: Easing::linear() };
+        // A menu hidden by a state (`transition: opacity 1s, visibility 1s`): its compiler holds it visible, drawn so
+        // until the transition's end, then as it computes.
+        let mut page = page(None);
+        page.nodes[0].visibility = [VISIBLE, HIDDEN];
+        let mut t = Transitions::default();
+        let one = spec(1000.0, 0.0);
+        t.intercept_visibility(0.0, 0, Some(std::slice::from_ref(&one)), [VISIBLE, HIDDEN]);
+        t.advance(500.0, &mut page);
+        assert!(t.visibility_wanted.is_empty());
+        t.advance(999.0, &mut page);
+        assert!(t.visibility_wanted.is_empty());
+        t.advance(1000.0, &mut page);
+        assert_eq!(std::mem::take(&mut t.visibility_wanted), vec![(0, None)]);
+        assert!(!t.active());
+        assert_eq!(
+            kinds(t.events.take()),
+            vec![("transitionrun", "visibility".into(), 0.0), ("transitionstart", "visibility".into(), 0.0), ("transitionend", "visibility".into(), 1.0)]
+        );
+        // Shown by a state: hidden at its start, visible from its first moment on (as it computes: given back).
+        page.nodes[0].visibility = [HIDDEN, VISIBLE];
+        t.intercept_visibility(2000.0, 0, Some(std::slice::from_ref(&one)), [HIDDEN, VISIBLE]);
+        t.advance(2000.0, &mut page);
+        assert!(t.visibility_wanted.is_empty());
+        t.advance(2016.0, &mut page);
+        assert_eq!(std::mem::take(&mut t.visibility_wanted), vec![(0, None)]);
+        // Given back, it goes on to its end (its events), asking nothing more.
+        page.nodes[0].visibility = [VISIBLE, VISIBLE];
+        t.intercept_visibility(2016.0, 0, Some(std::slice::from_ref(&one)), [VISIBLE, VISIBLE]);
+        t.advance(2500.0, &mut page);
+        assert!(t.active() && t.visibility_wanted.is_empty());
+        t.advance(3000.0, &mut page);
+        assert!(!t.active());
+        // `visibility 0s .3s` (a menu kept shown while it fades): visible through the delay, hidden at its end.
+        page.nodes[0].visibility = [VISIBLE, HIDDEN];
+        let delayed = spec(0.0, 300.0);
+        t.intercept_visibility(4000.0, 0, Some(std::slice::from_ref(&delayed)), [VISIBLE, HIDDEN]);
+        t.advance(4299.0, &mut page);
+        assert!(t.visibility_wanted.is_empty());
+        t.advance(4300.0, &mut page);
+        assert_eq!(std::mem::take(&mut t.visibility_wanted), vec![(0, None)]);
+        // Hidden while it computes visible again (a state undone): no transition, drawn as it computes.
+        page.nodes[0].visibility = [VISIBLE, HIDDEN];
+        t.intercept_visibility(5000.0, 0, Some(std::slice::from_ref(&one)), [VISIBLE, HIDDEN]);
+        t.intercept_visibility(5100.0, 0, Some(std::slice::from_ref(&one)), [VISIBLE, VISIBLE]);
+        assert!(!t.active());
+    }
+
+    #[test]
+    fn a_zero_duration_transition_waits_for_its_delay() {
+        let spec = TransitionSpec { property: "width".into(), duration: 0.0, delay: 300.0, easing: Easing::linear() };
+        let mut page = page(None);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(300.0);
+        let mut t = Transitions::default();
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        assert_eq!(shown.lengths[0], UiLength::Points(100.0));
+        write(&mut page.nodes[0].style, &shown);
+        t.advance(299.0, &mut page);
+        assert_eq!(width(&page), UiLength::Points(100.0));
+        t.advance(300.0, &mut page);
+        assert_eq!(width(&page), UiLength::Points(300.0));
+    }
+
+    #[test]
+    fn a_keyframe_animation_gives_visibility_as_blink_draws_it() {
+        use lilyframe_compiler::node::{HIDDEN, VISIBLE};
+        // Visible to hidden over a second with a colour, its end kept: a visible element's colours throughout, faded out
+        // only where it is drawn hidden; its visibility asked of its compilation as an animation's.
+        let mut fading = widening();
+        fading.fields = af::VISIBILITY | af::RGBA;
+        fading.lengths = None;
+        fading.fill = Fill::Forwards;
+        (fading.frames[0].rgba, fading.frames[1].rgba) = (0x0000_FFFF, 0xFF00_00FF);
+        fading.frames[1].visibility = HIDDEN;
+        let mut page = page(Some(NodeMotion { transitions: None, animations: Some(vec![fading.clone()]), animated_opacity: None }));
+        // (The record carried the keyframes' visibility to the page: ANIMATION_VISIBILITY.)
+        let read = page.nodes[0].motion.as_ref().and_then(|m| m.animations.as_ref()).expect("its animation");
+        assert_eq!(read[0].frames.iter().map(|k| k.visibility).collect::<Vec<_>>(), vec![VISIBLE, HIDDEN]);
+        let mut a = Animations::default();
+        a.start(0.0, &page);
+        a.advance(0.0, &mut page);
+        assert_eq!(std::mem::take(&mut a.visibility_wanted), vec![(0, Some(VISIBLE))]);
+        assert!(a.gives_visibility(0));
+        a.advance(999.0, &mut page);
+        assert!(a.visibility_wanted.is_empty(), "visible until its end");
+        assert_eq!(page.nodes[0].style.rgba() & 0xFF, 0xFF);
+        a.advance(1000.0, &mut page);
+        assert_eq!(std::mem::take(&mut a.visibility_wanted), vec![(0, Some(HIDDEN))]);
+        assert_eq!(page.nodes[0].style.rgba(), 0xFF00_0000, "its end's colour, faded out");
+        // Its compilation draws it hidden: nothing more asked while its end is kept.
+        page.nodes[0].visibility = [HIDDEN, VISIBLE];
+        a.rewrite();
+        a.advance(1100.0, &mut page);
+        assert!(a.visibility_wanted.is_empty());
+        // Taken away by a state: given back.
+        a.restyle(1200.0, 0, None);
+        a.advance(1200.0, &mut page);
+        assert_eq!(std::mem::take(&mut a.visibility_wanted), vec![(0, None)]);
+        assert!(!a.gives_visibility(0));
+    }
+
+    #[test]
     fn auto_to_pixels_does_not_transition() {
         let spec = TransitionSpec { property: "all".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() };
         let mut current = Values::default();
@@ -1241,7 +2468,7 @@ mod tests {
         let mut target = current;
         target.lengths[0] = UiLength::Points(300.0);
         let mut t = Transitions::default();
-        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target);
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
         assert_eq!(shown.lengths[0], UiLength::Points(300.0));
         assert!(!t.active() && !t.events.any());
     }
@@ -1277,5 +2504,211 @@ mod tests {
         a.restyle(5000.0, 0, Some(&[Animation { paused: false, ..paused }]));
         a.advance(5250.0, &mut page);
         assert_eq!(width(&page), UiLength::Points(250.0));
+    }
+
+    #[test]
+    fn a_css_animation_and_a_transition_paused_and_seeked_by_script() {
+        let clock = |start: Option<f64>, hold: Option<f64>, rate: f64| ScriptClock { start, hold, rate };
+        // A CSS animation, as `document.getAnimations()` gives it: paused by a script (its play-state no longer moves
+        // it), sought and played at another rate, cancelled (its own width back, not started again while listed).
+        let mut page = page(Some(NodeMotion { transitions: None, animations: Some(vec![widening()]), animated_opacity: None }));
+        let mut a = Animations::default();
+        a.start(0.0, &page);
+        a.advance(0.0, &mut page);
+        let listed = a.list(&page);
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].uid.as_str(), listed[0].name.as_str(), listed[0].index), ("a1", "w", 0));
+        assert_eq!((listed[0].start, listed[0].hold, listed[0].scripted), (Some(0.0), None, false));
+        assert!(a.control_css(1, clock(None, Some(250.0), 1.0), 300.0));
+        a.advance(800.0, &mut page);
+        assert_eq!(px(&page), 150.0, "held at 250 ms");
+        assert!(!a.active());
+        a.restyle(900.0, 0, Some(&[widening()]));
+        a.advance(1000.0, &mut page);
+        assert_eq!(px(&page), 150.0, "its play-state (running) does not move it once a script holds it");
+        assert_eq!((a.list(&page)[0].start, a.list(&page)[0].hold, a.list(&page)[0].scripted), (None, Some(250.0), true));
+        // At 750 ms on the clock's 1000, twice its rate.
+        assert!(a.control_css(1, clock(Some(625.0), None, 2.0), 1000.0));
+        a.advance(1050.0, &mut page);
+        assert_eq!(px(&page), 270.0);
+        assert!(a.cancel_css(1, 1050.0));
+        a.advance(1100.0, &mut page);
+        assert_eq!(px(&page), 100.0, "cancelled: the box's own width");
+        assert!(a.list(&page).is_empty());
+        a.restyle(1200.0, 0, Some(&[widening()]));
+        a.advance(1300.0, &mut page);
+        assert_eq!(px(&page), 100.0, "cancelled while its element lists it: not started again");
+        assert_eq!(kinds(a.events.take()), vec![("animationstart", "w".into(), 0.0), ("animationcancel", "w".into(), 0.85)]);
+
+        // A transition, as a `CSSTransition`: paused, sought, cancelled (its end value, what the box computes; no
+        // transitionend).
+        let spec = TransitionSpec { property: "width".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() };
+        let mut page = super::tests::page(None);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(300.0);
+        let mut t = Transitions::default();
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        write(&mut page.nodes[0].style, &shown);
+        let listed = t.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].uid.as_str(), listed[0].name.as_str(), listed[0].fill, listed[0].start), ("t1", "width", "backwards", Some(0.0)));
+        assert!(t.control(1, clock(None, Some(100.0), 1.0), 50.0));
+        t.advance(300.0, &mut page);
+        assert_eq!(px(&page), 150.0, "held at 100 ms");
+        assert!(!t.active());
+        assert!(t.control(1, clock(Some(700.0), None, 1.0), 1000.0));
+        t.advance(1000.0, &mut page);
+        assert_eq!(px(&page), 250.0, "at 300 ms");
+        assert!(t.cancel(1, 1000.0));
+        t.advance(1016.0, &mut page);
+        assert_eq!(px(&page), 300.0);
+        assert!(t.list().is_empty() && !t.active());
+        assert_eq!(
+            kinds(t.events.take()),
+            vec![("transitionrun", "width".into(), 0.0), ("transitionstart", "width".into(), 0.0), ("transitioncancel", "width".into(), 0.3)]
+        );
+    }
+
+    /// A frame as the view runs it: the animations, then the transitions (what the animations drive masked), and the
+    /// animations written again over a transition that ended under them.
+    fn frame(now: f64, a: &mut Animations, t: &mut Transitions, page: &mut Page) {
+        a.advance(now, page);
+        t.masked.clone_from(&a.driven);
+        t.advance(now, page);
+        if std::mem::take(&mut t.ended_under_animation) {
+            a.rewrite();
+            a.advance(now, page);
+        }
+    }
+
+    fn px(page: &Page) -> f64 {
+        width(page).value
+    }
+
+    /// A script's effect on the box's width, from `from` to `to` px over `duration` ms (the effect `Element.animate`
+    /// compiles to, `CompiledPage::script_effect`).
+    fn script_widening(from: f64, to: f64, duration: f64, fill: Fill) -> ScriptEffect {
+        let mut a = Animation { name: String::new(), duration, fill, ..widening() };
+        a.frames[0].lengths.as_mut().unwrap()[0] = UiLength::Points(from);
+        a.frames[1].lengths.as_mut().unwrap()[0] = UiLength::Points(to);
+        ScriptEffect { parts: vec![a], ..ScriptEffect::default() }
+    }
+
+    fn playing_from(start: f64, rate: f64) -> ScriptClock {
+        ScriptClock { start: Some(start), hold: None, rate }
+    }
+
+    fn set(a: &mut Animations, uid: &str, effect: ScriptEffect, clock: ScriptClock) {
+        a.set_script(uid, 1, Some(0), Vec::new(), ScriptTiming::default(), Some(effect), clock);
+    }
+
+    #[test]
+    fn an_animation_hides_a_running_transition_of_its_property_and_a_script_one_goes_over_a_css_one() {
+        // A width transition from 100 to 2100 px over 2 s (1 px a ms), a CSS animation of it (100 to 300 over 3 s), and a
+        // script's (1000 to 2000 over 1 s): three writers of one field.
+        let spec = TransitionSpec { property: "width".into(), duration: 2000.0, delay: 0.0, easing: Easing::linear() };
+        let mut page = page(None);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(2100.0);
+        let mut t = Transitions::default();
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        write(&mut page.nodes[0].style, &shown);
+        let mut a = Animations::default();
+        a.restyle(0.0, 0, Some(&[Animation { duration: 3000.0, ..widening() }]));
+        set(&mut a, "s1", script_widening(1000.0, 2000.0, 1000.0, Fill::None), playing_from(0.0, 1.0));
+        frame(250.0, &mut a, &mut t, &mut page);
+        assert_eq!(px(&page), 1250.0, "the script's animation over the CSS one, over the transition");
+        a.cancel_script("s1");
+        frame(600.0, &mut a, &mut t, &mut page);
+        assert!((px(&page) - 140.0).abs() < 1e-9, "the CSS animation's: {}", px(&page));
+        // The transition runs on under it: its events at its own time, its end the box's own width under the animation.
+        frame(2000.0, &mut a, &mut t, &mut page);
+        assert!((px(&page) - (100.0 + 200.0 * 2.0 / 3.0)).abs() < 1e-9, "{}", px(&page));
+        let ended: Vec<_> = t.events.take().into_iter().map(|e| e.kind).collect();
+        assert_eq!(ended, vec!["transitionrun", "transitionstart", "transitionend"]);
+        a.restyle(2500.0, 0, None);
+        frame(2500.0, &mut a, &mut t, &mut page);
+        assert_eq!(px(&page), 2100.0, "the animation taken away: the width the transition ended at");
+    }
+
+    #[test]
+    fn no_transition_starts_on_a_property_an_animation_drives() {
+        let spec = TransitionSpec { property: "width".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() };
+        let mut page = page(None);
+        let mut a = Animations::default();
+        let mut t = Transitions::default();
+        a.restyle(0.0, 0, Some(&[widening()]));
+        frame(100.0, &mut a, &mut t, &mut page);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(600.0);
+        let shown = t.intercept(100.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        assert!(!t.moves(0), "no transition of a width an animation gives");
+        assert_eq!(shown.lengths[0], UiLength::Points(600.0), "the new width at once, under the animation");
+        // Once no animation gives it, a change of it transitions again.
+        a.restyle(200.0, 0, None);
+        frame(200.0, &mut a, &mut t, &mut page);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(900.0);
+        t.intercept(200.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        assert!(t.moves(0));
+    }
+
+    #[test]
+    fn a_held_script_animation_stays_still_and_a_negative_rate_runs_back() {
+        let mut page = page(None);
+        let mut a = Animations::default();
+        set(&mut a, "s1", script_widening(100.0, 300.0, 1000.0, Fill::None), playing_from(0.0, 1.0));
+        a.advance(500.0, &mut page);
+        assert_eq!(px(&page), 200.0);
+        // Paused at 250 ms: still, and nothing to draw again once written.
+        a.script_clock("s1", ScriptClock { start: None, hold: Some(250.0), rate: 1.0 });
+        a.advance(600.0, &mut page);
+        assert_eq!(px(&page), 150.0);
+        assert!(!a.active());
+        a.advance(900.0, &mut page);
+        assert_eq!(px(&page), 150.0);
+        // Reversed from 1000 ms at 1000 (its start time then 2000: its current time is (now - 2000) x -1).
+        a.script_clock("s1", playing_from(2000.0, -1.0));
+        assert!(a.active());
+        a.advance(1250.0, &mut page);
+        assert_eq!(px(&page), 250.0);
+        a.advance(1750.0, &mut page);
+        assert_eq!(px(&page), 150.0);
+        // Back at its start, played backwards: in its before phase, no fill: the box's own width.
+        a.advance(2000.0, &mut page);
+        assert_eq!(px(&page), 100.0);
+        // Twice as fast.
+        a.script_clock("s1", playing_from(2000.0, 2.0));
+        a.advance(2100.0, &mut page);
+        assert_eq!(px(&page), 140.0);
+    }
+
+    #[test]
+    fn a_cancelled_filling_script_animation_gives_the_own_value_back() {
+        let mut page = page(None);
+        let mut a = Animations::default();
+        set(&mut a, "s1", script_widening(100.0, 300.0, 1000.0, Fill::Forwards), playing_from(0.0, 1.0));
+        a.advance(500.0, &mut page);
+        a.advance(1200.0, &mut page);
+        assert_eq!(px(&page), 300.0, "filling forwards");
+        // Finished: its scripts hold it at its end.
+        a.script_clock("s1", ScriptClock { start: Some(0.0), hold: Some(1000.0), rate: 1.0 });
+        a.advance(1300.0, &mut page);
+        assert_eq!(px(&page), 300.0);
+        a.cancel_script("s1");
+        assert!(a.active());
+        a.advance(1400.0, &mut page);
+        assert_eq!(px(&page), 100.0, "the box's own width again");
+        // Set again, then replaced by keyframes of another width: the first's values go before the second's are written.
+        set(&mut a, "s2", script_widening(500.0, 500.0, 1000.0, Fill::Forwards), playing_from(1400.0, 1.0));
+        a.advance(1500.0, &mut page);
+        assert_eq!(px(&page), 500.0);
+        set(&mut a, "s2", ScriptEffect::default(), playing_from(1400.0, 1.0));
+        a.advance(1600.0, &mut page);
+        assert_eq!(px(&page), 100.0, "its new keyframes give no width");
     }
 }

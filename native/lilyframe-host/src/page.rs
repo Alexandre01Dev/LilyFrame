@@ -308,6 +308,13 @@ pub struct Node {
     pub form: Option<Box<FormLink>>,
     /// Its transitions and animations, the opacity an animation moves (bundle format 10).
     pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
+    /// Its transformation's functions (TRANSFORM_SOURCE), when it draws one: what a transition of it interpolates.
+    pub transform_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
+    /// Its visibility as drawn, then as computed (VISIBILITY; `lilyframe_compiler::node::VISIBLE`, `HIDDEN`,
+    /// `COLLAPSE`), both visible when the record gives none: an element's differ while a transition of its visibility
+    /// runs (the compiler holds what was drawn; the host runs the transition, `Page::animate_visibility`). Its colours are
+    /// those drawn already (faded out when not visible).
+    pub visibility: [u8; 2],
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
     /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
     pub group_opacity: Option<f64>,
@@ -418,6 +425,19 @@ pub mod prop {
     pub const LABEL_FOR: u16 = 33;
     pub const TRANSITIONS: u16 = 34;
     pub const ANIMATIONS: u16 = 35;
+    /// After ANIMATIONS: each keyframe's transformation as its functions (`TransformSource::encode`), for the
+    /// animation to interpolate them as Blink does (format 14 too).
+    pub const ANIMATION_TRANSFORMS: u16 = 54;
+    /// An element's transformation as its functions (`TransformSource::encode`): an i32 count, then the doubles.
+    pub const TRANSFORM_SOURCE: u16 = 55;
+    /// A box's or a text leaf's visibility when not visible, as drawn then as computed: two bytes (format 14 too).
+    pub const VISIBILITY: u16 = 56;
+    /// After ANIMATIONS, when one names visibility: each keyframe's visibility, an i32 count of animations, then for
+    /// each an i32 count of keyframes and a byte each (format 14 too).
+    pub const ANIMATION_VISIBILITY: u16 = 57;
+    /// After ANIMATIONS, when one names box-shadow: each keyframe's shadows, an i32 count of animations, then for each
+    /// an i32 count of keyframes and for each an i32 count of shadows (-1: none known) laid out as BOX_SHADOW's.
+    pub const ANIMATION_SHADOWS: u16 = 58;
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix: twelve floats (format 13 too; an older reader skips it).
     pub const FILTER: u16 = 37;
@@ -476,6 +496,13 @@ fn filter_steps(r: &mut Reader) -> Option<lilyframe_compiler::filter::NodeFilter
 }
 
 /// A timing function as the bundle writes it: 0 linear (its points), 1 cubic-bezier, 2 steps.
+/// A shadow as BOX_SHADOW and ANIMATION_SHADOWS lay it out.
+fn shadow(r: &mut Reader) -> Option<lilyframe_compiler::node::Shadow> {
+    let (x, y, blur, spread) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?);
+    let (rgba, inset) = (r.u32()?, r.u8()? != 0);
+    Some(lilyframe_compiler::node::Shadow { x, y, blur, spread, rgba: Some(rgba), inset })
+}
+
 fn easing(r: &mut Reader) -> Option<lilyframe_compiler::motion::Easing> {
     use lilyframe_compiler::motion::{Easing, StepPosition};
     Some(match r.u8()? {
@@ -798,6 +825,137 @@ impl Node {
                 let motion = self.motion.get_or_insert_with(Default::default);
                 (motion.animations, motion.animated_opacity) = (Some(animations), animated_opacity);
             }
+            prop::VISIBILITY => {
+                let (drawn, computed) = (r.u8()?, r.u8()?);
+                if drawn > 2 || computed > 2 {
+                    return None;
+                }
+                self.visibility = [drawn, computed];
+            }
+            prop::TRANSFORM_SOURCE => {
+                let n = r.i32()?;
+                if !(1..=4096).contains(&n) {
+                    return None;
+                }
+                let mut numbers = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    numbers.push(r.f64()?);
+                }
+                let source = lilyframe_compiler::compiler::transform::TransformSource::decode(&numbers)?;
+                self.transform_source = Some(Box::new(source));
+            }
+            prop::ANIMATION_TRANSFORMS => {
+                // Read whole first (a record that does not is refused); given to the keyframes of the animations read
+                // before it when they are as many.
+                use lilyframe_compiler::compiler::transform::TransformSource;
+                let count = r.i32()?;
+                if !(0..=64).contains(&count) {
+                    return None;
+                }
+                let mut all: Vec<Vec<Option<Box<TransformSource>>>> = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let frames = r.i32()?;
+                    if !(0..=1024).contains(&frames) {
+                        return None;
+                    }
+                    let mut sources = Vec::with_capacity(frames as usize);
+                    for _ in 0..frames {
+                        let n = r.i32()?;
+                        if !(0..=4096).contains(&n) {
+                            return None;
+                        }
+                        let mut numbers = Vec::with_capacity(n as usize);
+                        for _ in 0..n {
+                            numbers.push(r.f64()?);
+                        }
+                        sources.push(if n == 0 { None } else { Some(Box::new(TransformSource::decode(&numbers)?)) });
+                    }
+                    all.push(sources);
+                }
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                    && animations.iter().zip(&all).all(|(a, s)| a.frames.len() == s.len())
+                {
+                    for (a, sources) in animations.iter_mut().zip(all) {
+                        for (k, source) in a.frames.iter_mut().zip(sources) {
+                            k.transform_source = source;
+                        }
+                    }
+                }
+            }
+            prop::ANIMATION_SHADOWS => {
+                // Read whole first (a record that does not is refused); given to the keyframes of the animations read
+                // before it when they are as many.
+                type Shadows = Option<Vec<lilyframe_compiler::node::Shadow>>;
+                let count = r.i32()?;
+                if !(0..=64).contains(&count) {
+                    return None;
+                }
+                let mut all: Vec<Vec<Shadows>> = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let frames = r.i32()?;
+                    if !(0..=1024).contains(&frames) {
+                        return None;
+                    }
+                    let mut lists = Vec::with_capacity(frames as usize);
+                    for _ in 0..frames {
+                        let n = r.i32()?;
+                        if !(-1..=255).contains(&n) {
+                            return None;
+                        }
+                        let mut list = (n >= 0).then(|| Vec::with_capacity(n as usize));
+                        for _ in 0..n.max(0) {
+                            list.as_mut()?.push(shadow(&mut r)?);
+                        }
+                        lists.push(list);
+                    }
+                    all.push(lists);
+                }
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                    && animations.iter().zip(&all).all(|(a, l)| a.frames.len() == l.len())
+                {
+                    for (a, lists) in animations.iter_mut().zip(all) {
+                        for (k, list) in a.frames.iter_mut().zip(lists) {
+                            k.shadows = list;
+                        }
+                    }
+                }
+            }
+            prop::ANIMATION_VISIBILITY => {
+                // Read whole first (a record that does not is refused); given to the keyframes of the animations read
+                // before it when they are as many.
+                let count = r.i32()?;
+                if !(0..=64).contains(&count) {
+                    return None;
+                }
+                let mut all: Vec<Vec<u8>> = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let frames = r.i32()?;
+                    if !(0..=1024).contains(&frames) {
+                        return None;
+                    }
+                    let mut codes = Vec::with_capacity(frames as usize);
+                    for _ in 0..frames {
+                        let code = r.u8()?;
+                        if code > lilyframe_compiler::node::COLLAPSE {
+                            return None;
+                        }
+                        codes.push(code);
+                    }
+                    all.push(codes);
+                }
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                    && animations.iter().zip(&all).all(|(a, c)| a.frames.len() == c.len())
+                {
+                    for (a, codes) in animations.iter_mut().zip(all) {
+                        for (k, code) in a.frames.iter_mut().zip(codes) {
+                            k.visibility = code;
+                        }
+                    }
+                }
+            }
             prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
             prop::FILTER => {
                 // Its colour matrix, unless its steps were read (FILTER_STEPS comes after it and wins).
@@ -916,9 +1074,7 @@ impl Node {
                 let count = r.u8()?;
                 let mut shadows = Vec::with_capacity(count as usize);
                 for _ in 0..count {
-                    let (x, y, blur, spread) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?);
-                    let (rgba, inset) = (r.u32()?, r.u8()? != 0);
-                    shadows.push(lilyframe_compiler::node::Shadow { x, y, blur, spread, rgba: Some(rgba), inset });
+                    shadows.push(shadow(&mut r)?);
                 }
                 self.shadows = (!shadows.is_empty()).then(|| Box::new(shadows));
             }
@@ -999,12 +1155,39 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
             if format >= 12 && r.u8()? != 0 {
                 font = Some(KeyframeFont { size: r.f64()?, line_height: r.f64()?, letter_spacing: r.f64()? });
             }
-            frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing, lengths: values, font });
+            frames.push(Keyframe {
+                offset,
+                rgba,
+                border_rgba,
+                text_rgba,
+                transform,
+                opacity,
+                easing,
+                lengths: values,
+                font,
+                transform_source: None,
+                visibility: lilyframe_compiler::node::VISIBLE,
+                shadows: None,
+            });
         }
         if frames.is_empty() {
             continue;
         }
-        animations.push(Animation { name, frames, duration, delay, iterations, direction, fill, paused, fields, lengths: kinds });
+        animations.push(Animation {
+            name,
+            frames,
+            duration,
+            delay,
+            iterations,
+            direction,
+            fill,
+            paused,
+            fields,
+            lengths: kinds,
+            iteration_start: 0.0,
+            end_delay: 0.0,
+            easing: lilyframe_compiler::motion::Easing::linear(),
+        });
     }
     r.at_end().then_some((animations, animated_opacity))
 }
@@ -1065,7 +1248,11 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
-            prop::TRANSITIONS | prop::ANIMATIONS => self.motion = from.motion.clone(),
+            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS => {
+                self.motion = from.motion.clone()
+            }
+            prop::TRANSFORM_SOURCE => self.transform_source = from.transform_source.clone(),
+            prop::VISIBILITY => self.visibility = from.visibility,
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
@@ -1130,6 +1317,8 @@ impl Node {
         check(prop::IFRAME, self.iframe == other.iframe);
         check(prop::RADIO, self.form == other.form);
         check(prop::TRANSITIONS, self.motion == other.motion);
+        check(prop::TRANSFORM_SOURCE, self.transform_source == other.transform_source);
+        check(prop::VISIBILITY, self.visibility == other.visibility);
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);
         check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
@@ -1299,7 +1488,7 @@ pub struct Page {
 }
 
 /// What a change of states did to one node.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Changed {
     pub node: usize,
     pub fields: u32,
@@ -1314,6 +1503,15 @@ pub struct Changed {
     pub outline: bool,
     /// Its colours, transformation and lengths before the change: what a transition starts from.
     pub before: crate::motion::Values,
+    /// Its transformation's functions before the change (None: none, or not known): what a transition of it starts
+    /// from.
+    pub before_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
+    /// Its visibility before the change, as drawn and as computed (`Node::visibility`).
+    pub before_visibility: [u8; 2],
+    /// Its box-shadow before the change (as drawn: a transition's of that moment): what a transition of it starts from.
+    pub before_shadows: Option<Box<Vec<lilyframe_compiler::node::Shadow>>>,
+    /// Its outline's colour before the change (as drawn; None: no outline): what a transition of it starts from.
+    pub before_outline: Option<u32>,
     /// Its animations changed (a state gave it some, took them away or changed them): started or stopped.
     pub animations: bool,
     /// Its group opacity changed (a state fading it): what it was (None: none).
@@ -1437,6 +1635,36 @@ impl Page {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
         let restyled = live.set_dark(dark);
         self.take_restyled(restyled)
+    }
+
+    /// A page compiled in the process: an element's visibility (`node`, its node) drawn as `drawn`, or as it computes it
+    /// (None), where a transition of it or an animation has it at this moment (`CompiledPage::animate_visibility`); what
+    /// that restyled. A bundle's page has no compilation: its visibility changes at once.
+    pub fn animate_visibility(&mut self, node: usize, drawn: Option<u8>, animation: bool) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.animate_visibility(node, drawn, animation);
+        self.take_restyled(restyled)
+    }
+
+    /// A page compiled in the process: the declarations a script animation gives an element (`node`, its node) for the
+    /// properties the runner does not interpolate, at this moment (`CompiledPage::animate_declarations`); what that
+    /// restyled. A bundle's page has no compilation: nothing.
+    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.animate_declarations(node, declarations);
+        self.take_restyled(restyled)
+    }
+
+    /// A page compiled in the process: a script's keyframes (`Element.animate`) compiled for an element (`node`, its
+    /// node) as its `@keyframes` would be (`CompiledPage::script_effect`). A bundle's page has no compilation: Err.
+    pub fn script_effect(
+        &mut self,
+        node: usize,
+        keyframes: &[lilyframe_compiler::motion::ScriptKeyframe],
+        timing: &lilyframe_compiler::motion::ScriptTiming,
+    ) -> Result<lilyframe_compiler::motion::ScriptEffect, String> {
+        let Some(live) = self.live.as_mut() else { return Err("the page is not compiled in the process".into()) };
+        live.script_effect(node, keyframes, timing)
     }
 
     /// A live restyle's records assigned, or its new tree kept for the view (`take_tree_change`).
@@ -1750,6 +1978,10 @@ impl Page {
             }
             let mut before = crate::motion::Values::of(&current.style, current.text_style.rgba);
             before.font = crate::motion::font_of(&current.text_style);
+            let before_source = current.transform_source.clone();
+            let before_visibility = current.visibility;
+            let before_shadows = current.shadows.clone();
+            let before_outline = current.outline.as_ref().map(|o| o.rgba);
             let animations = !lilyframe_compiler::motion::same_animations(
                 current.motion.as_ref().and_then(|m| m.animations.as_deref()),
                 value.motion.as_ref().and_then(|m| m.animations.as_deref()),
@@ -1802,7 +2034,23 @@ impl Page {
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
             let outline = differing.contains(&prop::OUTLINE);
-            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, animations, opacity, filter_layer })
+            Some(Changed {
+                node: n,
+                fields,
+                semantics,
+                host,
+                text,
+                recoloured,
+                outline,
+                before,
+                before_source,
+                before_visibility,
+                before_shadows,
+                before_outline,
+                animations,
+                opacity,
+                filter_layer,
+            })
         }
     }
 
@@ -1917,6 +2165,9 @@ mod animation_record_tests {
             easing: Easing::linear(),
             lengths: Some(lengths),
             font: Some(lilyframe_compiler::motion::KeyframeFont { size: 16.0, line_height: 1.25, letter_spacing: 0.5 }),
+            transform_source: None,
+            visibility: lilyframe_compiler::node::VISIBLE,
+            shadows: None,
         }
     }
 
@@ -1932,6 +2183,9 @@ mod animation_record_tests {
             paused: true,
             fields: lilyframe_compiler::motion::field::LENGTH,
             lengths: Some(vec![length::WIDTH]),
+            iteration_start: 0.0,
+            end_delay: 0.0,
+            easing: lilyframe_compiler::motion::Easing::linear(),
         }
     }
 
@@ -1950,6 +2204,57 @@ mod animation_record_tests {
         let read = Node::from_record(&record(animation())).expect("the record reads");
         let animations = read.motion.and_then(|m| m.animations).expect("its animations");
         assert_eq!(animations, vec![animation()]);
+    }
+
+    #[test]
+    fn keyframe_transform_functions_read_as_written() {
+        // A spinner's keyframes (none, rotate(360deg)): the host interpolates their functions, not their matrices
+        // (two identities), so it needs them back from the record.
+        use lilyframe_compiler::compiler::transform::{compiled_length, TransformSource};
+        let source = |value: Option<&str>| TransformSource::of(value, None, None, None, None, &compiled_length).map(Box::new);
+        let spin = Animation {
+            frames: vec![
+                Keyframe { transform_source: source(None), ..keyframe(0.0, 100.0) },
+                Keyframe { transform: UiTransform::IDENTITY, transform_source: source(Some("rotate(360deg)")), ..keyframe(1.0, 300.0) },
+            ],
+            fields: lilyframe_compiler::motion::field::LENGTH | lilyframe_compiler::motion::field::TRANSFORM,
+            ..animation()
+        };
+        let read = Node::from_record(&record(spin.clone())).expect("the record reads");
+        let animations = read.motion.and_then(|m| m.animations).expect("its animations");
+        assert_eq!(animations, vec![spin.clone()]);
+        // A quarter of the way, a quarter turn (about the centre).
+        let quarter = animations[0].at(0.25).transform;
+        assert!(quarter.a.abs() < 1e-9 && (quarter.b - 1.0).abs() < 1e-9, "{quarter:?}");
+        // An unknown function refuses the node, as any malformed property does: the first keyframe's first number (its
+        // translate's kind, after the animations', the frames' and its numbers' counts) made 42.
+        let mut bytes = record(spin);
+        let at = {
+            let props = super::props(&bytes).expect("its properties");
+            let (_, body) = props.iter().find(|(tag, _)| *tag == super::prop::ANIMATION_TRANSFORMS).copied().expect("ANIMATION_TRANSFORMS");
+            body.as_ptr() as usize - bytes.as_ptr() as usize + 12
+        };
+        bytes[at..at + 8].copy_from_slice(&42f64.to_le_bytes());
+        assert!(Node::from_record(&bytes).is_none());
+    }
+
+    #[test]
+    fn a_transformation_s_functions_read_as_written() {
+        use lilyframe_compiler::compiler::transform::{compiled_length, TransformSource};
+        let source = TransformSource::of(Some("translate(10px) rotate(180deg)"), None, None, None, Some("left 20%"), &compiled_length).unwrap();
+        let mut style = UiStyle::initial();
+        style.transform = source.matrix().unwrap().to_ui();
+        let mut node = CompiledNode::new(style);
+        node.transform_source = Some(Box::new(source.clone()));
+        let mut tree = Tree::default();
+        let id = tree.add_node(node);
+        let bytes = lilyframe_compiler::record::record(&tree, id, &std::collections::HashMap::from([(id, 0)]));
+        let read = Node::from_record(&bytes).expect("the record reads");
+        assert_eq!(read.transform_source.as_deref(), Some(&source));
+        // A node whose functions alone changed (rotate(0) to rotate(360deg)) differs: a transition can start.
+        let mut other = read.clone();
+        other.transform_source = Some(Box::new(TransformSource::of(Some("translate(10px) rotate(540deg)"), None, None, None, Some("left 20%"), &compiled_length).unwrap()));
+        assert_eq!(read.differing(&other), vec![super::prop::TRANSFORM_SOURCE]);
     }
 
     #[test]

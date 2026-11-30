@@ -88,6 +88,13 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   approved, and `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins),
   `--net *` (every origin but the local network), `--net off` (none, whatever the manifest says). `fetch`,
   `XMLHttpRequest` and `WebSocket` then go over the system's HTTP stack, in the bridge (no code in FrogLight).
+- **User agent**: `--user-agent <value>` is the user's own user agent for every page of the run, as Chromium's
+  `--user-agent` switch (content_switches.cc, `kUserAgent`): `navigator.userAgent`, `navigator.appVersion` (past the
+  first `/`, as Blink's) and the `user-agent` header of the page's requests (`fetch`, `XMLHttpRequest`), unless the
+  page sets one. It sets `LILYFRAME_USER_AGENT`, which the JS bridge reads as each page starts, so the variable does
+  the same for any LilyFrame host (the C# host, unbound-electron, where a webContents' own user agent comes first).
+  Trimmed; blank or not given, the bridge says its own (`Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko)
+  LilyFrame/1.0 Safari/537.36`). It is the user's setting: FrogLight and LilyFrame never supply a value for it.
 - **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
   default).
@@ -735,6 +742,14 @@ host's `LilyFrameView.Iframes` (35aa94b7) shows it: `lilyframe_host::frames`, sh
 - **Recompiled pages**: a page compiled again (its scripts, or a resize) keeps the iframes still showing the same page
   (the same element, the C# `LilyIframe.SamePage`) with their page, scripts and scroll; the others are loaded anew.
   An iframe's page that a resize must compile again is compiled again for its new box.
+- **Origins**: an iframe whose page is of another origin than the page around it (a `sandbox` without
+  `allow-same-origin`, whose origin is opaque) and its page reach each other only as HTML's cross-origin `WindowProxy`
+  and `Location`, both ways: `parent.document`, `contentWindow.document` and the like throw a `SecurityError`, and
+  `contentDocument` is null. Their messages carry the sender's origin and its window as `source`, and messages waiting
+  for an iframe follow it when the page's nodes move. The host tells the iframe's world (`crossOrigin` in the load);
+  the bridge keeps the rules (`086-frames.js`, `09-host.js`). There is no site isolation: the iframe's world runs in
+  its page's process, as every iframe here does. `tests/frame_ports.rs` checks it without any Electron layer.
+  ([Electron compatibility](electron-compat.md#windows): what unbound-electron adds for a page from the web.)
 
 Checked against LilyFrameDesktop (lf-lily-desktop-host a8137a7c, same Engine.dll, hidden captures): the `iframe` site
 (7 iframes: a site file, a srcdoc, one that scrolls, one with a script, `scrolling="no"`, one nested, one hidden, one in
@@ -1035,7 +1050,8 @@ The difference left is the text's rasterization.
   in `FROG_JSBRIDGE` and the engine in `FROG_ENGINE`, and say so and pass without them): `page_zoom.rs` (the zoom keys
   with a field focused, the pinch's wheel kept or taken, `--pinch-zoom off`), `dialogs.rs` (a dialog on the user's
   gesture only, one a gesture, the chosen file the page's, a cancelled one, a folder chosen kept for the app's next
-  start and no other app's).
+  start and no other app's), `user_agent.rs` (`--user-agent` is the page's `navigator.userAgent` and `appVersion`,
+  trimmed; blank or absent, the bridge's own).
 
 ## Not yet (FrogLight debt)
 

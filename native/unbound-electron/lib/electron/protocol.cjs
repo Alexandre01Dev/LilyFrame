@@ -39,9 +39,6 @@ const lazy = {
   get app() {
     return require('./app.cjs').app;
   },
-  get net() {
-    return require('./system.cjs').net;
-  },
 };
 
 const privileged = new Map(); // scheme → privileges
@@ -535,8 +532,9 @@ class Session extends EventEmitter {
   getSharedDictionaryUsageInfo() {
     return Promise.resolve([]);
   }
+  /** Electron's session.fetch: a fetch through this session (system.cjs's fetchWithSession, net-fetch.ts's). */
   fetch(input, init) {
-    return lazy.net.fetch(input, init);
+    return require('./system.cjs').fetchWithSession(input, init, this);
   }
   loadExtension() {
     return Promise.reject(new Error('unbound-electron: no extensions'));
@@ -570,6 +568,19 @@ const MAX_NETWORK_REDIRECTS = 20;
 const WEB = new Set(['http', 'https']);
 
 /**
+ * The mode and destination Blink fetches a file a page names with, by its webRequest type (the type of its address's
+ * extension, windows.cjs's resourceTypeOf): a classic script, a style sheet and an image no-cors (the HTML spec's
+ * fetches without a crossorigin attribute), a font cors (CSS Fonts: css_font_face_src_value.cc asks it anonymous).
+ * Another type does not say what the file is for, and is sent no Fetch Metadata.
+ */
+const SUBRESOURCE = {
+  script: { mode: 'no-cors', destination: 'script' },
+  stylesheet: { mode: 'no-cors', destination: 'style' },
+  image: { mode: 'no-cors', destination: 'image' },
+  font: { mode: 'cors', destination: 'font' },
+};
+
+/**
  * The answer to a request of `url` ({ method, headers, body, context, … }) as respond() of a protocol gives it
  * ({ file } or { status, statusText, headers, bytes }, with the address answered, `url`, and `redirected`), { blocked }
  * when a webRequest listener cancelled it, { failed: { errno, code } } when the network failed it (Chromium's code),
@@ -577,7 +588,8 @@ const WEB = new Set(['http', 'https']);
  * first); http and https by the requester's session's handler (`protocol.handle('https')`) when it has one, else by the
  * network (lib/electron/network.cjs), its cookies the session's.
  *
- * `context` is the requester: { webContents, resourceType, initiator (the page's address), fromPage (a page's own
+ * `context` is the requester: { webContents, frame (an iframe's WebFrameMain: `details.frame`; its page's main frame
+ * without one), resourceType, initiator (the page's address), fromPage (a page's own
  * fetch: the headers it may not set left out), onRedirect(url, status) (false cancels) }; the webContents's session's
  * webRequest listeners see the request first, as Electron's do. A page's fetch also gives `credentials` ('omit',
  * 'same-origin', 'include') and `mode` ('cors', 'no-cors', 'same-origin', 'navigate'): another origin's answer is
@@ -597,7 +609,9 @@ async function respond(url, init = {}, redirects = 0) {
             ? `file ${answer.file}`
             : answer.redirected && answer.url && answer.url !== url
               ? `redirected to ${answer.url}`
-              : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes`;
+              : answer.stream
+                ? `${answer.status} streamed`
+                : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes`;
     process.stderr.write(`unbound-electron: ${String(init.method || 'GET').toUpperCase()} ${url} (${(init.context && init.context.resourceType) || 'other'}) → ${what}\n`);
   }
   return answer;
@@ -626,11 +640,15 @@ async function respondOnce(url, init = {}, redirects = 0) {
   }
   const scheme = parsed.protocol.slice(0, -1).toLowerCase();
   const wc = (context && context.webContents) || null;
-  const ses = (wc && wc.session) || session.defaultSession;
+  const ses = (wc && wc.session) || (context && context.session) || session.defaultSession;
   const web = ses.webRequest;
   const isWeb = WEB.has(scheme);
+  // (The main process's own request (net.fetch, net.request: `context.browser`), as Electron's SimpleURLLoaderWrapper
+  // makes it: no Accept or Referer of the browser's, and the session's handlers skipped when it asks
+  // (`bypassCustomProtocolHandlers`, electron_api_url_loader.cc).)
+  const browser = !!(context && context.browser);
   // (http and https: the requester's session's own interception, else the network; an app's scheme: any session's.)
-  const handlers = isWeb ? (ses.protocol._handlers.has(scheme) ? [ses.protocol] : []) : protocolsFor(scheme);
+  const handlers = init.bypassCustomProtocolHandlers ? [] : isWeb ? (ses.protocol._handlers.has(scheme) ? [ses.protocol] : []) : protocolsFor(scheme);
   if (!handlers.length && !isWeb) return null;
   const upper = String(method || 'GET').toUpperCase();
   const resourceType = (context && context.resourceType) || 'other';
@@ -638,12 +656,17 @@ async function respondOnce(url, init = {}, redirects = 0) {
   const initiator = (context && context.initiator) || '';
   const pageOrigin = network.originOf(initiator);
   const crossOrigin = !!pageOrigin && parsed.origin !== pageOrigin;
-  const mode = init.mode || (fromPage ? 'cors' : 'no-cors');
-  const credentials = init.credentials || (fromPage ? 'same-origin' : 'include');
+  // (What the request is for: a page's fetch its own mode, destination `empty`; a navigation `navigate` (loadPage);
+  // a file the page names the mode and destination Blink fetches it with, by its type.)
+  const subresource = !fromPage && !init.mode ? SUBRESOURCE[resourceType] : null;
+  const mode = init.mode || (fromPage ? 'cors' : subresource ? subresource.mode : 'no-cors');
+  const destination = init.destination || (fromPage ? 'empty' : subresource ? subresource.destination : null);
+  const credentials = init.credentials || (fromPage || (subresource && mode === 'cors') ? 'same-origin' : 'include');
   const withCookies = credentials === 'include' || (credentials === 'same-origin' && !crossOrigin);
-  // (CORS: a page's own request to another origin, unless the window's webSecurity is off.)
+  // (CORS: a page's own request to another origin, and a font of another origin, unless the window's webSecurity is
+  // off.)
   const webSecurity = !(wc && wc._prefs && wc._prefs.webSecurity === false);
-  const cors = isWeb && fromPage && crossOrigin && webSecurity && mode === 'cors';
+  const cors = isWeb && (fromPage || !!subresource) && crossOrigin && webSecurity && mode === 'cors';
   if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'same-origin') {
     return { failed: network.failure('FAILED'), console: `Fetch API cannot load ${url}. Request mode is "same-origin" but the URL's origin is not same as the request origin ${pageOrigin}.` };
   }
@@ -660,7 +683,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   let referrer = '';
   if (isWeb) {
     // (What a browser adds: what it accepts, its languages, where the request comes from, the session's cookies.)
-    if (!has('accept')) requestHeaders['Accept'] = network.ACCEPT[resourceType] || '*/*';
+    if (!has('accept') && !browser) requestHeaders['Accept'] = network.ACCEPT[resourceType] || '*/*';
     if (!has('accept-language')) {
       let locale = 'en-US';
       try {
@@ -670,11 +693,37 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
     referrer = init.referrer !== undefined ? (init.referrer ? network.referrerFor(init.referrer, url) || '' : '') : network.referrerFor(initiator, url) || '';
     if (referrer) requestHeaders['Referer'] = referrer;
-    if (pageOrigin && fromPage && (cors || (upper !== 'GET' && upper !== 'HEAD'))) requestHeaders['Origin'] = pageOrigin;
+    if (pageOrigin && (fromPage || cors) && (cors || (upper !== 'GET' && upper !== 'HEAD'))) requestHeaders['Origin'] = pageOrigin;
+    // (A navigation that posts: its initiator's origin, `null` for the browser's own (navigation_request.cc,
+    // AddAdditionalRequestHeaders).)
+    if (mode === 'navigate' && upper !== 'GET' && upper !== 'HEAD' && !has('origin')) requestHeaders['Origin'] = pageOrigin || 'null';
     if (withCookies) {
       const cookie = ses.cookies.header(url);
-      if (cookie) requestHeaders['Cookie'] = cookie;
+      // (The store's cookies in place of a Cookie header the request was given, as URLRequestHttpJob sets it.)
+      if (cookie) {
+        requestHeaders = withoutHeader(requestHeaders, 'cookie');
+        requestHeaders['Cookie'] = cookie;
+      }
     }
+    // (What the network service adds before the session's listeners see the request (sec_header_helpers.cc,
+    // url_request_http_job.cc): Fetch Metadata, for a request whose destination is known, and Accept-Encoding. A
+    // redirect to an address that is not potentially trustworthy carries none of the Sec- headers of the hops before.)
+    const chain = Array.isArray(init.urlChain) ? init.urlChain : [];
+    const meta = destination ? network.fetchMetadata(url, { chain, initiator: initiator || null, mode, destination, userActivation: !!init.userActivation }) : null;
+    if (meta) {
+      // (Sec-Fetch-User only for a request with the user's activation: a request's own is removed, as
+      // SetSecFetchUserHeader does.)
+      if (!meta['Sec-Fetch-User']) requestHeaders = withoutHeader(requestHeaders, 'sec-fetch-user');
+      for (const [k, v] of Object.entries(meta)) {
+        if (k === 'Sec-Fetch-Mode' && has('sec-fetch-mode')) continue;
+        requestHeaders = withoutHeader(requestHeaders, k.toLowerCase());
+        requestHeaders[k] = v;
+      }
+    } else if (chain.length && !network.potentiallyTrustworthy(url)) {
+      for (const k of Object.keys(requestHeaders)) if (/^sec-(fetch|ch)-/i.test(k)) delete requestHeaders[k];
+    }
+    const encoding = network.acceptEncoding(url, requestHeaders);
+    if (encoding) requestHeaders['Accept-Encoding'] = encoding;
   }
   const details = {
     id: init.id || nextRequestId++,
@@ -683,7 +732,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     referrer,
     timestamp: Date.now(),
     resourceType,
-    ...(wc ? { webContentsId: wc.id, webContents: wc, frame: wc.mainFrame } : {}),
+    // (The frame it is for: an iframe's own WebFrameMain when one asks, its page's main frame otherwise.)
+    ...(wc ? { webContentsId: wc.id, webContents: wc, frame: (context && context.frame) || wc.mainFrame } : {}),
     ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.from(String(body)) }] } : {}),
   };
   const fail = () => {
@@ -700,7 +750,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (context && typeof context.onRedirect === 'function' && (await context.onRedirect(to, statusCode)) === false) {
       return failNetwork(network.failure('ABORTED'));
     }
-    const answer = await respond(to, { ...init, ...next, id: details.id }, redirects + 1);
+    // (Its chain of addresses goes with it: Sec-Fetch-Site is the furthest of them from the initiator.)
+    const urlChain = [...(Array.isArray(init.urlChain) ? init.urlChain : []), url];
+    const answer = await respond(to, { ...init, ...next, id: details.id, urlChain }, redirects + 1);
     if (answer && !answer.blocked && !answer.failed) answer.redirected = true;
     return answer;
   };
@@ -724,6 +776,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
       const preflightHeaders = { Accept: '*/*', Origin: pageOrigin, 'Access-Control-Request-Method': upper, 'User-Agent': headerOf(requestHeaders, 'user-agent') || ses.getUserAgent() };
       if (names.length) preflightHeaders['Access-Control-Request-Headers'] = names.join(',');
       if (referrer) preflightHeaders['Referer'] = referrer;
+      // (A preflight's own Fetch Metadata: mode cors, the destination of the page's fetch it is for, empty.)
+      Object.assign(preflightHeaders, network.fetchMetadata(url, { chain: Array.isArray(init.urlChain) ? init.urlChain : [], initiator, mode: 'cors', destination: 'empty' }) || {});
+      preflightHeaders['Accept-Encoding'] = network.acceptEncoding(url, preflightHeaders);
       let pre;
       try {
         pre = await network.send(url, { method: 'OPTIONS', headers: preflightHeaders });
@@ -743,7 +798,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
   if (!answer && !isWeb) return null;
   if (!answer) {
     try {
-      answer = await network.send(url, { method: upper, headers: requestHeaders, body });
+      // (`cache`: a reload's, its Cache-Control the network's to add (http_network_transaction.cc).)
+      // (`stream`: the main process's own request, its body given as it comes (network.send).)
+      answer = await network.send(url, { method: upper, headers: requestHeaders, body, cache: init.cache || null, signal: init.signal || null, stream: !!init.stream });
     } catch (e) {
       return failNetwork(network.netError(e));
     }
@@ -771,6 +828,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
   }
   delete answer.setCookies;
+  // (The main process's own request reads its Set-Cookie lines, as a trusted loader's response head has them.)
+  if (browser && setCookies.length) answer.setCookies = setCookies.slice();
   // (The session keeps what the server set, for every request that carries cookies, as Chromium's store does.)
   if (isWeb && withCookies) for (const line of setCookies) ses.cookies.setFromHeader(url, line);
   const done = { ...details, statusCode, fromCache: false, ip: '', responseHeaders: headerValues(answer.headers || {}, true) };
@@ -790,6 +849,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (toGet) nextHeaders = withoutHeader(withoutHeader(withoutHeader(headers, 'content-type'), 'content-language'), 'content-encoding');
     // (Credentials meant for one origin do not follow the request to another.)
     if (to.origin !== parsed.origin) nextHeaders = withoutHeader(nextHeaders, 'authorization');
+    // (A streamed redirect's body is read to its end and dropped, its connection kept.)
+    if (answer.stream) answer.stream.resume();
     return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders });
   }
   if (cors) {
@@ -827,7 +888,10 @@ async function resolveToFile(url, context = null) {
  * session: its webRequest listeners, its interception of the scheme, its cookies), its redirects followed, its body
  * written where the spool mirrors its address. { file, url (the address it ended at), status, statusText }, or
  * { failed: { errno, code } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105). An answer of any status is the page, as
- * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status) }.
+ * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status),
+ * resourceType ('mainFrame', or 'subFrame' for an iframe's document, whose WebFrameMain is the context's `frame`),
+ * cache ('validate' for a reload or a post, 'bypass' for reloadIgnoringCache), userActivation }. The context's
+ * `initiator` is the address of the document that started the navigation (none for the app's own loadURL).
  */
 async function loadPage(url, context = {}, options = {}) {
   let answer;
@@ -837,7 +901,14 @@ async function loadPage(url, context = {}, options = {}) {
       headers: options.headers || {},
       body: options.body == null ? null : options.body,
       referrer: options.referrer || '',
-      context: { ...context, resourceType: 'mainFrame', onRedirect: options.onRedirect },
+      // (A navigation: mode navigate, its destination the document or the iframe it is for; a reload's cache;
+      // Sec-Fetch-User only for one the user's gesture started.)
+      mode: 'navigate',
+      destination: options.resourceType === 'subFrame' ? 'iframe' : 'document',
+      cache: options.cache || null,
+      userActivation: !!options.userActivation,
+      // (A window's page, or an iframe's document: `subFrame`, its frame in the context.)
+      context: { ...context, resourceType: options.resourceType || 'mainFrame', onRedirect: options.onRedirect },
     });
   } catch (e) {
     process.stderr.write(`unbound-electron: loading ${url}: ${e && e.stack ? e.stack : e}\n`);
