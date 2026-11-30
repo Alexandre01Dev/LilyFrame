@@ -4,9 +4,11 @@
 #
 #   fetch-sources.sh <new directory>             downloads, then writes <new directory>/PROVENANCE.txt
 #   fetch-sources.sh --plan <new directory>      prints the steps (each URL and pin) and downloads nothing
+#   fetch-sources.sh --more <root> <path>...     adds files gn names as missing (addition C, below)
 #
-# The list is the one the user approved on 2026-11-30 (15 items, docs/cronet.md "The trusted build path"); anything
-# beyond it is asked for first, then added here. Rules this script keeps:
+# The list is the one the user approved on 2026-11-30: the 15 items (docs/cronet.md, "The trusted build path"), then
+# additions A, B and C (docs/cronet.md, "What gn reads besides"). Anything beyond it is asked for first, then added
+# here. Rules this script keeps:
 # - It starts only with at least 6.5 GiB free on the target's disk, and stops as soon as less than 1.5 GiB is left.
 # - Each download lands in a directory of its own that did not exist (or was empty) before.
 # - Nothing inside a downloaded tree is run. Archives are only checked (byte count, SHA-256) and unpacked; the
@@ -46,9 +48,43 @@ SRC_PATTERNS=(
   /third_party/rust/chromium_crates_io/vendor/quote-v1/
   /third_party/rust/chromium_crates_io/vendor/syn-v3/
   /third_party/rust/chromium_crates_io/vendor/unicode-ident-v1/
+  # Addition A: what gn reads besides, found by walking every target and import gn gen reaches from
+  # //lilyframe/net:lfnet at the tag, each `if` evaluated for macOS arm64 and args.gn. About 4.4 MB.
+  # A1. The wrapper directories around items 2 to 11, for their BUILD.gn (each src/ inside is its own repository).
+  /third_party/boringssl/ /third_party/libc++/ /third_party/libc++abi/ /third_party/libunwind/
+  /third_party/llvm-libc/ /third_party/zstd/ /third_party/dragonbox/ /third_party/fast_float/
+  # A2. The BUILD.gn directories of the crates gn builds.
+  /third_party/rust/base64/v0_23/ /third_party/rust/cxx/v1/ /third_party/rust/cxx/chromium_integration/
+  /third_party/rust/cxxbridge_macro/v1/ /third_party/rust/cxxbridge_flags/v1/ /third_party/rust/equivalent/v1/
+  /third_party/rust/foldhash/v0_2/ /third_party/rust/hashbrown/v0_17/ /third_party/rust/indexmap/v2/
+  /third_party/rust/itoa/v1/ /third_party/rust/log/v0_4/ /third_party/rust/memchr/v2/ /third_party/rust/proc_macro2/v1/
+  /third_party/rust/quote/v1/ /third_party/rust/ref_cast/v1/ /third_party/rust/ref_cast_impl/v1/
+  /third_party/rust/ryu/v1/ /third_party/rust/serde/v1/ /third_party/rust/serde_core/v1/
+  /third_party/rust/serde_derive/v1/ /third_party/rust/serde_json_lenient/v0_2/ /third_party/rust/sfv/v0_15/
+  /third_party/rust/syn/v3/ /third_party/rust/unicode_ident/v1/ /third_party/rust/anyhow/v1/
+  /third_party/rust/subtle/v2/ /third_party/rust/syn/v2/
+  # A3. More crate sources: //base's base64 and log; //net's structured headers (sfv, ref-cast, ref-cast-impl); and
+  #     anyhow, subtle and syn v2, other Rust targets of //base the walk did not reach, to save a round trip.
+  /third_party/rust/chromium_crates_io/vendor/base64-v0_23/
+  /third_party/rust/chromium_crates_io/vendor/log-v0_4/
+  /third_party/rust/chromium_crates_io/vendor/sfv-v0_15/
+  /third_party/rust/chromium_crates_io/vendor/ref-cast-v1/
+  /third_party/rust/chromium_crates_io/vendor/ref-cast-impl-v1/
+  /third_party/rust/chromium_crates_io/vendor/anyhow-v1/
+  /third_party/rust/chromium_crates_io/vendor/subtle-v2/
+  /third_party/rust/chromium_crates_io/vendor/syn-v2/
+  # A4. Code //net builds from outside net/.
+  /components/network_time/time_tracker/ /components/unexportable_keys/
+  /mojo/public/cpp/bindings/BUILD.gn /mojo/public/cpp/bindings/default_construct_tag.h
+  # A5. Build files a loaded BUILD.gn imports.
+  /extensions/buildflags/buildflags.gni /testing/test.gni /testing/libfuzzer/fuzzer_test.gni
+  /third_party/jni_zero/jni_zero.gni /third_party/closure_compiler/closure_args.gni
+  /third_party/closure_compiler/compile_js.gni /tools/grit/grit_rule.gni /tools/grit/grit_args.gni
+  /tools/ipc_fuzzer/ipc_fuzzer.gni /tools/metrics/generate_allowlist_from_histograms_file.gni
 )
 
-# The repositories DEPS pins for those directories (items 2 to 11): where each goes under src/, its URL, its commit.
+# The repositories DEPS pins for those directories (items 2 to 11, then addition B): where each goes under src/, its
+# URL, its commit, and its sparse patterns when only some files are fetched (none: the whole tree at that commit).
 DEPS_REPOS=(
   "third_party/boringssl/src https://boringssl.googlesource.com/boringssl 7968531b8f882e3ab4c38fac8d8674231f40442e"
   "net/third_party/quiche/src https://quiche.googlesource.com/quiche ac027f3065b8dcdf268386040785a5dc759f79a9"
@@ -60,7 +96,14 @@ DEPS_REPOS=(
   "third_party/zstd/src https://chromium.googlesource.com/external/github.com/facebook/zstd 10da6ba6de05e29169261fa4b68eb99239f770dd"
   "third_party/dragonbox/src https://chromium.googlesource.com/external/github.com/jk-jeon/dragonbox beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44"
   "third_party/fast_float/src https://chromium.googlesource.com/external/github.com/fastfloat/fast_float dbeabeeb3e6791cb96994c2a7a084c36e62ccfb2"
+  # Addition B: ICU's config.gni alone (net/BUILD.gn imports it whatever the args; no ICU code is built). 2 KB.
+  "third_party/icu https://chromium.googlesource.com/chromium/deps/icu.git d3c612f4414600bd06a68db89944df130b5bc248 /config.gni"
 )
+
+# Addition C: further files gn gen names as missing, from the sparse repositories above (chromium/src at the tag, ICU
+# at its pin) at the commits PROVENANCE.txt records, each recorded there too, up to 20 MB in all across every run.
+# Anything larger, or from another repository, is asked for again.
+MORE_BUDGET=20000000
 
 # Chromium's toolchain for macOS arm64 (items 12 to 15): where it goes, its URL, and its byte count when known.
 CLANG_BUCKET=https://commondatastorage.googleapis.com/chromium-browser-clang/Mac_arm64
@@ -73,6 +116,104 @@ TOOLS=(
 
 die() { echo "fetch-sources: $*" >&2; exit 1; }
 
+free_kib() { df -k "$1" | /usr/bin/awk 'NR==2 { print $4 }'; }
+ensure_room() {
+  local free; free=$(free_kib "$parent")
+  (( free >= STOP_KIB )) || die "stopping: $((free / 1024)) MiB free, under the 1.5 GiB margin"
+}
+
+# --- Addition C ------------------------------------------------------------------------------------------------------
+
+# Reads a Gitiles JSON tree listing (one field per line) on stdin: "<type> <size> <name>" per entry, "-" for no size.
+gitiles_entries() {
+  /usr/bin/awk -F'"' '
+    /^ *"type":/ { t = $4 }
+    /^ *"name":/ { n = $4 }
+    /^ *"size":/ { s = $3; gsub(/[^0-9]/, "", s) }
+    /^ *}/ { if (t != "") print t, (s == "" ? "-" : s), n; t = ""; n = ""; s = "" }'
+}
+
+# What the server holds at <path> in <url> at <commit>, before anything is fetched: "<type> <size> <path>" per entry,
+# recursively (type blob, or commit for another repository's directory). Gitiles for Chromium's hosts; the repository
+# itself for a file:// origin (tests).
+server_listing() {
+  local url=$1 commit=$2 rel=$3
+  case $url in
+    file://*)
+      "$GIT" -C "${url#file://}" ls-tree -r -l "$commit" -- "$rel" | /usr/bin/awk -F'\t' '{ split($1, f, " "); print f[2], f[4], $2 }' ;;
+    https://*.googlesource.com/*)
+      local parent name entry type size
+      parent=$(dirname "$rel"); [[ $parent == . ]] && parent=
+      name=$(basename "$rel")
+      entry=$("$CURL" -fsSL --proto '=https' --tlsv1.2 "$url/+/$commit/$parent?format=JSON&long=1" | gitiles_entries |
+        /usr/bin/awk -v n="$name" '$3 == n') || die "$url: no listing of /$parent (Gitiles refused or failed; try again later)"
+      read -r type size _ <<<"$entry"
+      case $type in
+        blob | commit) echo "$type $size $rel" ;;
+        tree)
+          "$CURL" -fsSL --proto '=https' --tlsv1.2 "$url/+/$commit/$rel?format=JSON&recursive=1&long=1" | gitiles_entries |
+            while read -r type size name; do echo "$type $size $rel/$name"; done ;;
+      esac ;;
+    *) die "$url: not a host this script lists" ;;
+  esac
+}
+
+# fetch-sources.sh --more <root> <path>...: each path as gn names it (//foo/bar.gni, or foo/bar/ for a directory).
+more() {
+  local root=$1; shift
+  [[ $root == /* ]] || die "give an absolute path: $root"
+  local provenance=$root/PROVENANCE.txt
+  [[ -f $provenance ]] || die "$root has no PROVENANCE.txt: fetch into it first"
+  parent=$(dirname "$root")
+  local used; used=$(/usr/bin/awk '$1 == "more" { sum += $NF } END { print sum + 0 }' "$provenance")
+  local raw
+  for raw in "$@"; do
+    local p=${raw#//}; p=${p%/}
+    [[ $p =~ ^[A-Za-z0-9_][A-Za-z0-9_./+-]*$ && /$p/ != */../* && /$p/ != */./* ]] ||
+      die "not a plain path inside src/: $raw"
+    # The repository it belongs to: the longest DEPS directory it is under, else chromium/src.
+    local repo=$root/src rel=$p r dir url rev patterns best= sparse=
+    for r in "${DEPS_REPOS[@]}"; do
+      read -r dir url rev patterns <<<"$r"
+      if [[ $p == "$dir"/* && ${#dir} -gt ${#best} ]]; then best=$dir sparse=$patterns; fi
+    done
+    if [[ -n $best ]]; then
+      [[ -n $sparse ]] || die "$p is in $best, fetched whole at its pin: it has no such file; ask before fetching elsewhere"
+      repo=$root/src/$best rel=${p#"$best"/}
+    fi
+    # Still the repository, URL and commit PROVENANCE.txt recorded when it was fetched.
+    local head reldir=${repo#"$root"/}
+    url=$("$GIT" -C "$repo" config remote.origin.url) || die "$repo is not a fetched repository"
+    head=$("$GIT" -C "$repo" rev-parse HEAD)
+    /usr/bin/awk -v u="$url" -v d="$reldir" -v h="$head" '$1 == "git" && $2 == u && $4 == "->" && $5 == d && $7 == h { ok = 1 } END { exit !ok }' "$provenance" ||
+      die "$reldir is not at the URL and commit PROVENANCE.txt records"
+
+    local listing bytes pattern
+    listing=$(server_listing "$url" "$head" "$rel")
+    bytes=$(/usr/bin/awk '$1 == "blob" { sum += $2 } END { print sum + 0 }' <<<"$listing")
+    /usr/bin/grep -q '^blob ' <<<"$listing" || die "$p: no such file in $url at $head (another repository's, or a mistake): ask"
+    if [[ $listing == "blob $bytes $rel" ]]; then pattern=/$rel; else pattern=/$rel/; fi
+    (( used + bytes <= MORE_BUDGET )) ||
+      die "$p: $bytes bytes would bring addition C to $((used + bytes)) bytes, over its 20 MB: ask"
+    /usr/bin/awk '$1 == "commit" { print "not fetched, another repository (ask first): " $3 }' <<<"$listing"
+    ensure_room
+    "$GIT" -C "$repo" sparse-checkout add "$pattern"
+    [[ -e $repo/$rel ]] || die "$p: not checked out"
+    used=$((used + bytes))
+    echo "more $url $head $p $bytes" >>"$provenance"
+    echo "$p: $bytes bytes from $url (addition C: $used of $MORE_BUDGET bytes used)"
+  done
+}
+
+if [[ ${1:-} == --more ]]; then
+  shift
+  [[ $# -ge 2 ]] || die "usage: fetch-sources.sh --more <root> <path>..."
+  more "$@"
+  exit 0
+fi
+
+# --- Items 1 to 15, A and B ------------------------------------------------------------------------------------------
+
 plan=0
 if [[ ${1:-} == --plan ]]; then plan=1; shift; fi
 [[ $# -eq 1 ]] || die "usage: fetch-sources.sh [--plan] <new directory>"
@@ -82,7 +223,11 @@ root=$1
 if [[ $plan -eq 1 ]]; then
   echo "git $root/src https://chromium.googlesource.com/chromium/src.git $TAG"
   for p in "${SRC_PATTERNS[@]}"; do echo "sparse $p"; done
-  for r in "${DEPS_REPOS[@]}"; do read -r dir url rev <<<"$r"; echo "git $root/src/$dir $url $rev"; done
+  for r in "${DEPS_REPOS[@]}"; do
+    read -r dir url rev patterns <<<"$r"
+    echo "git $root/src/$dir $url $rev"
+    for p in $patterns; do echo "sparse $p"; done
+  done
   for t in "${TOOLS[@]}"; do read -r dir url size <<<"$t"; echo "file $root/$dir $url $size"; done
   exit 0
 fi
@@ -93,11 +238,6 @@ parent=$(dirname "$root")
 if "$GIT" -C "$parent" rev-parse --git-dir >/dev/null 2>&1; then die "$parent is inside a git repository"; fi
 [[ ! -e $root ]] || die "$root already exists: give a new directory"
 
-free_kib() { df -k "$1" | /usr/bin/awk 'NR==2 { print $4 }'; }
-ensure_room() {
-  local free; free=$(free_kib "$parent")
-  (( free >= STOP_KIB )) || die "stopping: $((free / 1024)) MiB free, under the 1.5 GiB margin"
-}
 fresh_dir() {
   if [[ -e $1 ]]; then
     [[ -d $1 && -z $(ls -A "$1") ]] || die "$1 exists and is not empty"
@@ -154,8 +294,9 @@ fetch_file() {
 
 git_fetch "$root/src" https://chromium.googlesource.com/chromium/src.git "$TAG" "${SRC_PATTERNS[@]}"
 for r in "${DEPS_REPOS[@]}"; do
-  read -r dir url rev <<<"$r"
-  git_fetch "$root/src/$dir" "$url" "$rev"
+  read -r dir url rev patterns <<<"$r"
+  # shellcheck disable=SC2086 # the patterns are words without spaces or glob characters
+  git_fetch "$root/src/$dir" "$url" "$rev" $patterns
 done
 for t in "${TOOLS[@]}"; do
   read -r dir url size <<<"$t"

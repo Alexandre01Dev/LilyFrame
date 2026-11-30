@@ -13,13 +13,13 @@ unbound-electron talks to) and FrogEngine (P/Invoke). Design, sources and limits
 | `BUILD.gn` | `//lilyframe/net:lfnet`, and the version header | **Draft, never run** |
 | `lfnet_version.h.in` | `LFNET_CHROMIUM_VERSION`, from `//chrome/VERSION` | Draft |
 | `lfnet.gn`, `args.gn`, `gclient_args.gni` | gn's dotfile, the build's args, and the file gclient would generate | **Draft, never run**; checked by `tests/fetch_plan.rs` |
-| `fetch-sources.sh` | Downloads the approved sources and toolchain, and records their provenance | Not run yet; its plan is checked by `tests/fetch_plan.rs` |
+| `fetch-sources.sh` | Downloads the approved sources and toolchain, and records their provenance; `--more` adds what gn names | Not run yet; its plan and `--more` are checked by `tests/fetch_plan.rs` |
 | `lfnet.exports`, `lfnet.lds` | The macOS and Linux export lists (Windows exports what `LFNET_EXPORT` marks) | Checked against `lfnet.h` by `tests/abi.rs` |
 
 `lfnet.cc` and `BUILD.gn` were written against the files of tag `159.0.8154.34`, read on Gitiles. They are still
 drafts because nothing has been downloaded or built yet. The user approved the 15 downloads of
-`fetch-sources.sh` on 2026-11-30; the few more files gn needs (docs/cronet.md, "Sources") wait for their own
-approval, and the build waits for 6.5 GiB of free disk. Places to confirm with the compiler are marked `UNVERIFIED` in `lfnet.cc`.
+`fetch-sources.sh` and additions A, B and C (the files gn also reads: docs/cronet.md, "Sources") on 2026-11-30; the
+build waits for 6.5 GiB of free disk. Places to confirm with the compiler are marked `UNVERIFIED` in `lfnet.cc`.
 
 ## How `lfnet.cc` works
 
@@ -66,9 +66,14 @@ cd ~/RiderProjects/lfnet-159/src
 mkdir -p lilyframe && cp -R <LilyFrame>/native/lilyframe-cronet/lfnet lilyframe/net
 cp lilyframe/net/gclient_args.gni build/config/gclient_args.gni
 ../gn/gn gen out/lfnet --root=. --dotfile=lilyframe/net/lfnet.gn --args='import("//lilyframe/net/args.gn")'
+# Only if gn names a file the checkout lacks: fetch it (addition C), then gen again.
+<LilyFrame>/native/lilyframe-cronet/lfnet/fetch-sources.sh --more ~/RiderProjects/lfnet-159 //the/file/gn/named.gni
 ../ninja/ninja -C out/lfnet lilyframe/net:lfnet
 ```
 
+- **`--more`** fetches what `gn gen` names as missing, from `chromium/src` at the tag or ICU at its pin, measured
+  from Gitiles before fetching and recorded in `PROVENANCE.txt`, up to 20 MB in all. A file of another repository,
+  or past the allowance, is refused and asked for again.
 - **`lfnet.gn`** replaces Chromium's `//.gn`, which imports ANGLE's settings and runs scripts with Chromium's
   bundled Python, neither of which the checkout has. Ours runs them with the `python3` on the `PATH`. gn reads a
   `--dotfile` only together with `--root` (`src/gn/setup.cc` of the pinned gn, `4df39f48`).

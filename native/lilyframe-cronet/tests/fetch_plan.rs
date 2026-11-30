@@ -1,7 +1,8 @@
-//! `lfnet/fetch-sources.sh`, checked without the network: the plan it prints is the list the user approved (Chromium's
-//! own hosts, the pins of Chrome stable's tag, the archives' sizes), docs/cronet.md names the same pins, and the script
-//! refuses every place it must not write to before writing anything. Nothing here downloads: the only runs that could
-//! are ones that pass every refusal, and no test makes one.
+//! `lfnet/fetch-sources.sh`, checked without the network: the plan it prints is the list the user approved (the 15
+//! items and additions A and B: Chromium's own hosts, the pins of Chrome stable's tag, the archives' sizes),
+//! docs/cronet.md names the same pins, and the script refuses every place it must not write to before writing anything.
+//! `--more` (addition C) runs against a local repository standing in for Chromium's server. Nothing here reaches the
+//! network.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +16,11 @@ const CRATES: [&str; 18] = [
     "indexmap-v2", "itoa-v1", "memchr-v2", "proc-macro2-v1", "quote-v1", "ryu-v1", "serde-v1", "serde_core-v1",
     "serde_derive-v1", "serde_json_lenient-v0_2", "syn-v3", "unicode-ident-v1",
 ];
+
+/// Addition A's crates: //base's base64 and log, //net's structured headers (sfv, ref-cast, ref-cast-impl), and anyhow,
+/// subtle and syn v2, to save a round trip.
+const ADDITION_A_CRATES: [&str; 8] =
+    ["anyhow-v1", "base64-v0_23", "log-v0_4", "ref-cast-impl-v1", "ref-cast-v1", "sfv-v0_15", "subtle-v2", "syn-v2"];
 
 /// The names DEPS's gclient_gn_args lists at the tag: gclient writes each into build/config/gclient_args.gni.
 const GCLIENT_GN_ARGS: [&str; 17] = [
@@ -57,28 +63,62 @@ fn the_plan_is_the_approved_list() {
     let (ok, plan, err) = fetch_sources(&[Path::new("--plan"), root]);
     assert!(ok, "{err}");
     let steps: Vec<Vec<&str>> = plan.lines().map(|l| l.split(' ').collect()).collect();
-    let git: Vec<&Vec<&str>> = steps.iter().filter(|s| s[0] == "git").collect();
+    assert!(steps.iter().all(|s| s.len() == if s[0] == "sparse" { 2 } else { 4 }), "{plan}");
+    // Each git step with the sparse patterns that follow it (none: the whole tree at that commit).
+    let mut git: Vec<(&Vec<&str>, Vec<&str>)> = Vec::new();
+    for step in &steps {
+        match step[0] {
+            "git" => git.push((step, Vec::new())),
+            "sparse" => git.last_mut().expect("a sparse pattern belongs to a git step").1.push(step[1]),
+            _ => {}
+        }
+    }
     let files: Vec<&Vec<&str>> = steps.iter().filter(|s| s[0] == "file").collect();
-    let sparse: Vec<&str> = steps.iter().filter(|s| s[0] == "sparse").map(|s| s[1]).collect();
-    assert_eq!((git.len(), files.len()), (11, 4), "the 15 approved items:\n{plan}");
-    assert_eq!(git.len() + files.len() + sparse.len(), steps.len(), "no other kind of step:\n{plan}");
+    assert_eq!((git.len(), files.len()), (12, 4), "the 15 approved items, and addition B:\n{plan}");
+    assert_eq!(steps.iter().filter(|s| s[0] != "sparse").count(), git.len() + files.len(), "no other kind of step");
 
-    // Item 1: chromium/src at the tag, with the directories lfnet's BUILD.gn builds from.
-    assert_eq!(git[0][1..], ["/nowhere/lfnet-159/src", "https://chromium.googlesource.com/chromium/src.git", TAG]);
-    for dir in ["/base/", "/net/", "/url/", "/build/", "/chrome/VERSION"] {
+    // Item 1 and addition A: chromium/src at the tag, with the directories lfnet's BUILD.gn builds from.
+    let sparse = &git[0].1;
+    assert_eq!(git[0].0[1..], ["/nowhere/lfnet-159/src", "https://chromium.googlesource.com/chromium/src.git", TAG]);
+    for dir in ["/base/", "/net/", "/url/", "/build/", "/chrome/VERSION", "/testing/test.gni"] {
         assert!(sparse.contains(&dir), "{dir} is fetched");
     }
-    assert!(!sparse.iter().any(|p| p.contains("..") || !p.starts_with('/')), "{sparse:?}");
+    for p in sparse {
+        assert!(p.starts_with('/') && !p.contains("..") && !p.contains(['*', '?', '[', '!', '\\']), "a plain path: {p}");
+    }
     let vendor = "/third_party/rust/chromium_crates_io/vendor/";
     let mut crates: Vec<&str> =
         sparse.iter().filter_map(|p| p.strip_prefix(vendor)).map(|c| c.trim_end_matches('/')).collect();
     crates.sort_unstable();
-    assert_eq!(crates, CRATES, "the crates of serde_json_lenient and cxx, no more");
+    let mut approved: Vec<&str> = CRATES.iter().chain(&ADDITION_A_CRATES).copied().collect();
+    approved.sort_unstable();
+    assert_eq!(crates, approved, "the crates of serde_json_lenient and cxx, and addition A's, no more");
+    // Each crate built has its BUILD.gn directory (A2): vendor/proc-macro2-v1 is built by third_party/rust/proc_macro2/v1.
+    for c in &crates {
+        let (name, version) = c.rsplit_once("-v").unwrap();
+        let build = format!("/third_party/rust/{}/v{version}/", name.replace('-', "_"));
+        assert!(sparse.contains(&build.as_str()), "{c}: {build}");
+    }
+    // The wrapper directory of each DEPS repository inside it (A1), for its BUILD.gn.
+    for (step, _) in &git[1..] {
+        let dir = step[1].strip_prefix("/nowhere/lfnet-159/src").unwrap();
+        if let Some(wrapper) = dir.strip_suffix("/src") {
+            assert!(sparse.iter().any(|p| format!("{wrapper}/").starts_with(p)), "{wrapper}/ holds {dir}'s BUILD.gn");
+        }
+    }
+
+    // Addition B: ICU's config.gni alone, at its DEPS pin.
+    let icu = git.iter().find(|(s, _)| s[1].ends_with("/src/third_party/icu")).expect("addition B");
+    assert_eq!((icu.0[2], icu.0[3], icu.1.as_slice()), (
+        "https://chromium.googlesource.com/chromium/deps/icu.git",
+        "d3c612f4414600bd06a68db89944df130b5bc248",
+        ["/config.gni"].as_slice(),
+    ));
 
     // Items 2 to 11: the DEPS repositories, by full commit, from Chromium's own git hosts, inside src/.
     let hosts = ["https://chromium.googlesource.com/", "https://boringssl.googlesource.com/", "https://quiche.googlesource.com/"];
     let docs = read("../../docs/cronet.md");
-    for step in &git[1..] {
+    for (step, _) in &git[1..] {
         let (dir, url, rev) = (step[1], step[2], step[3]);
         assert!(dir.starts_with("/nowhere/lfnet-159/src/"), "{dir}");
         assert!(hosts.iter().any(|h| url.starts_with(h)), "{url}");
@@ -108,6 +148,109 @@ fn the_plan_is_the_approved_list() {
         assert!(!urls.iter().any(|u| u.contains(forbidden) && !u.contains("googlesource.com/external/github.com/")),
             "no URL of {forbidden}: {urls:?}");
     }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "user.name=test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn more(root: &Path, paths: &[&str]) -> (bool, String, String) {
+    let mut args = vec![Path::new("--more"), root];
+    args.extend(paths.iter().map(Path::new));
+    fetch_sources(&args)
+}
+
+/// Addition C: `--more` fetches what gn names from the repository and commit PROVENANCE.txt records, one sparse path at
+/// a time, within 20 MB in all, and refuses the rest before fetching. A local repository stands in for Chromium's
+/// server (the script lists a `file://` origin with git, Chromium's hosts through Gitiles).
+#[test]
+fn more_fetches_what_gn_names_within_its_allowance() {
+    let tmp = std::env::temp_dir().join(format!("lfnet-more-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let server = tmp.join("server");
+    for (file, text) in [("keep/a.txt", "a\n"), ("more/b.gni", "b = 1\n"), ("more/dir/c.h", "// c\n"), ("more/dir/d.h", "// dd\n"), ("keep2/e.txt", "e\n")] {
+        std::fs::create_dir_all(server.join(file).parent().unwrap()).unwrap();
+        std::fs::write(server.join(file), text).unwrap();
+    }
+    git(&server, &["init", "-q"]);
+    git(&server, &["config", "uploadpack.allowFilter", "true"]);
+    git(&server, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    git(&server, &["add", "."]);
+    // A file over the allowance (21 MB of zeros, a few KB in git) and another repository's directory (a gitlink).
+    let mut hash = Command::new("/usr/bin/git").arg("-C").arg(&server).args(["hash-object", "-w", "--stdin"])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut hash.stdin.take().unwrap(), &vec![0u8; 21_000_000]).unwrap();
+    let huge = String::from_utf8(hash.wait_with_output().unwrap().stdout).unwrap().trim().to_string();
+    git(&server, &["update-index", "--add", "--cacheinfo", &format!("100644,{huge},big/huge.bin")]);
+    git(&server, &["update-index", "--add", "--cacheinfo", &format!("160000,{},more/dir/sub", "1".repeat(40))]);
+    git(&server, &["commit", "-q", "-m", "the pinned commit"]);
+    let commit = git(&server, &["rev-parse", "HEAD"]);
+
+    // The root as fetch-sources.sh leaves it: src/ a sparse, shallow, partial checkout, and its PROVENANCE.txt line.
+    let root = tmp.join("root");
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let url = format!("file://{}", server.display());
+    git(&src, &["init", "-q"]);
+    git(&src, &["remote", "add", "origin", &url]);
+    git(&src, &["sparse-checkout", "set", "--no-cone", "/keep/"]);
+    git(&src, &["fetch", "-q", "--depth=1", "--filter=blob:none", "origin", &commit]);
+    git(&src, &["-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"]);
+    let provenance = root.join("PROVENANCE.txt");
+    std::fs::write(&provenance, format!("git {url} {commit} -> src at {commit}\n")).unwrap();
+    assert!(!src.join("more").exists());
+
+    let (ok, out, err) = more(&root, &["//more/b.gni", "more/dir/"]);
+    assert!(ok, "{err}");
+    assert_eq!(std::fs::read_to_string(src.join("more/b.gni")).unwrap(), "b = 1\n");
+    assert!(src.join("more/dir/c.h").is_file() && src.join("more/dir/d.h").is_file());
+    assert!(!src.join("keep2").exists() && !src.join("big").exists(), "only what was named");
+    assert!(out.contains("not fetched, another repository (ask first): more/dir/sub"), "{out}");
+    let recorded = std::fs::read_to_string(&provenance).unwrap();
+    assert!(recorded.ends_with(&format!("more {url} {commit} more/b.gni 6\nmore {url} {commit} more/dir 11\n")), "{recorded}");
+    // The huge blob was never fetched (asked without letting git fetch it lazily).
+    let present = Command::new("/usr/bin/git").arg("-C").arg(&src).args(["cat-file", "-e", &huge])
+        .env("GIT_NO_LAZY_FETCH", "1").status().unwrap();
+    assert!(!present.success());
+
+    // Refused before anything is fetched or recorded.
+    let refused = |paths: &[&str], why: &str| {
+        let (ok, _, err) = more(&root, paths);
+        assert!(!ok && err.contains(why), "{paths:?}: {err}");
+        assert_eq!(std::fs::read_to_string(&provenance).unwrap(), recorded, "{paths:?}: nothing recorded");
+    };
+    refused(&["//big/huge.bin"], "over its 20 MB");
+    refused(&["../etc"], "not a plain path");
+    refused(&["//keep/*.txt"], "not a plain path");
+    refused(&["//no/such.gni"], "no such file");
+    refused(&["//more/dir/sub"], "no such file");
+    refused(&["//third_party/zstd/src/lib/zstd.h"], "fetched whole at its pin");
+    refused(&["//third_party/icu/icu.gni"], "not a fetched repository");
+    assert!(!src.join("big").exists());
+
+    // The allowance counts every run, from what PROVENANCE.txt records: 1 byte is left, e.txt has 2.
+    std::fs::write(&provenance, format!("{recorded}more {url} {commit} elsewhere 19999982\n")).unwrap();
+    let (ok, _, err) = more(&root, &["//keep2/e.txt"]);
+    assert!(!ok && err.contains("over its 20 MB") && !src.join("keep2").exists(), "{err}");
+
+    // The repository moved off the commit PROVENANCE.txt records.
+    std::fs::write(&provenance, format!("git {url} {} -> src at {}\n", "2".repeat(40), "2".repeat(40))).unwrap();
+    let (ok, _, err) = more(&root, &["//keep2/e.txt"]);
+    assert!(!ok && err.contains("not at the URL and commit PROVENANCE.txt records"), "{err}");
+
+    let (ok, _, err) = more(&tmp.join("server"), &["//keep2/e.txt"]);
+    assert!(!ok && err.contains("no PROVENANCE.txt"), "{err}");
+    let (ok, _, err) = more(Path::new("root"), &["//keep2/e.txt"]);
+    assert!(!ok && err.contains("absolute path"), "{err}");
+    std::fs::remove_dir_all(&tmp).unwrap();
 }
 
 #[test]

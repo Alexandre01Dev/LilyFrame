@@ -254,21 +254,27 @@ from which `BUILD.gn` takes the version `lfnet_chromium_version()` reports.
 
 **What gn reads besides.** gn executes every `BUILD.gn` it loads in full, `import`s included, even with
 `root_patterns` limiting what it defines. Walking the targets and imports that `gn gen` reaches from
-`//lilyframe/net:lfnet` at the tag, with each `if` evaluated for macOS arm64 and `args.gn`, adds about 4.4 MB:
+`//lilyframe/net:lfnet` at the tag, with each `if` evaluated for macOS arm64 and `args.gn`, adds about 4.4 MB
+(**addition A**, more sparse paths of `chromium/src` at the tag):
 
 - the `BUILD.gn` wrapper directories around the `DEPS` repositories (`third_party/boringssl`, `libc++`, `libc++abi`,
   `libunwind`, `llvm-libc`, `zstd`, `dragonbox`, `fast_float`) and the `third_party/rust/<crate>/<version>` build
   directories of the crates built;
 - five more crates: `base64` and `log` (`//base`), `sfv`, `ref-cast` and `ref-cast-impl` (`//net`'s structured
-  headers);
+  headers), and three only to save a round trip: `anyhow`, `subtle` and `syn` v2 (other Rust targets of `//base`);
 - code `//net` builds from outside `net/`: `components/network_time/time_tracker`,
   `components/unexportable_keys`, `mojo/public/cpp/bindings:default_construct_tag`;
 - ten `.gni` files the loaded build files import (`testing/test.gni`, `tools/grit/grit_rule.gni`…);
-- ICU's `config.gni` alone, from `chromium/deps/icu.git` at its `DEPS` pin: `net/BUILD.gn` imports it whatever the
-  args, and no ICU code is built.
+- **addition B**: ICU's `config.gni` alone (2 KB), from `chromium/deps/icu.git` at its `DEPS` pin `d3c612f4`:
+  `net/BUILD.gn` imports it whatever the args, and no ICU code is built.
 
 The walk is static (it does not follow `configs`, nor labels built from variables), so `gn gen` may name a few
-more small files. These are asked for as one addition to the approved list.
+more small files. **Addition C** covers them: `fetch-sources.sh --more <root> <path>…` fetches each file or directory
+`gn gen` names from the sparse repositories above (`chromium/src` at the tag, ICU at its pin), at the commit
+`PROVENANCE.txt` records, and records it there, up to 20 MB in all across every run. It measures each one from the
+server's listing (Gitiles) before fetching, and refuses a path of a repository fetched whole (items 2 to 11 have no
+missing file), one outside the repository (another repository's directory is listed and not fetched), and anything
+over the allowance: those are asked for again. The user approved A, B and C on 2026-11-30.
 
 ### Toolchain
 
@@ -827,8 +833,8 @@ numbers from a real stack, the contract run against `lfnet.cc`, and the live che
    time](#disk-and-time)).
 2. **Downloads, each approved by the user from its exact list:** the 15 of `fetch-sources.sh` (the sparse
    `chromium/src` fetch at 159.0.8154.34 with `chrome/VERSION`, the `DEPS` repositories above at their pinned
-   commits, Chromium's clang and Rust toolchains, gn and ninja from CIPD) were approved on 2026-11-30. The files gn
-   also reads wait for their own approval ([Sources](#sources), "What gn reads besides").
+   commits, Chromium's clang and Rust toolchains, gn and ninja from CIPD) were approved on 2026-11-30, and so were
+   additions A, B and C, the files gn also reads ([Sources](#sources), "What gn reads besides").
 3. **`lfnet.cc` built** at that tag on this Mac (`native/lilyframe-cronet/lfnet/README.md`). Fix what the compiler
    and gn say, starting with the `UNVERIFIED` marks. Check the exports (`nm -gU`), run the contract against the
    library (`LILYFRAME_CRONET=… cargo test --test abi --test real --test service`), then the bridge's and
