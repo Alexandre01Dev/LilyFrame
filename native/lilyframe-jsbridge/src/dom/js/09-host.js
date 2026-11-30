@@ -367,6 +367,7 @@
       return r;
     }
     const listeners = new Map(); // shell id -> { onData, onExit, decoder }
+    const nodeListeners = new Map(); // Node program id -> { onStdout, onStderr, onMessage, onDisconnect, onExit, out, err }
     const pluginListeners = new Map(); // plugin name -> fn
     const dialogs = new Map(); // dialog id -> { resolve, save }
     let menuClicks = new Map(); // menu item id -> its click function
@@ -376,6 +377,15 @@
       listener: (id) => R(mapGet, listeners, [id]),
       listen: (id, l) => { R(mapSet, listeners, [id, l]); },
       unlisten: (id) => { R(mapDelete, listeners, [id]); },
+      nodeListener: (id) => R(mapGet, nodeListeners, [id]),
+      nodeListen: (id, l) => { R(mapSet, nodeListeners, [id, l]); },
+      nodeUnlisten: (id) => { R(mapDelete, nodeListeners, [id]); },
+      // A message's JSON (the page's own value: its toJSON is its own business), refused when it has none.
+      messageJson: (v) => {
+        const t = hostStringify(v);
+        if (typeof t !== 'string') throw new TypeErrorC('lilyframe: a message must be a value JSON can write');
+        return t;
+      },
       pluginListener: (name) => R(mapGet, pluginListeners, [name]),
       pluginListen: (name, fn) => { R(mapSet, pluginListeners, [name, fn]); },
       pluginUnlisten: (name) => { R(mapDelete, pluginListeners, [name]); },
@@ -414,6 +424,39 @@
         const rest = l.decoder.decode();
         if (rest && l.onData) { try { l.onData(rest); } catch (e) { reportException(e); } }
         if (l.onExit) { try { l.onExit(exit); } catch (e) { reportException(e); } }
+      }
+    }
+  };
+  // The host's batch of what the Node programs gave: [[id, "o"|"e", base64], [id, "m", json], [id, "d"], [id, "x", code],
+  // …], in the order each gave them (lilyframe-host's node.rs; read by index, parsed as the DOM started).
+  const deliverNode = (text) => {
+    let batch;
+    try { batch = hostParse(text); } catch { return; }
+    if (!powers.isArray(batch)) return;
+    const call = (fn, value) => { if (typeof fn === 'function') { try { fn(value); } catch (e) { reportException(e); } } };
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i];
+      if (!powers.isArray(item)) continue;
+      const id = item[0], kind = item[1], value = item[2];
+      const l = powers.nodeListener(id);
+      if (!l) continue;
+      if (kind === 'o' || kind === 'e') {
+        if (typeof value !== 'string' || !value) continue;
+        const chunk = (kind === 'o' ? l.out : l.err).decode(powers.unbase64Bytes(value), { stream: true });
+        if (chunk) call(kind === 'o' ? l.onStdout : l.onStderr, chunk);
+      } else if (kind === 'm') {
+        if (typeof value !== 'string') continue;
+        let message;
+        try { message = hostParse(value); } catch { continue; }
+        call(l.onMessage, message);
+      } else if (kind === 'd') {
+        call(l.onDisconnect, undefined);
+      } else if (kind === 'x') {
+        powers.nodeUnlisten(id);
+        const out = l.out.decode(), err = l.err.decode();
+        if (out) call(l.onStdout, out);
+        if (err) call(l.onStderr, err);
+        call(l.onExit, typeof value === 'number' ? value : -1);
       }
     }
   };
@@ -469,7 +512,7 @@
     // file manager, the app's menu bar, as Electron's `dialog`, `shell` and `Menu` give them.
     const desktopAnswer = hostJson('desktop.available', '');
     const desktop = desktopAnswer !== null && typeof desktopAnswer === 'object' ? desktopAnswer : {};
-    if (!(hasCapability('fs') || hasCapability('pty') || hasCapability('plugin') || desktop.dialog === true || desktop.menu === true)) return undefined;
+    if (!(hasCapability('fs') || hasCapability('pty') || hasCapability('node') || hasCapability('plugin') || desktop.dialog === true || desktop.menu === true)) return undefined;
     if (hasCapability('fs') && hostCall('fs.available', '') !== '1') {
       // (Asked before the host answers anything, while the page is being set up: asked again later.)
       return undefined;
@@ -515,6 +558,38 @@
         const n = P.int(id);
         P.listen(n, { __proto__: null, onData, onExit, decoder: new TextDecoderImpl('utf-8') });
         return () => P.unlisten(n);
+      },
+    }) : undefined;
+    // Node programs on isolates of this process (an application's back-end; lilyframe-host's node.rs): start gives
+    // { id }; listen's handlers get what it writes (onStdout, onStderr: text, UTF-8 decoded across chunks), what it
+    // sends (onMessage: process.send's value), its disconnect and its end (onExit, its code). main and cwd are relative
+    // to the site's folder; ipc (true unless false) gives it process.send and process.on('message').
+    const nodeInfo = hasCapability('node') ? hostJson('node.available', '') : undefined;
+    const node = nodeInfo && nodeInfo.available ? Object.freeze({
+      info: () => ({ ...nodeInfo }),
+      start: (options) => {
+        const main = P.optional(P.own(options, 'main'), 'main');
+        return P.answer('node.start', '{"main":' + q(main) + ',"args":' + P.strings(P.own(options, 'args'), 'args') +
+          ',"cwd":' + q(P.optional(P.own(options, 'cwd'), 'cwd')) + ',"env":' + P.environment(P.own(options, 'env')) +
+          ',"ipc":' + (P.own(options, 'ipc') !== false) + '}', main);
+      },
+      write: (id, data) => {
+        const bytes = typeof data === 'string' ? P.base64(P.utf8(data)) : P.base64Bytes(data);
+        return hostCall('node.write', P.int(id) + ' ' + bytes) === '1';
+      },
+      end: (id) => hostCall('node.end', '' + P.int(id)) === '1',
+      send: (id, message) => hostCall('node.send', P.int(id) + ' ' + P.messageJson(message)) === '1',
+      disconnect: (id) => hostCall('node.disconnect', '' + P.int(id)) === '1',
+      kill: (id) => { hostCall('node.kill', '' + P.int(id)); },
+      listen: (id, handlers) => {
+        const n = P.int(id);
+        P.nodeListen(n, {
+          __proto__: null,
+          onStdout: P.own(handlers, 'onStdout'), onStderr: P.own(handlers, 'onStderr'), onMessage: P.own(handlers, 'onMessage'),
+          onDisconnect: P.own(handlers, 'onDisconnect'), onExit: P.own(handlers, 'onExit'),
+          out: new TextDecoderImpl('utf-8'), err: new TextDecoderImpl('utf-8'),
+        });
+        return () => P.nodeUnlisten(n);
       },
     }) : undefined;
     let plugins;
@@ -625,7 +700,7 @@
       onClick: (fn) => { P.menuListen(fn); },
     }) : undefined;
     // (Each part only when granted: an application probing `lilyframe.fs` finds none without `fs`.)
-    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}, plugins ? { plugins } : {},
+    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}, node ? { node } : {}, plugins ? { plugins } : {},
       dialog ? { dialog } : {}, shell ? { shell } : {}, menu ? { menu } : {}));
     return lilyframeObject;
   };
@@ -1649,6 +1724,7 @@
     __lily_next() { return nextDue(); },
     __lily_net_close() { netCloseRealm(); return ''; },
     __lily_pty(text) { deliverPty(text); return ''; },
+    __lily_node(text) { deliverNode(text); return ''; },
     __lily_plugin(text) { deliverPlugin(text); return ''; },
     __lily_dialog(text) { deliverDialog(text); return ''; },
     __lily_menu(text) { deliverMenu(text); return ''; },

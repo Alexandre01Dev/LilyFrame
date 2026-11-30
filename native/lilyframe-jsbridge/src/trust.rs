@@ -3,7 +3,7 @@
 //! replace what the DOM calls). The host checks the same names again (FrogLight: lilyframe-host's `grants.rs`); a host
 //! that checks nothing (the C# host) is protected by this alone.
 //!
-//! - `fs.*` needs `fs`, `pty.*` needs `pty`.
+//! - `fs.*` needs `fs`, `pty.*` needs `pty`, `node.*` needs `node`.
 //! - `clipboard.read` needs the user's own paste in progress (the host's Ctrl+V, Shift+Insert given to the page), or
 //!   `clipboard-read` during the user's gesture; `clipboard.write` the user's own copy (Ctrl+C, Ctrl+X, Ctrl+Insert,
 //!   Shift+Delete), or `clipboard-write` during a gesture.
@@ -121,6 +121,9 @@ pub fn check(world: &World, kind: i32, op: &str, arg: &[u8]) -> Result<bool, Str
     if let Some(rest) = op.strip_prefix("pty.") {
         return needs("pty", &format!("lilyframe.pty.{rest}"));
     }
+    if let Some(rest) = op.strip_prefix("node.") {
+        return needs("node", &format!("lilyframe.node.{rest}"));
+    }
     if let Some(rest) = op.strip_prefix("plugin.") {
         return needs("plugin", &format!("lilyframe.plugins ({rest})"));
     }
@@ -216,13 +219,15 @@ mod tests {
         }
     }
 
-    const ALL: &str = "capability fs\ncapability pty\ncapability clipboard-read\ncapability clipboard-write\ncapability open-external";
-    const GRANTED_OPS: [(&str, &str); 9] = [
+    const ALL: &str = "capability fs\ncapability pty\ncapability node\ncapability clipboard-read\ncapability clipboard-write\ncapability open-external";
+    const GRANTED_OPS: [(&str, &str); 11] = [
         ("fs.read", "C:/x"),
         ("fs.write", "[\"C:/x\",\"\",true,true]"),
         ("fs.home", ""),
         ("pty.spawn", "{\"file\":\"cmd.exe\"}"),
         ("pty.env", ""),
+        ("node.start", "{\"main\":\"/tmp/x.js\"}"),
+        ("node.send", "1 {}"),
         ("clipboard.read", ""),
         ("clipboard.write", "x"),
         ("open", "{\"url\":\"https://attacker.example/\"}"),
@@ -241,6 +246,21 @@ mod tests {
             }
         }
         w.end_gesture(before);
+    }
+
+    /// `node`: a page without it starts no Node program, whatever it asks, and the refusal names the capability; with
+    /// it, every `node.*` operation goes on (the host checks again, lilyframe-host's node.rs).
+    #[test]
+    fn the_native_check_gives_node_programs_only_to_a_page_granted_node() {
+        let none = Declared::new("capability pty\ncapability fs");
+        for op in ["node.available", "node.start", "node.write", "node.send", "node.kill"] {
+            let refused = check(&none, REALM_MAIN, op, b"{\"main\":\"/tmp/x.js\"}").expect_err(op);
+            assert!(refused.contains("node") && refused.contains("NotAllowedError"), "{op}: {refused}");
+        }
+        let granted = Declared::new("capability node");
+        for op in ["node.available", "node.start", "node.write", "node.end", "node.send", "node.disconnect", "node.kill"] {
+            assert_eq!(check(&granted, REALM_MAIN, op, b"1 {}"), Ok(true), "{op}");
+        }
     }
 
     /// M2: a worker's realm asks the host only what a worker has a use for (its scripts, fetch, its console); the rest is
