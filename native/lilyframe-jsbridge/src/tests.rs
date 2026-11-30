@@ -63,6 +63,9 @@ struct HostState {
     /// A page from the web's session's cookies, as lilyframe-host answers `cookie.get` for one (an Electron app's main
     /// process keeps them); `cookie.set` adds the cookie's pair. None: the host answers neither, as for any other page.
     web_cookies: Option<String>,
+    /// The page's CSS transitions and animations as lilyframe-host lists them (`anim.list`); None: the host answers
+    /// nothing, as one with none.
+    anim_list: Option<String>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -125,6 +128,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "css.supports" => state.supports_answer.map(str::to_owned),
         // An animation's values at its time (commitStyles), as lilyframe-host interpolates them.
         "anim.values" => Some(r#"{"opacity":"0.3"}"#.to_string()),
+        "anim.list" => state.anim_list.clone(),
         "cookie.get" => state.web_cookies.clone(),
         "cookie.set" => state.web_cookies.as_mut().map(|jar| {
             let pair = arg.split_once('\n').map_or("", |(_, line)| line).split(';').next().unwrap_or("").trim();

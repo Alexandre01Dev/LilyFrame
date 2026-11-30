@@ -386,3 +386,68 @@ fn start_view_transition_settles_as_a_skipped_one() {
     w.call("__lily_pump", "3");
     assert!(!w.host.console.iter().any(|m| m.contains("AbortError") || m.contains("skipped") || m.contains("Uncaught")), "{:?}", w.host.console);
 }
+
+/// The host's CSS transitions and animations of `page()` (`anim.list`, as lilyframe-host lists them, out of order): on
+/// #outer (7) `spin` (second in its animation-name, running) and `fade` (first, paused at 500 ms), on #label (5)
+/// `pulse`; on #go (8) one transition of two properties (its border… here `opacity` and `color`), on #label `width`.
+const CSS_LIST: &str = r#"[
+ {"u":"a2","k":"a","i":7,"n":"spin","x":1,"g":0,"t":{"d":1000,"de":0,"n":null,"di":"normal","fi":"none"},"s":{"st":1,"h":null,"r":1},"c":0},
+ {"u":"a1","k":"a","i":7,"n":"fade","x":0,"g":0,"t":{"d":2000,"de":0,"n":1,"di":"alternate","fi":"both"},"s":{"st":null,"h":500,"r":1},"c":0},
+ {"u":"a3","k":"a","i":5,"n":"pulse","x":0,"g":0,"t":{"d":1000,"de":0,"n":1,"di":"normal","fi":"none"},"s":{"st":1,"h":null,"r":1},"c":0},
+ {"u":"t4","k":"t","i":8,"n":"opacity","x":0,"g":1,"t":{"d":300,"de":0,"n":1,"di":"normal","fi":"backwards"},"s":{"st":1,"h":null,"r":1},"c":0},
+ {"u":"t4.1","k":"t","i":8,"n":"color","x":0,"g":1,"t":{"d":300,"de":0,"n":1,"di":"normal","fi":"backwards"},"s":{"st":1,"h":null,"r":1},"c":0},
+ {"u":"t5","k":"t","i":5,"n":"width","x":0,"g":1,"t":{"d":400,"de":0,"n":1,"di":"normal","fi":"backwards"},"s":{"st":1,"h":null,"r":1},"c":0}
+]"#;
+
+#[test]
+fn get_animations_orders_transitions_css_animations_then_scripts() {
+    let mut w = page();
+    w.host.anim_list = Some(CSS_LIST.to_string());
+    w.eval("var script = el.animate({opacity: [0, 1]}, 1000);");
+    records(&w);
+    let names = "(list) => list.map((a) => a.constructor.name + ':' + (a.animationName || a.transitionProperty || 'script')).join(' ')";
+    // Chromium's composite order: the transitions (by their owning element's tree order, then generation, then
+    // property), the CSS animations (by owning element, then place in animation-name), then the script's.
+    assert_eq!(
+        w.eval(&format!("({names})(document.getAnimations())")),
+        "CSSTransition:width CSSTransition:color CSSTransition:opacity CSSAnimation:pulse CSSAnimation:fade CSSAnimation:spin Animation:script"
+    );
+    assert!(w.host.asked.iter().any(|(op, arg)| op == "anim.list" && arg == "{}"));
+    // An element's own, its subtree's, the same objects each time.
+    assert_eq!(w.eval(&format!("({names})(document.getElementById('outer').getAnimations())")), "CSSAnimation:fade CSSAnimation:spin");
+    assert_eq!(
+        w.eval(&format!("({names})(document.getElementById('outer').getAnimations({{subtree: true}}))")),
+        "CSSTransition:color CSSTransition:opacity CSSAnimation:fade CSSAnimation:spin"
+    );
+    assert_eq!(w.eval("document.getAnimations()[4] === document.getElementById('outer').getAnimations()[0]"), "true");
+    // What each is: its interface, its effect on its owning element with its CSS timing, its time as the host has it.
+    w.eval("var [width, color, opacity, pulse, fade, spin] = document.getAnimations();");
+    assert_eq!(
+        w.eval("[Object.prototype.toString.call(fade), fade instanceof Animation, Object.prototype.toString.call(width), width instanceof CSSTransition, fade.effect.target.id, color.effect.target.id].join()"),
+        "[object CSSAnimation],true,[object CSSTransition],true,outer,go"
+    );
+    assert_eq!(w.eval("JSON.stringify(fade.effect.getTiming())"), r#"{"delay":0,"direction":"alternate","duration":2000,"easing":"linear","endDelay":0,"fill":"both","iterationStart":0,"iterations":1}"#);
+    assert_eq!(w.eval("[width.effect.getTiming().fill, spin.effect.getTiming().iterations, fade.playState, fade.currentTime, spin.playState, spin.startTime].join()"), "backwards,Infinity,paused,500,running,1");
+    let thrown = |code: &str| w.eval(&format!("(() => {{ try {{ {code}; return 'no'; }} catch (e) {{ return e.name + ': ' + e.message; }} }})()"));
+    assert_eq!(thrown("new CSSAnimation()"), "TypeError: Illegal constructor");
+    assert_eq!(thrown("new CSSTransition()"), "TypeError: Illegal constructor");
+    assert_eq!(thrown("Object.getOwnPropertyDescriptor(CSSAnimation.prototype, 'animationName').get.call(width)"), "TypeError: Failed to execute 'animationName' on 'CSSAnimation': Illegal invocation");
+    // Paused by script: its time sent to the host (a `state` record of its uid; never a `set`), at the next frame its
+    // time held; cancelled: a `cancel` record, idle from then on though the host lists it until its next frame.
+    w.eval("pulse.pause(); spin.cancel();");
+    let sent = records(&w);
+    assert!(sent.contains(&r#"{"o":"anim","k":"state","u":"a3","s":{"st":1,"h":null,"r":1}}"#.to_string()), "{sent:?}");
+    assert!(sent.contains(&r#"{"o":"anim","k":"cancel","u":"a2"}"#.to_string()), "{sent:?}");
+    assert!(!sent.iter().any(|r| r.contains(r#""k":"set","u":"a"#) || r.contains(r#""k":"set","u":"t"#)), "{sent:?}");
+    w.call("__lily_pump", "100");
+    let sent = records(&w);
+    assert!(sent.iter().any(|r| r.starts_with(r#"{"o":"anim","k":"state","u":"a3","s":{"st":null,"h":"#)), "{sent:?}");
+    assert_eq!(w.eval("[pulse.playState, spin.playState].join()"), "paused,idle");
+    assert_eq!(w.eval(&format!("({names})(document.getAnimations())")), "CSSTransition:width CSSTransition:color CSSTransition:opacity CSSAnimation:pulse CSSAnimation:fade Animation:script");
+    // One the host no longer lists that no script set: cancelled by its style (idle, its cancel event).
+    w.host.anim_list = Some(CSS_LIST.replace(r#" {"u":"t5""#, r#" {"u":"gone""#).replace(r#""u":"gone","k":"t""#, r#""u":"gone","k":"x""#));
+    w.eval("width.oncancel = () => seen.push('cancel ' + width.transitionProperty);");
+    assert_eq!(w.eval(&format!("({names})(document.getAnimations())")), "CSSTransition:color CSSTransition:opacity CSSAnimation:pulse CSSAnimation:fade Animation:script");
+    w.call("__lily_pump", "200");
+    assert_eq!(w.eval("[width.playState, seen.join()].join()"), "idle,cancel width");
+}

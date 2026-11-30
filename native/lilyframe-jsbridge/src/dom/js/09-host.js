@@ -206,7 +206,7 @@
     TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,
     WebKitMutationObserver: MutationObserver,
     Crypto, SubtleCrypto, CryptoKey,
-    AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, AnimationPlaybackEvent, ViewTransition, ViewTransitionTypeSet,
+    AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition, AnimationPlaybackEvent, ViewTransition, ViewTransitionTypeSet,
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });

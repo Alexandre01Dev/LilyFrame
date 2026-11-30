@@ -9,9 +9,6 @@
   // An animation's record to the host ({o:'anim', k:'set'|'state'|'cancel', …}), and the node id of the element it
   // targets for a `set` (0 otherwise): false when the element is not in this realm's document yet (sent later).
   let hostAnimation = () => false;
-  // The host's CSS animations and transitions as Animation objects (`anim.list`), and the control of them: set when
-  // the host gives them (09-host.js), empty until then.
-  let hostCssAnimations = () => [];
 
   const NativePromise = Promise;
   const promiseThen = Promise.prototype.then;
@@ -956,6 +953,7 @@
       s.timeline = v;
       if (s.start !== null) s.hold = null;
       updateFinishedState(s, false, false);
+      cssControlled(s);
       animationTouched(s);
     }
     get startTime() {
@@ -965,6 +963,7 @@
     set startTime(v) {
       const s = stateOf(this, 'startTime');
       setStartTime(s, nullableTime(v, "Failed to set the 'startTime' property on 'Animation': "));
+      cssControlled(s);
       animationTouched(s);
     }
     get currentTime() { return currentTime(stateOf(this, 'currentTime')); }
@@ -972,17 +971,20 @@
       const s = stateOf(this, 'currentTime');
       const ctx = "Failed to set the 'currentTime' property on 'Animation': ";
       setCurrentTime(s, nullableTime(v, ctx), ctx);
+      cssControlled(s);
       animationTouched(s);
     }
     get playbackRate() { return stateOf(this, 'playbackRate').rate; }
     set playbackRate(v) {
       const s = stateOf(this, 'playbackRate');
       setPlaybackRate(s, restrictedDouble(v, "Failed to set the 'playbackRate' property on 'Animation': "));
+      cssControlled(s);
       animationTouched(s);
     }
-    get playState() { return playState(stateOf(this, 'playState')); }
+    // (A CSS animation's or transition's style flushed first, as Blink's CSSAnimation and CSSTransition do.)
+    get playState() { const s = stateOf(this, 'playState'); if (s.css) cssSync(s); return playState(s); }
     get replaceState() { return stateOf(this, 'replaceState').replace; }
-    get pending() { return stateOf(this, 'pending').task !== null; }
+    get pending() { const s = stateOf(this, 'pending'); if (s.css) cssSync(s); return s.task !== null; }
     get ready() { return stateOf(this, 'ready').ready.promise; }
     get finished() { return stateOf(this, 'finished').finished.promise; }
     get overallProgress() {
@@ -1029,13 +1031,14 @@
     cancel() {
       const s = stateOf(this, 'cancel');
       cancelAnimation(s);
-      if (s.css) s.css.cancel();
+      if (s.css) { s.css.cancelled = true; s.css.controlled = false; }
       animationTouched(s);
     }
     updatePlaybackRate(rate) {
       const s = stateOf(this, 'updatePlaybackRate');
       if (arguments.length === 0) throw new TypeError("Failed to execute 'updatePlaybackRate' on 'Animation': 1 argument required, but only 0 present.");
       updatePlaybackRate(s, restrictedDouble(rate, "Failed to execute 'updatePlaybackRate' on 'Animation': "));
+      cssControlled(s);
       animationTouched(s);
     }
     persist() {
@@ -1063,8 +1066,132 @@
       for (const name of Object.keys(values)) style.setProperty(name, hostText(values[name]));
     }
   }
-  // A CSS animation or transition controlled by script: the host stops following its style's play state.
-  function cssControlled(s) { if (s.css) s.css.control(); }
+  // A CSS animation or transition whose time a script set: the host runs it at the time this keeps (`state` records),
+  // its style's play-state no longer moving it.
+  function cssControlled(s) { if (s.css) { s.css.controlled = true; s.css.cancelled = false; } }
+
+  // ---- CSS animations and transitions as scripts see them (CSS Animations 2's CSSAnimation, CSS Transitions 2's
+  // CSSTransition, Blink's css_animation.cc and css_transition.cc): the host runs them (lilyframe-host's motion.rs) and
+  // lists them (`anim.list`), each with its uid (`a…`, `t…`), its owning element, its animation's name or its property,
+  // its place in animation-name or its transition's generation, its timing and its time. Each is an Animation whose
+  // time is the host's until a script plays, pauses, seeks, reverses or finishes it, or changes its rate: from then on
+  // its time is this file's, sent as `state` records (`flushAnimationRecords`); cancelled, a `cancel` record. Its
+  // effect is a KeyframeEffect on its owning element with its timing (a transition's fills backwards, both ease
+  // linearly: their keyframes carry the timing function); its keyframes are not given (getKeyframes() is empty). ----
+
+  let constructCss = 0;
+  const cssWrappers = new Map(); // host uid -> its CSSAnimation or CSSTransition
+  function cssOf(a, what, kind) {
+    const s = a !== null && typeof a === 'object' ? anims.get(a) : undefined;
+    if (!s || !s.css || s.css.kind !== kind) throw new TypeError(`Failed to execute '${what}' on '${kind === 'a' ? 'CSSAnimation' : 'CSSTransition'}': Illegal invocation`);
+    return s.css;
+  }
+  class CSSAnimation extends Animation {
+    constructor() {
+      if (!constructCss) throw new TypeError('Illegal constructor');
+      super(null, documentTimeline(N.main()));
+    }
+    get animationName() { return cssOf(this, 'animationName', 'a').name; }
+  }
+  class CSSTransition extends Animation {
+    constructor() {
+      if (!constructCss) throw new TypeError('Illegal constructor');
+      super(null, documentTimeline(N.main()));
+    }
+    get transitionProperty() { return cssOf(this, 'transitionProperty', 't').name; }
+  }
+  // An entry of `anim.list` given to its wrapper (made the first time): its owner, name, place and timing, and its time
+  // while no script set it.
+  function cssWrapper(l, owner) {
+    let a = cssWrappers.get(l.u);
+    let s;
+    if (!a) {
+      constructCss++;
+      try { a = l.k === 'a' ? new CSSAnimation() : new CSSTransition(); } finally { constructCss--; }
+      s = anims.get(a);
+      s.uid = l.u;
+      s.css = { kind: l.k, name: '', index: 0, generation: 0, owner: 0, controlled: false, cancelled: false };
+      let effect;
+      constructEffect++;
+      try { effect = Reflect.construct(AnimationEffect, [], KeyframeEffect); } finally { constructEffect--; }
+      setEffect(s, effect);
+      cssWrappers.set(l.u, a);
+    } else s = anims.get(a);
+    const c = s.css;
+    c.name = hostText(l.n);
+    c.index = +l.x || 0;
+    c.generation = +l.g || 0;
+    c.owner = owner;
+    const e = effects.get(s.effect);
+    e.target = owner;
+    const t = l.t || {};
+    Object.assign(e.timing, { duration: +t.d || 0, delay: +t.de || 0, iterations: t.n === null ? Infinity : +t.n, direction: DIRECTIONS.includes(t.di) ? t.di : 'normal',
+      fill: FILLS.includes(t.fi) ? t.fi : 'none' });
+    if (!c.controlled && !c.cancelled) {
+      const st = l.s && typeof l.s.st === 'number' ? l.s.st : null;
+      const h = l.s && typeof l.s.h === 'number' ? l.s.h : null;
+      s.start = st === null ? null : st - timelines.get(s.timeline).origin;
+      s.hold = h;
+      s.rate = l.s && typeof l.s.r === 'number' ? l.s.r : 1;
+      s.task = null;
+      s.pendingRate = null;
+      s.previous = currentTime(s);
+      animationTouched(s);
+    }
+    return s;
+  }
+  // A wrapper the host no longer lists: cancelled by its style (its animation's name, its transition's property taken
+  // away), unless its time ran out (finished) or a script cancelled it (a CSS animation then stays idle while its
+  // element lists it: kept, to be played again).
+  function cssGone(s) {
+    if (s.css.cancelled) { if (s.css.kind === 't') cssWrappers.delete(s.uid); return; }
+    if (playState(s) !== 'finished' && playState(s) !== 'idle') { cancelAnimation(s); animationTouched(s); }
+    cssWrappers.delete(s.uid);
+  }
+  // One wrapper's time and place from the host, its style flushed first (no script set its time).
+  function cssSync(s) {
+    if (s.css.controlled || s.css.cancelled || inDocument(s.css.owner) !== N.main()) return;
+    forceLayout();
+    const list = hostJson('anim.list', hostStringify({ u: s.uid }));
+    if (!Array.isArray(list)) return;
+    const l = list.find((l) => l && l.u === s.uid);
+    const owner = l ? N.byHostId(+l.i) : 0;
+    if (owner) cssWrapper(l, owner);
+    else cssGone(s);
+  }
+  // Composite order (Blink's Animation::HasLowerCompositeOrdering): transitions, then animations; by their owning
+  // element's tree order; an animation by its place in animation-name, a transition by its generation, then its
+  // property's name in code point order.
+  function compareCss(x, y) {
+    const a = x.css, b = y.css;
+    if (a.kind !== b.kind) return a.kind === 't' ? -1 : 1;
+    if (a.owner !== b.owner) return N.compare(a.owner, b.owner) & 4 ? -1 : 1;
+    if (a.kind === 'a') return a.index - b.index;
+    if (a.generation !== b.generation) return a.generation - b.generation;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  }
+  // The relevant CSS animations and transitions of `root` (as `animationsOf` selects), from the host after a style
+  // flush; none for a document the host does not draw.
+  function cssAnimationsOf(root, subtree, scope) {
+    if (inDocument(root) !== N.main()) return [];
+    forceLayout();
+    const list = hostJson('anim.list', '{}');
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const l of list) {
+      if (!l || typeof l.u !== 'string' || (l.k !== 'a' && l.k !== 't')) continue;
+      const owner = N.byHostId(+l.i);
+      if (!owner) continue;
+      seen.add(l.u);
+      const s = cssWrapper(l, owner);
+      if (s.css.cancelled || !relevant(s)) continue;
+      if (scope ? N.root(owner) === root : subtree ? N.contains(root, owner) : owner === root) out.push(s);
+    }
+    for (const [uid, a] of [...cssWrappers]) if (!seen.has(uid)) cssGone(anims.get(a));
+    out.sort(compareCss);
+    return out.map((s) => s.self);
+  }
 
   // ---- Element.animate, getAnimations, the document's timeline. ----
 
@@ -1094,7 +1221,7 @@
   // composite order (Blink's Animation::HasLowerCompositeOrdering): CSS transitions, CSS animations, then script's,
   // each in its order.
   function animationsOf(root, subtree, scope = false) {
-    const css = hostCssAnimations(root, subtree, scope);
+    const css = cssAnimationsOf(root, subtree, scope);
     const own = [];
     for (const a of tracked) {
       const s = anims.get(a);
@@ -1241,6 +1368,14 @@
     if (!dirtyAnimations.size) return;
     for (const a of [...dirtyAnimations]) {
       const s = anims.get(a);
+      if (s.css) {
+        // A CSS animation's or transition's: its time once a script set it, its cancelling; its effect is its style's.
+        if (s.css.cancelled) hostAnimation(0, { o: 'anim', k: 'cancel', u: s.uid });
+        else if (s.css.controlled) hostAnimation(0, { o: 'anim', k: 'state', u: s.uid, s: timeState(s) });
+        s.dirty = 0;
+        dirtyAnimations.delete(a);
+        continue;
+      }
       const e = s.effect ? effects.get(s.effect) : null;
       const drawn = tracked.has(a) && e && e.target && e.pseudo === null && s.replace !== 'removed' && !s.css;
       if (!drawn) {
