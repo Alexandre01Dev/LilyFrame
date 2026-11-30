@@ -251,11 +251,17 @@ the nodes put in as a parser would, each script seeing what precedes it), sends 
 prop for a control's value or checkedness). The DOM asks it for boxes, focus, scrolls, files and fetches.
 
 Nodes a page takes out are given back. At the end of the host's `__lily_mutations` (09-host.js, `reclaimNodes`), the
-arena frees each detached subtree that script cannot reach (`Dom::reclaim`): no node in it ever had a wrapper
-(`__dom.hold`, from `bind`), none is a shadow host or a template's contents, no streaming parse is open. Every realm
-then forgets what it kept by those ids. A freed id waits out a 5 s quarantine before a new node gets it, so a task
-queued with a raw id finds the node gone (`__dom.kind` 0) rather than another one. `LILYFRAME_KEEP_NODES=1` frees
-nothing; `LILYFRAME_TRACE_RECLAIM=1` prints each pass (nodes freed, in use, in the arena).
+arena frees each detached subtree that script cannot reach (`Dom::reclaim`): no wrapper of its nodes is alive, none is a
+shadow host, no streaming parse is open. A wrapper is held strongly while its node is in a document; a detached subtree
+that only its wrappers keep has them held weakly from the next pass on (`WeakRef`, as one group: script holding one of
+its nodes keeps the whole subtree, with every wrapper's expandos and listeners), and the pass after the engine collected
+them (`FinalizationRegistry`) frees it. What script gets for a node (childNodes, style, dataset, classList, attributes,
+live collections, a StaticRange) holds its wrapper; a live range's boundaries and the focused or hovered element keep
+their subtree pass by pass; a change to a subtree held weakly makes it strong first. Every realm then forgets what it
+kept by the freed ids. A freed id waits out a 5 s quarantine before a new node gets it, so a task queued with a raw id
+finds the node gone (`__dom.kind` 0) rather than another one. `LILYFRAME_KEEP_NODES=1` frees nothing;
+`LILYFRAME_TRACE_RECLAIM=1` prints each pass (nodes freed, in use, in the arena). An engine without WeakRef or
+FinalizationRegistry keeps every wrapper strong: a detached node script reached stays.
 
 Measured: the same todo app in Preact 10, React 18, Vue 3, Alpine 3, jQuery 3, Lit 3 and Solid 1.9, driven as a user
 would (`tests/frameworks`), equals Edge 158's serialization at each of its 9 steps: 63 of 63 (1 of 45 for the first
@@ -264,8 +270,8 @@ DOM); WPT in [DOM.md](DOM.md). countup.js 2.10.1 counts 0 to 1,234 in about 63 f
 Not yet: an iframe's realm shares the wrappers of the parent's nodes, but brand checks across realms (`instanceof` of
 the other realm's classes) differ from a browser's; WritableStream and the streaming HTML methods; processing
 instructions in the HTML parser (WICG's declarative partial updates); layout reads beyond the box (the core's next
-ABI); a detached node script ever reached (a wrapper: a query's result, an event's target, the hovered element) stays
-for the world's life, with its whole subtree, since wrappers are not weak yet.
+ABI); a document script made (DOMParser, `createHTMLDocument`) once script reached one of its nodes, and a detached
+subtree hosting a shadow root, stay for the world's life.
 
 ## Web Crypto
 
