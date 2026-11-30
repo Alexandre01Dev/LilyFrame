@@ -926,6 +926,7 @@ impl Compilation {
                     self.computed.remove(&e);
                     self.hidden_elements.remove(&e);
                     self.viewport_elements.remove(&e);
+                    self.visibility_held.remove(&e);
                     self.cascade.forget(e);
                 }
                 self.moved_to_viewport.remove(&n);

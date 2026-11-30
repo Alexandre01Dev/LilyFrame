@@ -92,6 +92,8 @@ impl LiveStates {
 
     fn placed(mut page: CompiledPage, at: Placement, epoch: u64) -> LiveStates {
         page.set_restructures(true);
+        // Its host runs the transitions of visibility: a change holds what is drawn while one runs.
+        page.set_holds_visibility(true);
         LiveStates { page, at, epoch, whole: whole_by_default(), how: "" }
     }
 
@@ -152,6 +154,15 @@ impl LiveStates {
     pub fn set_dark(&mut self, dark: bool) -> Restyled {
         let before = self.page.restructured();
         let (_, patched) = self.page.set_dark(dark);
+        self.restyled(before, patched)
+    }
+
+    /// An element's visibility (`node`, its node's place) drawn as `drawn`, or as it computes it (None): a transition's
+    /// or an animation's of this moment (`CompiledPage::animate_visibility`); the records of the nodes that changed.
+    pub fn animate_visibility(&mut self, node: usize, drawn: Option<u8>, animation: bool) -> Restyled {
+        let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
+        let before = self.page.restructured();
+        let (_, patched) = self.page.animate_visibility(id, drawn, animation);
         self.restyled(before, patched)
     }
 

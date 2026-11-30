@@ -310,6 +310,11 @@ pub struct Node {
     pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
     /// Its transformation's functions (TRANSFORM_SOURCE), when it draws one: what a transition of it interpolates.
     pub transform_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
+    /// Its visibility as drawn, then as computed (VISIBILITY; `lilyframe_compiler::node::VISIBLE`, `HIDDEN`,
+    /// `COLLAPSE`), both visible when the record gives none: an element's differ while a transition of its visibility
+    /// runs (the compiler holds what was drawn; the host runs the transition, `Page::animate_visibility`). Its colours are
+    /// those drawn already (faded out when not visible).
+    pub visibility: [u8; 2],
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
     /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
     pub group_opacity: Option<f64>,
@@ -422,6 +427,8 @@ pub mod prop {
     pub const ANIMATION_TRANSFORMS: u16 = 53;
     /// An element's transformation as its functions (`TransformSource::encode`): an i32 count, then the doubles.
     pub const TRANSFORM_SOURCE: u16 = 54;
+    /// A box's or a text leaf's visibility when not visible, as drawn then as computed: two bytes (format 14 too).
+    pub const VISIBILITY: u16 = 55;
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix: twelve floats (format 13 too; an older reader skips it).
     pub const FILTER: u16 = 37;
@@ -799,6 +806,13 @@ impl Node {
                 let motion = self.motion.get_or_insert_with(Default::default);
                 (motion.animations, motion.animated_opacity) = (Some(animations), animated_opacity);
             }
+            prop::VISIBILITY => {
+                let (drawn, computed) = (r.u8()?, r.u8()?);
+                if drawn > 2 || computed > 2 {
+                    return None;
+                }
+                self.visibility = [drawn, computed];
+            }
             prop::TRANSFORM_SOURCE => {
                 let n = r.i32()?;
                 if !(1..=4096).contains(&n) {
@@ -1100,6 +1114,7 @@ impl Node {
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
             prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS => self.motion = from.motion.clone(),
             prop::TRANSFORM_SOURCE => self.transform_source = from.transform_source.clone(),
+            prop::VISIBILITY => self.visibility = from.visibility,
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
@@ -1165,6 +1180,7 @@ impl Node {
         check(prop::RADIO, self.form == other.form);
         check(prop::TRANSITIONS, self.motion == other.motion);
         check(prop::TRANSFORM_SOURCE, self.transform_source == other.transform_source);
+        check(prop::VISIBILITY, self.visibility == other.visibility);
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);
         check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
@@ -1351,6 +1367,8 @@ pub struct Changed {
     /// Its transformation's functions before the change (None: none, or not known): what a transition of it starts
     /// from.
     pub before_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
+    /// Its visibility before the change, as drawn and as computed (`Node::visibility`).
+    pub before_visibility: [u8; 2],
     /// Its animations changed (a state gave it some, took them away or changed them): started or stopped.
     pub animations: bool,
     /// Its group opacity changed (a state fading it): what it was (None: none).
@@ -1473,6 +1491,15 @@ impl Page {
     pub fn set_dark(&mut self, dark: bool) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
         let restyled = live.set_dark(dark);
+        self.take_restyled(restyled)
+    }
+
+    /// A page compiled in the process: an element's visibility (`node`, its node) drawn as `drawn`, or as it computes it
+    /// (None), where a transition of it or an animation has it at this moment (`CompiledPage::animate_visibility`); what
+    /// that restyled. A bundle's page has no compilation: its visibility changes at once.
+    pub fn animate_visibility(&mut self, node: usize, drawn: Option<u8>, animation: bool) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.animate_visibility(node, drawn, animation);
         self.take_restyled(restyled)
     }
 
@@ -1788,6 +1815,7 @@ impl Page {
             let mut before = crate::motion::Values::of(&current.style, current.text_style.rgba);
             before.font = crate::motion::font_of(&current.text_style);
             let before_source = current.transform_source.clone();
+            let before_visibility = current.visibility;
             let animations = !lilyframe_compiler::motion::same_animations(
                 current.motion.as_ref().and_then(|m| m.animations.as_deref()),
                 value.motion.as_ref().and_then(|m| m.animations.as_deref()),
@@ -1840,7 +1868,21 @@ impl Page {
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
             let outline = differing.contains(&prop::OUTLINE);
-            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, before_source, animations, opacity, filter_layer })
+            Some(Changed {
+                node: n,
+                fields,
+                semantics,
+                host,
+                text,
+                recoloured,
+                outline,
+                before,
+                before_source,
+                before_visibility,
+                animations,
+                opacity,
+                filter_layer,
+            })
         }
     }
 

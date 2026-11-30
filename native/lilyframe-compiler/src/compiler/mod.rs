@@ -347,6 +347,14 @@ pub struct Compilation {
     /// tree is the compiled page's, and the host's live states patch its nodes by their places (a resize that leaves
     /// boxes unapplied compiles the page again).
     pub(crate) restructures: bool,
+    /// The elements whose visibility is drawn otherwise than they compute it while a transition or an animation of it
+    /// runs (Blink's `CSSVisibilityInterpolationType`: between visible and not, every point inside the interval is
+    /// visible): `states::compute_visibility`. Held by a change only where `holds_visibility` (a live page's host runs
+    /// the transitions; a bundle's states are compiled in no time), moved by the host (`CompiledPage::animate_visibility`).
+    pub(crate) visibility_held: HashMap<ElementId, states::HeldVisibility>,
+    /// The elements the host just gave a visibility, or gave theirs back: their next compute takes that as it is.
+    pub(crate) visibility_set: HashSet<ElementId>,
+    pub(crate) holds_visibility: bool,
     /// How many changes added or took out boxes.
     pub(crate) restructured: u32,
     /// The kept nodes whose child list a change made another since the host last took them (`take_reparented`): a
@@ -498,6 +506,9 @@ impl Compilation {
             unapplied: 0,
             withdrawn: 0,
             restructures: false,
+            visibility_held: HashMap::new(),
+            visibility_set: HashSet::new(),
+            holds_visibility: false,
             restructured: 0,
             reparented: Vec::new(),
             counters_at: HashMap::new(),

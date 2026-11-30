@@ -1085,6 +1085,10 @@ impl Compilation {
         if self.uses_viewport && self.options.states {
             self.viewport_elements.insert(element);
         }
+        // Its visibility as drawn while a transition or an animation of it runs (`compute_visibility`).
+        if (self.holds_visibility && self.pass.is_some()) || !self.visibility_held.is_empty() || !self.visibility_set.is_empty() {
+            self.compute_visibility(element, &mut c);
+        }
         self.computed.insert(element, c.clone());
         c
     }

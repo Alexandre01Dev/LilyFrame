@@ -130,9 +130,26 @@ const FONT_SIZE: u8 = kind::FONT_SIZE;
 const LETTER_SPACING: u8 = kind::LETTER_SPACING;
 const LINE_HEIGHT: u8 = kind::LINE_HEIGHT;
 const KINDS: std::ops::RangeInclusive<u8> = 0..=(length::WIDTH + length::COUNT as u8 - 1);
+/// An element's visibility (its values `lilyframe_compiler::node::VISIBLE`, `HIDDEN`, `COLLAPSE` as points), which a
+/// transition moves as Blink's `CSSVisibilityInterpolationType` does (`visibility_at`): not a field of its style (the
+/// compiler folds it into its colours), drawn by its page's compilation (`Transitions::visibility_wanted`).
+const VISIBILITY: u8 = 254;
+
+/// A visibility between `from` and `to` at an eased progress, as Blink's `CSSVisibilityNonInterpolableValue::Visibility`
+/// gives it: its start at 0 and before, its end at 1 and after, visible between (one of them is: no other pair is
+/// interpolated).
+pub fn visibility_at(from: u8, to: u8, p: f64) -> u8 {
+    if p <= 0.0 {
+        from
+    } else if p >= 1.0 {
+        to
+    } else {
+        lilyframe_compiler::node::VISIBLE
+    }
+}
 
 fn is_length(kind: u8) -> bool {
-    kind >= length::WIDTH
+    kind >= length::WIDTH && kind < length::WIDTH + length::COUNT as u8
 }
 
 /// A text leaf's kind (its text style's): its colour, font size, letter spacing, line height.
@@ -233,6 +250,9 @@ fn toggles(a: &[f64; 10], b: &[f64; 10]) -> bool {
 /// on quarter pixels, lengths (and spacings, line heights, opacities) of one unit by number, else the first before
 /// halfway and the second after.
 fn interpolate(kind: u8, from: Value, to: Value, p: f64) -> Value {
+    if kind == VISIBILITY {
+        return points(visibility_at(from.length.value as u8, to.length.value as u8, p) as f64);
+    }
     if is_length(kind) {
         return Value { length: mix_length(kind, &from.length, &to.length, p), ..NONE };
     }
@@ -280,6 +300,9 @@ fn spec(specs: &[TransitionSpec], kind: u8, text_leaf: bool) -> Option<&Transiti
 /// The CSS properties a field's transition is of, as Chromium names them in its events: the longhands it moves (a
 /// border's colour is its four sides'), `opacity` for one folded into the colours or a group opacity.
 fn properties_of(kind: u8, property: &str) -> Vec<String> {
+    if kind == VISIBILITY {
+        return vec!["visibility".into()];
+    }
     if is_length(kind) {
         return vec![length_property(kind).to_string()];
     }
@@ -368,7 +391,12 @@ struct Running {
 
 impl Running {
     fn progress(&self, now: f64) -> f64 {
-        if self.duration <= 0.0 { 1.0 } else { ((now - self.start) / self.duration).clamp(0.0, 1.0) }
+        // One of no duration: at its start until its delay is over (transitions fill backwards), then at its end.
+        if self.duration <= 0.0 {
+            if now >= self.start { 1.0 } else { 0.0 }
+        } else {
+            ((now - self.start) / self.duration).clamp(0.0, 1.0)
+        }
     }
 
     fn at(&self, now: f64) -> Value {
@@ -404,6 +432,10 @@ pub struct Transitions {
     pub events: Events,
     /// A node gained a group opacity or lost one since this was last cleared (the paint order's layers change).
     pub layers_changed: bool,
+    /// The elements (their nodes) whose visibility a transition has otherwise than they are drawn, found by `advance`
+    /// and `intercept_visibility`: the visibility to draw them with (None: as they compute it, the transition over),
+    /// which their page's compilation gives them (`Page::animate_visibility`, by the view).
+    pub visibility_wanted: Vec<(usize, Option<u8>)>,
 }
 
 impl Transitions {
@@ -522,7 +554,7 @@ impl Transitions {
     ) -> Values {
         let mut shown = *target;
         let Some(specs) = specs.filter(|s| !s.is_empty()) else {
-            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds);
+            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds && r.kind != VISIBILITY);
             return shown;
         };
         for kind in KINDS {
@@ -587,7 +619,8 @@ impl Transitions {
             }
             let Some((duration, delay, shortening, reversing_start)) = self.timing(now, old, spec, from, to) else { continue };
             self.remove(now, node, kind);
-            if duration <= 0.0 || same {
+            // (Its combined duration not over 0: the new value at once, §3.)
+            if duration + delay <= 0.0 || same {
                 continue;
             }
             self.begin(now, node, kind, from, to, (duration, delay, shortening, reversing_start), spec, event_target);
@@ -607,8 +640,7 @@ impl Transitions {
             && self.running[i].reversing_start == to
         {
             let r = &self.running[i];
-            let progress = ((now - r.start) / r.duration).clamp(0.0, 1.0);
-            let output = r.easing.at(progress);
+            let output = r.easing.at(r.progress(now));
             shortening = (output * r.shortening + (1.0 - r.shortening)).abs().clamp(0.0, 1.0);
             duration *= shortening;
             if delay < 0.0 {
@@ -642,6 +674,43 @@ impl Transitions {
         self.running.push(started);
     }
 
+    /// A node whose visibility as drawn changed (its colours faded in or out by its compiler, which folds its visibility
+    /// into them): its colours given at once, as Blink switches its visibility (its colours do not change), the running
+    /// transitions of them ended there. `current` takes the target's colours (nothing to move from).
+    pub fn switch_colours(&mut self, now: f64, node: usize, current: &mut Values, target: &Values) {
+        self.remove_where(now, |r| r.node == node && matches!(r.kind, RGBA | BORDER | TEXT));
+        (current.rgba, current.border_rgba, current.text_rgba) = (target.rgba, target.border_rgba, target.text_rgba);
+    }
+
+    /// An element after a change, its visibility as drawn and as it computes it (`Node::visibility`): while they differ
+    /// (its compiler held what was drawn, a transition of its visibility naming it, CSS Transitions 1 §3), a transition
+    /// runs from what is drawn to what it computes, at each moment drawn as Blink's `CSSVisibilityInterpolationType`
+    /// gives it (`visibility_at`: a box hidden by a state stays visible until its transition's end, a box shown by one
+    /// is from its start). A transition going there already goes on (what is drawn may be its end already); one going
+    /// elsewhere is replaced by one from what is drawn (shortened when it goes back, §3.1), or cancelled when the
+    /// element is drawn as it computes.
+    pub fn intercept_visibility(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, visibility: [u8; 2]) {
+        let [drawn, computed] = visibility;
+        let to = points(computed as f64);
+        let old = self.find(node, VISIBILITY);
+        if old.is_some_and(|i| self.running[i].to == to) {
+            return;
+        }
+        if drawn == computed {
+            self.remove(now, node, VISIBILITY);
+            return;
+        }
+        let from = points(drawn as f64);
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| s.covers("visibility"));
+        let timing = spec.and_then(|spec| self.timing(now, old, spec, from, to));
+        self.remove(now, node, VISIBILITY);
+        match (spec, timing) {
+            (Some(spec), Some(timing)) if timing.0 + timing.1 > 0.0 => self.begin(now, node, VISIBILITY, from, to, timing, spec, node),
+            // (None runs: drawn as it computes.)
+            _ => self.visibility_wanted.push((node, None)),
+        }
+    }
+
     /// A box's group opacity going from `current` to `target` (None: none, 1): the opacity to give it now, where its
     /// opacity transition is at this moment when its element's transitions name `opacity`; the target otherwise. The node
     /// keeps a group opacity while one moves (the C# `InterceptOpacity`).
@@ -664,7 +733,7 @@ impl Transitions {
         }
         let Some(timing) = self.timing(now, old, spec, from, to) else { return target };
         self.remove(now, node, OPACITY);
-        if timing.0 <= 0.0 {
+        if timing.0 + timing.1 <= 0.0 {
             return target;
         }
         self.begin(now, node, OPACITY, from, to, timing, spec, node);
@@ -687,7 +756,16 @@ impl Transitions {
             let value = if progress >= 1.0 { r.to } else { r.at(now) };
             let (node, kind) = (r.node, r.kind);
             if node < page.nodes.len() {
-                if kind == OPACITY {
+                if kind == VISIBILITY {
+                    // Its visibility of this moment, or the one it computes once over: drawn by its page's compilation
+                    // when it is not drawn so (`visibility_wanted`).
+                    let [drawn, computed] = page.nodes[node].visibility;
+                    let at = value.length.value as u8;
+                    let wanted = (progress < 1.0 && at != computed).then_some(at);
+                    if wanted.unwrap_or(computed) != drawn {
+                        self.visibility_wanted.push((node, wanted));
+                    }
+                } else if kind == OPACITY {
                     // Its group opacity: drawn as its layer's alpha (the window is drawn again while this runs).
                     self.layers_changed |= set_group_opacity(page, node, Some(value.length.value));
                 } else if is_text(kind) {
@@ -1336,6 +1414,79 @@ mod tests {
         t.intercept(0.0, 0, specs, &at_rest, &turned_once, (Some(&still), Some(&round)));
         t.advance(100.0, &mut page);
         assert!(close(drawn(&page), matrix(&source("rotate(90deg)"))), "{:?}", drawn(&page));
+    }
+
+    #[test]
+    fn a_visibility_transitions_as_blink_draws_it() {
+        use lilyframe_compiler::node::{HIDDEN, VISIBLE};
+        // Blink's CSSVisibilityNonInterpolableValue::Visibility: its start at 0, its end at 1, visible between.
+        assert_eq!(visibility_at(VISIBLE, HIDDEN, 0.999), VISIBLE);
+        assert_eq!(visibility_at(HIDDEN, VISIBLE, 0.001), VISIBLE);
+        assert_eq!(visibility_at(HIDDEN, VISIBLE, 0.0), HIDDEN);
+        assert_eq!(visibility_at(VISIBLE, HIDDEN, 1.0), HIDDEN);
+        let spec = |duration: f64, delay: f64| TransitionSpec { property: "visibility".into(), duration, delay, easing: Easing::linear() };
+        // A menu hidden by a state (`transition: opacity 1s, visibility 1s`): its compiler holds it visible, drawn so
+        // until the transition's end, then as it computes.
+        let mut page = page(None);
+        page.nodes[0].visibility = [VISIBLE, HIDDEN];
+        let mut t = Transitions::default();
+        let one = spec(1000.0, 0.0);
+        t.intercept_visibility(0.0, 0, Some(std::slice::from_ref(&one)), [VISIBLE, HIDDEN]);
+        t.advance(500.0, &mut page);
+        assert!(t.visibility_wanted.is_empty());
+        t.advance(999.0, &mut page);
+        assert!(t.visibility_wanted.is_empty());
+        t.advance(1000.0, &mut page);
+        assert_eq!(std::mem::take(&mut t.visibility_wanted), vec![(0, None)]);
+        assert!(!t.active());
+        assert_eq!(
+            kinds(t.events.take()),
+            vec![("transitionrun", "visibility".into(), 0.0), ("transitionstart", "visibility".into(), 0.0), ("transitionend", "visibility".into(), 1.0)]
+        );
+        // Shown by a state: hidden at its start, visible from its first moment on (as it computes: given back).
+        page.nodes[0].visibility = [HIDDEN, VISIBLE];
+        t.intercept_visibility(2000.0, 0, Some(std::slice::from_ref(&one)), [HIDDEN, VISIBLE]);
+        t.advance(2000.0, &mut page);
+        assert!(t.visibility_wanted.is_empty());
+        t.advance(2016.0, &mut page);
+        assert_eq!(std::mem::take(&mut t.visibility_wanted), vec![(0, None)]);
+        // Given back, it goes on to its end (its events), asking nothing more.
+        page.nodes[0].visibility = [VISIBLE, VISIBLE];
+        t.intercept_visibility(2016.0, 0, Some(std::slice::from_ref(&one)), [VISIBLE, VISIBLE]);
+        t.advance(2500.0, &mut page);
+        assert!(t.active() && t.visibility_wanted.is_empty());
+        t.advance(3000.0, &mut page);
+        assert!(!t.active());
+        // `visibility 0s .3s` (a menu kept shown while it fades): visible through the delay, hidden at its end.
+        page.nodes[0].visibility = [VISIBLE, HIDDEN];
+        let delayed = spec(0.0, 300.0);
+        t.intercept_visibility(4000.0, 0, Some(std::slice::from_ref(&delayed)), [VISIBLE, HIDDEN]);
+        t.advance(4299.0, &mut page);
+        assert!(t.visibility_wanted.is_empty());
+        t.advance(4300.0, &mut page);
+        assert_eq!(std::mem::take(&mut t.visibility_wanted), vec![(0, None)]);
+        // Hidden while it computes visible again (a state undone): no transition, drawn as it computes.
+        page.nodes[0].visibility = [VISIBLE, HIDDEN];
+        t.intercept_visibility(5000.0, 0, Some(std::slice::from_ref(&one)), [VISIBLE, HIDDEN]);
+        t.intercept_visibility(5100.0, 0, Some(std::slice::from_ref(&one)), [VISIBLE, VISIBLE]);
+        assert!(!t.active());
+    }
+
+    #[test]
+    fn a_zero_duration_transition_waits_for_its_delay() {
+        let spec = TransitionSpec { property: "width".into(), duration: 0.0, delay: 300.0, easing: Easing::linear() };
+        let mut page = page(None);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(300.0);
+        let mut t = Transitions::default();
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        assert_eq!(shown.lengths[0], UiLength::Points(100.0));
+        write(&mut page.nodes[0].style, &shown);
+        t.advance(299.0, &mut page);
+        assert_eq!(width(&page), UiLength::Points(100.0));
+        t.advance(300.0, &mut page);
+        assert_eq!(width(&page), UiLength::Points(300.0));
     }
 
     #[test]

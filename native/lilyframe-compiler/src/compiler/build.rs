@@ -395,6 +395,7 @@ impl Compilation {
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.selectable = c.selectable;
             node.no_pointer = c.pointer_none || !c.visible;
+            node.visibility = self.visibility_of(element, &c);
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);
             node.multicol = if inside { None } else { super::finish::multicol_of(&c).map(Box::new) };
@@ -1080,6 +1081,7 @@ impl Compilation {
             n.name = Some("#text".into());
             n.selectable = c.selectable;
             n.no_pointer = c.pointer_none || !c.visible;
+            n.visibility = [crate::node::visibility_code(c.visible, c.collapsed); 2];
             n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
             n.selection_rgba = c.selection_background.unwrap_or(0);
             n.selection_text_rgba = c.selection_text.unwrap_or(0);
@@ -2000,8 +2002,12 @@ pub fn is_toggle(dom: &crate::html::Dom, element: ElementId) -> Option<Control> 
     toggle_kind(&e.attr("type").unwrap_or("").trim().lower_invariant())
 }
 
-/// Its box-shadows, a colour left out being the text colour.
-fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
+/// Its box-shadows, a colour left out being the text colour; none on a box not visible (CSS 2 §11.2: an invisible box
+/// draws nothing, its shadows neither, as Blink paints none: its colours are faded out, these are not).
+pub(super) fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
+    if !c.visible {
+        return None;
+    }
     let all = c.box_shadows.as_ref().filter(|a| !a.is_empty())?;
     Some(all.iter().map(|s| crate::node::Shadow { rgba: Some(s.rgba.unwrap_or(c.color)), ..s.clone() }).collect())
 }

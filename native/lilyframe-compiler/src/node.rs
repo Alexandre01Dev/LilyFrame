@@ -581,6 +581,10 @@ pub struct Node {
     /// has one: a transition of it interpolates them as Blink does (a chevron turned about its centre stays there), not
     /// its matrix.
     pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
+    /// Its visibility as drawn, then as it computes (record VISIBILITY; `VISIBLE`, `HIDDEN`, `COLLAPSE`), [0, 0] when
+    /// both are visible. An element's differ while a transition of its visibility runs (`Compilation::visibility_held`,
+    /// Blink's `CSSVisibilityInterpolationType`), which its host runs; a text leaf's are its element's as drawn.
+    pub visibility: [u8; 2],
     pub motion: Option<Box<NodeMotion>>,
     /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
     /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
@@ -621,6 +625,16 @@ pub struct NodeMotion {
     pub animations: Option<Vec<crate::motion::Animation>>,
     /// An element whose opacity an animation moves: its own opacity, the element compiled at opacity 1.
     pub animated_opacity: Option<f64>,
+}
+
+/// `Node::visibility`'s values (record VISIBILITY).
+pub const VISIBLE: u8 = 0;
+pub const HIDDEN: u8 = 1;
+pub const COLLAPSE: u8 = 2;
+
+/// A computed visibility as `Node::visibility` gives it.
+pub fn visibility_code(visible: bool, collapsed: bool) -> u8 {
+    if visible { VISIBLE } else if collapsed { COLLAPSE } else { HIDDEN }
 }
 
 impl Node {
@@ -679,6 +693,7 @@ impl Node {
             iframe: None,
             motion: None,
             transform_source: None,
+            visibility: [VISIBLE; 2],
             group_opacity: None,
             filter: None,
             clip_path: None,

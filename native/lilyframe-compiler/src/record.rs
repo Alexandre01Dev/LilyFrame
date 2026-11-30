@@ -79,6 +79,11 @@ pub mod prop {
     /// one: an i32, the count of its numbers, then the numbers (doubles). A transition of it interpolates them (format
     /// 14 too: an older reader skips it and interpolates the matrices).
     pub const TRANSFORM_SOURCE: u16 = 54;
+    /// A box's or a text leaf's visibility when it is not visible, drawn or computed (`Node::visibility`): two bytes,
+    /// as drawn then as computed (0 visible, 1 hidden, 2 collapse). An element's differ while a transition of its
+    /// visibility runs, which the host runs to its end (format 14 too: an older reader skips it, its colours faded as
+    /// they are drawn).
+    pub const VISIBILITY: u16 = 55;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
@@ -469,6 +474,13 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
             for v in numbers {
                 b.f64(v);
             }
+        });
+    }
+    // Its visibility when it is not visible, as drawn and as computed (a transition of it runs while they differ).
+    if n.visibility != [crate::node::VISIBLE; 2] {
+        add(prop::VISIBILITY, &|b| {
+            b.u8(n.visibility[0]);
+            b.u8(n.visibility[1]);
         });
     }
     // Its animations (format 10), its keyframes as its values, and its own opacity when one animates it.

@@ -568,8 +568,8 @@ struct Adoption {
 }
 
 /// How a node was drawn before a change: its colours, transformation, lengths and font, its group opacity, its
-/// transformation's functions (what its transitions start from).
-type Drawn = (crate::motion::Values, Option<f64>, Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>);
+/// transformation's functions (what its transitions start from), its visibility (`Node::visibility`).
+type Drawn = (crate::motion::Values, Option<f64>, Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>, [u8; 2]);
 
 /// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
 #[derive(Debug, Clone, Copy)]
@@ -636,7 +636,7 @@ impl View {
             let n = &old[prev];
             let mut values = crate::motion::Values::of(&n.style, n.text_style.rgba);
             values.font = crate::motion::font_of(&n.text_style);
-            was.insert(new, (values, n.group_opacity, n.transform_source.clone()));
+            was.insert(new, (values, n.group_opacity, n.transform_source.clone(), n.visibility));
         };
         for (prev, node) in old.iter().enumerate() {
             if node.text.is_some() {
@@ -720,6 +720,26 @@ impl View {
             && crate::motion::align_strut(&mut self.page, n, &target_style)
         {
             self.doc.restyle(&self.page, p, crate::style::field::CONTENT, 0);
+        }
+    }
+
+    // A node after a change (`before`: its visibility then, as drawn and as computed; `current`: its colours then): its
+    // colours given at once where its visibility as drawn changed (its compiler fades them out when it is not visible:
+    // they must not move over a transition, as a browser's do not); an element's visibility over its transition
+    // (`Transitions::intercept_visibility`) where it named it or runs one.
+    fn intercept_visibility(&mut self, now: f64, n: usize, current: &mut crate::motion::Values, before: [u8; 2]) {
+        let node = &self.page.nodes[n];
+        let visibility = node.visibility;
+        if visibility[0] != before[0] {
+            let mut target = crate::motion::Values::of(&node.style, node.text_style.rgba);
+            if node.text.is_none() {
+                target.text_rgba = current.text_rgba;
+            }
+            self.transitions.switch_colours(now, n, current, &target);
+        }
+        if node.text.is_none() && (visibility[0] != visibility[1] || before != visibility) {
+            let specs = node.motion.as_ref().and_then(|m| m.transitions.clone());
+            self.transitions.intercept_visibility(now, n, specs.as_deref(), visibility);
         }
     }
 
@@ -945,6 +965,7 @@ impl View {
         if self.transitions.active() {
             moved.extend(self.transitions.advance(now, &mut self.page));
         }
+        self.draw_visibility_wanted();
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
             self.invalidate_plan();
@@ -973,6 +994,24 @@ impl View {
         let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
         for (n, fields) in near {
             self.send_motion(n, fields);
+        }
+    }
+
+    /// The elements whose visibility a transition has otherwise than they are drawn (`Transitions::visibility_wanted`):
+    /// drawn so by their page's compilation (`Page::animate_visibility`), what that restyles told the document. A
+    /// change that gives the page another tree places its nodes again: the rest wait for the next frame, which finds them
+    /// again.
+    fn draw_visibility_wanted(&mut self) {
+        let wanted = std::mem::take(&mut self.transitions.visibility_wanted);
+        for (n, visibility) in wanted {
+            if n >= self.page.nodes.len() {
+                continue;
+            }
+            let changes = self.page.animate_visibility(n, visibility, false);
+            self.restyled(changes);
+            if self.restructured() {
+                break;
+            }
         }
     }
 
@@ -1005,6 +1044,9 @@ impl View {
         let now = self.motion_now();
         for c in changes {
             let n = c.node;
+            let mut before = c.before;
+            self.intercept_visibility(now, n, &mut before, c.before_visibility);
+            let c = &crate::page::Changed { before, ..c.clone() };
             // Its group opacity (a state fading it) over its opacity transition.
             if let Some(was) = c.opacity {
                 self.intercept_opacity(now, n, was);
@@ -2052,7 +2094,7 @@ impl View {
                 let node = self.page.nodes.get(o)?;
                 let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
                 values.font = crate::motion::font_of(&node.text_style);
-                Some((n, (values, node.group_opacity, node.transform_source.clone())))
+                Some((n, (values, node.group_opacity, node.transform_source.clone(), node.visibility)))
             })
             .collect();
         let paged = std::time::Instant::now();
@@ -2194,11 +2236,14 @@ impl View {
         let mut nodes: Vec<usize> = drawn.keys().copied().collect();
         nodes.sort_unstable();
         for n in nodes {
-            let Some((values, opacity, source)) = drawn.get(&n) else { continue };
+            let Some((values, opacity, source, visibility)) = drawn.get(&n) else { continue };
             // (A node the page no longer has moves over nothing.)
             if n >= self.page.nodes.len() {
                 continue;
             }
+            let mut values = *values;
+            self.intercept_visibility(now, n, &mut values, *visibility);
+            let values = &values;
             if self.page.nodes[n].text.is_some() {
                 self.intercept_text(now, n, values);
                 continue;

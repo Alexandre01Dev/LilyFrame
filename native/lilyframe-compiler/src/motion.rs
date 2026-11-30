@@ -60,10 +60,12 @@ impl TransitionSpec {
         }
         let mut specs: Option<Vec<TransitionSpec>> = None;
         for (i, property) in properties.iter().enumerate() {
-            let duration = time(&durations[i % durations.len()]).unwrap_or(0.0);
+            let duration = time(&durations[i % durations.len()]).unwrap_or(0.0).max(0.0);
             let delay = time(&delays[i % delays.len()]).unwrap_or(0.0);
-            // A transition that ends as it starts changes nothing (its value is applied at once, §3).
-            if duration <= 0.0 || property == "none" {
+            // A transition whose combined duration (its duration, at least 0, and its delay) is not over 0 changes
+            // nothing: its value is applied at once (§3). One of no duration after a delay runs: its value comes at the
+            // delay's end (`visibility 0s .3s`, which keeps a menu shown while it fades).
+            if duration + delay <= 0.0 || property == "none" {
                 continue;
             }
             let easing = Easing::parse(&easings[i % easings.len()]).unwrap_or_else(Easing::ease);

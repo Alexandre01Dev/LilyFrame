@@ -145,9 +145,7 @@ impl Compilation {
         let backdrop = self.backdrop(&p, &mut not_drawn);
         self.finish_paint(&mut style, &p, &mut not_drawn, backdrop.is_some());
         style.text_align = super::build::text_align_of(&p);
-        let shadows = p.box_shadows.as_ref().filter(|a| !a.is_empty()).map(|all| {
-            all.iter().map(|s| crate::node::Shadow { rgba: Some(s.rgba.unwrap_or(p.color)), ..s.clone() }).collect::<Vec<_>>()
-        });
+        let shadows = super::build::shadows_of(&p);
         if shadows.is_some() && style.rgba & 0xFF == 0 {
             style.rgba = FILL_MARKER;
         }
@@ -170,6 +168,7 @@ impl Compilation {
         node.cursor = p.cursor.clone().unwrap_or_default();
         node.selectable = false;
         node.no_pointer = p.pointer_none || !p.visible;
+        node.visibility = [crate::node::visibility_code(p.visible, p.collapsed); 2];
         node.app_region = p.app_region;
         // Its mix-blend-mode, as an element's (a duotone's tint: ::after { background: ...; mix-blend-mode: multiply }).
         node.blend = p.mix_blend;
