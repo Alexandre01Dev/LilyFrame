@@ -242,3 +242,40 @@ fn a_view_page_not_shown_yet_loads_unseen() {
     assert!(pages.page(1).unwrap().loaded(), "its scripts started: it loaded");
     std::fs::remove_dir_all(&folder).ok();
 }
+
+/// A loaded page out of sight (its view hidden) asks for no frame for its view's animations: they would change nothing
+/// drawn. Before, a hidden page's spinner (Claude desktop's pages, one shown at a time) made the window's loop lay out
+/// frames that drew the same picture, thousands a second, as long as it turned. Shown, it is drawn at every frame.
+#[test]
+fn a_hidden_page_animating_asks_for_no_frame() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-view-pages-{}-spinner", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        "<!doctype html><html><head><style>@keyframes turn { to { transform: rotate(360deg) } } \
+         .s { width: 20px; height: 20px; background: #f00; animation: turn 1s linear infinite }</style></head>\
+         <body style=\"margin:0\"><div class=s></div></body></html>",
+    )
+    .unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+    let mut host = FakeHost;
+    pages.open_page(&mut host, 1, &folder, "index.html", (200.0, 100.0), None, false).unwrap();
+    let frames = |pages: &mut ViewPages, host: &mut FakeHost| {
+        for _ in 0..4 {
+            pages.before_frame(host);
+            pages.frame(host, &mut DrawList::new(), 1.0);
+        }
+    };
+    pages.layout(&[place(1, 0.0, 0.0)]);
+    frames(&mut pages, &mut host);
+    assert!(pages.page(1).unwrap().loaded(), "loaded");
+    assert!(pages.wants_frame(std::time::Instant::now()), "shown, its spinner turns: a frame at each turn of the loop");
+    let mut hidden = place(1, 0.0, 0.0);
+    hidden.visible = false;
+    pages.layout(&[hidden]);
+    frames(&mut pages, &mut host);
+    assert!(!pages.wants_frame(std::time::Instant::now()), "hidden, its spinner asks for nothing");
+    assert!(pages.wake_at().is_none(), "nor a wake: {:?}", pages.wake_at());
+    std::fs::remove_dir_all(&dir).ok();
+}

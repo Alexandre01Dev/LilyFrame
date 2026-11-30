@@ -148,6 +148,18 @@ impl ViewPage {
         self.session.started() || (!self.session.has_world() && self.view.frames >= 1)
     }
 
+    /// Whether its view shows any of it: visible, within the window and its clip, of some size.
+    fn seen(&self) -> bool {
+        self.place.visible && !self.place.shown().is_empty()
+    }
+
+    /// Whether frames lay it out: seen, or not loaded yet (a page not shown loads unseen). A loaded page out of sight is
+    /// not laid out, so its view's animations and wakes ask for no frame: they would change nothing (Chromium stops a
+    /// hidden page's painting too); its scripts' timers and messages still run.
+    fn laid_out(&self) -> bool {
+        self.seen() || !self.loaded
+    }
+
     fn size(&self) -> (f64, f64) {
         let b = self.place.bounds;
         if b.w > 0.0 && b.h > 0.0 { (b.w as f64, b.h as f64) } else { self.size }
@@ -438,11 +450,11 @@ impl ViewPages {
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, scale: f32) {
         for page in &mut self.pages {
             let shown = page.place.shown();
-            let seen = page.place.visible && !shown.is_empty();
+            let seen = page.seen();
             // A page not shown (its view hidden, out of the window, of no size yet) is laid out all the same, unseen,
             // until it has loaded: its scripts start after its first frame, and Electron loads a hidden view's page (an
             // app often shows a view once its page has loaded).
-            if !seen && page.loaded {
+            if !page.laid_out() {
                 continue;
             }
             let mut unseen = DrawList::new();
@@ -478,10 +490,9 @@ impl ViewPages {
     pub fn wants_frame(&self, now: Instant) -> bool {
         self.settle > 0
             || self.pages.iter().any(|p| {
-                p.view.animating()
+                p.laid_out() && (p.view.animating() || p.view.wake_at().is_some_and(|t| now >= t))
                     || (p.session.has_world() && !p.session.started())
                     || (p.linked && !p.loaded)
-                    || p.view.wake_at().is_some_and(|t| now >= t)
                     || p.session.next_wake().is_some_and(|t| now >= t)
                     || p.session.io_pending()
             })
@@ -490,7 +501,7 @@ impl ViewPages {
 
     /// When a page wants its next frame (its timers, its view's animations), for the loop's sleep.
     pub fn wake_at(&self) -> Option<Instant> {
-        self.pages.iter().flat_map(|p| [p.view.wake_at(), p.session.next_wake()]).flatten().min()
+        self.pages.iter().flat_map(|p| [p.view.wake_at().filter(|_| p.laid_out()), p.session.next_wake()]).flatten().min()
     }
 
     /// The pointer's look: the page's it is over, None over the window's.
