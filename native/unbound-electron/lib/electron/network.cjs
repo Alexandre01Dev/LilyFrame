@@ -26,6 +26,7 @@ const net = require('node:net');
 const tls = require('node:tls');
 const zlib = require('node:zlib');
 const { PassThrough, Transform } = require('node:stream');
+const { sameDomainOrHost } = require('./public-suffix.cjs');
 
 /**
  * The ports Chromium refuses to connect to, whatever the scheme (net/base/port_util.cc's kRestrictedPorts: Fetch's bad
@@ -307,19 +308,12 @@ function acceptEncoding(url, headers) {
 }
 
 /**
- * The host a site is named by: an address's registrable part, as far as this engine knows it without the public suffix
- * list (an IP address or a name of one label is its own; another name's last two labels). Chromium's SchemefulSite
- * reads the list: `a.github.io` and `b.github.io` are two sites to it, one here (docs/electron-compat.md).
- */
-function siteHost(hostname) {
-  const host = String(hostname).toLowerCase().replace(/\.$/, '');
-  if (!host.includes('.') || /^[\d.]+$/.test(host) || host.startsWith('[')) return host;
-  return host.split('.').slice(-2).join('.');
-}
-
-/**
- * How `target` stands to `initiator` (net::GetOriginRelation): 'same-origin', 'same-site' (the same scheme and site:
- * schemeful), or 'cross-site' (an opaque initiator is no one's site).
+ * How `target` stands to `initiator`, as services/network/sec_header_helpers.cc's SecFetchSiteHeaderValue tells it:
+ * 'same-origin'; 'same-site' for the same scheme and the same host or registrable domain
+ * (net::registry_controlled_domains::SameDomainOrHost, INCLUDE_PRIVATE_REGISTRIES: the public suffix list with its
+ * private section, public-suffix.cjs); 'cross-site' otherwise. An opaque initiator has no host, so it is cross-site.
+ * So `a.example.com` and `b.example.com` are one site, while `a.github.io` and `b.github.io`, or `a.co.uk` and
+ * `b.co.uk`, are two. An IP address or `localhost` is compared by its host alone.
  */
 function originRelation(target, initiator) {
   let t;
@@ -332,7 +326,7 @@ function originRelation(target, initiator) {
   }
   if (t.origin !== 'null' && t.origin === i.origin) return 'same-origin';
   if (i.origin === 'null' || t.protocol !== i.protocol) return 'cross-site';
-  return siteHost(t.hostname) === siteHost(i.hostname) ? 'same-site' : 'cross-site';
+  return sameDomainOrHost(t.hostname, i.hostname) ? 'same-site' : 'cross-site';
 }
 
 /** The order of the three relations, the furthest one of a chain winning (sec_header_helpers.cc). */

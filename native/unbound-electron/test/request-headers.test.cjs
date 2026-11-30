@@ -150,6 +150,41 @@ test("the relations, the trustworthy addresses and the encodings offered are Chr
   assert.deepEqual(out.encodings, ['gzip, deflate, br, zstd', 'gzip, deflate', 'gzip, deflate, br, zstd', 'identity', null]);
 });
 
+// Sec-Fetch-Site's site (sec_header_helpers.cc): the same scheme and SameDomainOrHost with INCLUDE_PRIVATE_REGISTRIES,
+// the public suffix list read as Chromium reads it (registry_controlled_domain.cc), private section included. Before,
+// a name's last two labels stood for its site: `x.github.io` and `y.github.io`, `a.co.uk` and `b.co.uk`, two sites
+// under one wildcard rule, and a suffix and a name under it were each taken for one site.
+test("Sec-Fetch-Site's sites are the public suffix list's, private registries included, as Chromium's", () => {
+  const out = probe(`
+    const network = require(${NETWORK});
+    const pairs = [
+      // Subdomains of one registrable domain: same-site.
+      ['https://a.example.com/', 'https://b.example.com/'],
+      ['https://example.com/', 'https://deep.a.example.com/'],
+      ['https://a.example.co.uk/', 'https://b.example.co.uk/'],
+      ['https://a.city.kawasaki.jp/', 'https://b.city.kawasaki.jp/'],
+      // A suffix's two names: cross-site, a private registry's too.
+      ['https://x.github.io/', 'https://y.github.io/'],
+      ['https://a.co.uk/', 'https://b.co.uk/'],
+      ['https://a.x.kawasaki.jp/', 'https://b.x.kawasaki.jp/'],
+      ['https://github.io/', 'https://x.github.io/'],
+      // IP addresses and localhost: by their host alone.
+      ['http://127.0.0.1:1/', 'http://127.0.0.1:2/'],
+      ['http://127.0.0.1/', 'http://127.0.0.2/'],
+      ['http://[::1]:1/', 'http://[::1]:2/'],
+      ['http://localhost:1/', 'http://localhost:2/'],
+      ['http://a.localhost/', 'http://b.localhost/'],
+      ['http://localhost/', 'http://127.0.0.1/'],
+    ];
+    return pairs.map(([t, i]) => network.originRelation(t, i));`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out, [
+    'same-site', 'same-site', 'same-site', 'same-site',
+    'cross-site', 'cross-site', 'cross-site', 'cross-site',
+    'same-site', 'cross-site', 'same-site', 'same-site', 'cross-site', 'cross-site',
+  ]);
+});
+
 test("location.reload() and webContents.reload() are the navigation again, its cache validated, as Chromium's", () => {
   const out = probe(`
     const { BrowserWindow, WebContents } = require(${WINDOWS});

@@ -92,6 +92,44 @@ test("the cookie store keeps a server's cookies by RFC 6265's rules and gives th
   assert.equal(out.loopbackSecure, true, 'this machine is a secure address for cookies, as Chromium treats it');
 });
 
+// A Domain is checked against the public suffix list as Chromium checks it (cookie_util.cc GetCookieDomainWithString,
+// the private registries included). Before, only a Domain without a dot was refused: `co.uk` or `github.io` made a
+// cookie every site under that suffix was sent, and a suffix's own host naming itself set a cookie for all of them.
+test("a cookie's Domain is refused when it is a public suffix, private registries included, as Chromium refuses it", () => {
+  const out = probe(`
+    const { CookieStore } = require(${COOKIES});
+    const jar = new CookieStore(null);
+    const set = (url, line) => jar.setFromHeader(url, line, { http: true });
+    const results = {
+      suffix: set('https://a.example.co.uk/', 'suffix=1; Domain=co.uk; Path=/'),
+      registrable: set('https://a.example.co.uk/', 'registrable=2; Domain=example.co.uk; Path=/'),
+      privateSuffix: set('https://x.github.io/', 'pages=3; Domain=github.io; Path=/'),
+      ownSite: set('https://x.github.io/', 'own=4; Domain=x.github.io; Path=/'),
+      suffixHost: set('https://co.uk/', 'itself=5; Domain=co.uk; Path=/'),
+      ip: set('http://127.0.0.1/', 'ip=6; Domain=127.0.0.1; Path=/'),
+    };
+    let api = null;
+    try { await jar.set({ url: 'https://x.github.io/', name: 'api', value: '7', domain: '.github.io' }); api = 'set'; } catch (e) { api = e.message; }
+    const all = await jar.get({});
+    return {
+      results,
+      api,
+      otherUK: jar.header('https://b.example.co.uk/'),
+      otherSuffixSite: jar.header('https://a.co.uk/'),
+      otherPages: jar.header('https://y.github.io/'),
+      pages: jar.header('https://deep.x.github.io/'),
+      domains: Object.fromEntries(all.map((c) => [c.name, c.domain])),
+    };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.results, { suffix: false, registrable: true, privateSuffix: false, ownSite: true, suffixHost: true, ip: true });
+  assert.equal(out.api, 'Failed to set cookie with an invalid domain attribute', 'session.cookies.set applies the same rule');
+  assert.equal(out.otherUK, 'registrable=2');
+  assert.equal(out.otherSuffixSite, '', "a suffix's own host keeps a cookie naming itself as its own alone");
+  assert.equal(out.otherPages, '', 'another site under github.io gets nothing of x.github.io');
+  assert.equal(out.pages, 'own=4');
+  assert.deepEqual(out.domains, { registrable: '.example.co.uk', own: '.x.github.io', itself: 'co.uk', ip: '127.0.0.1' });
+});
+
 test("session.cookies is Electron's: get, set, remove, the changed event, and a persistent session's file", () => {
   const out = probe(`
     const fs = require('node:fs');

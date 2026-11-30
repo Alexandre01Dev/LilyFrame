@@ -701,7 +701,12 @@ main process is the page's network, as Chromium's network service is a renderer'
     navigation; `no-cors` with `script`, `style` or `image` for those files; `cors` and `font` for a font; `cors` (or
     the page's mode) and `empty` for a page's fetch and XHR. `Sec-Fetch-Site` is `none` for the app's own `loadURL`,
     and otherwise the furthest of `same-origin`, `same-site`, `cross-site` between the initiator and every address of
-    the redirect chain. A redirect to an address that is not potentially trustworthy drops the `Sec-` headers;
+    the redirect chain. Two addresses are same-site when they have the same scheme and the same registrable domain, or
+    the same host (`SameDomainOrHost`, `INCLUDE_PRIVATE_REGISTRIES`): the public suffix list, vendored unchanged in
+    `lib/electron/public-suffix/` (its README gives its source, version and MPL-2.0 licence) and read by
+    `public-suffix.cjs` as `net/base/registry_controlled_domains` reads Chromium's copy. So `a.example.co.uk` and
+    `b.example.co.uk` are one site, `x.github.io` and `y.github.io` two, and an IP address or `localhost` is compared
+    by its host alone. A redirect to an address that is not potentially trustworthy drops the `Sec-` headers;
   - `Accept-Encoding: gzip, deflate, br, zstd` over https and to this machine, `gzip, deflate` otherwise, `identity`
     with a `Range` (`net/http/http_request_headers.cc`); each is decoded, and a body that does not decode fails with
     `-330` (`ERR_CONTENT_DECODING_FAILED`);
@@ -736,7 +741,10 @@ main process is the page's network, as Chromium's network service is a renderer'
 - **Cookies are one store**: the session's (`session.cookies`: `get`, `set`, `remove`, `flushStore`, the `changed`
   event; those with an expiry kept in `unbound-cookies.json` under `userData` for the default session and a `persist:`
   partition, everything in memory for the others). The servers' `Set-Cookie` goes there, `document.cookie` reads and
-  writes it (HttpOnly ones neither read nor replaced), and the page's requests carry it.
+  writes it (HttpOnly ones neither read nor replaced), and the page's requests carry it. A `Domain` is refused when
+  the host and it do not have the same registrable domain by the public suffix list, private registries included
+  (`cookie_util.cc`'s `GetCookieDomainWithString`): `co.uk` or `github.io` names no cookie, and a host that is a
+  suffix itself keeps one naming itself as its own alone; `session.cookies.set` applies the same rule.
 - **Its navigations are the main process's**: the page going to another address of the web (`location.href`, a link,
   `location.reload()`) needs no gesture there, emits `will-navigate` (preventable) and loads the new page as
   `loadURL` does, the window's FrogLight started again on it.
@@ -789,8 +797,8 @@ What is not done, and what differs from Chromium:
   session's cookies). There is no `EventSource`. A worker's requests take the page's route but are not tested. A
   utility process's `net` is Node's fetch, without a session (as before).
 - **Missing from the network**: an HTTP cache (each address is fetched once per page: the spool), the preflight cache,
-  `SameSite` (cookies are sent cross-site), the public suffix list (a `Domain` cookie is refused only for a bare
-  top-level name), authentication prompts (`login`), client certificates, proxies.
+  `SameSite` (cookies are sent cross-site), authentication prompts (`login`), client certificates, proxies. The
+  public suffix list is a copy of a given day's (its README says which): Chromium's is the one built into it.
 - **What the requests do not carry, or carry approximately**:
   - Chromium's TLS: Node's OpenSSL makes the connection, with its own cipher list, extensions and order. Nothing here
     imitates BoringSSL's handshake;
@@ -800,8 +808,6 @@ What is not done, and what differs from Chromium:
     `upgrade-insecure-requests`. The engine does not honour it, so the header is not sent;
   - `Sec-Fetch-User`: sent only for a navigation with user activation, which the page's messages do not carry yet, so
     it is never sent;
-  - `Sec-Fetch-Site` takes a host's last two labels as its site (no public suffix list: `a.co.uk` and `b.co.uk` count
-    as same-site);
   - a file whose type the page does not say (`other`: a manifest, a worker, media) gets no Fetch Metadata rather than a
     wrong one; `Sec-Fetch-Storage-Access` is never sent;
   - header order is ours (Host, Connection, Content-Length, the cache's, then the request's), not necessarily
@@ -1292,7 +1298,7 @@ free, and fails when the disk has less):
   filtered, cancelled, redirected, answered), a window's request naming its main frame, found again by
   `webFrameMain.fromId`, `fromFrameToken` and `webContents.fromFrame` (Fluxer);
 - `remote-page`: a page from the web (Claude): the cookie store's rules (RFC 6265's domains, paths, `Secure`,
-  `HttpOnly`, expiry) and `session.cookies` (its `changed` event, a persistent session's file); a request through the
+  `HttpOnly`, expiry; a `Domain` that is a public suffix refused, a private registry's too) and `session.cookies` (its `changed` event, a persistent session's file); a request through the
   session against a local server (a browser's headers, the cookies sent and stored, `webRequest` seeing it), redirects
   (303 to `GET`, `Authorization` dropped, 20 at most), Chromium's error codes, `protocol.handle('http')` in place of
   the network, CORS (refused, preflighted, headers filtered, `no-cors` opaque), a failed `loadURL`'s events and
@@ -1308,7 +1314,8 @@ free, and fails when the disk has less):
   and the page as its referrer; `reloadIgnoringCache`'s `Pragma` and `Cache-Control: no-cache`; another site's iframe
   `cross-site`/`navigate`/`iframe`; a script, a style sheet, an image `no-cors`; another origin's font `cors`, its
   `Origin` sent and refused without CORS; a page's fetch `cors`/`empty`; a redirect chain's furthest relation; none
-  for a file whose type says nothing, nor over plain http to another machine), `Accept-Encoding` (with `br, zstd`,
+  for a file whose type says nothing, nor over plain http to another machine; same-site by the public suffix list:
+  subdomains one site, `x.github.io` and `y.github.io` two, an IP address and `localhost` by their host), `Accept-Encoding` (with `br, zstd`,
   `identity` for a `Range`), the reload's initiator and cache in `windows.cjs`; and `send` over TLS with a certificate
   made for the test: HTTP/2 picked by ALPN on one connection per origin, HTTP/1.1 kept alive, ALPN offering
   `h2,http/1.1`, no header added to the request's own, gzip, deflate (zlib or raw), br, zstd and two encodings
