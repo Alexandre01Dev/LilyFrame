@@ -117,6 +117,24 @@ function cancelable(extra) {
   return e;
 }
 
+/**
+ * An event of the browser's own (a navigation's, a load's), emitted as Electron's native code emits it: through
+ * node::MakeCallback (shell/common/gin_helper/event_emitter_caller.cc, CallMethodWithArgs), so a listener that throws is
+ * an uncaught exception, said as any other (bin/unbound-electron.js, or the app's own `uncaughtException` listener), and
+ * the navigation goes on, as Chromium's goes on whatever the main process's listeners do. Returns what emit returns,
+ * false when a listener threw (CallMethodWithArgs's "did not handle the event").
+ */
+function emitNative(target, name, ...args) {
+  try {
+    return target.emit(name, ...args);
+  } catch (e) {
+    process.nextTick(() => {
+      throw e;
+    });
+    return false;
+  }
+}
+
 const DEFAULT_SIZE = { width: 800, height: 600 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -313,8 +331,39 @@ class WebContents extends EventEmitter {
   }
   goBack() {}
   goForward() {}
+  /**
+   * Electron's navigationHistory (lib/browser/api/web-contents.ts), over a history of one entry: unbound-electron keeps
+   * no back and forward list, so the entry is the page loaded now, or Chromium's initial entry before any (its address
+   * empty). Each method answers as Electron's does about such a history (electron_api_web_contents.cc):
+   * getEntryAtIndex is the entry or null out of range (GetNavigationEntryAtIndex), removeEntryAtIndex never removes the
+   * active entry (NavigationControllerImpl::RemoveEntryAtIndex), getAllEntries leaves the initial entry out
+   * (GetHistory), and restore loads the entry it is given (`index`, the last by default; out of range throws).
+   */
   get navigationHistory() {
-    return { canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {}, length: () => 1, getActiveIndex: () => 0, clear() {} };
+    if (this._navigationHistory) return this._navigationHistory;
+    const entry = () => ({ url: this.getURL() || '', title: this.getTitle() || '' });
+    this._navigationHistory = {
+      canGoBack: () => false,
+      canGoForward: () => false,
+      canGoToOffset: (offset) => Number(offset) === 0,
+      goBack() {},
+      goForward() {},
+      goToIndex() {},
+      goToOffset() {},
+      length: () => 1,
+      getActiveIndex: () => 0,
+      getEntryAtIndex: (index) => (Number(index) === 0 ? entry() : null),
+      removeEntryAtIndex: () => false,
+      getAllEntries: () => (this.getURL() ? [entry()] : []),
+      clear() {},
+      restore: ({ index, entries } = {}) => {
+        const list = Array.isArray(entries) ? entries : [];
+        const at = index === undefined ? list.length - 1 : index;
+        if (at < 0 || !list[at]) throw new Error('Invalid index. Index must be a positive integer and within the bounds of the entries length.');
+        return this.loadURL(String(list[at].url));
+      },
+    };
+    return this._navigationHistory;
   }
 
   // ---- Zoom ----
@@ -763,15 +812,15 @@ class BrowserWindow extends EventEmitter {
       e.code = 'ERR_UNKNOWN_URL_SCHEME';
       e.errno = -302;
       e.url = url;
-      wc.emit('did-fail-load', cancelable(), -302, 'ERR_UNKNOWN_URL_SCHEME', url, true, 1, 1);
+      emitNative(wc, 'did-fail-load', cancelable(), -302, 'ERR_UNKNOWN_URL_SCHEME', url, true, 1, 1);
       throw e;
     }
     wc._url = url;
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
     wc._loading = true;
-    wc.emit('did-start-loading');
-    wc.emit('did-start-navigation', { url, isSameDocument: false, isMainFrame: true, frame: wc.mainFrame, initiator: undefined }, url, false, true);
+    emitNative(wc, 'did-start-loading');
+    emitNative(wc, 'did-start-navigation', { url, isSameDocument: false, isMainFrame: true, frame: wc.mainFrame, initiator: undefined }, url, false, true);
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
     const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
     if (this._child || this._hostWindow) {
@@ -798,8 +847,8 @@ class BrowserWindow extends EventEmitter {
     const frame = wc.mainFrame;
     const navigationDetails = (to) => ({ url: to, isSameDocument: false, isMainFrame: true, frame, initiator: undefined });
     wc._loading = true;
-    wc.emit('did-start-loading');
-    wc.emit('did-start-navigation', navigationDetails(url), url, false, true, frame.processId, frame.routingId);
+    emitNative(wc, 'did-start-loading');
+    emitNative(wc, 'did-start-navigation', navigationDetails(url), url, false, true, frame.processId, frame.routingId);
     const headers = {};
     for (const line of String(options.extraHeaders || '').split(/\r?\n/)) {
       const i = line.indexOf(':');
@@ -822,9 +871,9 @@ class BrowserWindow extends EventEmitter {
         onRedirect: (to) => {
           if (navigation !== this._navigation) return false;
           const e = Object.assign(cancelable(), navigationDetails(to));
-          wc.emit('will-redirect', e, to, false, true, frame.processId, frame.routingId);
+          emitNative(wc, 'will-redirect', e, to, false, true, frame.processId, frame.routingId);
           if (e.defaultPrevented) return false;
-          wc.emit('did-redirect-navigation', Object.assign(cancelable(), navigationDetails(to)), to, false, true, frame.processId, frame.routingId);
+          emitNative(wc, 'did-redirect-navigation', Object.assign(cancelable(), navigationDetails(to)), to, false, true, frame.processId, frame.routingId);
           return true;
         },
       },
@@ -838,8 +887,8 @@ class BrowserWindow extends EventEmitter {
       e.url = url;
       if (!this._destroyed) {
         if (!aborted) wc._loading = false;
-        wc.emit('did-fail-load', cancelable(), errno, code, url, true, frame.processId, frame.routingId);
-        if (!aborted) wc.emit('did-stop-loading');
+        emitNative(wc, 'did-fail-load', cancelable(), errno, code, url, true, frame.processId, frame.routingId);
+        if (!aborted) emitNative(wc, 'did-stop-loading');
       }
       throw e;
     }
@@ -849,8 +898,8 @@ class BrowserWindow extends EventEmitter {
     wc._entry = { initiator: how.initiator, referrer: httpReferrer || '' };
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
-    wc.emit('did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
-    wc.emit('did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, true, frame.processId, frame.routingId);
+    emitNative(wc, 'did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
+    emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, true, frame.processId, frame.routingId);
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
     const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
     if (this._child || this._hostWindow) {
@@ -1235,9 +1284,9 @@ class BrowserWindow extends EventEmitter {
     const navigation = this._navigation;
     const frame = subframe(wc, parent, String(msg.name || ''), url);
     wc._subframes.push(frame);
-    wc.emit('frame-created', cancelable(), { frame });
+    emitNative(wc, 'frame-created', cancelable(), { frame });
     const details = (to) => ({ url: to, isSameDocument: false, isMainFrame: false, frame, initiator: parent });
-    wc.emit('did-start-navigation', details(url), url, false, false, frame.processId, frame.routingId);
+    emitNative(wc, 'did-start-navigation', details(url), url, false, false, frame.processId, frame.routingId);
     const gone = () => frame.detached || navigation !== this._navigation || wc._destroyed;
     const loaded = await lazy.protocol.loadPage(
       url,
@@ -1247,17 +1296,17 @@ class BrowserWindow extends EventEmitter {
         onRedirect: (to) => {
           if (gone()) return false;
           const e = Object.assign(cancelable(), details(to));
-          wc.emit('will-redirect', e, to, false, false, frame.processId, frame.routingId);
+          emitNative(wc, 'will-redirect', e, to, false, false, frame.processId, frame.routingId);
           if (e.defaultPrevented) return false;
           frame._url = to;
-          wc.emit('did-redirect-navigation', Object.assign(cancelable(), details(to)), to, false, false, frame.processId, frame.routingId);
+          emitNative(wc, 'did-redirect-navigation', Object.assign(cancelable(), details(to)), to, false, false, frame.processId, frame.routingId);
           return true;
         },
       },
     );
     if (gone() || loaded.failed) {
       const { errno, code } = gone() ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
-      if (!wc._destroyed) wc.emit('did-fail-load', cancelable(), errno, code, url, false, frame.processId, frame.routingId);
+      if (!wc._destroyed) emitNative(wc, 'did-fail-load', cancelable(), errno, code, url, false, frame.processId, frame.routingId);
       wc._subframes = wc._subframes.filter((f) => f !== frame);
       frame._detach();
       reply({ error: `${code} (${errno})` });
@@ -1273,7 +1322,7 @@ class BrowserWindow extends EventEmitter {
       root = path.dirname(loaded.file);
       base = new URL('.', loaded.url).href.replace(/\/$/, '');
     }
-    wc.emit('did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
+    emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
     reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, status: loaded.status });
   }
   /**
@@ -1300,9 +1349,9 @@ class BrowserWindow extends EventEmitter {
     const frame = wc.mainFrame;
     const details = { url, isSameDocument: false, isMainFrame: true, frame, initiator: frame };
     const frameEvent = Object.assign(cancelable(), details);
-    wc.emit('will-frame-navigate', frameEvent);
+    emitNative(wc, 'will-frame-navigate', frameEvent);
     const e = Object.assign(cancelable(), details);
-    wc.emit('will-navigate', e, url, false, true, frame.processId, frame.routingId);
+    emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
     if (frameEvent.defaultPrevented || e.defaultPrevented) return;
     this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url }).catch((err) => {
       if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
@@ -1318,22 +1367,22 @@ class BrowserWindow extends EventEmitter {
         // (The blank page a window of views was started on is none of the app's: Electron's window loaded nothing.)
         if (this._viewsOnly) break;
         wc._loading = false;
-        wc.emit('dom-ready', cancelable());
-        wc.emit('did-frame-finish-load', cancelable(), true, wc.mainFrame.processId, wc.mainFrame.routingId);
-        wc.emit('did-finish-load', cancelable());
-        wc.emit('did-stop-loading');
+        emitNative(wc, 'dom-ready', cancelable());
+        emitNative(wc, 'did-frame-finish-load', cancelable(), true, wc.mainFrame.processId, wc.mainFrame.routingId);
+        emitNative(wc, 'did-finish-load', cancelable());
+        emitNative(wc, 'did-stop-loading');
         if (this._navigating) {
           this._navigating.resolve();
           this._navigating = null;
         }
         break;
       case 'ready-to-show':
-        this.emit('ready-to-show');
+        emitNative(this, 'ready-to-show');
         break;
       case 'frame-loaded': {
         // (An iframe the window loaded through this process has its document up: Electron's did-frame-finish-load.)
         const frame = wc._subframe(msg.frame);
-        if (frame && !frame.detached) wc.emit('did-frame-finish-load', cancelable(), false, frame.processId, frame.routingId);
+        if (frame && !frame.detached) emitNative(wc, 'did-frame-finish-load', cancelable(), false, frame.processId, frame.routingId);
         break;
       }
       case 'frame-gone': {
