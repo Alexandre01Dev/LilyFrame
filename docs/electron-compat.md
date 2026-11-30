@@ -1181,8 +1181,23 @@ What is left, biggest first:
 
 #### What 60% would take
 
-60% less than VS Code's 976 MB is 391 MB. The language servers (211 MB) and the window (360 MB) already make 571 MB
-before the main process is counted.
+**Measured again on 2026-11-30 at 03:10**, the two trees taking turns (`measure-tree`, 2 runs × 3 samples from 45 s,
+load 6-8). unbound ran with this branch's bridge (pointer compression, V8's freed pages dropped, the workers' scripts
+read once), the language servers' flag, and the utility processes as threads:
+
+| Role | VS Code 1.148 | unbound |
+| --- | --- | --- |
+| The page | renderer 310, GPU process 120, network 8: 438 MB | window 248 MB |
+| TypeScript's servers (2) | 180 MB | 134 MB |
+| JSON language server | 71 MB | 35 MB |
+| Typings installer | 35 MB | 34 MB |
+| Main, extension host, shared process, file watcher | 92 + 141 + 83 + 30 = 346 MB | 149 MB (one process, three threads) |
+| **Total** | **1069 MB** (1063–1076), 11 processes | **600 MB** (597–603), 6 processes |
+
+**unbound takes 44% less than VS Code** (it was 29% less in the series above).
+
+60% less than VS Code's 1069 MB is 428 MB: 172 MB below today's 600. The earlier budget, 60% of the series' 976 MB,
+was 391 MB, when the language servers (211 MB) and the window (360 MB) already made 571 MB before the main process.
 
 | Lever | Saving | What it needs |
 | --- | --- | --- |
@@ -1192,11 +1207,16 @@ before the main process is counted.
 | The young generation's flag in the language servers | Measured: about 63 MB (TypeScript's servers 168 → 132 MB, JSON's 60 → 33 MB) | Done: unbound-electron's `child_process.fork` gives a fork of its Node the runtime's flags it lacks; the terminal's and the debugger's Node are not touched |
 | The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest); the workers' scripts read once (269 → 250 MB with the ptrcomp bridge). Left: Malloc Small's 91 MB, textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
-**60% is out of reach in this scenario.** The best measured is 29% less than VS Code:
-- **The language servers alone** take more than half the budget, at Electron's density.
-- **The window** would have to fall to about a third of what Chromium's renderer and GPU process take together.
-- **What 391 MB would need.** Either VS Code's JS would have to live at well under half of V8's compressed density, or
-  fewer processes would run. How many processes run is VS Code's choice, not the runtime's.
+**60% is still out of reach in this scenario, by about 170 MB.** The best measured is 44% less than VS Code:
+- **The language servers** take 203 MB of the 428 MB budget, nearly all of it VS Code's JS (TypeScript's compiler
+  and its program) at V8's compressed density.
+- **The window, 248 MB**, would have to lose most of what is left: V8's pages 89 MB (the page's heap and two
+  WebAssembly memories of VS Code's), malloc 85-92 MB (not broken down yet), graphics about 53 MB.
+- **The main process, 149 MB**, holds four isolates: the main, the extension host, the shared process and the file
+  watcher. About 30 MB of it are V8's freed pages that macOS keeps. Only a Node of the package's own can drop them
+  (the bridge's remedy, linked into it).
+- **What 428 MB would need.** Those three remedies would come to some tens of MB, not 170. The rest is VS Code's JS
+  in more processes than one: how many processes run is VS Code's choice, not the runtime's.
 
 These figures replace an earlier measurement of the same scenario (VS Code 1033 MB, unbound 1655 MB on Homebrew's Node
 with the bridge and FrogLight of this branch).
@@ -1210,8 +1230,9 @@ build.
 1. Done: the built-in extensions, the editor's colours, the terminal, the Extensions view and an install, Save As and
    Open Recent ([Parity with the web edition](#parity-with-the-web-edition)). Next: the SCM view, a debug launch
    (debugpy activates), and an install from the gallery (a download: it needs the user's go-ahead).
-2. Memory ([What 60% would take](#what-60-would-take)), about 29% less than VS Code once both are done: merge
-   `lily/vscompiled-web-memory` (the window: 703 → 363 MB), then build a Node with pointer compression and bundle it
+2. Memory ([What 60% would take](#what-60-would-take)): 44% less than VS Code measured (600 against 1069 MB, 2026-11-30).
+   Next: the window's malloc broken down, and the package's own Node with V8's freed pages dropped. Merged already:
+   `lily/vscompiled-web-memory` (the window: 703 → 363 MB). Still to do: build a Node with pointer compression and bundle it
    (`build-node.sh --pointer-compression`, about 8 GB of free disk; Node 26.5's source is already downloaded, in
    `native/unbound-electron/target/node-ptrcomp/download/`).
 3. Route page navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
