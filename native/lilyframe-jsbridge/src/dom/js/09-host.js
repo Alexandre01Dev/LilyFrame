@@ -55,11 +55,13 @@
     realms.add(new WeakRef(own));
   }
   const nativeReclaim = typeof N.reclaim === 'function' ? N.reclaim : null;
+  const nativeCollect = typeof N.collect === 'function' ? N.collect : null;
   // Called at the end of the host's call to __lily_mutations: no script of the page is under way, so no raw id is on a
   // stack (the main realm only, and not from inside one of its host calls). The ids a queued task or promise job keeps
   // find their nodes free for a while (QUARANTINE, src/dom/mod.rs: kind 0, wrapped as null) before they are given again.
   // First the nodes whose wrappers were collected are unheld (their subtrees freed by this pass when nothing else holds
-  // them), last the subtrees found kept only by their held nodes have their wrappers held weakly (01-core.js).
+  // them), last the subtrees found kept only by their held nodes have their wrappers held weakly (01-core.js), and the
+  // engine is asked for a collection once enough nodes wait for one (a later pass frees what it collected).
   function reclaimNodes() {
     if (!nativeReclaim || realmParent || hostDepth) return;
     const realms = [];
@@ -74,6 +76,8 @@
     if (weak) {
       for (let i = 0; i < freed.length; i++) { weak.roots.delete(freed[i]); weak.refs.delete(freed[i]); }
       weakenHeld(N.held());
+      // Enough nodes now wait for the engine to collect their wrappers: it is asked to (Dom::take_collect_advice).
+      if (nativeCollect) nativeCollect.call(N);
     }
     if (freed.length) for (const hooks of realms) hooks.forget(freed);
   }

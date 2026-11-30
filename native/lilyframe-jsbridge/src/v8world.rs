@@ -2032,6 +2032,18 @@ fn held(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::
     rv.set(array_of(scope, ids, n).into());
 }
 
+/// A collection, when enough nodes wait for their wrappers to be collected (Dom::take_collect_advice): 1 if one was
+/// asked for. Moderate memory pressure starts an incremental marking (no pause of a full collection); it ends in the
+/// next steps and tasks, and the registry's cleanup task, pumped with the jobs, names the wrappers it found collected.
+fn collect(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    if unsafe { dom::lfdom_collect_advised(dom_of(scope)) } == 0 {
+        rv.set_uint32(0);
+        return;
+    }
+    scope.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    rv.set_uint32(1);
+}
+
 /// Wrappers of subtrees out of every document held weakly from now on (Dom::weak_wrappers).
 fn weak_wrappers(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
     let on = u(scope, &args, 0);
@@ -2254,7 +2266,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
         "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
-        "weakWrappers" => weak_wrappers, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
+        "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());

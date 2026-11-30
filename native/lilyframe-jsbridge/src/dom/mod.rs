@@ -167,6 +167,9 @@ pub const WEAK: u16 = 1 << 12;
 pub const QUARANTINE: std::time::Duration = std::time::Duration::from_secs(5);
 /// How many detached roots are noted before those put back in a tree are dropped from the list (`Dom::note_detached`).
 const DETACHED_CAP: usize = 4096;
+/// Nodes made WEAK since the script side's last collection past which it asks its engine for another (half the live
+/// nodes when that is more): `take_collect_advice`.
+const COLLECT_AFTER: usize = 2048;
 
 /// What `reclaim` does with a subtree out of its tree.
 enum Subtree {
@@ -295,6 +298,8 @@ pub struct Dom {
     /// The roots of the WEAK subtrees a change of tree made strong again since the script side last asked
     /// (`take_promoted`): their wrappers are to be held strongly before any script runs.
     promoted: Vec<Id>,
+    /// Nodes made WEAK since the script side last asked its engine for a collection (`take_collect_advice`).
+    weak_owed: usize,
 }
 
 impl Default for Dom {
@@ -336,6 +341,7 @@ impl Dom {
             weak_wrappers: false,
             held_report: Vec::new(),
             promoted: Vec::new(),
+            weak_owed: 0,
         };
         dom.main = dom.create_document();
         dom.html_documents.insert(dom.main);
@@ -903,6 +909,18 @@ impl Dom {
         }
     }
 
+    /// Whether the script side should ask its engine for a collection now (and the count starts again): the subtrees made
+    /// WEAK since it last did hold more than `COLLECT_AFTER` nodes, or half the live ones. Their wrappers go only when the
+    /// engine collects, and an engine clears weak references in a full collection only, which a busy page's allocations
+    /// may not bring for minutes (V8's): until then the subtrees stay in the arena.
+    pub fn take_collect_advice(&mut self) -> bool {
+        if self.weak_owed < COLLECT_AFTER.max(self.live_nodes() / 2) {
+            return false;
+        }
+        self.weak_owed = 0;
+        true
+    }
+
     /// The roots of the WEAK subtrees a change made strong again since the last call.
     pub fn take_promoted(&mut self) -> Vec<Id> {
         std::mem::take(&mut self.promoted)
@@ -956,6 +974,7 @@ impl Dom {
                     for i in start..freed.len() {
                         self.nodes[freed[i] as usize].flags |= WEAK;
                     }
+                    self.weak_owed += freed.len() - start;
                     self.held_report.extend_from_slice(&[root, HOLD_WEAKLY, held.len() as u32]);
                     self.held_report.extend_from_slice(&held);
                     freed.truncate(start);

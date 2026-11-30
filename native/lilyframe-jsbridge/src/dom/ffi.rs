@@ -647,6 +647,15 @@ pub unsafe extern "C" fn lfdom_weak_wrappers(w: *mut DomWorld, on: u32) {
     world!(w).dom.weak_wrappers = on != 0;
 }
 
+/// 1 when the script side should ask its engine for a collection now (`Dom::take_collect_advice`), 0 otherwise.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_collect_advised(w: *mut DomWorld) -> u32 {
+    world!(w).dom.take_collect_advice() as u32
+}
+
 /// A node the script side keeps by raw id for now (a range's boundary, the hovered element): the next `lfdom_reclaim`
 /// keeps its subtree, that time only.
 ///

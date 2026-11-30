@@ -415,3 +415,36 @@ fn a_template_s_contents_and_a_shadow_tree_are_in_their_element_s_subtree() {
     assert!(dom.held_report.is_empty(), "{:?}", dom.held_report);
     assert_eq!(dom.node(deep).flags & WEAK, 0);
 }
+
+#[test]
+fn the_script_side_is_told_to_collect_once_enough_nodes_wait_for_it() {
+    let mut dom = weak_dom();
+    page(&mut dom);
+    let main = dom.main;
+    let t0 = Instant::now();
+    assert!(!dom.take_collect_advice());
+    // Subtrees of 100 nodes, each held by its root, made weak pass after pass: one collection asked for once 2048 of
+    // them wait (the 21st subtree), and the count starts again.
+    let mut advised = Vec::new();
+    for round in 1..=30 {
+        let root = dom.create_element(main, NS_HTML, "", "div");
+        for _ in 0..99 {
+            let child = dom.create_element(main, NS_HTML, "", "span");
+            dom.insert(root, child, NONE);
+        }
+        dom.hold(root);
+        dom.reclaim(t0, &[]);
+        assert_eq!(dom.held_report[..3], [root, HOLD_WEAKLY, 1]);
+        if dom.take_collect_advice() {
+            advised.push(round);
+        }
+    }
+    assert_eq!(advised, [21]);
+    // Without weak wrappers, nothing is made weak: never asked.
+    let mut strong = Dom::new();
+    page(&mut strong);
+    let root = strong.create_element(strong.main, NS_HTML, "", "div");
+    strong.hold(root);
+    strong.reclaim(t0, &[]);
+    assert!(!strong.take_collect_advice());
+}
