@@ -808,7 +808,7 @@ FrogLight gives the platform three things before it opens its window:
 - its **icon**.
 
 The engine underneath is FrogEngine's (`engine_set_app_identity`, `window_set_icon_rgba`), so the platforms behave as
-they do for a C# game. FrogEngine's `docs/window-identity.md` has the details and the measurements; this section is
+they do for a C# game. FrogEngine's `Docs/window-identity.md` has the details and the measurements; this section is
 what FrogLight adds. The sample is [examples/AppIdentity](../examples/AppIdentity/README.md).
 
 **Where each one comes from**, the first found winning:

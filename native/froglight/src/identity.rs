@@ -2,7 +2,8 @@
 //! `engine_set_app_identity` and `window_set_icon_rgba` (engine_window_identity.cpp) before the window is made. They come
 //! from `--app-name`, `--app-id` and `--icon`, else from an app's manifest (`name`, `icons`: `--app`).
 //!
-//! Each platform does with them as docs/window-identity.md says:
+//! Each platform does with them as FrogEngine's Docs/window-identity.md and docs/froglight.md ("The app's name, id
+//! and icon") say:
 //! - **name:** macOS's menu bar;
 //! - **id:** Windows' task-bar group (AppUserModelID), X11's `WM_CLASS`, Wayland's `app_id`;
 //! - **icon:** the macOS Dock; each window on Windows and X11; nothing on Wayland, which takes it from the `.desktop`
