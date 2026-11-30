@@ -945,6 +945,23 @@ fn selectors_html_classes_and_styles() {
 }
 
 #[test]
+fn rel_lists_say_the_keywords_they_support_and_other_token_lists_throw() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // (Claude's page and Vite's module preload polyfill ask a link's relList as they load: it threw for every token.)
+    w.eval("const link = document.createElement('link'), a = document.createElement('a'), form = document.createElement('form');");
+    assert_eq!(w.eval("['modulepreload', 'preload', 'stylesheet', 'ICON', 'noopener', 'bogus'].map((t) => link.relList.supports(t)).join()"), "true,true,true,true,false,false");
+    assert_eq!(w.eval("['noopener', 'noreferrer', 'opener', 'preload'].map((t) => a.relList.supports(t)).join()"), "true,true,true,false");
+    assert_eq!(w.eval("[form.relList.supports('noreferrer'), document.createElement('area').relList.supports('opener')].join()"), "true,true");
+    for list in ["link.sizes", "document.body.classList", "link.blocking"] {
+        assert_eq!(w.eval(&format!("try {{ {list}.supports('x'); 'none' }} catch (e) {{ e.name }}")), "TypeError", "{list}");
+    }
+    // (The list is the element's rel attribute all the same.)
+    assert_eq!(w.eval("link.relList.add('preload'); link.getAttribute('rel') + '|' + link.relList.value"), "preload|preload");
+}
+
+#[test]
 fn an_endless_script_is_stopped_and_the_world_goes_on() {
     let w = World::new();
     unsafe { lfjs_set_budget(w.js, 50) };
