@@ -490,6 +490,14 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     if path.is_empty() {
         return None;
     }
+    if let Some(file) = file_url_path(href) {
+        // (A `file:` URL into the site, as a script makes one from the page's own address: Vite's preload helper links
+        // a chunk's style sheet by `new URL(import.meta.resolve(dep))`, Claude desktop's window page; read as nothing,
+        // the sheet was empty and the page drawn without its styles. Outside the site, or on another host, none: as an
+        // image's (`image_address`) and a font's (`font_source`).)
+        let full = full_path(&file);
+        return within_root(root, &full).then_some(full);
+    }
     if has_scheme(path) {
         // (An application's own scheme, `vscode-file://…`, when its authority was installed: `scheme_file`.)
         return scheme_file(href);
@@ -1761,6 +1769,32 @@ mod tests {
         assert_eq!(read_image(&file.to_string_lossy()).as_deref(), Some(&b"small"[..]));
         assert!(read_image(&dir.join("none.png").to_string_lossy()).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A style sheet linked by a `file:` URL into the site (Vite's preload helper makes its links' addresses whole from
+    /// `import.meta.resolve`: Claude desktop's window page) is the site's file, read as the page's other sheets are;
+    /// before, `resolve` took the URL for an application's scheme and the sheet loaded empty (the page drawn unstyled).
+    /// A `file:` URL out of the site is still none.
+    #[test]
+    fn a_style_sheet_named_by_a_file_url_into_the_site_is_read() {
+        let base = std::env::temp_dir().join(format!("lf-site-file-url-sheet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let site = base.join("site");
+        std::fs::create_dir_all(site.join("assets")).unwrap();
+        std::fs::write(site.join("assets").join("a b.css"), ".big { color: rgb(200, 0, 0) }").unwrap();
+        std::fs::write(base.join("secret.css"), ".secret { color: red }").unwrap();
+        let root = full_path(&site.to_string_lossy());
+        let url = format!("file:///{}", base.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
+        let sheet = format!("{url}/site/assets/a%20b.css?v=2");
+        assert_eq!(resolve(&root, &root, &sheet), Some(full_path(&site.join("assets").join("a b.css").to_string_lossy())));
+        let options = page_options(&root, &root, CompileOptions::default());
+        let load = options.load_stylesheet.as_ref().unwrap();
+        assert_eq!(load(&sheet).as_deref(), Some(".big { color: rgb(200, 0, 0) }"));
+        for outside in [format!("{url}/secret.css"), format!("{url}/site/../secret.css"), "file://server/share/a.css".to_owned()] {
+            assert_eq!(resolve(&root, &root, &outside), None, "{outside}");
+            assert_eq!(load(&outside).as_deref(), Some(""), "{outside}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// M2 and the video audit (2026-11-25): an address of the site stays in the site, by component: `site-secret` and
