@@ -352,6 +352,9 @@ Tests:
 - `tests/inspect_embedder.rs`: a C embedder (`tests/c/inspect_embedder.c`) loads the library with `dlopen` and is
   inspected by an agent over the endpoint, end to end. It runs once with this library's core and once with a
   `liblilyframe_ui` loaded beside it, read through a reader table. The same test builds and runs the example.
+- `inspector/inspector.test.js` (under Node, run by `src/inspect_panels_tests.rs`): the UI loaded on a made-up DOM,
+  its requests answered as a page, a bundle and a document answer them. A document's Styles pane says it keeps no
+  style sheets, and its Paint pane asks for a pixel of the document.
 
 ## Milestones
 
