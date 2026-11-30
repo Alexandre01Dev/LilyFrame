@@ -43,6 +43,41 @@ const lazy = {
  */
 const PAGE_HOST = Symbol('the page host of a WebContentsView');
 
+/**
+ * Whether a WebContentsView's page runs in its page host's FrogLight for its webContents' whole life, its frames shown
+ * by the window its view is in (FrogLight's view_out.rs and view_surface.rs: a surface both processes share), as
+ * Chromium keeps a renderer per webContents. macOS only for now (the surfaces are IOSurfaces); elsewhere, or with
+ * UNBOUND_ELECTRON_VIEWS=inprocess, the page is drawn in its window's FrogLight and starts again when its view moves
+ * (docs/electron-compat.md, "Windows").
+ */
+function remoteViews() {
+  return process.platform === 'darwin' && process.env.UNBOUND_ELECTRON_VIEWS !== 'inprocess';
+}
+
+/** The arguments a page host's FrogLight is given for debugging (UNBOUND_ELECTRON_VIEW_ARGS, a JSON array). */
+function viewArgs() {
+  const value = process.env.UNBOUND_ELECTRON_VIEW_ARGS || '';
+  if (!value) return [];
+  try {
+    const list = JSON.parse(value);
+    if (Array.isArray(list) && list.every((a) => typeof a === 'string')) return list;
+  } catch {}
+  throw new Error('UNBOUND_ELECTRON_VIEW_ARGS: not a JSON array of strings');
+}
+
+/**
+ * Chromium's key for a page's zoom (HostZoomMap: the host, or the whole address of a page without one), the zoom keys
+ * zooming every page of the session with the same key.
+ */
+function zoomKey(url) {
+  try {
+    const u = new URL(String(url));
+    return u.host || u.href;
+  } catch {
+    return '';
+  }
+}
+
 let server = null;
 /**
  * The link's server, listening. (One promise for all: two windows loading in the same turn both wait for it to listen;
@@ -380,8 +415,8 @@ class WebContents extends EventEmitter {
   }
   stopFindInPage() {}
   getProcessId() {
-    // (A view's page drawn in a window runs in that window's FrogLight.)
-    const win = this._win._hostWindow || this._win;
+    // (A view's page drawn in a window runs in that window's FrogLight, unless it runs in its page host's own.)
+    const win = this._win._remote ? this._win : this._win._hostWindow || this._win;
     return win._child ? win._child.pid : 0;
   }
   getOSProcessId() {
@@ -615,6 +650,12 @@ class BrowserWindow extends EventEmitter {
     this._hosted = new Set();
     this._hostWindow = null;
     this._viewsOnly = false;
+    // (A page host whose page runs in its own FrogLight, shown by its view's window: remoteViews. A window whose
+    // FrogLight cannot show page hosts' frames: their pages drawn in it, as before.)
+    this._remote = false;
+    this._remoteShown = null;
+    this._viewOut = null;
+    this._noRemote = false;
     this._layoutDue = false;
     this._contentView = null;
     this.webContents = new WebContents(this, prefs);
@@ -767,7 +808,9 @@ class BrowserWindow extends EventEmitter {
     // A WebContentsView's page whose view is in a window: drawn in that window, at the view's bounds (_hostView). One
     // in no window runs in a FrogLight window of its own, never shown, until its view is put in one.
     const into = this._pageHost && !this._destroyed ? viewWindow(this.webContents._view) : null;
-    if (into) {
+    // (A page host of its own for the page, its frames shown by the window: unless that window cannot show them.)
+    const remote = this._pageHost && remoteViews() && !(into && into._noRemote);
+    if (into && !remote) {
       into._hostView(this, resolved);
       return;
     }
@@ -775,6 +818,9 @@ class BrowserWindow extends EventEmitter {
     this._link = null;
     this._closeSent = false;
     this._viewsOnly = !!resolved.blank;
+    this._remote = remote;
+    this._remoteShown = null;
+    this._viewOut = remote ? this._viewSocket(s) : null;
     const child = spawnWindow({
       site: resolved.site,
       page: resolved.page,
@@ -783,6 +829,9 @@ class BrowserWindow extends EventEmitter {
       id: this.id,
       width: this._bounds.width,
       height: this._bounds.height,
+      // (A page host listens for its view's window; the arguments given to the app's windows, a capture's, are not its.)
+      args: remote ? ['--view-out', this._viewOut, ...viewArgs()] : [],
+      extra: !remote,
       // (Electron gives its renderers the main process's --js-flags: the app's, from its command line or appendSwitch.)
       jsFlags: lazy.app.commandLine.getSwitchValue('js-flags'),
     });
@@ -805,6 +854,11 @@ class BrowserWindow extends EventEmitter {
       }
       this._gone();
     });
+    if (remote && into) into._hostView(this, resolved);
+  }
+  /** Where a page host's FrogLight listens for its view's window (beside the main link's socket). */
+  _viewSocket(s) {
+    return path.join(s.folder || os.tmpdir(), `view-${this.id}.sock`);
   }
   _attach(link, hello) {
     this._respawning = false;
@@ -872,9 +926,27 @@ class BrowserWindow extends EventEmitter {
     if (this._fullscreen) this._command({ op: 'setFullScreen', flag: true });
     const queued = this._queue.splice(0);
     for (const [kind, value] of queued) link.sendJson(kind, value);
-    // The views' pages this window draws, opened in its (new) FrogLight, and laid out.
-    for (const host of this._hosted) if (host._site && !host._destroyed) link.sendJson(TO_WINDOW.COMMAND, viewPageCommand(host));
+    // The views' pages this window draws, opened in its (new) FrogLight (those of page hosts shown from them), and laid
+    // out.
+    for (const host of this._hosted) {
+      if (!host._site || host._destroyed) continue;
+      if (host._remote) this._showRemote(host);
+      else link.sendJson(TO_WINDOW.COMMAND, viewPageCommand(host));
+    }
     if (this._hosted.size > 0) this._layoutViews();
+    // (A page host started again, its view in a window: shown there.)
+    if (this._remote && this._hostWindow) this._hostWindow._showRemote(this);
+  }
+  /**
+   * A page host's page shown in this window: its FrogLight told to connect to the page host's (`viewRemote`), once both
+   * are linked, once per pair of links (a window started again, or a page host, is told again).
+   */
+  _showRemote(host) {
+    if (!this._link || !host._link || !host._remote || !host._viewOut || host._hostWindow !== this || this._destroyed) return;
+    const shown = host._remoteShown;
+    if (shown && shown.win === this._link && shown.page === host._link) return;
+    host._remoteShown = { win: this._link, page: host._link };
+    this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewRemote', id: host.id, socket: host._viewOut });
   }
   /**
    * A WebContentsView's page drawn in this window, as Electron draws it: `host` (the page host holding the view's
@@ -886,6 +958,25 @@ class BrowserWindow extends EventEmitter {
    */
   _hostView(host, resolved) {
     if (this._destroyed) return;
+    // A page host's page goes on where it runs, through the move: this window shows its frames, the one that showed
+    // them lets go of them.
+    if (host._remote && !this._noRemote) {
+      const before = host._hostWindow;
+      if (before && before !== this) before._unhost(host);
+      host._hostWindow = this;
+      this._hosted.add(host);
+      this._showRemote(host);
+      this._ensurePage();
+      this._scheduleLayout();
+      return;
+    }
+    // (A window that cannot show it: the page host's page ends, and is drawn here.)
+    if (host._remote) {
+      if (host._hostWindow && host._hostWindow !== this) host._hostWindow._unhost(host);
+      host._hostWindow = null;
+      host._remote = false;
+      host._remoteShown = null;
+    }
     // (Out of its hidden window, or of the window that drew it: that page ends, its link and ports with it.)
     if (host._child || (host._hostWindow && host._hostWindow !== this)) {
       host._respawning = true;
@@ -898,16 +989,21 @@ class BrowserWindow extends EventEmitter {
     host._hostWindow = this;
     this._hosted.add(host);
     if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, viewPageCommand(host));
-    else if (!this._child && !this._blankSpawn) {
-      this._blankSpawn = this._spawn({ site: path.join(__dirname, 'blank'), page: 'index.html', blank: true })
-        .catch((e) => process.stderr.write(`unbound-electron: window ${this.id}: ${e.message}\n`))
-        .finally(() => (this._blankSpawn = null));
-    }
+    else this._ensurePage();
     this._scheduleLayout();
+  }
+  /** A window that has no page yet (an app whose window is all views): started on a blank page of its own. */
+  _ensurePage() {
+    if (this._link || this._child || this._blankSpawn || this._destroyed) return;
+    this._blankSpawn = this._spawn({ site: path.join(__dirname, 'blank'), page: 'index.html', blank: true })
+      .catch((e) => process.stderr.write(`unbound-electron: window ${this.id}: ${e.message}\n`))
+      .finally(() => (this._blankSpawn = null));
   }
   /** The links of the views' pages this window draws, closed with its FrogLight (their ports with them). */
   _closeHostedLinks() {
     for (const host of this._hosted) {
+      // (A page host's page runs in its own FrogLight: it goes on, unseen, until a window shows it again.)
+      if (host._remote) continue;
       if (host._link) host._link.close();
       host._link = null;
       ports.endpointGone(host._endpoint);
@@ -917,6 +1013,7 @@ class BrowserWindow extends EventEmitter {
   _unhost(host) {
     if (!this._hosted.delete(host)) return;
     if (host._hostWindow === this) host._hostWindow = null;
+    host._remoteShown = null;
     if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewPageDrop', id: host.id });
   }
   /** The window's views laid out again once this turn is over (several changes, one layout). */
@@ -961,6 +1058,12 @@ class BrowserWindow extends EventEmitter {
               views.push({ id: host.id, ...box, clip: inner, visible: shown, background: child._background || null });
               if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
             }
+          }
+          // (A plain View's colour, as Electron draws it, in the paint order: so is a WebContentsView's before its page
+          // is shown.)
+          if ((!wc || (host && host._hostWindow !== this)) && child._background) {
+            views.push({ id: 0, plain: true, ...box, clip: inner, visible: shown, background: child._background });
+            if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
           }
           walk(child, box.x, box.y, inner, shown);
         }
@@ -1151,6 +1254,32 @@ class BrowserWindow extends EventEmitter {
       case 'menu':
         lazy.menu.dispatchClick(String(msg.id), this);
         break;
+      case 'zoom-level': {
+        // The zoom keys zoomed the page: as Chromium's default, every page of the session with the same host follows.
+        const level = Number(msg.level) || 0;
+        wc._zoomLevel = level;
+        const key = zoomKey(wc.getURL());
+        if (!key) break;
+        for (const other of contents.values()) {
+          if (other === wc || other._destroyed || other.session !== wc.session || other._zoomLevel === level) continue;
+          if (zoomKey(other.getURL()) === key) other.setZoomLevel(level);
+        }
+        break;
+      }
+      case 'view-remote-failed': {
+        // This window's FrogLight cannot show a page host's frames (no layer to put them on): its views' pages are drawn
+        // in it, starting again there (docs/electron-compat.md).
+        if (!this._noRemote) process.stderr.write(`unbound-electron: window ${this.id} cannot show its views' page hosts (${msg.why}): their pages are drawn in it\n`);
+        this._noRemote = true;
+        for (const host of [...this._hosted]) {
+          if (!host._remote || host._destroyed) continue;
+          host._respawning = true;
+          host._kill();
+          host._child = null;
+          this._hostView(host, host._site);
+        }
+        break;
+      }
       case 'dialog': {
         const d = this._dialogs.get(msg.id);
         if (!d) break;
@@ -1190,7 +1319,8 @@ class BrowserWindow extends EventEmitter {
   }
   _kill() {
     const into = this._hostWindow;
-    if (into) {
+    // (A page host's page drawn in its window: that page ends. One running in its own FrogLight: below, as a window's.)
+    if (into && !this._remote) {
       if (this._link) this._link.close();
       this._link = null;
       ports.endpointGone(this._endpoint);

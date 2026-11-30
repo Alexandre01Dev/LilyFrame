@@ -4,7 +4,9 @@
 // FrogLight does (lib/transport.cjs, lilyframe-host's electron.rs) and writes what it was told, one JSON line each, to
 // the file FAKE_FROGLIGHT_LOG names. A `viewPage` command opens that page's link of its own, as FrogLight's ViewPages
 // do; each page it opens, the window's included, then says it loaded (did-finish-load), was focused, and sends the
-// main process `page-ready` with its id over IPC, so a test can see which link each message came on.
+// main process `page-ready` with its id over IPC, so a test can see which link each message came on. A page host
+// (`--view-out`, a view's page in a FrogLight of its own) is logged with its socket; told `viewRemote`, a window
+// answers `view-remote-failed` when FAKE_FROGLIGHT_NO_REMOTE is set (a FrogLight that cannot show page hosts' frames).
 
 const net = require('node:net');
 const fs = require('node:fs');
@@ -24,7 +26,7 @@ function log(entry) {
   if (logFile) fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, window, ...entry }) + '\n');
 }
 
-log({ kind: 'spawn', site: arg('--site'), page: arg('--page'), size: arg('--size') || null });
+log({ kind: 'spawn', site: arg('--site'), page: arg('--page'), size: arg('--size') || null, viewOut: arg('--view-out') || null, argv: process.argv.slice(2) });
 
 /** A link to the main process, saying it is `id` (the window, or a view's page host), its frames to `onFrame`. */
 function connect(id, onFrame) {
@@ -76,6 +78,8 @@ function onWindowFrame(kind, text, send) {
     });
     socket.on('close', () => log({ kind: 'page-closed', page: id }));
     pages.set(id, socket);
+  } else if (cmd.op === 'viewRemote') {
+    if (process.env.FAKE_FROGLIGHT_NO_REMOTE) send(FROM_WINDOW.EVENT, { ev: 'view-remote-failed', id: Number(cmd.id), why: 'no layer to show it on' });
   } else if (cmd.op === 'viewPageDrop') {
     const socket = pages.get(Number(cmd.id));
     pages.delete(Number(cmd.id));

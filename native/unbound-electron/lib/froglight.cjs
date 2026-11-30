@@ -169,10 +169,11 @@ function windowEnv(base, { token, engine, bridge, jsFlags = '' }) {
 
 /**
  * A window's FrogLight: `site` its folder, `page` the page in it, `endpoint` and `token` the main process's link, `id`
- * the window's, `jsFlags` the app's V8 flags for its page (the bridge's LFJS_V8_FLAGS). Its output goes to the main
- * process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1: only its errors).
+ * the window's, `jsFlags` the app's V8 flags for its page (the bridge's LFJS_V8_FLAGS), `args` more of FrogLight's
+ * arguments, `extra` false to leave out UNBOUND_ELECTRON_FROGLIGHT_ARGS (a WebContentsView's page host). Its output goes
+ * to the main process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1: only its errors).
  */
-function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], jsFlags = '' }) {
+function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], extra = true, jsFlags = '' }) {
   const exe = froglightPath();
   if (!exe) throw new Error(`unbound-electron: ${missing()}`);
   const env = windowEnv(process.env, { token, engine: enginePath(), bridge: bridgePath(), jsFlags });
@@ -183,7 +184,8 @@ function spawnWindow({ site, page, endpoint, token, id, width, height, args = []
     '--electron-window', String(id),
     ...(width > 0 && height > 0 ? ['--size', `${Math.round(width)}x${Math.round(height)}`] : []),
     ...args,
-    ...extraArgs(),
+    // (UNBOUND_ELECTRON_FROGLIGHT_ARGS, for the app's windows: not a WebContentsView's page host, `extra` false.)
+    ...(extra ? extraArgs() : []),
   ];
   const child = spawn(exe, argv, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
   const quiet = process.env.UNBOUND_ELECTRON_QUIET === '1';
