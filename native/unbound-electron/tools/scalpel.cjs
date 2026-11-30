@@ -19,8 +19,8 @@
 // (FROGLIGHT_STATS, which unbound-electron gives FrogLight), each FrogLight window says how it draws: its frames, their
 // work and gaps at percentiles, their stages, the slowest of them, its GPU textures and the JS bridge's heaps (readWindows).
 //
-//   node tools/scalpel.cjs [--window]                        the interface, in a LilyFrame window (tools/scalpel-ui.cjs)
-//   node tools/scalpel.cjs --menu [--pid <pid>] [--every 5] [--json out.json] [--top 4]   the same, in this terminal
+//   node tools/scalpel.cjs [--window] [--lang fr]            the interface, in a LilyFrame window (tools/scalpel-ui.cjs)
+//   node tools/scalpel.cjs --menu [--pid <pid>] [--every 5] [--json out.json] [--top 4] [--lang fr]   the same, in this terminal
 //   node tools/scalpel.cjs --pid <pid>                       the tree below a running process, now
 //   node tools/scalpel.cjs [--runs 1] [--at 40000] [--samples 3] [--interval 2000] [--top 4] [--json out.json]
 //        --case <name> <command…> [--case <name> <command…>]…   each started, left to settle, sampled, stopped
@@ -33,12 +33,16 @@
 // compares two trees, refreshes on a timer and saves the JSON. With no argument it opens in a LilyFrame window
 // (tools/scalpel-window, an app on unbound-electron) when there is a terminal to start from, and in the terminal with
 // --menu or when FrogLight is not built. Without a terminal, or with the other options, nothing changes. macOS only.
+// The interface speaks English, French, Spanish, German or Portuguese (--lang en|fr|es|de|pt, L to change it, the
+// window's picker, which the window remembers); this printout and the JSON stay in English.
 
 const { spawn, execFile, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { tree, picked, stop } = require('./measure-tree.cjs');
+// (Its tables in the interface's language when the interface draws them; printed by scalpel itself, English.)
+const { tr, trn, colon } = require('./scalpel-i18n.cjs');
 
 /** What a footprint category is part of, in the order the tables show them. */
 const GROUPS = [
@@ -295,8 +299,7 @@ function summarize(samples, top = 4) {
 // ---- what is printed ----
 
 const cell = (mb, width = 7) => (mb < 0.5 ? '·' : mb.toFixed(0)).padStart(width);
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const widthOf = (g) => Math.max(8, g.label.length + 2);
+const widthOf = (g) => Math.max(8, tr(g.label).length + 2);
 
 /** What a category is, said: the VM tags Chromium and V8 give their pages by what puts them there. */
 const NAMES = {
@@ -312,13 +315,14 @@ const nameOf = (category) => NAMES[category] || category;
 /** A case's table: a row per role (biggest first), a column per group, the whole tree last. */
 function renderCase(name, r) {
   const used = GROUPS.filter((g) => r.groups[g.key] >= 0.5);
-  const head = `  ${'role'.padEnd(18)} ${'×'.padStart(3)} ${'total'.padStart(7)} │${used.map((g) => g.label.padStart(widthOf(g))).join('')}`;
+  const head = `  ${tr('role').padEnd(18)} ${'×'.padStart(3)} ${tr('total').padStart(7)} │${used.map((g) => tr(g.label).padStart(widthOf(g))).join('')}`;
   const row = (label, count, total, groups) =>
     `  ${label.padEnd(18)} ${String(count).padStart(3)} ${cell(total)} │${used.map((g) => cell(groups[g.key], widthOf(g))).join('')}`;
-  const lines = [`${name}: ${plural(r.processes, 'process').replace(/sss$/, 'sses')}, ${r.footprint.toFixed(0)} MB footprint (MB${r.samples > 1 ? `, medians of ${r.samples} samples` : ''})`, head];
+  const said = `${trn(r.processes, '{n} process', '{n} processes')}, ${tr('{mb} MB footprint', { mb: r.footprint.toFixed(0) })}`;
+  const lines = [`${name}${colon()}${said} (MB${r.samples > 1 ? `, ${tr('medians of {n} samples', { n: r.samples })}` : ''})`, head];
   for (const [role, v] of Object.entries(r.roles).sort((a, b) => b[1].footprint - a[1].footprint)) lines.push(row(role, v.count, v.footprint, v.groups));
   lines.push(`  ${'─'.repeat(head.length - 2)}`);
-  lines.push(row('all', r.processes, r.footprint, r.groups));
+  lines.push(row(tr('all'), r.processes, r.footprint, r.groups));
   return lines.join('\n');
 }
 
@@ -338,7 +342,8 @@ function renderSideBySide(cases) {
   if (names.length < 2) return '';
   const first = cases[names[0]];
   const w = Math.max(8, ...names.map((n) => n.length + 1));
-  const lines = [`what the memory is, side by side (MB):`, `  ${''.padEnd(14)}${names.map((n) => n.padStart(w)).join('')}   ${names.slice(1).map((n) => `${n} − ${names[0]}`).join('   ')}`];
+  const lw = Math.max(14, ...GROUPS.map((g) => tr(g.label).length + 1), tr('total').length + 1);
+  const lines = [tr('what the memory is, side by side (MB):'), `  ${''.padEnd(lw)}${names.map((n) => n.padStart(w)).join('')}   ${names.slice(1).map((n) => `${n} − ${names[0]}`).join('   ')}`];
   const line = (label, of) => {
     const values = names.map((n) => of(cases[n]));
     const diffs = values.slice(1).map((v) => {
@@ -346,10 +351,10 @@ function renderSideBySide(cases) {
       const pct = values[0] >= 0.5 ? ` (${d >= 0 ? '+' : '−'}${Math.abs((d / values[0]) * 100).toFixed(0)}%)` : '';
       return `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(0)}${pct}`;
     });
-    return `  ${label.padEnd(14)}${values.map((v) => cell(v, w)).join('')}   ${diffs.join('   ')}`;
+    return `  ${label.padEnd(lw)}${values.map((v) => cell(v, w)).join('')}   ${diffs.join('   ')}`;
   };
-  for (const g of GROUPS) if (names.some((n) => cases[n].groups[g.key] >= 0.5)) lines.push(line(g.label, (c) => c.groups[g.key]));
-  lines.push(line('total', (c) => c.footprint));
+  for (const g of GROUPS) if (names.some((n) => cases[n].groups[g.key] >= 0.5)) lines.push(line(tr(g.label), (c) => c.groups[g.key]));
+  lines.push(line(tr('total'), (c) => c.footprint));
   return lines.join('\n');
 }
 
@@ -457,7 +462,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function main() {
   const argv = process.argv.slice(2);
   const tty = process.stdin.isTTY && process.stdout.isTTY;
-  if (argv.includes('--menu') || argv.includes('--window') || (argv.length === 0 && tty)) {
+  if (argv.includes('--menu') || argv.includes('--window') || ((argv.length === 0 || argv.every((a, i) => /^--(lang|theme)$/.test(a) || /^--(lang|theme)$/.test(argv[i - 1]))) && tty)) {
     // (The interface, tools/scalpel-ui.cjs: in a LilyFrame window unless --menu, or no FrogLight here.)
     const ui = require('./scalpel-ui.cjs');
     const options = ui.parseMenu(argv);

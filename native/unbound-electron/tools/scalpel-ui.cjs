@@ -27,14 +27,20 @@
 //     where the work went stage by stage, its slowest frames with their stages, what it holds on the GPU, its JS
 //     heaps beside its footprint; a line a window on the tree, the whole on its own screen (f);
 //   - FrogLight said as what it runs (native, or unbound-electron's) and whether the JS bridge is in it; and, marked
-//     experimental, an Electron app started again on unbound-electron beside itself (tools/scalpel-unbound.cjs).
+//     experimental, an Electron app started again on unbound-electron beside itself (tools/scalpel-unbound.cjs);
+//   - all of it in English, French, Spanish, German or Portuguese (tools/scalpel-i18n.cjs): state.lang, L to change
+//     it. view(), update() and renderText() run within the state's language; what names something (roles, macOS's
+//     categories, V8's spaces, a frame's stages, units) and scalpel's own printout stay as they are.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const scalpel = require('./scalpel.cjs');
 const hw = require('./scalpel-hardware.cjs');
+const i18n = require('./scalpel-i18n.cjs');
 const { roleOf } = require('./measure-tree.cjs');
+
+const { tr, trn, colon } = i18n;
 
 const MIB = 1048576;
 const EVERY = [1, 2, 5, 10, 30, 60];
@@ -51,6 +57,14 @@ const VSCODE = /Visual Studio Code|VSCodium|Code - OSS|Code - Insiders|\/MacOS\/
 const MB = (bytes) => bytes / MIB;
 const MEASURE_KEYS = hw.MEASURES.map((m) => m.key);
 const measureOf = (key) => hw.MEASURES.find((m) => m.key === key) || hw.MEASURES[0];
+// (Said in the interface's language: a group's name, a measure's, its unit where it is a word, a tree's kind where it
+// is not a name, a tag.)
+const groupText = (key) => tr(GROUP_LABEL[key] || 'other');
+const measureText = (key) => tr(measureOf(key).label);
+const WORD_UNITS = new Set(['per s', 'threads']);
+const unitText = (key) => (WORD_UNITS.has(measureOf(key).unit) ? tr(measureOf(key).unit) : measureOf(key).unit);
+const KIND_WORDS = new Set(['process', 'picked by hand']);
+const kindText = (t) => (KIND_WORDS.has(kindLabel(t)) ? tr(kindLabel(t)) : kindLabel(t));
 const shortPath = (p) => String(p || '').split('/').filter(Boolean).slice(-2).join('/');
 
 // ---- the trees running now ----
@@ -97,7 +111,7 @@ function tagsOf(t) {
 function frogLightAs(t) {
   if (!t || (t.kind !== 'froglight' && t.kind !== 'unbound-electron')) return null;
   const base = t.kind === 'unbound-electron' || t.native === false ? ON_FROGLIGHT : 'FrogLight';
-  return [base, ...tagsOf(t)].join(' · ');
+  return [base, ...tagsOf(t).map((x) => tr(x))].join(' · ');
 }
 
 /** The pids whose mapped files (`lsof -Fpn`'s output) include the JS bridge: liblilyframe_jsbridge, or a build of it (_v8). */
@@ -263,8 +277,8 @@ function pickMatches(rows, filter) {
 
 const byBytes = (a, b) => b.bytes - a.bytes || (a.label < b.label ? -1 : 1);
 const spaceName = (s) => s.replace(/_space$/, '').replace(/^new_large_object$/, 'new large').replace(/_/g, ' ');
-const isolateName = (h) => `${String(h.what || 'isolate').split('/').pop()}${h.thread ? ` (thread ${h.thread})` : ''}`;
-const live = (bytes) => `${MB(bytes).toFixed(1)} live`;
+const isolateName = (h) => (h.thread ? tr('{name} (thread {n})', { name: String(h.what || 'isolate').split('/').pop(), n: h.thread }) : String(h.what || 'isolate').split('/').pop());
+const live = (bytes) => tr('{mb} live', { mb: MB(bytes).toFixed(1) });
 
 /** The isolates' heaps under a process's V8 pages: each isolate, its spaces, and the V8 pages no heap holds. */
 function isolateNodes(base, heaps, bytes) {
@@ -282,7 +296,7 @@ function isolateNodes(base, heaps, bytes) {
       .sort(byBytes),
   }));
   const beyond = bytes - heaps.reduce((s, h) => s + h.heap.physical, 0);
-  if (heaps.length && beyond >= 65536) nodes.push({ id: `${base}/beyond`, label: 'V8 pages no heap holds', note: 'reserved, or not given back yet', kind: 'beyond', group: 'js', pid: heaps[0].pid, bytes: beyond, children: [] });
+  if (heaps.length && beyond >= 65536) nodes.push({ id: `${base}/beyond`, label: tr('V8 pages no heap holds'), note: tr('reserved, or not given back yet'), kind: 'beyond', group: 'js', pid: heaps[0].pid, bytes: beyond, children: [] });
   return nodes.sort(byBytes);
 }
 
@@ -303,7 +317,7 @@ function processNode(base, p, heaps, label = `${p.pid} ${p.label}`) {
   const id = `${base}/p:${p.pid}`;
   const groups = scalpel.GROUPS.filter((g) => p.groups[g.key] > 0).map((g) => ({
     id: `${id}/g:${g.key}`,
-    label: g.label,
+    label: tr(g.label),
     kind: 'group',
     group: g.key,
     pid: p.pid,
@@ -324,7 +338,7 @@ function buildTree(sample, pivot = 'role', name = 'tree', { froglight = null, me
   if (measure !== 'memory') return measureTree(sample, measure, pivot, name, froglight);
   const { processes, heaps = [] } = sample;
   const total = processes.reduce((s, p) => s + p.footprint, 0);
-  const root = { id: '', label: name, note: `${processes.length} process${processes.length === 1 ? '' : 'es'}`, kind: 'tree', bytes: total, children: [] };
+  const root = { id: '', label: name, note: trn(processes.length, '{n} process', '{n} processes'), kind: 'tree', bytes: total, children: [] };
   if (pivot === 'group') {
     for (const g of scalpel.GROUPS) {
       const categories = new Map();
@@ -358,7 +372,7 @@ function buildTree(sample, pivot = 'role', name = 'tree', { froglight = null, me
             .sort(byBytes),
         };
       });
-      root.children.push({ id: gid, label: g.label, kind: 'group', group: g.key, bytes: children.reduce((s, c) => s + c.bytes, 0), children: children.sort(byBytes) });
+      root.children.push({ id: gid, label: tr(g.label), kind: 'group', group: g.key, bytes: children.reduce((s, c) => s + c.bytes, 0), children: children.sort(byBytes) });
     }
   } else {
     const roles = new Map();
@@ -371,7 +385,7 @@ function buildTree(sample, pivot = 'role', name = 'tree', { froglight = null, me
       root.children.push({
         id: rid,
         label: role,
-        note: list.length > 1 ? `${list.length} processes` : '',
+        note: list.length > 1 ? tr('{n} processes', { n: list.length }) : '',
         kind: 'role',
         bytes: list.reduce((s, p) => s + p.footprint, 0),
         children: list.map((p) => processNode(rid, p, heaps, `${p.pid} ${labelOf(p, froglight)}`)).sort(byBytes),
@@ -426,15 +440,15 @@ function partsOf(measure, p) {
     case 'vram':
       return hw.gpuMemoryOf(p).parts.map((c) => ({ key: c.category, label: scalpel.nameOf(c.category), value: c.dirty }));
     case 'cpu':
-      return h && h.cpu !== null && h.cpuP !== null ? [{ key: 'p', label: 'performance cores', value: h.cpuP }, { key: 'e', label: 'efficiency cores', value: Math.max(0, h.cpu - h.cpuP) }] : [];
+      return h && h.cpu !== null && h.cpuP !== null ? [{ key: 'p', label: tr('performance cores'), value: h.cpuP }, { key: 'e', label: tr('efficiency cores'), value: Math.max(0, h.cpu - h.cpuP) }] : [];
     case 'energy':
-      return h && h.energy !== null && h.energyP !== null ? [{ key: 'p', label: 'on the performance cores', value: h.energyP }, { key: 'e', label: 'on the efficiency cores', value: Math.max(0, h.energy - h.energyP) }] : [];
+      return h && h.energy !== null && h.energyP !== null ? [{ key: 'p', label: tr('on the performance cores'), value: h.energyP }, { key: 'e', label: tr('on the efficiency cores'), value: Math.max(0, h.energy - h.energyP) }] : [];
     case 'disk':
-      return h && h.diskRead !== null ? [{ key: 'read', label: 'read', value: h.diskRead }, { key: 'write', label: 'written', value: h.diskWrite }] : [];
+      return h && h.diskRead !== null ? [{ key: 'read', label: tr('read'), value: h.diskRead }, { key: 'write', label: tr('written'), value: h.diskWrite }] : [];
     case 'network':
-      return h && h.netIn !== null ? [{ key: 'in', label: 'received', value: h.netIn }, { key: 'out', label: 'sent', value: h.netOut }] : [];
+      return h && h.netIn !== null ? [{ key: 'in', label: tr('received'), value: h.netIn }, { key: 'out', label: tr('sent'), value: h.netOut }] : [];
     case 'threads':
-      return h && h.threads !== null ? [{ key: 'running', label: 'running', value: h.running || 0 }, { key: 'waiting', label: 'waiting', value: Math.max(0, h.threads - (h.running || 0)) }] : [];
+      return h && h.threads !== null ? [{ key: 'running', label: tr('running'), value: h.running || 0 }, { key: 'waiting', label: tr('waiting'), value: Math.max(0, h.threads - (h.running || 0)) }] : [];
     default:
       return [];
   }
@@ -444,19 +458,19 @@ function partsOf(measure, p) {
 function noteOf(measure, p) {
   const h = p.hardware;
   if (measure === 'vram') return '';
-  if (!h) return 'not measured';
-  const unreadable = 'macOS gives it only for your own processes';
+  if (!h) return tr('not measured');
+  const unreadable = tr('macOS gives it only for your own processes');
   switch (measure) {
     case 'cpu':
-      return h.cpu === null ? unreadable : [`${h.threads} threads`, h.wakeups !== null ? `${Math.round(h.wakeups)} wakeups/s` : null, h.ipc ? `IPC ${h.ipc.toFixed(2)}` : null].filter(Boolean).join(' · ');
+      return h.cpu === null ? unreadable : [tr('{n} threads', { n: h.threads }), h.wakeups !== null ? tr('{n} wakeups/s', { n: Math.round(h.wakeups) }) : null, h.ipc ? `IPC ${h.ipc.toFixed(2)}` : null].filter(Boolean).join(' · ');
     case 'gpu':
-      return h.totals.gpu ? `${h.totals.gpu.toFixed(1)} s of GPU so far` : 'no GPU work';
+      return h.totals.gpu ? tr('{s} s of GPU so far', { s: h.totals.gpu.toFixed(1) }) : tr('no GPU work');
     case 'energy':
-      return h.energy === null ? unreadable : `${h.totals.energy.toFixed(1)} J so far`;
+      return h.energy === null ? unreadable : tr('{j} J so far', { j: h.totals.energy.toFixed(1) });
     case 'disk':
-      return h.diskRead === null ? unreadable : `${hw.bytesText(h.totals.diskRead)} read, ${hw.bytesText(h.totals.diskWrite)} written so far`;
+      return h.diskRead === null ? unreadable : tr('{read} read, {written} written so far', { read: hw.bytesText(h.totals.diskRead), written: hw.bytesText(h.totals.diskWrite) });
     case 'network':
-      return `${hw.bytesText(h.totals.netIn)} in, ${hw.bytesText(h.totals.netOut)} out on its open sockets`;
+      return tr('{in} in, {out} out on its open sockets', { in: hw.bytesText(h.totals.netIn), out: hw.bytesText(h.totals.netOut) });
     case 'threads':
       return h.threads === null ? unreadable : '';
     default:
@@ -469,12 +483,12 @@ const measuredIn = (sample, measure) => sample.processes.some((p) => valueOf(mea
 
 /** What the whole tree's line says, for a measure: the machine around it. */
 function rootNote(sample, measure, total) {
-  const n = `${sample.processes.length} process${sample.processes.length === 1 ? '' : 'es'}`;
+  const n = trn(sample.processes.length, '{n} process', '{n} processes');
   const h = sample.hardware || {};
   const m = h.machine || {};
-  if (measure === 'cpu' && m.cores) return `${n} · ${((total / m.cores) * 100).toFixed(1)}% of the machine's ${m.cores} cores`;
-  if (measure === 'gpu' && h.gpuBusy !== null && h.gpuBusy !== undefined) return `${n} · the GPU ${Math.round(h.gpuBusy * 100)}% busy, every app`;
-  if (measure === 'vram' && h.gpuInUse) return `${n} · ${hw.bytesText(h.gpuInUse)} in use by the GPU, every app`;
+  if (measure === 'cpu' && m.cores) return `${n} · ${tr("{pct}% of the machine's {n} cores", { pct: ((total / m.cores) * 100).toFixed(1), n: m.cores })}`;
+  if (measure === 'gpu' && h.gpuBusy !== null && h.gpuBusy !== undefined) return `${n} · ${tr('the GPU {pct}% busy, every app', { pct: Math.round(h.gpuBusy * 100) })}`;
+  if (measure === 'vram' && h.gpuInUse) return `${n} · ${tr('{bytes} in use by the GPU, every app', { bytes: hw.bytesText(h.gpuInUse) })}`;
   return n;
 }
 
@@ -506,7 +520,7 @@ function measureTree(sample, measure, pivot, name, froglight) {
       root.children.push({ id, label, kind: 'part', value: holders.reduce((sum, h) => sum + h.value, 0), children: holders.map((h) => holder(id, h.p, h.value)).sort(byValue) });
     }
     if (byPart.size === 0) root.children.push(...whole.map((p) => holder('', p, v(p))));
-    else if (whole.some((p) => v(p) > 0)) root.children.push({ id: 'x:', label: 'not split', kind: 'part', value: whole.reduce((sum, p) => sum + v(p), 0), children: whole.filter((p) => v(p) > 0).map((p) => holder('x:', p, v(p))).sort(byValue) });
+    else if (whole.some((p) => v(p) > 0)) root.children.push({ id: 'x:', label: tr('not split'), kind: 'part', value: whole.reduce((sum, p) => sum + v(p), 0), children: whole.filter((p) => v(p) > 0).map((p) => holder('x:', p, v(p))).sort(byValue) });
   } else {
     const roles = new Map();
     for (const p of processes) {
@@ -518,7 +532,7 @@ function measureTree(sample, measure, pivot, name, froglight) {
       root.children.push({
         id: rid,
         label: role,
-        note: list.length > 1 ? `${list.length} processes` : '',
+        note: list.length > 1 ? tr('{n} processes', { n: list.length }) : '',
         kind: 'role',
         value: list.reduce((sum, p) => sum + v(p), 0),
         children: list.map((p) => ({ id: `${rid}/p:${p.pid}`, label: `${p.pid} ${labelOf(p, froglight)}`, note: noteOf(measure, p), kind: 'process', pid: p.pid, value: v(p), children: parts(`${rid}/p:${p.pid}`, p) })).sort(byValue),
@@ -607,6 +621,7 @@ function initial(options = {}) {
     open: [''],
     tables: true,
     explain: false,
+    lang: i18n.langOf(options.lang),
     busy: 0,
     message: null,
     now: options.now || 0,
@@ -629,7 +644,7 @@ const pop = (s) => {
   const leaving = here(s);
   let next = { ...s, screens: s.screens.slice(0, -1), message: null };
   if (leaving.name === 'compare') {
-    if (s.unbound) next = { ...stopUnbound(next), auto: false, message: `${s.unbound.app} on unbound-electron stopped, its scratch folder deleted` };
+    if (s.unbound) next = { ...stopUnbound(next), auto: false, message: tr('{app} on unbound-electron stopped, its scratch folder deleted', { app: s.unbound.app }) };
     next = { ...next, b: null };
   }
   if (leaving.name === 'tree') next = { ...next, auto: false };
@@ -679,10 +694,10 @@ const pickShown = (s) => pickMatches(s.procs || [], here(s).filter).slice(0, PIC
  */
 function pickedSlot(rows, other = null) {
   const pids = rows.map((r) => r.pid);
-  const apps = [...new Set(rows.map((r) => r.app || 'other processes'))];
+  const apps = [...new Set(rows.map((r) => r.app || tr('other processes')))];
   const named = rows.filter((r) => apps.length > 1 || r.role !== r.program);
-  const roles = Object.fromEntries(named.map((r) => [r.pid, (apps.length > 1 ? `${r.app || 'other'} · ${r.role}` : r.role).replace(/\//g, '∕')]));
-  let name = rows.length === 1 ? `${rows[0].program} ${rows[0].pid}` : `${rows.length} processes picked`;
+  const roles = Object.fromEntries(named.map((r) => [r.pid, (apps.length > 1 ? `${r.app || tr('other')} · ${r.role}` : r.role).replace(/\//g, '∕')]));
+  let name = rows.length === 1 ? `${rows[0].program} ${rows[0].pid}` : tr('{n} processes picked', { n: rows.length });
   if (name === other) name = `${name} (2)`;
   return { ...slotOf({ pid: `picked:${pids.join(',')}`, kind: 'picked', name, label: apps.join(', ') }), pids, roles };
 }
@@ -693,7 +708,7 @@ function confirmPick(s) {
   const shown = pickShown(s);
   const pids = screen.picked.length ? screen.picked : shown[screen.sel] ? [shown[screen.sel].pid] : [];
   const rows = pids.map((pid) => (s.procs || []).find((r) => r.pid === pid)).filter(Boolean);
-  if (!rows.length) return { ...s, message: 'nothing picked: space ticks a process' };
+  if (!rows.length) return { ...s, message: tr('nothing picked: space ticks a process') };
   if (screen.forCompare && s.a) {
     const keep = s.screens.filter((sc) => sc.name !== 'pick' && !(sc.name === 'trees' && sc.forCompare));
     return sample({ ...s, b: pickedSlot(rows, s.a.name), screens: [...keep, { name: 'compare', sel: 0 }], message: null }, 'b');
@@ -850,14 +865,14 @@ function spanText(history) {
   if (history.length < 2) return '';
   const seconds = Math.round((history[history.length - 1].at - history[0].at) / 1000);
   const m = Math.floor(seconds / 60);
-  return `the last ${m ? `${m} min${seconds % 60 ? ` ${seconds % 60} s` : ''}` : `${seconds} s`}`;
+  return tr('the last {span}', { span: m ? `${m} min${seconds % 60 ? ` ${seconds % 60} s` : ''}` : `${seconds} s` });
 }
 
 /** The tree's total of a measure over its history: the graph, how far back it goes, and what to do with too few samples. */
 function trendOf(slot, measure) {
   const history = slot.history || [];
   const spark = sparkOf(measure, history.map((h) => h.totals[measure]));
-  return { spark, points: history.length, span: spanText(history), hint: spark ? '' : 'its graph starts at the second sample: r samples again, a every few seconds' };
+  return { spark, points: history.length, span: spanText(history), hint: spark ? '' : tr('its graph starts at the second sample: r samples again, a every few seconds') };
 }
 
 const HARDWARE_UNITS = { cpu: 'cores busy (1 is one core, 100% in the interface)', cpuP: 'cores busy, on the performance cores', gpu: "share of the GPU's time", vram: 'bytes', energy: "watts, the CPU's (rusage's energy)", disk: 'bytes per second', network: 'bytes per second, on open sockets', threads: 'threads', totals: 'since the process started: seconds, joules, bytes' };
@@ -898,14 +913,14 @@ function unboundOffered(t) {
 function whyNotUnbound(t) {
   switch (t.kind) {
     case 'chromium':
-      return `${t.name} is a Chromium app: its backend is native code, with no JavaScript main process for unbound-electron to run`;
+      return tr('{name} is a Chromium app: its backend is native code, with no JavaScript main process for unbound-electron to run', { name: t.name });
     case 'vscode':
-      return `${t.name}: VS Code is left out, a run of it needs its own isolation (a portable folder, scratch data folders)`;
+      return tr('{name}: VS Code is left out, a run of it needs its own isolation (a portable folder, scratch data folders)', { name: t.name });
     case 'unbound-electron':
     case 'froglight':
-      return `${t.name} already runs on FrogLight`;
+      return tr('{name} already runs on FrogLight', { name: t.name });
     default:
-      return `x starts an Electron app on unbound-electron: ${t.name} is not one`;
+      return tr('x starts an Electron app on unbound-electron: {name} is not one', { name: t.name });
   }
 }
 
@@ -913,7 +928,7 @@ const appName = (t) => String(t.name).replace(new RegExp(` ${t.pid}$`), '');
 
 /** The confirmation first: what a run is, and is not; its bundle read meanwhile (unbound-probe). */
 function offerUnbound(s, t) {
-  if (!t) return { ...s, message: 'x starts an Electron app on unbound-electron: select one' };
+  if (!t) return { ...s, message: tr('x starts an Electron app on unbound-electron: select one') };
   if (!unboundOffered(t)) return { ...s, message: whyNotUnbound(t) };
   const target = { pid: t.pid, kind: t.kind, name: t.name, app: appName(t), label: t.label || '', bundle: t.bundle };
   return ask(push(s, { name: 'unbound', target, probe: null, problem: null }), { kind: 'unbound-probe', pid: t.pid, bundle: t.bundle });
@@ -923,9 +938,9 @@ function offerUnbound(s, t) {
 function startUnbound(s) {
   const screen = here(s);
   const t = screen.target;
-  if (screen.problem) return { ...s, message: `${t.app} cannot start: ${screen.problem}` };
-  if (!screen.probe) return { ...s, message: `still reading ${t.app}'s bundle…` };
-  if (screen.probe.problem) return { ...s, message: `${t.app} cannot start: ${screen.probe.problem}` };
+  if (screen.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.problem }) };
+  if (!screen.probe) return { ...s, message: tr("still reading {app}'s bundle…", { app: t.app }) };
+  if (screen.probe.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.probe.problem }) };
   const id = (s.runs || 0) + 1;
   // (From the app's tree, that tree is kept, its sample and mark too; from the list, it is opened under the comparison.)
   const keep = Boolean(s.a && s.a.pid === t.pid && s.a.sample && s.screens[1] && s.screens[1].name === 'tree');
@@ -961,17 +976,17 @@ function onUnbound(s, e) {
   if (!u || u.id !== e.id) return s;
   switch (e.type) {
     case 'unbound-started': {
-      const b = slotOf({ pid: e.pid, kind: 'unbound-electron', name: `${u.app} · unbound-electron ${e.pid}`, label: 'experimental' });
+      const b = slotOf({ pid: e.pid, kind: 'unbound-electron', name: `${u.app} · unbound-electron ${e.pid}`, label: tr('experimental') });
       return sample({ ...s, unbound: { ...u, pid: e.pid, dir: e.dir || null, phase: 'running' }, b }, 'b');
     }
     case 'unbound-log':
       return { ...s, unbound: { ...u, log: [...u.log, ...(e.lines || []).map(String)].slice(-LOG_LINES) } };
     case 'unbound-exit': {
-      const how = e.signal ? `ended (${e.signal})` : `ended, code ${e.code}`;
-      return { ...s, unbound: { ...u, phase: 'ended', exit: { code: e.code ?? null, signal: e.signal || null } }, b: s.b ? { ...s.b, gone: true } : s.b, message: `${u.app} on unbound-electron ${how}: its log is below` };
+      const how = e.signal ? tr('ended ({signal})', { signal: e.signal }) : tr('ended, code {code}', { code: e.code });
+      return { ...s, unbound: { ...u, phase: 'ended', exit: { code: e.code ?? null, signal: e.signal || null } }, b: s.b ? { ...s.b, gone: true } : s.b, message: tr('{app} on unbound-electron {how}: its log is below', { app: u.app, how }) };
     }
     case 'unbound-failed':
-      return { ...s, unbound: { ...u, phase: 'failed', error: e.message }, message: `${u.app} on unbound-electron: ${e.message}` };
+      return { ...s, unbound: { ...u, phase: 'failed', error: e.message }, message: tr('{app} on unbound-electron: {error}', { app: u.app, error: e.message }) };
     default:
       return s;
   }
@@ -984,20 +999,20 @@ function actionKey(s, key) {
     case 'r':
       return resample(s);
     case 'a':
-      if (s.a.gone) return { ...s, message: `${s.a.name} is gone: nothing to refresh` };
-      return { ...s, auto: !s.auto, message: s.auto ? 'auto refresh off' : `a sample every ${s.every} s` };
+      if (s.a.gone) return { ...s, message: tr('{name} is gone: nothing to refresh', { name: s.a.name }) };
+      return { ...s, auto: !s.auto, message: s.auto ? tr('auto refresh off') : tr('a sample every {n} s', { n: s.every }) };
     case '+':
     case '=':
     case '-': {
       const i = EVERY.indexOf(s.every);
       const every = EVERY[clamp((i < 0 ? 2 : i) + (key === '-' ? -1 : 1), 0, EVERY.length - 1)];
-      return { ...s, every, message: `a sample every ${every} s${s.auto ? '' : ' once auto refresh is on (a)'}` };
+      return { ...s, every, message: s.auto ? tr('a sample every {n} s', { n: every }) : tr('a sample every {n} s once auto refresh is on (a)', { n: every }) };
     }
     case 'm':
       if (!s.a.sample) return s;
-      return { ...s, mark: { sample: s.a.sample, at: s.a.at }, message: `marked at ${clock(s.a.at)}: the differences are against this sample` };
+      return { ...s, mark: { sample: s.a.sample, at: s.a.at }, message: tr('marked at {at}: the differences are against this sample', { at: clock(s.a.at) }) };
     case 'u':
-      return s.mark ? { ...s, mark: null, message: 'mark cleared' } : s;
+      return s.mark ? { ...s, mark: null, message: tr('mark cleared') } : s;
     case 's':
       return save(s);
     default:
@@ -1112,13 +1127,13 @@ function treeKey(s, key) {
       return push(s, { name: 'frames', sel: 0 });
     case 'i': {
       const node = row.node.pid ? row.node : row.node.kind === 'role' && row.node.children.length === 1 ? row.node.children[0] : null;
-      if (!node) return { ...s, message: 'i opens a process: select one, or a line below one' };
+      if (!node) return { ...s, message: tr('i opens a process: select one, or a line below one') };
       return push(s, { name: 'process', pid: node.pid, sel: 0 });
     }
     case 'c':
       return ask(push(s, { name: 'trees', sel: 0, typing: null, forCompare: true }), { kind: 'list' });
     case 'x':
-      return s.a.gone ? { ...s, message: `${s.a.name} is gone: nothing to start again` } : offerUnbound(s, s.a);
+      return s.a.gone ? { ...s, message: tr('{name} is gone: nothing to start again', { name: s.a.name }) } : offerUnbound(s, s.a);
     default: {
       if (/^[1-9]$/.test(key)) {
         const node = root.children[Number(key) - 1];
@@ -1151,8 +1166,18 @@ function rowCount(s) {
   return 0;
 }
 
+/** Whether a screen is being typed into (a pid, a filter): its keys are letters then, L too. */
+const typingIn = (screen) => (screen.name === 'trees' && screen.typing !== null && screen.typing !== undefined) || (screen.name === 'pick' && Boolean(screen.typing));
+
+/** The interface in another language, said in it. */
+function inLang(s, lang) {
+  const next = i18n.langOf(lang);
+  return { ...s, lang: next, message: i18n.within(next, () => tr('language: {name}', { name: i18n.NAMES[next] })) };
+}
+
 function onKey(s, key) {
   if (key === 'ctrl-c') return quit(s);
+  if (key === 'L' && !typingIn(here(s))) return inLang(s, i18n.nextLang(s.lang));
   // (What each line and column of a process means: shown on asking, so that the numbers come first.)
   if (key === '?' && (here(s).name === 'process' || here(s).name === 'frames')) return { ...s, explain: !s.explain };
   switch (here(s).name) {
@@ -1181,10 +1206,11 @@ function onSample(s, e) {
   const next = { ...s, busy: Math.max(0, s.busy - 1) };
   if (!x || x.pid !== e.pid) return next;
   if (e.sample.processes.length === 0) {
-    const message = x.pids ? `${x.name}: nothing to read (gone, or footprint may not read them: only your own processes)` : `pid ${e.pid}: nothing to read (gone, or footprint may not read it)`;
+    const message = x.pids ? tr('{name}: nothing to read (gone, or footprint may not read them: only your own processes)', { name: x.name }) : tr('pid {pid}: nothing to read (gone, or footprint may not read it)', { pid: e.pid });
     // (An unbound run's tree that has gone stays in its comparison, its log beside it; the app's own goes on.)
-    if (e.slot === 'b' && s.unbound) return { ...next, b: { ...x, gone: true }, message: x.sample ? `${x.name} is gone: its last sample (${clock(x.at)}) is shown` : `${x.name} went before it was sampled: its log is below` };
-    if (x.sample) return { ...next, [e.slot]: { ...x, gone: true }, auto: false, message: `${x.name} is gone: its last sample (${clock(x.at)}) is shown` };
+    const gone = () => tr('{name} is gone: its last sample ({at}) is shown', { name: x.name, at: clock(x.at) });
+    if (e.slot === 'b' && s.unbound) return { ...next, b: { ...x, gone: true }, message: x.sample ? gone() : tr('{name} went before it was sampled: its log is below', { name: x.name }) };
+    if (x.sample) return { ...next, [e.slot]: { ...x, gone: true }, auto: false, message: gone() };
     // (A pick read nothing: back to the pick, its ticks kept.)
     const pick = next.screens.findIndex((sc) => sc.name === 'pick');
     if (e.slot === 'a' && x.pids && pick >= 0) return { ...next, a: null, mark: null, auto: false, screens: next.screens.slice(0, pick + 1), message };
@@ -1226,7 +1252,7 @@ function onEvent(s, e) {
       return due ? resample(next) : next;
     }
     case 'saved':
-      return { ...s, message: `saved ${e.file}` };
+      return { ...s, message: tr('saved {file}', { file: e.file }) };
     case 'error':
       return { ...s, busy: e.effect === 'sample' ? Math.max(0, s.busy - 1) : s.busy, message: e.message };
     case 'open':
@@ -1269,6 +1295,8 @@ function onEvent(s, e) {
       return onUnbound(s, e);
     case 'key':
       return onKey(s, e.key);
+    case 'lang':
+      return i18n.LANGS.includes(e.lang) ? inLang(s, e.lang) : s;
     default:
       return s;
   }
@@ -1276,7 +1304,7 @@ function onEvent(s, e) {
 
 /** The model: a key (a string) or an event (an object) applied to a state, a new state returned. */
 function update(state, input) {
-  return typeof input === 'string' ? onKey(state, input) : onEvent(state, input || {});
+  return i18n.within(state.lang, () => (typeof input === 'string' ? onKey(state, input) : onEvent(state, input || {})));
 }
 
 // ---- what is on screen ----
@@ -1290,68 +1318,73 @@ const signedMB = (bytes) => {
 function crumbs(s) {
   const out = [];
   for (const screen of s.screens) {
-    if (screen.name === 'trees') out.push(screen.forCompare ? `compare ${s.a ? s.a.name : ''} with…` : 'running trees');
-    else if (screen.name === 'pick') out.push(screen.forCompare ? 'processes to compare' : 'pick processes');
-    else if (screen.name === 'tree') out.push(s.a ? s.a.name : 'tree');
+    if (screen.name === 'trees') out.push(screen.forCompare ? tr('compare {name} with…', { name: s.a ? s.a.name : '' }) : tr('running trees'));
+    else if (screen.name === 'pick') out.push(screen.forCompare ? tr('processes to compare') : tr('pick processes'));
+    else if (screen.name === 'tree') out.push(s.a ? s.a.name : tr('tree'));
     else if (screen.name === 'process') {
       const p = s.a && s.a.sample && s.a.sample.processes.find((x) => x.pid === screen.pid);
       out.push(p ? `${labelOf(p, frogLightAs(s.a))} ${p.pid}` : `pid ${screen.pid}`);
-    } else if (screen.name === 'heaps') out.push('V8 heaps');
-    else if (screen.name === 'frames') out.push('Frames');
-    else if (screen.name === 'compare') out.push(`with ${s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…'}`);
-    else if (screen.name === 'unbound') out.push(`${screen.target.app} on unbound-electron`);
+    } else if (screen.name === 'heaps') out.push(tr('V8 heaps'));
+    else if (screen.name === 'frames') out.push(tr('Frames'));
+    else if (screen.name === 'compare') out.push(tr('with {name}', { name: s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…' }));
+    else if (screen.name === 'unbound') out.push(tr('{app} on unbound-electron', { app: screen.target.app }));
   }
   return out;
 }
 
 function keysOf(s) {
   const screen = here(s);
-  const sampling = [['r', 'sample'], ['a', s.auto ? 'auto off' : 'auto'], ['+ −', `every ${s.every} s`], ['m', 'mark'], ...(s.mark ? [['u', 'unmark']] : []), ['s', 'save']];
+  const sampling = [['r', tr('sample')], ['a', s.auto ? tr('auto off') : tr('auto')], ['+ −', tr('every {n} s', { n: s.every })], ['m', tr('mark')], ...(s.mark ? [['u', tr('unmark')]] : []), ['s', tr('save')]];
+  // (L gives the next language: said in its own words.)
+  const lang = ['L', `→ ${i18n.NAMES[i18n.nextLang(s.lang)]}`];
   switch (screen.name) {
     case 'trees':
-      if (screen.typing !== null && screen.typing !== undefined) return [['0-9', 'pid'], ['⏎', 'open'], ['esc', 'cancel']];
+      if (screen.typing !== null && screen.typing !== undefined) return [['0-9', 'pid'], ['⏎', tr('open')], ['esc', tr('cancel')]];
       return [
-        ['↑↓', 'move'],
-        ['⏎', 'open'],
-        ['1-9', 'open #'],
-        ['p', 'type a pid'],
-        ['s', 'pick processes'],
-        ['r', 'list again'],
-        ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', 'unbound (experimental)']] : []),
-        ['q', screen.forCompare ? 'back' : 'quit'],
+        ['↑↓', tr('move')],
+        ['⏎', tr('open')],
+        ['1-9', tr('open #')],
+        ['p', tr('type a pid')],
+        ['s', tr('pick processes')],
+        ['r', tr('list again')],
+        ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', tr('unbound (experimental)')]] : []),
+        lang,
+        ['q', screen.forCompare ? tr('back') : tr('quit')],
       ];
     case 'pick': {
-      if (screen.typing) return [['type', 'filter'], ['⏎', 'done'], ['esc', 'clear']];
+      if (screen.typing) return [['type', tr('filter')], ['⏎', tr('done')], ['esc', tr('clear')]];
       const n = screen.picked.length;
-      return [['↑↓', 'move'], ['space', 'tick'], ['a', 'tick all shown'], ['⏎', n ? (screen.forCompare ? `compare the ${n}` : `open the ${n}`) : screen.forCompare ? 'compare this one' : 'open this one'], ['/', 'filter'], ['r', 'list again'], ['q', 'back']];
+      const go = n ? (screen.forCompare ? tr('compare the {n}', { n }) : tr('open the {n}', { n })) : screen.forCompare ? tr('compare this one') : tr('open this one');
+      return [['↑↓', tr('move')], ['space', tr('tick')], ['a', tr('tick all shown')], ['⏎', go], ['/', tr('filter')], ['r', tr('list again')], lang, ['q', tr('back')]];
     }
     case 'tree':
       return [
-        ['↑↓', 'move'],
-        ['⏎ →', 'open'],
-        ['←', 'close'],
-        ['e', 'open all'],
-        ['1-9', 'open #'],
-        ['v V', `size by ${measureOf(MEASURE_KEYS[(MEASURE_KEYS.indexOf(s.measure) + 1) % MEASURE_KEYS.length]).label}`],
-        ['g', s.pivot === 'role' ? (s.measure === 'memory' ? 'by group' : 'by part') : 'by role'],
-        ['i', 'process'],
-        ['h', 'V8 heaps'],
-        ...(framesOffered(s.a) ? [['f', 'frames']] : []),
-        ...(s.measure === 'memory' ? [['t', s.tables ? 'hide tables' : 'tables']] : []),
-        ['c', 'compare'],
-        ...(unboundOffered(s.a) && !s.a.gone ? [['x', 'unbound (experimental)']] : []),
+        ['↑↓', tr('move')],
+        ['⏎ →', tr('open')],
+        ['←', tr('close')],
+        ['e', tr('open all')],
+        ['1-9', tr('open #')],
+        ['v V', tr('size by {measure}', { measure: measureText(MEASURE_KEYS[(MEASURE_KEYS.indexOf(s.measure) + 1) % MEASURE_KEYS.length]) })],
+        ['g', s.pivot === 'role' ? (s.measure === 'memory' ? tr('by group') : tr('by part')) : tr('by role')],
+        ['i', tr('process')],
+        ['h', tr('V8 heaps')],
+        ...(framesOffered(s.a) ? [['f', tr('frames')]] : []),
+        ...(s.measure === 'memory' ? [['t', s.tables ? tr('hide tables') : tr('tables')]] : []),
+        ['c', tr('compare')],
+        ...(unboundOffered(s.a) && !s.a.gone ? [['x', tr('unbound (experimental)')]] : []),
         ...sampling,
-        ['q', 'back'],
+        lang,
+        ['q', tr('back')],
       ];
     case 'process':
     case 'heaps':
     case 'frames':
-      return [['↑↓', 'scroll'], ...(screen.name !== 'heaps' ? [['?', s.explain ? 'hide what they mean' : 'what each one means']] : []), ...sampling, ['q', 'back']];
+      return [['↑↓', tr('scroll')], ...(screen.name !== 'heaps' ? [['?', s.explain ? tr('hide what they mean') : tr('what each one means')]] : []), ...sampling, lang, ['q', tr('back')]];
     case 'compare':
-      if (s.unbound) return [['r', 'sample both'], ['a', s.auto ? 'auto off' : 'auto'], ['s', 'save'], ['q', 'stop the run, back']];
-      return [['r', 'sample both'], ['s', 'save'], ['q', 'back']];
+      if (s.unbound) return [['r', tr('sample both')], ['a', s.auto ? tr('auto off') : tr('auto')], ['s', tr('save')], lang, ['q', tr('stop the run, back')]];
+      return [['r', tr('sample both')], ['s', tr('save')], lang, ['q', tr('back')]];
     case 'unbound':
-      return [['⏎', 'start'], ['q', 'cancel']];
+      return [['⏎', tr('start')], lang, ['q', tr('cancel')]];
     default:
       return [];
   }
@@ -1367,7 +1400,7 @@ function treesView(s) {
       index,
       n: index + 1,
       kind: t.kind,
-      kindLabel: kindLabel(t),
+      kindLabel: kindText(t),
       tags: tagsOf(t),
       native: t.kind === 'froglight' && t.native !== false,
       jsBridge: t.jsBridge ?? null,
@@ -1406,16 +1439,16 @@ function pickView(s) {
 
 /** A summary's groups, each with its MB and share, in GROUPS' order (so that a group keeps its colour). */
 function groupsOf(r) {
-  return scalpel.GROUPS.filter((g) => r.groups[g.key] >= 0.05).map((g) => ({ key: g.key, label: g.label, mb: r.groups[g.key], share: r.footprint ? r.groups[g.key] / r.footprint : 0 }));
+  return scalpel.GROUPS.filter((g) => r.groups[g.key] >= 0.05).map((g) => ({ key: g.key, label: tr(g.label), mb: r.groups[g.key], share: r.footprint ? r.groups[g.key] / r.footprint : 0 }));
 }
 
 function roleTable(r) {
   const used = scalpel.GROUPS.filter((g) => r.groups[g.key] >= 0.5);
   const roles = Object.entries(r.roles).sort((a, b) => b[1].footprint - a[1].footprint);
   return {
-    groups: used.map(({ key, label }) => ({ key, label })),
+    groups: used.map(({ key, label }) => ({ key, label: tr(label) })),
     rows: roles.map(([role, v]) => ({ role, count: v.count, total: v.footprint, values: used.map((g) => v.groups[g.key]) })),
-    all: { role: 'all', count: r.processes, total: r.footprint, values: used.map((g) => r.groups[g.key]) },
+    all: { role: tr('all'), count: r.processes, total: r.footprint, values: used.map((g) => r.groups[g.key]) },
   };
 }
 
@@ -1435,16 +1468,16 @@ function treeView(s) {
     name: a.name,
     pid: a.pid,
     kind: a.kind,
-    kindLabel: kindLabel(a),
+    kindLabel: kindText(a),
     tags: tagsOf(a),
     label: a.label,
     gone: a.gone,
     pivot: s.pivot,
     measure,
-    unit: measureOf(measure).unit,
-    about: measureOf(measure).about,
+    unit: unitText(measure),
+    about: tr(measureOf(measure).about),
     measured: measuredIn(a.sample, measure),
-    measures: hw.MEASURES.map((m) => ({ key: m.key, label: m.label, text: measuredIn(a.sample, m.key) ? withUnit(m.key, totalOf(a.sample, m.key)) : '–', selected: m.key === measure, measured: measuredIn(a.sample, m.key), spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])) })),
+    measures: hw.MEASURES.map((m) => ({ key: m.key, label: tr(m.label), text: measuredIn(a.sample, m.key) ? withUnit(m.key, totalOf(a.sample, m.key)) : '–', selected: m.key === measure, measured: measuredIn(a.sample, m.key), spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])) })),
     trend: trendOf(a, measure),
     machine: a.sample.hardware ? hw.machineText(a.sample.hardware.machine, a.sample.hardware.gpuBusy) : null,
     total: memory ? MB(root.bytes) : root.value,
@@ -1471,7 +1504,7 @@ function treeView(s) {
       text: hw.format(measure, r.node.value),
       share: root.value ? r.node.value / root.value : 0,
       delta: mark ? (memory ? MB(r.node.value - was(r.node.id)) : r.node.value - was(r.node.id)) : null,
-      deltaText: mark ? (mark.has(r.node.id) ? hw.formatDelta(measure, r.node.value - was(r.node.id)) : 'new') : null,
+      deltaText: mark ? (mark.has(r.node.id) ? hw.formatDelta(measure, r.node.value - was(r.node.id)) : tr('new')) : null,
       isNew: mark ? !mark.has(r.node.id) : false,
       spark: sparkOf(measure, seriesOf(a.history, measure, r.node)),
       open: r.open,
@@ -1484,11 +1517,11 @@ function treeView(s) {
   if (s.mark) {
     const before = scalpel.summarize([s.mark.sample], s.top);
     const lines = scalpel.renderSideBySide({ mark: before, now: summary }).split('\n');
-    lines[0] = `since the mark (${clock(s.mark.at)}), MB:`;
+    lines[0] = tr('since the mark ({at}), MB:', { at: clock(s.mark.at) });
     out.since = {
       at: clock(s.mark.at),
       total: summary.footprint - before.footprint,
-      groups: scalpel.GROUPS.filter((g) => summary.groups[g.key] >= 0.05 || before.groups[g.key] >= 0.05).map((g) => ({ key: g.key, label: g.label, delta: summary.groups[g.key] - before.groups[g.key] })),
+      groups: scalpel.GROUPS.filter((g) => summary.groups[g.key] >= 0.05 || before.groups[g.key] >= 0.05).map((g) => ({ key: g.key, label: tr(g.label), delta: summary.groups[g.key] - before.groups[g.key] })),
       lines,
     };
   }
@@ -1497,7 +1530,7 @@ function treeView(s) {
 
 function heapIsolates(heaps, roleOfPid) {
   return heaps.map((h) => ({
-    who: `${roleOfPid.get(h.pid) || 'process'} ${h.pid}`,
+    who: `${roleOfPid.get(h.pid) || tr('process')} ${h.pid}`,
     name: isolateName(h),
     physical: MB(h.heap.physical),
     used: MB(h.heap.used),
@@ -1525,14 +1558,14 @@ function processView(s) {
     label: labelOf(p, frogLightAs(s.a)),
     footprint: MB(p.footprint),
     groups: scalpel.GROUPS.filter((g) => p.groups[g.key] > 0)
-      .map((g) => ({ key: g.key, label: g.label, mb: MB(p.groups[g.key]), share: p.footprint ? p.groups[g.key] / p.footprint : 0 }))
+      .map((g) => ({ key: g.key, label: tr(g.label), mb: MB(p.groups[g.key]), share: p.footprint ? p.groups[g.key] / p.footprint : 0 }))
       .sort((x, y) => y.mb - x.mb),
     marked: Boolean(was),
     rows: categories.map((c, i) => ({
       category: c.category,
       name: scalpel.nameOf(c.category),
       group: scalpel.groupOf(c.category),
-      groupLabel: GROUP_LABEL[scalpel.groupOf(c.category)],
+      groupLabel: groupText(scalpel.groupOf(c.category)),
       dirty: MB(c.dirty),
       share: p.footprint ? c.dirty / p.footprint : 0,
       clean: MB(c.clean),
@@ -1544,7 +1577,7 @@ function processView(s) {
     heaps: heapIsolates(heaps, roleOfPid),
     trend: { spark: sparkOf('memory', s.a.history.map((h) => (h.byPid[p.pid] ? h.byPid[p.pid].values.memory : null))), span: spanText(s.a.history) },
     hardware: processHardware(p, s.a.sample, s.a.history),
-    columns: CATEGORY_ABOUT.map(([key, about]) => ({ key, about })),
+    columns: CATEGORY_ABOUT.map(([key, about]) => ({ key, name: tr(key), about: tr(about) })),
     explain: s.explain,
   };
 }
@@ -1561,20 +1594,20 @@ function gaugeOf(key, p, sample) {
     if (sample.processes.length < 2) return null;
     const v = valueOf(key, p);
     const total = totalOf(sample, key);
-    return v === null ? null : { segments: [{ part: 'all', share: total ? v / total : 0 }], whole: "of the tree's" };
+    return v === null ? null : { segments: [{ part: 'all', share: total ? v / total : 0 }], whole: tr("of the tree's") };
   };
   switch (key) {
     case 'cpu': {
       const cores = Math.max(1, Math.ceil(h.cpu - 1e-9));
       const segments = h.cpuP !== null ? [{ part: 'performance', share: h.cpuP / cores }, { part: 'efficiency', share: Math.max(0, h.cpu - h.cpuP) / cores }] : [{ part: 'all', share: h.cpu / cores }];
-      return { segments, whole: cores === 1 ? 'of one core' : `of ${cores} cores` };
+      return { segments, whole: cores === 1 ? tr('of one core') : tr('of {n} cores', { n: cores }) };
     }
     case 'threads':
-      return h.threads ? { segments: [{ part: 'running', share: (h.running || 0) / h.threads }], whole: 'running' } : null;
+      return h.threads ? { segments: [{ part: 'running', share: (h.running || 0) / h.threads }], whole: tr('running') } : null;
     case 'gpu':
-      return { segments: [{ part: 'all', share: clamp(h.gpu || 0, 0, 1) }], whole: "of the GPU's time" };
+      return { segments: [{ part: 'all', share: clamp(h.gpu || 0, 0, 1) }], whole: tr("of the GPU's time") };
     case 'vram':
-      return p.footprint ? { segments: [{ part: 'all', share: hw.gpuMemoryOf(p).bytes / p.footprint }], whole: 'of its footprint' } : null;
+      return p.footprint ? { segments: [{ part: 'all', share: hw.gpuMemoryOf(p).bytes / p.footprint }], whole: tr('of its footprint') } : null;
     case 'energy':
     case 'disk':
     case 'network':
@@ -1606,32 +1639,33 @@ function hardwareLines(p) {
   const f = hw.format;
   const line = (key, label, value, details, text = null) => {
     const kept = details.filter(Boolean);
-    return { key, label, value, details: kept, text: text || [value, ...kept].join(' · '), about: HARDWARE_ABOUT[key] || '', idle: false };
+    return { key, label: tr(label), value, details: kept, text: text || [value, ...kept].join(' · '), about: HARDWARE_ABOUT[key] ? tr(HARDWARE_ABOUT[key]) : '', idle: false };
   };
+  const soFar = (seconds) => tr('{s} s so far', { s: seconds.toFixed(1) });
   const vramText = hw.bytesText(hw.gpuMemoryOf(p).bytes);
-  const vram = line('vram', 'GPU memory', vramText, ["footprint's GPU categories"], `${vramText}, footprint's GPU categories`);
+  const vram = line('vram', 'GPU memory', vramText, [tr("footprint's GPU categories")], `${vramText}, ${tr("footprint's GPU categories")}`);
   if (!h) return [vram];
   const lines = [];
   const rest = (list) => list.filter(Boolean).join(' · ');
-  if (h.cpu === null) lines.push(line('note', 'not yours', '', [], 'macOS gives its CPU, threads, energy and disk only for your own processes'));
-  else lines.push(line('cpu', 'CPU', f('cpu', h.cpu), [h.cpuP !== null ? `performance cores ${f('cpu', h.cpuP)}, efficiency cores ${f('cpu', Math.max(0, h.cpu - h.cpuP))}` : null, `${h.totals.cpu.toFixed(1)} s so far`]));
+  if (h.cpu === null) lines.push(line('note', 'not yours', '', [], tr('macOS gives its CPU, threads, energy and disk only for your own processes')));
+  else lines.push(line('cpu', 'CPU', f('cpu', h.cpu), [h.cpuP !== null ? tr('performance cores {p}, efficiency cores {e}', { p: f('cpu', h.cpuP), e: f('cpu', Math.max(0, h.cpu - h.cpuP)) }) : null, soFar(h.totals.cpu)]));
   if (h.threads !== null) {
-    const details = [`${h.running} running`, h.wakeups !== null ? `${Math.round(h.wakeups)} wakeups/s` : null, h.ipc ? `IPC ${h.ipc.toFixed(2)} (instructions per cycle)` : null];
+    const details = [tr('{n} running', { n: h.running }), h.wakeups !== null ? tr('{n} wakeups/s', { n: Math.round(h.wakeups) }) : null, h.ipc ? tr('IPC {ipc} (instructions per cycle)', { ipc: h.ipc.toFixed(2) }) : null];
     lines.push(line('threads', 'Threads', String(h.threads), details, rest([`${h.threads}, ${details[0]}`, ...details.slice(1)])));
   }
-  lines.push(line('gpu', 'GPU', f('gpu', h.gpu), [`${h.totals.gpu.toFixed(1)} s so far`], `${f('gpu', h.gpu)} of its time · ${h.totals.gpu.toFixed(1)} s so far`));
+  lines.push(line('gpu', 'GPU', f('gpu', h.gpu), [soFar(h.totals.gpu)], `${tr('{pct} of its time', { pct: f('gpu', h.gpu) })} · ${soFar(h.totals.gpu)}`));
   lines.push(vram);
   if (h.energy !== null) {
-    const details = [h.energyP !== null ? `${f('energy', h.energyP)} on the performance cores` : null, `${h.totals.energy.toFixed(1)} J so far`];
-    lines.push(line('energy', 'Energy', f('energy', h.energy), ["its CPU's", ...details], rest([`${f('energy', h.energy)}, its CPU's`, ...details])));
+    const details = [h.energyP !== null ? tr('{w} on the performance cores', { w: f('energy', h.energyP) }) : null, tr('{j} J so far', { j: h.totals.energy.toFixed(1) })];
+    lines.push(line('energy', 'Energy', f('energy', h.energy), [tr("its CPU's"), ...details], rest([`${f('energy', h.energy)}, ${tr("its CPU's")}`, ...details])));
   }
   if (h.diskRead !== null) {
-    const details = [`read ${hw.perSecond(h.diskRead)}, written ${hw.perSecond(h.diskWrite)}`, `${hw.bytesText(h.totals.diskRead)} read, ${hw.bytesText(h.totals.diskWrite)} written so far`];
+    const details = [tr('read {read}, written {written}', { read: hw.perSecond(h.diskRead), written: hw.perSecond(h.diskWrite) }), tr('{read} read, {written} written so far', { read: hw.bytesText(h.totals.diskRead), written: hw.bytesText(h.totals.diskWrite) })];
     lines.push(line('disk', 'Disk', hw.perSecond(h.diskRead + h.diskWrite), details, rest(details)));
   }
-  const net = [`in ${hw.perSecond(h.netIn)}, out ${hw.perSecond(h.netOut)}`, `${hw.bytesText(h.totals.netIn)} in, ${hw.bytesText(h.totals.netOut)} out on its open sockets`];
+  const net = [tr('in {in}, out {out}', { in: hw.perSecond(h.netIn), out: hw.perSecond(h.netOut) }), tr('{in} in, {out} out on its open sockets', { in: hw.bytesText(h.totals.netIn), out: hw.bytesText(h.totals.netOut) })];
   lines.push(line('network', 'Network', hw.perSecond(h.netIn + h.netOut), net, rest(net)));
-  if (h.neural) lines.push(line('neural', 'Neural Engine', hw.bytesText(h.neural), ['of its memory'], `${hw.bytesText(h.neural)} of its memory`));
+  if (h.neural) lines.push(line('neural', 'Neural Engine', hw.bytesText(h.neural), [tr('of its memory')], `${hw.bytesText(h.neural)} ${tr('of its memory')}`));
   // (A line with nothing going on, drawn quieter: zero CPU, GPU, energy, disk or network, no GPU memory.)
   for (const l of lines) if (MEASURE_KEYS.includes(l.key) && l.key !== 'threads') l.idle = !valueOf(l.key, p);
   return lines;
@@ -1660,10 +1694,10 @@ const CATEGORY_ABOUT = [
 
 function heapsView(s) {
   const a = s.a;
-  if (!a || !a.sample) return { isolates: [], hint: HEAPS_HINT, lines: [] };
+  if (!a || !a.sample) return { isolates: [], hint: tr(HEAPS_HINT), lines: [] };
   const roleOfPid = new Map(a.sample.processes.map((x) => [x.pid, x.role]));
   const text = scalpel.renderHeaps(a.name, { heaps: a.sample.heaps }, roleOfPid);
-  return { isolates: heapIsolates(a.sample.heaps, roleOfPid), hint: a.sample.heaps.length ? null : HEAPS_HINT, lines: text ? text.split('\n') : [], sel: here(s).sel };
+  return { isolates: heapIsolates(a.sample.heaps, roleOfPid), hint: a.sample.heaps.length ? null : tr(HEAPS_HINT), lines: text ? text.split('\n') : [], sel: here(s).sel };
 }
 
 // ---- FrogLight's windows: how they draw (FROGLIGHT_STATS, native/froglight/src/window_stats.rs) ----
@@ -1740,7 +1774,7 @@ function windowOf(w, p, sampledAt, history = [], froglight = null) {
   const points = history.map((h) => (h.frames && h.frames[w.pid]) || null);
   return {
     pid: w.pid,
-    who: `${p ? p.role : 'window'} ${w.pid}`,
+    who: `${p ? p.role : tr('window')} ${w.pid}`,
     label: p ? labelOf(p, froglight) : 'froglight',
     size: w.window && isNum(w.window.width) ? `${w.window.width} × ${w.window.height}${isNum(w.window.scale) && w.window.scale !== 1 ? ` @${w.window.scale}x` : ''}` : null,
     up: isNum(w.at) && isNum(w.started) ? Math.max(0, (w.at - w.started) / 1000) : null,
@@ -1759,7 +1793,7 @@ function windowOf(w, p, sampledAt, history = [], froglight = null) {
           work: percentilesOf(i.work_ms),
           gap: percentilesOf(i.gap_ms),
           // (Each stage's share of the interval's work, and how much of the interval the window worked at all.)
-          stages: stagesMs ? STAGES.filter((st) => isNum(stagesMs[st.key])).map((st) => ({ key: st.key, about: st.about, ms: stagesMs[st.key], share: stageTotal > 0 ? stagesMs[st.key] / stageTotal : 0 })) : [],
+          stages: stagesMs ? STAGES.filter((st) => isNum(stagesMs[st.key])).map((st) => ({ key: st.key, about: tr(st.about), ms: stagesMs[st.key], share: stageTotal > 0 ? stagesMs[st.key] / stageTotal : 0 })) : [],
           worked: stagesMs && i.seconds > 0 ? stageTotal / (i.seconds * 1000) : null,
           slowest: Array.isArray(i.slowest) ? i.slowest.map(frameRow) : [],
         }
@@ -1795,7 +1829,7 @@ function windowOf(w, p, sampledAt, history = [], froglight = null) {
     // (What of its footprint is the JS heaps, and its layers and images on the GPU: beside each other.)
     jsShare: footprint && used ? used / footprint : null,
     trend: {
-      fps: seriesSpark(points.map((x) => (x ? x.fps : null)), 1, (v) => `${v.toFixed(1)} frames/s`),
+      fps: seriesSpark(points.map((x) => (x ? x.fps : null)), 1, (v) => tr('{n} frames/s', { n: v.toFixed(1) })),
       p99: seriesSpark(points.map((x) => (x ? x.p99 : null)), 1000 / 60, (v) => `${msText(v)} ms`),
       span: spanText(history),
     },
@@ -1838,24 +1872,24 @@ function windowBrief(w) {
 
 function framesView(s) {
   const windows = windowsOf(s.a);
-  return { windows, hint: windows.length ? null : FRAMES_HINT, sel: here(s).sel, explain: s.explain, about: FRAME_ABOUT.map(([key, about]) => ({ key, about })), stages: STAGES };
+  return { windows, hint: windows.length ? null : tr(FRAMES_HINT), sel: here(s).sel, explain: s.explain, about: FRAME_ABOUT.map(([key, about]) => ({ key, name: tr(key), about: tr(about) })), stages: STAGES.map((st) => ({ key: st.key, about: tr(st.about) })) };
 }
 
 /** An unbound run as the comparison shows it: its state, the end of its output, the warning. */
 function unboundStatus(s) {
   const u = s.unbound;
   if (!u) return null;
-  const state = { starting: 'starting…', running: `running, pid ${u.pid}`, ended: u.exit && u.exit.signal ? `ended (${u.exit.signal})` : `ended, code ${u.exit ? u.exit.code : '?'}`, failed: 'did not start' }[u.phase];
-  return { app: u.app, phase: u.phase, state, pid: u.pid, dir: u.dir, error: u.error, log: u.log.slice(-12), lines: u.log.length, warning: UNBOUND.warning };
+  const state = { starting: () => tr('starting…'), running: () => tr('running, pid {pid}', { pid: u.pid }), ended: () => (u.exit && u.exit.signal ? tr('ended ({signal})', { signal: u.exit.signal }) : tr('ended, code {code}', { code: u.exit ? u.exit.code : '?' })), failed: () => tr('did not start') }[u.phase]();
+  return { app: u.app, phase: u.phase, state, pid: u.pid, dir: u.dir, error: u.error, log: u.log.slice(-12), lines: u.log.length, warning: tr(UNBOUND.warning) };
 }
 
 /** What the comparison waits for, said. */
 function waitingFor(s) {
   const { a, b, unbound: u } = s;
-  if (!a || !a.sample) return `sampling ${a ? a.name : '…'}…`;
-  if (u && (u.phase === 'failed' || ((u.phase === 'ended' || (b && b.gone)) && !(b && b.sample)))) return `${u.app} on unbound-electron ${u.phase === 'failed' ? 'did not start' : 'ended before it was sampled'}: its log says why`;
-  if (u && !b) return `unpacking ${u.app} and starting it on unbound-electron…`;
-  return `sampling ${b ? b.name : '…'}…`;
+  if (!a || !a.sample) return tr('sampling {name}…', { name: a ? a.name : '…' });
+  if (u && (u.phase === 'failed' || ((u.phase === 'ended' || (b && b.gone)) && !(b && b.sample)))) return u.phase === 'failed' ? tr('{app} on unbound-electron did not start: its log says why', { app: u.app }) : tr('{app} on unbound-electron ended before it was sampled: its log says why', { app: u.app });
+  if (u && !b) return tr('unpacking {app} and starting it on unbound-electron…', { app: u.app });
+  return tr('sampling {name}…', { name: b ? b.name : '…' });
 }
 
 function compareView(s) {
@@ -1865,7 +1899,7 @@ function compareView(s) {
   const ra = scalpel.summarize([a.sample], s.top);
   const rb = scalpel.summarize([b.sample], s.top);
   const row = (label, x, y, key = null) => ({ key, label, a: x, b: y, delta: y - x, pct: x >= 0.5 ? ((y - x) / x) * 100 : null });
-  const rows = scalpel.GROUPS.filter((g) => ra.groups[g.key] >= 0.5 || rb.groups[g.key] >= 0.5).map((g) => row(g.label, ra.groups[g.key], rb.groups[g.key], g.key));
+  const rows = scalpel.GROUPS.filter((g) => ra.groups[g.key] >= 0.5 || rb.groups[g.key] >= 0.5).map((g) => row(tr(g.label), ra.groups[g.key], rb.groups[g.key], g.key));
   const roles = [...new Set([...Object.keys(ra.roles), ...Object.keys(rb.roles)])]
     .map((role) => row(role, ra.roles[role] ? ra.roles[role].footprint : 0, rb.roles[role] ? rb.roles[role].footprint : 0))
     .sort((x, y) => Math.max(y.a, y.b) - Math.max(x.a, x.b));
@@ -1877,20 +1911,20 @@ function compareView(s) {
   };
   const [ca, cb] = [categoriesOf(a.sample), categoriesOf(b.sample)];
   const categories = [...new Set([...ca.keys(), ...cb.keys()])]
-    .map((c) => ({ ...row(scalpel.nameOf(c), MB(ca.get(c) || 0), MB(cb.get(c) || 0), scalpel.groupOf(c)), group: GROUP_LABEL[scalpel.groupOf(c)] || '' }))
+    .map((c) => ({ ...row(scalpel.nameOf(c), MB(ca.get(c) || 0), MB(cb.get(c) || 0), scalpel.groupOf(c)), group: GROUP_LABEL[scalpel.groupOf(c)] ? groupText(scalpel.groupOf(c)) : '' }))
     .filter((r) => r.a >= 0.5 || r.b >= 0.5)
     .sort((x, y) => Math.max(y.a, y.b) - Math.max(x.a, x.b));
   const hardware = hw.MEASURES.filter((m) => m.key !== 'memory').map((m) => {
     const [x, y] = [totalOf(a.sample, m.key), totalOf(b.sample, m.key)];
     const [mx, my] = [measuredIn(a.sample, m.key), measuredIn(b.sample, m.key)];
-    return { key: m.key, label: m.label, about: m.about, a: mx ? x : null, b: my ? y : null, aText: mx ? withUnit(m.key, x) : '–', bText: my ? withUnit(m.key, y) : '–', ratio: mx && my && x > 0 ? y / x : null };
+    return { key: m.key, label: tr(m.label), about: tr(m.about), a: mx ? x : null, b: my ? y : null, aText: mx ? withUnit(m.key, x) : '–', bText: my ? withUnit(m.key, y) : '–', ratio: mx && my && x > 0 ? y / x : null };
   });
   const width = Math.max(14, a.name.length, b.name.length) + 2;
-  const hardwareLines = ['beyond memory, at the last samples (ratio: the second over the first):', `  ${''.padEnd(12)} ${a.name.padStart(width)} ${b.name.padStart(width)} ${'ratio'.padStart(8)}`, ...hardware.map((h) => `  ${h.label.padEnd(12)} ${h.aText.padStart(width)} ${h.bText.padStart(width)} ${(h.ratio === null ? '' : `${h.ratio.toFixed(2)}×`).padStart(8)}`)];
+  const hardwareLines = [tr('beyond memory, at the last samples (ratio: the second over the first):'), `  ${''.padEnd(12)} ${a.name.padStart(width)} ${b.name.padStart(width)} ${tr('ratio').padStart(8)}`, ...hardware.map((h) => `  ${h.label.padEnd(12)} ${h.aText.padStart(width)} ${h.bText.padStart(width)} ${(h.ratio === null ? '' : `${h.ratio.toFixed(2)}×`).padStart(8)}`)];
   const signed = (v) => (Math.abs(v) < 0.05 ? '0.0' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`);
   const categoryLines = [
-    'the categories side by side (MB; the difference is the second less the first):',
-    `  ${''.padEnd(36)} ${a.name.padStart(width)} ${b.name.padStart(width)}  difference`,
+    tr('the categories side by side (MB; the difference is the second less the first):'),
+    `  ${''.padEnd(36)} ${a.name.padStart(width)} ${b.name.padStart(width)}  ${tr('difference')}`,
     ...categories.map((r) => `  ${fit(r.label, 36)} ${mb1(r.a).padStart(width)} ${mb1(r.b).padStart(width)}  ${signed(r.delta)}${r.pct === null ? '' : ` (${r.pct >= 0 ? '+' : '−'}${Math.abs(r.pct).toFixed(0)}%)`}`),
   ];
   return {
@@ -1898,7 +1932,7 @@ function compareView(s) {
     processes: [ra.processes, rb.processes],
     rows,
     roles,
-    total: row('total', ra.footprint, rb.footprint),
+    total: row(tr('total'), ra.footprint, rb.footprint),
     categories,
     hardware,
     unbound,
@@ -1909,22 +1943,22 @@ function compareView(s) {
 /** The confirmation of an unbound run: the warning, what it does, its limits, whether it can start. */
 function unboundView(s) {
   const { target: t, probe, problem } = here(s);
-  let code = `Its code is read from ${shortPath(t.bundle)}…`;
-  if (probe && probe.kind === 'asar') code = `Its code, Contents/Resources/app.asar (${probe.files} files, ${MB(probe.bytes).toFixed(1)} MB), is unpacked to a scratch folder and started on unbound-electron, as a packaged app.`;
-  else if (probe) code = 'Its code, the folder Contents/Resources/app, is started on unbound-electron from there, as a packaged app.';
+  let code = tr('Its code is read from {path}…', { path: shortPath(t.bundle) });
+  if (probe && probe.kind === 'asar') code = tr('Its code, Contents/Resources/app.asar ({files} files, {mb} MB), is unpacked to a scratch folder and started on unbound-electron, as a packaged app.', { files: probe.files, mb: MB(probe.bytes).toFixed(1) });
+  else if (probe) code = tr('Its code, the folder Contents/Resources/app, is started on unbound-electron from there, as a packaged app.');
   return {
     app: t.app,
     pid: t.pid,
     bundle: t.bundle,
-    title: UNBOUND.title,
-    warning: UNBOUND.warning,
+    title: tr(UNBOUND.title),
+    warning: tr(UNBOUND.warning),
     steps: [
       code,
-      `It gets a scratch home folder: it starts signed out, with a profile of its own; ${t.app}'s own data is neither read nor changed.`,
-      `${t.app} keeps running as it is; both trees are sampled side by side, every ${s.every} s. The comparison is rough: one is in use, the other on its first screen.`,
-      'Leaving the comparison stops the run and deletes its scratch folder.',
+      tr("It gets a scratch home folder: it starts signed out, with a profile of its own; {app}'s own data is neither read nor changed.", { app: t.app }),
+      tr('{app} keeps running as it is; both trees are sampled side by side, every {n} s. The comparison is rough: one is in use, the other on its first screen.', { app: t.app, n: s.every }),
+      tr('Leaving the comparison stops the run and deletes its scratch folder.'),
     ],
-    limits: UNBOUND.limits,
+    limits: UNBOUND.limits.map((l) => tr(l)),
     reading: !probe && !problem,
     ready: Boolean(probe && !probe.problem),
     problem: problem || (probe && probe.problem) || null,
@@ -1933,9 +1967,14 @@ function unboundView(s) {
 
 /** What is on screen, as plain data (the window's page draws it; renderText writes it for a terminal). */
 function view(s) {
+  return i18n.within(s.lang, () => viewIn(s));
+}
+
+function viewIn(s) {
   const screen = here(s);
   const v = {
     screen: screen.name,
+    lang: i18n.langOf(s.lang),
     crumbs: crumbs(s),
     status: {
       busy: s.busy > 0,
@@ -1987,9 +2026,9 @@ function sparkText(spark, width = TREND) {
 /** The tree's total over its last samples, a line: the graph, how far back, between what. */
 function trendLine(trend, cols) {
   if (!trend) return [];
-  if (!trend.spark) return [`  how it went: ${trend.hint}`];
+  if (!trend.spark) return [`  ${tr('how it went')}${colon()}${trend.hint}`];
   const width = clamp((cols || 120) - 60, 12, HISTORY);
-  return [`  how it went, ${trend.span}: ${sparkText(trend.spark, width).trimStart()}  now ${trend.spark.last} · drawn from ${trend.spark.low} to ${trend.spark.high}`];
+  return [`  ${tr('how it went')}, ${trend.span}${colon()}${sparkText(trend.spark, width).trimStart()}  ${tr('now {value} · drawn from {low} to {high}', { value: trend.spark.last, low: trend.spark.low, high: trend.spark.high })}`];
 }
 
 const fit = (text, width) => (text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width));
@@ -1999,11 +2038,11 @@ const mb1 = (mb) => mb.toFixed(1);
 function statusText(st, screen) {
   if (screen === 'trees') return '';
   const bits = [];
-  if (st.busy) bits.push('sampling…');
-  else if (st.at) bits.push(`sampled ${st.at}`);
-  if (st.gone) bits.push('GONE');
-  if (st.auto) bits.push(`auto ${st.every} s`);
-  if (st.mark) bits.push(`mark ${st.mark}`);
+  if (st.busy) bits.push(tr('sampling…'));
+  else if (st.at) bits.push(tr('sampled {at}', { at: st.at }));
+  if (st.gone) bits.push(tr('GONE'));
+  if (st.auto) bits.push(tr('auto {n} s', { n: st.every }));
+  if (st.mark) bits.push(tr('mark {at}', { at: st.mark }));
   return bits.join(' · ');
 }
 
@@ -2048,51 +2087,51 @@ const mark = (selected, text) => `${selected ? '› ' : '  '}${text}`;
 function treesBody(t) {
   const body = [];
   let selected = -1;
-  if (t.forCompare !== null) body.push(`compare ${t.forCompare} with:`, '');
+  if (t.forCompare !== null) body.push(tr('compare {name} with:', { name: t.forCompare }), '');
   const cpu = (text) => (t.cpu ? ` ${text.padStart(6)}` : '');
-  body.push(`     ${'kind'.padEnd(KIND)} ${'pid'.padStart(6)} ${'procs'.padStart(5)} ${'RSS MB'.padStart(8)}${cpu('CPU %')}   what`);
+  body.push(`     ${tr('kind').padEnd(KIND)} ${'pid'.padStart(6)} ${tr('procs').padStart(5)} ${'RSS MB'.padStart(8)}${cpu('CPU %')}   ${tr('what')}`);
   for (const item of t.items) {
     if (item.selected) selected = body.length;
-    const tags = item.tags.length ? `[${item.tags.join(', ')}]` : '';
+    const tags = item.tags.length ? `[${item.tags.map((x) => tr(x)).join(', ')}]` : '';
     // (An app's name says what it is; unbound-electron's or FrogLight's would only say the kind again.)
     const name = item.name.replace(new RegExp(` ${item.pid}$`), '');
     const what = [tags, [item.kind === 'electron' || item.kind === 'chromium' ? name : '', item.label].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
-    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? '   (x: unbound)' : ''}`));
+    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? `   (${tr('x: unbound')})` : ''}`));
   }
-  if (!t.items.length) body.push(t.listed ? '   nothing running worth dissecting (unbound-electron, VS Code, FrogLight, Electron, Chromium): type a pid' : '   listing…');
+  if (!t.items.length) body.push(`   ${t.listed ? tr('nothing running worth dissecting (unbound-electron, VS Code, FrogLight, Electron, Chromium): type a pid') : tr('listing…')}`);
   if (t.promptSelected) selected = body.length;
-  body.push(mark(t.promptSelected, t.typing !== null ? ` … pid: ${t.typing}▏` : ' … type a pid'));
-  body.push('', '   RSS counts shared pages in each process: a quick guide; the footprint is read when a tree is opened.');
-  if (t.cpu) body.push("   CPU %: ps's, a recent average over the tree's processes (100% is one core).");
+  body.push(mark(t.promptSelected, t.typing !== null ? ` … pid${colon()}${t.typing}▏` : ` … ${tr('type a pid')}`));
+  body.push('', `   ${tr('RSS counts shared pages in each process: a quick guide; the footprint is read when a tree is opened.')}`);
+  if (t.cpu) body.push(`   ${tr("CPU %: ps's, a recent average over the tree's processes (100% is one core).")}`);
   return { body, selected };
 }
 
 function pickBody(p) {
   const body = [];
   let selected = -1;
-  if (p.forCompare !== null) body.push(`processes to compare ${p.forCompare} with, picked from any tree or app:`, '');
-  const count = p.filter ? `${p.matching} of ${p.total} processes match` : `${p.total} processes`;
-  body.push(`  filter: ${p.filter}${p.typing ? '▏' : ''}${p.filter || p.typing ? '   ' : ''}${p.listed ? count : 'listing…'}   (/ types one: a name, a role, an app or a pid)`);
-  body.push(`  picked: ${p.picked.count ? `${p.picked.count}, ${mb1(p.picked.rss)} MB RSS: ${p.picked.names.join(', ')}` : 'none yet (space ticks one)'}`, '');
-  body.push(`       ${'pid'.padStart(6)}  ${'program'.padEnd(32)} ${'role'.padEnd(18)} ${'RSS MB'.padStart(8)}`);
+  if (p.forCompare !== null) body.push(tr('processes to compare {name} with, picked from any tree or app:', { name: p.forCompare }), '');
+  const count = p.filter ? tr('{n} of {total} processes match', { n: p.matching, total: p.total }) : tr('{n} processes', { n: p.total });
+  body.push(`  ${tr('filter')}${colon()}${p.filter}${p.typing ? '▏' : ''}${p.filter || p.typing ? '   ' : ''}${p.listed ? count : tr('listing…')}   (${tr('/ types one: a name, a role, an app or a pid')})`);
+  body.push(`  ${tr('picked')}${colon()}${p.picked.count ? `${p.picked.count}, ${mb1(p.picked.rss)} MB RSS${colon()}${p.picked.names.join(', ')}` : tr('none yet (space ticks one)')}`, '');
+  body.push(`       ${'pid'.padStart(6)}  ${tr('program').padEnd(32)} ${tr('role').padEnd(18)} ${'RSS MB'.padStart(8)}`);
   let tree;
   for (const r of p.rows) {
     if (r.tree !== tree || (r.index === 0 && r.tree === null)) {
       tree = r.tree;
-      body.push(`  ${tree || 'other processes'}`);
+      body.push(`  ${tree || tr('other processes')}`);
     }
     if (r.selected) selected = body.length;
     body.push(mark(r.selected, `${r.ticked ? '[x]' : '[ ]'} ${String(r.pid).padStart(6)}  ${fit(r.program, 32)} ${fit(r.role, 18)} ${mb1(r.rss).padStart(8)}`));
   }
-  if (p.listed && !p.rows.length) body.push(`   nothing matches "${p.filter}"`);
-  if (p.more > 0) body.push(`   … ${p.more} more: narrow the filter to see them`);
+  if (p.listed && !p.rows.length) body.push(`   ${tr('nothing matches "{filter}"', { filter: p.filter })}`);
+  if (p.more > 0) body.push(`   … ${tr('{n} more: narrow the filter to see them', { n: p.more })}`);
   return { body, selected };
 }
 
-const measureLabel = (key) => measureOf(key).label;
+const measureLabel = (key) => measureText(key);
 
 function treeBody(t, cols) {
-  if (t.loading) return { body: [`  sampling ${t.name}…`], selected: -1 };
+  if (t.loading) return { body: [`  ${tr('sampling {name}…', { name: t.name })}`], selected: -1 };
   const body = [];
   const memory = t.measure === 'memory';
   // (The measures, as tabs: the one the tree is sized by in brackets, each with the tree's total.)
@@ -2101,7 +2140,7 @@ function treeBody(t, cols) {
   body.push('');
   body.push(...trendLine(t.trend, cols), '');
   if (t.windows && t.windows.length) {
-    for (const w of t.windows) body.push(...wrapParts([...windowBriefParts(w), 'f for more'], (cols || 120) - 4));
+    for (const w of t.windows) body.push(...wrapParts([...windowBriefParts(w), tr('f for more')], (cols || 120) - 4));
     body.push('');
   }
   if (memory && t.tables) {
@@ -2112,7 +2151,7 @@ function treeBody(t, cols) {
   if (!memory) {
     // (The machine, cut where its parts meet when the window is narrow.)
     if (t.machine) body.push(...wrapParts(t.machine.split(' · '), (cols || 120) - 4));
-    if (!t.measured) body.push(`  ${measureLabel(t.measure)}: not measured in this sample (macOS only, and only for your own processes)`);
+    if (!t.measured) body.push(`  ${measureLabel(t.measure)}${colon()}${tr('not measured in this sample (macOS only, and only for your own processes)')}`);
     body.push('');
   }
   const width = memory ? 9 : 11;
@@ -2120,18 +2159,18 @@ function treeBody(t, cols) {
   // (The rows' graphs, where the width leaves room for them beside the label.)
   const trends = t.rows.some((r) => r.spark) && (cols || 120) >= 110;
   const label = Math.max(24, Math.min(LABEL, (cols || 120) - 2 - 1 - width - 7 - 2 - BAR - (marked ? 11 : 0) - (trends ? TREND + 2 : 0) - 1));
-  const by = t.pivot === 'role' ? 'by role' : memory ? 'by group' : 'by part';
-  const trendHead = trends ? `  ${'how it went'.padStart(TREND)}` : '';
-  body.push(`  ${fit(`${by}: what`, label)} ${(memory ? 'MB' : t.unit).padStart(width)} ${'share'.padStart(6)}  ${''.padEnd(BAR)}${trendHead}${marked ? '  Δ mark'.padStart(memory ? 9 : 11) : ''}`);
+  const by = t.pivot === 'role' ? tr('by role') : memory ? tr('by group') : tr('by part');
+  const trendHead = trends ? `  ${fit(tr('how it went'), TREND).trimEnd().padStart(TREND)}` : '';
+  body.push(`  ${fit(`${by}${colon()}${tr('what')}`, label)} ${(memory ? 'MB' : t.unit).padStart(width)} ${tr('share').padStart(6)}  ${''.padEnd(BAR)}${trendHead}${marked ? `  Δ ${tr('mark')}`.padStart(memory ? 9 : 11) : ''}`);
   let selected = -1;
   for (const r of t.rows) {
     if (r.selected) selected = body.length;
     const twisty = r.leaf ? ' ' : r.open ? '▾' : '▸';
     const text = `${'  '.repeat(r.depth)}${twisty} ${r.shortcut && r.shortcut <= 9 ? `${r.shortcut} ` : ''}${r.label}${r.note ? `  ${r.note}` : ''}`;
-    const delta = !marked ? '' : memory ? (r.isNew ? 'new' : Math.abs(r.delta) < 0.05 ? '·' : `${r.delta > 0 ? '+' : '−'}${Math.abs(r.delta).toFixed(1)}`).padStart(9) : (r.deltaText || '').padStart(11);
+    const delta = !marked ? '' : memory ? (r.isNew ? tr('new') : Math.abs(r.delta) < 0.05 ? '·' : `${r.delta > 0 ? '+' : '−'}${Math.abs(r.delta).toFixed(1)}`).padStart(9) : (r.deltaText || '').padStart(11);
     body.push(mark(r.selected, `${fit(text, label)} ${(memory ? mb1(r.mb) : r.text).padStart(width)} ${pct(r.share).padStart(6)}  ${bar(r.share)}${trends ? `  ${sparkText(r.spark)}` : ''}${delta}`));
   }
-  if (t.gone) body.push('', '  this tree is gone: its last sample is shown');
+  if (t.gone) body.push('', `  ${tr('this tree is gone: its last sample is shown')}`);
   return { body, selected };
 }
 
@@ -2152,9 +2191,9 @@ function wrapText(text, width) {
 function unboundBody(u, cols) {
   const width = Math.max(40, Math.min(100, (cols || 100) - 8));
   const items = (list) => list.flatMap((text) => wrapText(text, width - 2).map((l, i) => `   ${i ? '  ' : '- '}${l}`));
-  const body = [`  ${u.app} (pid ${u.pid}) on unbound-electron`, '', `  ! ${u.title}`, ...wrapText(u.warning, width).map((l) => `    ${l}`), '', '  What it does:', ...items(u.steps), '', '  Its limits:', ...items(u.limits), ''];
-  if (u.problem) body.push(`  It cannot start: ${u.problem}`);
-  else body.push(u.reading ? '  reading the bundle…' : '  ⏎ starts it, q cancels.');
+  const body = [`  ${tr('{app} (pid {pid}) on unbound-electron', { app: u.app, pid: u.pid })}`, '', `  ! ${u.title}`, ...wrapText(u.warning, width).map((l) => `    ${l}`), '', `  ${tr('What it does')}${colon().trimEnd()}`, ...items(u.steps), '', `  ${tr('Its limits')}:`, ...items(u.limits), ''];
+  if (u.problem) body.push(`  ${tr('It cannot start: {problem}', { problem: u.problem })}`);
+  else body.push(`  ${u.reading ? tr('reading the bundle…') : tr('⏎ starts it, q cancels.')}`);
   return { body, selected: -1 };
 }
 
@@ -2162,15 +2201,15 @@ function unboundBody(u, cols) {
 function runLines(u, cols) {
   const width = (cols || 120) - 6;
   return [
-    `  ${u.app} on unbound-electron, experimental: ${u.state}${u.error ? `: ${u.error}` : ''}`,
+    `  ${tr('{app} on unbound-electron, experimental: {state}', { app: u.app, state: u.state })}${u.error ? `${colon()}${u.error}` : ''}`,
     ...wrapText(u.warning, width).map((l) => `    ${l}`),
-    ...(u.log.length ? ['  its output, the last lines:', ...u.log.slice(-6).map((l) => `  │ ${l}`)] : []),
+    ...(u.log.length ? [`  ${tr('its output, the last lines:')}`, ...u.log.slice(-6).map((l) => `  │ ${l}`)] : []),
     '',
   ];
 }
 
 function processBody(p, cols) {
-  if (p.gone) return { body: [`  pid ${p.pid} is not in the last sample any more`], selected: -1 };
+  if (p.gone) return { body: [`  ${tr('pid {pid} is not in the last sample any more', { pid: p.pid })}`], selected: -1 };
   const width = (cols || 120) - 4;
   // (A line and the words saying what it is under it, indented to its text.)
   const explained = (label, text, about, pad) => {
@@ -2179,38 +2218,42 @@ function processBody(p, cols) {
     const lines = text ? [text, ...words] : words;
     return lines.map((l, i) => `    ${(i ? '' : label).padEnd(pad)} ${l}`);
   };
-  const body = [`${p.pid} ${p.label} (${p.role}): ${mb1(p.footprint)} MB footprint, ${p.rows.length} categories`, `  ${p.groups.map((g) => `${g.label} ${mb1(g.mb)}`).join(' · ')}`, ''];
-  if (p.trend && p.trend.spark) body.push(`  its footprint, ${p.trend.span}: ${sparkText(p.trend.spark, clamp(width - 60, 12, HISTORY)).trimStart()}  drawn from ${p.trend.spark.low} to ${p.trend.spark.high}`, '');
+  const body = [`${p.pid} ${p.label} (${p.role})${colon()}${tr('{mb} MB footprint, {n} categories', { mb: mb1(p.footprint), n: p.rows.length })}`, `  ${p.groups.map((g) => `${g.label} ${mb1(g.mb)}`).join(' · ')}`, ''];
+  if (p.trend && p.trend.spark) body.push(`  ${tr('its footprint')}, ${p.trend.span}${colon()}${sparkText(p.trend.spark, clamp(width - 60, 12, HISTORY)).trimStart()}  ${tr('drawn from {low} to {high}', { low: p.trend.spark.low, high: p.trend.spark.high })}`, '');
   // (A line's graph after its text, when it has one.)
   const withSpark = (h) => (h.spark ? `${h.text}  ${sparkText(h.spark, 12).trimStart()}` : h.text);
   // (The words saying what each line and column is, on asking: ? shows them.)
   const about = (text) => (p.explain ? text : '');
-  if (p.hardware && p.hardware.length) body.push('  beyond memory, over the last second:', ...p.hardware.flatMap((h) => explained(h.label, withSpark(h), about(h.about), 14)), '');
-  if (p.explain) body.push('  its categories: the kinds of memory macOS tags, in MB but regions', ...p.columns.flatMap((c) => explained(c.key, '', c.about, 12)), '');
-  else body.push('  its categories: the kinds of memory macOS tags, in MB but regions (? says what each line and column means)', '');
-  body.push(`  ${'category'.padEnd(40)} ${'group'.padEnd(12)} ${'dirty MB'.padStart(8)} ${'share'.padStart(6)} ${'clean MB'.padStart(8)} ${'reclaim'.padStart(8)} ${'regions'.padStart(7)}${p.marked ? '  Δ mark'.padStart(9) : ''}`);
+  if (p.hardware && p.hardware.length) body.push(`  ${tr('beyond memory, over the last second:')}`, ...p.hardware.flatMap((h) => explained(h.label, withSpark(h), about(h.about), 14)), '');
+  const categories = tr('its categories: the kinds of memory macOS tags, in MB but regions');
+  if (p.explain) body.push(`  ${categories}`, ...p.columns.flatMap((c) => explained(c.name || c.key, '', c.about, 13)), '');
+  else body.push(`  ${categories} (${tr('? says what each line and column means')})`, '');
+  // (Each number's column as wide as its heading in the language, at least as wide as its numbers.)
+  const [dirty, share, clean, reclaim, regions] = ['dirty MB', 'share', 'clean MB', 'reclaim', 'regions'].map((h) => tr(h));
+  const w = { name: clamp(Math.max(tr('category').length, ...p.rows.map((r) => r.name.length)), 20, 40), group: clamp(Math.max(tr('group').length, ...p.rows.map((r) => r.groupLabel.length)), 12, 16), dirty: Math.max(8, dirty.length), share: Math.max(6, share.length), clean: Math.max(8, clean.length), reclaim: Math.max(8, reclaim.length), regions: Math.max(7, regions.length) };
+  body.push(`  ${fit(tr('category'), w.name)} ${fit(tr('group'), w.group)} ${dirty.padStart(w.dirty)} ${share.padStart(w.share)} ${clean.padStart(w.clean)} ${reclaim.padStart(w.reclaim)} ${regions.padStart(w.regions)}${p.marked ? `  Δ ${tr('mark')}`.padStart(9) : ''}`);
   let selected = -1;
   for (const r of p.rows) {
     if (r.selected) selected = body.length;
     const delta = p.marked ? (Math.abs(r.delta) < 0.05 ? '·' : `${r.delta > 0 ? '+' : '−'}${Math.abs(r.delta).toFixed(1)}`).padStart(9) : '';
-    body.push(mark(r.selected, `${fit(r.name, 40)} ${r.groupLabel.padEnd(12)} ${mb1(r.dirty).padStart(8)} ${pct(r.share).padStart(6)} ${mb1(r.clean).padStart(8)} ${mb1(r.reclaimable).padStart(8)} ${String(r.regions).padStart(7)}${delta}`));
+    body.push(mark(r.selected, `${fit(r.name, w.name)} ${fit(r.groupLabel, w.group)} ${mb1(r.dirty).padStart(w.dirty)} ${pct(r.share).padStart(w.share)} ${mb1(r.clean).padStart(w.clean)} ${mb1(r.reclaimable).padStart(w.reclaim)} ${String(r.regions).padStart(w.regions)}${delta}`));
   }
   if (p.heaps.length) {
-    body.push('', 'its V8 heaps, in memory (live), MB:');
-    for (const h of p.heaps) body.push(`  ${fit(h.name, 30)} ${mb1(h.physical).padStart(7)} (${mb1(h.used)}): ${h.spaces.map((sp) => `${sp.name} ${mb1(sp.physical)}`).join(' · ')}`);
+    body.push('', tr('its V8 heaps, in memory (live), MB:'));
+    for (const h of p.heaps) body.push(`  ${fit(h.name, 30)} ${mb1(h.physical).padStart(7)} (${mb1(h.used)})${colon()}${h.spaces.map((sp) => `${sp.name} ${mb1(sp.physical)}`).join(' · ')}`);
   }
   return { body, selected };
 }
 
 /** A window in a line, for the tree: who, how fast it drew, its slowest work, its JS beside its footprint. */
 function windowBriefParts(w) {
-  const parts = [`frames of ${w.label === 'froglight' ? w.who : `${w.who} ${w.label}`}`];
-  if (w.fps !== null) parts.push(`${w.fps.toFixed(1)} frames/s`);
-  if (w.over60 !== null) parts.push(`${w.over60} over 16.7 ms`);
-  if (w.p99 !== null) parts.push(`work p50 ${msText(w.p50)}, p99 ${msText(w.p99)} ms`);
-  if (w.worst !== null) parts.push(`slowest ${msText(w.worst)} ms`);
-  if (w.js !== null) parts.push(`JS ${mb1(w.js)} MB${w.footprint !== null ? ` of ${mb1(w.footprint)}` : ''}`);
-  if (w.stale) parts.push(`its file ${agoText(w.age)} old`);
+  const parts = [tr('frames of {who}', { who: w.label === 'froglight' ? w.who : `${w.who} ${w.label}` })];
+  if (w.fps !== null) parts.push(tr('{n} frames/s', { n: w.fps.toFixed(1) }));
+  if (w.over60 !== null) parts.push(tr('{n} over 16.7 ms', { n: w.over60 }));
+  if (w.p99 !== null) parts.push(tr('work p50 {p50}, p99 {p99} ms', { p50: msText(w.p50), p99: msText(w.p99) }));
+  if (w.worst !== null) parts.push(tr('slowest {ms} ms', { ms: msText(w.worst) }));
+  if (w.js !== null) parts.push(w.footprint !== null ? tr('JS {mb} MB of {of}', { mb: mb1(w.js), of: mb1(w.footprint) }) : `JS ${mb1(w.js)} MB`);
+  if (w.stale) parts.push(tr('its file {ago} old', { ago: agoText(w.age) }));
   return parts;
 }
 
@@ -2224,7 +2267,7 @@ function agoText(seconds) {
 
 /** A window's headline: who, its size, how long it has run, how old its file was. */
 function windowHead(w) {
-  return [w.label === 'froglight' ? w.who : `${w.who} ${w.label}`, w.size, w.up !== null ? `up ${agoText(w.up)}` : null, w.stale ? `its file is ${agoText(w.age)} old: the window no longer writes it` : null].filter(Boolean).join(' · ');
+  return [w.label === 'froglight' ? w.who : `${w.who} ${w.label}`, w.size, w.up !== null ? tr('up {ago}', { ago: agoText(w.up) }) : null, w.stale ? tr('its file is {ago} old: the window no longer writes it', { ago: agoText(w.age) }) : null].filter(Boolean).join(' · ');
 }
 
 /** The percentiles of a list of times in a line: 'p50 0.52  p90 1.78  p99 14.5  max 14.5'. */
@@ -2234,10 +2277,19 @@ const STAGE_KEYS = STAGES.map((st) => st.key);
 /** A frame's row in the text: its number, when, its work, each stage, its events, what it missed. */
 function frameText(f) {
   const ms = Object.fromEntries(f.stages.map((st) => [st.key, st.ms]));
-  const missed = !f.drawn ? 'not drawn' : f.missed ? `${f.missed} Hz` : '';
-  return `${String(f.frame ?? '–').padStart(7)} ${(f.at === null ? '–' : f.at.toFixed(2)).padStart(8)} ${msText(f.work).padStart(8)}${STAGE_KEYS.map((k) => msText(ms[k]).padStart(9)).join('')} ${String(f.events ?? '–').padStart(6)}  ${missed}`;
+  const missed = !f.drawn ? tr('not drawn') : f.missed ? `${f.missed} Hz` : '';
+  const w = frameWidths();
+  return `${String(f.frame ?? '–').padStart(w.frame)} ${(f.at === null ? '–' : f.at.toFixed(2)).padStart(w.at)} ${msText(f.work).padStart(w.work)}${STAGE_KEYS.map((k) => msText(ms[k]).padStart(9)).join('')} ${String(f.events ?? '–').padStart(w.events)}  ${missed}`;
 }
-const FRAME_HEAD = `${'frame'.padStart(7)} ${'at s'.padStart(8)} ${'work ms'.padStart(8)}${STAGE_KEYS.map((k) => k.padStart(9)).join('')} ${'events'.padStart(6)}  missed`;
+/** The frames table's headings in the language, each column as wide as its heading, at least as wide as its numbers. */
+function frameWidths() {
+  const [frame, at, work, events] = ['frame', 'at s', 'work ms', 'events'].map((h) => tr(h));
+  return { frame: Math.max(7, frame.length), at: Math.max(8, at.length), work: Math.max(8, work.length), events: Math.max(6, events.length), heads: { frame, at, work, events } };
+}
+const frameHead = () => {
+  const w = frameWidths();
+  return `${w.heads.frame.padStart(w.frame)} ${w.heads.at.padStart(w.at)} ${w.heads.work.padStart(w.work)}${STAGE_KEYS.map((k) => k.padStart(9)).join('')} ${w.heads.events.padStart(w.events)}  ${tr('missed')}`;
+};
 
 function framesBody(f, cols) {
   if (f.hint) return { body: [...wrapWords(f.hint, (cols || 120) - 4).map((l) => `  ${l}`)], selected: -1 };
@@ -2246,51 +2298,52 @@ function framesBody(f, cols) {
   let selected = -1;
   let n = 0;
   if (f.explain) {
-    for (const a of f.about) body.push(...wrapWords(`${a.key}: ${a.about}`, width).map((l, i) => `  ${i ? '  ' : ''}${l}`));
-    for (const st of f.stages) body.push(...wrapWords(`${st.key}: ${st.about}`, width).map((l, i) => `  ${i ? '  ' : ''}${l}`));
+    for (const a of f.about) body.push(...wrapWords(`${a.name || a.key}${colon()}${a.about}`, width).map((l, i) => `  ${i ? '  ' : ''}${l}`));
+    for (const st of f.stages) body.push(...wrapWords(`${st.key}${colon()}${st.about}`, width).map((l, i) => `  ${i ? '  ' : ''}${l}`));
     body.push('');
   }
+  const LW = Math.max(10, ...['work, ms', 'gap, ms', 'stages, ms', 'frames/s', 'p99 work', 'JS heaps', 'footprint'].map((l) => tr(l).length));
   for (const w of f.windows) {
     body.push(windowHead(w));
-    if (w.presented !== null) body.push(`    since it started: ${w.presented} frames drawn, ${w.skipped ?? '–'} not (laid out, nothing new to draw)`);
+    if (w.presented !== null) body.push(`    ${tr('since it started: {drawn} frames drawn, {not} not (laid out, nothing new to draw)', { drawn: w.presented, not: w.skipped ?? '–' })}`);
     const i = w.interval;
     if (i) {
-      const over = i.over60 === null ? '' : ` · ${i.over60} over 16.7 ms${i.over30 ? `, ${i.over30} over 33.3` : ''}`;
-      const worked = i.worked === null ? '' : ` · working ${pct(i.worked)} of the time`;
-      body.push(`    the last ${i.seconds === null ? '–' : i.seconds.toFixed(1)} s: ${i.fps === null ? '–' : i.fps.toFixed(1)} frames/s · ${i.presented ?? '–'} drawn, ${i.skipped ?? '–'} not${over}${worked}`);
-      if (i.work) body.push(`    ${'work, ms'.padEnd(10)} ${percentilesText(i.work)}   (${i.work.count} frames)`);
-      if (i.gap) body.push(`    ${'gap, ms'.padEnd(10)} ${percentilesText(i.gap)}   (${i.gap.count} between presents)`);
+      const over = i.over60 === null ? '' : ` · ${tr('{n} over 16.7 ms', { n: i.over60 })}${i.over30 ? `, ${tr('{n} over 33.3', { n: i.over30 })}` : ''}`;
+      const worked = i.worked === null ? '' : ` · ${tr('working {pct} of the time', { pct: pct(i.worked) })}`;
+      body.push(`    ${tr('the last {s} s: {fps} frames/s · {drawn} drawn, {not} not', { s: i.seconds === null ? '–' : i.seconds.toFixed(1), fps: i.fps === null ? '–' : i.fps.toFixed(1), drawn: i.presented ?? '–', not: i.skipped ?? '–' })}${over}${worked}`);
+      if (i.work) body.push(`    ${fit(tr('work, ms'), LW)} ${percentilesText(i.work)}   (${tr('{n} frames', { n: i.work.count })})`);
+      if (i.gap) body.push(`    ${fit(tr('gap, ms'), LW)} ${percentilesText(i.gap)}   (${tr('{n} between presents', { n: i.gap.count })})`);
       if (i.stages.length) {
         const shown = [...i.stages].sort((x, y) => y.ms - x.ms);
-        body.push(...wrapWords(shown.map((st) => `${st.key} ${msText(st.ms)} (${pct(st.share)})`).join(' · '), width - 15).map((l, k) => `    ${(k ? '' : 'stages, ms').padEnd(10)} ${l}`));
+        body.push(...wrapWords(shown.map((st) => `${st.key} ${msText(st.ms)} (${pct(st.share)})`).join(' · '), width - LW - 5).map((l, k) => `    ${fit(k ? '' : tr('stages, ms'), LW)} ${l}`));
       }
     }
-    if (w.trend.fps) body.push(`    ${'frames/s'.padEnd(10)} ${sparkText(w.trend.fps, 24).trimStart()}  now ${w.trend.fps.last}, ${w.trend.span}`);
-    if (w.trend.p99) body.push(`    ${'p99 work'.padEnd(10)} ${sparkText(w.trend.p99, 24).trimStart()}  now ${w.trend.p99.last}`);
+    if (w.trend.fps) body.push(`    ${fit(tr('frames/s'), LW)} ${sparkText(w.trend.fps, 24).trimStart()}  ${tr('now {value}', { value: w.trend.fps.last })}, ${w.trend.span}`);
+    if (w.trend.p99) body.push(`    ${fit(tr('p99 work'), LW)} ${sparkText(w.trend.p99, 24).trimStart()}  ${tr('now {value}', { value: w.trend.p99.last })}`);
     if (w.gpu) {
       const g = w.gpu;
-      const parts = [g.layerTargets !== null ? `${g.layerTargets} layer target${g.layerTargets === 1 ? '' : 's'}${g.layerMB !== null ? ` ${mb1(g.layerMB)} MB` : ''}` : null, g.images !== null ? `${g.images} image${g.images === 1 ? '' : 's'}${g.imageMB !== null ? ` ${mb1(g.imageMB)} MB` : ''}` : null, g.glyphs !== null ? `${g.glyphs} glyphs${g.glyphFaces !== null ? ` in ${g.glyphFaces} faces` : ''}` : null].filter(Boolean);
-      body.push(`    ${'GPU'.padEnd(10)} ${parts.join(' · ')}`);
+      const parts = [g.layerTargets !== null ? `${trn(g.layerTargets, '{n} layer target', '{n} layer targets')}${g.layerMB !== null ? ` ${mb1(g.layerMB)} MB` : ''}` : null, g.images !== null ? `${trn(g.images, '{n} image', '{n} images')}${g.imageMB !== null ? ` ${mb1(g.imageMB)} MB` : ''}` : null, g.glyphs !== null ? (g.glyphFaces !== null ? tr('{n} glyphs in {faces} faces', { n: g.glyphs, faces: g.glyphFaces }) : tr('{n} glyphs', { n: g.glyphs })) : null].filter(Boolean);
+      body.push(`    ${'GPU'.padEnd(LW)} ${parts.join(' · ')}`);
     }
     if (w.js) {
-      const beside = w.footprint !== null ? ` · ${pct(w.jsShare || 0)} of its ${mb1(w.footprint)} MB footprint` : '';
-      body.push(`    ${'JS heaps'.padEnd(10)} ${mb1(w.js.used)} MB live of ${mb1(w.js.total)} MB in ${w.js.worlds.length} world${w.js.worlds.length === 1 ? '' : 's'}${w.js.engine ? ` (${w.js.engine})` : ''}${beside}`);
-      body.push(...wrapWords(w.js.worlds.map((x) => `${x.name} ${mb1(x.used)}`).join(' · '), width - 15).map((l) => `    ${''.padEnd(10)} ${l}`));
-    } else if (w.footprint !== null) body.push(`    ${'footprint'.padEnd(10)} ${mb1(w.footprint)} MB${w.resident !== null ? `, ${mb1(w.resident)} MB resident` : ''}`);
+      const beside = w.footprint !== null ? ` · ${tr('{pct} of its {mb} MB footprint', { pct: pct(w.jsShare || 0), mb: mb1(w.footprint) })}` : '';
+      body.push(`    ${fit(tr('JS heaps'), LW)} ${trn(w.js.worlds.length, '{used} MB live of {total} MB in {n} world', '{used} MB live of {total} MB in {n} worlds', { used: mb1(w.js.used), total: mb1(w.js.total) })}${w.js.engine ? ` (${w.js.engine})` : ''}${beside}`);
+      body.push(...wrapWords(w.js.worlds.map((x) => `${x.name} ${mb1(x.used)}`).join(' · '), width - LW - 5).map((l) => `    ${''.padEnd(LW)} ${l}`));
+    } else if (w.footprint !== null) body.push(`    ${fit(tr('footprint'), LW)} ${mb1(w.footprint)} MB${w.resident !== null ? `, ${tr('{mb} MB resident', { mb: mb1(w.resident) })}` : ''}`);
     const table = (title, rows) => {
       if (!rows.length) return;
-      body.push('', `    ${title}`, `    ${FRAME_HEAD}`);
+      body.push('', `    ${title}`, `    ${frameHead()}`);
       for (const r of rows) {
         if (n === f.sel) selected = body.length;
         body.push(`  ${mark(n === f.sel, frameText(r))}`);
         n++;
       }
     };
-    if (i) table(`the slowest of the last ${i.seconds === null ? '' : `${i.seconds.toFixed(1)} s`}`, i.slowest);
-    table('the slowest since it started', w.slowest);
+    if (i) table(tr('the slowest of the last {span}', { span: i.seconds === null ? '' : `${i.seconds.toFixed(1)} s` }), i.slowest);
+    table(tr('the slowest since it started'), w.slowest);
     body.push('');
   }
-  if (!f.explain) body.push('  ? says what each number means');
+  if (!f.explain) body.push(`  ${tr('? says what each number means')}`);
   return { body, selected };
 }
 
@@ -2301,10 +2354,10 @@ function heapsBody(h) {
   let n = 0;
   for (const iso of h.isolates) {
     if (n++ === h.sel) selected = body.length;
-    body.push(mark(n - 1 === h.sel, `${fit(`${iso.who} · ${iso.name}`, 44)} ${mb1(iso.physical).padStart(8)} MB  (${mb1(iso.used)} live)`));
+    body.push(mark(n - 1 === h.sel, `${fit(`${iso.who} · ${iso.name}`, 44)} ${mb1(iso.physical).padStart(8)} MB  (${tr('{mb} live', { mb: mb1(iso.used) })})`));
     for (const sp of iso.spaces) {
       if (n++ === h.sel) selected = body.length;
-      body.push(mark(n - 1 === h.sel, `    ${fit(sp.name, 40)} ${mb1(sp.physical).padStart(8)} MB  (${mb1(sp.used)} live)  ${bar(iso.physical ? sp.physical / iso.physical : 0, 12)}`));
+      body.push(mark(n - 1 === h.sel, `    ${fit(sp.name, 40)} ${mb1(sp.physical).padStart(8)} MB  (${tr('{mb} live', { mb: mb1(sp.used) })})  ${bar(iso.physical ? sp.physical / iso.physical : 0, 12)}`));
     }
   }
   return { body, selected };
@@ -2314,7 +2367,11 @@ function heapsBody(h) {
  * A view as a terminal's lines: a title and status, the screen's body, the keys. With `height`, the body is cut to fit
  * around its selected line; with `cols`, every line is cut to the width. A selected line starts with '› '.
  */
-function renderText(v, { height = 0, cols = 0 } = {}) {
+function renderText(v, options = {}) {
+  return i18n.within(v.lang, () => renderIn(v, options));
+}
+
+function renderIn(v, { height = 0, cols = 0 } = {}) {
   const status = statusText(v.status, v.screen);
   const head = [`scalpel › ${v.crumbs.join(' › ')}${status ? `   ${status}` : ''}`];
   if (v.message) head.push(`  ${v.message}`);
@@ -2416,9 +2473,9 @@ function keyName(str, key = {}) {
   return str || key.name || '';
 }
 
-/** Options of the interface: --menu (the terminal) or --window, --pid, --every, --json, --top. */
+/** Options of the interface: --menu (the terminal) or --window, --pid, --every, --json, --top, --theme, --lang. */
 function parseMenu(argv) {
-  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null };
+  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--menu') o.window = false;
@@ -2434,7 +2491,11 @@ function parseMenu(argv) {
       const theme = argv[++i];
       if (!['auto', 'light', 'dark'].includes(theme)) throw new Error('--theme takes auto, light or dark');
       o.theme = theme;
-    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top, --theme)`);
+    } else if (a === '--lang') {
+      const lang = argv[++i];
+      if (!i18n.LANGS.includes(lang)) throw new Error(`--lang takes ${i18n.LANGS.join(', ')}`);
+      o.lang = lang;
+    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top, --theme, --lang)`);
   }
   return o;
 }
@@ -2444,7 +2505,7 @@ function runTerminal(options = {}) {
   const readline = require('node:readline');
   const { stdin, stdout } = process;
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('the menu needs a terminal: run it in one, or use --pid or --case');
-  let state = initial({ every: options.every, json: options.json, top: options.top, now: Date.now() });
+  let state = initial({ every: options.every, json: options.json, top: options.top, lang: options.lang, now: Date.now() });
   let restored = false;
   let timer = null;
   const restore = () => {
@@ -2597,5 +2658,6 @@ module.exports = {
   STAGES,
   FRAME_ABOUT,
   FRAMES_HINT,
+  HEAPS_HINT,
   windowOf,
 };

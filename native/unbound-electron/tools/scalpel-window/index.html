@@ -141,7 +141,7 @@
     app-region: drag;
     -webkit-app-region: drag;
   }
-  header button, header input, header .crumb, header .status > * { app-region: no-drag; -webkit-app-region: no-drag; }
+  header button, header input, header .crumb, header .status > *, header .langmenu { app-region: no-drag; -webkit-app-region: no-drag; }
   .top {
     display: flex; align-items: center; gap: 14px; min-height: 28px;
     padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px);
@@ -161,6 +161,24 @@
   .seg.theme .disc { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; }
   .seg.theme [data-theme="auto"] .disc { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
   .seg.theme [data-theme="dark"] .disc { background: currentColor; }
+  /* the language: a button with the current one's code, a menu of the five, each in its own words */
+  .lang { position: relative; flex: none; }
+  .langbtn { height: 24px; display: flex; align-items: center; gap: 5px; padding: 0 8px 0 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--muted); font-size: 12px; cursor: pointer; }
+  .langbtn:hover, .langbtn[aria-expanded="true"] { border-color: var(--faint); color: var(--text); }
+  .langbtn svg { width: 13px; height: 13px; flex: none; }
+  .langbtn .code { font-weight: 600; letter-spacing: 0.02em; }
+  .langbtn .caret { font-size: 8px; color: var(--faint); margin-left: 1px; }
+  .langmenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 200px; padding: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 30px rgba(16, 22, 36, 0.14), 0 1px 3px rgba(16, 22, 36, 0.08); app-region: no-drag; -webkit-app-region: no-drag; }
+  :root[data-theme="dark"] .langmenu { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4); }
+  .langmenu[hidden] { display: none; }
+  .langmenu button { display: flex; width: 100%; align-items: center; gap: 10px; border: 0; background: none; padding: 6px 9px; border-radius: 6px; cursor: pointer; text-align: left; }
+  .langmenu button:hover, .langmenu button:focus { background: var(--line-2); outline: none; }
+  .langmenu button.on { color: var(--accent); font-weight: 600; }
+  .langmenu .code { font: 10.5px var(--mono); color: var(--faint); width: 18px; }
+  .langmenu button.on .code { color: var(--accent); }
+  .langmenu .check { margin-left: auto; width: 12px; text-align: right; }
+  .langmenu .foot { margin: 4px 0 0; padding: 7px 9px 3px; border-top: 1px solid var(--line-2); color: var(--faint); font-size: 11.5px; }
+  .langmenu .foot kbd { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--panel-2); margin-right: 5px; }
   .pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--line-2); color: var(--muted); white-space: nowrap; }
   .pill.live { background: var(--accent-soft); color: var(--accent); }
   .pill.mark { background: var(--warn-bg); color: var(--warn); }
@@ -434,7 +452,8 @@
     <div class="brand"><img class="mark" src="icons/scalpel-64.png" alt="">Scalpel</div>
     <div class="crumbs" id="crumbs"></div>
     <div class="status" id="status"></div>
-    <div class="seg theme" id="theme" title="The window's theme (d)"><button data-theme="auto"><span class="disc"></span>Auto</button><button data-theme="light"><span class="disc"></span>Light</button><button data-theme="dark"><span class="disc"></span>Dark</button></div>
+    <div class="seg theme" id="theme" title="The window's theme (d)"><button data-theme="auto"><span class="disc"></span><span>Auto</span></button><button data-theme="light"><span class="disc"></span><span>Light</span></button><button data-theme="dark"><span class="disc"></span><span>Dark</span></button></div>
+    <div class="lang"><button class="langbtn" id="langbtn" aria-haspopup="menu" aria-expanded="false" title="The interface's language (L)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class="code" id="langcode">EN</span><span class="caret">▼</span></button><div class="langmenu" id="langmenu" role="menu" hidden></div></div>
   </div>
   <div class="tools" id="tools"></div>
 </header>
@@ -449,6 +468,14 @@ let current = null;
 let testing = false;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// (The page's words, in the model's language: tr() is scalpel-i18n.cjs's, over the dictionary the window sends when
+// the language changes. The English is the key; a {name} is filled from `vars`, as given: escaped by the caller.)
+let lang = { lang: 'en', langs: ['en'], names: { en: 'English' }, dict: {} };
+const fillIn = (text, vars) => (vars ? String(text).replace(/\{(\w+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : m)) : String(text));
+const tr = (text, vars) => fillIn(Object.prototype.hasOwnProperty.call(lang.dict, text) ? lang.dict[text] : text, vars);
+const trn = (n, one, many, vars = {}) => tr(n === 1 ? one : many, { n, ...vars });
+// (Between a label and what it says: French puts an unbreakable space before its colon.)
+const colon = () => (lang.lang === 'fr' ? '\u00a0: ' : ': ');
 const mb = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
 const mb1 = (v) => v.toFixed(1);
 const pct = (share) => `${(share * 100).toFixed(1)}%`;
@@ -457,7 +484,7 @@ const ratio = (r) => (r.pct === null ? '' : r.pct >= 900 ? `×${Math.round(r.b /
 const color = (group) => (group ? `var(--g-${group})` : 'var(--accent)');
 const kindColor = (kind) => `var(--k-${kind === 'unbound-electron' ? 'unbound' : kind})`;
 function delta(v, isNew) {
-  if (isNew) return '<span class="delta up">new</span>';
+  if (isNew) return `<span class="delta up">${tr('new')}</span>`;
   if (v === null || v === undefined) return '';
   if (Math.abs(v) < 0.05) return '<span class="faint">·</span>';
   return `<span class="delta ${v > 0 ? 'up' : 'down'}">${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}</span>`;
@@ -466,7 +493,7 @@ function delta(v, isNew) {
 // (A non-memory measure's difference: its text, red when it grew, green when it shrank.)
 function deltaOf(r) {
   if (r.deltaText === null || r.deltaText === undefined) return '';
-  if (r.isNew) return '<span class="delta up">new</span>';
+  if (r.isNew) return `<span class="delta up">${tr('new')}</span>`;
   if (r.deltaText === '·') return '<span class="faint">·</span>';
   return `<span class="delta ${r.delta > 0 ? 'up' : 'down'}">${esc(r.deltaText)}</span>`;
 }
@@ -477,15 +504,15 @@ function spark(sp, style = '', slots = 24) {
   const heights = sp ? sp.heights.slice(-slots) : [];
   const empty = '<i class="e"></i>'.repeat(slots - heights.length);
   const bars = heights.map((h) => (h === null ? '<i class="n"></i>' : `<i style="height:${Math.max(6, h * 100).toFixed(1)}%"></i>`)).join('');
-  return `<span class="spark"${style ? ` style="${style}"` : ''}${sp ? ` title="${esc(`drawn from ${sp.low} to ${sp.high}; now ${sp.last}`)}"` : ''}>${empty}${bars}</span>`;
+  return `<span class="spark"${style ? ` style="${style}"` : ''}${sp ? ` title="${esc(tr('drawn from {low} to {high}; now {last}', sp))}"` : ''}>${empty}${bars}</span>`;
 }
 const HISTORY = 60;
 
 // (The tree's total over its last samples, beside its summary.)
 function trendCol(trend, label) {
   if (!trend) return '';
-  if (!trend.spark) return `<div class="trendcol"><div class="head">How it went</div><div class="wait">${esc(trend.hint)}</div></div>`;
-  return `<div class="trendcol"><div class="head"><span>${esc(label || 'How it went')}</span><b>${esc(trend.spark.last)}</b></div>${spark(trend.spark, '', HISTORY)}<div class="axis"><span>${esc(trend.span)}</span><span>${esc(trend.spark.low)} – ${esc(trend.spark.high)}</span><span>now</span></div></div>`;
+  if (!trend.spark) return `<div class="trendcol"><div class="head">${tr('How it went')}</div><div class="wait">${esc(trend.hint)}</div></div>`;
+  return `<div class="trendcol"><div class="head"><span>${esc(label || tr('How it went'))}</span><b>${esc(trend.spark.last)}</b></div>${spark(trend.spark, '', HISTORY)}<div class="axis"><span>${esc(trend.span)}</span><span>${esc(trend.spark.low)} – ${esc(trend.spark.high)}</span><span>${tr('now')}</span></div></div>`;
 }
 
 // (How full a line is: its segments, and what the whole is; the share said only where the value does not already say
@@ -494,7 +521,7 @@ const SEGMENT = { performance: 'var(--accent)', efficiency: 'var(--g-graphics)',
 function gauge(g, value) {
   if (!g) return '';
   const share = g.segments.reduce((sum, x) => sum + x.share, 0);
-  const segments = g.segments.map((x) => `<div style="width:${(Math.min(1, Math.max(0, x.share)) * 100).toFixed(2)}%;background:${SEGMENT[x.part] || 'var(--accent)'}" title="${esc(x.part)}"></div>`).join('');
+  const segments = g.segments.map((x) => `<div style="width:${(Math.min(1, Math.max(0, x.share)) * 100).toFixed(2)}%;background:${SEGMENT[x.part] || 'var(--accent)'}" title="${esc(tr(x.part))}"></div>`).join('');
   const said = pct(share) === value ? '' : `<b>${pct(share)}</b>`;
   return `<span class="gauge-wrap"><span class="gauge">${segments}</span><span class="gauge-of">${said}${esc(g.whole)}</span></span>`;
 }
@@ -505,69 +532,70 @@ const PARTS = ['native', 'js', 'dom', 'graphics', 'files', 'stacks', 'tables', '
 // ---- the bar on top ----
 function drawHeader(v) {
   // (The window's title — the system's window lists, Mission Control — follows the screen: its last crumb.)
-  const title = `Scalpel — ${v.crumbs[v.crumbs.length - 1] || 'running trees'}`;
+  const title = `Scalpel — ${v.crumbs[v.crumbs.length - 1] || tr('running trees')}`;
   if (document.title !== title) document.title = title;
   $('crumbs').innerHTML = v.crumbs
     .map((c, i) => `${i ? '<span class="sep">›</span>' : ''}<span class="crumb${i === v.crumbs.length - 1 ? ' last' : ''}" data-depth="${i}">${esc(c)}</span>`)
     .join('');
   const st = v.status;
   const pills = [];
-  if (st.busy) pills.push('<span class="pill live busy"><span class="dot"></span>sampling</span>');
-  else if (st.at && v.screen !== 'trees') pills.push(`<span class="pill">sampled ${esc(st.at)}</span>`);
-  if (st.gone) pills.push('<span class="pill gone">gone</span>');
-  if (st.auto && v.screen !== 'trees') pills.push(`<span class="pill live"><span class="dot"></span>every ${st.every} s</span>`);
-  if (st.mark && v.screen !== 'trees') pills.push(`<span class="pill mark">mark ${esc(st.mark)}</span>`);
+  if (st.busy) pills.push(`<span class="pill live busy"><span class="dot"></span>${tr('sampling')}</span>`);
+  else if (st.at && v.screen !== 'trees') pills.push(`<span class="pill">${esc(tr('sampled {at}', { at: st.at }))}</span>`);
+  if (st.gone) pills.push(`<span class="pill gone">${tr('gone')}</span>`);
+  if (st.auto && v.screen !== 'trees') pills.push(`<span class="pill live"><span class="dot"></span>${esc(tr('every {n} s', { n: st.every }))}</span>`);
+  if (st.mark && v.screen !== 'trees') pills.push(`<span class="pill mark">${esc(tr('mark {at}', { at: st.mark }))}</span>`);
   $('status').innerHTML = pills.join('');
   $('message').innerHTML = v.message ? `<div class="message">${esc(v.message)}</div>` : '';
   // (The toolbar's buttons show their own keys: the footer keeps the others, moving through the screen.)
   const onToolbar = new Set([...document.querySelectorAll('#tools [data-key]')].map((b) => b.dataset.key));
-  const keys = v.keys.filter(([k]) => !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one === '⏎' ? 'enter' : one)));
-  $('keys').innerHTML = [...keys, ['d', 'theme']].map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
+  // (L, the language, is the picker's, on top.)
+  const keys = v.keys.filter(([k]) => k !== 'L' && !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one === '⏎' ? 'enter' : one)));
+  $('keys').innerHTML = [...keys, ['d', tr('theme')]].map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
 }
 
 const tool = (key, label, { on = false, disabled = false } = {}) => `<button class="tool${on ? ' on' : ''}" data-key="${esc(key)}"${disabled ? ' disabled' : ''}>${label}<kbd>${esc(key)}</kbd></button>`;
 
 function drawTools(v) {
   const t = [];
-  const unboundTool = (on) => `<button class="tool" data-key="x"${on ? '' : ' disabled'}>Run on unbound-electron<span class="tag exp">experimental</span><kbd>x</kbd></button>`;
+  const unboundTool = (on) => `<button class="tool" data-key="x"${on ? '' : ' disabled'}>${tr('Run on unbound-electron')}<span class="tag exp">${tr('experimental')}</span><kbd>x</kbd></button>`;
   if (v.screen === 'trees') {
-    t.push(tool('r', 'List again'));
-    t.push(tool('s', v.trees.forCompare === null ? 'Pick processes' : 'Pick processes to compare'));
+    t.push(tool('r', tr('List again')));
+    t.push(tool('s', v.trees.forCompare === null ? tr('Pick processes') : tr('Pick processes to compare')));
     const sel = v.trees.items.find((it) => it.selected);
     if (v.trees.forCompare === null) t.push(unboundTool(sel && sel.unbound));
   } else if (v.screen === 'pick') {
     const p = v.pick;
     const n = p.picked.count;
-    const what = n ? `${p.forCompare !== null ? 'Compare with' : 'Open'} the ${n} picked` : p.forCompare !== null ? 'Compare with this one' : 'Open this one';
+    const what = n ? (p.forCompare !== null ? tr('Compare with the {n} picked', { n }) : tr('Open the {n} picked', { n })) : p.forCompare !== null ? tr('Compare with this one') : tr('Open this one');
     t.push(`<button class="tool primary" data-key="enter"${n || p.rows.length ? '' : ' disabled'}>${what}<kbd>⏎</kbd></button>`);
     const all = p.rows.length > 0 && p.rows.every((r) => r.ticked);
-    t.push(tool('a', all ? 'Untick all shown' : 'Tick all shown', { disabled: !p.rows.length }));
-    t.push(tool('r', 'List again'));
+    t.push(tool('a', all ? tr('Untick all shown') : tr('Tick all shown'), { disabled: !p.rows.length }));
+    t.push(tool('r', tr('List again')));
   } else if (v.screen === 'unbound') {
-    t.push('<span class="muted">Starting an Electron app again on unbound-electron, beside itself</span>');
+    t.push(`<span class="muted">${tr('Starting an Electron app again on unbound-electron, beside itself')}</span>`);
   } else {
     const st = v.status;
-    t.push(tool('r', v.screen === 'compare' ? 'Sample both' : 'Sample'));
-    if (v.screen === 'compare' && v.compare.unbound) t.push(tool('a', 'Auto', { on: st.auto }));
+    t.push(tool('r', v.screen === 'compare' ? tr('Sample both') : tr('Sample')));
+    if (v.screen === 'compare' && v.compare.unbound) t.push(tool('a', tr('Auto'), { on: st.auto }));
     if (v.screen !== 'compare') {
-      t.push(tool('a', 'Auto', { on: st.auto, disabled: st.gone }));
+      t.push(tool('a', tr('Auto'), { on: st.auto, disabled: st.gone }));
       t.push(`<div class="stepper"><button data-key="-">−</button><span>${st.every} s</span><button data-key="+">+</button></div>`);
-      t.push(tool('m', st.mark ? 'Mark again' : 'Mark'));
-      if (st.mark) t.push(tool('u', 'Unmark'));
+      t.push(tool('m', st.mark ? tr('Mark again') : tr('Mark')));
+      if (st.mark) t.push(tool('u', tr('Unmark')));
     }
     if (v.screen === 'tree' && v.tree && !v.tree.loading) {
       const sel = v.tree.rows.find((r) => r.selected);
-      t.push(tool('i', 'Process', { disabled: !(sel && (sel.pid || sel.kind === 'role')) }));
-      t.push(tool('h', 'V8 heaps', { disabled: !v.tree.heaps }));
-      if (v.tree.framesOffered) t.push(tool('f', 'Frames'));
-      t.push(tool('c', 'Compare'));
+      t.push(tool('i', tr('Process'), { disabled: !(sel && (sel.pid || sel.kind === 'role')) }));
+      t.push(tool('h', tr('V8 heaps'), { disabled: !v.tree.heaps }));
+      if (v.tree.framesOffered) t.push(tool('f', tr('Frames')));
+      t.push(tool('c', tr('Compare')));
       if (v.tree.kind === 'electron') t.push(unboundTool(!st.gone));
     }
-    t.push(tool('s', 'Save JSON'));
+    t.push(tool('s', tr('Save JSON')));
     if (v.screen === 'tree' && v.tree && !v.tree.loading) {
       t.push('<span class="gap"></span>');
-      t.push(`<div class="seg"><button data-key="${v.tree.pivot === 'role' ? '' : 'g'}" class="${v.tree.pivot === 'role' ? 'on' : ''}">By role</button><button data-key="${v.tree.pivot === 'group' ? '' : 'g'}" class="${v.tree.pivot === 'group' ? 'on' : ''}">${v.tree.measure === 'memory' ? 'By group' : 'By part'}</button></div>`);
-      if (v.tree.measure === 'memory') t.push(tool('t', 'Tables', { on: v.tree.tables }));
+      t.push(`<div class="seg"><button data-key="${v.tree.pivot === 'role' ? '' : 'g'}" class="${v.tree.pivot === 'role' ? 'on' : ''}">${tr('By role')}</button><button data-key="${v.tree.pivot === 'group' ? '' : 'g'}" class="${v.tree.pivot === 'group' ? 'on' : ''}">${v.tree.measure === 'memory' ? tr('By group') : tr('By part')}</button></div>`);
+      if (v.tree.measure === 'memory') t.push(tool('t', tr('Tables'), { on: v.tree.tables }));
     }
   }
   $('tools').innerHTML = t.join('');
@@ -582,32 +610,32 @@ function drawTrees(t) {
         <span class="kind"><span class="badge" style="background:${kindColor(it.kind === 'froglight' && !it.native ? 'unbound-electron' : it.kind)}">${esc(it.kindLabel)}</span>${tags(it.tags)}</span>
         <span class="name">${esc(it.name)}</span>
         <span class="label">${esc(it.label)}</span>
-        <span class="procs"><b class="num">${it.processes}</b> process${it.processes === 1 ? '' : 'es'}</span>
+        <span class="procs">${trn(it.processes, '{n} process', '{n} processes', { n: `<b class="num">${it.processes}</b>` })}</span>
         ${t.cpu ? `<span class="num cpu">${it.cpu === null ? '–' : `${it.cpu.toFixed(1)}%`}</span>` : ''}
         <span class="num">${mb(it.rss)} MB</span>
-        <span class="go">${it.unbound ? `<button class="tool mini" data-unbound="${it.index}" title="Start it again on unbound-electron, beside itself (experimental)">Unbound<span class="tag exp">exp</span></button>` : ''}</span>
+        <span class="go">${it.unbound ? `<button class="tool mini" data-unbound="${it.index}" title="${esc(tr('Start it again on unbound-electron, beside itself (experimental)'))}">${tr('Unbound')}<span class="tag exp">${tr('exp')}</span></button>` : ''}</span>
       </div>`,
     )
     .join('');
-  const none = t.listed ? 'Nothing running worth dissecting: no unbound-electron, VS Code, FrogLight or Electron app. Type a pid below.' : 'Listing the processes…';
+  const none = t.listed ? tr('Nothing running worth dissecting: no unbound-electron, VS Code, FrogLight or Electron app. Type a pid below.') : tr('Listing the processes…');
   return `<div class="card">
-    <div class="title">${t.forCompare !== null ? `Compare ${esc(t.forCompare)} with…` : 'Running trees'}<span class="sub">RSS, a quick guide: the footprint is read when a tree is opened${t.cpu ? " · CPU: ps's recent average, 100% is one core" : ''}</span></div>
+    <div class="title">${t.forCompare !== null ? tr('Compare {name} with…', { name: esc(t.forCompare) }) : tr('Running trees')}<span class="sub">${tr('RSS, a quick guide: the footprint is read when a tree is opened')}${t.cpu ? ` · ${tr("CPU: ps's recent average, 100% is one core")}` : ''}</span></div>
     <div class="body" style="padding:8px 0 0"><div class="list">${items || `<div class="empty">${none}</div>`}</div>
-    <div class="pidrow${t.promptSelected ? ' sel' : ''}"><span class="muted">Or a pid:</span><input id="pid" inputmode="numeric" placeholder="12345" value="${esc(t.typing || '')}"><button class="tool" id="pidgo">Open</button></div></div>
+    <div class="pidrow${t.promptSelected ? ' sel' : ''}"><span class="muted">${tr('Or a pid:')}</span><input id="pid" inputmode="numeric" placeholder="12345" value="${esc(t.typing || '')}"><button class="tool" id="pidgo">${tr('Open')}</button></div></div>
   </div>`;
 }
 
 // (Every process, from any tree or app, ticked by a click or by space: each tree's under its name, the others last.)
 function drawPick(p) {
-  const title = p.forCompare !== null ? `Processes to compare ${esc(p.forCompare)} with` : 'Pick processes';
+  const title = p.forCompare !== null ? tr('Processes to compare {name} with', { name: esc(p.forCompare) }) : tr('Pick processes');
   const count = p.picked.count
-    ? `<span class="count"><b>${p.picked.count}</b> picked · <b>${mb1(p.picked.rss)}</b> MB RSS</span>`
-    : '<span class="count">none picked yet: a click or space ticks a process</span>';
+    ? `<span class="count">${tr('{n} picked · {mb} MB RSS', { n: `<b>${p.picked.count}</b>`, mb: `<b>${mb1(p.picked.rss)}</b>` })}</span>`
+    : `<span class="count">${tr('none picked yet: a click or space ticks a process')}</span>`;
   const max = Math.max(...p.rows.map((r) => r.rss), 0.001);
   let tree;
   const rows = p.rows
     .map((r) => {
-      const head = r.tree !== tree ? `<div class="ghead"><span class="sw" style="background:${r.kind ? kindColor(r.kind) : 'var(--faint)'}"></span>${r.tree ? esc(r.tree) : 'Other processes'}<i>${r.tree ? 'its processes, main first' : 'in no tree scalpel knows'}</i></div>` : '';
+      const head = r.tree !== tree ? `<div class="ghead"><span class="sw" style="background:${r.kind ? kindColor(r.kind) : 'var(--faint)'}"></span>${r.tree ? esc(r.tree) : tr('Other processes')}<i>${r.tree ? tr('its processes, main first') : tr('in no tree scalpel knows')}</i></div>` : '';
       tree = r.tree;
       return `${head}<div class="prow${r.selected ? ' sel' : ''}${r.ticked ? ' on' : ''}" data-tick="${r.pid}">
         <span class="box">✓</span>
@@ -619,19 +647,19 @@ function drawPick(p) {
       </div>`;
     })
     .join('');
-  const empty = !p.listed ? 'Listing every process…' : p.filter ? `Nothing matches “${esc(p.filter)}”: Esc clears the filter.` : 'No process to pick.';
+  const empty = !p.listed ? tr('Listing every process…') : p.filter ? tr('Nothing matches “{filter}”: Esc clears the filter.', { filter: esc(p.filter) }) : tr('No process to pick.');
   return `<div class="card">
-    <div class="title">${title}<span class="sub">from any tree or app · RSS, a quick guide: their footprint is read once they are opened</span></div>
+    <div class="title">${title}<span class="sub">${tr('from any tree or app · RSS, a quick guide: their footprint is read once they are opened')}</span></div>
     <div class="body" style="padding:0">
-      <div class="pickbar"><input id="filter" autocomplete="off" spellcheck="false" placeholder="Filter by name, role, tree or pid  ( / )" value="${esc(p.filter)}"><span class="muted">${p.listed ? `${p.matching} of ${p.total}` : ''}</span><span class="gap" style="flex:1"></span>${count}</div>
+      <div class="pickbar"><input id="filter" autocomplete="off" spellcheck="false" placeholder="${esc(tr('Filter by name, role, tree or pid'))}  ( / )" value="${esc(p.filter)}"><span class="muted">${p.listed ? tr('{n} of {total}', { n: p.matching, total: p.total }) : ''}</span><span class="gap" style="flex:1"></span>${count}</div>
       <div class="plist">${rows || `<div class="empty">${empty}</div>`}</div>
-      ${p.more > 0 ? `<div class="more">… and ${p.more} more: the filter narrows them</div>` : ''}
+      ${p.more > 0 ? `<div class="more">${tr('… and {n} more: the filter narrows them', { n: p.more })}</div>` : ''}
     </div>
   </div>`;
 }
 
 // (A FrogLight tree's tags: native, and whether its windows run on the JS bridge.)
-const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : /bridge/.test(t) ? 'bridge' : ''}">${esc(t)}</span>`).join('');
+const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : /bridge/.test(t) ? 'bridge' : ''}">${esc(tr(t))}</span>`).join('');
 
 function summaryCard(title, totalMB, what, groups, trend = null, trendLabel = '') {
   const stack = groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('');
@@ -647,10 +675,10 @@ function summaryCard(title, totalMB, what, groups, trend = null, trendLabel = ''
 }
 
 function roleTableCard(table) {
-  const head = `<tr><th class="l">role</th><th>×</th><th>total</th>${table.groups.map((g) => `<th><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)}</th>`).join('')}</tr>`;
+  const head = `<tr><th class="l">${tr('role')}</th><th>×</th><th>${tr('total')}</th>${table.groups.map((g) => `<th><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)}</th>`).join('')}</tr>`;
   const cell = (v) => `<td class="num${v < 0.5 ? ' faint' : ''}">${v < 0.5 ? '·' : mb(v)}</td>`;
   const line = (r, cls = '') => `<tr class="${cls}"><td class="l">${esc(r.role)}</td><td class="num muted">${r.count}</td><td class="num"><b>${mb(r.total)}</b></td>${r.values.map(cell).join('')}</tr>`;
-  return `<div class="card"><div class="title">By role and group<span class="sub">MB</span></div><div class="body"><table>${head}${table.rows.map((r) => line(r)).join('')}${line(table.all, 'all')}</table></div></div>`;
+  return `<div class="card"><div class="title">${tr('By role and group')}<span class="sub">MB</span></div><div class="body"><table>${head}${table.rows.map((r) => line(r)).join('')}${line(table.all, 'all')}</table></div></div>`;
 }
 
 function sinceCard(since) {
@@ -658,15 +686,15 @@ function sinceCard(since) {
     .filter((g) => Math.abs(g.delta) >= 0.05)
     .map((g) => `<span><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)} <b>${delta(g.delta)}</b></span>`)
     .join('');
-  return `<div class="card"><div class="title">Since the mark<span class="sub">${esc(since.at)}</span></div><div class="body"><div class="legend" style="margin-top:0">
-    <span><b style="margin-left:0">total ${delta(since.total)}</b> MB</span>${chips || '<span class="muted">no group moved by 0.05 MB or more</span>'}</div></div></div>`;
+  return `<div class="card"><div class="title">${tr('Since the mark')}<span class="sub">${esc(since.at)}</span></div><div class="body"><div class="legend" style="margin-top:0">
+    <span><b style="margin-left:0">${tr('total')} ${delta(since.total)}</b> MB</span>${chips || `<span class="muted">${tr('no group moved by 0.05 MB or more')}</span>`}</div></div></div>`;
 }
 
 // (The measures as tabs, each with the tree's total: a click sizes the tree by it.)
 const measuresBar = (t) =>
   `<div class="measures">${t.measures
-    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}" data-measure="${esc(m.key)}" title="${m.measured ? `Size the tree by ${esc(m.label.toLowerCase())}` : 'Not measured in this sample: macOS only, and only for your own processes'}"><span class="ml">${esc(m.label)}</span><span class="mv">${esc(m.text)}</span>${spark(m.spark)}</button>`)
-    .join('')}</div>${t.about ? `<div class="about"><b>${esc(t.measures.find((m) => m.selected).label)}</b>: ${esc(t.about)}</div>` : ''}`;
+    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}" data-measure="${esc(m.key)}" title="${esc(m.measured ? tr('Size the tree by {measure}', { measure: lang.lang === 'de' ? m.label : m.label.toLowerCase() }) : tr('Not measured in this sample: macOS only, and only for your own processes'))}"><span class="ml">${esc(m.label)}</span><span class="mv">${esc(m.text)}</span>${spark(m.spark)}</button>`)
+    .join('')}</div>${t.about ? `<div class="about"><b>${esc(t.measures.find((m) => m.selected).label)}</b>${colon()}${esc(t.about)}</div>` : ''}`;
 
 // (A measure other than memory: its total, the machine, the first level as a stacked bar.)
 function measureCard(t, what) {
@@ -674,7 +702,7 @@ function measureCard(t, what) {
   const colorOf = (i) => `var(--g-${PARTS[i % PARTS.length]})`;
   const stack = top.map((r, i) => `<div style="width:${(r.share * 100).toFixed(3)}%;background:${colorOf(i)}" title="${esc(r.label)}"></div>`).join('');
   const legend = top.map((r, i) => `<span><span class="sw" style="background:${colorOf(i)}"></span>${esc(r.label)}<b>${esc(r.text)}</b><i>${pct(r.share)}</i></span>`).join('');
-  const unmeasured = t.measured ? '' : '<div class="machine">Not measured in this sample: macOS gives it only for your own processes, and only on macOS.</div>';
+  const unmeasured = t.measured ? '' : `<div class="machine">${tr('Not measured in this sample: macOS gives it only for your own processes, and only on macOS.')}</div>`;
   return `<div class="card"><div class="summary">
     <div class="total"><div class="big">${esc(t.totalText)}${t.unit === 'MB' ? '<small>MB</small>' : ''}</div><div class="what">${what}</div></div>
     <div class="stack-wrap"><div class="stack">${stack}</div><div class="legend">${legend}</div>${t.machine ? `<div class="machine">${esc(t.machine)}</div>` : ''}${unmeasured}</div>
@@ -683,11 +711,12 @@ function measureCard(t, what) {
 }
 
 function drawTree(t) {
-  if (t.loading) return `<div class="card"><div class="empty">Sampling ${esc(t.name)}: one footprint call per process…</div></div>`;
+  if (t.loading) return `<div class="card"><div class="empty">${tr('Sampling {name}: one footprint call per process…', { name: esc(t.name) })}</div></div>`;
   const parts = [];
   const memory = t.measure === 'memory';
   const kind = t.tags && t.tags.length ? `<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap"><span class="badge" style="background:${kindColor(t.kind === 'froglight' && !t.tags.includes('native') ? 'unbound-electron' : t.kind)}">${esc(t.kindLabel)}</span>${tags(t.tags)}</div>` : '';
-  const what = `${memory ? 'footprint of ' : ''}${t.processes} process${t.processes === 1 ? '' : 'es'}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
+  const procs = trn(t.processes, '{n} process', '{n} processes');
+  const what = `${memory ? tr('footprint of {procs}', { procs }) : procs}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
   parts.push(measuresBar(t));
   if (memory) {
     parts.push(summaryCard(t.name, t.total, what, t.groups, t.trend));
@@ -715,13 +744,13 @@ function drawTree(t) {
       </div>`;
     })
     .join('');
-  const heading = memory ? (t.pivot === 'role' ? 'By role, process, group and category' : 'By group, category and process') : t.pivot === 'role' ? 'By role, process and part' : 'By part and process';
+  const heading = tr(memory ? (t.pivot === 'role' ? 'By role, process, group and category' : 'By group, category and process') : t.pivot === 'role' ? 'By role, process and part' : 'By part and process');
   parts.push(`<div class="card" id="spark">
-    <div class="tree-head"><span style="flex:1">${heading}</span><span class="num ${memory ? 'col-mb' : 'col-val'}">${esc(memory ? 'MB' : t.unit)}</span><span class="num col-share">share</span><span class="col-bar"></span>${trends ? '<span class="col-trend" style="text-align:right">how it went</span>' : ''}${marked ? `<span class="num ${memory ? 'col-delta' : 'col-val'}">Δ mark</span>` : ''}</div>
+    <div class="tree-head"><span style="flex:1">${heading}</span><span class="num ${memory ? 'col-mb' : 'col-val'}">${esc(memory ? 'MB' : t.unit)}</span><span class="num col-share">${tr('share')}</span><span class="col-bar"></span>${trends ? `<span class="col-trend" style="text-align:right">${tr('how it went')}</span>` : ''}${marked ? `<span class="num ${memory ? 'col-delta' : 'col-val'}">Δ ${tr('mark')}</span>` : ''}</div>
     ${rows}
   </div>`);
-  if (t.gone) parts.push('<div class="card"><div class="empty">This tree is gone: its last sample is shown.</div></div>');
-  if (t.picked && t.picked.read < t.picked.asked) parts.push(`<div class="card"><div class="empty">${t.picked.read} of the ${t.picked.asked} processes picked were read: the others are gone, or footprint may not read them (only your own processes).</div></div>`);
+  if (t.gone) parts.push(`<div class="card"><div class="empty">${tr('This tree is gone: its last sample is shown.')}</div></div>`);
+  if (t.picked && t.picked.read < t.picked.asked) parts.push(`<div class="card"><div class="empty">${tr('{read} of the {asked} processes picked were read: the others are gone, or footprint may not read them (only your own processes).', t.picked)}</div></div>`);
   return parts.join('');
 }
 
@@ -736,11 +765,11 @@ function heapsTable(isolates, sel = -1) {
       return head + spaces;
     })
     .join('');
-  return `<table><tr><th class="l">isolate, space</th><th>in memory MB</th><th>live MB</th><th></th></tr>${body}</table>`;
+  return `<table><tr><th class="l">${tr('isolate, space')}</th><th>${tr('in memory MB')}</th><th>${tr('live MB')}</th><th></th></tr>${body}</table>`;
 }
 
 // (Asking what each line and column means, and hiding it again: ?.)
-const explainButton = (on) => `<button class="tool mini explain${on ? ' on' : ''}" data-key="?">${on ? 'Hide what they mean' : 'What they mean'}<kbd>?</kbd></button>`;
+const explainButton = (on) => `<button class="tool mini explain${on ? ' on' : ''}" data-key="?">${on ? tr('Hide what they mean') : tr('What they mean')}<kbd>?</kbd></button>`;
 
 // (A measure as a tile: its value, how full it is, its details, how it went; what it is on asking, on hover always.)
 function tile(h, explain) {
@@ -755,8 +784,8 @@ function tile(h, explain) {
 }
 
 function drawProcess(p) {
-  if (p.gone) return `<div class="card"><div class="empty">pid ${p.pid} is not in the last sample any more.</div></div>`;
-  const parts = [summaryCard('', p.footprint, `footprint · ${esc(p.role)} · pid ${p.pid} · ${esc(p.label)}`, p.groups, p.trend && { ...p.trend, hint: 'its graph starts at the second sample' }, 'Its footprint')];
+  if (p.gone) return `<div class="card"><div class="empty">${tr('pid {pid} is not in the last sample any more', { pid: p.pid })}.</div></div>`;
+  const parts = [summaryCard('', p.footprint, `${tr('footprint')} · ${esc(p.role)} · pid ${p.pid} · ${esc(p.label)}`, p.groups, p.trend && { ...p.trend, hint: tr('its graph starts at the second sample') }, tr('Its footprint'))];
   const rows = p.rows
     .map(
       (r) => `<tr class="${r.selected ? 'sel' : ''}">
@@ -768,37 +797,36 @@ function drawProcess(p) {
       ${p.marked ? `<td class="num">${delta(r.delta)}</td>` : ''}</tr>`,
     )
     .join('');
-  const columns = p.explain ? (p.columns || []).map((c) => `<dt>${esc(c.key)}</dt><dd>${esc(c.about)}</dd>`).join('') : '';
+  const columns = p.explain ? (p.columns || []).map((c) => `<dt>${esc(c.name || c.key)}</dt><dd>${esc(c.about)}</dd>`).join('') : '';
   const about = Object.fromEntries((p.columns || []).map((c) => [c.key, c.about]));
   const th = (key, text) => `<th title="${esc(about[key] || '')}">${text}</th>`;
-  parts.push(`<div class="card"><div class="title">Its ${p.rows.length} categories<span class="sub">the kinds of memory macOS tags, biggest first · MB, but regions</span>${explainButton(p.explain)}</div><div class="body">${columns ? `<dl class="columns">${columns}</dl>` : ''}<table>
-    <tr><th class="l">category</th><th class="l">group</th>${th('dirty', 'dirty MB')}<th class="l">share of its footprint</th>${th('clean', 'clean MB')}${th('reclaimable', 'reclaimable MB')}${th('regions', 'regions')}${p.marked ? '<th>Δ mark MB</th>' : ''}</tr>${rows}</table></div></div>`);
+  parts.push(`<div class="card"><div class="title">${trn(p.rows.length, 'Its {n} category', 'Its {n} categories')}<span class="sub">${tr('the kinds of memory macOS tags, biggest first · MB, but regions')}</span>${explainButton(p.explain)}</div><div class="body">${columns ? `<dl class="columns">${columns}</dl>` : ''}<table>
+    <tr><th class="l">${tr('category')}</th><th class="l">${tr('group')}</th>${th('dirty', tr('dirty MB'))}<th class="l">${tr('share of its footprint')}</th>${th('clean', tr('clean MB'))}${th('reclaimable', tr('reclaimable MB'))}${th('regions', tr('regions'))}${p.marked ? `<th>Δ ${tr('mark')} MB</th>` : ''}</tr>${rows}</table></div></div>`);
   if (p.hardware && p.hardware.length) {
     const note = p.hardware.find((h) => h.key === 'note');
     const tiles = p.hardware.filter((h) => h.key !== 'note').map((h) => tile(h, p.explain)).join('');
-    parts.splice(1, 0, `<div class="card"><div class="title">Beyond memory<span class="sub">what it takes of the machine, between two reads a second apart</span>${explainButton(p.explain)}</div><div class="body">${note ? `<div class="notyours">${esc(note.text)}</div>` : ''}<div class="tiles">${tiles}</div></div></div>`);
+    parts.splice(1, 0, `<div class="card"><div class="title">${tr('Beyond memory')}<span class="sub">${tr('what it takes of the machine, between two reads a second apart')}</span>${explainButton(p.explain)}</div><div class="body">${note ? `<div class="notyours">${esc(note.text)}</div>` : ''}<div class="tiles">${tiles}</div></div></div>`);
   }
-  if (p.heaps.length) parts.push(`<div class="card"><div class="title">Its V8 heaps<span class="sub">UNBOUND_ELECTRON_HEAP_STATS</span></div><div class="body">${heapsTable(p.heaps)}</div></div>`);
+  if (p.heaps.length) parts.push(`<div class="card"><div class="title">${tr('Its V8 heaps')}<span class="sub">UNBOUND_ELECTRON_HEAP_STATS</span></div><div class="body">${heapsTable(p.heaps)}</div></div>`);
   return parts.join('');
 }
 
 function drawHeaps(h) {
   if (h.hint) return `<div class="card"><div class="empty">${esc(h.hint)}</div></div>`;
-  return `<div class="card"><div class="title">The V8 heaps of unbound-electron's isolates<span class="sub">space by space, in memory and live</span></div><div class="body">${heapsTable(h.isolates, h.sel)}</div></div>`;
+  return `<div class="card"><div class="title">${tr("The V8 heaps of unbound-electron's isolates")}<span class="sub">${tr('space by space, in memory and live')}</span></div><div class="body">${heapsTable(h.isolates, h.sel)}</div></div>`;
 }
 
 // ---- a FrogLight window's frames ----
 const STAGE_COLOR = { input: 'var(--g-files)', steps: 'var(--g-tables)', scripts: 'var(--g-js)', view: 'var(--g-dom)', draw: 'var(--g-graphics)', present: 'var(--g-native)' };
 const msText = (v) => (typeof v !== 'number' || !Number.isFinite(v) ? '–' : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
 const agoText = (s) => (typeof s !== 'number' ? '–' : s < 60 ? `${s.toFixed(s < 10 ? 1 : 0)} s` : `${Math.floor(s / 60)} min${Math.round(s % 60) ? ` ${Math.round(s % 60)} s` : ''}`);
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const missBadge = (f) => (!f.drawn ? '<span class="miss quiet">not drawn</span>' : f.missed === 30 ? '<span class="miss hard">30 Hz missed</span>' : f.missed === 60 ? '<span class="miss soft">60 Hz missed</span>' : '');
+const missBadge = (f) => (!f.drawn ? `<span class="miss quiet">${tr('not drawn')}</span>` : f.missed === 30 ? `<span class="miss hard">${tr('30 Hz missed')}</span>` : f.missed === 60 ? `<span class="miss soft">${tr('60 Hz missed')}</span>` : '');
 const BUDGET = 1000 / 60;
 
 // (A frame's stages as one bar, as long as its work against the table's longest; the dashed line is 16.7 ms.)
 function frameBar(f, scale) {
   const segments = f.stages.filter((st) => st.ms > 0).map((st) => `<div style="width:${(st.share * 100).toFixed(2)}%;background:${STAGE_COLOR[st.key]}" title="${esc(`${st.key} ${msText(st.ms)} ms`)}"></div>`).join('');
-  const budget = BUDGET <= scale ? `<i class="budget" style="left:${((BUDGET / scale) * 100).toFixed(2)}%" title="16.7 ms: a 60 Hz frame"></i>` : '';
+  const budget = BUDGET <= scale ? `<i class="budget" style="left:${((BUDGET / scale) * 100).toFixed(2)}%" title="${esc(tr('16.7 ms: a 60 Hz frame'))}"></i>` : '';
   return `<div class="fbar"><div class="fstack" style="width:${Math.min(100, (f.work / scale) * 100).toFixed(2)}%">${segments}</div>${budget}</div>`;
 }
 
@@ -811,7 +839,7 @@ function framesTable(title, sub, rows, start, sel) {
       return `<tr class="${start + k === sel ? 'sel' : ''}"><td class="num muted">${r.frame ?? '–'}</td><td class="num muted">${r.at === null ? '–' : r.at.toFixed(2)}</td><td class="num"><b>${msText(r.work)}</b></td><td class="frames-bar">${frameBar(r, scale)}</td>${['scripts', 'view', 'draw', 'present', 'input', 'steps'].map((key) => `<td class="num${ms[key] ? '' : ' faint'}">${msText(ms[key])}</td>`).join('')}<td class="num muted">${r.events ?? '–'}</td><td>${missBadge(r)}</td></tr>`;
     })
     .join('');
-  return `<div class="ftitle">${esc(title)}<span class="sub">${esc(sub)}</span></div><table><tr><th>frame</th><th>at s</th><th>work ms</th><th class="l">its stages</th>${['scripts', 'view', 'draw', 'present', 'input', 'steps'].map((key) => `<th><span class="sw" style="background:${STAGE_COLOR[key]}"></span>${key}</th>`).join('')}<th>events</th><th></th></tr>${body}</table>`;
+  return `<div class="ftitle">${esc(title)}<span class="sub">${esc(sub)}</span></div><table><tr><th>${tr('frame')}</th><th>${tr('at s')}</th><th>${tr('work ms')}</th><th class="l">${tr('its stages')}</th>${['scripts', 'view', 'draw', 'present', 'input', 'steps'].map((key) => `<th><span class="sw" style="background:${STAGE_COLOR[key]}"></span>${key}</th>`).join('')}<th>${tr('events')}</th><th></th></tr>${body}</table>`;
 }
 
 function windowCard(w, f, start) {
@@ -819,29 +847,29 @@ function windowCard(w, f, start) {
   const about = Object.fromEntries(f.about.map((a) => [a.key, a.about]));
   const tiles = [];
   if (i) {
-    tiles.push({ label: `Frames a second, the last ${i.seconds === null ? '' : `${i.seconds.toFixed(1)} s`}`, value: i.fps === null ? '–' : i.fps.toFixed(1), details: [`${i.presented ?? '–'} drawn, ${i.skipped ?? '–'} not`, i.worked === null ? '' : `working ${pct(i.worked)} of the time`, w.presented === null ? '' : `since it started: ${w.presented} drawn, ${w.skipped ?? '–'} not`].filter(Boolean), spark: w.trend.fps, about: about['drawn, not drawn'] });
-    tiles.push({ label: 'Over 16.7 ms', value: i.over60 === null ? '–' : String(i.over60), idle: !i.over60, details: [i.over30 === null ? '' : `${i.over30} over 33.3 ms`, 'frames that missed a 60 Hz frame', 'over the last interval'].filter(Boolean), spark: null, about: about['over 16.7 ms'] });
-    if (i.work) tiles.push({ label: 'Work, p99', value: `${msText(i.work.p99)} ms`, details: [`p50 ${msText(i.work.p50)} · p90 ${msText(i.work.p90)} ms`, `max ${msText(i.work.max)} ms`, plural(i.work.count, 'frame')], spark: w.trend.p99, about: about.work });
-    if (i.gap) tiles.push({ label: 'Gap between presents, p50', value: `${msText(i.gap.p50)} ms`, details: [`p90 ${msText(i.gap.p90)} · p99 ${msText(i.gap.p99)} ms`, `max ${msText(i.gap.max)} ms`, plural(i.gap.count, 'gap')], spark: null, about: about.gap });
+    tiles.push({ label: i.seconds === null ? tr('Frames a second') : tr('Frames a second, the last {s} s', { s: i.seconds.toFixed(1) }), value: i.fps === null ? '–' : i.fps.toFixed(1), details: [tr('{drawn} drawn, {not} not', { drawn: i.presented ?? '–', not: i.skipped ?? '–' }), i.worked === null ? '' : tr('working {pct} of the time', { pct: pct(i.worked) }), w.presented === null ? '' : tr('since it started: {drawn} drawn, {not} not', { drawn: w.presented, not: w.skipped ?? '–' })].filter(Boolean), spark: w.trend.fps, about: about['drawn, not drawn'] });
+    tiles.push({ label: tr('Over 16.7 ms'), value: i.over60 === null ? '–' : String(i.over60), idle: !i.over60, details: [i.over30 === null ? '' : tr('{n} over 33.3 ms', { n: i.over30 }), tr('frames that missed a 60 Hz frame'), tr('over the last interval')].filter(Boolean), spark: null, about: about['over 16.7 ms'] });
+    if (i.work) tiles.push({ label: tr('Work, p99'), value: `${msText(i.work.p99)} ms`, details: [`p50 ${msText(i.work.p50)} · p90 ${msText(i.work.p90)} ms`, `max ${msText(i.work.max)} ms`, trn(i.work.count, '{n} frame', '{n} frames')], spark: w.trend.p99, about: about.work });
+    if (i.gap) tiles.push({ label: tr('Gap between presents, p50'), value: `${msText(i.gap.p50)} ms`, details: [`p90 ${msText(i.gap.p90)} · p99 ${msText(i.gap.p99)} ms`, `max ${msText(i.gap.max)} ms`, trn(i.gap.count, '{n} gap', '{n} gaps')], spark: null, about: about.gap });
   }
   if (w.gpu) {
     const g = w.gpu;
     const held = (g.layerMB || 0) + (g.imageMB || 0);
-    tiles.push({ label: 'On the GPU', value: `${mb1(held)} MB`, details: [g.layerTargets === null ? '' : `${plural(g.layerTargets, 'layer target')}${g.layerMB === null ? '' : ` · ${mb1(g.layerMB)} MB`}`, g.images === null ? '' : `${plural(g.images, 'image')}${g.imageMB === null ? '' : ` · ${mb1(g.imageMB)} MB`}`, g.glyphs === null ? '' : `${g.glyphs} glyphs${g.glyphFaces === null ? '' : ` in ${plural(g.glyphFaces, 'face')}`}`].filter(Boolean), spark: null, about: 'the textures its layers are drawn into, the images it made textures of, the glyphs it rasterized' });
+    tiles.push({ label: tr('On the GPU'), value: `${mb1(held)} MB`, details: [g.layerTargets === null ? '' : `${trn(g.layerTargets, '{n} layer target', '{n} layer targets')}${g.layerMB === null ? '' : ` · ${mb1(g.layerMB)} MB`}`, g.images === null ? '' : `${trn(g.images, '{n} image', '{n} images')}${g.imageMB === null ? '' : ` · ${mb1(g.imageMB)} MB`}`, g.glyphs === null ? '' : g.glyphFaces === null ? tr('{n} glyphs', { n: g.glyphs }) : tr('{n} glyphs in {faces} faces', { n: g.glyphs, faces: g.glyphFaces })].filter(Boolean), spark: null, about: tr('the textures its layers are drawn into, the images it made textures of, the glyphs it rasterized') });
   }
-  if (w.js) tiles.push({ label: 'JS heaps', value: `${mb1(w.js.used)} MB`, gauge: w.jsShare === null ? null : { segments: [{ part: 'all', share: w.jsShare }], whole: `of its ${mb1(w.footprint)} MB footprint` }, details: [`live, of ${mb1(w.js.total)} MB in ${plural(w.js.worlds.length, 'world')}`, w.js.engine ? `engine: ${w.js.engine}` : ''].filter(Boolean), spark: null, about: "the JS bridge's heaps: the page's world and each worker's, beside the footprint scalpel read of the process" });
-  else if (w.footprint !== null) tiles.push({ label: 'Footprint', value: `${mb1(w.footprint)} MB`, details: [w.resident === null ? '' : `${mb1(w.resident)} MB resident`, 'no JS heaps in its file: an older JS bridge'].filter(Boolean), spark: null, about: '' });
+  if (w.js) tiles.push({ label: tr('JS heaps'), value: `${mb1(w.js.used)} MB`, gauge: w.jsShare === null ? null : { segments: [{ part: 'all', share: w.jsShare }], whole: tr('of its {mb} MB footprint', { mb: mb1(w.footprint) }) }, details: [tr('live, of {mb} MB in {worlds}', { mb: mb1(w.js.total), worlds: trn(w.js.worlds.length, '{n} world', '{n} worlds') }), w.js.engine ? tr('engine: {engine}', { engine: w.js.engine }) : ''].filter(Boolean), spark: null, about: tr("the JS bridge's heaps: the page's world and each worker's, beside the footprint scalpel read of the process") });
+  else if (w.footprint !== null) tiles.push({ label: tr('Footprint'), value: `${mb1(w.footprint)} MB`, details: [w.resident === null ? '' : tr('{mb} MB resident', { mb: mb1(w.resident) }), tr('no JS heaps in its file: an older JS bridge')].filter(Boolean), spark: null, about: '' });
   const stages = i && i.stages.length
-    ? `<div class="frames-stages"><div class="head"><span>Where the last interval's work went</span><span class="num">${msText(i.stages.reduce((sum, st) => sum + st.ms, 0))} ms</span></div><div class="stack">${i.stages.filter((st) => st.ms > 0).map((st) => `<div style="width:${(st.share * 100).toFixed(3)}%;background:${STAGE_COLOR[st.key]}" title="${esc(st.about)}"></div>`).join('')}</div>
+    ? `<div class="frames-stages"><div class="head"><span>${tr("Where the last interval's work went")}</span><span class="num">${msText(i.stages.reduce((sum, st) => sum + st.ms, 0))} ms</span></div><div class="stack">${i.stages.filter((st) => st.ms > 0).map((st) => `<div style="width:${(st.share * 100).toFixed(3)}%;background:${STAGE_COLOR[st.key]}" title="${esc(st.about)}"></div>`).join('')}</div>
       <div class="legend">${[...i.stages].filter((st) => st.ms > 0).sort((x, y) => y.ms - x.ms).map((st) => `<span title="${esc(st.about)}"><span class="sw" style="background:${STAGE_COLOR[st.key]}"></span>${esc(st.key)}<b>${msText(st.ms)}</b><i>${pct(st.share)}</i></span>`).join('')}</div></div>`
     : '';
   const worlds = w.js && w.js.worlds.length > 1
-    ? `<table style="margin-top:12px"><tr><th class="l">JS world</th><th>live MB</th><th>heap MB</th><th>external MB</th><th>code MB</th><th></th></tr>${w.js.worlds.map((x) => `<tr><td class="l">${esc(x.name)}</td><td class="num"><b>${mb1(x.used)}</b></td><td class="num muted">${mb1(x.total)}</td><td class="num muted">${x.external === null ? '–' : mb1(x.external)}</td><td class="num muted">${x.code === null ? '–' : mb1(x.code)}</td><td style="width:180px"><div class="track"><div class="fill" style="width:${(x.share * 100).toFixed(2)}%;background:var(--g-js)"></div></div></td></tr>`).join('')}</table>`
+    ? `<table style="margin-top:12px"><tr><th class="l">${tr('JS world')}</th><th>${tr('live MB')}</th><th>${tr('heap MB')}</th><th>${tr('external MB')}</th><th>${tr('code MB')}</th><th></th></tr>${w.js.worlds.map((x) => `<tr><td class="l">${esc(x.name)}</td><td class="num"><b>${mb1(x.used)}</b></td><td class="num muted">${mb1(x.total)}</td><td class="num muted">${x.external === null ? '–' : mb1(x.external)}</td><td class="num muted">${x.code === null ? '–' : mb1(x.code)}</td><td style="width:180px"><div class="track"><div class="fill" style="width:${(x.share * 100).toFixed(2)}%;background:var(--g-js)"></div></div></td></tr>`).join('')}</table>`
     : '';
-  const recent = i ? framesTable(`The slowest of the last ${i.seconds === null ? 'interval' : `${i.seconds.toFixed(1)} s`}`, 'each with its stages, slowest first · the dashed line is 16.7 ms', i.slowest, start, f.sel) : '';
-  const all = framesTable('The slowest since it started', 'the worst frames it has had', w.slowest, start + (i ? i.slowest.length : 0), f.sel);
-  const sub = [w.size, w.up !== null ? `up ${agoText(w.up)}` : null].filter(Boolean).join(' · ');
-  return `<div class="card"><div class="title">${esc(w.who)} <span class="muted" style="font-weight:400">${esc(w.label === 'froglight' ? '' : w.label)}</span><span class="sub">${esc(sub)}</span>${w.stale ? `<span class="stale">its file is ${esc(agoText(w.age))} old: the window no longer writes it</span>` : ''}${explainButton(f.explain)}</div>
+  const recent = i ? framesTable(i.seconds === null ? tr('The slowest of the last interval') : tr('The slowest of the last {s} s', { s: i.seconds.toFixed(1) }), tr('each with its stages, slowest first · the dashed line is 16.7 ms'), i.slowest, start, f.sel) : '';
+  const all = framesTable(tr('The slowest since it started'), tr('the worst frames it has had'), w.slowest, start + (i ? i.slowest.length : 0), f.sel);
+  const sub = [w.size, w.up !== null ? tr('up {ago}', { ago: agoText(w.up) }) : null].filter(Boolean).join(' · ');
+  return `<div class="card"><div class="title">${esc(w.who)} <span class="muted" style="font-weight:400">${esc(w.label === 'froglight' ? '' : w.label)}</span><span class="sub">${esc(sub)}</span>${w.stale ? `<span class="stale">${esc(tr('its file is {ago} old: the window no longer writes it', { ago: agoText(w.age) }))}</span>` : ''}${explainButton(f.explain)}</div>
     <div class="body"><div class="tiles">${tiles.map((h) => tile(h, f.explain)).join('')}</div>${stages}${worlds}${recent}${all}</div></div>`;
 }
 
@@ -855,7 +883,7 @@ function drawFrames(f) {
   });
   // (Asked what they mean: each tile says it in itself; the tables' columns and the stages, here.)
   const columns = [...f.about.filter((a) => a.key === 'at s' || a.key === 'events'), ...f.stages];
-  const legend = f.explain ? `<div class="card"><div class="title">The tables' columns<span class="sub">a frame's stages, in the order FrogLight does them</span></div><div class="body"><dl class="columns" style="margin:0">${columns.map((a) => `<dt>${esc(a.key)}</dt><dd>${esc(a.about)}</dd>`).join('')}</dl></div></div>` : '';
+  const legend = f.explain ? `<div class="card"><div class="title">${tr("The tables' columns")}<span class="sub">${tr("a frame's stages, in the order FrogLight does them")}</span></div><div class="body"><dl class="columns" style="margin:0">${columns.map((a) => `<dt>${esc(a.name || a.key)}</dt><dd>${esc(a.about)}</dd>`).join('')}</dl></div></div>` : '';
   return legend + cards.join('');
 }
 
@@ -866,41 +894,41 @@ function framesCard(t) {
     .map((w) => {
       const chip = (label, value) => (value === null || value === undefined ? '' : `<span>${esc(label)}<b>${esc(value)}</b></span>`);
       return `<div class="brief"><span class="who">${esc(w.who)}</span>${w.label === 'froglight' ? '' : `<span class="muted">${esc(w.label)}</span>`}${w.size ? `<span class="muted">${esc(w.size)}</span>` : ''}
-        <span class="legend" style="margin:0">${chip('frames/s', w.fps === null ? null : w.fps.toFixed(1))}${chip('over 16.7 ms', w.over60 === null ? null : String(w.over60))}${chip('work p99', w.p99 === null ? null : `${msText(w.p99)} ms`)}${chip('slowest', w.worst === null ? null : `${msText(w.worst)} ms`)}${chip('JS', w.js === null ? null : `${mb1(w.js)}${w.footprint === null ? '' : ` of ${mb1(w.footprint)}`} MB`)}</span>
-        ${w.spark ? spark(w.spark, '', 30) : ''}${w.stale ? `<span class="stale">file ${esc(agoText(w.age))} old</span>` : ''}</div>`;
+        <span class="legend" style="margin:0">${chip(tr('frames/s'), w.fps === null ? null : w.fps.toFixed(1))}${chip(tr('over 16.7 ms'), w.over60 === null ? null : String(w.over60))}${chip(tr('work p99'), w.p99 === null ? null : `${msText(w.p99)} ms`)}${chip(tr('slowest'), w.worst === null ? null : `${msText(w.worst)} ms`)}${chip('JS', w.js === null ? null : w.footprint === null ? `${mb1(w.js)} MB` : tr('{mb} of {of} MB', { mb: mb1(w.js), of: mb1(w.footprint) }))}</span>
+        ${w.spark ? spark(w.spark, '', 30) : ''}${w.stale ? `<span class="stale">${esc(tr('file {ago} old', { ago: agoText(w.age) }))}</span>` : ''}</div>`;
     })
     .join('');
-  return `<div class="card"><div class="title">Frames<span class="sub">what its FrogLight ${t.windows.length === 1 ? 'window says it draws' : 'windows say they draw'}, over the last two seconds</span><button class="tool mini explain" data-key="f">Open<kbd>f</kbd></button></div><div class="body">${lines}</div></div>`;
+  return `<div class="card"><div class="title">${tr('Frames')}<span class="sub">${t.windows.length === 1 ? tr('what its FrogLight window says it draws, over the last two seconds') : tr('what its FrogLight windows say they draw, over the last two seconds')}</span><button class="tool mini explain" data-key="f">${tr('Open')}<kbd>f</kbd></button></div><div class="body">${lines}</div></div>`;
 }
 
 function runCard(u) {
   if (!u) return '';
   const pill = { starting: 'live busy', running: 'live', ended: 'ended', failed: 'failed' }[u.phase];
   return `<div class="card run">
-    <div class="head"><b>${esc(u.app)} on unbound-electron</b><span class="tag exp">experimental</span><span class="pill ${pill}">${u.phase === 'starting' || u.phase === 'running' ? '<span class="dot"></span>' : ''}${esc(u.state)}</span><span style="flex:1"></span><button class="tool" data-key="q">Stop the run<kbd>q</kbd></button></div>
+    <div class="head"><b>${esc(tr('{app} on unbound-electron', { app: u.app }))}</b><span class="tag exp">${tr('experimental')}</span><span class="pill ${pill}">${u.phase === 'starting' || u.phase === 'running' ? '<span class="dot"></span>' : ''}${esc(u.state)}</span><span style="flex:1"></span><button class="tool" data-key="q">${tr('Stop the run')}<kbd>q</kbd></button></div>
     <div class="note">${esc(u.warning)}</div>
     ${u.error ? `<div class="note problem">${esc(u.error)}</div>` : ''}
-    <div class="log">${u.log.length ? u.log.map(esc).join('\n') : 'nothing written yet'}</div>
+    <div class="log">${u.log.length ? u.log.map(esc).join('\n') : tr('nothing written yet')}</div>
   </div>`;
 }
 
 function drawUnbound(u) {
   const list = (items) => `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`;
   const go = u.ready
-    ? '<button class="tool primary" data-key="enter">Start on unbound-electron<kbd>⏎</kbd></button>'
-    : `<button class="tool primary" disabled>${u.reading ? 'Reading the bundle…' : 'It cannot start'}</button>`;
+    ? `<button class="tool primary" data-key="enter">${tr('Start on unbound-electron')}<kbd>⏎</kbd></button>`
+    : `<button class="tool primary" disabled>${u.reading ? tr('Reading the bundle…') : tr('It cannot start')}</button>`;
   return `<div class="card">
     <div class="caution"><div class="sign">!</div><div><h2>${esc(u.title)}</h2><p>${esc(u.warning)}</p></div></div>
     <div class="title" style="padding-top:12px">${esc(u.app)}<span class="sub">pid ${u.pid} · ${esc(u.bundle)}</span></div>
-    <div class="plan"><div><h3>What it does</h3>${list(u.steps)}</div><div><h3>Its limits</h3>${list(u.limits)}</div></div>
-    ${u.problem ? `<div class="note problem" style="padding:0 14px">It cannot start: ${esc(u.problem)}</div>` : ''}
-    <div class="actions">${go}<button class="tool" data-key="q">Cancel<kbd>q</kbd></button></div>
+    <div class="plan"><div><h3>${tr('What it does')}</h3>${list(u.steps)}</div><div><h3>${tr('Its limits')}</h3>${list(u.limits)}</div></div>
+    ${u.problem ? `<div class="note problem" style="padding:0 14px">${esc(tr('It cannot start: {problem}', { problem: u.problem }))}</div>` : ''}
+    <div class="actions">${go}<button class="tool" data-key="q">${tr('Cancel')}<kbd>q</kbd></button></div>
   </div>`;
 }
 
 function drawCompare(c) {
   if (c.loading) return `${runCard(c.unbound)}<div class="card"><div class="empty">${esc(c.waiting)}</div></div>`;
-  const head = (what) => `<tr><th class="l">${what}</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>difference</th><th></th></tr>`;
+  const head = (what) => `<tr><th class="l">${what}</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>${tr('difference')}</th><th></th></tr>`;
   const table = (what, rows, total) => {
     const max = Math.max(...rows.map((r) => Math.max(r.a, r.b)), 0.001);
     const barOf = (v, key, second) => `<td style="width:140px"><div class="track"><div class="fill" style="width:${((v / max) * 100).toFixed(2)}%;background:${key ? color(key) : second ? 'var(--accent)' : 'var(--faint)'}"></div></div></td>`;
@@ -911,9 +939,9 @@ function drawCompare(c) {
       <td class="num">${delta(r.delta)}</td><td class="num muted">${ratio(r)}</td></tr>`;
     return `<table>${head(what)}${rows.map((r) => line(r)).join('')}${total ? line(total, 'all') : ''}</table>`;
   };
-  return `${runCard(c.unbound)}<div class="card"><div class="title">Side by side<span class="sub">MB · ${c.processes[0]} and ${c.processes[1]} processes · the difference is the second less the first</span></div><div class="body">${table('group', c.rows, c.total)}</div></div>
-  <div class="card"><div class="title">By role<span class="sub">MB</span></div><div class="body">${table('role', c.roles, null)}</div></div>
-  ${c.categories && c.categories.length ? `<div class="card" id="bycategory"><div class="title">By category<span class="sub">MB · each summed over its processes, biggest first · the colour is its group's</span></div><div class="body">${table('category', c.categories, null)}</div></div>` : ''}
+  return `${runCard(c.unbound)}<div class="card"><div class="title">${tr('Side by side')}<span class="sub">${tr('MB · {a} and {b} processes · the difference is the second less the first', { a: c.processes[0], b: c.processes[1] })}</span></div><div class="body">${table(tr('group'), c.rows, c.total)}</div></div>
+  <div class="card"><div class="title">${tr('By role')}<span class="sub">MB</span></div><div class="body">${table(tr('role'), c.roles, null)}</div></div>
+  ${c.categories && c.categories.length ? `<div class="card" id="bycategory"><div class="title">${tr('By category')}<span class="sub">${tr("MB · each summed over its processes, biggest first · the colour is its group's")}</span></div><div class="body">${table(tr('category'), c.categories, null)}</div></div>` : ''}
   ${hardwareCompare(c)}`;
 }
 
@@ -928,8 +956,8 @@ function hardwareCompare(c) {
       return `<tr><td class="l">${esc(h.label)}${h.about ? `<span class="why">${esc(h.about)}</span>` : ''}</td><td class="num">${esc(h.aText)}</td>${bar(h.a, false)}<td class="num">${esc(h.bText)}</td>${bar(h.b, true)}<td class="num muted">${r}</td></tr>`;
     })
     .join('');
-  return `<div class="card"><div class="title">Beyond memory<span class="sub">CPU, GPU, energy, disk, network and threads at the last samples · – is not measured</span></div><div class="body"><table>
-    <tr><th class="l">measure</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>second / first</th></tr>${rows}</table></div></div>`;
+  return `<div class="card"><div class="title">${tr('Beyond memory')}<span class="sub">${tr('CPU, GPU, energy, disk, network and threads at the last samples · – is not measured')}</span></div><div class="body"><table>
+    <tr><th class="l">${tr('measure')}</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>${tr('second / first')}</th></tr>${rows}</table></div></div>`;
 }
 
 // ---- drawing a view, keeping the selected line in sight ----
@@ -1008,6 +1036,12 @@ function report(v) {
     gauges: [...document.querySelectorAll('.gauge-of')].map((g) => g.textContent),
     pick: v.pick ? { rows: document.querySelectorAll('.plist .prow').length, ticked: document.querySelectorAll('.plist .prow.on').length, groups: [...document.querySelectorAll('.plist .ghead')].map((g) => g.firstChild.nextSibling.textContent), filter: ($('filter') || {}).value, go: (document.querySelector('#tools .primary') || {}).textContent || null } : null,
     categoriesCompared: document.querySelectorAll('#bycategory tr').length,
+    lang: { lang: lang.lang, html: document.documentElement.lang, code: $('langcode').textContent, open: langMenuOpen(), options: [...document.querySelectorAll('#langmenu [data-lang]')].map((b) => b.textContent), checked: [...document.querySelectorAll('#langmenu [aria-checked="true"]')].map((b) => b.dataset.lang) },
+    title: document.title,
+    tools: [...document.querySelectorAll('#tools button')].map((b) => b.textContent),
+    keys: [...document.querySelectorAll('#keys span')].map((k) => k.textContent),
+    themes: [...document.querySelectorAll('#theme button')].map((b) => b.textContent),
+    text: $('main').innerText.slice(0, 4000),
     frames: { cards: document.querySelectorAll('main .fbar').length, tiles: [...document.querySelectorAll('main .tile .tl')].map((d) => d.textContent), briefs: document.querySelectorAll('main .brief').length, stages: document.querySelectorAll('.frames-stages .legend span').length },
   });
 }
@@ -1028,11 +1062,67 @@ applyTheme();
 // (Told before the first view: a test's first report already carries it.)
 if (window.scalpel.onTheme) window.scalpel.onTheme((t) => { theme = t; applyTheme(); });
 
+// ---- the language: the model's; the page is sent its dictionary when it changes, before the view that speaks it ----
+const THEME_WORDS = { auto: 'Auto', light: 'Light', dark: 'Dark' };
+function applyLang() {
+  document.documentElement.lang = lang.lang;
+  for (const b of document.querySelectorAll('#theme button')) b.lastChild.textContent = tr(THEME_WORDS[b.dataset.theme]);
+  $('theme').title = tr("The window's theme (d)");
+  $('langbtn').title = tr("The interface's language (L)");
+  $('langcode').textContent = lang.lang.toUpperCase();
+  $('langmenu').innerHTML = lang.langs
+    .map((code) => `<button role="menuitemradio" aria-checked="${code === lang.lang}" class="${code === lang.lang ? 'on' : ''}" data-lang="${code}"><span class="code">${code.toUpperCase()}</span>${esc(lang.names[code])}<span class="check">${code === lang.lang ? '✓' : ''}</span></button>`)
+    .join('') + `<div class="foot"><kbd>L</kbd>${esc(tr('the next one, from the keyboard'))}</div>`;
+}
+const langMenuOpen = () => !$('langmenu').hidden;
+function openLangMenu() {
+  $('langmenu').hidden = false;
+  $('langbtn').setAttribute('aria-expanded', 'true');
+  const on = document.querySelector('#langmenu button.on') || document.querySelector('#langmenu button');
+  if (on) on.focus();
+}
+function closeLangMenu() {
+  if (!langMenuOpen()) return;
+  $('langmenu').hidden = true;
+  $('langbtn').setAttribute('aria-expanded', 'false');
+  if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#langmenu')) document.activeElement.blur();
+}
+function chooseLang(code) {
+  closeLangMenu();
+  if (code && code !== lang.lang) send({ type: 'lang', lang: code });
+}
+applyLang();
+if (window.scalpel.onLang) window.scalpel.onLang((l) => { lang = l; applyLang(); });
+
 // ---- input: keys and clicks to the model ----
 const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'enter', Escape: 'escape', ' ': 'space', PageUp: 'pageup', PageDown: 'pagedown', Home: 'home', End: 'end', Backspace: 'backspace' };
 document.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const target = e.target;
+  // (The language's menu, open: the arrows move through it, Enter or space chooses, Esc closes it; another key closes
+  // it and goes on.)
+  if (langMenuOpen()) {
+    const items = [...document.querySelectorAll('#langmenu [data-lang]')];
+    const at = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const down = e.key === 'ArrowDown';
+      items[at < 0 ? (down ? 0 : items.length - 1) : (at + (down ? 1 : items.length - 1)) % items.length].focus();
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      chooseLang(at >= 0 ? items[at].dataset.lang : null);
+      return;
+    }
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      closeLangMenu();
+      $('langbtn').focus();
+      return;
+    }
+    closeLangMenu();
+  }
   if (target && target.id === 'pid') {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -1085,6 +1175,17 @@ function openPid() {
 document.addEventListener('click', (e) => {
   const at = (sel) => e.target.closest && e.target.closest(sel);
   let el;
+  if ((el = at('#langbtn'))) {
+    if (langMenuOpen()) closeLangMenu();
+    else openLangMenu();
+    return;
+  }
+  if ((el = at('#langmenu [data-lang]'))) {
+    chooseLang(el.dataset.lang);
+    return;
+  }
+  if (at('#langmenu')) return;
+  closeLangMenu();
   if ((el = at('#theme [data-theme]'))) {
     chooseTheme(el.dataset.theme);
   } else if ((el = at('[data-measure]'))) {
@@ -1115,7 +1216,13 @@ document.addEventListener('input', (e) => {
 });
 
 window.scalpel.onView(draw);
-window.scalpel.onTest && window.scalpel.onTest(() => (testing = true));
+// (A test's run: reported. A step's `page` is something done on the page itself, as a click would: lang-menu opens the
+// language's menu.)
+window.scalpel.onTest &&
+  window.scalpel.onTest((what) => {
+    testing = true;
+    if (what === 'lang-menu') openLangMenu();
+  });
 window.scalpel.ready();
 </script>
 </body>

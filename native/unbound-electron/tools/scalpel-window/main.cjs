@@ -2,18 +2,20 @@
 // scalpel's interface in a LilyFrame window: this main process holds the model (tools/scalpel-ui.cjs), does what it
 // asks (lists the processes, samples a tree, saves a file) and sends each new view to the page, which draws it and
 // sends back keys and clicks. `node tools/scalpel.cjs` opens it; so does `unbound-electron tools/scalpel-window
-// [--pid <pid>] [--every 5] [--json out.json]`.
+// [--pid <pid>] [--every 5] [--json out.json] [--theme dark] [--lang fr]`.
 //
 // SCALPEL_WINDOW_TEST=<json>: a test's run. The JSON is a list of steps, each inputs to send once the page has drawn
 // the last view ({ "inputs": ["down", "enter"] }); the page reports what it drew after each step, the main process
 // prints one `SCALPEL-WINDOW {json}` line of those reports and quits as q would (an unbound run stopped with it).
 // { "wait": 4000 } reports the view as it is that long after; { "until": "running" } once an unbound run's tree has
-// been sampled with its window in it, 2 processes at least (30 s at most, or once the run has ended). { "hold": true } stops there and keeps the window, for FrogLight's scripted keys and
-// shots (UNBOUND_ELECTRON_FROGLIGHT_ARGS).
+// been sampled with its window in it, 2 processes at least (30 s at most, or once the run has ended). { "hold": true }
+// stops there and keeps the window, for FrogLight's scripted keys and shots (UNBOUND_ELECTRON_FROGLIGHT_ARGS).
+// { "page": "lang-menu" } does something on the page itself, before the step's inputs: opens the language's menu.
 const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain, dialog, nativeTheme } = require('electron');
 const ui = require('../scalpel-ui.cjs');
+const i18n = require('../scalpel-i18n.cjs');
 
 // (The app's name is package.json's productName, Scalpel: the menu bar's on macOS. Its icon, drawn by make-icon.cjs:
 // the window's and the Dock's in Electron. The window's title follows the page's, Scalpel and the screen shown.)
@@ -71,7 +73,31 @@ ipcMain.on('theme', (_event, name) => {
   sendTheme();
 });
 
-let state = ui.initial({ every: options.every, json: options.json, top: options.top, now: Date.now() });
+// (The language: --lang, else the one chosen last (L, or the page's picker: kept like the theme), else English. The
+// page is sent the language's dictionary when it changes, before the view that speaks it.)
+const langFile = () => path.join(app.getPath('userData'), 'lang.json');
+function savedLang() {
+  if (TEST) return 'en';
+  try {
+    return i18n.langOf(JSON.parse(fs.readFileSync(langFile(), 'utf8')).lang);
+  } catch {
+    return 'en';
+  }
+}
+let sentLang = null;
+function sendLang(lang) {
+  if (lang === sentLang) return;
+  if (sentLang !== null && !TEST && !options.lang) {
+    try {
+      fs.mkdirSync(path.dirname(langFile()), { recursive: true });
+      fs.writeFileSync(langFile(), `${JSON.stringify({ lang })}\n`);
+    } catch {}
+  }
+  sentLang = lang;
+  win.webContents.send('lang', { lang, langs: i18n.LANGS, names: i18n.NAMES, dict: i18n.dictionary(lang) });
+}
+
+let state = ui.initial({ every: options.every, json: options.json, top: options.top, lang: options.lang || savedLang(), now: Date.now() });
 let win = null;
 let shown = '';
 // (Each view sent is numbered: a test's step takes the report of a view sent after it, not of one drawn before.)
@@ -84,6 +110,7 @@ function send() {
   const text = JSON.stringify(v);
   if (text === shown) return;
   shown = text;
+  sendLang(v.lang);
   win.webContents.send('view', { ...v, seq: ++seq });
 }
 
@@ -93,7 +120,8 @@ async function write(file, text) {
     fs.writeFileSync(file, text);
     return file;
   }
-  const r = await dialog.showSaveDialog(win, { title: 'Save the sample as JSON', defaultPath: file, filters: [{ name: 'JSON', extensions: ['json'] }] });
+  const title = i18n.within(state.lang, () => i18n.tr('Save the sample as JSON'));
+  const r = await dialog.showSaveDialog(win, { title, defaultPath: file, filters: [{ name: 'JSON', extensions: ['json'] }] });
   if (r.canceled || !r.filePath) return false;
   fs.writeFileSync(r.filePath, text);
   return r.filePath;
@@ -118,6 +146,9 @@ ipcMain.on('ready', () => {
   if (TEST && win) win.webContents.send('test');
   sendTheme();
   shown = '';
+  const was = sentLang;
+  sentLang = null;
+  if (was) sendLang(was);
   send();
 });
 
@@ -136,6 +167,7 @@ ipcMain.on('report', (_event, what) => {
     if (apply('ctrl-c')) app.quit();
     return;
   }
+  if (step.page && win) win.webContents.send('test', step.page);
   if (step.hold) {
     held = true;
     return;

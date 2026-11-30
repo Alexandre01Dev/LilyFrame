@@ -18,6 +18,7 @@
 // process, an older macOS without RUSAGE_INFO_V6) is null. macOS only: elsewhere every read is empty.
 
 const { execFile } = require('node:child_process');
+const { tr } = require('./scalpel-i18n.cjs');
 
 const MIB = 1048576;
 
@@ -312,9 +313,10 @@ function formatDelta(measure, d) {
 /** The machine, said in a line. */
 function machineText(m, gpuBusy = null) {
   if (!m) return '';
-  const cores = m.cores ? `${m.cores} cores${m.performance && m.efficiency ? ` (${m.performance} performance, ${m.efficiency} efficiency)` : ''}` : null;
-  const gpu = m.gpu ? `${m.gpuCores ? `${m.gpuCores}-core ` : ''}GPU${gpuBusy === null || gpuBusy === undefined ? '' : `, ${Math.round(gpuBusy * 100)}% busy now (every app)`}` : null;
-  return [m.cpu, cores, gpu, m.memory ? `${Math.round(m.memory / 1024 / MIB)} GB of memory` : null].filter(Boolean).join(' · ');
+  // (In the interface's language: tools/scalpel-i18n.cjs; English outside it.)
+  const cores = m.cores ? `${tr('{n} cores', { n: m.cores })}${m.performance && m.efficiency ? ` (${tr('{p} performance, {e} efficiency', { p: m.performance, e: m.efficiency })})` : ''}` : null;
+  const gpu = m.gpu ? `${m.gpuCores ? tr('{n}-core GPU', { n: m.gpuCores }) : 'GPU'}${gpuBusy === null || gpuBusy === undefined ? '' : `, ${tr('{pct}% busy now (every app)', { pct: Math.round(gpuBusy * 100) })}`}` : null;
+  return [m.cpu, cores, gpu, m.memory ? tr('{n} GB of memory', { n: Math.round(m.memory / 1024 / MIB) }) : null].filter(Boolean).join(' · ');
 }
 
 module.exports = { MEASURES, VRAM, gpuMemoryOf, JXA, parseCounters, parseGpu, parseNettop, parseMachine, read, machine, rates, attach, format, formatDelta, perSecond, bytesText, machineText };
