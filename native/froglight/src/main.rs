@@ -2119,11 +2119,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // third. The trim below waits for two seconds without a frame, which a blinking caret never leaves.)
             if spares_due && args.trim && slow_presents.since_last(now) >= Duration::from_millis(100) {
                 spares_due = false;
+                let ((gone, gone_bytes), (kept, kept_bytes)) = renderer.release_unused_targets(e);
                 if let Some(trim_ws) = e.optional.engine_trim_working_set {
                     unsafe { trim_ws() };
                 }
                 if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
-                    eprintln!("frames rare since {:.1}s: the layer's spare drawables given back", started.elapsed().as_secs_f64());
+                    eprintln!(
+                        "frames rare since {:.1}s: the layer's spare drawables given back, {gone} layer targets unused by the last frame ({}), {kept} kept ({})",
+                        started.elapsed().as_secs_f64(),
+                        sys::mb(gone_bytes),
+                        sys::mb(kept_bytes)
+                    );
                 }
             }
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {

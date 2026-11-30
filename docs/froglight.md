@@ -116,6 +116,27 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
     the engine's at-rest release (`engine_trim_working_set`) once, between two frames. VS Code's window at rest keeps
     two drawables (37 MB of IOSurface) instead of three (56 MB). An engine whose `engine_trim_working_set` does not
     run its at-rest listener only gives its allocator's free pages back then.
+  - **Layer targets at rest.** VS Code's caret blink drew six layers of nearly the editor's size each time, in four
+    targets kept for good: 27 MB of GPU memory, each cleared at every blink. Three fixes, measured on VS Code's window
+    at rest (one run each, 2026-11-30): targets kept 26.8 MB → 0.2 MB, owned unmapped graphics memory 33 → 6 MB,
+    IOAccelerator 15 → 10 MB, footprint 327 → 276 MB. The picture is the same (its corners checked by capture).
+    - *A box rounded twice is one shape.* VS Code's editor part rounds the same box by 7 pixels, then by 8 inside it.
+      Neither holds the other's rectangle, so the inner one was masked, for everything that reached its corners: the
+      editor itself. What both let through is that box with the larger radius at each corner, which the shader cuts
+      like any rounded clip (`DrawList::push_rounded_clip`, `same_box` in `draw.rs`). No mask is opened any more.
+    - *A mask layer's target holds its picture only*: where its mask and what it masks meet (`masked_box` in
+      `renderer.rs`), not all of its mask. A layer inside that draws nothing (alpha 0) no longer counts. A glyph in
+      such a layer made an editor-sized clip-path layer.
+    - *The largest layers take their targets first, and a frame shares the targets it took already.* Layers are
+      planned innermost first, so they asked for targets smallest first: each larger size found none it fit and took
+      one more, and every size stayed busy because each layer then found its own. Their targets are now taken once all
+      are planned, largest first (`Renderer::take_targets`), and `LayerTarget::pick` prefers one the frame took
+      already. Those no frame takes go: after 120 frames, or as soon as frames are rare
+      (`release_unused_targets`, with the drawables above).
+    - What a matrix only moves (`translate3d(0, 0, 0)`) under a rounded clip is cut by the shader too: the renderer
+      takes the clip back by the translation (`run_round`). Only what a matrix turns, scales or flips is masked.
+  - `LILY_TRACE_MASKS=1` prints each rounded clip the renderer cannot cut, and why, and each mask opened.
+    `FROG_UI_LAYER_TRACE=1` prints each layer of each frame drawn, its mode and its target.
   - `--capture`, `--shot`, `--capture-steps`, `--bench`, `--self-test` and `--redraw always` still draw every frame.
     `--exit-after` says how many frames were presented and how many were not drawn again.
 - **Hidden captures**: `--capture shot.bmp [--frames n]` draws off screen in a hidden window and waits for scroll
@@ -833,8 +854,11 @@ into a render target, then laid down with its opacity, filter or blend. A target
 `LayerBegin` to its `LayerEnd`, a backdrop's at its own item, the root's the whole frame), and a layer whose span does
 not meet them takes it again: siblings share, a layer inside another never does (`LayerTarget::pick` in
 `renderer.rs`). Before, every layer took a target of its own: VsCompiled's workbench held ten of 1888 x 1506 each
-frame, 114 MB of GPU memory, where three are ever in use at once. VsCompiled web's memory as a whole is in
-[vscompiled-web-memory.md](vscompiled-web-memory.md).
+frame, 114 MB of GPU memory, where three are ever in use at once. Targets are taken once a frame's layers are all
+planned, the largest first, and a target the frame took already is shared before another is kept busy
+(`Renderer::take_targets`): those no frame takes go after 120 frames, or as soon as frames are rare. A mask layer's
+target holds only where its mask and what it masks meet (see *Layer targets at rest* under "Drawing and memory"). VsCompiled web's memory
+as a whole is in [vscompiled-web-memory.md](vscompiled-web-memory.md).
 
 ### Scrolling and resizing big pages (the user's target: 30-40 MB)
 

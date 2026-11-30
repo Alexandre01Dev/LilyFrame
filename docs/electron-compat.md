@@ -1123,8 +1123,13 @@ What is left, biggest first:
 - **The window's V8, 112 MB.** The bridge's isolate is not one of unbound-electron's, so `scalpel` does not read its
   spaces: `LFJS_TRACE_HEAP=1` prints them.
 - **The window's graphics, 88 MB.** Given back at rest already: 19 MB of the IOSurface (56 → 37 MB, with and without
-  FrogLight's `--trim`, the same night). The 18 MB of "Owned physical footprint (unmapped)", 146 regions with no
-  graphics tag, stayed the same either way: they are not yet identified.
+  FrogLight's `--trim`, the same night). Then most of the unmapped graphics memory: VS Code's editor part rounds the
+  same box twice (7 then 8 pixels), which FrogLight masked at each caret blink, six layers of nearly the editor's size
+  in four targets kept for good (26.8 MB). Now one shape the shader cuts, and the targets taken largest first and
+  shared ([froglight.md](froglight.md), "Layer targets at rest"). The window at rest, one run on 2026-11-30: footprint
+  327 → 276 MB, owned unmapped graphics 33 → 6 MB, IOAccelerator 15 → 10 MB, and the "Owned physical footprint
+  (unmapped)" without a graphics tag 18 → 5 MB. The window's graphics are now 37 + 6 + 10 = 53 MB, against the GPU
+  process's 141.
 
 #### What 60% would take
 
@@ -1137,7 +1142,7 @@ before the main process is counted.
 | A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
 | Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
 | The young generation's flag in the language servers | About a third of each: 36% for the TypeScript check | Only `NODE_OPTIONS` reaches them, and it would reach the terminal's and debugged programs' Node too. Not done |
-| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB). Left: Malloc Small's 91 MB, textures released at rest, the 18 MB of unmapped memory not yet identified ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
+| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest). Left: Malloc Small's 91 MB, textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
 **60% is out of reach in this scenario.** The best measured is 29% less than VS Code:
 - **The language servers alone** take more than half the budget, at Electron's density.
