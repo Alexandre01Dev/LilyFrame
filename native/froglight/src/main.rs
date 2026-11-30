@@ -672,6 +672,15 @@ fn parse() -> Result<Args, String> {
                 a.grant.plugin = true;
             }
             "--electron-window" => a.electron_window = value(&mut i)?.parse().map_err(|_| "--electron-window <id>")?,
+            // The user's own user agent for this run's pages, as Chromium's --user-agent switch (content_switches.cc,
+            // kUserAgent): the bridge reads LILYFRAME_USER_AGENT as each page starts, and a page's requests say it too.
+            // Blank, the bridge says its own. It is the user's setting: FrogLight never gives it a value.
+            "--user-agent" => {
+                let agent = value(&mut i)?;
+                // SAFETY (edition 2024): parse runs first in main, on the main thread, before FrogLight, the host or the
+                // bridge start a thread of their own.
+                unsafe { std::env::set_var("LILYFRAME_USER_AGENT", agent.trim()) };
+            }
             "--view-out" => a.view_out = Some(value(&mut i)?),
             // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
             "--allow-clipboard-read" => a.grant.clipboard_read = true,

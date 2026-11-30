@@ -88,6 +88,13 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   approved, and `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins),
   `--net *` (every origin but the local network), `--net off` (none, whatever the manifest says). `fetch`,
   `XMLHttpRequest` and `WebSocket` then go over the system's HTTP stack, in the bridge (no code in FrogLight).
+- **User agent**: `--user-agent <value>` is the user's own user agent for every page of the run, as Chromium's
+  `--user-agent` switch (content_switches.cc, `kUserAgent`): `navigator.userAgent`, `navigator.appVersion` (past the
+  first `/`, as Blink's) and the `user-agent` header of the page's requests (`fetch`, `XMLHttpRequest`), unless the
+  page sets one. It sets `LILYFRAME_USER_AGENT`, which the JS bridge reads as each page starts, so the variable does
+  the same for any LilyFrame host (the C# host, unbound-electron, where a webContents' own user agent comes first).
+  Trimmed; blank or not given, the bridge says its own (`Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko)
+  LilyFrame/1.0 Safari/537.36`). It is the user's setting: FrogLight and LilyFrame never supply a value for it.
 - **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
   default).
@@ -1028,7 +1035,8 @@ The difference left is the text's rasterization.
   in `FROG_JSBRIDGE` and the engine in `FROG_ENGINE`, and say so and pass without them): `page_zoom.rs` (the zoom keys
   with a field focused, the pinch's wheel kept or taken, `--pinch-zoom off`), `dialogs.rs` (a dialog on the user's
   gesture only, one a gesture, the chosen file the page's, a cancelled one, a folder chosen kept for the app's next
-  start and no other app's).
+  start and no other app's), `user_agent.rs` (`--user-agent` is the page's `navigator.userAgent` and `appVersion`,
+  trimmed; blank or absent, the bridge's own).
 
 ## Not yet (FrogLight debt)
 

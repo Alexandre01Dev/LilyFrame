@@ -2024,6 +2024,15 @@ fn version(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v
     rv.set_double(unsafe { dom::lfdom_version(dom_of(scope)) });
 }
 
+/// The user's own user agent (`LILYFRAME_USER_AGENT`), or undefined: `dom::lfdom_user_agent`.
+fn user_agent(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let p = unsafe { dom::lfdom_user_agent(dom_of(scope), &mut n) };
+    if !p.is_null() {
+        rv.set(string_of(scope, p, n).into());
+    }
+}
+
 fn elements(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let Ok(arg) = s(scope, &args, 2) else { return };
     let (root, how) = (u(scope, &args, 0), u(scope, &args, 1));
@@ -2226,7 +2235,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
+        "userAgent" => user_agent, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());

@@ -2676,9 +2676,10 @@
   // crypto (cryptoObject): 076-crypto.js.
 
   // The user agent: the host's for this page when it gives one (`userAgent` in its first __lily_load: an Electron app's
-  // webContents' user agent, as Chromium's renderer takes its frame's at commit), else the bridge's own, as Chromium
-  // says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).
-  const defaultUserAgent = `Mozilla/5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36`;
+  // webContents' user agent, as Chromium's renderer takes its frame's at commit), else the user's own for the process
+  // (LILYFRAME_USER_AGENT, which FrogLight's --user-agent sets, as Chromium's --user-agent switch), else the bridge's
+  // own, as Chromium says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).
+  const defaultUserAgent = (typeof N.userAgent === 'function' && N.userAgent()) || `Mozilla/5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36`;
   let pageUserAgent = null;
   const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
     get userAgent() { return pageUserAgent || defaultUserAgent; },

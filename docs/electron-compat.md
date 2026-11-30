@@ -1090,7 +1090,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `UNBOUND_ELECTRON_MARK_VERSIONS=0` | Leaves `process.versions.electron` out of the main process |
 | `UNBOUND_ELECTRON_VERSION` | The Electron version claimed (43.8.3) |
 | `UNBOUND_ELECTRON_USER_AGENT` | The user's own user agent, in place of the default one (`LilyFrame/… Electron/…`), as Chromium's `--user-agent=` switch replaces its own (that switch on the app's command line does the same). `app.userAgentFallback`, a session's and a webContents' user agent start from it, and an app still builds on it (Claude appends its name to the fallback). It is the user's setting: scalpel's "User agent" field and its `--user-agent` option set it. unbound-electron supplies no value for it and never will: without it the user agent says what the engine is. Empty: the default |
-| `LILYFRAME_USER_AGENT` | LilyFrame's own user agent setting: taken as the user's own user agent after `UNBOUND_ELECTRON_USER_AGENT` and `--user-agent=`. The same rules: the user's setting, no value supplied, empty is the default |
+| `LILYFRAME_USER_AGENT` | LilyFrame's own user agent setting (FrogLight's `--user-agent` sets it, and the JS bridge reads it for every LilyFrame page, in or out of an Electron app; there a webContents' own comes first): taken as the user's own user agent after `UNBOUND_ELECTRON_USER_AGENT` and `--user-agent=`. The same rules: the user's setting, no value supplied, empty is the default |
 | `UNBOUND_ELECTRON_LOCALE` | `app.getLocale()` |
 | `UNBOUND_ELECTRON_SCREEN` | The display, as `1512x982@2` |
 | `UNBOUND_ELECTRON_DARK` | `1` or `0`: dark mode |

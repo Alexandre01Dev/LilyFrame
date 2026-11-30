@@ -65,6 +65,7 @@ uint32_t lfdom_by_host_id(DomWorld *w, double host);
 void lfdom_set_recording(DomWorld *w, uint32_t on);
 const char *lfdom_take_records(DomWorld *w, size_t *length);
 double lfdom_version(DomWorld *w);
+const char *lfdom_user_agent(DomWorld *w, size_t *length);
 const uint32_t *lfdom_query(DomWorld *w, uint32_t root, const char *sel, size_t n, uint32_t all, uint32_t *error, size_t *length);
 uint32_t lfdom_matches(DomWorld *w, uint32_t id, const char *sel, size_t n);
 uint32_t lfdom_closest(DomWorld *w, uint32_t id, const char *sel, size_t n, uint32_t *error);
@@ -437,6 +438,17 @@ FN(take_records)
 
 FN(version) { (void)this_val; (void)argc; (void)argv; return JS_NewFloat64(ctx, lfdom_version(W)); }
 
+/* The user's own user agent (LILYFRAME_USER_AGENT), or undefined: lfdom_user_agent. */
+FN(user_agent)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const char *p = lfdom_user_agent(W, &n);
+    return p ? JS_NewStringLen(ctx, p, n) : JS_UNDEFINED;
+}
+
 FN(elements)
 {
     (void)this_val;
@@ -806,6 +818,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("setRecording", 1, js_set_recording),
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
     JS_CFUNC_DEF("version", 0, js_version),
+    JS_CFUNC_DEF("userAgent", 0, js_user_agent),
     JS_CFUNC_DEF("elements", 3, js_elements),
     JS_CFUNC_DEF("idb", 2, js_idb),
     JS_CFUNC_DEF("crypto", 1, js_crypto),

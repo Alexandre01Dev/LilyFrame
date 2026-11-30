@@ -430,6 +430,43 @@ fn navigator_says_the_user_agent_the_host_gives() {
     assert!(plain.eval("navigator.userAgent").contains("LilyFrame/"), "a page without one keeps the bridge's own");
 }
 
+/// The user's own user agent for the process (`LILYFRAME_USER_AGENT`, which FrogLight's `--user-agent` sets, as Chromium's
+/// `--user-agent` switch), trimmed, is navigator's and appVersion's when the host gives none for the page; the host's for a
+/// page still comes first; unset or blank, the bridge says its own. The environment is the process's, so this test binary
+/// is run again with it.
+#[test]
+fn navigator_says_the_users_own_user_agent() {
+    const CHILD: &str = "LFJS_TEST_USER_AGENT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let w = World::new();
+        w.call("__lily_load", PAGE);
+        println!("plain={}|", w.eval("navigator.userAgent"));
+        println!("version={}|", w.eval("navigator.appVersion"));
+        let host = World::new();
+        host.call("__lily_load", &PAGE.replacen('{', r#"{"userAgent":"Host/2.0","#, 1));
+        println!("host={}|", host.eval("navigator.userAgent"));
+        return;
+    }
+    let run = |agent: Option<&str>| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "tests::navigator_says_the_users_own_user_agent", "--nocapture", "--test-threads=1"]).env(CHILD, "1");
+        match agent {
+            Some(a) => c.env("LILYFRAME_USER_AGENT", a),
+            None => c.env_remove("LILYFRAME_USER_AGENT"),
+        };
+        let out = c.output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let set = run(Some("  Mine/7.1 (Own) Thing/2 \t"));
+    assert!(set.contains("plain=Mine/7.1 (Own) Thing/2|"), "the user's own, trimmed: {set}");
+    assert!(set.contains("version=7.1 (Own) Thing/2|"), "{set}");
+    assert!(set.contains("host=Host/2.0|"), "the host's for a page comes first: {set}");
+    for (name, agent) in [("blank", Some("  ")), ("unset", None)] {
+        let out = run(agent);
+        assert!(out.contains("plain=Mozilla/5.0 (") && out.contains("LilyFrame/1.0 Safari/537.36|"), "{name}: the bridge's own: {out}");
+    }
+}
+
 #[test]
 fn scripts_run_in_order_each_seeing_the_elements_before_it_and_their_changes_come_back() {
     let w = World::new();

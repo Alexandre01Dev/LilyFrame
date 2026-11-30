@@ -578,6 +578,31 @@ pub unsafe extern "C" fn lfdom_version(w: *mut DomWorld) -> f64 {
     world!(w).dom.version as f64
 }
 
+/// The user's own user agent for this process's pages: `LILYFRAME_USER_AGENT` (FrogLight's `--user-agent` sets it), as
+/// Chromium's `--user-agent` switch (content_switches.cc, kUserAgent). Trimmed; unset or blank gives null and no text, and
+/// the pages say the bridge's own. No value is ever supplied: it is the user's setting.
+pub fn user_agent_setting() -> Option<String> {
+    let agent = std::env::var("LILYFRAME_USER_AGENT").ok()?;
+    let agent = agent.trim();
+    (!agent.is_empty()).then(|| agent.to_owned())
+}
+
+/// [`user_agent_setting`] for the engines' glue: its text, or null when there is none.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_user_agent(w: *mut DomWorld, length: *mut usize) -> *const c_char {
+    let w = world!(w);
+    match user_agent_setting() {
+        Some(agent) => out_text(w, &agent, length),
+        None => {
+            unsafe { *length = 0 };
+            std::ptr::null()
+        }
+    }
+}
+
 /// Elements under `root` (in tree order): 0 every element, 1 of this qualified name (HTML ones lower-cased first),
 /// 2 having all these classes, 3 with this id (the first only).
 ///
