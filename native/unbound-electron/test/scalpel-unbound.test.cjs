@@ -213,9 +213,11 @@ test("a bundle probed: its archive's size, or its folder; why it cannot start; a
 });
 
 test("a run's environment: what belongs to the one starting it left out, the window's default bridge check off, its own set", () => {
-  const base = { PATH: '/bin', HOME: '/Users/me', UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_MAIN: '/x.js', SCALPEL_WINDOW_TEST: '[]', UNBOUND_ELECTRON_HEAP_STATS: '/h', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', SCALPEL_BRIDGE_CHECK_DEFAULTED: '1' };
+  const base = { PATH: '/bin', HOME: '/Users/me', UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_MAIN: '/x.js', SCALPEL_WINDOW_TEST: '[]', UNBOUND_ELECTRON_HEAP_STATS: '/h', FROGLIGHT_STATS: '/h', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', SCALPEL_BRIDGE_CHECK_DEFAULTED: '1' };
   const env = unbound.runEnv(base, { HOME: '/scratch/home', UNBOUND_ELECTRON_PACKAGED: '1', FROG_ENGINE: null });
   assert.deepEqual(env, { PATH: '/bin', HOME: '/scratch/home', UNBOUND_ELECTRON_PACKAGED: '1' });
+  // (The run's windows write how they draw beside its isolates' heaps, not into the folder of the scalpel starting it.)
+  assert.deepEqual(unbound.runEnv(base, { UNBOUND_ELECTRON_HEAP_STATS: '/run/heaps', FROGLIGHT_STATS: '/run/heaps' }).FROGLIGHT_STATS, '/run/heaps');
   // (A check turned off by the person stays off.)
   assert.equal(unbound.runEnv({ UNBOUND_ELECTRON_BRIDGE_CHECK: '0' }, {}).UNBOUND_ELECTRON_BRIDGE_CHECK, '0');
 });

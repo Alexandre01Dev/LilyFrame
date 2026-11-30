@@ -192,7 +192,7 @@ function cleanup(run) {
 /** The environment of a run: this one's, less what belongs to the process starting it, with the run's own. */
 function runEnv(base, own) {
   const env = { ...base };
-  for (const name of ['UNBOUND_ELECTRON_QUIET', 'UNBOUND_ELECTRON_MAIN', 'UNBOUND_ELECTRON_SITE', 'UNBOUND_ELECTRON_JS_FLAGS_SET', 'UNBOUND_ELECTRON_HEAP_STATS', 'SCALPEL_WINDOW_TEST', 'ELECTRON_RUN_AS_NODE']) delete env[name];
+  for (const name of ['UNBOUND_ELECTRON_QUIET', 'UNBOUND_ELECTRON_MAIN', 'UNBOUND_ELECTRON_SITE', 'UNBOUND_ELECTRON_JS_FLAGS_SET', 'UNBOUND_ELECTRON_HEAP_STATS', 'FROGLIGHT_STATS', 'SCALPEL_WINDOW_TEST', 'ELECTRON_RUN_AS_NODE']) delete env[name];
   // (The bridge check scalpel's own window turned off by default is on again: the app may need all of the bridge.)
   if (env.SCALPEL_BRIDGE_CHECK_DEFAULTED === '1') delete env.UNBOUND_ELECTRON_BRIDGE_CHECK;
   delete env.SCALPEL_BRIDGE_CHECK_DEFAULTED;
@@ -255,7 +255,7 @@ async function start({ id, bundle }, dispatch, { env = process.env } = {}) {
     const heaps = path.join(run.dir, 'heaps');
     fs.mkdirSync(home);
     fs.mkdirSync(heaps);
-    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1' });
+    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1' });
     const child = spawn(process.execPath, [LAUNCHER, app], { cwd: home, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     run.child = child;
     run.pid = child.pid;

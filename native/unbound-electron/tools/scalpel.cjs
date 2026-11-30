@@ -16,8 +16,9 @@
 // With UNBOUND_ELECTRON_HEAP_STATS set for it (scalpel sets it for every case: Electron does not read it), each isolate of
 // unbound-electron's Node processes says what its V8 heap holds, space by space (lib/heap-stats.cjs): the JS heap cut
 // again, into old objects, code, large objects, the young generation, and how much of each is live. In the same folder
-// (FROGLIGHT_STATS, which unbound-electron gives FrogLight), each FrogLight window says how it draws: its frames, their
-// work and gaps at percentiles, their stages, the slowest of them, its GPU textures and the JS bridge's heaps (readWindows).
+// (FROGLIGHT_STATS, set with it, which unbound-electron passes to its windows), each FrogLight window says how it
+// draws: its frames, their work and gaps at percentiles, their stages, the slowest of them, its GPU textures and the JS
+// bridge's heaps (readWindows).
 //
 //   node tools/scalpel.cjs [--window] [--lang fr]            the interface, in a LilyFrame window (tools/scalpel-ui.cjs)
 //   node tools/scalpel.cjs --menu [--pid <pid>] [--every 5] [--json out.json] [--top 4] [--lang fr]   the same, in this terminal
@@ -486,7 +487,8 @@ async function main() {
   for (let r = 0; r < options.runs && options.cases.length; r++) {
     for (const c of options.cases) {
       const heapFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'scalpel-heaps-'));
-      const env = { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_HEAP_STATS: heapFolder };
+      // (FrogLight's windows write how they draw there too: unbound-electron passes FROGLIGHT_STATS on.)
+      const env = { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_HEAP_STATS: heapFolder, FROGLIGHT_STATS: heapFolder };
       const child = spawn(c.command[0], c.command.slice(1), { stdio: 'ignore', detached: true, env });
       await sleep(options.at);
       for (let s = 0; s < options.samples; s++) {
