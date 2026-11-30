@@ -225,7 +225,7 @@ test("a process's categories, all of them biggest first, with their heaps; back 
   p = ui.view(state).process;
   assert.equal(p.pid, 100);
   assert.equal(p.heaps.length, 2);
-  assert.deepEqual(ui.view(state).crumbs, ['running trees', 'unbound-electron 100', 'main 100']);
+  assert.deepEqual(ui.view(state).crumbs, ['running trees', 'unbound-electron 100', 'node 100'], "a process by its program's name and pid");
   // (i on the tree's top line: no process.)
   ({ state } = run(state, 'q', 'home', 'i'));
   assert.equal(ui.view(state).screen, 'tree');
@@ -474,7 +474,8 @@ test('the LilyFrame window on a live tree: the list drawn, a tree opened by pid,
     assert.equal(reports.length, 4, line);
     const [first, role, marked, proc] = reports;
     assert.equal(first.screen, 'tree', JSON.stringify(first));
-    assert.deepEqual(first.crumbs, ['running trees', `pid ${target.pid}`]);
+    // (Opened by its pid, named once sampled after its program.)
+    assert.deepEqual(first.crumbs, ['running trees', `node ${target.pid}`]);
     assert.ok(parseFloat(first.total) > 30, `${first.total} MB`);
     assert.ok(first.rows >= 2, 'the tree and its roles');
     assert.ok(role.rows > first.rows, `a role opened: ${role.labels}`);

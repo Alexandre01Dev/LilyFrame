@@ -584,6 +584,11 @@ function stamp(at) {
 }
 
 const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, sample: null, at: null, gone: false, history: [] });
+/** A tree opened by its pid, named once sampled: its program's name and its pid ('busy-target.cjs 23120'). */
+function programName(sample, pid) {
+  const root = sample.processes.find((p) => p.pid === pid) || sample.processes[0];
+  return root && root.label ? `${root.label} ${pid}` : null;
+}
 const treeForPid = (s, pid) => s.trees.find((t) => t.pid === pid) || { pid, kind: 'pid', name: `pid ${pid}`, label: '' };
 const choices = (s) => (here(s).forCompare && s.a ? s.trees.filter((t) => t.pid !== s.a.pid) : s.trees);
 
@@ -1018,7 +1023,8 @@ function onSample(s, e) {
     if (e.slot === 'a') return ask({ ...next, a: null, mark: null, auto: false, screens: [{ ...next.screens[0], typing: null }], message }, { kind: 'list' });
     return { ...next, b: null, screens: next.screens.filter((sc) => sc.name !== 'compare'), message };
   }
-  return { ...next, [e.slot]: { ...x, sample: e.sample, at: e.at, gone: false, history: [...(x.history || []), pointOf(e.sample, e.at)].slice(-HISTORY) } };
+  const name = x.kind === 'pid' && x.name === `pid ${x.pid}` ? programName(e.sample, x.pid) || x.name : x.name;
+  return { ...next, [e.slot]: { ...x, name, sample: e.sample, at: e.at, gone: false, history: [...(x.history || []), pointOf(e.sample, e.at)].slice(-HISTORY) } };
 }
 
 function onEvent(s, e) {
@@ -1104,7 +1110,7 @@ function crumbs(s) {
     else if (screen.name === 'tree') out.push(s.a ? s.a.name : 'tree');
     else if (screen.name === 'process') {
       const p = s.a && s.a.sample && s.a.sample.processes.find((x) => x.pid === screen.pid);
-      out.push(p ? `${p.role} ${p.pid}` : `pid ${screen.pid}`);
+      out.push(p ? `${labelOf(p, frogLightAs(s.a))} ${p.pid}` : `pid ${screen.pid}`);
     } else if (screen.name === 'heaps') out.push('V8 heaps');
     else if (screen.name === 'compare') out.push(`with ${s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…'}`);
     else if (screen.name === 'unbound') out.push(`${screen.target.app} on unbound-electron`);

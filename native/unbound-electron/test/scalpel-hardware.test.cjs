@@ -455,3 +455,17 @@ test('the terminal: the total over time under the measures, a column of graphs w
   assert.ok(lines.some((l) => /^ {2}its footprint, the last 6 s: ▁▃▆█/.test(l)));
   assert.ok(lines.some((l) => /^ {4}CPU .* so far {2}[▁-█]{4}$/.test(l)), lines.join('\n'));
 });
+
+test("a tree opened by its pid is named after its program once sampled; a named one keeps its name", () => {
+  let { state } = run(ui.initial({ trees: TREES, now: AT }), { type: 'open', pid: 777 });
+  assert.equal(state.a.name, 'pid 777', 'not sampled yet');
+  const sample = sampleOf();
+  sample.processes[0].pid = 777;
+  sample.processes[0].label = 'busy-target.cjs';
+  ({ state } = run(state, { type: 'sample', slot: 'a', pid: 777, sample, at: AT }));
+  assert.equal(state.a.name, 'busy-target.cjs 777');
+  assert.deepEqual(ui.view(state).crumbs, ['running trees', 'busy-target.cjs 777']);
+  assert.equal(ui.view(state).tree.rows[0].label, 'busy-target.cjs 777');
+  assert.equal(opened().a.name, 'unbound-electron 100', "a tree from the list keeps the list's name");
+  assert.deepEqual(ui.view(run(opened(), { type: 'process', pid: 36884 }).state).crumbs.slice(-1), ['unbound-electron (FrogLight) 36884']);
+});
