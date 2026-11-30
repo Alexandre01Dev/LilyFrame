@@ -1726,7 +1726,7 @@
     const top = def.stack[def.stack.length - 1];
     if (top === ALREADY_CONSTRUCTED) throw new TypeError('This element was already constructed.');
     def.stack[def.stack.length - 1] = ALREADY_CONSTRUCTED;
-    const element = wrappers.get(top) || bind(Object.create(newTarget.prototype), top);
+    const element = liveWrapper(top) || bind(Object.create(newTarget.prototype), top);
     Object.setPrototypeOf(element, newTarget.prototype);
     return element;
   };
@@ -1757,7 +1757,7 @@
     } catch (e) {
       def.stack.pop();
       ceStates.set(id, { state: 'failed', definition: null });
-      const w = wrappers.get(id);
+      const w = liveWrapper(id);
       if (w) Object.setPrototypeOf(w, HTMLElement.prototype);
       reportException(e);
       return;
@@ -2519,16 +2519,14 @@
     if (s.element) wrap(s.element).textContent = rules.join('\n');
     else s.rules = rules;
   }
-  const elementSheets = new Map();
+  const elementSheets = new WeakMap(); // style or link element's wrapper -> its sheet (holding the wrapper: `pins`)
   sheetOf = (id) => {
     if (!isConnected(id)) return null;
-    let sheet = elementSheets.get(id);
-    if (!sheet) {
-      sheet = Object.create(CSSStyleSheet.prototype);
+    return perNode(elementSheets, id, () => {
+      const sheet = Object.create(CSSStyleSheet.prototype);
       sheetState.set(sheet, { element: id, rules: [], media: N.getAttr(id, 'media') || '', disabled: false, constructed: false });
-      elementSheets.set(id, sheet);
-    }
-    return sheet;
+      return sheet;
+    });
   };
   function styleSheetsOf(doc) {
     const sheets = () => N.elements(doc, 0, '').filter((e) => isHtml(e, 'style') || (isHtml(e, 'link') && /(^|\s)stylesheet(\s|$)/i.test(N.getAttr(e, 'rel') || ''))).map((e) => sheetOf(e)).filter(Boolean);

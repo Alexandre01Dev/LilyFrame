@@ -340,12 +340,14 @@
     s.writing = true;
     try { setA(s.element, 'style', text); } finally { s.writing = false; }
   }
-  const styles = new Map();
+  // (By the element's wrapper, which each declaration holds: `pins`, perNode.)
+  const styles = new WeakMap();
   {
     const prevStyleAttr = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
       if (ns === null && local === 'style') {
-        const decl = styles.get(e);
+        const w = liveWrapper(e);
+        const decl = w && styles.get(w);
         if (decl) {
           const st = styleState.get(decl);
           if (st && !st.writing) st.dirty = true;
@@ -354,17 +356,10 @@
       prevStyleAttr(e, local, ns, old, value);
     };
   }
-  function styleOf(id) {
-    let decl = styles.get(id);
-    if (!decl) {
-      decl = makeDeclaration({ element: id, text: null, dirty: true, writing: false, decls: [] });
-      styles.set(id, decl);
-    }
-    return decl;
-  }
-  const computedStyles = new Map();
+  const styleOf = (id) => perNode(styles, id, () => makeDeclaration({ element: id, text: null, dirty: true, writing: false, decls: [] }));
+  const computedStyles = new WeakMap();
   function computedStyle(id) {
-    let cachedDecl = computedStyles.get(id);
+    let cachedDecl = computedStyles.get(wrap(id));
     if (cachedDecl) return cachedDecl;
     const decl = makeDeclaration({
       readOnly: true,
@@ -414,7 +409,9 @@
         return own;
       },
     });
-    computedStyles.set(id, decl);
+    const w = wrap(id);
+    computedStyles.set(w, decl);
+    pins.set(decl, w);
     return decl;
   }
   const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'dfn', 'em', 'i', 'img', 'kbd', 'label', 'mark', 'q',
@@ -435,10 +432,10 @@
   class DOMStringMap {
     constructor() { throw new TypeError('Illegal constructor'); }
   }
-  const datasets = new Map();
-  function datasetOf(id) {
-    let d = datasets.get(id);
-    if (d) return d;
+  const datasets = new WeakMap(); // element's wrapper -> its dataset
+  const datasetOf = (id) => perNode(datasets, id, () => makeDataset(id));
+  function makeDataset(id) {
+    let d;
     const toAttr = (key) => 'data-' + key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
     const toKey = (attr) => attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
     const keys = () => {
@@ -475,7 +472,6 @@
         return v === null ? undefined : { value: v, writable: true, enumerable: true, configurable: true };
       },
     });
-    datasets.set(id, d);
     return d;
   }
 
@@ -612,9 +608,9 @@
     else popoverOpen.delete(id);
     element.dispatchEvent(new ToggleEvent('toggle', { oldState: open ? 'closed' : 'open', newState: open ? 'open' : 'closed' }));
   }
-  const internals = new Map();
+  const internals = new WeakMap(); // element's wrapper -> its ElementInternals
   function attachInternals(id) {
-    if (internals.has(id)) throw fail('NotSupportedError', 'ElementInternals were already attached.');
+    if (internals.has(wrap(id))) throw fail('NotSupportedError', 'ElementInternals were already attached.');
     const states = new Set();
     const i = {
       get shadowRoot() { const sr = shadowOf.get(id); return sr ? wrap(sr) : null; },
@@ -625,7 +621,7 @@
       states: { add: (s) => states.add(s), delete: (s) => states.delete(s), has: (s) => states.has(s), clear: () => states.clear(),
         get size() { return states.size; }, [Symbol.iterator]: () => states.values() },
     };
-    internals.set(id, i);
+    perNode(internals, id, () => i);
     return i;
   }
 
@@ -1218,6 +1214,9 @@
     // request has another number.)
     const n = ++imageRequestCount;
     imageRequests.set(id, n);
+    // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,
+    // still loads and fires, its listeners kept with its wrapper.)
+    const pin = liveWrapper(id);
     if (doc === N.main() && (srcset === null || srcset.trim() === '') && src !== null && src.trim() !== '') {
       const rawSrc = src.trim();
       let parsed = null;
@@ -1231,7 +1230,7 @@
           const rec = blob && blobData.get(blob);
           const sz = rec ? putHostImage(rawSrc, rec.bytes) : null;
           if (sz) { imageNaturals.set(id, sz); hostImageReady(id); }
-          fireEvent(wrap(id), new Event(sz || rec ? 'load' : 'error'));
+          fireEvent(pin || wrap(id), new Event(sz || rec ? 'load' : 'error'));
         });
         return;
       }
@@ -1244,7 +1243,7 @@
               imageNaturals.set(id, sz);
               hostImageReady(id);
             }
-            fireEvent(wrap(id), new Event(sz ? 'load' : 'error'));
+            fireEvent(pin || wrap(id), new Event(sz ? 'load' : 'error'));
           });
         });
         return;
@@ -1255,7 +1254,7 @@
       imageRequests.delete(id);
       let ok = (srcset !== null && srcset.trim() !== '') || (src !== null && src !== '');
       if (ok && (srcset === null || srcset.trim() === '')) ok = imageExists(src, doc);
-      fireEvent(wrap(id), new Event(ok ? 'load' : 'error'));
+      fireEvent(pin || wrap(id), new Event(ok ? 'load' : 'error'));
     });
   }
   {
@@ -1349,7 +1348,7 @@
   iface('HTMLTrackElement', 'track', (c) => reflect(c, 'kind src:u srclang label default:b'));
   iface('HTMLMapElement', 'map', (c) => {
     reflect(c, 'name');
-    Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id + '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id, '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'))); }, configurable: true });
   });
   iface('HTMLAreaElement', 'area', (c) => { reflect(c, 'alt coords shape noHref:b:nohref'); anchor(c); });
   // (The canvas element, its 2D context, ImageData, OffscreenCanvas and ImageBitmap: 0864-canvas.js.)
@@ -1367,6 +1366,7 @@
     c.prototype.assignedElements = function (options) { return this.assignedNodes(options).filter((n) => n.nodeType === 1); };
     c.prototype.assign = function (...nodes) {
       manualAssigned.set(this[ID], nodes.map(idOf));
+      manualPins.set(this, nodes);
       slotsChanged(N.root(this[ID]));
     };
   });
@@ -1385,9 +1385,11 @@
       if (pending) { pending.newState = newState; return; }
       const entry = { oldState, newState };
       pendingToggles.set(e, entry);
+      // (Its wrapper held until the task fires: a details script let go of keeps its listeners for it.)
+      const pin = liveWrapper(e);
       queueTask(() => {
         pendingToggles.delete(e);
-        if (entry.oldState !== entry.newState) fireEvent(wrap(e), new ToggleEvent('toggle', { oldState: entry.oldState, newState: entry.newState }));
+        if (entry.oldState !== entry.newState) fireEvent(pin || wrap(e), new ToggleEvent('toggle', { oldState: entry.oldState, newState: entry.newState }));
       });
     };
   }
@@ -1406,7 +1408,9 @@
       if (value !== undefined) this.returnValue = value;
       control(this[ID]).modal = false;
       const id = this[ID];
-      queueTask(() => fireSimple(id, 'close'));
+      // (The dialog held until its close event fired, its listeners with it.)
+      const pin = this;
+      queueTask(() => { if (pin) fireSimple(id, 'close'); });
     };
     c.prototype.requestClose = function (value) {
       if (fireSimple(this[ID], 'cancel', { cancelable: true })) this.close(value);
@@ -1457,11 +1461,11 @@
         },
         configurable: true,
       },
-      tBodies: { get() { const id = this[ID]; return cachedCollection(id + '\u0004tbodies', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tbody')))); }, configurable: true },
+      tBodies: { get() { const id = this[ID]; return cachedCollection(id, '\u0004tbodies', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tbody')))); }, configurable: true },
       rows: {
         get() {
           const id = this[ID];
-          return cachedCollection(id + '\u0004rows', () => liveList(HTMLCollection.prototype, () => {
+          return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => {
             const kids = childIds(id);
             const rowsOf = (s) => childIds(s).filter((x) => isHtml(x, 'tr'));
             const out = [];
@@ -1518,7 +1522,7 @@
   iface('HTMLTableCaptionElement', 'caption', (c) => reflect(c, 'align'));
   iface('HTMLTableColElement', 'col colgroup', (c) => reflect(c, 'span:p align ch:s:char chOff:s:charoff vAlign:s:valign width'));
   const sectionRows = (c) => {
-    Object.defineProperty(c.prototype, 'rows', { get() { const id = this[ID]; return cachedCollection(id + '\u0004rows', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tr')))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'rows', { get() { const id = this[ID]; return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tr')))); }, configurable: true });
     c.prototype.insertRow = function (index = -1) {
       const rows = this.rows;
       index = toLong(index);
@@ -1539,7 +1543,7 @@
   iface('HTMLTableRowElement', 'tr', (c) => {
     reflect(c, 'align ch:s:char chOff:s:charoff vAlign:s:valign bgColor:s:bgcolor');
     Object.defineProperties(c.prototype, {
-      cells: { get() { const id = this[ID]; return cachedCollection(id + '\u0004cells', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'td') || isHtml(x, 'th')))); }, configurable: true },
+      cells: { get() { const id = this[ID]; return cachedCollection(id, '\u0004cells', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'td') || isHtml(x, 'th')))); }, configurable: true },
       rowIndex: {
         get() {
           let table = N.parent(this[ID]);
@@ -1620,7 +1624,7 @@
     enumerated(c, 'enctype', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded', 'application/x-www-form-urlencoded');
     Object.defineProperty(c.prototype, 'encoding', Object.getOwnPropertyDescriptor(c.prototype, 'enctype'));
     Object.defineProperties(c.prototype, {
-      elements: { get() { const id = this[ID]; return cachedCollection(id + '\u0004elements', () => liveList(HTMLFormControlsCollection.prototype, () => formElements(id))); }, configurable: true },
+      elements: { get() { const id = this[ID]; return cachedCollection(id, '\u0004elements', () => liveList(HTMLFormControlsCollection.prototype, () => formElements(id))); }, configurable: true },
       length: { get() { return formElements(this[ID]).length; }, configurable: true },
     });
     Object.assign(c.prototype, {
@@ -1756,7 +1760,7 @@
       options: {
         get() {
           const id = this[ID];
-          return cachedCollection(id + '\u0004options', () => {
+          return cachedCollection(id, '\u0004options', () => {
             const l = liveList(HTMLOptionsCollection.prototype, () => optionsOf(id));
             optionsOwner.set(l, id);
             return l;
@@ -1765,7 +1769,7 @@
         configurable: true,
       },
       length: { get() { return optionsOf(this[ID]).length; }, set(n) { this.options.length = n; }, configurable: true },
-      selectedOptions: { get() { const id = this[ID]; return cachedCollection(id + '\u0004selected', () => liveList(HTMLCollection.prototype, () => optionsOf(id).filter(optionSelected))); }, configurable: true },
+      selectedOptions: { get() { const id = this[ID]; return cachedCollection(id, '\u0004selected', () => liveList(HTMLCollection.prototype, () => optionsOf(id).filter(optionSelected))); }, configurable: true },
       selectedIndex: {
         get() { return optionsOf(this[ID]).findIndex(optionSelected); },
         set(i) {
@@ -1811,7 +1815,7 @@
     });
   });
   iface('HTMLDataListElement', 'datalist', (c) => {
-    Object.defineProperty(c.prototype, 'options', { get() { const id = this[ID]; return cachedCollection(id + '\u0004options', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'option'))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'options', { get() { const id = this[ID]; return cachedCollection(id, '\u0004options', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'option'))); }, configurable: true });
   });
   iface('HTMLOptGroupElement', 'optgroup', (c) => reflect(c, 'disabled:b label'));
   const HTMLOptionElement = iface('HTMLOptionElement', 'option', (c) => {
@@ -1907,7 +1911,7 @@
     controlCommon(c);
     Object.defineProperties(c.prototype, {
       type: { get() { return 'fieldset'; }, configurable: true },
-      elements: { get() { const id = this[ID]; return cachedCollection(id + '\u0004elements', () => liveList(HTMLCollection.prototype, () => N.elements(id, 0, '').filter((e) => N.ns(e) === 1 && LISTED.has(N.string(e, 0))))); }, configurable: true },
+      elements: { get() { const id = this[ID]; return cachedCollection(id, '\u0004elements', () => liveList(HTMLCollection.prototype, () => N.elements(id, 0, '').filter((e) => N.ns(e) === 1 && LISTED.has(N.string(e, 0))))); }, configurable: true },
     });
   });
   iface('HTMLLegendElement', 'legend', (c) => {
@@ -1966,17 +1970,20 @@
     set nonce(v) { setA(this[ID], 'nonce', String(v)); }
     get autofocus() { return getA(this[ID], 'autofocus') !== null; }
   }
-  const animated = new Map();
+  const animated = new WeakMap(); // element's wrapper -> Map(attribute -> its animated string)
   function animatedString(id, attr) {
-    const key = id + ':' + attr;
-    let a = animated.get(key);
+    const w = wrap(id);
+    let strings = animated.get(w);
+    if (!strings) animated.set(w, (strings = new Map()));
+    let a = strings.get(attr);
     if (!a) {
       a = Object.freeze({
         get baseVal() { return getA(id, attr) ?? ''; },
         set baseVal(v) { setA(id, attr, String(v)); },
         get animVal() { return getA(id, attr) ?? ''; },
       });
-      animated.set(key, a);
+      strings.set(attr, a);
+      pins.set(a, w);
     }
     return a;
   }
