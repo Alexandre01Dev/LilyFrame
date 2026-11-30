@@ -11,6 +11,11 @@
 // Chromium's error code (`net::ERR_NAME_NOT_RESOLVED`, -105), and CORS for a page's request to another origin
 // (the preflight, Access-Control-Allow-Origin and -Credentials, the headers exposed). Not here: an HTTP cache, a
 // preflight cache, HTTP authentication's prompts, client certificates, a proxy (Node's fetch goes direct).
+//
+// The requests go through Node's fetch, or through Chromium's own network when the process chose it
+// (lib/electron/cronet.cjs, docs/cronet.md: the lilyframe_cronet package, LILYFRAME_CRONET, LILYFRAME_NETWORK).
+
+const cronet = require('./cronet.cjs');
 
 /** Chromium's network error codes (net/base/net_error_list.h) a failed request is told by. */
 const NET_ERRORS = {
@@ -44,6 +49,8 @@ function failure(name) {
 
 /** The error codes of a failed fetch (Node's: its cause, or the causes of an AggregateError), as Chromium's. */
 function netError(e) {
+  // Chromium's network names its failures itself.
+  if (e && e.netError) return e.netError;
   const causes = [];
   for (let c = e; c && causes.length < 8; c = c.cause) {
     causes.push(c);
@@ -244,12 +251,25 @@ function preflightCheck(url, origin, credentials, method, names, status, headers
 /** How long a request may wait for the network before it fails (Chromium has none for a page; the window's link waits 30 s). */
 const REQUEST_TIMEOUT_MS = 28000;
 
+/** The app's folder, where its froglet.fletproj may list lilyframe_cronet (read once, on the first request). */
+function appFolder() {
+  return require('./app.cjs').app.getAppPath();
+}
+
 /**
- * One request over the network (Node's fetch, its redirects not followed: respond follows them, through the session),
- * as respond's answers are: { status, statusText, headers, setCookies, bytes }. Its body decoded (Node's fetch decodes
- * gzip, deflate and br: their Content-Encoding and Content-Length go). Throws what fetch throws; netError names it.
+ * One request over the network (Node's fetch, or Chromium's when the process chose it; its redirects not followed:
+ * respond follows them, through the session), as respond's answers are: { status, statusText, headers, setCookies,
+ * bytes }. Its body decoded (Node's fetch decodes gzip, deflate and br, Chromium's zstd too: their Content-Encoding and
+ * Content-Length go). Throws what the network throws; netError names it.
  */
-async function send(url, { method = 'GET', headers = {}, body = null } = {}) {
+async function send(url, init = {}) {
+  const chosen = await cronet.network(appFolder);
+  if (chosen.kind === 'cronet') return cronet.send(chosen.service, url, { ...init, timeoutMs: REQUEST_TIMEOUT_MS });
+  if (chosen.kind === 'unavailable') throw Object.assign(new Error(`Chromium's network is required and cannot be used (${chosen.why})`), { netError: failure('FAILED') });
+  return nodeSend(url, init);
+}
+
+async function nodeSend(url, { method = 'GET', headers = {}, body = null } = {}) {
   const upper = String(method || 'GET').toUpperCase();
   const hasBody = body != null && upper !== 'GET' && upper !== 'HEAD';
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
