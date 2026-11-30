@@ -511,73 +511,165 @@ A `WebContentsView` has its WebContents from the start, as in Electron. Claude d
 stopped there ("Invalid value used as weak map key") while it had none. `BrowserWindow.fromWebContents` gives the
 window the view is in.
 
-**A view's page is drawn in its window, at its view's bounds, and gets its input there**, as Electron draws it:
-- **One process a window, one page a view.** The window's FrogLight holds its views' pages beside its own
-  (`lilyframe-host`'s `view_pages.rs`). Each has its own document and layout, its own JS world (its iframes' worlds
-  with it), its own preload and its own images. Each also has its own link to the main process, made with the
-  window's endpoint and token and the view's webContents id (`electron::connect_page`). So its IPC, `sendSync`,
-  requests, load events and commands are its own, as Electron keeps one renderer per webContents.
+**A view's page is shown in its window, at its view's bounds, and gets its input there**, as Electron shows it. On
+macOS each view's page runs in a process of its own for its webContents' whole life, and its window shows its frames
+(below). Elsewhere, and where a window cannot show them, the window's own FrogLight draws its views' pages
+([the fallback](#a-views-page-drawn-in-its-windows-process-the-fallback)).
+
+What both have in common:
 - **The window's commands.**
-  - `viewPage {id, site, page, width, height}` opens a view's page; `viewPageDrop` drops it.
-  - `viewLayout {views: [{id, x, y, width, height, clip, visible, background}]}` places the pages bottom to top, in
+  - `viewLayout {views: [{id, x, y, width, height, clip, visible, background}]}` places the views bottom to top, in
     the order the view tree paints (a view's children over it, later siblings over earlier ones). Each entry gives
     the view's bounds in the window, the part of it its parents leave (`clip`), whether it and its parents are
-    visible, and its background.
+    visible, and its background. A plain `View` with a colour is an entry of its own (`plain: true`), drawn in its
+    place in that order (Electron's `View.setBackgroundColor`).
   - unbound-electron sends `viewLayout` again, once a turn, whenever the tree changes (`addChildView`,
     `removeChildView`, `setBounds`, `setVisible`, `setBackgroundColor`) and whenever the window is resized.
   - The window's `contentView` fills the window. The other views keep the bounds the app gives them, as in Electron
     (Claude sets them on the window's `resize`).
   - A window that shows only views (no page of its own) is started on a blank page.
-- **Drawing.** Each frame, each page's scripts take their turn as that page's. Then the window's page is drawn, and
-  each visible view's page over it, at its bounds, within its clip, on its background. The background is white unless
-  `setBackgroundColor` gives another (Electron's `#AARRGGBB`).
-- **Input.**
+- **Each page is its own**: its own document and layout, its own JS world (its iframes' worlds with it), its own
+  preload and images, and its own link to the main process (the window's endpoint and token and the view's
+  webContents id). So its IPC, `sendSync`, requests, load events and commands are its own, as Electron keeps one
+  renderer per webContents. Its background is white unless `setBackgroundColor` gives another (Electron's
+  `#AARRGGBB`).
+- **Input**, routed by the window (`lilyframe-host`'s `view_pages.rs`):
   - The pointer goes to the topmost visible view's page under it, or to the page a press began on until the buttons
     are up. That page's scripts hear it in their own client area (`clientX` counts from the view's corner).
   - A press focuses the page under it, as `webContents.focus()` does, and each page is told `focus` and `blur`.
     Pressing the window's own page gives the keys back to it.
   - Keys and characters go to the focused page. A key that page cancels types nothing.
-  - The wheel and a trackpad's scroll go to the page under the pointer. When the pointer leaves the window, the page
-    it was over is told.
+  - The wheel (down and sideways), a trackpad's scroll and its pinch go to the page under the pointer. A trackpad
+    gesture stays with the page where it began until it ends, momentum included, as Chromium latches it. When the
+    pointer leaves the window, the page it was over is told.
   - The cursor is the one of the page under the pointer, and the theme reaches every page.
-  - FrogLight's scripted steps (`--click`, `--key`, `--type-text`) are routed the same way.
-- **The loop** wakes for a page's timers, animations and pending messages, and sleeps otherwise.
+  - FrogLight's scripted steps (`--click`, `--move`, `--wheel-at`, `--key`, `--type-text`) are routed the same way.
+- **Drag regions.** A press on a view's page's `-webkit-app-region: drag` (not on a `no-drag` part of it) moves the
+  window when the window has no system title bar (`titleBarStyle` other than the default, or `frame: false`), as
+  Electron's: the window starts the system's drag from that very event (`performWindowDragWithEvent:`), and the page
+  hears neither the press nor its release. In a window with the system's title bar, the press is the page's.
+- **Zoom.** `setZoomLevel` and `setZoomFactor` on a view's contents zoom that page alone. The zoom keys (Ctrl or Cmd
+  with `+`, `-`, `0`) and Ctrl with the wheel zoom the page they reach; its FrogLight tells the main process the new
+  level (`zoom-level`), which zooms the session's other pages with the same host with it, as Chromium's
+  `HostZoomMap` does (its key: the host, or the whole address of a page without one).
+- **The pinch** is heard by the page under it (Chromium's wheel with Ctrl held). It magnifies a page, a window's or a
+  view's, only once `webContents.setVisualZoomLevelLimits` allows more than 1, as Electron, whose visual zoom is off by
+  default (it magnified every page before).
 
-**A view whose page loads before it is in a window** (the decision taken):
-- Its page loads and runs in a hidden FrogLight of its own, a page host. Its preload, IPC and load events work, as
-  Electron loads a view's page whether it is shown or not.
-- Page hosts are not in `getAllWindows()`, are not announced by `browser-window-created`, and do not count for
-  `window-all-closed`.
-- When the view is put in a window, its page moves there: the page host ends and the window's FrogLight opens the page
-  again. This is a reload: its scripts start again and its state is lost.
-- A view taken out of its window leaves its page in that window's process, hidden and running. Put back in the same
-  window, it shows at once, without a reload. Put in another window, its page is opened again there.
-- A page whose view is not shown (hidden, out of the window, of no size) is laid out unseen until it has loaded. Its
-  scripts start after its first frame, and an app often shows a view only once its page has loaded.
-- Once loaded and out of sight, a page is not laid out and asks for no frame (Chromium stops painting a hidden page
-  too). Its timers and messages still run.
+**The decision: each view's page in a process of its own, its frames shared with its window (macOS).** Two designs
+were weighed on 2026-11-30:
+- **A, out-of-process pages composited by the window.** A view's page runs in a FrogLight of its own (its page
+  host) from its first load to its close, whichever window shows it. It draws each frame into a surface it shares
+  with its view's window (an IOSurface), and the window puts that surface on screen at the view's bounds. This is
+  Chromium's own split (a renderer per page, its frames composited elsewhere).
+- **B, one process for all of an app's windows**, every page in it.
+
+A was chosen, on this evidence:
+- FrogLight's loop is built around one window: one GLFW window, one renderer, one frame pacing, one event queue. Its
+  page state is `Rc` (not `Send`) and each page's V8 isolate is bound to its thread. B therefore means either one
+  thread for every window and page, where a busy page holds up every window of the app (worse than before, where it
+  held up its own window), or a loop rewritten around threads that this state cannot cross. Neither keeps a busy page
+  from holding up the others.
+- A's costs, measured on this Mac (macOS 27, Apple silicon) with a probe and the tests:
+  - a surface's mach port through the window's bootstrap rendezvous: **0.039 ms** a round trip (the deprecated global
+    IOSurface lookup took 5.85 ms, and is not used);
+  - an input across the view link (a Unix socket, one thread each end): **9 to 11 µs** median, 80 to 200 µs at the
+    99th percentile (`view_link`'s `an_input_crosses_the_link_in_well_under_a_millisecond`);
+  - a view's frame on screen **3 to 14 ms** after the press it answers (from the time the window sent the press to the
+    Core Animation commit that shows the frame the page host drew for it, the page host's layout and draw included;
+    `FROGLIGHT_TRACE_VIEWS=1`: 8.3 and 14.2 ms in the two-views fixture, 2.8 to 7.0 ms in views-alive). The trace
+    also counts, from an input that changed nothing (a move), the next frame a timer draws: up to that timer's period;
+  - reading a 1600 by 1200 surface on the CPU, which only captures do: 0.84 ms.
+- A keeps the in-process code (`view_pages.rs`) as it was, as the fallback.
+
+How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-host`'s `view_link.rs`):
+- **The page host.** unbound-electron starts a view's webContents' FrogLight with `--view-out <socket>` (a socket
+  beside the main link's, in its private folder) and without the arguments meant for the app's windows. It is never
+  shown, and draws with OpenGL. When its view is put in a window, the window is told `viewRemote {id, socket}`
+  (again whenever either is started anew), and connects: a `HELLO` with the main process's token, its window id and
+  its rendezvous's name. The window that connects last takes the view (its move to another window); the link of the
+  one before is closed. Through it all the page goes on: its scripts, timers, state and connections.
+- **The link.** The window sends the view's layout (`LAYOUT`: its size in points, the scale, whether it is seen and
+  focused, its colour) and the input over it (`INPUT`, each with the time it was sent); the page host lays its page
+  out at the view's size and takes the input as its own window's. It sends `FRAME`, `CURSOR` (the pointer's look over
+  it) and `REGIONS` (its draggable regions in the view's points) back.
+- **Surfaces.** The page host draws each frame into a framebuffer whose colour is an IOSurface (up to three, on the
+  view's colour). It finishes the frame (`glFinish`), sends the surface's mach port to the window's rendezvous the
+  first time that window is to show it, then says `FRAME`. A surface is drawn into again only once the window has
+  given it back (`RELEASE`) and nothing reads it any more (`IOSurfaceIsInUse`). With none free, the page host draws
+  when one comes back, or tries again soon (16 ms, then twice as long each time, up to the heartbeat's 500 ms): a
+  surface the last window showed frees without a word from the new one. A page host whose view no window shows lays
+  its page out for its scripts (until they have started, then when they or the main process wake it) and draws
+  nothing; between two windows, and out of any, its page keeps the size its last window gave it, as a view keeps its
+  bounds in Electron (an empty layout, which a window says for a view it has not laid out yet, changes nothing). When
+  its window lets it go or hides it with the pointer over it, its page hears the pointer leave.
+- **The window's compositor.** Over its content view's layer, a container layer holds, for each view in the paint
+  order, a clip layer (the view's colour; a plain `View`'s colour alone) and in it a layer whose contents are the
+  view's latest surface (flipped: OpenGL's rows go up). Each turn the window takes the surfaces that came, shows each
+  view's newest frame and places every layer in one Core Animation transaction, then gives back the surfaces it no
+  longer shows. A capture blends the same frames into the window's picture, where the screen shows them.
+- **Trust.** A page host must say the token to be heard, and the window takes a surface only from the process at the
+  other end of that view's link: the mach message's audit trailer gives the sender's pid, checked against the
+  socket's `LOCAL_PEERPID`.
+- **Frame sync.** A frame is shown only whole (the page host finished it before saying so), never torn, and never
+  drawn into while it is on screen. The window's own page is presented by Metal and the views by the Core Animation
+  commit, each when it is ready; they are not presented together. A view resized shows its previous frame, clipped to
+  its new bounds on its colour, until its page host's frame at the new size comes (about a frame), as Chromium
+  without its surface synchronization.
+- `webContents.getProcessId()` is the page host's pid. Its `focus` and `blur` are its view's (the window focused and
+  the view's page the focused one), not its never-shown window's. `webContents.focus()` has the view's window give
+  that page the keys (`viewFocus`).
+- **The fallback.** A window whose FrogLight cannot show page hosts (no layer to put them on: it says
+  `view-remote-failed` with `window: true`) draws its views' pages itself, as below, and so does every window with
+  `UNBOUND_ELECTRON_VIEWS=inprocess` and every window off macOS. A page host its window could not reach
+  (`view-remote-failed` with `window: false`), or one that cannot draw for a window (another renderer than OpenGL: it
+  says `view-out-failed`, gives up its socket, and the windows that connected see their link close), has its view's
+  page alone drawn by its window, from then on; the window's other views keep their page hosts.
+
+<a id="a-views-page-drawn-in-its-windows-process-the-fallback"></a>
+**A view's page drawn in its window's process (the fallback).** The window's FrogLight holds its views' pages beside
+its own (`view_pages.rs`): `viewPage {id, site, page, width, height}` opens one, `viewPageDrop` drops it. Each frame,
+each page's scripts take their turn as that page's; then the window's page is drawn, and each visible view's page over
+it, at its bounds, within its clip, on its background. The loop wakes for a page's timers, animations and pending
+messages, and sleeps otherwise. There:
+- a view whose page loads before it is in a window runs it in a hidden FrogLight of its own (a page host, not one of
+  the app's windows: not in `getAllWindows()`, not announced by `browser-window-created`, not counted by
+  `window-all-closed`); put in a window, the page moves there and starts again;
+- a view taken out of its window leaves its page in that window's process, hidden and running; put back in the same
+  window, it shows at once; put in another window, it starts again there; it also starts again when the window's own
+  page navigates (the window gets a new FrogLight);
+- a page whose view is not shown is laid out unseen until it has loaded (its scripts start after its first frame),
+  and once loaded and out of sight it is not laid out and asks for no frame (its timers and messages still run);
+- all of the window's pages share its thread, so a busy page holds up the window and its other pages.
 
 **What is left** (the differences are also in [Not as in Electron](#not-as-in-electron)):
-- A view's page starts again when it moves to a window (from its page host or from another window). It also starts
-  again when the window's own page navigates, since the window gets a new FrogLight and its views' pages go with it.
-- All of a window's pages share its thread. A busy view page (a long parse, a synchronous request) holds up the window
-  and its other pages; Chromium gives each page its own renderer.
-- Not given to a view's page yet:
-  - zoom (`setZoomLevel` on a view's contents warns once);
-  - drag regions (`-webkit-app-region` in a view's page does not move the window);
-  - a trackpad's pinch (ignored over a view);
-  - a sideways wheel.
-- A plain `View`'s background colour is not drawn; only a `WebContentsView`'s is, under its page.
-- A trackpad scroll goes to the page under the pointer at each of its events. A gesture that crosses a view's edge is
-  therefore split between two pages; Chromium keeps a gesture on the page where it began.
+- Off macOS, a view's page is drawn in its window's process, with the fallback's limits above. Sharing frames there
+  needs that platform's shared surfaces (a DXGI shared handle, a dma-buf).
+- The page host draws with OpenGL (Apple's, deprecated but present). Drawing with the engine's Metal backend needs
+  it to draw into an IOSurface-backed texture it is given (an engine export).
+- The window's page and its views are presented separately (Metal, then the Core Animation commit), and a resized
+  view shows its previous frame for about a frame ("Frame sync" above).
+- Each page host is a FrogLight process of its own, with its own V8 and renderer.
+- On screen, the views' layers were checked through captures, which blend the same surfaces the screen shows; the
+  screen itself could not be captured on this Mac (no screen-recording permission for the session).
+- A window that shows page hosts' frames and also draws a view's page itself (one page host it could not reach, or
+  that cannot draw for it) puts the page hosts' frames and the plain views' colours over the pages it draws, whatever
+  their order in the tree.
+- With visual zoom allowed (`setVisualZoomLevelLimits` above 1), a page host's draggable regions are told in its
+  unmagnified points: a pinched view's drag regions are where they would be without the pinch.
+- The view link queues what it is sent without a bound (a page host stopped, `SIGSTOP`, while its window sends it
+  input grows the window's queue for it), and a window's page host reads the `HELLO`s of the windows connecting one
+  at a time (each given 3 s).
 - The image decoder's worker threads ask the window's link, not the view page's, for files of the app's scheme. This
-  matters only for a view of another session whose handlers differ.
+  matters only for a view of another session whose handlers differ (the fallback only).
 - `did-frame-navigate` is not emitted. Claude desktop waits for a subframe's `did-frame-navigate` to show its view
   again ([Other Electron apps](#other-electron-apps-claude-bitwarden-fluxer)). Emitting it for a subframe needs the
-  window to tell the main process which of its requests is for an iframe's document.
+  page to tell the main process which of its requests is for an iframe's document.
 
 `UNBOUND_ELECTRON_TRACE_VIEWS=1` prints a window's views each time their layout changes: each one's page, whether it is
-shown or hidden (by itself or by a parent), its box and its clip.
+shown or hidden (by itself or by a parent), its box and its clip. `FROGLIGHT_TRACE_VIEWS=1` prints, in a window, each
+view's frame's time on screen after the input it answers. `UNBOUND_ELECTRON_VIEW_ARGS` (a JSON array) gives the page
+hosts' FrogLights more arguments, for debugging.
 
 **Pages from the web.** `loadURL('https://…')` (a window's `loadURL`, `webContents.loadURL`, a `WebContentsView`'s)
 loads the page as Electron does, and it runs in LilyFrame's engine, so the app's preload and its IPC run in it. The
@@ -918,7 +1010,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | --- | --- |
 | `app` | Real: lifecycle, quit sequence, paths (`getPath`, `setPath`), name, version, locale, command-line switches, `whenReady`, `focus`, `relaunch` (a new main process), `userAgentFallback`, `configureWebAuthn` (macOS: its options checked and kept, as Electron's; no platform authenticator behind them). Accepted: the single-instance lock (always granted), badge, Dock menu, jump lists, login items |
 | `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)), `contentView` and `setContentView`, the bounds setters' `animate` (macOS glides, [Window animations](#window-animations)). Not yet: navigation, child windows (see below) |
-| `View`, `WebContentsView`, `ImageView` | Partial: the tree, bounds and visibility as Electron keeps them; a `WebContentsView`'s page drawn in its window at its view's bounds, with its input; no zoom, drag regions or pinch in a view's page, and no `did-frame-navigate` ([Windows](#windows)) |
+| `View`, `WebContentsView`, `ImageView` | Partial: the tree, bounds and visibility as Electron keeps them; a plain `View`'s background colour; a `WebContentsView`'s page shown in its window at its view's bounds, with its input (the sideways wheel, a trackpad's scroll and pinch latched to the page they began on), its zoom and its drag regions; on macOS each view's page runs in a process of its own for its webContents' whole life (moves between windows, navigations of the window, a busy page beside it), elsewhere in its window's; no `did-frame-navigate` ([Windows](#windows)) |
 | `webContents` | Real: `send`, `postMessage`, `ipc`, `loadURL`, `loadFile`, `executeJavaScript`, `insertCSS`, zoom, `getURL`, `getTitle`, `isLoading`, the load events, `userAgent` (its session's until it is set). Accepted: devtools, printing, `capturePage` (an empty image) |
 | `ipcMain` / `ipcRenderer` | Real: `send`, `on`, `once`, `invoke`, `handle`, `sendSync`, `postMessage` with ports, `sendTo` |
 | `contextBridge` | Partial: `exposeInMainWorld` defines the API on the page's window (no isolated world; see below) |
@@ -960,13 +1052,12 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
   ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)).
 - **Dialogs** ignore `filters` and `securityScopedBookmarks`; a message box shows at most three buttons.
 - **A `WebContentsView`'s page** ([Windows](#windows)):
-  - it starts again when its view moves into a window (from its hidden page host or from another window), and when
-    the window's own page navigates;
-  - it shares its window's thread with the window's page and the other views' pages, so a busy page (a long parse, a
-    synchronous request) holds up the whole window;
-  - it is not zoomed, has no drag regions, and gets no pinch and no sideways wheel;
-  - a trackpad gesture crossing a view's edge is split between the two pages;
-  - a plain `View`'s background colour is not drawn;
+  - on macOS it runs in a FrogLight of its own (its page host) and its window shows its frames: the window's page and
+    its views are presented separately (Metal, then a Core Animation commit), and a resized view shows its previous
+    frame, clipped, for about a frame;
+  - off macOS (and with `UNBOUND_ELECTRON_VIEWS=inprocess`) it runs in its window's FrogLight: it starts again when
+    its view moves into another window and when the window's own page navigates, and a busy page holds up the whole
+    window;
   - `did-frame-navigate` is not emitted.
 - **No Chromium surface**: no devtools, no printing, no `webview` tag, no `BrowserView`, no service workers, no shared
   textures, no `desktopCapturer`, no WebRTC beyond what LilyFrame has.
@@ -1029,11 +1120,36 @@ has less):
     a window moving there;
   - a resized window laying its views out again, its root view filling it;
   - two windows loading in the same turn both connecting;
+  - (macOS) a view's page host started once and kept through its view's moves into two windows and the first
+    window's navigation, each window told `viewRemote` with its socket and none `viewPage`, `getProcessId()` the page
+    host's, and the page host started without the windows' own arguments;
+  - a window that cannot show page hosts (`view-remote-failed`) drawing the view's page itself;
+  - a page host its window could not reach (`view-remote-failed` with `window: false`) drawn by the window alone,
+    the window's other view kept in its page host (before, every view of the window lost its page host);
+  - a page host that cannot draw for a window (`view-out-failed`): its view's page drawn by its window, both for a
+    view already in it and for one put in it later, and after a navigation, with no page host started again
+    (before, the view stayed empty);
+  - `webContents.focus()` of a page host's view telling its window `viewFocus`, and not focusing the page host's own
+    window, which is never shown (before, the keys stayed where they were);
+  - a plain `View`'s colour in the layout, in its place;
+  - the zoom keys' level going to the session's pages of the same host and no others;
+  - a page's visual zoom off from the start, `setVisualZoomLevelLimits(1, 3)` told to its FrogLight and kept for the
+    page it navigates to;
 - `two-views`: live, two `WebContentsView`s side by side in a real FrogLight window (`test/fixtures/two-views`). Each
   page loads with its own preload and IPC at its view's size. The right view is moved and made smaller once both have
   loaded. A scripted press on each is heard by that page alone, at its own client point, and answered over its own
   IPC. The window's picture is read back: each page's colour where its view is, the window's page around them and
   where the right view no longer is;
+- `views-alive` (macOS): live, a window with two `WebContentsView`s and a plain `View` (`test/fixtures/views-alive`),
+  each view's page in its page host. The counter view's page, loaded in no window, is put in the window, moved to a
+  second window and back, and the second window destroyed: it loads once, in one process (not the window's, and its
+  `getProcessId()` through each move), its count going on without a gap, its width kept. A press on the other view's
+  page blocks it for 2 s: the counter's page ticks on (at least 12 times) and hears a press meanwhile. A press on the
+  counter's drag bar is heard by no page, one on its `no-drag` button is. The busy view's `setZoomFactor(1.5)` lays its
+  page out 1.5 times smaller, the counter's not. The wheel reaches the counter's page; a sideways trackpad scroll and
+  a pinch (a wheel with Ctrl) the busy one's. The window's picture: each page at its view's bounds, the busy page's
+  bar at its zoom and not magnified by the pinch, the plain View's colour over it, the window's page around. With
+  `UNBOUND_ELECTRON_VIEWS=inprocess` (the fallback, as before) it fails: the counter's page loads four times;
 - `window-animate`: the bounds setters carry `animate` only when it is asked for (`setBounds`, `setSize`,
   `setPosition`, `setContentBounds`, `setContentSize`);
 - `configure-webauthn`: `app.configureWebAuthn` on macOS only, its options kept and a wrong one refused (Claude);
@@ -1140,7 +1256,24 @@ On the Rust side:
   `each_view_page_has_a_link_of_its_own` (two pages, two INITs, IPC and commands each on its own socket);
 - `lilyframe-host`'s view pages:
   - `view_pages`'s own tests: colours read as Electron writes them, a layout's views bottom to top with their clips,
-    a page speaking on its own link, the pointer hitting the topmost visible view within its clip;
+    a page speaking on its own link, the pointer hitting the topmost visible view within its clip; a plain `View`'s
+    background drawn in its place (`a_plain_view_s_background_is_drawn_in_its_place`); a trackpad gesture staying
+    with the page it began over, the window's page included (`a_gesture_stays_with_the_page_it_began_over`,
+    `a_trackpad_gesture_is_not_split_at_a_view_s_edge`); a page host's page shown and given its input in the view's
+    points, the sideways wheel and the pinch included (`a_page_host_s_page_is_shown_and_given_its_input`); a press on
+    a view's draggable region moving a frameless window and heard by no page, its release neither
+    (`a_view_s_draggable_region_moves_a_frameless_window`, `a_click_on_a_draggable_region_is_not_the_page_s`); a
+    plain view's colour a compositor's layer only over page hosts' frames, drawn in the window's frame otherwise
+    (`a_plain_view_s_background_is_a_layer_only_over_page_hosts_frames`: before, its layer hid the pages drawn in the
+    window); `webContents.focus()` giving a page host's page the keys, told by its layout
+    (`web_contents_focus_gives_a_page_host_s_page_the_keys`); a page host linked again forgotten first, its surfaces
+    with it (`a_page_host_linked_again_is_gone_first`);
+  - `view_link`'s tests: every input, a layout, a frame and regions going across as they were given; frames in order
+    and the end of a link; a window without the token never handed over; the process at the other end known
+    (`a_link_knows_the_process_at_its_other_end`); an input across in well under a millisecond; the last region that
+    has a point deciding whether it drags; a listener given up closing the links it had not taken
+    (`a_listener_given_up_closes_the_links_it_had_not_taken`: before, a window that connected to a page host that
+    could not draw waited on a link nobody read);
   - `tests/view_pages.rs`: two real pages drawn at their bounds and nowhere else, each hearing its own input (focus,
     keys, capture across views, a view moved over another), a page clipped by the views around it, a page not shown
     yet loading unseen, a hidden page's animation asking for no frame;
@@ -1157,6 +1290,16 @@ On the Rust side:
     `a_standard_scheme_has_an_origin_of_its_own` (Fluxer);
   - `a_long_text_is_parsed_in_linear_time` (a Cloudflare challenge frame's 665 KB inline script held Claude's window
     for about 35 s).
+- FrogLight's page hosts (macOS): `view_out`'s `the_window_that_connects_last_takes_the_view` (a view moved to another
+  window: the new window's layout and input taken, the old link closed, nothing of it kept),
+  `an_empty_layout_keeps_the_size_the_page_had` (before, the page was laid out at its hidden window's 800 by 600 in
+  between), `the_page_hears_the_pointer_leave_when_its_window_lets_go`, `a_starved_frame_is_drawn_again_soon` and
+  `a_colour_is_premultiplied_by_its_alpha`; `view_surface`'s `a_surface_crosses_the_rendezvous_with_who_sent_it` (an
+  IOSurface's mach port through the window's rendezvous, with the sender's pid),
+  `a_page_host_linked_again_keeps_the_surfaces_it_sends_at_once`, `a_short_message_s_trailer_is_not_read` and
+  `a_capture_has_the_views_frames_at_their_bounds`; `electron`'s
+  `a_pinch_magnifies_only_once_the_visual_zoom_limits_allow_it` and `the_views_commands_are_the_view_pages`
+  (`viewFocus` among them);
 - FrogLight's: `an_electron_page_has_the_network_of_a_renderer`, `the_views_commands_are_the_view_pages`, the scripted steps (`a_last_wait_ends_the_steps_when_it_is_over`,
   `a_chord_names_its_modifiers_and_one_key`), and `tests/shots.rs` (a `--shot` mid-run, read back by pixel); the window
   animations (`window_motion`: a frame asked completed and kept within the limits, frames asked one after the other
@@ -1784,6 +1927,7 @@ itself does; none is for one app.
 | | | Then its page logged "'rel' has no supported tokens" (`link.relList.supports(…)` threw) | A link's `relList` supports Chromium's keywords (`preload`, `modulepreload`, `stylesheet`…) | Its window opens and stays up, blank: its pages are WebContentsViews, run but not drawn (until the row below); it quits cleanly (code 0) |
 | | | Then its main view, `https://claude.ai`, failed with `ERR_UNKNOWN_URL_SCHEME`; once loaded, the view's page host was refused when it connected ("the main process closed the connection before INIT") | Pages from the web, the main process their network ([Windows](#windows)); a page host's FrogLight is let in | Its view loads `https://claude.ai` in its hidden page host and runs it: Cloudflare answers 403 with its challenge page, whose scripts run and fetch through the session, but the challenge's frame (`challenges.cloudflare.com`) is another origin's, shown without its scripts, so the challenge never completes; Claude loads the page again after about 20 s. Nothing was signed in to |
 | | | Then its window stayed blank: a `WebContentsView`'s page ran in a hidden page host and was not drawn | Each view's page drawn in its window's FrogLight at its view's bounds, with its input ([Windows](#windows)); the parser adds a long text in linear time (the challenge frame's 665 KB inline script held the window about 35 s); an overlay scroll bar at rest and a hidden page's animations no longer keep the window drawing (a core spun) | Its window draws its own page: Claude's "Couldn't connect to Claude" card, retrying, with its Reload button (drawn without its styles). Its `https://claude.ai` view loads in the window's process, its page laid out unseen, and stops at the challenge. Claude keeps that view hidden: it hides it on the load error (Cloudflare's 403) and shows it again only on a subframe's `did-frame-navigate` once a Turnstile frame is there, an event unbound-electron does not emit. At rest its window's FrogLight uses under 1% of a core (it spun one before). Nothing was signed in to, and the challenge was not interacted with |
+| | | Then its `https://claude.ai` view's page started again when its view was put in the window (it loads first in a hidden page host), and ran on the window's thread | Each view's page in a page host of its own for its webContents' whole life, its frames shown by its window (macOS, [Windows](#windows)) | Its `https://claude.ai` view's page runs in its page host from its first load on, the window never reloading it: it gets to Cloudflare's challenge, Turnstile's script and frame fetched, and stops at the challenge; Claude loads it again after its own timer (about 15 s). Its window shows its "Couldn't connect to Claude" card and Reload button, styled since a frame's origin is serialized as Chromium does. Nothing was signed in to, and the challenge was not interacted with |
 | Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
 | | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
 | | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |
@@ -1795,6 +1939,10 @@ What is left:
   to tell the main process which request is an iframe's document ([Windows](#windows)). Shown, that view would show
   Cloudflare's challenge, where it stops: its frame (`challenges.cloudflare.com`) is another origin's, run without its
   scripts. Nothing would go past its sign-in page here anyway.
+- **Claude's view in the fallback** (`UNBOUND_ELECTRON_VIEWS=inprocess`): drawn in the window's process, the view's
+  page fails to load Turnstile's script at once ("Failed to load the script
+  https://challenges.cloudflare.com/turnstile/…"), and Claude loads it again after about 3 s, over and over; in its
+  page host the same script loads. Not looked into.
 - **Claude's window's own page**: its error card draws without its styles (a serif font, a plain button; not looked
   into). It also logs "getInitialLocale failed": Claude's IPC refuses the call because the window's `file:` page
   has the origin `null` ("did not pass origin validation"; not looked into further).
@@ -1830,12 +1978,12 @@ What is left:
    its first screen. Next: its language list and flag glyph (LilyFrame's rendering).
 7. Done: pages from the web (`loadURL('https://…')`, a window's or a view's), the main process their network: its
    session's cookies, `webRequest`, interception, redirects and Chromium's error codes ([Windows](#windows)). Done: a
-   `WebContentsView`'s page drawn in its window at its view's bounds, its input routed to it ([Windows](#windows)).
-   Next:
+   `WebContentsView`'s page drawn in its window at its view's bounds, its input routed to it; on macOS each view's
+   page in a page host of its own for its webContents' whole life (kept through moves and navigations, not held up by
+   a busy page), with its zoom, drag regions, pinch and sideways wheel ([Windows](#windows)). Next:
    - `did-frame-navigate` (a subframe's needs the window to say which request is an iframe's document), which Claude
      waits for to show its view;
-   - a view's page kept running when it moves into a window instead of reloaded;
-   - zoom, drag regions and the pinch in a view's page;
+   - page hosts off macOS (a DXGI shared handle, a dma-buf), and drawing them with Metal (an engine export);
    - for the web, an HTTP cache, `SameSite`, streamed responses, and another origin's iframe run in a world of its own.
 8. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
    system commands), but only macOS has been run, and the application menu has no menu bar there yet.
