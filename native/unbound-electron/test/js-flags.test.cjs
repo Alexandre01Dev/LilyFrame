@@ -97,7 +97,9 @@ test('the main process: started again in place with its flags, and the app sees 
     const run = (args, env) => {
       const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'unbound-electron.js'), main, ...args], {
         encoding: 'utf8',
-        env: { ...process.env, UNBOUND_ELECTRON_BRIDGE_CHECK: '0', ...env },
+        // (No app bundle: this app is named after its scratch folder, and a bundle for it would outlive the folder.
+        // The restart for the flags alone is what is checked here; test/app-bundle.test.cjs checks the bundle's.)
+        env: { ...process.env, UNBOUND_ELECTRON_BRIDGE_CHECK: '0', UNBOUND_ELECTRON_APP_BUNDLE: '0', ...env },
       });
       assert.equal(r.status, 0, r.stderr);
       return JSON.parse(r.stdout);
