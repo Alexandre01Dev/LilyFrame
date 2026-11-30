@@ -731,8 +731,9 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 202 tests (`node --test test/*.test.cjs`; 201 passed and 1 skipped, the
-`frog` loop, on 2026-11-30):
+`cd native/unbound-electron && npm test` runs 203 tests (`node --test test/*.test.cjs`; 202 passed and 1 skipped, the
+`frog` loop, on 2026-11-30; the live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk
+has less):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
@@ -1191,9 +1192,9 @@ window, `tools/scalpel-window`, an app on unbound-electron, when FrogLight is bu
 from; in the terminal itself with `--menu`, in raw mode, the terminal given back as it was on quitting. One model draws
 both: `update(state, input)` takes a key, a click or what an effect brought back, `view(state)` is plain data, and
 whatever touches the machine (`ps`, a sample, a file) is only asked for, so the tests drive it on fixtures.
-- **The trees running now**: unbound-electron's, VS Code's, FrogLight's (said as what they run, native or
-  unbound-electron's, and whether the JS bridge is in them), other Electron and Chromium apps, each with its processes
-  and RSS. ↑↓ and ⏎ or `1`–`9` open one, `p` takes a pid (the tree is then named after its program), `s` picks processes
+- **The trees running now**: unbound-electron's, FrogLight's (said as what they run, native or unbound-electron's, and
+  whether the JS bridge is in them), Electron apps (VS Code one of them, named after its bundle like the others) and
+  Chromium apps, each with its processes and RSS. ↑↓ and ⏎ or `1`–`9` open one, `p` takes a pid (the tree is then named after its program), `s` picks processes
   by hand.
 - **A tree**, as spark opens a profile: its footprint, then by role, process, group, category and, in unbound's
   isolates, V8 space, each line with its MB, its share of the tree and a bar. ⏎ or → opens a line, ← closes it, `e`
@@ -1210,7 +1211,8 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
 - **Compare** (`c`): two trees, a tree and a pick, or two picks, side by side: memory by group, role and category, the
   difference in MB and %, and every other measure.
 - **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
-  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run.
+  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. Not VS
+  Code: a run of it needs its own isolation (a portable folder, scratch data and extensions folders), which `x` says.
 
 On a tree, `r` samples again, `a` samples every few seconds (`+` and `−` change the interval), `m` marks a sample and
 every line then shows its difference against it (`u` unmarks), `s` saves the JSON (`--json`'s shape, with what each

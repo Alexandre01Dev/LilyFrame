@@ -7,8 +7,8 @@
 // view) and the terminal (`renderText`, in raw mode). Nothing here needs a terminal or a window, so the tests drive it.
 //
 // What it shows (tools/scalpel.cjs for the groups):
-//   - the trees running now worth dissecting: unbound-electron's main processes, VS Code's, FrogLight windows, other
-//     Electron and Chromium apps, each with its processes and RSS (cheap: `ps`); or a pid typed;
+//   - the trees running now worth dissecting: unbound-electron's main processes, FrogLight windows, Electron apps (VS
+//     Code among them) and Chromium apps, each with its processes and RSS (cheap: `ps`); or a pid typed;
 //   - a tree, as spark shows a profile: the whole footprint, then by role, process, group and category, and for
 //     unbound's isolates the JS heap by isolate and V8 space, each line with its MB, its share of the tree and a bar;
 //     or by group first (who holds the JS heap). Above it, the role table and the groups' bar;
@@ -44,11 +44,11 @@ const { tr, trn, colon } = i18n;
 
 const MIB = 1048576;
 const EVERY = [1, 2, 5, 10, 30, 60];
-const KINDS = ['unbound-electron', 'vscode', 'froglight', 'electron', 'chromium', 'pid'];
+const KINDS = ['unbound-electron', 'froglight', 'electron', 'chromium', 'pid'];
 // (FrogLight is said as what it runs: an unbound-electron app's windows, or a native one, a LilyFrame site of its own.)
 const ON_FROGLIGHT = 'unbound-electron (FrogLight)';
-const KIND_LABELS = { 'unbound-electron': ON_FROGLIGHT, vscode: 'VS Code', froglight: 'FrogLight', electron: 'Electron', chromium: 'Chromium', pid: 'process', picked: 'picked by hand' };
-const KIND_NAMES = { 'unbound-electron': 'unbound-electron', vscode: 'VS Code', froglight: 'FrogLight', pid: 'process' };
+const KIND_LABELS = { 'unbound-electron': ON_FROGLIGHT, froglight: 'FrogLight', electron: 'Electron', chromium: 'Chromium', pid: 'process', picked: 'picked by hand' };
+const KIND_NAMES = { 'unbound-electron': 'unbound-electron', froglight: 'FrogLight', pid: 'process' };
 const GROUP_LABEL = Object.fromEntries(scalpel.GROUPS.map((g) => [g.key, g.label]));
 const V8_TAG = 'App-Specific Tag 16';
 const WRAPPER = /^(\S*\/)?(sh|bash|zsh|env)(\s|$)/;
@@ -144,9 +144,10 @@ function treeLabel(kind, command) {
 
 /**
  * The trees worth dissecting in a `ps -axww -o pid=,ppid=,rss=,command=` table: unbound-electron's main processes,
- * VS Code's and other Electron and Chromium apps' (a process with Chromium helpers of its own bundle below it), and
- * FrogLight windows that are no part of one of those. Each with its kind, name, label, processes (shells and `env`s
- * left out) and RSS in bytes; unbound's first, then VS Code's, FrogLight's, Electron's, Chromium's, the biggest first.
+ * Electron and Chromium apps' (a process with Chromium helpers of its own bundle below it), and FrogLight windows that
+ * are no part of one of those. Each with its kind, name, label, processes (shells and `env`s left out) and RSS in bytes;
+ * unbound's first, then FrogLight's, Electron's, Chromium's, the biggest first. VS Code is an Electron app like the
+ * others, said as one; `vscode` on its tree only keeps x from starting it (whyNotUnbound).
  * `self` (the window's own main process) is left out; `isElectron(bundle)` tells Electron's bundles from Chromium's.
  * A FrogLight tree says whether it is `native`; an app's tree carries its `bundle` (the experimental unbound option);
  * each its FrogLight processes' pids (`froglights`), and `jsBridge` null until withBridges says whether they run on it.
@@ -171,7 +172,7 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     if (r.pid > 1 && !/--type=/.test(r.command)) {
       const bundle = bundleOf(r.command);
       if (bundle !== '.' && bundle !== '/' && (children.get(r.pid) || []).some((c) => /--type=/.test(c.command) && c.command.startsWith(`${bundle}/`))) {
-        if (VSCODE.test(r.command)) return 'vscode';
+        if (VSCODE.test(r.command)) return 'electron';
         return isElectron(bundle) ? 'electron' : 'chromium';
       }
     }
@@ -208,9 +209,10 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     const { command } = byPid.get(pid);
     const list = below(pid);
     const native = kind === 'froglight' ? nativeFrogLight(command) : null;
-    const bundle = kind === 'electron' || kind === 'chromium' || kind === 'vscode' ? bundleOf(command) : null;
+    const bundle = kind === 'electron' || kind === 'chromium' ? bundleOf(command) : null;
+    const vscode = kind === 'electron' && VSCODE.test(command);
     const froglights = list.filter((r) => /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
-    trees.push({ pid, kind, name: treeName(kind, command, pid, native !== false), label: treeLabel(kind, command), processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, froglights, jsBridge: null, pids: list.map((r) => r.pid), cpu: null });
+    trees.push({ pid, kind, name: treeName(kind, command, pid, native !== false), label: treeLabel(kind, command), processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, vscode, froglights, jsBridge: null, pids: list.map((r) => r.pid), cpu: null });
   }
   return trees.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
 }
@@ -666,7 +668,7 @@ function stamp(at) {
   return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
 }
 
-const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, sample: null, at: null, gone: false, history: [] });
+const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, vscode: Boolean(t.vscode), sample: null, at: null, gone: false, history: [] });
 /** A tree opened by its pid, named once sampled: its program's name and its pid ('busy-target.cjs 23120'). */
 function programName(sample, pid) {
   const root = sample.processes.find((p) => p.pid === pid) || sample.processes[0];
@@ -904,18 +906,17 @@ const UNBOUND = {
   ],
 };
 
-/** Whether a tree's app can be started on unbound-electron from here: an Electron app's, for now. */
+/** Whether a tree's app can be started on unbound-electron from here: an Electron app's, for now, VS Code left out. */
 function unboundOffered(t) {
-  return Boolean(t && t.kind === 'electron' && t.bundle);
+  return Boolean(t && t.kind === 'electron' && t.bundle && !t.vscode);
 }
 
 /** Why a tree's cannot, said when x is pressed on it. */
 function whyNotUnbound(t) {
+  if (t.vscode) return tr('{name}: VS Code is left out, a run of it needs its own isolation (a portable folder, scratch data folders)', { name: t.name });
   switch (t.kind) {
     case 'chromium':
       return tr('{name} is a Chromium app: its backend is native code, with no JavaScript main process for unbound-electron to run', { name: t.name });
-    case 'vscode':
-      return tr('{name}: VS Code is left out, a run of it needs its own isolation (a portable folder, scratch data folders)', { name: t.name });
     case 'unbound-electron':
     case 'froglight':
       return tr('{name} already runs on FrogLight', { name: t.name });
@@ -1471,6 +1472,7 @@ function treeView(s) {
     kindLabel: kindText(a),
     tags: tagsOf(a),
     label: a.label,
+    unbound: unboundOffered(a),
     gone: a.gone,
     pivot: s.pivot,
     measure,

@@ -42,7 +42,7 @@ function sampleOf({ grow = 0, heaps = true } = {}) {
 const EMPTY = { processes: [], heaps: [] };
 const TREES = [
   { pid: 100, kind: 'unbound-electron', name: 'unbound-electron 100', label: 'examples/hello', processes: 2, rss: 300 * MB },
-  { pid: 400, kind: 'vscode', name: 'VS Code 400', label: 'data tmp/u', processes: 9, rss: 900 * MB },
+  { pid: 400, kind: 'electron', vscode: true, name: 'VS Code 400', label: 'data tmp/u', processes: 9, rss: 900 * MB },
 ];
 const AT = new Date(2026, 10, 30, 14, 5, 9).getTime();
 
@@ -65,7 +65,7 @@ function opened(options = {}) {
 const rowsOf = (state) => ui.view(state).tree.rows;
 const selected = (state) => rowsOf(state).find((r) => r.selected);
 
-test('the running trees in a ps table: unbound, VS Code, FrogLight, Electron and Chromium apps; nothing inside another, no launchd, not itself', () => {
+test('the running trees in a ps table: unbound, FrogLight, Electron apps (VS Code one of them), Chromium apps; nothing inside another, no launchd, not itself', () => {
   const table = [
     '    1     0  1000 /sbin/launchd',
     '  200     1  5000 /opt/node /x/bin/unbound-electron.js /apps/foo/myapp --flag',
@@ -91,12 +91,15 @@ test('the running trees in a ps table: unbound, VS Code, FrogLight, Electron and
     trees.map((t) => [t.kind, t.name, t.label, t.processes, t.rss / 1024]),
     [
       ['unbound-electron', 'unbound-electron 200', 'foo/myapp', 3, 10000],
-      ['vscode', 'VS Code 400', 'data s/u', 2, 14000],
       ['froglight', 'FrogLight 300', 's/web · app.html', 1, 8000],
+      ['electron', 'Visual Studio Code 400', 'data s/u', 2, 14000],
       ['electron', 'Slack 500', '', 2, 9000],
       ['chromium', 'Brave Browser 600', '', 2, 10000],
     ],
   );
+  // (VS Code an Electron app like Slack, though no bundle test said so: the one told apart, for x alone.)
+  assert.deepEqual(trees.map((t) => [t.name, t.vscode]).slice(2, 4), [['Visual Studio Code 400', true], ['Slack 500', false]]);
+  assert.equal(trees[2].bundle, '/Applications/Visual Studio Code.app');
   assert.equal(ui.bundleOf('/Applications/Visual Studio Code.app/Contents/MacOS/Electron --inspect'), '/Applications/Visual Studio Code.app');
   assert.equal(ui.bundleOf('/opt/bin/thing --x'), '/opt/bin');
 });

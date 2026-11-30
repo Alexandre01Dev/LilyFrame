@@ -67,7 +67,7 @@ const sampleOf = (...processes) =>
 test('every process to pick from: its program, its role and tree; trees first, each main first; shells, env and the interface left out', () => {
   assert.deepEqual(
     TREES.map((t) => t.name),
-    ['unbound-electron 100', 'VS Code 400'],
+    ['unbound-electron 100', 'Visual Studio Code 400'],
   );
   assert.deepEqual(
     ROWS.map((r) => [r.pid, r.program, r.role, r.rss / 1024, r.tree]),
@@ -75,9 +75,9 @@ test('every process to pick from: its program, its role and tree; trees first, e
       [100, 'node unbound-electron.js', 'main', 50000, 'unbound-electron 100'],
       [101, 'froglight', 'window', 80000, 'unbound-electron 100'],
       [102, 'node worker.cjs', 'utility', 20000, 'unbound-electron 100'],
-      [400, 'Electron', 'main', 90000, 'VS Code 400'],
-      [401, 'Code Helper (Renderer)', 'renderer', 60000, 'VS Code 400'],
-      [402, 'Code Helper (Plugin)', 'extension host', 30000, 'VS Code 400'],
+      [400, 'Electron', 'main', 90000, 'Visual Studio Code 400'],
+      [401, 'Code Helper (Renderer)', 'renderer', 60000, 'Visual Studio Code 400'],
+      [402, 'Code Helper (Plugin)', 'extension host', 30000, 'Visual Studio Code 400'],
       [700, 'redis-server', 'redis-server', 5000, null],
     ],
   );
@@ -87,7 +87,7 @@ test('every process to pick from: its program, its role and tree; trees first, e
   assert.deepEqual(pids('40'), [400, 401, 402]);
   assert.deepEqual(pids('HELPER'), [401, 402]);
   assert.deepEqual(pids('window'), [101]);
-  assert.deepEqual(pids('vs code'), [400, 401, 402]);
+  assert.deepEqual(pids('visual studio'), [400, 401, 402]);
   assert.deepEqual(pids('nothing like it'), []);
 });
 
@@ -190,7 +190,7 @@ test('Enter opens the pick as a tree: sampled as those pids, each keeping its ro
   ({ state, asked } = picking('down', 'down', 'down', 'down', 'enter'));
   assert.deepEqual(asked, [{ kind: 'sample', slot: 'a', pid: 'picked:401', pids: [401] }]);
   assert.equal(state.a.name, 'Code Helper (Renderer) 401');
-  assert.equal(state.a.label, 'VS Code');
+  assert.equal(state.a.label, 'Visual Studio Code');
   // (A process no role names, from one app: the collection's role kept, the main one for the first, as a tree's.)
   ({ state } = picking('end', 'enter'));
   assert.equal(state.a.name, 'redis-server 700');
@@ -207,8 +207,8 @@ test('a pick from two apps says each role with its app; a pick that reads nothin
   const rows = ROWS.filter((r) => [101, 401, 700].includes(r.pid));
   assert.deepEqual(ui.processRows(PS, TREES, 900).filter((r) => r.pid === 101)[0].app, 'unbound-electron');
   const slot = ui.update(picking(...rows.map((r) => ({ type: 'check', pid: r.pid }))).state, 'enter').a;
-  assert.deepEqual(slot.roles, { 101: 'unbound-electron · window', 401: 'VS Code · renderer', 700: 'other · redis-server' });
-  assert.equal(slot.label, 'unbound-electron, VS Code, other processes');
+  assert.deepEqual(slot.roles, { 101: 'unbound-electron · window', 401: 'Visual Studio Code · renderer', 700: 'other · redis-server' });
+  assert.equal(slot.label, 'unbound-electron, Visual Studio Code, other processes');
   // (Read nothing: gone, or not ours to read.)
   let { state } = picking('space', 'enter');
   ({ state } = run(state, { type: 'sample', slot: 'a', pid: 'picked:100', sample: { processes: [], heaps: [] }, at: AT }));
@@ -272,8 +272,8 @@ test("the pick in the terminal: the filter, what is ticked, each tree's processe
   assert.match(text, /picked: 1, 78\.1 MB RSS: froglight 101/);
   assert.match(text, /\[x\].*101.*froglight/);
   assert.match(text, /\[ \].*100.*node/);
-  assert.ok(text.indexOf('unbound-electron 100') < text.indexOf('VS Code 400'), 'trees in order');
-  assert.ok(text.indexOf('VS Code 400') < text.indexOf('redis-server'), 'the others last');
+  assert.ok(text.indexOf('unbound-electron 100') < text.indexOf('Visual Studio Code 400'), 'trees in order');
+  assert.ok(text.indexOf('Visual Studio Code 400') < text.indexOf('redis-server'), 'the others last');
   assert.ok(lines.every((l) => l.length <= 110));
 });
 

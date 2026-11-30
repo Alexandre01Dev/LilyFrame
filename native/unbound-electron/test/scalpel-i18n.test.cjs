@@ -9,7 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const scalpel = require('../tools/scalpel.cjs');
 const ui = require('../tools/scalpel-ui.cjs');
 const i18n = require('../tools/scalpel-i18n.cjs');
@@ -169,7 +169,7 @@ const PS = [
 const SLACK = { pid: 500, kind: 'electron', name: 'Slack 500', label: '', processes: 3, rss: 400 * MB, native: null, bundle: '/Applications/Slack.app', froglights: [], jsBridge: null };
 const TREES = [
   { pid: 100, kind: 'unbound-electron', name: 'unbound-electron 100', label: 'examples/hello', processes: 2, rss: 300 * MB, native: null, bundle: null, froglights: [36884], jsBridge: true, cpu: 0.4 },
-  { pid: 400, kind: 'vscode', name: 'VS Code 400', label: 'data tmp/u', processes: 9, rss: 900 * MB, native: null, bundle: null, froglights: [], jsBridge: null },
+  { pid: 400, kind: 'electron', vscode: true, name: 'VS Code 400', label: 'data tmp/u', processes: 9, rss: 900 * MB, native: null, bundle: null, froglights: [], jsBridge: null },
   SLACK,
 ];
 const PROBE = { kind: 'asar', path: '/Applications/Slack.app/Contents/Resources/app.asar', resources: '/Applications/Slack.app/Contents/Resources', files: 1234, bytes: 96 * MB, free: 4000 * MB, problem: null };
@@ -332,6 +332,13 @@ test('within: the language for a call and the one before put back, on a throw to
   assert.deepEqual([i18n.nextLang('pt'), i18n.nextLang('nope'), i18n.langOf('es'), i18n.langOf(undefined)], ['en', 'fr', 'es', 'en']);
   // (A view made outside the model's language, as a test calling it: English.)
   assert.match(ui.renderText(ui.view(opened('en')), { cols: 100 }).join('\n'), /running trees/);
+});
+
+test('--lang with no terminal to start from: scalpel says how to open the interface, not "unknown option"', () => {
+  const run = spawnSync(process.execPath, [path.join(TOOLS, 'scalpel.cjs'), '--lang', 'fr'], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 20000 });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /--lang is the interface's: start it from a terminal, or add --window \(its LilyFrame window\) or --menu/);
+  assert.doesNotMatch(run.stderr, /unknown option/);
 });
 
 test('--lang: one of the five, else said which', () => {
