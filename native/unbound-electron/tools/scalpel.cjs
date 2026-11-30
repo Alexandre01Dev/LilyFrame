@@ -17,15 +17,20 @@
 // unbound-electron's Node processes says what its V8 heap holds, space by space (lib/heap-stats.cjs): the JS heap cut
 // again, into old objects, code, large objects, the young generation, and how much of each is live.
 //
+//   node tools/scalpel.cjs                                   on a terminal: the menu (tools/scalpel-menu.cjs)
+//   node tools/scalpel.cjs --menu [--pid <pid>] [--every 5] [--json out.json] [--top 4]
 //   node tools/scalpel.cjs --pid <pid>                       the tree below a running process, now
 //   node tools/scalpel.cjs [--runs 1] [--at 40000] [--samples 3] [--interval 2000] [--top 4] [--json out.json]
 //        --case <name> <command…> [--case <name> <command…>]…   each started, left to settle, sampled, stopped
 //
 // The cases take turns run after run (as measure-tree's do), and what is reported is the median over all samples. The
-// collection (collect, dissect, summarize) returns plain data, the same that --json writes, for other front ends.
-// macOS only.
+// collection (collect, dissect, summarize, resultOf) returns plain data, the same that --json writes, for other front
+// ends. The menu is one: it lists the trees running now (unbound-electron's, VS Code's, FrogLight's, other Electron
+// apps'), samples the one picked, and opens it as a tree, role, process, group, category and V8 space, each with its
+// share; it marks a sample and shows the difference against it, compares two trees, refreshes on a timer and saves the
+// JSON. Without a terminal, or with any other option, nothing changes. macOS only.
 
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn, execFile, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -103,6 +108,9 @@ function readHeaps(folder) {
   return out.sort((a, b) => a.pid - b.pid || a.thread - b.thread);
 }
 
+const PS_TREE = ['-axww', '-o', 'pid=,ppid=,command='];
+const PS_ENVIRONMENTS = ['-axwwE', '-o', 'pid=,ppid=,command='];
+
 const run = (file, args) => {
   try {
     return execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 });
@@ -131,10 +139,50 @@ function footprints(pids) {
  * of the isolates in `heapFolder` that belong to it.
  */
 function collect(pid, heapFolder = null) {
-  const table = run('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command=']);
-  const environments = run('/bin/ps', ['-axwwE', '-o', 'pid=,ppid=,command=']);
+  const table = run('/bin/ps', PS_TREE);
+  const environments = run('/bin/ps', PS_ENVIRONMENTS);
   const list = tree(table, pid, environments);
   return dissect(list, footprints(list.map((p) => p.pid)), readHeaps(heapFolder));
+}
+
+const runAsync = (file, args) =>
+  new Promise((resolve) => {
+    execFile(file, args, { encoding: 'utf8', maxBuffer: 1 << 26 }, (error, stdout) => resolve(typeof stdout === 'string' ? stdout : ''));
+  });
+
+/**
+ * The folder UNBOUND_ELECTRON_HEAP_STATS names in the environment of one of these processes (a `ps -E` table's), or
+ * null: where a running tree's isolates write their heaps, when it was started with it.
+ */
+function heapFolderOf(environments, pids) {
+  const wanted = new Set(pids);
+  for (const line of environments.split('\n')) {
+    const m = line.match(/^\s*(\d+)\s+\d+\s/);
+    if (!m || !wanted.has(Number(m[1]))) continue;
+    const folder = line.match(/(?:^|\s)UNBOUND_ELECTRON_HEAP_STATS=(\S+)/);
+    if (folder) return folder[1];
+  }
+  return null;
+}
+
+/**
+ * collect's sample without blocking: `footprint` still one call per process, several at a time. `heapFolder` left out:
+ * the one the tree's environment names, if any.
+ */
+async function collectAsync(pid, heapFolder, concurrency = 4) {
+  const [table, environments] = await Promise.all([runAsync('/bin/ps', PS_TREE), runAsync('/bin/ps', PS_ENVIRONMENTS)]);
+  const list = tree(table, pid, environments);
+  const byPid = new Map();
+  const queue = list.map((p) => p.pid);
+  const worker = async () => {
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+      const [p] = parseFootprint(await runAsync('/usr/bin/footprint', ['-f', 'bytes', '-p', String(next)]));
+      if (p) byPid.set(next, p);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+  const folder = heapFolder === undefined ? heapFolderOf(environments, list.map((p) => p.pid)) : heapFolder;
+  return dissect(list, byPid, readHeaps(folder));
 }
 
 /** The processes of a tree (role, label, pid) with their footprints (parseFootprint's, by pid) and heaps. */
@@ -271,6 +319,23 @@ function renderHeaps(name, r, roleOfPid) {
   return lines.join('\n');
 }
 
+/**
+ * What --json writes: each case's samples (lists of collect's) summarized, with its command and its last sample's
+ * processes (MB).
+ */
+function resultOf(samples, commands, { at = null, runs = 1, top = 4 } = {}) {
+  const result = { at, runs, groups: GROUPS.map(({ key, label }) => ({ key, label })), cases: {} };
+  for (const [name, list] of Object.entries(samples)) {
+    const last = list[list.length - 1];
+    result.cases[name] = {
+      command: commands[name],
+      ...summarize(list, top),
+      lastProcesses: last ? last.processes.map(({ pid, role, label, footprint, groups }) => ({ pid, role, label, footprint: MB(footprint), groups: Object.fromEntries(Object.entries(groups).map(([k, b]) => [k, MB(b)])) })) : [],
+    };
+  }
+  return result;
+}
+
 /** What is printed for a result (the shape --json writes). */
 function render(result) {
   const parts = [];
@@ -314,7 +379,12 @@ function parse(argv) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
-  const options = parse(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv.includes('--menu') || (argv.length === 0 && process.stdin.isTTY && process.stdout.isTTY)) {
+    const menu = require('./scalpel-menu.cjs');
+    return menu.run(menu.parseMenu(argv));
+  }
+  const options = parse(argv);
   const samples = {};
   const commands = {};
   for (const pid of options.pid) {
@@ -339,15 +409,7 @@ async function main() {
       await sleep(2000);
     }
   }
-  const result = { at: options.at, runs: options.runs, groups: GROUPS.map(({ key, label }) => ({ key, label })), cases: {} };
-  for (const [name, list] of Object.entries(samples)) {
-    const last = list[list.length - 1];
-    result.cases[name] = {
-      command: commands[name],
-      ...summarize(list, options.top),
-      lastProcesses: last ? last.processes.map(({ pid, role, label, footprint, groups }) => ({ pid, role, label, footprint: MB(footprint), groups: Object.fromEntries(Object.entries(groups).map(([k, b]) => [k, MB(b)])) })) : [],
-    };
-  }
+  const result = resultOf(samples, commands, options);
   process.stdout.write(render(result));
   if (options.json) fs.writeFileSync(options.json, JSON.stringify(result, null, 2));
 }
@@ -359,4 +421,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { GROUPS, groupOf, parseFootprint, groupBytes, readHeaps, collect, dissect, summarize, render, renderCase, renderSideBySide, renderHeaps, parse };
+module.exports = { GROUPS, groupOf, nameOf, parseFootprint, groupBytes, readHeaps, heapFolderOf, collect, collectAsync, dissect, summarize, resultOf, render, renderCase, renderSideBySide, renderHeaps, parse };
