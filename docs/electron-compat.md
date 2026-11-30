@@ -1019,7 +1019,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `MessageChannelMain`, `MessagePortMain` | Real, across the main process, windows and utility processes |
 | `utilityProcess` | Real. A utility process's `electron` has `MessageChannelMain`, `MessagePortMain`, `net` and `systemPreferences`; not Electron 44's `LanguageModelUtility` and `localAIHandler` (an `import` of them fails to link) |
 | `protocol` | Real for handlers that answer with a file (`registerFileProtocol`, `protocol.handle` with `net.fetch('file:…')`), and for `registerSchemesAsPrivileged`. Not yet: handlers answering with bytes, a string or a stream |
-| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent (`app.userAgentFallback` until it is set; by default `Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/… Electron/… Safari/537.36`, or the user's own, `UNBOUND_ELECTRON_USER_AGENT`). Real: `cookies` (one store with a page from the web's `document.cookie` and its requests, kept on disk for a persistent session). Accepted: cache, proxy (empty answers) |
+| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent (`app.userAgentFallback` until it is set; by default `Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/… Electron/… Safari/537.36`, or the user's own, `UNBOUND_ELECTRON_USER_AGENT`, `--user-agent=` or `LILYFRAME_USER_AGENT`). Real: `cookies` (one store with a page from the web's `document.cookie` and its requests, kept on disk for a persistent session). Accepted: cache, proxy (empty answers) |
 | `Menu`, `MenuItem` | Real for the application menu and its roles. `Menu.popup` shows nothing (only its events) |
 | `dialog` | Real: `showOpenDialog`, `showSaveDialog` (and the sync forms), `showMessageBox`, `showErrorBox`. Partial: no `filters`, at most three message-box buttons |
 | `screen` | Real on macOS (`system_profiler`): displays, scale factor, work area. `UNBOUND_ELECTRON_SCREEN` overrides it |
@@ -1090,6 +1090,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `UNBOUND_ELECTRON_MARK_VERSIONS=0` | Leaves `process.versions.electron` out of the main process |
 | `UNBOUND_ELECTRON_VERSION` | The Electron version claimed (43.8.3) |
 | `UNBOUND_ELECTRON_USER_AGENT` | The user's own user agent, in place of the default one (`LilyFrame/… Electron/…`), as Chromium's `--user-agent=` switch replaces its own (that switch on the app's command line does the same). `app.userAgentFallback`, a session's and a webContents' user agent start from it, and an app still builds on it (Claude appends its name to the fallback). It is the user's setting: scalpel's "User agent" field and its `--user-agent` option set it. unbound-electron supplies no value for it and never will: without it the user agent says what the engine is. Empty: the default |
+| `LILYFRAME_USER_AGENT` | LilyFrame's own user agent setting: taken as the user's own user agent after `UNBOUND_ELECTRON_USER_AGENT` and `--user-agent=`. The same rules: the user's setting, no value supplied, empty is the default |
 | `UNBOUND_ELECTRON_LOCALE` | `app.getLocale()` |
 | `UNBOUND_ELECTRON_SCREEN` | The display, as `1512x982@2` |
 | `UNBOUND_ELECTRON_DARK` | `1` or `0`: dark mode |
@@ -1167,8 +1168,9 @@ has less):
   with `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden);
 - `user-agent`: `webContents.userAgent`, the session's and `app.userAgentFallback`, each following the one above it
   (Bitwarden);
-- `user-agent-override`: the user's own user agent (`UNBOUND_ELECTRON_USER_AGENT`, or `--user-agent=`) in place of the
-  default, the fallback, a session's and a webContents' following it and an app's addition kept; none by default;
+- `user-agent-override`: the user's own user agent (`UNBOUND_ELECTRON_USER_AGENT`, `--user-agent=`, or LilyFrame's
+  `LILYFRAME_USER_AGENT`, in that order) in place of the default, the fallback, a session's and a webContents' following
+  it and an app's addition kept; none by default;
 - `net-request`: `net.request`'s response a Readable, against a local server: `setEncoding`, Electron's headers,
   `pipe`, `for await`, a `POST`'s body, an abort under way (Bitwarden);
 - `utility`: a utility process, its parent port, a port given to it, its exit; the same as a thread
