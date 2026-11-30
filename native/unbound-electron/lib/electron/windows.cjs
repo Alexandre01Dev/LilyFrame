@@ -59,7 +59,9 @@ let nextContentsId = 1;
 let focusedWindow = null;
 
 function onWindow(link, hello) {
-  const win = windows.get(Number(hello.window));
+  // (A WebContentsView's page host is none of the app's windows, but its FrogLight connects as theirs do.)
+  const id = Number(hello.window);
+  const win = windows.get(id) || [...pageHosts].find((w) => w.id === id);
   if (!win || win._link || win.isDestroyed()) {
     link.close();
     return;

@@ -7,7 +7,7 @@
 const path = require('node:path');
 const http = require('node:http');
 const zlib = require('node:zlib');
-const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
 
 /** A PNG of `width` x `height` opaque pixels. */
 function png(width, height) {
@@ -123,10 +123,19 @@ app.whenReady().then(() => {
     base = `http://127.0.0.1:${server.address().port}`;
     ipcMain.handle('ping', () => 'pong from main');
     ipcMain.on('report', (e, seen) => report(seen));
-    const win = new BrowserWindow({ width: 320, height: 200, webPreferences: { preload: path.join(__dirname, 'preload.cjs') } });
-    for (const name of ['did-start-loading', 'did-start-navigation', 'did-redirect-navigation', 'did-navigate', 'did-finish-load']) win.webContents.on(name, () => events.push(name));
-    win.webContents.on('will-navigate', (e, url) => (willNavigate = url));
-    win.loadURL(base + '/').catch((e) => report({ error: e.message }));
+    const webPreferences = { preload: path.join(__dirname, 'preload.cjs') };
+    // (REMOTE_PAGE_VIEW=1: the page is a WebContentsView's in the window, as Claude's desktop app has claude.ai.)
+    const inView = process.env.REMOTE_PAGE_VIEW === '1';
+    const win = new BrowserWindow({ width: 320, height: 200, ...(inView ? {} : { webPreferences }) });
+    let contents = win.webContents;
+    if (inView) {
+      const view = new WebContentsView({ webPreferences });
+      win.contentView.addChildView(view);
+      contents = view.webContents;
+    }
+    for (const name of ['did-start-loading', 'did-start-navigation', 'did-redirect-navigation', 'did-navigate', 'did-finish-load']) contents.on(name, () => events.push(name));
+    contents.on('will-navigate', (e, url) => (willNavigate = url));
+    contents.loadURL(base + '/').catch((e) => report({ error: e.message }));
     setTimeout(() => report({ timedOut: true }), Number(process.env.REMOTE_PAGE_TIMEOUT_MS || 30000)).unref();
   });
 });

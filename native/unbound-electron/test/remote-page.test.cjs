@@ -381,10 +381,11 @@ const built = (() => {
   }
 })();
 
-test('a window loads a page from an HTTP server: its script, style sheet, image, module, fetch and cookies, behind a redirect', { skip: !built && 'FrogLight, the engine or the JS bridge is not built', timeout: 90000 }, async () => {
+/** The fixture app's `REMOTE` report, its page in the window or (`view`) in a WebContentsView of it. */
+async function remotePageReport(view) {
   const app = path.join(__dirname, 'fixtures', 'remote-page');
   const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), app], {
-    env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '["--hidden"]' },
+    env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '["--hidden"]', REMOTE_PAGE_VIEW: view ? '1' : '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
@@ -403,7 +404,11 @@ test('a window loads a page from an HTTP server: its script, style sheet, image,
   });
   const line = out.split('\n').find((l) => l.startsWith('REMOTE '));
   assert.ok(line, `no report (exit ${code})\n${out}\n${err.slice(-4000)}`);
-  const report = JSON.parse(line.slice('REMOTE '.length));
+  return JSON.parse(line.slice('REMOTE '.length));
+}
+
+/** What the fixture's page saw, as Chromium would have shown it. */
+function assertRemotePage(report) {
   assert.equal(report.error, undefined, report.error);
   const seen = report.seen;
   assert.equal(seen.href, report.base + '/app/index.html?q=1', "location is the address the page ended at, after the server's redirect");
@@ -423,4 +428,14 @@ test('a window loads a page from an HTTP server: its script, style sheet, image,
   // The page's own navigation to the next page: the main process's to load (will-navigate), the preload in it again.
   assert.equal(report.willNavigate, report.base + '/app/next.html');
   assert.deepEqual(report.next, { next: report.base + '/app/next.html', cookie: 'server=1; page=2', preload: 'preload ran' });
+}
+
+test('a window loads a page from an HTTP server: its script, style sheet, image, module, fetch and cookies, behind a redirect', { skip: !built && 'FrogLight, the engine or the JS bridge is not built', timeout: 90000 }, async () => {
+  assertRemotePage(await remotePageReport(false));
+});
+
+// (Its page host's FrogLight was refused when it connected, the host being none of the app's windows: the view's
+// page never started, `ERR_FAILED (-2): the window closed before its page loaded`.)
+test("a WebContentsView loads a page from an HTTP server, as Claude's desktop app loads claude.ai", { skip: !built && 'FrogLight, the engine or the JS bridge is not built', timeout: 90000 }, async () => {
+  assertRemotePage(await remotePageReport(true));
 });
