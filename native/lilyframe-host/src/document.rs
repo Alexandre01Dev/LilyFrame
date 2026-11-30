@@ -52,6 +52,22 @@ impl FontFiles {
         self.faces.get(face).map(String::as_str).filter(|f| !f.is_empty())
     }
 
+    /// A face the page's texts name that the page did not use when it was compiled (its bundle lists only those): its
+    /// file looked up as the bundle's were, a site's own (`@font-face`) before the platform's, and kept. Nothing for the
+    /// page's font, for a face already known (with or without a file of its own), or for one without a file anywhere
+    /// (drawn in the page's font). Without it, `p { font-family: monospace } p.x { font-family: inherit }` with `.x`
+    /// taken off by a script restyled the text into Menlo and measured and drew it in Times New Roman; and a fallback
+    /// face a script's text first needed (VS Code's U+FF4D in its editor's font at 19 px) was measured 0 px wide, so
+    /// VS Code took its font reading for a failed one and made it again and again.
+    fn learn(&mut self, face: &str) {
+        if !face.is_empty()
+            && !self.faces.contains_key(face)
+            && let Some(file) = lilyframe_compiler::site::face_file(face)
+        {
+            self.faces.insert(face.to_owned(), file);
+        }
+    }
+
     /// The face read as a browser reads it. A face whose own file cannot be read (a damaged font, a file that is not
     /// one) is measured and drawn in the page's font from then on, rather than failing the page (the C# host's
     /// `LilyFrameView.LoadedFace`).
@@ -373,6 +389,10 @@ impl Document {
         // A fallback run's font of an explicit line height (text_key: "face\u{1}element face"): its face's glyphs and
         // kerning, its element's line metrics (the C# MixedFontSource).
         let (glyph_face, metrics_face) = face.split_once('\u{1}').unwrap_or((face, face));
+        // A face the page did not name when it was compiled has no file in the bundle: looked up now, whichever change
+        // first names it (a script's new text, a class or a state that restyles a kept text or strut into it).
+        self.fonts.learn(glyph_face);
+        self.fonts.learn(metrics_face);
         let source = self
             .fonts
             .metrics(glyph_face)
@@ -1074,17 +1094,7 @@ impl Document {
             if !missing {
                 continue;
             }
-            // The face the glyphs are drawn in: a fallback run's leaf of an explicit line height is keyed "faceelement
-            // face" (`text_key`), whose file is its first part's. (Looked up whole, a fallback face first needed by a script's
-            // text with a line height of its own, VS Code's U+FF4D in its editor's font at 19 px, had no file: measured in
-            // the page's font, 0 px wide, and VS Code took its font reading for a failed one and made it again and again.)
-            let glyph_face = key.0.split_once('').map_or(key.0.as_str(), |(glyph, _)| glyph);
-            if !glyph_face.is_empty()
-                && !self.fonts.faces.contains_key(glyph_face)
-                && let Some(file) = lilyframe_compiler::site::face_file(glyph_face)
-            {
-                self.fonts.faces.insert(glyph_face.to_owned(), file);
-            }
+            // (A face the page did not use yet gets its file in `create_font`.)
             let _ = self.create_font(&key.0, f64::from_bits(key.1), chars.into_iter());
         }
         // Each font's texts, as the page has them now.
