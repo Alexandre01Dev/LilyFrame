@@ -299,6 +299,20 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
     playState, pending, ready and finished (AbortError on cancel), the finish, cancel and remove events, replaceState,
     persist, commitStyles; `getAnimations()` on elements (`{subtree}`), shadow roots and the document;
     `document.timeline`.
+  - `CSSAnimation` and `CSSTransition` (CSS Animations 2, CSS Transitions 2): `getAnimations()` lists the host's CSS
+    animations and transitions (the `anim.list` op: each with its uid, `a<n>` or `t<n>`, its owning element, its name or
+    property, its place in `animation-name` or its generation, its timing and its time) before the script animations,
+    in Blink's composite order (`Animation::HasLowerCompositeOrdering`: transitions by owning element in tree order,
+    generation, then property name; CSS animations by owning element, then place in `animation-name`), the same object
+    each time, with `animationName` and `transitionProperty`; their constructors throw (`Illegal constructor`).
+    `playState` and `pending` flush the style first. Their effect is a `KeyframeEffect` on the owning element with the
+    CSS timing (a transition fills backwards; both ease linearly, their keyframes carrying the timing function).
+  - A script controls them: play, pause, reverse, finish, `currentTime`, `startTime`, `playbackRate` and
+    `updatePlaybackRate` send the time as `state` records of their uid, which the host's runner then keeps (its
+    `animation-play-state` no longer moves the animation, as Blink's `ignore_css_play_state_`); `cancel()` sends a
+    `cancel` record: animationcancel or transitioncancel, the values taken away (a transition's element at what it
+    computes, with no transitionend), and a cancelled CSS animation stays idle while its element lists its name. One
+    the host stops listing that no script set is cancelled (its style took it away), unless finished.
   - Web Animations 1 §4.6 to §4.10 timing (`Animation::sample`): iterationStart, endDelay, the effect easing with the
     before flag. An overshooting easing interpolates past the first and last keyframes.
   - A property the runner cannot interpolate is applied discretely, never dropped: flipped at the eased half of its
@@ -310,8 +324,12 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   - `document.startViewTransition` is a skipped transition: the callback runs as a task, `ready` rejects with an
     AbortError (marked handled), `updateCallbackDone` and `finished` follow the callback.
 - Not yet, documented rather than faked:
-  - `getAnimations()` returns script animations only: no `CSSAnimation` or `CSSTransition` wrappers yet (the host's
-    `anim.list` op and their control are not written).
+  - A `CSSAnimation`'s or `CSSTransition`'s `getKeyframes()` is empty, and a change of its effect by script (timing,
+    keyframes, target) is not drawn: the host runs its style's. Seeking one or changing its rate also stops its
+    `animation-play-state` from moving it (Blink lets play-state go on after a seek). The colours of a transition of
+    several properties (a border's four sides) are one running transition in the host: listed once per property
+    (`t<n>.<i>`), their time is shared. A CSS animation reversed by script sends no CSS events, and one paused by
+    script at its end stays in the runner (finished, its fill drawn).
   - `composite: 'add'` and `'accumulate'` are read and given back, but drawn as `'replace'`.
   - No real view transition (no capture, no `::view-transition` pseudo-elements). No scroll or view timelines.
   - A `pseudoElement` target is kept but not drawn.
@@ -325,8 +343,9 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   - The end of a running animation is found by a timer at its expected end, not by a frame at vsync.
   - Pages without a compilation in the process (bundles) draw no script animation.
 - Tests: `tests/web_animations.rs` here; `lilyframe-host/tests/script_animations.rs` (a fake world, and the real
-  bridge with `LFH_JSBRIDGE`); `lilyframe_host::motion`'s script animation tests; `lilyframe-jsbridge`'s
-  `src/tests/web_animations.rs`.
+  bridge with `LFH_JSBRIDGE`); `lilyframe_host::motion`'s script animation tests and
+  `a_css_animation_and_a_transition_paused_and_seeked_by_script`; `lilyframe-jsbridge`'s `src/tests/web_animations.rs`
+  (`get_animations_orders_transitions_css_animations_then_scripts`).
 
 ## Checked (document ABIs 41 and 43 sent, with the C# host's `lf-lily-hosts-abi43` 007a6bb4)
 
