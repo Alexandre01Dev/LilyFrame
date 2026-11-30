@@ -77,6 +77,8 @@ pub static DOM_SOURCE: &str = concat!(
 mod jsprof;
 #[cfg(feature = "v8")]
 mod v8world;
+#[cfg(all(feature = "v8", unix))]
+pub mod node;
 #[cfg(feature = "v8")]
 use v8world::*;
 
@@ -136,6 +138,32 @@ pub(crate) fn calling_realm(js: *mut Lfjs) -> (i32, i32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_calling_realm(js: *mut Lfjs) -> c_int {
     calling_realm(js).1
+}
+
+/// Starts a Node program on an isolate and a thread of its own (src/node): `options` is JSON (UTF-8, `length` bytes):
+/// `main` (the script's path), `args`, `execPath`, `execArgv`, `env` (an object), `cwd`, `stdio` ("inherit", the
+/// default, or "ignore"), `trimAfter` (ms at rest before its heap is given back; none by default), `name` (its
+/// thread's). Its id, 0 when it could not start; `on_exit(user, id, code)` is called on its thread once it has ended.
+///
+/// # Safety
+/// `options` points to `length` readable bytes; `on_exit`, when given, may be called from another thread.
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_node_start(options: *const std::ffi::c_char, length: usize, on_exit: node::LfjsNodeExit, user: *mut c_void) -> u32 {
+    if options.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(options.cast::<u8>(), length) };
+    let Ok(text) = std::str::from_utf8(bytes) else { return 0 };
+    node::start(text, on_exit, user)
+}
+
+/// Ends a program `lfjs_node_start` started (its `on_exit` follows, on its thread).
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub extern "C" fn lfjs_node_stop(id: u32) {
+    node::stop(id);
 }
 
 /// Hints the JS engine that the world is idle so it can compact its heap and release unused pages (`lfjs_trim`).
