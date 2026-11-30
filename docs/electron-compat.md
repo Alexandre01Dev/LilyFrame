@@ -588,6 +588,46 @@ view in one case (`froglight/src/webview.rs`, the `lilyframe_webview` module, `n
 exists for Windows only (WebView2; macOS's WKWebView side never ran), and a system web view runs no preload and no IPC,
 and does not share the session's cookies. Pages from the web above do not use it.
 
+### Window animations
+
+A FrogLight window comes, changes and goes as a macOS window does (`native/froglight/src/window_motion.rs`, AppKit
+reached through the Objective-C runtime on the `NSWindow` behind GLFW's; no engine change). AppKit animates all of it;
+FrogLight lets it, and gives it the right frame first.
+- **Opening.** Every window is made hidden and shown once its first frame is presented: AppKit's opening animation (the
+  window grows into place in about 0.2 s) shows the page, never an empty window. It is where it was asked to be before
+  it appears. Before, it opened at GLFW's default place (centred: 784,276 here) and jumped to its own at the end of the
+  animation: the engine moves a window outside AppKit's run loop, and the move reaches the window server only when the
+  loop turns. FrogLight now orders the window in right after the poll, Core Animation's transaction flushed first
+  (`[CATransaction flush]`), and wakes the loop for it (it slept up to half a second). `show` makes the window key (GLFW's
+  show and focus, as Electron's `activate` and `makeKeyAndOrderFront:`); `showInactive` is `orderFrontRegardless`, as
+  in Electron, with no `focus` event.
+- **`animate`.** `setBounds(bounds, true)`, `setSize(w, h, true)`, `setPosition(x, y, true)`, `setContentBounds` and
+  `setContentSize` with it glide: AppKit's `setFrame:display:animate:`, as Electron calls it (0.2 to 0.35 s). The page
+  is laid out and drawn at each step from the resize callback, as during a live resize: frames captured mid-glide show
+  it at the in-between size, never stretched. The size is kept within the window's limits first (Electron checks them,
+  `setFrame` does not). Nothing happens in full screen, as with Electron's `SetBounds`. A hidden or minimized window takes
+  its frame at once.
+- **Full screen** is AppKit's `toggleFullScreen:` (its own space and transition, the menu bar and the notch as any
+  app's), followed through AppKit's notifications, the green button's included. `enter-full-screen` comes at
+  did-enter and `leave-full-screen` at did-exit, as in Electron. Before, it was the engine's change of display mode (the
+  screen switched to 1920x1200 and took about 4 s to come back). A `setFullScreen` asked during a transition is done
+  once it ends, its end told first. No `maximize` or `unmaximize` comes meanwhile: the window fills the screen, and
+  Electron sends none.
+- **Closing.** The window is ordered out first, and destroyed once the window server no longer shows it (AppKit's fade
+  and shrink, about 0.25 s; 0.5 s at most); the start-up snapshot is taken meanwhile. Before, the process ended under
+  the animation and cut it. An app that quits at `window-all-closed` exits at once: FrogLight's closing lines are written
+  without panicking on a pipe nobody reads any more, which also ended the process under the animation.
+- **Hiding, minimizing, zooming** were AppKit's already (`orderOut:` fades the window, `miniaturize:` is the genie).
+
+On Windows and Linux the window managers animate showing, minimizing and maximizing themselves. An Electron window is
+shown at its first frame there too (`showInactive` with GLFW's focus-on-show off), `animate` sets the frame at once,
+and `setFullScreen` is still the engine's change of video mode. None of it is tested there.
+
+How it is checked: a window-server sampler (`CGWindowListCopyWindowInfo` every 2 ms: bounds, alpha, on screen; it needs
+no screen-recording permission) read beside FrogLight's `FROGLIGHT_TRACE_WINDOW=1` lines (each with the time since the
+epoch in milliseconds), and `FROGLIGHT_CAPTURE_EACH` frames (those drawn during a glide or a live resize are numbered
+from 1000000).
+
 ### The renderer: preload and IPC
 
 A window's preload is one script (`lib/preload.cjs`), given in `INIT` and run in the page after its document loads and
@@ -831,7 +871,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | Module | State |
 | --- | --- |
 | `app` | Real: lifecycle, quit sequence, paths (`getPath`, `setPath`), name, version, locale, command-line switches, `whenReady`, `focus`, `relaunch` (a new main process), `userAgentFallback`, `configureWebAuthn` (macOS: its options checked and kept, as Electron's; no platform authenticator behind them). Accepted: the single-instance lock (always granted), badge, Dock menu, jump lists, login items |
-| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)), `contentView` and `setContentView`. Not yet: navigation, child windows (see below) |
+| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)), `contentView` and `setContentView`, the bounds setters' `animate` (macOS glides, [Window animations](#window-animations)). Not yet: navigation, child windows (see below) |
 | `View`, `WebContentsView`, `ImageView` | Partial: the tree, bounds and visibility as Electron keeps them; a `WebContentsView`'s page runs but is not drawn in its window ([Windows](#windows)) |
 | `webContents` | Real: `send`, `postMessage`, `ipc`, `loadURL`, `loadFile`, `executeJavaScript`, `insertCSS`, zoom, `getURL`, `getTitle`, `isLoading`, the load events, `userAgent` (its session's until it is set). Accepted: devtools, printing, `capturePage` (an empty image) |
 | `ipcMain` / `ipcRenderer` | Real: `send`, `on`, `once`, `invoke`, `handle`, `sendSync`, `postMessage` with ports, `sendTo` |
@@ -862,6 +902,9 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
   same window. In-page navigation is routed to the main process (`will-navigate`) only for a page from the web going to
   another address of the web; `window.open` is not, and `setWindowOpenHandler` decides nothing because nothing asks it.
 - **Each window is its own process**, so on macOS each has its own Dock icon and its own menu bar copy.
+- **Window animations** ([Window animations](#window-animations)): a glide sends one `resize` and one `move`, at its
+  end (Electron's come at each step); of several `setFullScreen` calls during a transition the last one wins (Electron
+  queues each); a `show: true` window appears at its first frame, not at once with its background colour.
 - **The IPC codec** copies shared references, throws on a cycle, and leaves out functions and symbols inside objects
   (the structured clone throws on them).
 - **Custom-scheme handlers** must answer with a file ([Custom schemes](#custom-schemes): what a body would take).
@@ -924,6 +967,8 @@ has less):
 - `web-contents-view`: a `WebContentsView` with a WebContents of its own, its page host none of the app's windows
   (`getAllWindows`, `browser-window-created`, `window-all-closed`), `contentView`, views moving between parents
   (Claude);
+- `window-animate`: the bounds setters carry `animate` only when it is asked for (`setBounds`, `setSize`,
+  `setPosition`, `setContentBounds`, `setContentSize`);
 - `configure-webauthn`: `app.configureWebAuthn` on macOS only, its options kept and a wrong one refused (Claude);
 - `app-bundle`: the bundle's link and `Info.plist`, its identifier, when there is none; and, on macOS, the main process
   started again from it, its arguments and `process.execPath` unchanged (Claude); what a process started from it forks
@@ -1034,7 +1079,11 @@ On the Rust side:
   - `a_style_sheet_link_fires_load_or_error`, `an_http_page_asks_for_its_own_origin_images_by_their_path`,
     `a_standard_scheme_has_an_origin_of_its_own` (Fluxer).
 - FrogLight's: `an_electron_page_has_the_network_of_a_renderer`, the scripted steps (`a_last_wait_ends_the_steps_when_it_is_over`,
-  `a_chord_names_its_modifiers_and_one_key`), and `tests/shots.rs` (a `--shot` mid-run, read back by pixel).
+  `a_chord_names_its_modifiers_and_one_key`), and `tests/shots.rs` (a `--shot` mid-run, read back by pixel); the window
+  animations (`window_motion`: a frame asked completed and kept within the limits, frames asked one after the other
+  merged, top-left bounds flipped into Cocoa's, full screen followed through its transition, a request during one
+  waiting for its end, the green button's, a transition never ended, full screen being no maximize, a closing window
+  waiting for its animation and no longer, a line said to nobody; `electron`: `a_bounds_command_says_its_sides_and_whether_it_animates`).
 
 ## M2: VS Code desktop
 
