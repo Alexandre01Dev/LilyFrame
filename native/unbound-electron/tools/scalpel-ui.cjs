@@ -539,6 +539,7 @@ function initial(options = {}) {
     measure: 'memory',
     open: [''],
     tables: true,
+    explain: false,
     busy: 0,
     message: null,
     now: options.now || 0,
@@ -993,6 +994,8 @@ function rowCount(s) {
 
 function onKey(s, key) {
   if (key === 'ctrl-c') return quit(s);
+  // (What each line and column of a process means: shown on asking, so that the numbers come first.)
+  if (key === '?' && here(s).name === 'process') return { ...s, explain: !s.explain };
   switch (here(s).name) {
     case 'trees':
       return treesKey(s, key);
@@ -1152,7 +1155,7 @@ function keysOf(s) {
       ];
     case 'process':
     case 'heaps':
-      return [['↑↓', 'scroll'], ...sampling, ['q', 'back']];
+      return [['↑↓', 'scroll'], ...(screen.name === 'process' ? [['?', s.explain ? 'hide what they mean' : 'what each one means']] : []), ...sampling, ['q', 'back']];
     case 'compare':
       if (s.unbound) return [['r', 'sample both'], ['a', s.auto ? 'auto off' : 'auto'], ['s', 'save'], ['q', 'stop the run, back']];
       return [['r', 'sample both'], ['s', 'save'], ['q', 'back']];
@@ -1329,6 +1332,7 @@ function processView(s) {
     trend: { spark: sparkOf('memory', s.a.history.map((h) => (h.byPid[p.pid] ? h.byPid[p.pid].values.memory : null))), span: spanText(s.a.history) },
     hardware: processHardware(p, s.a.sample, s.a.history),
     columns: CATEGORY_ABOUT.map(([key, about]) => ({ key, about })),
+    explain: s.explain,
   };
 }
 
@@ -1380,22 +1384,43 @@ function processHardware(p, sample = null, history = []) {
   return lines;
 }
 
+/**
+ * A process's lines beyond memory: { key, label, value, details, text, about }: the value said big, the details beside
+ * it, and both as one line of text for the terminal.
+ */
 function hardwareLines(p) {
   const h = p.hardware;
   const f = hw.format;
-  const vram = { key: 'vram', label: 'GPU memory', text: `${hw.bytesText(hw.gpuMemoryOf(p).bytes)}, footprint's GPU categories`, about: HARDWARE_ABOUT.vram };
+  const line = (key, label, value, details, text = null) => {
+    const kept = details.filter(Boolean);
+    return { key, label, value, details: kept, text: text || [value, ...kept].join(' · '), about: HARDWARE_ABOUT[key] || '', idle: false };
+  };
+  const vramText = hw.bytesText(hw.gpuMemoryOf(p).bytes);
+  const vram = line('vram', 'GPU memory', vramText, ["footprint's GPU categories"], `${vramText}, footprint's GPU categories`);
   if (!h) return [vram];
   const lines = [];
-  if (h.cpu === null) lines.push({ key: 'note', label: 'not yours', text: 'macOS gives its CPU, threads, energy and disk only for your own processes' });
-  else lines.push({ key: 'cpu', label: 'CPU', text: [f('cpu', h.cpu), h.cpuP !== null ? `performance cores ${f('cpu', h.cpuP)}, efficiency cores ${f('cpu', Math.max(0, h.cpu - h.cpuP))}` : null, `${h.totals.cpu.toFixed(1)} s so far`].filter(Boolean).join(' · ') });
-  if (h.threads !== null) lines.push({ key: 'threads', label: 'Threads', text: [`${h.threads}, ${h.running} running`, h.wakeups !== null ? `${Math.round(h.wakeups)} wakeups/s` : null, h.ipc ? `IPC ${h.ipc.toFixed(2)} (instructions per cycle)` : null].filter(Boolean).join(' · ') });
-  lines.push({ key: 'gpu', label: 'GPU', text: `${f('gpu', h.gpu)} of its time · ${h.totals.gpu.toFixed(1)} s so far` });
+  const rest = (list) => list.filter(Boolean).join(' · ');
+  if (h.cpu === null) lines.push(line('note', 'not yours', '', [], 'macOS gives its CPU, threads, energy and disk only for your own processes'));
+  else lines.push(line('cpu', 'CPU', f('cpu', h.cpu), [h.cpuP !== null ? `performance cores ${f('cpu', h.cpuP)}, efficiency cores ${f('cpu', Math.max(0, h.cpu - h.cpuP))}` : null, `${h.totals.cpu.toFixed(1)} s so far`]));
+  if (h.threads !== null) {
+    const details = [`${h.running} running`, h.wakeups !== null ? `${Math.round(h.wakeups)} wakeups/s` : null, h.ipc ? `IPC ${h.ipc.toFixed(2)} (instructions per cycle)` : null];
+    lines.push(line('threads', 'Threads', String(h.threads), details, rest([`${h.threads}, ${details[0]}`, ...details.slice(1)])));
+  }
+  lines.push(line('gpu', 'GPU', f('gpu', h.gpu), [`${h.totals.gpu.toFixed(1)} s so far`], `${f('gpu', h.gpu)} of its time · ${h.totals.gpu.toFixed(1)} s so far`));
   lines.push(vram);
-  if (h.energy !== null) lines.push({ key: 'energy', label: 'Energy', text: [`${f('energy', h.energy)}, its CPU's`, h.energyP !== null ? `${f('energy', h.energyP)} on the performance cores` : null, `${h.totals.energy.toFixed(1)} J so far`].filter(Boolean).join(' · ') });
-  if (h.diskRead !== null) lines.push({ key: 'disk', label: 'Disk', text: `read ${hw.perSecond(h.diskRead)}, written ${hw.perSecond(h.diskWrite)} · ${hw.bytesText(h.totals.diskRead)} read, ${hw.bytesText(h.totals.diskWrite)} written so far` });
-  lines.push({ key: 'network', label: 'Network', text: `in ${hw.perSecond(h.netIn)}, out ${hw.perSecond(h.netOut)} · ${hw.bytesText(h.totals.netIn)} in, ${hw.bytesText(h.totals.netOut)} out on its open sockets` });
-  if (h.neural) lines.push({ key: 'neural', label: 'Neural Engine', text: `${hw.bytesText(h.neural)} of its memory` });
-  for (const line of lines) line.about = line.about || HARDWARE_ABOUT[line.key] || '';
+  if (h.energy !== null) {
+    const details = [h.energyP !== null ? `${f('energy', h.energyP)} on the performance cores` : null, `${h.totals.energy.toFixed(1)} J so far`];
+    lines.push(line('energy', 'Energy', f('energy', h.energy), ["its CPU's", ...details], rest([`${f('energy', h.energy)}, its CPU's`, ...details])));
+  }
+  if (h.diskRead !== null) {
+    const details = [`read ${hw.perSecond(h.diskRead)}, written ${hw.perSecond(h.diskWrite)}`, `${hw.bytesText(h.totals.diskRead)} read, ${hw.bytesText(h.totals.diskWrite)} written so far`];
+    lines.push(line('disk', 'Disk', hw.perSecond(h.diskRead + h.diskWrite), details, rest(details)));
+  }
+  const net = [`in ${hw.perSecond(h.netIn)}, out ${hw.perSecond(h.netOut)}`, `${hw.bytesText(h.totals.netIn)} in, ${hw.bytesText(h.totals.netOut)} out on its open sockets`];
+  lines.push(line('network', 'Network', hw.perSecond(h.netIn + h.netOut), net, rest(net)));
+  if (h.neural) lines.push(line('neural', 'Neural Engine', hw.bytesText(h.neural), ['of its memory'], `${hw.bytesText(h.neural)} of its memory`));
+  // (A line with nothing going on, drawn quieter: zero CPU, GPU, energy, disk or network, no GPU memory.)
+  for (const l of lines) if (MEASURE_KEYS.includes(l.key) && l.key !== 'threads') l.idle = !valueOf(l.key, p);
   return lines;
 }
 
@@ -1724,8 +1749,11 @@ function processBody(p, cols) {
   if (p.trend && p.trend.spark) body.push(`  its footprint, ${p.trend.span}: ${sparkText(p.trend.spark, clamp(width - 60, 12, HISTORY)).trimStart()}  drawn from ${p.trend.spark.low} to ${p.trend.spark.high}`, '');
   // (A line's graph after its text, when it has one.)
   const withSpark = (h) => (h.spark ? `${h.text}  ${sparkText(h.spark, 12).trimStart()}` : h.text);
-  if (p.hardware && p.hardware.length) body.push('  beyond memory, over the last second:', ...p.hardware.flatMap((h) => explained(h.label, withSpark(h), h.about, 14)), '');
-  body.push('  its categories: the kinds of memory macOS tags, in MB but regions', ...p.columns.flatMap((c) => explained(c.key, '', c.about, 12)), '');
+  // (The words saying what each line and column is, on asking: ? shows them.)
+  const about = (text) => (p.explain ? text : '');
+  if (p.hardware && p.hardware.length) body.push('  beyond memory, over the last second:', ...p.hardware.flatMap((h) => explained(h.label, withSpark(h), about(h.about), 14)), '');
+  if (p.explain) body.push('  its categories: the kinds of memory macOS tags, in MB but regions', ...p.columns.flatMap((c) => explained(c.key, '', c.about, 12)), '');
+  else body.push('  its categories: the kinds of memory macOS tags, in MB but regions (? says what each line and column means)', '');
   body.push(`  ${'category'.padEnd(40)} ${'group'.padEnd(12)} ${'dirty MB'.padStart(8)} ${'share'.padStart(6)} ${'clean MB'.padStart(8)} ${'reclaim'.padStart(8)} ${'regions'.padStart(7)}${p.marked ? '  Δ mark'.padStart(9) : ''}`);
   let selected = -1;
   for (const r of p.rows) {

@@ -258,11 +258,29 @@ test("a process's hardware: each line and what it is; the columns of its categor
   assert.deepEqual(p.columns.map((c) => c.key), ['dirty', 'clean', 'reclaimable', 'regions']);
   assert.match(p.columns[0].about, /footprint/);
   assert.match(p.columns[3].about, /a count, not a size/);
-  const text = ui.renderText(ui.view(state), { cols: 110, rows: 80 });
-  const lines = Array.isArray(text) ? text : text.split('\n');
+  // (Each line's value, said big in the window, and its details beside it.)
+  assert.deepEqual([line('cpu').value, line('cpu').details], ['60.0%', ['performance cores 45.0%, efficiency cores 15.0%', '12.5 s so far']]);
+  assert.deepEqual([line('threads').value, line('threads').details[0]], ['12', '2 running']);
+  assert.deepEqual([line('disk').value, line('network').value, line('energy').value], ['4.0 MB/s', '1.2 KB/s', '1.60 W']);
+  assert.equal(p.explain, false, 'the numbers first');
+  const at = (st) => {
+    const text = ui.renderText(ui.view(st), { cols: 110, rows: 80 });
+    return Array.isArray(text) ? text : text.split('\n');
+  };
+  let lines = at(state);
   assert.ok(lines.some((l) => /^ {4}CPU {12}60\.0%/.test(l)), 'the terminal shows the line');
+  assert.ok(!lines.some((l) => /pages it wrote|How busy it kept/.test(l)), 'not what each is, unasked');
+  assert.ok(lines.some((l) => /\? says what each line and column means/.test(l)));
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === '?' && what === 'what each one means'));
+  // (? : what each is, under each line; ? again hides them.)
+  const explained = run(state, '?').state;
+  assert.equal(ui.view(explained).process.explain, true);
+  lines = at(explained);
   assert.ok(lines.some((l) => /^ {4}dirty +pages it wrote/.test(l)), 'and what dirty is');
+  assert.ok(lines.some((l) => /^ {19}How busy it kept the CPU/.test(l)), 'and the CPU line');
   assert.ok(lines.some((l) => /dirty MB/.test(l)), 'the columns in their unit');
+  assert.equal(ui.view(run(explained, '?').state).process.explain, false);
+  assert.equal(run(opened(), '?').state.explain, false, 'only a process has them');
   // (Another user's process: said why there is nothing.)
   const other = sampleOf();
   other.processes[1].hardware = { ...other.processes[1].hardware, cpu: null, cpuP: null, threads: null, energy: null, diskRead: null };

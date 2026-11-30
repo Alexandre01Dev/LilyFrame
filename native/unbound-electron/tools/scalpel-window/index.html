@@ -261,15 +261,10 @@
   .machine { color: var(--muted); font-size: 12px; margin-top: 6px; }
   .about { color: var(--muted); margin: -4px 2px 12px; max-width: 900px; }
   .about b { color: var(--text); font-weight: 600; }
-  .hwlist .why { color: var(--faint); font-size: 12px; margin-top: 1px; max-width: 860px; }
   .columns { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0 0 10px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font-size: 12px; }
   .columns dt { font-weight: 600; }
   .columns dd { margin: 0; color: var(--muted); }
   td .why { display: block; color: var(--faint); font-size: 11.5px; max-width: 520px; white-space: normal; }
-  .hwlist { display: grid; grid-template-columns: max-content 1fr; gap: 6px 22px; align-items: baseline; }
-  .hwlist dt { color: var(--muted); }
-  .hwlist dd { margin: 0; font-variant-numeric: tabular-nums; }
-  .hwlist dd.note { font-family: inherit; color: var(--warn); }
   .col-val { width: 92px; flex: none; }
 
   /* small graphs: the last samples, a bar each, the newest on the right */
@@ -287,15 +282,27 @@
   .trendcol .head { color: var(--muted); font-size: 12px; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
   .trendcol .head b { color: var(--text); font: 600 12px var(--mono); }
   .trendcol .wait { color: var(--faint); font-size: 12px; }
-  .hwline { display: flex; align-items: center; gap: 14px; }
-  .hwline .hwtext { flex: 1; min-width: 0; }
-  .hwline .spark { width: 132px; flex: none; color: var(--accent); }
-  .gauge-wrap { flex: none; width: 168px; display: flex; flex-direction: column; gap: 3px; }
+  .gauge-wrap { display: flex; flex-direction: column; gap: 3px; }
   .gauge { display: flex; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
   .gauge div { height: 100%; }
   .gauge div + div { border-left: 1px solid var(--panel); }
   .gauge-of { color: var(--faint); font-size: 11px; white-space: nowrap; }
   .gauge-of b { color: var(--muted); font: 600 11px var(--mono); margin-right: 4px; }
+
+  /* beyond memory: a tile a measure, its value first */
+  .card > .title .explain { margin-left: auto; align-self: center; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 10px; }
+  .tile { border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 9px; padding: 10px 12px 10px; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .tile .tl { color: var(--muted); font-size: 12px; }
+  .tile .tv { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* (Three lines kept for the details, the most a measure has, so the graphs line up across a row.) */
+  .tile .tds { display: flex; flex-direction: column; gap: 1px; min-height: calc(3 * 12px * 1.35 + 2px); }
+  .tile .td { color: var(--muted); font-size: 12px; line-height: 1.35; }
+  .tile .spark { height: 26px; color: var(--accent); padding-top: 4px; }
+  .tile .why { color: var(--faint); font-size: 11.5px; line-height: 1.4; border-top: 1px solid var(--line); padding-top: 7px; }
+  .tile.idle .tv { color: var(--faint); font-weight: 500; }
+  .tile.idle .spark { color: var(--faint); }
+  .notyours { margin: 0 0 10px; padding: 7px 11px; border-radius: 7px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; }
 
   /* the trees running */
   .list .item { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
@@ -417,13 +424,15 @@ function trendCol(trend, label) {
   return `<div class="trendcol"><div class="head"><span>${esc(label || 'How it went')}</span><b>${esc(trend.spark.last)}</b></div>${spark(trend.spark, '', HISTORY)}<div class="axis"><span>${esc(trend.span)}</span><span>${esc(trend.spark.low)} – ${esc(trend.spark.high)}</span><span>now</span></div></div>`;
 }
 
-// (How full a line is: its segments, and what the whole is.)
+// (How full a line is: its segments, and what the whole is; the share said only where the value does not already say
+// it: 32.9% of one core is the value.)
 const SEGMENT = { performance: 'var(--accent)', efficiency: 'var(--g-graphics)', running: 'var(--accent)', all: 'var(--accent)' };
-function gauge(g) {
-  if (!g) return '<span class="gauge-wrap"></span>';
+function gauge(g, value) {
+  if (!g) return '';
   const share = g.segments.reduce((sum, x) => sum + x.share, 0);
   const segments = g.segments.map((x) => `<div style="width:${(Math.min(1, Math.max(0, x.share)) * 100).toFixed(2)}%;background:${SEGMENT[x.part] || 'var(--accent)'}" title="${esc(x.part)}"></div>`).join('');
-  return `<span class="gauge-wrap"><span class="gauge">${segments}</span><span class="gauge-of"><b>${pct(share)}</b>${esc(g.whole)}</span></span>`;
+  const said = pct(share) === value ? '' : `<b>${pct(share)}</b>`;
+  return `<span class="gauge-wrap"><span class="gauge">${segments}</span><span class="gauge-of">${said}${esc(g.whole)}</span></span>`;
 }
 
 // (The colours of a measure's parts, the tree's first level, in turn.)
@@ -618,6 +627,21 @@ function heapsTable(isolates, sel = -1) {
   return `<table><tr><th class="l">isolate, space</th><th>in memory MB</th><th>live MB</th><th></th></tr>${body}</table>`;
 }
 
+// (Asking what each line and column means, and hiding it again: ?.)
+const explainButton = (on) => `<button class="tool mini explain${on ? ' on' : ''}" data-key="?">${on ? 'Hide what they mean' : 'What they mean'}<kbd>?</kbd></button>`;
+
+// (A measure as a tile: its value, how full it is, its details, how it went; what it is on asking, on hover always.)
+function tile(h, explain) {
+  return `<div class="tile${h.idle ? ' idle' : ''}" title="${esc(h.about)}">
+    <div class="tl">${esc(h.label)}</div>
+    <div class="tv">${esc(h.value)}</div>
+    ${gauge(h.gauge, h.value)}
+    <div class="tds">${h.details.map((d) => `<div class="td">${esc(d)}</div>`).join('')}</div>
+    ${spark(h.spark, '', 36)}
+    ${explain && h.about ? `<div class="why">${esc(h.about)}</div>` : ''}
+  </div>`;
+}
+
 function drawProcess(p) {
   if (p.gone) return `<div class="card"><div class="empty">pid ${p.pid} is not in the last sample any more.</div></div>`;
   const parts = [summaryCard('', p.footprint, `footprint · ${esc(p.role)} · pid ${p.pid} · ${esc(p.label)}`, p.groups, p.trend && { ...p.trend, hint: 'its graph starts at the second sample' }, 'Its footprint')];
@@ -632,16 +656,15 @@ function drawProcess(p) {
       ${p.marked ? `<td class="num">${delta(r.delta)}</td>` : ''}</tr>`,
     )
     .join('');
-  const columns = (p.columns || []).map((c) => `<dt>${esc(c.key)}</dt><dd>${esc(c.about)}</dd>`).join('');
-  parts.push(`<div class="card"><div class="title">Its ${p.rows.length} categories<span class="sub">the kinds of memory macOS tags, biggest first · MB, but regions</span></div><div class="body">${columns ? `<dl class="columns">${columns}</dl>` : ''}<table>
-    <tr><th class="l">category</th><th class="l">group</th><th>dirty MB</th><th class="l">share of its footprint</th><th>clean MB</th><th>reclaimable MB</th><th>regions</th>${p.marked ? '<th>Δ mark MB</th>' : ''}</tr>${rows}</table></div></div>`);
+  const columns = p.explain ? (p.columns || []).map((c) => `<dt>${esc(c.key)}</dt><dd>${esc(c.about)}</dd>`).join('') : '';
+  const about = Object.fromEntries((p.columns || []).map((c) => [c.key, c.about]));
+  const th = (key, text) => `<th title="${esc(about[key] || '')}">${text}</th>`;
+  parts.push(`<div class="card"><div class="title">Its ${p.rows.length} categories<span class="sub">the kinds of memory macOS tags, biggest first · MB, but regions</span>${explainButton(p.explain)}</div><div class="body">${columns ? `<dl class="columns">${columns}</dl>` : ''}<table>
+    <tr><th class="l">category</th><th class="l">group</th>${th('dirty', 'dirty MB')}<th class="l">share of its footprint</th>${th('clean', 'clean MB')}${th('reclaimable', 'reclaimable MB')}${th('regions', 'regions')}${p.marked ? '<th>Δ mark MB</th>' : ''}</tr>${rows}</table></div></div>`);
   if (p.hardware && p.hardware.length) {
-    const lines = p.hardware
-      .map((h) => (h.key === 'note'
-        ? `<dt>${esc(h.label)}</dt><dd class="note"><div>${esc(h.text)}</div></dd>`
-        : `<dt>${esc(h.label)}</dt><dd><div class="hwline"><span class="hwtext">${esc(h.text)}</span>${gauge(h.gauge)}${spark(h.spark, '', 30)}</div>${h.about ? `<div class="why">${esc(h.about)}</div>` : ''}</dd>`))
-      .join('');
-    parts.splice(1, 0, `<div class="card"><div class="title">Beyond memory<span class="sub">what it takes of the machine, between two reads a second apart</span></div><div class="body"><dl class="hwlist" style="margin:0">${lines}</dl></div></div>`);
+    const note = p.hardware.find((h) => h.key === 'note');
+    const tiles = p.hardware.filter((h) => h.key !== 'note').map((h) => tile(h, p.explain)).join('');
+    parts.splice(1, 0, `<div class="card"><div class="title">Beyond memory<span class="sub">what it takes of the machine, between two reads a second apart</span>${explainButton(p.explain)}</div><div class="body">${note ? `<div class="notyours">${esc(note.text)}</div>` : ''}<div class="tiles">${tiles}</div></div></div>`);
   }
   if (p.heaps.length) parts.push(`<div class="card"><div class="title">Its V8 heaps<span class="sub">UNBOUND_ELECTRON_HEAP_STATS</span></div><div class="body">${heapsTable(p.heaps)}</div></div>`);
   return parts.join('');
@@ -768,7 +791,8 @@ function report(v) {
     columns: [...document.querySelectorAll('.columns dt')].map((d) => d.textContent),
     measures: [...document.querySelectorAll('.measure')].map((m) => m.querySelector('.ml').textContent),
     valueHead: (document.querySelector('.tree-head .col-val, .tree-head .col-mb') || {}).textContent || null,
-    hardware: [...document.querySelectorAll('.hwlist dt')].map((d) => d.textContent),
+    hardware: [...document.querySelectorAll('.tile .tl')].map((d) => d.textContent),
+    explained: document.querySelectorAll('.tile .why').length,
     hardwareCompared: document.querySelectorAll('main .card:last-child table tr').length,
     sparks: document.querySelectorAll('main .spark i').length,
     trend: Boolean(document.querySelector('.trendcol .spark i')),

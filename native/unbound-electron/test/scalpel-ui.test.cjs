@@ -445,7 +445,7 @@ test('keys from readline, and the options of the interface', () => {
 const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
 const missing = [process.platform !== 'darwin' && 'macOS (footprint)', !froglightPath() && 'FrogLight', process.platform === 'darwin' && !enginePath() && 'the engine', !bridgePath() && 'the JS bridge'].filter(Boolean);
 
-test('the LilyFrame window on a live tree: the list drawn, a tree opened by pid, drilled into, marked, a process', { skip: missing.length ? `${missing.join(', ')} not built` : false, timeout: 90000 }, async () => {
+test('the LilyFrame window on a live tree: the list drawn, a tree opened by pid, drilled into, marked, a process, explained', { skip: missing.length ? `${missing.join(', ')} not built` : false, timeout: 90000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scalpel-window-'));
   const heaps = path.join(dir, 'heaps');
   fs.mkdirSync(heaps);
@@ -458,7 +458,7 @@ test('the LilyFrame window on a live tree: the list drawn, a tree opened by pid,
     // (Sampled once it holds what it holds: its first heap file written.)
     for (let i = 0; i < 200 && !fs.readdirSync(heaps).some((f) => f.endsWith('.json')); i++) await new Promise((resolve) => setTimeout(resolve, 50));
     // (The page reports each view it has drawn once it is settled; each step is sent after the one before it.)
-    const steps = [{ inputs: ['1'] }, { inputs: ['down', 'down', 'enter', 'm'] }, { inputs: ['i'] }];
+    const steps = [{ inputs: ['1'] }, { inputs: ['down', 'down', 'enter', 'm'] }, { inputs: ['i'] }, { inputs: ['?'] }];
     const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(ROOT, 'tools', 'scalpel-window'), '--pid', String(target.pid)], {
       env: { ...process.env, SCALPEL_WINDOW_TEST: JSON.stringify(steps), UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -471,8 +471,8 @@ test('the LilyFrame window on a live tree: the list drawn, a tree opened by pid,
     const line = stdout.split('\n').find((l) => l.startsWith('SCALPEL-WINDOW '));
     assert.ok(line, `no report; stdout:\n${stdout}\nstderr:\n${stderr}`);
     const reports = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
-    assert.equal(reports.length, 4, line);
-    const [first, role, marked, proc] = reports;
+    assert.equal(reports.length, 5, line);
+    const [first, role, marked, proc, explained] = reports;
     assert.equal(first.screen, 'tree', JSON.stringify(first));
     // (Opened by its pid, named once sampled after its program.)
     assert.deepEqual(first.crumbs, ['running trees', `node ${target.pid}`]);
@@ -482,6 +482,10 @@ test('the LilyFrame window on a live tree: the list drawn, a tree opened by pid,
     assert.ok(marked.deltas >= marked.rows, `the mark: a difference on each line (${marked.deltas} for ${marked.rows})`);
     assert.equal(proc.screen, 'process', JSON.stringify(proc));
     assert.ok(proc.categories > 5, `${proc.categories} categories`);
+    // (What it takes of the machine as tiles, their meaning only once asked.)
+    assert.deepEqual(proc.hardware.slice(0, 2), ['CPU', 'Threads'], JSON.stringify(proc.hardware));
+    assert.equal(proc.explained, 0);
+    assert.equal(explained.explained, proc.hardware.length, JSON.stringify(explained));
     assert.equal(code, 0, stderr);
   } finally {
     target.kill();
