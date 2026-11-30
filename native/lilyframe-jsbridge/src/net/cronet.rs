@@ -6,9 +6,10 @@
 //! policy's check. Chromium writes its own transport headers (`Accept-Encoding`, `Connection`…) and decodes what it
 //! announced; it sets no user agent: a request carries the page's own, or none.
 //!
-//! What Cronet's C API does not give: the address it connected to (audit E3, `remote` is None: on Windows the policy
-//! refuses such a transport, docs/cronet.md "The local network check"), and WebSocket (the system's transport keeps
-//! serving `WebSocket`).
+//! The address connected to (audit E3) is checked before anything is sent: the library pauses after connecting
+//! (`lfnet.h`'s `LFNET_REQUEST_PAUSE_ON_CONNECT`) and the bridge's `connected` answers, as it does over WinHTTP. The
+//! head says where it came from, for the second check. WebSocket is not in lfnet's first version: the system's
+//! transport keeps serving `WebSocket`.
 
 use std::sync::Arc;
 
@@ -39,8 +40,6 @@ pub fn send(
     connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,
 ) -> Result<(Head, Box<dyn BodyReader>), NetError> {
     let origin = req.url.origin();
-    // Before anything goes out: Cronet will not say where it connected.
-    connected(None)?;
     let request = lilyframe_cronet::Request {
         url: req.url.href(),
         method: req.method.clone(),
@@ -53,12 +52,23 @@ pub fn send(
         return Err(NetError::new(Kind::Aborted, format!("AbortError: {origin}: the request was aborted")));
     }
     cancel.arm(req.connect_timeout_ms.saturating_add(req.idle_timeout_ms));
+    // The policy's refusal of the address connected to, kept to be returned as the policy worded it.
+    let mut refused = None;
     let head = call
-        .head(&mut |sent, total| {
-            cancel.arm(req.idle_timeout_ms.saturating_add(req.connect_timeout_ms));
-            progress(sent, total);
-        })
-        .map_err(|e| net_error(&origin, &e, cancel))?;
+        .head_checked(
+            &mut |sent, total| {
+                cancel.arm(req.idle_timeout_ms.saturating_add(req.connect_timeout_ms));
+                progress(sent, total);
+            },
+            &mut |at| match connected(Some(at.ip())) {
+                Ok(()) => true,
+                Err(e) => {
+                    refused = Some(e);
+                    false
+                }
+            },
+        )
+        .map_err(|e| refused.take().unwrap_or_else(|| net_error(&origin, &e, cancel)))?;
     if !(100..=599).contains(&head.status) {
         return Err(NetError::new(Kind::Network, format!("NetworkError: {origin}: the server's status is out of range")));
     }
@@ -75,7 +85,12 @@ fn bridge_head(head: &lilyframe_cronet::Head) -> Head {
         raw.push_str(value);
         raw.push_str("\r\n");
     }
-    Head { status: head.status, status_text: head.status_text.clone(), headers: policy::parse_response_headers(&raw), remote: None }
+    Head {
+        status: head.status,
+        status_text: head.status_text.clone(),
+        headers: policy::parse_response_headers(&raw),
+        remote: head.remote.map(|r| r.ip()),
+    }
 }
 
 fn net_error(origin: &str, e: &Error, cancel: &Cancel) -> NetError {
@@ -112,7 +127,7 @@ impl BodyReader for CronetBody {
 
 #[cfg(test)]
 mod tests {
-    //! The transport over lilyframe_cronet's stand-in of Cronet's C API (no Chromium here), against a local server.
+    //! The transport over lilyframe_cronet's stand-in of `lfnet.h` (no Chromium here), against a local server.
 
     use super::*;
     use crate::net::Url;
@@ -171,14 +186,17 @@ mod tests {
         let engine = lilyframe_cronet::testing::engine();
         let cancel = Arc::new(Cancel::default());
         let mut reports = 0;
+        let asked = std::sync::Mutex::new(Vec::new());
         let result = send(engine, &request(&format!("http://127.0.0.1:{port}/x")), &cancel, &mut |_, _| reports += 1, &|remote| {
-            assert_eq!(remote, None, "Cronet does not say where it connected");
+            asked.lock().unwrap().push(remote);
             Ok(())
         });
         let (head, mut body) = result.unwrap();
+        let localhost: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        assert_eq!(*asked.lock().unwrap(), vec![Some(localhost)], "asked once, with the address connected to");
         assert_eq!(head.status, 200);
         assert_eq!(head.status_text, "Fine");
-        assert_eq!(head.remote, None);
+        assert_eq!(head.remote, Some(localhost), "where the response came from, for the second check");
         assert_eq!(head.header("x-test"), Some("a"), "names lowercased as the other transports give them");
         assert_eq!(head.header("set-cookie"), None, "a page never sees Set-Cookie");
         assert_eq!(read_all(&mut body), b"ok");
@@ -210,12 +228,18 @@ mod tests {
     }
 
     #[test]
-    fn the_local_network_check_comes_first() {
+    fn the_local_network_check_comes_before_anything_is_sent() {
+        let (port, seen) = server(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         let engine = lilyframe_cronet::testing::engine();
         let cancel = Arc::new(Cancel::default());
-        let refused = |_: Option<std::net::IpAddr>| Err(NetError::new(Kind::Network, "refused before anything went out"));
-        let e = send(engine, &request("http://127.0.0.1:1/"), &cancel, &mut |_, _| {}, &refused).err().unwrap();
-        assert_eq!(e.message, "refused before anything went out");
+        let refused = |remote: Option<std::net::IpAddr>| {
+            assert_eq!(remote, Some("127.0.0.1".parse().unwrap()));
+            Err(NetError::new(Kind::Network, "refused before anything went out"))
+        };
+        let e = send(engine, &request(&format!("http://127.0.0.1:{port}/")), &cancel, &mut |_, _| {}, &refused).err().unwrap();
+        assert_eq!(e.message, "refused before anything went out", "the policy's words, not Chromium's");
+        // The server accepted a connection and received nothing.
+        assert_eq!(seen.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), "");
     }
 
     #[test]
