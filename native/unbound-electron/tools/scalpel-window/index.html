@@ -148,8 +148,10 @@
      on: FrogLight, Electron, Chromium…); a comparison's two, the first tree's on the left, the second's on the right;
      the warning's while an unbound run is offered. Two layers: the new one fades in over the old, which then takes the
      next. Short, as FrogLight draws every frame while something moves. ---- */
-  header { position: relative; overflow: hidden; }
+  /* (The bar above the panes, its language menu over them: nothing in it clipped, the glow being its own size.) */
+  header { position: relative; z-index: 10; }
   header > .top, header > .tools { position: relative; z-index: 1; }
+  header > .top { z-index: 2; }
   .glow { position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 0; pointer-events: none; opacity: 0; transition: opacity 0.35s ease; }
   .glow.on { opacity: 0.2; }
   :root[data-theme="dark"] .glow.on { opacity: 0.3; }
@@ -560,6 +562,16 @@
   .gutter.column::after { width: 40px; height: 4px; margin: -2px 0 0 -20px; }
   .gutter:hover::after, .gutter.dragging::after { opacity: 1; }
   body.dragging * { user-select: none; }
+  /* (The panes move as Hyprland's windows do: to their new place and size in a quarter of a second, eased out with a
+     touch of overshoot; a new one pops in, a closed one pops out. Not while a divider is dragged, nor while the window
+     is resized: the panes then follow the pointer, a frame each.) */
+  .zone { transition: left 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), top 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), width 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), height 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), opacity 0.2s ease; }
+  body.dragging .zone, body.instant .zone { transition: none; }
+  @keyframes zone-in { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: scale(1); } }
+  @keyframes zone-out { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.92); } }
+  .zone.pre { opacity: 0; transition: none; }
+  .zone.entering { animation: zone-in 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03) both; }
+  .zone.leaving { animation: zone-out 0.18s ease-in both; pointer-events: none; z-index: 0; }
   /* (A pane narrower than the screens were drawn for: the summary's history under its bar, the tree's columns
      tighter, its heading on one line.) */
   .zone.narrow .summary { flex-wrap: wrap; gap: 14px 22px; }
@@ -568,6 +580,83 @@
   .zone.narrow .col-bar { width: 84px; }
   .zone.narrow .col-trend { width: 60px; }
   .zone.narrow .tree-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* (The list of trees, narrow: each on two lines, what it is on the first (its button at the end), what it runs, how
+     many processes and its size on the second.) */
+  .list .br { display: none; }
+  .zone.narrow .list .item { flex-wrap: wrap; gap: 3px 10px; padding: 8px 12px; position: relative; }
+  .zone.narrow .list .br { display: block; flex: 0 0 100%; height: 0; }
+  .zone.narrow .list .kind { width: auto; }
+  .zone.narrow .list .name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .zone.narrow .list .item.has-go .name { margin-right: 112px; }
+  .zone.narrow .list .go { position: absolute; right: 12px; top: 6px; width: auto; }
+  .zone.narrow .list .label { flex: 1 1 0; margin-left: 30px; font-size: 12px; }
+  .zone.narrow .list .procs, .zone.narrow .list .cpu { width: auto; font-size: 12px; }
+  .zone.narrow .list .item > .num:not(.cpu) { width: auto; }
+  /* (A pane narrower still, a third of the window or less: what can be left out is, what must stay keeps its room.
+     Its head on one line, the last crumb (q goes back), the status's pills short; the tools without their keys (the
+     foot says them); the summary's figure, bar and history one under the other; a table wider than the pane scrolls
+     in its card; the tree keeps its names, its bars and histories left out.) */
+  .zone.compact .zhead { padding: 7px 8px 7px 10px; }
+  .zone.compact .ztop { gap: 8px; }
+  .zone.compact .crumbs .crumb:not(.last), .zone.compact .crumbs .sep { display: none; }
+  .zone.compact .crumbs .crumb.last { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .zone.compact .status .pill:not(.live):not(.gone):not(.mark) { display: none; }
+  .zone.compact .status .pill.busy { font-size: 0; padding: 2px 6px; }
+  .zone.compact .status .pill.busy .dot { margin-right: 0; vertical-align: 1px; }
+  .zone.compact .tools { gap: 4px; }
+  .zone.compact .tools .tool { padding: 3px 7px; gap: 4px; }
+  .zone.compact .tools .tool kbd, .zone.compact .tools .gap { display: none; }
+  .zone.compact main, body.multi .zone.compact .zin > main { padding: 10px; }
+  body.multi .zone.compact .zin .message { margin: 8px 10px 0; }
+  .zone.compact .card .body { padding: 8px 10px 10px; overflow-x: auto; }
+  .zone.compact .card > .title { padding: 9px 10px 0; flex-wrap: wrap; row-gap: 2px; }
+  .zone.compact .summary { flex-direction: column; align-items: stretch; gap: 12px; padding: 12px 10px; }
+  .zone.compact .total .big { font-size: 26px; }
+  .zone.compact .stack-wrap { width: 100%; }
+  .zone.compact .trendcol { width: auto; }
+  .zone.compact .measures { gap: 5px; }
+  .zone.compact .measure { min-width: 84px; padding: 4px 9px 5px; }
+  .zone.compact .tree-head, .zone.compact .row { gap: 8px; padding: 0 10px; }
+  .zone.compact .col-bar, .zone.compact .col-trend { display: none; }
+  .zone.compact .col-mb { width: 58px; }
+  .zone.compact th, .zone.compact td { padding: 4px 6px; }
+  .zone.compact .card .body > table { width: max-content; min-width: 100%; }
+  .zone.compact .pidrow { flex-wrap: wrap; padding: 10px 12px; }
+  /* (The narrowest: the share column left out too, the list's tags; the tools that can do nothing here (greyed) and the
+     measure's words; the measures three to a line, without their histories.) */
+  .zone.tiny .col-share { display: none; }
+  .zone.tiny .tools .tool[disabled], .zone.tiny .about { display: none; }
+  .zone.tiny .tools .tool { padding: 2px 6px; font-size: 12.5px; }
+  .zone.tiny .measure { min-width: 72px; padding: 4px 8px 5px; }
+  .zone.tiny .measure .ml { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .zone.tiny .measure .spark { display: none; }
+  .zone.tiny .list .kind .tag, .zone.tiny .list .label, .zone.tiny .list .go .tag { display: none; }
+  .zone.tiny .list .procs { flex: 1 1 0; margin-left: 30px; text-align: left; }
+  .zone.tiny .list .item.has-go .name { margin-right: 76px; }
+  /* (The window itself that narrow, one pane in it: its bar as a narrow pane's head, the brand its mark, the theme
+     its discs.) */
+  body.slim header { padding-left: 12px; padding-right: 12px; }
+  body.slim .top { gap: 8px; }
+  body.slim .brand { font-size: 0; gap: 0; }
+  body.slim .seg.theme button > span:not(.disc) { display: none; }
+  body.slim .seg.theme { margin-left: 0; }
+  body.slim header .crumbs .crumb:not(.last), body.slim header .crumbs .sep { display: none; }
+  body.slim header .crumbs .crumb.last { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  body.slim header .status .pill:not(.live):not(.gone):not(.mark) { display: none; }
+  body.slim header .status .pill.busy { font-size: 0; padding: 2px 6px; }
+  body.slim header .status .pill.busy .dot { margin-right: 0; }
+  body.slim header .tools { gap: 4px; }
+  body.slim header .tools .tool { padding: 3px 7px; gap: 4px; }
+  body.slim header .tools .tool kbd, body.slim header .tools .gap { display: none; }
+  /* (Nothing in the bar squeezed but the crumb; the every-n-seconds pill left out, as Auto and the interval say it.) */
+  body.slim .top > * { flex-shrink: 0; }
+  body.slim .top > .crumbs { flex-shrink: 1; }
+  body.slim header .status .pill.live:not(.busy) { display: none; }
+  /* (Narrower still: the split buttons left out (halves that narrow would show nothing), the greyed tools too.) */
+  body.thin .splits, body.thin header .tools .tool[disabled] { display: none; }
+  body.thin header .tools .tool { padding: 2px 6px; font-size: 12.5px; }
+  /* (A short pane: the measure's words and the cards' asides left out, the room for the lines.) */
+  .zone.short .about, .zone.short .measure .spark { display: none; }
   body.drag-row, body.drag-row * { cursor: col-resize; }
   body.drag-column, body.drag-column * { cursor: row-resize; }
   /* (A pane being moved: lifted, faded where it was; where it would go drawn over the pane under the pointer, half of
@@ -582,6 +671,12 @@
   .zone.lifted { opacity: 0.45; }
   #drop { position: absolute; z-index: 6; display: none; align-items: center; justify-content: center; box-sizing: border-box; border: 2px solid var(--ring-a); border-radius: 12px; background: var(--drop-bg); box-shadow: 0 0 0 4px var(--drop-edge), 0 10px 30px var(--ring-shadow); pointer-events: none; }
   #drop.on { display: flex; }
+  #drop { transition: left 0.14s ease-out, top 0.14s ease-out, width 0.14s ease-out, height 0.14s ease-out; }
+  #drop.snap { transition: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .zone, #drop { transition: none; }
+    .zone.entering, .zone.leaving { animation: none; }
+  }
   #drop .chip { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--text); font-size: 12.5px; font-weight: 600; box-shadow: 0 4px 14px var(--ring-shadow); white-space: nowrap; }
   #drop .chip svg { width: 14px; height: 14px; color: var(--ring-a); flex: none; }
 
@@ -832,10 +927,10 @@ function drawTools(z, v) {
 function drawTrees(t) {
   const items = t.items
     .map(
-      (it) => `<div class="item${it.selected ? ' sel' : ''}${it.self ? ' self' : ''}" data-pick="${it.index}">
+      (it) => `<div class="item${it.selected ? ' sel' : ''}${it.self ? ' self' : ''}${it.unbound ? ' has-go' : ''}" data-pick="${it.index}">
         <span class="n">${it.n <= 9 ? it.n : ''}</span>
         <span class="kind"><span class="badge" style="background:${kindColor(it.kind === 'froglight' && !it.native ? 'unbound-electron' : it.kind)}">${esc(it.kindLabel)}</span>${tags(it.tags)}</span>
-        <span class="name">${esc(it.name)}</span>
+        <span class="name">${esc(it.name)}</span><span class="br"></span>
         <span class="label">${esc(it.label)}</span>
         <span class="procs">${trn(it.processes, '{n} process', '{n} processes', { n: `<b class="num">${it.processes}</b>` })}</span>
         ${t.cpu ? `<span class="num cpu">${it.cpu === null ? '–' : `${it.cpu.toFixed(1)}%`}</span>` : ''}
@@ -1316,6 +1411,8 @@ function focusAfter(was) {
 }
 
 // ---- drawing a pane's view, keeping its selected line in sight ----
+// (Per box that scrolls, the selection it was last scrolled to.)
+const sightSeen = new WeakMap();
 function drawZone(z) {
   const v = z.view;
   if (!v || !z.el) return;
@@ -1369,19 +1466,32 @@ function drawZone(z) {
   } else if (fargs && document.activeElement === fargs) {
     fargs.blur();
   }
-  // (The selection kept in sight: in its pane's rows, each pane's, on the split; in the screen, elsewhere.)
-  const keepInSight = (box, sel) => {
+  // (The selection kept in sight: in its pane's rows, each pane's, on the split, drawn again with each view; in the
+  // screen, elsewhere. A screen shown anew starts at its top, its summary first; then its selection is kept in sight as
+  // it moves, but not when it stays where it is: what grows above it (a card, the trend once there are two samples)
+  // does not scroll the screen down to it, nor does a tick scroll back what the person scrolled away.)
+  const keepInSight = (box, sel, always = false) => {
     if (!box || !sel) return;
+    if (!always) {
+      const key = sel.dataset.id ?? sel.dataset.pick ?? sel.dataset.tick ?? sel.dataset.setting ?? sel.className;
+      const seen = sightSeen.get(box);
+      sightSeen.set(box, { screen: v.screen, key });
+      if (!seen || seen.screen !== v.screen) {
+        box.scrollTop = 0;
+        return;
+      }
+      if (seen.key === key) return;
+    }
     const top = sel.offsetTop - box.offsetTop;
     if (top < box.scrollTop + 40) box.scrollTop = Math.max(0, top - 40);
     else if (top + sel.offsetHeight > box.scrollTop + box.clientHeight - 40) box.scrollTop = top + sel.offsetHeight - box.clientHeight + 40;
   };
-  if (v.split) for (const box of main.querySelectorAll('.pane .rows')) keepInSight(box, box.querySelector('.sel'));
+  if (v.split) for (const box of main.querySelectorAll('.pane .rows')) keepInSight(box, box.querySelector('.sel'), true);
   else keepInSight(main, main.querySelector('.sel'));
   if (z === focusedZone()) drawFoot();
   // (The window resized: the panes laid out again, at the next view if no resize was heard.)
   const box = $('tiling');
-  if (box.clientWidth !== laidOut.w || box.clientHeight !== laidOut.h) layoutTiles();
+  if (box.clientWidth !== laidOut.w || box.clientHeight !== laidOut.h) layoutInstantly();
   if (testing && !v.status.busy && !(v.trees && !v.trees.listed)) report(z, v);
 }
 
@@ -1430,24 +1540,60 @@ function moveRegions() {
   }
 }
 
+// (A pane's class for a while: its pop in or out, then taken off, or the pane with it.)
+const POP_IN = 300;
+const POP_OUT = 200;
+function popIn(z) {
+  z.el.classList.add('entering');
+  const el = z.el;
+  setTimeout(() => el.classList.remove('entering'), POP_IN);
+}
+function popOut(z) {
+  const el = z.el;
+  el.classList.remove('focused', 'entering', 'lifted');
+  el.classList.add('leaving');
+  setTimeout(() => el.parentNode && el.parentNode.removeChild(el), POP_OUT);
+}
+
 function applyTiles(t) {
   // (A divider being dragged keeps where the pointer has it, whatever the main process says meanwhile.)
   if (drag && drag.ratio !== null) t = { ...t, tree: withRatio(t.tree, drag.path, drag.ratio) };
   const wasSingle = single;
+  const had = tiling.panes.length > 0;
+  const changed = tiling.shape !== t.shape || JSON.stringify(tiling.tree) !== JSON.stringify(t.tree);
   tiling = t;
   single = t.panes.length <= 1;
   for (const [id, z] of [...zones]) {
     if (t.panes.includes(id)) continue;
-    if (z.el && z.el.parentNode) z.el.parentNode.removeChild(z.el);
+    if (z.el && z.el.parentNode) popOut(z);
     zones.delete(id);
   }
   const fresh = t.panes.filter((id) => !(zones.get(id) || {}).el).map(ensureZone);
   document.body.classList.toggle('multi', !single);
   if (single !== wasSingle) moveRegions();
-  layoutTiles();
+  // (A new pane is drawn first, unseen, in its place; the panes move once it is, a frame later: drawing a screen takes
+  // longer than a frame, and done while they moved it took most of their motion's frames.)
+  const later = had && fresh.length > 0;
+  for (const z of fresh) if (later) z.el.classList.add('pre');
+  layoutTiles(later ? new Set(fresh.map((z) => z.id)) : null);
   for (const z of zones.values()) if (z.el) z.el.classList.toggle('focused', !single && z.id === t.focused);
   for (const z of single !== wasSingle ? zones.values() : fresh) drawZone(z);
   drawFoot();
+  if (later) {
+    settle();
+    const shown = tiling;
+    nextFrame(() =>
+      nextFrame(() => {
+        for (const z of fresh) {
+          if (!z.el) continue;
+          z.el.classList.remove('pre');
+          popIn(z);
+        }
+        if (tiling === shown) layoutTiles();
+        settle();
+      }),
+    );
+  } else if (had && changed) settle();
 }
 
 // (A pane given the keys at once, on a press in it, the main process told.)
@@ -1463,8 +1609,18 @@ function focusZone(id) {
 const GAP_OUT = 8;
 const GAP_IN = 8;
 const GRIP = 14;
-// (Narrower than this, a pane's screens are laid out tighter.)
+// (Narrower than NARROW, a pane's screens are laid out tighter; narrower than COMPACT, what can be is left out, and
+// more below TINY; lower than SHORT, the asides go. Classes on the pane, for its styles.)
 const NARROW = 820;
+const COMPACT = 600;
+const TINY = 400;
+const SHORT = 440;
+function sizeClasses(el, w, h) {
+  el.classList.toggle('narrow', w < NARROW);
+  el.classList.toggle('compact', w < COMPACT);
+  el.classList.toggle('tiny', w < TINY);
+  el.classList.toggle('short', h < SHORT);
+}
 const MIN_RATIO = 0.12;
 const MAX_RATIO = 0.88;
 const laidOut = { w: -1, h: -1 };
@@ -1474,20 +1630,35 @@ function withRatio(node, path, ratio) {
   const side = path[0] === 'a' ? 'a' : 'b';
   return { ...node, [side]: withRatio(node[side], path.slice(1), ratio) };
 }
-function layoutTiles() {
+// (`only`: the panes placed now, the others' boxes worked out but left where they are, to move a moment later.)
+function layoutTiles(only = null) {
   const box = $('tiling');
   const W = box.clientWidth;
   const H = box.clientHeight;
   laidOut.w = W;
   laidOut.h = H;
-  for (const g of [...box.querySelectorAll('.gutter')]) g.parentNode.removeChild(g);
+  // (The dividers kept from one layout to the next, by their path: the one under the pointer stays the same element.)
+  const kept = new Map([...box.querySelectorAll('.gutter')].map((g) => [g.getAttribute('data-path'), g]));
+  const used = new Set();
+  const finish = () => {
+    for (const [path, g] of kept) if (!used.has(path)) g.parentNode.removeChild(g);
+  };
+  // (Only what changed is written: a frame of a drag touches the boxes that move, nothing else.)
+  const setAttr = (el, name, value) => {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  };
+  const setStyle = (el, style) => setAttr(el, 'style', style);
+  // (The window's own width: its bar laid out tighter when narrow, whatever its panes.)
+  document.body.classList.toggle('slim', W < COMPACT);
+  document.body.classList.toggle('thin', W < TINY);
   if (single || !tiling.tree) {
     for (const z of zones.values()) {
-      if (!z.el) continue;
-      z.el.setAttribute('style', '');
-      z.el.classList.toggle('narrow', W < NARROW);
+      if (!z.el || (only && !only.has(z.id))) continue;
+      setStyle(z.el, `left:0px;top:0px;width:${W}px;height:${H}px`);
+      sizeClasses(z.el, W, H);
       z.rect = [0, 0, W, H];
     }
+    finish();
     return;
   }
   const iw = W - 2 * GAP_OUT;
@@ -1504,9 +1675,10 @@ function layoutTiles() {
       const t = Math.round(Y(b.y) + (b.y > E ? GAP_IN / 2 : 0));
       const r = Math.round(X(b.x + b.w) - (b.x + b.w < 1 - E ? GAP_IN / 2 : 0));
       const btm = Math.round(Y(b.y + b.h) - (b.y + b.h < 1 - E ? GAP_IN / 2 : 0));
-      z.el.setAttribute('style', `left:${l}px;top:${t}px;width:${r - l}px;height:${btm - t}px`);
-      z.el.classList.toggle('narrow', r - l < NARROW);
       z.rect = [l, t, r - l, btm - t];
+      if (only && !only.has(z.id)) return;
+      setStyle(z.el, `left:${l}px;top:${t}px;width:${r - l}px;height:${btm - t}px`);
+      sizeClasses(z.el, r - l, btm - t);
       return;
     }
     const row = node.dir === 'row';
@@ -1515,19 +1687,61 @@ function layoutTiles() {
     const c = row ? { x: b.x + b.w * k, y: b.y, w: b.w * (1 - k), h: b.h } : { x: b.x, y: b.y + b.h * k, w: b.w, h: b.h * (1 - k) };
     place(node.a, a, `${path}a`);
     place(node.b, c, `${path}b`);
-    const g = document.createElement('div');
-    g.className = `gutter ${row ? 'row' : 'column'}${drag && drag.path === path ? ' dragging' : ''}`;
-    g.setAttribute('data-path', path);
+    const g = kept.get(path) || document.createElement('div');
+    used.add(path);
+    const cls = `gutter ${row ? 'row' : 'column'}${drag && drag.path === path ? ' dragging' : ''}`;
+    if (g.className !== cls) g.className = cls;
+    setAttr(g, 'data-path', path);
     // (The split's whole box, in pixels: where a drag's pointer is read from.)
-    g.setAttribute('data-box', [X(b.x), Y(b.y), b.w * iw, b.h * ih].map((n) => Math.round(n)).join(','));
-    g.setAttribute('title', tr('drag to resize, double-click to share evenly'));
+    setAttr(g, 'data-box', [X(b.x), Y(b.y), b.w * iw, b.h * ih].map((n) => Math.round(n)).join(','));
+    setAttr(g, 'title', tr('drag to resize, double-click to share evenly'));
     const style = row
       ? `left:${Math.round(X(c.x) - GRIP / 2)}px;top:${Math.round(Y(b.y))}px;width:${GRIP}px;height:${Math.round(b.h * ih)}px`
       : `left:${Math.round(X(b.x))}px;top:${Math.round(Y(c.y) - GRIP / 2)}px;width:${Math.round(b.w * iw)}px;height:${GRIP}px`;
-    g.setAttribute('style', style);
-    box.appendChild(g);
+    setStyle(g, style);
+    if (!g.parentNode) box.appendChild(g);
   };
   place(tiling.tree, { x: 0, y: 0, w: 1, h: 1 }, '');
+  finish();
+}
+
+// (The window resized: the panes follow its edges at once, their motion off until it has stopped a moment.)
+let instantTimer = 0;
+function layoutInstantly() {
+  document.body.classList.add('instant');
+  layoutTiles();
+  clearTimeout(instantTimer);
+  instantTimer = setTimeout(() => document.body.classList.remove('instant'), 180);
+}
+
+// (While a divider is dragged, a pane moved or the panes move to their new places, a pane's new view waits: drawing a
+// screen takes longer than a frame, and the gesture would stutter. It is drawn once the gesture is over.)
+const SETTLE = 320;
+let settleUntil = 0;
+let flushTimer = 0;
+const held = new Set();
+function inGesture() {
+  return Boolean(drag) || Boolean(moving && moving.started) || Date.now() < settleUntil;
+}
+function settle() {
+  settleUntil = Date.now() + SETTLE;
+  scheduleFlush(SETTLE + 10);
+}
+function scheduleFlush(ms) {
+  clearTimeout(flushTimer);
+  flushTimer = setTimeout(flushHeld, ms);
+}
+function flushHeld() {
+  if (inGesture()) {
+    if (!drag && !(moving && moving.started)) scheduleFlush(Math.max(10, settleUntil - Date.now() + 10));
+    return;
+  }
+  const zs = [...held];
+  held.clear();
+  for (const id of zs) {
+    const z = zones.get(id);
+    if (z && z.view) drawZone(z);
+  }
 }
 
 // (A divider dragged: laid out at once as the pointer moves, the main process told where it was let go.)
@@ -1544,11 +1758,39 @@ function dragTo(e) {
   const o = tilingOrigin();
   const ratio = drag.row ? (e.clientX - o.left - drag.x) / drag.w : (e.clientY - o.top - drag.y) / drag.h;
   if (!Number.isFinite(ratio)) return;
-  drag.ratio = Math.min(MAX_RATIO, Math.max(MIN_RATIO, ratio));
+  const next = Math.min(MAX_RATIO, Math.max(MIN_RATIO, ratio));
+  if (next === drag.ratio) return;
+  drag.ratio = next;
   tiling = { ...tiling, tree: withRatio(tiling.tree, drag.path, drag.ratio) };
   layoutTiles();
 }
+// (The pointer's moves while a divider is dragged: the last one laid out at the next frame, not each one heard.)
+let dragAt = null;
+let dragFrame = 0;
+const nextFrame = (f) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(f) : setTimeout(f, 16));
+const cancelFrame = (id) => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id));
+function dragToSoon(e) {
+  dragAt = { clientX: e.clientX, clientY: e.clientY };
+  if (dragFrame) return;
+  dragFrame = nextFrame(() => {
+    dragFrame = 0;
+    if (drag && dragAt) dragTo(dragAt);
+  });
+}
+function dragStart(g) {
+  const [x, y, w, h] = g.getAttribute('data-box').split(',').map(Number);
+  drag = { path: g.getAttribute('data-path'), row: g.classList.contains('row'), x, y, w, h, ratio: null };
+  dragAt = null;
+  g.classList.add('dragging');
+  document.body.classList.add('dragging');
+  document.body.classList.add(drag.row ? 'drag-row' : 'drag-column');
+}
 function dragEnd() {
+  if (dragFrame) {
+    cancelFrame(dragFrame);
+    dragFrame = 0;
+  }
+  if (drag && dragAt) dragTo(dragAt);
   const d = drag;
   drag = null;
   document.body.classList.remove('dragging');
@@ -1556,6 +1798,7 @@ function dragEnd() {
   document.body.classList.remove('drag-column');
   if (d.ratio !== null) sendTiles({ op: 'resize', path: d.path, ratio: d.ratio });
   layoutTiles();
+  scheduleFlush(10);
 }
 // (A pane moved: by its grip, or pressed anywhere in it with ⌃ held, and dragged a few pixels. The pane under the
 // pointer says where it would go: its middle, the two swapped; nearer an edge, the moved one on that side of it, the
@@ -1618,11 +1861,14 @@ function moveTo(x, y) {
     el.className = '';
     return;
   }
+  const appearing = !el.classList.contains('on');
+  if (appearing) el.className = 'on snap';
   const [l, t, w, h] = dropBox(under.rect, moving.side);
   el.setAttribute('style', `left:${l}px;top:${t}px;width:${w}px;height:${h}px`);
+  if (appearing) nextFrame(() => nextFrame(() => el.classList.remove('snap')));
   const icon = moving.side === 'center' ? SWAP_ICON : `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${PLACE_ICON[moving.side]}"/></svg>`;
   el.innerHTML = `<span class="chip">${icon}${esc(tr(moving.side === 'center' ? 'Swap the two panes' : 'Move the pane here'))}</span>`;
-  el.className = 'on';
+  if (!appearing) el.className = 'on';
 }
 function moveEnd(cancel = false) {
   const m = moving;
@@ -1634,6 +1880,7 @@ function moveEnd(cancel = false) {
   if (!m || !m.started) return;
   swallowClick = true;
   if (!cancel && m.target !== null && m.side) sendTiles({ op: 'place', pane: m.pane, target: m.target, side: m.side });
+  scheduleFlush(10);
 }
 // (⌃ held over the panes: the pointer says they can be taken.)
 let ctrlShown = false;
@@ -1659,11 +1906,7 @@ document.addEventListener('mousedown', (e) => {
   const g = at('.gutter');
   if (g) {
     e.preventDefault();
-    const [x, y, w, h] = g.getAttribute('data-box').split(',').map(Number);
-    drag = { path: g.getAttribute('data-path'), row: g.classList.contains('row'), x, y, w, h, ratio: null };
-    g.classList.add('dragging');
-    document.body.classList.add('dragging');
-    document.body.classList.add(drag.row ? 'drag-row' : 'drag-column');
+    dragStart(g);
     return;
   }
   const z = zoneOf(e.target);
@@ -1672,7 +1915,7 @@ document.addEventListener('mousedown', (e) => {
 document.addEventListener('mousemove', (e) => {
   showCtrl(e.ctrlKey);
   if (moving) moveTo(e.clientX, e.clientY);
-  else if (drag) dragTo(e);
+  else if (drag) dragToSoon(e);
 });
 document.addEventListener('mouseup', () => {
   if (moving) moveEnd();
@@ -1689,7 +1932,7 @@ window.addEventListener('blur', () => {
   showCtrl(false);
   if (moving) moveEnd(true);
 });
-window.addEventListener('resize', () => layoutTiles());
+window.addEventListener('resize', () => layoutInstantly());
 
 function report(z, v) {
   const root = z.r.main;
@@ -1748,8 +1991,18 @@ function report(z, v) {
       focused: tiling.focused,
       single,
       gutters: document.querySelectorAll('#tiling .gutter').length,
+      // (Each split's share, by its path, as the tree the page lays out has it.)
+      ratios: (function ratios(node, path, out) {
+        if (node && node.ratio !== undefined) {
+          out.push([path, Math.round(node.ratio * 1000) / 1000]);
+          ratios(node.a, `${path}a`, out);
+          ratios(node.b, `${path}b`, out);
+        }
+        return out;
+      })(tiling.tree, '', []),
+      leaving: document.querySelectorAll('#tiling .zone.leaving').length,
       grips: document.querySelectorAll('#tiling [data-zgrip]').length,
-      drop: moving && moving.started ? { pane: moving.pane, target: moving.target, side: moving.side, chip: ($('drop') && $('drop').textContent) || '', box: $('drop') && $('drop').className === 'on' ? $('drop').getAttribute('style') : null } : null,
+      drop: moving && moving.started ? { pane: moving.pane, target: moving.target, side: moving.side, chip: ($('drop') && $('drop').textContent) || '', box: $('drop') && $('drop').classList.contains('on') ? $('drop').getAttribute('style') : null } : null,
       zones: [...zones.values()].filter((x) => x.el).map((x) => ({
         id: x.id,
         screen: x.view ? x.view.screen : null,
@@ -1757,7 +2010,18 @@ function report(z, v) {
         focused: x.el.classList.contains('focused'),
         head: Boolean(x.r.crumbs.textContent),
         rect: x.rect,
+        // (How it fits its box: its size classes; how far its screen is scrolled, and how much wider than the pane it
+        // is (nothing, the tables scrolling in their cards); its tools' lines; its last crumb cut short or not.)
+        sizes: ['narrow', 'compact', 'tiny', 'short'].filter((c) => x.el.classList.contains(c)),
+        top: x.r.main.scrollTop,
+        wider: Math.max(0, x.r.main.scrollWidth - x.r.main.clientWidth),
+        toolRows: new Set([...x.r.tools.children].filter((b) => b.offsetWidth > 0).map((b) => b.offsetTop)).size,
+        crumbCut: (() => {
+          const last = x.r.crumbs.querySelector('.crumb.last');
+          return last ? last.scrollWidth > last.clientWidth + 1 : null;
+        })(),
       })),
+      bar: ['slim', 'thin'].filter((c) => document.body.classList.contains(c)),
     },
   });
 }
@@ -1983,6 +2247,7 @@ document.addEventListener('dblclick', (e) => {
   const gutter = e.target.closest && e.target.closest('.gutter');
   if (gutter) {
     tiling = { ...tiling, tree: withRatio(tiling.tree, gutter.getAttribute('data-path'), 0.5) };
+    settle();
     layoutTiles();
     sendTiles({ op: 'resize', path: gutter.getAttribute('data-path'), ratio: 0.5 });
     return;
@@ -2006,6 +2271,15 @@ window.scalpel.onView((pane, view) => {
   const z = zones.get(pane);
   if (!z) return;
   z.view = view;
+  if (inGesture() && z.drawn.size) {
+    held.add(z.id);
+    if (!drag && !(moving && moving.started)) scheduleFlush(Math.max(10, settleUntil - Date.now() + 10));
+    // (A test's step taken while a pane is held over another, or a divider held: reported as the page shows it then,
+    // the new view waiting; the gesture ends only at a later step, which would otherwise never come.)
+    else if (testing && !view.status.busy && !(view.trees && !view.trees.listed)) report(z, view);
+    return;
+  }
+  held.delete(z.id);
   drawZone(z);
 });
 window.scalpel.onTiles(applyTiles);
@@ -2026,13 +2300,44 @@ function testMove({ pane, target, at, release = true }) {
   moveTo(o.left + to.rect[0] + to.rect[2] * at[0], o.top + to.rect[1] + to.rect[3] * at[1]);
   if (release) moveEnd();
 }
+// { drag: { path, to, ms, release } } drags the divider at `path` to the ratio `to` over `ms` milliseconds, the pointer
+// heard every 8 ms as a mouse's moves are, let go at the end unless `release` is false.
+function ratioAt(node, path) {
+  for (const side of path) node = node && node[side];
+  return node && node.ratio !== undefined ? node.ratio : null;
+}
+function testDrag({ path = '', to, ms = 500, release = true }) {
+  const g = [...document.querySelectorAll('#tiling .gutter')].find((x) => x.getAttribute('data-path') === path);
+  const from = ratioAt(tiling.tree, path);
+  if (!g || from === null) return;
+  const [x, y, w, h] = g.getAttribute('data-box').split(',').map(Number);
+  const o = tilingOrigin();
+  const row = g.classList.contains('row');
+  dragStart(g);
+  const t0 = Date.now();
+  const step = () => {
+    if (!drag) return;
+    const f = Math.min(1, (Date.now() - t0) / ms);
+    const k = from + (to - from) * f;
+    dragToSoon(row ? { clientX: o.left + x + k * w, clientY: o.top + y + h / 2 } : { clientX: o.left + x + w / 2, clientY: o.top + y + k * h });
+    if (f < 1) setTimeout(step, 8);
+    else if (release) dragEnd();
+  };
+  step();
+}
 window.scalpel.onTest &&
   window.scalpel.onTest((what) => {
     testing = true;
     if (what === 'lang-menu') openLangMenu();
+    else if (what && what.drag) testDrag(what.drag);
     else if (what === 'move-end' && moving) moveEnd();
     else if (what === 'move-cancel' && moving) moveEnd(true);
     else if (what && what.move) testMove(what.move);
+    else if (what && what.scroll) {
+      // (A pane's screen scrolled, as a wheel would: { pane, y }, y in pixels or 'end'.)
+      const z = zones.get(what.scroll.pane);
+      if (z && z.r) z.r.main.scrollTop = what.scroll.y === 'end' ? z.r.main.scrollHeight : Number(what.scroll.y) || 0;
+    }
   });
 window.scalpel.ready();
 </script>

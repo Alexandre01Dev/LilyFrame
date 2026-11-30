@@ -743,10 +743,13 @@ without the page's `net` capability granted, nothing of this folder's; the live 
   `app.getLocale()`), kept for the app's next run, and FrogLight's refusal found in its log;
   every screen drawn in the five languages with no string missing, French's spaces before `: ; ? !`. And, when FrogLight
   is built, the LilyFrame window itself on a live tree, run hidden through `SCALPEL_WINDOW_TEST` (its steps, then one
-  report a screen), and tiled: split side by side and one above the other, a divider let go and moved from the
-  keyboard, the keys from pane to pane, a pane dragged by its grip to the middle of another (the drop shown, saying it
-  swaps; let go, the two swapped) then near another's edge (put beside it), panes closed back to one, each pane's box
-  measured in pixels; and the window's bar, a press on it dragging the window but on what does something.
+  report a screen), and tiled: split side by side and one above the other, a divider let go, dragged as a hand would
+  (the pointer every 8 ms, the share kept by the main process) and moved from the keyboard, the keys from pane to pane,
+  a pane dragged by its grip to the middle of another (the drop shown, saying it swaps; let go, the two swapped) then
+  near another's edge (put beside it), panes closed back to one, each pane's box measured in pixels, its size classes
+  as wide and high as it is, nothing in it wider than it, a new pane at its top, a narrow one's last crumb whole and its
+  tools on three lines at most; and the window's bar, a press on it dragging the window but on what does something,
+  the language's menu over the panes, never clipped by the bar.
 - `scalpel-tiles`: the panes' tree: split, closed, resized by its path, each pane's place, the pane beside one, a
   divider moved from the keyboard, the way a pane is best split, two panes swapped, a pane dragged onto another's side
   or middle, a tree read from anywhere made sound.
@@ -1142,7 +1145,17 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   middle (let go, the two swap); Esc, or letting go elsewhere, leaves things as they were. A press on the window's bar
   drags the window, but on its buttons, its fields and a crumb that goes back. A pane's × closes it, or `q` from its
   list: what was beside it takes its place and the keys, the app quitting with the last one; closing stops what the
-  pane ran (an experimental run). One pane alone fills the window unframed, as before. Not in the terminal.
+  pane ran (an experimental run). One pane alone fills the window unframed, as before. Every change of the panes is
+  animated: a new pane is drawn in its box first, unseen, then pops in (fading in from a little smaller) while the
+  others slide to make room; a closed one pops out the same way; panes moved or resized slide to their places. A divider dragged follows the
+  pointer at each frame (its moves read once a frame, the last one laid out), and while a divider is dragged or a pane
+  carried, the panes' new views wait for the gesture's end, a screen taking longer to draw than a frame. Each pane
+  fits the size it is given: under 820 pixels wide, its list of trees goes to two lines; under 600, its head keeps only
+  its last crumb and its tools their names, a tree's bars and histories go and its tables scroll in their cards; under
+  400, the shares and the tools that would do nothing go; under 440 pixels high, the tiles' explanations. A window
+  under 600 pixels wide shrinks its bar alike (the brand to its icon, the themes to their symbols), under 400 leaves out
+  the split buttons. A screen shown anew starts at its top, and the language's menu opens over the panes. Not in the
+  terminal.
 - **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
   with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. VS Code
   is kept further apart, as its confirmation says (`vscodeIsolation`): it runs portable (`VSCODE_PORTABLE`), with

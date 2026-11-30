@@ -394,7 +394,7 @@ ipcMain.on('ready', () => {
 
 // (A test's steps: each step's inputs together once the page has drawn what the last one asked for, then the first
 // pane's view sent again, so that each step is reported once it has settled. A step { "hold": true } leaves the window
-// as it is, for FrogLight's own steps: its scripted keys, its shots.)
+// as it is, for FrogLight's own steps: its scripted keys, its shots; { "size": [w, h] } resizes the window.)
 const reports = [];
 let held = false;
 function testInput(input) {
@@ -406,6 +406,7 @@ ipcMain.on('report', (_event, what) => {
   if (!TEST || held || !(what.seq >= expectFrom) || what.pane !== first.id || first.closed) return;
   expectFrom = Infinity;
   reports.push(what);
+  trace(`report ${reports.length} (view ${what.seq}, ${what.tiling ? what.tiling.shape : what.screen})`);
   const step = TEST[reports.length - 1];
   if (!step) {
     process.stdout.write(`SCALPEL-WINDOW ${JSON.stringify(reports)}\n`);
@@ -413,6 +414,7 @@ ipcMain.on('report', (_event, what) => {
     return;
   }
   if (step.page) win.webContents.send('test', step.page);
+  if (Array.isArray(step.size) && win && !win.isDestroyed()) win.setSize(step.size[0], step.size[1]);
   if (step.hold) {
     held = true;
     return;

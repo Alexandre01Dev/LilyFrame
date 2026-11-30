@@ -715,6 +715,8 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
       { inputs: [tiles({ op: 'split', dir: 'row' })], wait: 2500 },
       { inputs: [tiles({ op: 'split', dir: 'column' })], wait: 2500 },
       { inputs: [tiles({ op: 'resize', path: '', ratio: 0.7 })], wait: 600 },
+      // (The same divider dragged as a hand would, the pointer every few milliseconds, let go at 0.4.)
+      { page: { drag: { path: '', to: 0.4, ms: 300 } }, wait: 900 },
       { inputs: [tiles({ op: 'nudge', direction: 'down' })], wait: 600 },
       { inputs: [tiles({ op: 'move', direction: 'left' })], wait: 600 },
       // (1 dragged by its grip to the middle of 3, held there; let go; then 2 let go near 3's left edge.)
@@ -736,8 +738,8 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     const line = stdout.split('\n').find((l) => l.startsWith('SCALPEL-WINDOW '));
     assert.ok(line, `no report; stdout:\n${stdout}\nstderr:\n${stderr}`);
     const reports = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
-    assert.equal(reports.length, 11, line);
-    const [alone, sides, three, dragged, nudged, moved, lifted, swapped, inserted, closed, back] = reports.map((r) => r.tiling);
+    assert.equal(reports.length, 12, line);
+    const [alone, sides, three, dragged, pulled, nudged, moved, lifted, swapped, inserted, closed, back] = reports.map((r) => r.tiling);
     const zone = (t, id) => t.zones.find((z) => z.id === id);
     const right = ([x, , w]) => x + w;
     const bottom = ([, y, , h]) => y + h;
@@ -769,6 +771,12 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     // (A divider let go at 0.7 of the window, as a drag ends; then moved from the keyboard: 3's top edge down.)
     const share = zone(dragged, 1).rect[2] / (zone(dragged, 1).rect[2] + zone(dragged, 2).rect[2]);
     assert.ok(Math.abs(share - 0.7) < 0.01, `${share}`);
+    // (Dragged to 0.4: the tree laid out holds it, so do the boxes; the new share sent on to the main process, as the
+    // next layout's tree says.)
+    assert.deepEqual(pulled.ratios[0], ['', 0.4], JSON.stringify(pulled.ratios));
+    const pulledShare = zone(pulled, 1).rect[2] / (zone(pulled, 1).rect[2] + zone(pulled, 2).rect[2]);
+    assert.ok(Math.abs(pulledShare - 0.4) < 0.01, `${pulledShare}`);
+    assert.deepEqual(nudged.ratios[0], ['', 0.4], 'kept by the main process');
     assert.ok(zone(nudged, 3).rect[3] < zone(nudged, 2).rect[3], `${zone(nudged, 3).rect} under ${zone(nudged, 2).rect}`);
     // (⌥←: the keys to the pane on the left; the pane closed, what was beside it takes its place, the keys stay.)
     assert.equal(moved.focused, 1);
@@ -795,7 +803,27 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     assert.equal(back.single, true, JSON.stringify(back));
     assert.equal(back.gutters, 0);
     assert.equal(zone(back, 1).head, false);
-    assert.equal(reports[10].crumbs.at(-1), `node ${target.pid}`, "the first pane's tree, as it was");
+    assert.equal(reports[11].crumbs.at(-1), `node ${target.pid}`, "the first pane's tree, as it was");
+    // (Closed panes gone once they have popped out: none left behind, the dividers as many as the splits.)
+    for (const t of [closed, back]) assert.equal(t.leaving, 0, JSON.stringify(t));
+    // (Each pane fitting its box, however narrow or low: its size classes as wide as it is; nothing wider than it,
+    // the tables scrolling in their cards; a new pane's screen at its top, its summary first; its last crumb whole.)
+    const sizes = (w, h) => [w < 820 && 'narrow', w < 600 && 'compact', w < 400 && 'tiny', h < 440 && 'short'].filter(Boolean);
+    for (const t of reports.map((r) => r.tiling)) {
+      for (const z of t.zones) {
+        if (!t.single) assert.deepEqual(z.sizes, sizes(z.rect[2], z.rect[3]), `${t.shape} pane ${z.id}: ${JSON.stringify(z)}`);
+        assert.equal(z.wider, 0, `${t.shape} pane ${z.id} wider than itself: ${JSON.stringify(z)}`);
+      }
+    }
+    assert.equal(zone(sides, 2).top, 0, 'a new pane at its top');
+    assert.equal(zone(three, 3).top, 0, 'a new pane at its top');
+    assert.ok(zone(three, 1).sizes.includes('compact') && zone(three, 3).sizes.includes('short'), JSON.stringify(three.zones));
+    const tiny = dragged.zones.filter((z) => z.sizes.includes('tiny'));
+    assert.ok(tiny.length >= 1, `a pane under 400 pixels: ${JSON.stringify(dragged.zones)}`);
+    for (const z of tiny) {
+      assert.equal(z.crumbCut, false, `its crumb whole: ${JSON.stringify(z)}`);
+      assert.ok(z.toolRows <= 3, `its tools on three lines at most: ${JSON.stringify(z)}`);
+    }
     assert.equal(code, 0, stderr);
   } finally {
     target.kill();
@@ -814,4 +842,43 @@ test("the window's bar drags the window but on what does something: its buttons,
   assert.deepEqual(of('drag'), ['header', 'header .crumbs .crumb.last']);
   assert.deepEqual(of('no-drag').sort(), ['.langmenu', 'header .crumb', 'header .langmenu', 'header button', 'header input']);
   assert.ok(!of('no-drag').some((x) => /status|pill|brand|topgap|tools/.test(x)), 'what only says something drags the window');
+});
+
+test("the language's menu over everything: nothing in the bar clips it, its row drawn above the tools' row, the bar above the panes", () => {
+  const page = fs.readFileSync(path.join(ROOT, 'tools', 'scalpel-window', 'index.html'), 'utf8');
+  const css = page.slice(page.indexOf('<style>'), page.indexOf('</style>')).replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selectors: m[1].split(',').map((x) => x.trim()), body: m[2] }));
+  const decl = (selector, prop) => {
+    let value = null;
+    for (const r of rules) {
+      if (!r.selectors.includes(selector)) continue;
+      const m = new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+)`).exec(r.body);
+      if (m) value = m[1].trim();
+    }
+    return value;
+  };
+  // (The menu hangs below the bar: a bar clipping what overflows it would cut it to its first line, as it once did.)
+  assert.equal(decl('header', 'overflow'), null, 'the bar clips nothing');
+  assert.equal(decl('.langmenu', 'position'), 'absolute');
+  // (The menu is in the bar's top row; the tools' row comes after it in the page, so it would be drawn over the menu
+  // but for the top row's higher z-index; the bar's own above the panes', for the menu to be over them.)
+  assert.ok(Number(decl('header > .top', 'z-index')) > Number(decl('header > .tools', 'z-index')), 'the top row over the tools');
+  assert.ok(Number(decl('header', 'z-index')) > 0, 'the bar over the panes');
+  assert.ok(page.indexOf('<div class="langmenu"') > page.indexOf('<div class="top">') && page.indexOf('<div class="langmenu"') < page.indexOf('<div class="tools"'), 'the menu in the top row');
+});
+
+test('a pane however narrow: its size classes by its width and height, each with its rules; the window bar slim and thin', () => {
+  const page = fs.readFileSync(path.join(ROOT, 'tools', 'scalpel-window', 'index.html'), 'utf8');
+  const css = page.slice(page.indexOf('<style>'), page.indexOf('</style>')).replace(/\/\*[\s\S]*?\*\//g, '');
+  // (The thresholds, in the page's script, and a rule for each class: none left without what it means.)
+  const value = (name) => Number((new RegExp(`const ${name} = (\\d+);`).exec(page) || [])[1]);
+  assert.deepEqual([value('NARROW'), value('COMPACT'), value('TINY'), value('SHORT')], [820, 600, 400, 440]);
+  for (const cls of ['narrow', 'compact', 'tiny', 'short']) assert.ok(css.includes(`.zone.${cls} `), `rules for .zone.${cls}`);
+  for (const cls of ['slim', 'thin']) assert.ok(css.includes(`body.${cls} `), `rules for body.${cls}`);
+  // (What a narrow pane must keep: its names in the tree (the bars and histories go, not the label), its list on two
+  // lines, the tables scrolling in their cards rather than squeezed.)
+  assert.match(css, /\.zone\.compact \.col-bar, \.zone\.compact \.col-trend \{ display: none; \}/);
+  assert.match(css, /\.zone\.compact \.card \.body \{[^}]*overflow-x: auto/);
+  assert.match(css, /\.zone\.narrow \.list \.br \{ display: block; flex: 0 0 100%/);
+  assert.ok(!/\.zone\.[a-z]+ \.row \.what \{[^}]*display: none/.test(css), "a tree's names never left out");
 });
