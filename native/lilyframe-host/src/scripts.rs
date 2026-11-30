@@ -588,6 +588,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("[{w},{h}]"))
         }
         "resource.exists" => {
+            // (An address of an Electron app's own scheme: whether its handler answers it, with a file or with bytes.)
+            if !arg.starts_with("file:") && crate::electron::active() && crate::electron::own_scheme(arg) {
+                let file = lilyframe_compiler::site::scheme_file(arg);
+                let exists = file.is_some_and(|f| std::path::Path::new(&*lilyframe_compiler::site::os_path(&f)).is_file());
+                return Some(if exists { "1".into() } else { "0".into() });
+            }
             let root = data.site_root.as_deref()?;
             let found = crate::files::within_site_granted(root, arg, &granted_fs)
                 .map(|p| std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&p)))

@@ -153,7 +153,8 @@ test("a page of the app's scheme answered with bytes: its scripts streamed or ad
   assert.equal(seen.text, 'scheme page');
   assert.deepEqual(seen.echo, { status: 201, body: { method: 'POST', body: 'ping' } });
   assert.equal(seen.late, true, "a script a script adds is the handler's");
+  assert.deepEqual(seen.sheets, ['load', 'error'], "a style sheet it adds loads when the handler has it, fails when not");
   assert.equal(seen.module, 42, "a module the page imports is the handler's");
-  assert.deepEqual(seen.asked, ['GET /?v=2', 'GET /js/main%20file.js', 'POST /api/echo', 'GET /js/late.js', 'GET /js/mod.js']);
+  assert.deepEqual(seen.asked, ['GET /?v=2', 'GET /js/main%20file.js', 'POST /api/echo', 'GET /js/late.js', 'GET /css/late.css', 'GET /css/missing.css', 'GET /js/mod.js']);
   assert.equal(code, 0, stderr);
 });

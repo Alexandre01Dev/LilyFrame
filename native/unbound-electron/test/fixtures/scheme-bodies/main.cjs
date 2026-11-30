@@ -32,6 +32,16 @@ const SCRIPT = `(async () => {
     s.onerror = () => resolve('error');
     document.head.append(s);
   });
+  // Style sheets it adds: load once the handler answered, error when it has none (a CSS chunk loader waits for them).
+  const sheet = (href) => new Promise((resolve) => {
+    const l = document.createElement('link');
+    l.rel = 'stylesheet';
+    l.href = href;
+    l.onload = () => resolve('load');
+    l.onerror = () => resolve('error');
+    document.head.append(l);
+  });
+  seen.sheets = [await sheet('/css/late.css'), await sheet('/css/missing.css')];
   try {
     seen.module = (await import('/js/mod.js')).value;
   } catch (e) {
@@ -57,6 +67,7 @@ app.whenReady().then(() => {
       return new Response(body, { headers: { 'content-type': 'text/javascript' } });
     }
     if (url.pathname === '/js/late.js') return new Response('globalThis.lateRan = true;', { headers: { 'content-type': 'text/javascript' } });
+    if (url.pathname === '/css/late.css') return new Response('p { color: green }', { headers: { 'content-type': 'text/css' } });
     if (url.pathname === '/js/mod.js') return new Response('export const value = 42;', { headers: { 'content-type': 'text/javascript' } });
     if (url.pathname === '/api/echo') return Response.json({ method: request.method, body: await request.text() }, { status: 201 });
     if (url.pathname === '/report') {
