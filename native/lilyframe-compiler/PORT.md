@@ -41,6 +41,18 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## Written: a state's cursor on the texts under its element, Rust only (no ABI change)
+
+A text leaf carries its element's cursor (`build.rs`), and the host asks the core for the cursor at the pointer, which
+stops at the leaf over a text. A state's patch (`states.rs` `patch_one`) left the leaf's cursor as it was built, and
+the elements under the restyled one were kept (`inherits_same` did not compare the cursor, an inherited property): a
+`:hover { cursor: pointer }` showed the arrow over the element's text and over its children's. Now the leaf takes its
+element's cursor in the patch, and `inherits_same` compares it, as Blink's text has its element's style. Tests:
+`tests/cursor_states.rs` (a leaf of the hovered element, the texts of a span under it; both gave Auto before). The
+host's side (lilyframe-host c1451c75): the core told a node's new cursor, `user-select`, field and `pointer-events`
+(`Page::assign`), and the cursor worked out again where the pointer rests at each frame (`View::update_cursor`). Not
+done: the C# compiler's copy.
+
 ## Written: `z-index` from a math function, Rust only (no ABI change)
 
 `paint::z_index` reads `z-index` as Blink does (longhands_custom.cc's ZIndex::ParseSingleValue takes

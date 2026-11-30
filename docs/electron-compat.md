@@ -609,7 +609,10 @@ What both have in common:
   - The wheel (down and sideways), a trackpad's scroll and its pinch go to the page under the pointer. A trackpad
     gesture stays with the page where it began until it ends, momentum included, as Chromium latches it. When the
     pointer leaves the window, the page it was over is told.
-  - The cursor is the one of the page under the pointer, and the theme reaches every page.
+  - The cursor is the one of the page under the pointer, and the theme reaches every page. A page works its cursor
+    out again where the pointer rests when it changes under it (a hover rule, a script's style, class or stylesheet),
+    as Chromium does, and the window shows it with no move (a page host sends it as `CURSOR`); `cursor: none` hides
+    the pointer. Over an iframe, the cursor is the iframe page's ([FrogLight](froglight.md), states and cursors).
   - FrogLight's scripted steps (`--click`, `--move`, `--wheel-at`, `--key`, `--type-text`) are routed the same way.
 - **Drag regions.** A press on a view's page's `-webkit-app-region: drag` (not on a `no-drag` part of it) moves the
   window when the window has no system title bar (`titleBarStyle` other than the default, or `frame: false`), as
