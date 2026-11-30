@@ -100,7 +100,7 @@ class WebContents extends EventEmitter {
     this._nextExec = 1;
     this._windowOpenHandler = null;
     this._audioMuted = false;
-    this._userAgent = `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/${versions.lilyframe} Electron/${versions.electron} Safari/537.36`;
+    this._userAgent = null; // (its session's until it is set)
     this.ipc = new IpcMain();
     this.session = lazy.protocol.session.defaultSession;
     this.hostWebContents = null;
@@ -322,7 +322,14 @@ class WebContents extends EventEmitter {
     this._userAgent = String(ua);
   }
   getUserAgent() {
-    return this._userAgent;
+    return this._userAgent === null ? this.session.getUserAgent() : this._userAgent;
+  }
+  /** Electron's `userAgent` property: getUserAgent and setUserAgent. */
+  get userAgent() {
+    return this.getUserAgent();
+  }
+  set userAgent(ua) {
+    this.setUserAgent(ua);
   }
   setDevToolsWebContents() {}
   openDevTools() {

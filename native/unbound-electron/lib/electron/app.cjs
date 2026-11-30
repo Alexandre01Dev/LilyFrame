@@ -130,11 +130,19 @@ class App extends EventEmitter {
     this._singleInstance = false;
     this.commandLine = new CommandLine();
     this.isPackaged = require('../register.cjs').packaged();
-    this.userAgentFallback = '';
+    this._userAgentFallback = null;
     this.runningUnderARM64Translation = false;
     this.runningUnderRosettaTranslation = false;
     this.allowRendererProcessReuse = true;
     if (process.platform === 'darwin') this.dock = new Dock();
+  }
+
+  /** Electron's global fallback user agent, of the sessions and pages without one of their own: the default until set. */
+  get userAgentFallback() {
+    return this._userAgentFallback || require('./versions.cjs').userAgent();
+  }
+  set userAgentFallback(ua) {
+    this._userAgentFallback = ua ? String(ua) : null;
   }
 
   // ---- The launcher's ----
