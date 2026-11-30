@@ -31,6 +31,9 @@ pub mod panels;
 #[path = "inspect_document.rs"]
 pub mod document;
 
+#[path = "inspect_embed.rs"]
+pub mod embed;
+
 
 /// A node as the protocol names it: `e<id>`, an element (or text) of the page's DOM by its index there, the same
 /// across the page's compilations; `n<index>`, a core node of a page without a DOM (a bundle), by its place.

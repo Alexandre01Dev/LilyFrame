@@ -1163,4 +1163,4 @@ impl Inspector {
 
 #[cfg(test)]
 #[path = "inspect_document_tests.rs"]
-mod tests;
+pub(crate) mod tests;
