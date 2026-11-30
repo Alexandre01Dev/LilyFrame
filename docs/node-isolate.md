@@ -54,28 +54,37 @@ fields, so a smaller heap for the same objects), its code cache, its malloc. Wha
 | **Loading extension code** (`require`, `import`) | CommonJS is Node's `Module` written in JS (07-module.js), so what patches it is called as in Node: VS Code's extension host replaces `_load`, `_resolveFilename` and `_resolveLookupPaths` to give extensions their `vscode` module. ES modules are V8's, linked by the runtime's hooks; a builtin or a CommonJS module imported is a synthetic module of its exports; `module.registerHooks` applies to `import`. Every file is read and compiled by the host, through its code cache. |
 | **fs** | The host's system calls (`sys.rs`): synchronous ones on the script's thread, asynchronous ones on the host's pool; `fs.promises`, streams, `Dirent`, `Stats`, `stat` with bigint. |
 | **Child processes** | Real processes started by the host (`io.rs`, Rust's `Command`), their pipes `net.Socket`s over the host's threads; `spawn`, `exec`, `execFile` and their `Sync` forms. A child gets the program's environment and cwd. Language servers (Jedi, the JDT LS, `pet`) run this way, as with node. |
-| **Sockets** | `net`: unix and TCP sockets and servers on the host's threads; `dns.lookup` (the system's resolver). |
-| **Timers, process** | The event loop's: `setTimeout`/`setInterval`/`setImmediate`, `process.nextTick`, `queueMicrotask`; `process.env`, `argv`, `exit`, `hrtime`, `memoryUsage`. `process.exit` ends the program, never the host; so does `process.kill` of its own pid. Signals sent to the host are the host's: the program never sees them. |
+| **Sockets** | `net`: unix and TCP sockets and servers on the host's threads; `dns.lookup` (the system's resolver). A failed connect is worded as Node's (`connect ECONNREFUSED 127.0.0.1:1` with `errno`, `code`, `syscall`, `address`, `port`; `getaddrinfo ENOTFOUND <host>`). |
+| **HTTP** (`http`, `https`) | HTTP/1.1 in JavaScript over `net` and `tls` (042-http.js): a parser of its own with llhttp's callbacks and error codes (lengths, chunked bodies and trailers, bodies to the end, 1xx, upgrade, CONNECT), and Node's `IncomingMessage`, `ServerResponse`, `Server`, `ClientRequest` and `Agent` after `lib/_http_*.js`: keep-alive and its pool, `Expect: 100-continue`, `clientError` and the 400/431 answers, timeouts, `AbortSignal`. Live Preview's server and its live-reload WebSocket (the `ws` package) run on it. |
+| **TLS** (`tls`) | The system's engine (SecureTransport, Security.framework) driven in memory on the program's thread (`src/node/tls.rs`), as Node drives OpenSSL, under a `TLSSocket` that wraps any transport (a socket, a proxy's tunnel). Trust is decided in JavaScript after the handshake, as Node does: the chain against the system's roots, the program's `ca`, or `NODE_EXTRA_CA_CERTS`; the name by Node 26's `checkServerIdentity`; failures with OpenSSL's codes (`CERT_HAS_EXPIRED`, `DEPTH_ZERO_SELF_SIGNED_CERT`...). `getPeerCertificate` comes from an X.509 parser of its own. RSA and EC keys, client certificates, ALPN as a client. |
+| **fetch** | `fetch`, `Request`, `Response`, `Headers` and `FormData` with undici's behaviour over the runtime's `http` and `https` (065-fetch.js): a kept-alive `Agent` per scheme, undici's default headers, redirects (20 at most, 303 and POST to GET, credentials dropped across origins), bodies as WHATWG streams (multipart as undici writes and parses it), abort and `AbortSignal.timeout`, `data:`, `blob:`, `about:` and `file:`; failures as `TypeError: fetch failed` with the cause. |
+| **Timers, process** | The event loop's: `setTimeout`/`setInterval`/`setImmediate`, `process.nextTick`, `queueMicrotask`; `process.env`, `argv`, `exit`, `hrtime`, `memoryUsage`. The microtasks run once the tick queue is empty, as Node's `processTicksAndRejections` runs them (not after every tick: an `Agent` frees a kept-alive socket on a tick that must come before the promise a response's end resolves). `process.exit` ends the program, never the host; so does `process.kill` of its own pid. Signals sent to the host are the host's: the program never sees them. |
 | **crypto** | `randomBytes`/`randomFill`/`randomUUID`, `createHash` and `createHmac` (CommonCrypto on macOS), `timingSafeEqual`. |
 | **Streams** | readable-stream 3.6 (vendored) with what Node added since; the WHATWG streams as `stream/web` and as globals (undici needs them). |
 | **Native addons** | `process.dlopen` and `require` of a `.node` file load an N-API addon (`src/node/napi.rs`): the bridge exports the part of N-API that node-addon-api addons use and makes its own image global first, so that the addon's `napi_*` (linked `-undefined dynamic_lookup`) bind to it. @vscode/spdlog, which writes `exthost.log`, is one. |
-| **The proxy agent** (@vscode/proxy-agent) | It patches `http`, `https`, `net`, `tls` and `WebSocket`, which exist (below); it reads the system's certificates on the main thread when `worker_threads.Worker` fails, as it is written to. |
+| **The proxy agent** (@vscode/proxy-agent) | It patches `http`, `https`, `net`, `tls` and `WebSocket` (the last a class that does not connect yet, below); it reads the system's certificates on the main thread when `worker_threads.Worker` fails, as it is written to. |
+| **URL errors** | `new URL` throws Node's `TypeError: Invalid URL` with `code: 'ERR_INVALID_URL'`, `input` and `base` (the URL class is the DOM's, which keeps Chrome's words in a page). |
 
 ## What it does not have yet
 
 Each fails when it is called, with `ERR_LILYFRAME_UNSUPPORTED` (or, for an addon, a missing symbol when it loads),
-rather than misbehaving. Importing the module works.
+rather than misbehaving. Importing the module works. The exceptions say so: fetch's undici options are ignored, TLS
+above 1.2 is not offered (the handshake settles on 1.2, or fails with a server that will not), and a host name outside
+ASCII is kept as it is (no punycode).
 
 | What | What it breaks | How the isolate would give it |
 |---|---|---|
-| **http, https, tls, fetch** (their classes exist, for the modules that extend them; a request fails with an error, a server drops its connections) | Extensions that serve or fetch over HTTP: Live Preview's server, any extension calling a web API, downloads. The largest gap. | HTTP/1.1 in JS over `net` (a parser such as `http-parser-js`, vendored), `fetch` as undici over it; TLS through the system's (Security.framework) on the host's threads, as `net` is. |
+| **WebSocket** (the global; its class and prototype exist, a connection never opens) | Extensions that are WebSocket clients through the global (the `ws` package's client works, over `http`'s upgrade). | Over `http`'s upgrade, framing as `ws` does it, undici's events. |
+| **http2** (`connect` and the servers throw) | Extensions that speak HTTP/2 (gRPC clients). | Frames and HPACK in JS over `tls`, which needs ALPN on the server side (below). |
+| **TLS beyond 1.2**, server-side ALPN, `SNICallback`, encrypted keys, `pfx` | A server that must offer `h2`; TLS 1.3-only servers (1.2 is the ceiling: SecureTransport's). | Network.framework, or a TLS library of our own. |
+| **fetch's undici options**: a `dispatcher` (proxy agents passed to fetch), the 300 s headers and body timeouts, the HTTP cache | Code that passes undici a dispatcher (the extension host's proxy patch reaches fetch through `http`, not this). | undici's `Agent` and `ProxyAgent` shapes over the runtime's `Agent`. |
 | **worker_threads.Worker** | Extensions that run work in a worker. | One more isolate of the runtime per worker, with a `MessagePort` between the two event loops. |
 | **fork's IPC channel** (`fork` runs `execPath`, a real node, without it) | Extensions that fork a node child and `send` to it. | A socket pair as fd 3 and `NODE_CHANNEL_FD`, with Node's JSON serialization. |
 | **fs.watch** (a watcher that never fires) | Extensions that watch files themselves (VS Code's own watchers are the workbench's). | FSEvents/kqueue on the host's threads. |
-| **zlib** (its shape only) | Extensions that compress or decompress. | The system's libz, on the host's pool. |
+| **zlib** (its shape only) | Extensions that compress or decompress. `fetch` sends no `accept-encoding` and decodes nothing for that reason (node sends `gzip, deflate`, over https `br, gzip, deflate, zstd`). `http` never decodes a body, in Node either: what pipes one through `zlib` breaks. | The system's libz, on the host's pool. |
 | **inspector** | Debugging the extension host. | V8's inspector over a socket. |
 | **N-API**: calls back into JS, promises, buffers and typed arrays, async work, thread-safe functions, finalizers | Addons that use them (they fail to load). | V8's API for each; finalizers as weak globals. |
-| Smaller | `vm` contexts are scopes (`with`), not V8 contexts; `v8.serialize` is JSON; `AsyncLocalStorage` carries its store through synchronous calls only; `path.win32` is `path.posix`; `crypto.subtle` and `X509Certificate` are missing; the system calls are macOS's (CommonCrypto, `O_SYMLINK`). | Each as Node does it. |
+| Smaller | `vm` contexts are scopes (`with`), not V8 contexts; `v8.serialize` is JSON; `AsyncLocalStorage` carries its store through synchronous calls only; `path.win32` is `path.posix`; `crypto.subtle` and `X509Certificate` are missing; no punycode: `new URL` and `url.domainToASCII` keep a host name outside ASCII as it is (`bücher.de`, where node has `xn--bcher-kva.de`), so a request to one asks the resolver for that name; the system calls are macOS's (CommonCrypto, `O_SYMLINK`). | Each as Node does it. |
 
 ## What it changes for the host
 
@@ -87,6 +96,69 @@ rather than misbehaving. Importing the module works.
   its servers and the descriptors it left open, and writes its code caches. Its child processes are left running, as
   Node leaves them; the extension host ends its own.
 - **One process less** in the host's tree: activity monitors show FrogLight, the language servers, nothing else.
+
+## HTTP, TLS and fetch
+
+They were stubs (a request failed, a server dropped its connections, `fetch` answered only `data:`). They are now
+042-http.js, 041-tls.js with `src/node/tls.rs`, and 065-fetch.js (the tables above).
+
+**Checked against node.** `tests/node/run.sh` runs each case of `tests/node/cases` under node and under the runner, and
+compares their outputs as text:
+
+```sh
+cd native/lilyframe-jsbridge
+LFJS_NODE=target/ptrcomp/release/examples/node bash tests/node/run.sh          # all cases
+LFJS_NODE=target/ptrcomp/release/examples/node bash tests/node/run.sh fetch tls  # some
+```
+
+A case's first line may give both runs an environment (`// run.sh env: NODE_EXTRA_CA_CERTS=../tls/build/ca.pem`).
+`tests/node/tls/make-certs.sh` makes the certificates afresh at each run: a CA, localhost's (RSA as PKCS#1 and PKCS#8,
+EC), a self-signed one, another name's, an expired one, a client's. The cases for HTTP:
+
+| Case | What |
+|---|---|
+| `http-server` | the bytes a server answers to requests written by hand: lengths, chunked, keep-alive, malformed requests (`clientError`, and the 400 without a listener) |
+| `http-client` | responses written by hand, what the client writes, the `Agent`'s pool, timeout, abort, upgrade |
+| `http-flow` | a WebSocket handshake, a CONNECT tunnel, 1 MB both ways with `pipe` and backpressure, `close` with idle connections |
+| `tls` | trust (a CA, none, self-signed, another name, expired, `rejectUnauthorized: false`), keys, the peer's certificate, client certificates, TLS over a socket of the program's, ends and errors |
+| `https` | `https.Server` and `https.request` against each other: bodies, chunked, a kept-alive TLS socket reused, an upgrade over TLS, trust errors |
+| `fetch` | a local http server and an https one: what the server sees, bodies both ways, keep-alive, redirects, abort, failures, `data:`, `Headers`, `Request`, `Response`, `FormData` |
+
+All 12 cases print the same as node v26.5.0. Nothing the two engines settle differently is printed (node speaks
+TLS 1.3 to itself, this runtime 1.2; node's own `fetch` may open a second connection where this one reuses the first).
+Also tried on real hosts: `https.get` and `fetch` to example.com and api.github.com with the system's roots,
+http://github.com redirected to https, expired.badssl.com refused (`CERT_HAS_EXPIRED`), an unknown host (`ENOTFOUND`).
+
+**Live Preview in VsCompiled, in process** (`VSCOMPILED_EXTHOST=inproc`, a trusted folder with an `index.html` and a
+stylesheet, the editor's Live Preview button). Live Preview's server listens on 127.0.0.1:3000 and its live-reload
+WebSocket server on 3001, both in froglight's own process. `index.html` (with Live Preview's injected script) and
+`style.css` come on one kept-alive connection. The WebSocket handshake answers 101 with the preview's `Origin` and 400
+without one, as Live Preview's origin check wants; a client then opens and closes. In the capture, VsCompiled's
+terminal fetches the page from that server beside the open preview.
+
+The preview pane itself stays white, with the extension host in node too (the two captures are the same): LilyFrame's
+frames, not this runtime. The page is an iframe at a web address, which FrogLight gives to the web view module
+(`native/lilyframe-webview`), whose macOS backend has never been built nor run. The preview's own script cannot open its
+live-reload WebSocket either: an iframe's world is declared no capability (`froglight/src/js.rs`), so `net` is refused.
+
+Two things trip a scripted check. Typing "Live Preview: Show Preview" into the command palette can run a debug variant,
+which needs js-debug (VsCompiled has none); the editor's title button runs `livePreview.start.preview.atFile` itself.
+And a preview panel left open by the run before is restored before Live Preview's server runs, and Live Preview's
+deserializer throws then (`currentAddress` of undefined): delete the folder's state in `~/.vscompiled/state` first.
+
+**What changed along the way:**
+
+- `process.nextTick` ran the microtasks after every tick; Node runs them once the tick queue is empty.
+- `net`: `path: null` is TCP (the `Agent` passes it); `setNoDelay` applies once connected; `destroySoon` destroys once
+  what was written is; connect errors are worded as Node's (above).
+- `net.Socket` and `TLSSocket` call `destroy`'s callback before failing the writes that wait: the waiting write's error
+  used to be the one emitted, so a certificate error under an https request was lost to "socket hang up". An engine
+  error under a waiting write is libuv's `write EPROTO`, as Node's TLSWrap reports it.
+- `NODE_EXTRA_CA_CERTS` is read when the first secure context is made and added to every context not given its own
+  `ca`; a file that cannot be read gives Node's warning and is ignored.
+- `new URL` errors are Node's in this runtime, Chrome's in the DOM's (one `invalidURL` for both).
+- `run.sh` takes a relative `LFJS_NODE`, reads a case's environment line, and compares as text (a NUL in an output made
+  `diff` call it binary).
 
 ## Measured
 
