@@ -3,13 +3,16 @@
 // window's own page a header above them. Once both pages have loaded, the right view is moved and made smaller. Each
 // press a page hears comes back to this process over that page's IPC (who sent it, where in the page), and is answered.
 // Printed: `TWOVIEWS <json>` once both pages were pressed (or TWO_VIEWS_TIMEOUT_MS passed); the app quits
-// TWO_VIEWS_QUIT_MS after it started (the window's picture is taken before that). userData in a temporary folder.
+// TWO_VIEWS_QUIT_MS after it started (the window's picture is taken before that). userData in a temporary folder: the
+// test's (TWO_VIEWS_USER_DATA), or one made here and removed when the app ends.
 const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'two-views-')));
+const userData = process.env.TWO_VIEWS_USER_DATA || fs.mkdtempSync(path.join(os.tmpdir(), 'two-views-'));
+if (!process.env.TWO_VIEWS_USER_DATA) process.on('exit', () => fs.rmSync(userData, { recursive: true, force: true }));
+app.setPath('userData', userData);
 
 const report = { ready: {}, clicks: [], moved: null };
 let printed = false;

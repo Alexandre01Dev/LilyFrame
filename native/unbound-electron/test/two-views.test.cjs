@@ -44,7 +44,7 @@ test('two WebContentsViews drawn side by side in their window, each pressed at i
   // (Window points: the left view at (12, 56), the right one moved to (430, 80) once both pages loaded.)
   const steps = ['--hidden', '--wait', '3500', '--click', '100,200', '--wait', '400', '--click', '600,200', '--wait', '1200', '--shot', shot];
   const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(__dirname, 'fixtures', 'two-views')], {
-    env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: JSON.stringify(steps), TWO_VIEWS_QUIT_MS: '15000' },
+    env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: JSON.stringify(steps), TWO_VIEWS_QUIT_MS: '15000', TWO_VIEWS_USER_DATA: path.join(dir, 'user-data') },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
