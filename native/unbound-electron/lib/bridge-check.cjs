@@ -53,15 +53,30 @@ function bridgeLacks(bridge, features = BRIDGE_FEATURES, chunk = 1 << 20) {
   return lacks;
 }
 
+/**
+ * The V8 library already on disk in the bridge's crate, for its build to take rather than download (cargo's
+ * environment, '' when there is none). On macOS on ARM64 the crate builds V8 with pointer compression (its Cargo.toml),
+ * whose library and binding are their own (target/rusty_v8_ptrcomp, where the crate's build downloads them): the
+ * full-pointer library rusty_v8 built in gn_out would give a bridge with neither its cage nor its binding.
+ */
+function localV8(crate, platform = process.platform, arch = process.arch) {
+  if (platform === 'darwin' && arch === 'arm64') {
+    const dir = path.join(crate, 'target', 'rusty_v8_ptrcomp');
+    const archive = path.join(dir, 'librusty_v8_ptrcomp_release_aarch64-apple-darwin.a.gz');
+    const binding = path.join(dir, 'src_binding_ptrcomp_release_aarch64-apple-darwin.rs');
+    return fs.existsSync(archive) && fs.existsSync(binding) ? `RUSTY_V8_ARCHIVE=${archive} RUSTY_V8_SRC_BINDING_PATH=${binding} ` : '';
+  }
+  const archive = path.join(crate, 'target', 'release', 'gn_out', 'obj', platform === 'win32' ? 'rusty_v8.lib' : 'librusty_v8.a');
+  return fs.existsSync(archive) ? `RUSTY_V8_ARCHIVE=${archive} ` : '';
+}
+
 /** What to do about a bridge that lacks something: build it again where it was built, or make the package again. */
-function rebuildAdvice(bridge) {
+function rebuildAdvice(bridge, platform = process.platform, arch = process.arch) {
   const parts = path.resolve(bridge).split(path.sep);
   const at = parts.lastIndexOf('lilyframe-jsbridge');
   if (at > 0 && parts[at + 1] === 'target') {
     const crate = parts.slice(0, at + 1).join(path.sep);
-    // (With the V8 library rusty_v8 built there before, so that cargo downloads none.)
-    const archive = path.join(crate, 'target', 'release', 'gn_out', 'obj', process.platform === 'win32' ? 'rusty_v8.lib' : 'librusty_v8.a');
-    const env = fs.existsSync(archive) ? `RUSTY_V8_ARCHIVE=${archive} ` : '';
+    const env = localV8(crate, platform, arch);
     return `Build it again from a current LillyFrame (cd ${crate} && ${env}cargo build --release --lib --features v8 --target-dir target/v8, which unbound-electron picks first)`;
   }
   return 'Make this unbound_electron package again from a current LillyFrame (tools/make-package.cjs)';
@@ -84,4 +99,4 @@ function bridgeProblem(bridge, { features = BRIDGE_FEATURES, instead = 'name ano
   );
 }
 
-module.exports = { BRIDGE_FEATURES, bridgeLacks, bridgeProblem };
+module.exports = { BRIDGE_FEATURES, bridgeLacks, bridgeProblem, rebuildAdvice };

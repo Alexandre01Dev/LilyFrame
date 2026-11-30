@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { BRIDGE_FEATURES, bridgeLacks, bridgeProblem } = require('../lib/bridge-check.cjs');
+const { BRIDGE_FEATURES, bridgeLacks, bridgeProblem, rebuildAdvice } = require('../lib/bridge-check.cjs');
 const { bridgePath, REPO } = require('../lib/froglight.cjs');
 
 const ROOT = path.join(__dirname, '..');
@@ -59,6 +59,24 @@ test('a bridge with every line, one without, one without some, and a line that s
     );
     assert.equal(bridgeProblem(path.join(dir, 'nowhere.dylib')), null);
     assert.equal(bridgeProblem(null), null);
+
+    // With a V8 library already there: the one this platform's build takes. On macOS on ARM64 the pointer-compression
+    // library and its binding, never the full-pointer one rusty_v8 built in gn_out (a bridge without its cage).
+    const crate = path.join(dir, 'LillyFrame', 'native', 'lilyframe-jsbridge');
+    const bridge = path.join(checkout, 'liblilyframe_jsbridge_v8.dylib');
+    const gn = path.join(crate, 'target', 'release', 'gn_out', 'obj');
+    fs.mkdirSync(gn, { recursive: true });
+    fs.writeFileSync(path.join(gn, 'librusty_v8.a'), '');
+    assert.match(rebuildAdvice(bridge, 'linux', 'x64'), new RegExp(`&& RUSTY_V8_ARCHIVE=${path.join(gn, 'librusty_v8.a').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} cargo build`));
+    assert.match(rebuildAdvice(bridge, 'darwin', 'arm64'), /&& cargo build/, 'no gn_out library on macOS on ARM64');
+    const ptrcomp = path.join(crate, 'target', 'rusty_v8_ptrcomp');
+    fs.mkdirSync(ptrcomp, { recursive: true });
+    fs.writeFileSync(path.join(ptrcomp, 'librusty_v8_ptrcomp_release_aarch64-apple-darwin.a.gz'), '');
+    assert.match(rebuildAdvice(bridge, 'darwin', 'arm64'), /&& cargo build/, 'a library without its binding is not taken');
+    fs.writeFileSync(path.join(ptrcomp, 'src_binding_ptrcomp_release_aarch64-apple-darwin.rs'), '');
+    const advice = rebuildAdvice(bridge, 'darwin', 'arm64');
+    assert.ok(advice.includes(`RUSTY_V8_ARCHIVE=${path.join(ptrcomp, 'librusty_v8_ptrcomp_release_aarch64-apple-darwin.a.gz')} RUSTY_V8_SRC_BINDING_PATH=${path.join(ptrcomp, 'src_binding_ptrcomp_release_aarch64-apple-darwin.rs')} cargo build`), advice);
+    assert.ok(!advice.includes('gn_out'), advice);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
