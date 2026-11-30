@@ -32,8 +32,9 @@ function systemVersion() {
 /**
  * The user's own user agent, when they gave one: UNBOUND_ELECTRON_USER_AGENT, else Chromium's `--user-agent=` switch on
  * the command line (content/public/common/content_switches.cc, kUserAgent), else LILYFRAME_USER_AGENT (LilyFrame's own
- * setting). It stands in for the default below, as the switch does for Chromium's, and an app still builds on it as it would on the default (Claude desktop appends its own
- * name to app.userAgentFallback). It is the user's setting (scalpel's "User agent" field and its `--user-agent` option
+ * setting). It stands in for the default below, as the switch does for Chromium's, and an app still builds on it as it
+ * would on the default (Claude desktop's Windows MSIX build appends " MSIX" to app.userAgentFallback; its macOS build
+ * leaves the fallback as it is). It is the user's setting (scalpel's "User agent" field and its `--user-agent` option
  * set the variable): unbound-electron never supplies a value for it.
  */
 function userAgentOverride() {

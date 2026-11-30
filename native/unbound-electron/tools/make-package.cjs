@@ -17,7 +17,8 @@
 //     cli/unbound-electron.js              the runtime's entry point, for any Node 22.15 or later
 //     lib/…                             the runtime
 //     native/<platform>/                FrogLight, the engine and the JS bridge side by side, as FrogLight looks for them,
-//                                       and a Node (node, node.exe) for machines without one
+//                                       and a Node (node, node.exe) for machines without one; on macOS, Cocoa's addon
+//                                       for the main process (unbound-cocoa.node, lib/cocoa.cjs), built here
 //
 // This machine's builds are found as unbound-electron finds them (lib/froglight.cjs: UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE and
 // FROG_JSBRIDGE, else the checkout's release builds); --froglight, --engine and --bridge name them instead, --no-host
@@ -357,6 +358,8 @@ function main() {
       bridge: options.bridge || bridgePath(),
       // The Node running this script, as installed (Homebrew's bin/node is a link into its Cellar).
       node: options.node === undefined ? fs.realpathSync(process.execPath) : options.node,
+      // macOS: Cocoa's addon for the main process (lib/cocoa.cjs), built here: a machine without a compiler has it so.
+      cocoa: rid.startsWith('osx-') ? require('../lib/cocoa.cjs').build() : null,
     };
     for (const kind of ['froglight', 'bridge']) {
       if (!given[kind]) throw new Error(`no ${kind} built for ${rid}: build it, or name it with --${kind}`);
@@ -371,6 +374,7 @@ function main() {
     }
     const { copied, saved, slimmed } = addPlatform(options.out, rid, given, { bundle: options.bundle, strip: options.strip, icu: options.icu });
     const notes = [given.node ? 'its own Node' : 'no Node of its own'];
+    if (rid.startsWith('osx-')) notes.push(given.cocoa ? "Cocoa's addon" : "no Cocoa addon (no compiler: getNativeWindowHandle() is a null handle)");
     if (copied.length) notes.push(`${copied.length} libraries linked outside the system`);
     if (slimmed) notes.push(`ICU's data ${options.icu}, ${(slimmed.before / 1048576).toFixed(1)} → ${(slimmed.after / 1048576).toFixed(1)} MB`);
     if (saved) notes.push(`${(saved / 1048576).toFixed(1)} MB of symbols stripped`);

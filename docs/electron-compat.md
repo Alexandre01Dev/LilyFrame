@@ -491,6 +491,48 @@ their symbols to the flat namespace and find them in Electron. In a bare Node, d
   addon again as asked. The list (67) is the union of what Electron 39.2.6, 44.10.0 and 45.3.3 link;
 - any other error stands, so an addon is never started twice.
 
+### macOS: Cocoa in the main process
+
+Electron's main thread runs Cocoa's run loop, and a window's `getNativeWindowHandle()` is its `NSView`, in the main
+process. An app's native addon counts on both: it presents its own UI over that view's window and sends work to the
+main dispatch queue. Claude desktop's signs in with `ASWebAuthenticationSession`
+(`new AuthRequest().start(url, "claude", hostWindow.getNativeWindowHandle())`, its presentation anchor the view's
+window), and refuses a null handle ("null native window handle", a string of its addon's). Then Claude signs in through
+the system browser, whose `claude://` callback macOS gives to the installed Claude, not to the run. A bare Node runs
+no Cocoa loop, and an unbound-electron window is drawn by FrogLight, another process. So `lib/cocoa.cjs` and its addon
+(`lib/cocoa/unbound-cocoa.m`) give the main process:
+- **an anchor for each window that is asked for its handle**: a window of the main process at the FrogLight window's
+  frame and just above it (found by its process in the window server's list; when it is not there, in front, at
+  `getBounds()`), transparent, letting every click through, never in Mission Control, the window cycle or a Window
+  menu. `getNativeWindowHandle()` is its content view (`NSView*`, 8 bytes), one per window as Electron's. It is shown
+  while its window is shown, follows its moves and sizes, hides with it and closes with it. The window server has it
+  once Cocoa's loop turns, not at the moment the handle is returned (Electron's window is there already). macOS asks
+  the user before a sign-in over a window that is on screen ("“…” wants to use “…” to sign in"), as it does over
+  Electron's. A sheet begun on it brings it back over its window and activates the main process; when the sheet ends,
+  the window has the focus again (not checked: on this macOS the sign-in showed in Safari's window, not as a sheet);
+- **Cocoa's run loop**: `pump` runs what is ready on it, without waiting (the main dispatch queue, run-loop sources
+  and timers, and the application's events once there is an anchor), from a timer of Node's loop: every 8 ms while it
+  ran something or a window of its own is on screen, then less often, every 100 ms at most. The timer never keeps the
+  process alive. It starts when the app loads a native addon (`process.dlopen`), as Electron's runs before any, or asks
+  for a handle. The application (`NSApp`) starts with the first anchor, as an accessory: no Dock icon, no menu bar,
+  as the bundle says (`LSUIElement`).
+- The addon is built from `lib/cocoa/` with the system's compiler (`xcrun clang`: Xcode or its command line tools; it
+  declares the few Node-API functions it calls, so no Node headers are needed), the first time it is needed, into
+  `$TMPDIR/unbound-electron/cocoa/<hash of what it is built from>/`: once, in the background when an addon's load asks
+  for it, at once when a handle does. A package carries it built (`native/<platform>/unbound-cocoa.node`, made by
+  `tools/make-package.cjs`). Without a compiler or a package's build, the handle is eight zero bytes, as before, with a
+  warning once. `UNBOUND_ELECTRON_COCOA` names a build to load, or turns all of it off (`0`).
+
+What it was checked against: the `cocoa` test's last case (`UNBOUND_ELECTRON_TEST_WEB_AUTH=1`) builds an addon that
+signs in as Claude desktop's does, over `getNativeWindowHandle()`, on a page of its own (`127.0.0.1`, which redirects
+to a scheme of the test's), in an ephemeral session (macOS asks nothing first). Run by hand on 2026-12-01 against the
+same addon outside the test, it came back with its callback URL in about 2 s: the page opened in Safari's sign-in
+window, and the callback came to the process that started the session, not to an app of that scheme. On eight zero
+bytes it does not start. A session that is not ephemeral, over an anchor on screen, first showed macOS's question
+(drawn by `UserNotificationCenter`); it was not answered by the test. And an app run by unbound-electron, its
+window's handle asked for: once the loop had turned, the window server listed the anchor at the FrogLight window's
+frame (its title bar included, which `getBounds()` leaves out) and just in front of it.
+
 ### The link between the main process and a window
 
 - `lib/transport.cjs` is the main process's end; `native/lilyframe-host/src/electron.rs` is the window's.
@@ -1157,6 +1199,10 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Not as in Electron
 
+- **macOS: a window's native handle is a stand-in.** `getNativeWindowHandle()` is the view of a window of the main
+  process just above the FrogLight window ([macOS: Cocoa in the main process](#macos-cocoa-in-the-main-process)), not
+  the FrogLight window's own: an addon that presents over it, as a sign-in does, works; one that changes its window
+  (its level, its style, its buttons, its vibrancy) changes the stand-in, which shows nothing, and not the window.
 - **No isolated worlds.** LilyFrame has one realm per page, so `contextIsolation` is emulated, not enforced: the
   preload runs in the page's realm and `contextBridge.exposeInMainWorld` defines the API on the page's `window` as it
   is. A page that does not trust its own scripts gets no protection from it. `nodeIntegration` in a page is not
@@ -1207,6 +1253,8 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
 | `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). One asked for in another working folder or with a debugger at the start stays a process. Off by default ([Utility processes as threads](#utility-processes-as-threads)) |
 | `UNBOUND_ELECTRON_APP_BUNDLE=0` | macOS: the main process runs from its Node as it is, not from an app bundle made for the app ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)) |
+| `UNBOUND_ELECTRON_COCOA` | macOS: a build of Cocoa's addon for the main process to load (`unbound-cocoa.node`), or `0` for none: `getNativeWindowHandle()` is then eight zero bytes and nothing runs Cocoa's loop. Default: the package's build, else one made from `lib/cocoa/` with the system's compiler ([macOS: Cocoa in the main process](#macos-cocoa-in-the-main-process)) |
+| `UNBOUND_ELECTRON_TEST_WEB_AUTH=1` | Tests: runs the `cocoa` test's sign-in on a page of its own, which opens the default browser's sign-in window for a few seconds |
 | `UNBOUND_ELECTRON_BUNDLE_ID` | macOS: that bundle's identifier. Default: `unbound-electron.<the app's name>`, so the real app's preferences, notification settings and keychain items are not shared |
 | `UNBOUND_ELECTRON_CLIPBOARD=process` | The clipboard's text kept in the process, the system's clipboard left alone (tests) |
 | `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LilyFrame checkout's |
@@ -1302,6 +1350,12 @@ has less):
 - `macos-libraries`: an addon failing for a flat-namespace symbol loaded again once the libraries are, any other error
   left as it is and no addon started twice; on macOS, every library of the list the system's, and a real addon built
   with `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden);
+- `cocoa` (macOS, with a compiler): `getNativeWindowHandle()` an `NSView` in a window of the main process over the
+  window's bounds, one per window, following it and gone with it; a shown window's anchor on screen (the window
+  server's word) at the frame of another process's window, and off it when hidden; a block sent to the main dispatch queue run once
+  Cocoa's loop runs, and never by Node alone; the loop started by the app's loading a native addon, and not with
+  `UNBOUND_ELECTRON_COCOA=0`; with `UNBOUND_ELECTRON_TEST_WEB_AUTH=1`, an addon signing in as Claude desktop's over the
+  handle, its callback back in the process (Claude);
 - `user-agent`: `webContents.userAgent`, the session's and `app.userAgentFallback`, each following the one above it
   (Bitwarden);
 - `user-agent-override`: the user's own user agent (`UNBOUND_ELECTRON_USER_AGENT`, `--user-agent=`, or LilyFrame's
@@ -2211,6 +2265,7 @@ itself does; none is for one app.
 | | | Then Claude kept its `https://claude.ai` view hidden: it shows it again only on a subframe's `did-frame-navigate`, and the challenge's frame (`challenges.cloudflare.com`) was another origin's, run without its scripts | A page's iframes are subframes as Electron has them, with their events ([Windows](#windows)); another origin's iframe runs in a world of its own, reached only as HTML's cross-origin `WindowProxy`; messages waiting for an iframe follow it when the page's nodes move; `postMessage` needs its message and an `undefined` one arrives as `undefined`, as Blink's | Its window shows its `https://claude.ai` view: Cloudflare's "Performing security verification" page, with Turnstile's widget drawn in its frame ("Verify you are human", its checkbox, Cloudflare's logo). It **stops at the challenge**: nothing was clicked or typed, no user agent was set, nothing was signed in to |
 | | | Then, when claude.ai answered `/` with 302 to `/login` instead of the challenge, its view's page host never started and the window stayed blank: on the first page that loads, its `did-navigate` listener calls `navigationHistory.getEntryAtIndex(0)`, which was missing, and the listener's throw ended the navigation before its page host started (a 403 takes another branch of that listener, so the challenge page had loaded) | Electron's whole `navigationHistory`, over the one entry kept; a navigation's and a load's events emitted as Electron's native code emits them (`event_emitter_caller.cc`, `node::MakeCallback`): a listener that throws is an uncaught exception and the navigation goes on | Not run on Claude after the fix: the `navigation-history` test does what its listener does. Before it (2026-11-30, two runs), `/`, `/login`, `/api/desktop/features` and `/api/bootstrap` were all answered 200, no challenge; nothing was signed in to |
 | | | Then, on its login page, "Continue with Google" did not start the desktop app's sign-in: its main process logged no `[Auth]` line. claude.ai takes the desktop flow (its `Auth.doAuthInBrowser` binding, then the app's `claude://` callback) only when `navigator.userAgent` names the app (`/claude(nest|gov)?\/([^ ]+)/i`), and the default user agent had no app token | The default user agent as Electron's `BuildApplicationUserAgent` (`shell/common/application_info.cc`): the app's name and version first, `Claude/<version> LilyFrame/… Electron/…` (`user-agent` test). Claude on macOS does not change the fallback; its Windows MSIX build appends ` MSIX` | Not run on Claude after the fix (a sign-in is the user's). Its next step is in its main process: an `ASWebAuthenticationSession` through its own native add-on, with `BrowserWindow.getNativeWindowHandle()` for its anchor, else the system browser, whose `claude://` callback macOS gives to the installed Claude ("What is left") |
+| | | Then (read in its code, not run) its sign-in: its main process starts an `ASWebAuthenticationSession` from its native add-on, `new AuthRequest().start(url, "claude", hostWindow.getNativeWindowHandle())`, over the handle's window. The handle was eight zero bytes, which the add-on refuses ("null native window handle"), and the main process ran no Cocoa loop; Claude then signs in through the system browser, whose `claude://` callback macOS gives to the installed Claude | On macOS, `getNativeWindowHandle()` is an `NSView` of the main process in a window just above the FrogLight window, and the main process runs Cocoa's run loop once an addon loads ([macOS: Cocoa in the main process](#macos-cocoa-in-the-main-process); `cocoa` test) | Not run on Claude (a sign-in is the user's). An addon signing in as Claude's does, over `getNativeWindowHandle()`, on a page of its own: its callback came back to the process that started the session ([macOS: Cocoa in the main process](#macos-cocoa-in-the-main-process)) |
 | Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
 | | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
 | | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |
@@ -2244,15 +2299,20 @@ What is left:
     Not looked into.
 - **Claude's sign-in callback** (read in its code, not run: a sign-in is the user's). With the app's token in the user
   agent, "Continue with Google" calls the `Auth.doAuthInBrowser` binding. Its main process then:
-  - tries an `ASWebAuthenticationSession` from its own native add-on (`@ant/claude-native`, which loads here), with
-    `BrowserWindow.getNativeWindowHandle()` as its anchor. Here that handle is 8 zero bytes, since the window is in
-    FrogLight's process, and the main process runs no Cocoa run loop. Whether the session starts is not known;
-  - else opens the system browser. The browser ends on `claude://login/google-auth?code=…&hop_nonce=…`, and macOS
-    gives that link to the installed Claude, not to the run. `app.setAsDefaultProtocolClient` and
-    `isDefaultProtocolClient` answer false here, and nothing delivers `open-url`. Taking `claude://` for the run's
-    bundle would take it from the installed app as well: that is the user's call.
-  Its handler of `claude://` links has the email sign-in's magic link too (`claude://claude.ai/magic-link#…`), so
-  that one reaches the run only the same way.
+  - starts an `ASWebAuthenticationSession` from its own native add-on (`@ant/claude-native`, which loads here), with
+    `BrowserWindow.getNativeWindowHandle()` as its anchor. Since 2026-12-01 that handle is an `NSView` of the main
+    process over the window, and the main process runs Cocoa's loop
+    ([macOS: Cocoa in the main process](#macos-cocoa-in-the-main-process)). macOS should first ask the user whether
+    Claude may use claude.ai to sign in, then open the page in its sign-in window; the session's
+    `claude://login/google-auth?code=…` comes back to the process that started it, as the test's addon's did. Not
+    seen on Claude yet;
+  - else, when the session fails, opens the system browser. The browser ends on
+    `claude://login/google-auth?code=…&hop_nonce=…`, and macOS gives that link to the installed Claude, not to the
+    run. `app.setAsDefaultProtocolClient` and `isDefaultProtocolClient` answer false here, and nothing delivers
+    `open-url`. Taking `claude://` for the run's bundle would take it from the installed app as well: that is the
+    user's call.
+  Its handler of `claude://` links has the email sign-in's magic link too (`claude://claude.ai/magic-link#…`), which
+  is opened from an email, not through a session: that one still reaches the installed Claude, not the run.
 - **Claude's view in the fallback** (`UNBOUND_ELECTRON_VIEWS=inprocess`): before, the view's page failed to load
   Turnstile's script ("Failed to load the script https://challenges.cloudflare.com/turnstile/…"). In the
   `cross-origin-frame` test, that script (`api.js?render=explicit`, added by a script) loads in the fallback. In a

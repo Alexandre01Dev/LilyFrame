@@ -1933,7 +1933,9 @@ class BrowserWindow extends EventEmitter {
   toggleTabBar() {}
   addTabbedWindow() {}
   getNativeWindowHandle() {
-    return Buffer.alloc(8);
+    // (macOS: an NSView* of the main process standing over the FrogLight window, as Electron's is the window's own, for
+    // an addon to present over: lib/cocoa.cjs. Elsewhere, and where it cannot be built, eight zero bytes.)
+    return require('../cocoa.cjs').windowHandle(this) || Buffer.alloc(8);
   }
   hookWindowMessage() {}
   isWindowMessageHooked() {

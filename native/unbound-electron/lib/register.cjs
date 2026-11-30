@@ -76,6 +76,9 @@ function register({ kind = 'main' } = {}) {
   patchProcess(kind);
   // (macOS: a native addon counting on a system library Electron's framework links finds it: lib/macos-libraries.cjs.)
   require('./macos-libraries.cjs').install();
+  // (macOS: the main process runs Cocoa's run loop once the app loads a native addon, as Electron's main thread does:
+  // lib/cocoa.cjs.)
+  if (kind === 'main') require('./cocoa.cjs').watchAddons();
   registered = { kind };
   return registered;
 }
