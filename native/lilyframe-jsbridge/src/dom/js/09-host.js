@@ -32,7 +32,7 @@
         for (const id of freed) {
           scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
           computedDeclsCache.delete(id); manualAssigned.delete(id); popoverOpen.delete(id); controls.delete(id);
-          clicking.delete(id); submitting.delete(id); imageRequests.delete(id); imageNaturals.delete(id);
+          clicking.delete(id); submitting.delete(id); imageRequests.delete(id); imageNaturals.delete(id); imageStates.delete(id);
           pendingToggles.delete(id); parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id);
           assignedCache.delete(id); ceStates.delete(id); isValues.delete(id); opaqueOf.delete(id);
           handlersScanned.delete(id);

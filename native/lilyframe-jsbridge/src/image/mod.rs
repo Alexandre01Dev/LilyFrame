@@ -219,7 +219,7 @@ pub unsafe extern "C" fn lfimage_decode(source: *const u8, length: usize, in_bas
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct Rng(u64);
@@ -379,8 +379,8 @@ mod tests {
     }
 
     /// A file of the bridge's own PNG encoder with an eXIf chunk before its pixels (big-endian TIFF, its first
-    /// directory's only entry), saying `orientation`.
-    fn png_oriented(rgba: &[u8], width: u32, height: u32, orientation: u16) -> Vec<u8> {
+    /// directory's only entry), saying `orientation`. (Also the canvas tests' images: tests_media.rs.)
+    pub(crate) fn png_oriented(rgba: &[u8], width: u32, height: u32, orientation: u16) -> Vec<u8> {
         let file = png::encode(rgba, width, height);
         let mut tiff = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
         tiff.extend_from_slice(&orientation.to_be_bytes());
@@ -394,7 +394,7 @@ mod tests {
     }
 
     /// A file of the bridge's own JPEG encoder with an Exif APP1 segment after its SOI (little-endian TIFF).
-    fn jpeg_oriented(rgba: &[u8], width: u32, height: u32, orientation: u16) -> Vec<u8> {
+    pub(crate) fn jpeg_oriented(rgba: &[u8], width: u32, height: u32, orientation: u16) -> Vec<u8> {
         let file = jpeg::encode(rgba, width, height, 95);
         let mut body = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
         body.extend_from_slice(&orientation.to_le_bytes());
