@@ -215,6 +215,11 @@ pub struct RemotePage {
 }
 
 impl RemotePage {
+    /// Its page host's process, as its link's socket tells it (what the window checks its surfaces came from).
+    pub fn peer_pid(&self) -> Option<i32> {
+        self.link.peer_pid()
+    }
+
     fn send(&self, input: Input) {
         self.link.send(view_link::kind::INPUT, &input.to_json(view_link::now_us()));
     }

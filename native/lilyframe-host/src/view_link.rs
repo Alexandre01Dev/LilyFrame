@@ -271,6 +271,27 @@ unsafe extern "C" {
     fn clock_gettime(clock: i32, ts: *mut libc_timespec) -> i32;
 }
 
+/// The process at the other end of a connected Unix socket (macOS's LOCAL_PEERPID), None where it cannot be told: what
+/// the window checks a page host's surfaces came from (they reach it by another way than the link: view_surface.rs).
+#[cfg(target_os = "macos")]
+fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<i32> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn getsockopt(fd: i32, level: i32, name: i32, value: *mut std::ffi::c_void, len: *mut u32) -> i32;
+    }
+    const SOL_LOCAL: i32 = 0;
+    const LOCAL_PEERPID: i32 = 2;
+    let (mut pid, mut len) = (0i32, std::mem::size_of::<i32>() as u32);
+    // SAFETY: a connected socket's descriptor, and an out value of the size given.
+    let ok = unsafe { getsockopt(stream.as_raw_fd(), SOL_LOCAL, LOCAL_PEERPID, (&mut pid as *mut i32).cast(), &mut len) } == 0;
+    (ok && pid > 0).then_some(pid)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn peer_pid(_: &std::os::unix::net::UnixStream) -> Option<i32> {
+    None
+}
+
 /// What a link's reading thread received, and whether its connection ended.
 #[cfg(unix)]
 #[derive(Default)]
@@ -286,6 +307,7 @@ pub struct Channel {
     queue: Mutex<Option<std::sync::mpsc::Sender<(u8, Vec<u8>)>>>,
     inbox: Arc<Mutex<Inbox>>,
     stream: std::os::unix::net::UnixStream,
+    peer: Option<i32>,
 }
 
 #[cfg(unix)]
@@ -326,7 +348,13 @@ impl Channel {
                 crate::plugins::wake();
             }
         })?;
-        Ok(Channel { queue: Mutex::new(Some(tx)), inbox, stream })
+        let peer = peer_pid(&stream);
+        Ok(Channel { queue: Mutex::new(Some(tx)), inbox, stream, peer })
+    }
+
+    /// The process at the other end, where the system tells it.
+    pub fn peer_pid(&self) -> Option<i32> {
+        self.peer
     }
 
     /// Queues a frame for the other end (dropped once the link has ended).
@@ -369,6 +397,9 @@ pub struct Channel;
 #[cfg(not(unix))]
 impl Channel {
     pub fn send(&self, _: u8, _: &str) {}
+    pub fn peer_pid(&self) -> Option<i32> {
+        None
+    }
     pub fn take(&self) -> Vec<(u8, Vec<u8>)> {
         Vec::new()
     }
@@ -607,6 +638,17 @@ mod tests {
         drop(listener);
         assert!(!std::path::Path::new(path).exists(), "its socket removed with it");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Each end of a link knows the process at the other (here this one): what the window checks a page host's
+    /// surfaces against, as they come by another way than the link.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_link_knows_the_process_at_its_other_end() {
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (window, page) = (Channel::new(a).unwrap(), Channel::new(b).unwrap());
+        let me = std::process::id() as i32;
+        assert_eq!((window.peer_pid(), page.peer_pid()), (Some(me), Some(me)));
     }
 
     /// The time an input takes from the window's loop to the page host's (the link alone: both threads and the
