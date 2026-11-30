@@ -660,6 +660,7 @@ structured clone (`serialization: 'advanced'`).
 | `UNBOUND_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
 | `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output |
 | `UNBOUND_ELECTRON_HEAP_STATS` | A folder: each isolate (the main process's, each utility process's or thread's) writes its V8 heap there, space by space, every two seconds (`lib/heap-stats.cjs`), for `tools/scalpel.cjs`, which sets it ([Memory](#memory)). Not set: nothing runs |
+| `FROGLIGHT_STATS` | FrogLight: a folder where each window writes `<pid>-window.json` every two seconds (its frames, their stages, its GPU textures, the JS bridge's heaps). `tools/scalpel.cjs` sets it to `UNBOUND_ELECTRON_HEAP_STATS`'s folder for its cases and its unbound run, and reads it for its Frames screen. unbound-electron passes its environment to its windows, so setting it for the app is enough; FrogLight builds without `window_stats.rs` write nothing |
 | `UNBOUND_ELECTRON_SITE` | The folder the windows serve |
 | `UNBOUND_ELECTRON_MAIN` | The main script of an app folder, instead of its `package.json`'s |
 | `UNBOUND_ELECTRON_PACKAGED=1` | Runs the app as a packaged app: the app out of `process.argv`, `app.isPackaged` true, no `process.defaultApp` (`vscode-desktop.sh run --min` sets it) |
@@ -676,8 +677,9 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 109 tests (`node --test test/*.test.cjs`; 108 passed and 1 skipped, the
-`frog` loop, on 2026-11-30):
+`cd native/unbound-electron && npm test` runs 191 tests (`node --test test/*.test.cjs`; on 2026-11-30, with a JS bridge
+newer than the main checkout's in `FROG_JSBRIDGE`, 189 passed, 1 was skipped, the `frog` loop, and 1 failed: the live
+`scalpel-unbound` window, whose run keeps 512 MB of disk free and had less then; that file passed alone):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
@@ -728,6 +730,15 @@ structured clone (`serialization: 'advanced'`).
   and the `(nofootprint)` categories left out), each category's group (every byte in one), a tree dissected and
   summarized, the tables printed side by side; `lib/heap-stats.cjs` (nothing without its variable, a thread's heap apart
   from its process's); and, on macOS, a live Node dissected, its groups making its footprint and its heap read beside it.
+- `scalpel-ui`, `scalpel-hardware`, `scalpel-pick`, `scalpel-frames`, `scalpel-identity`, `scalpel-unbound`,
+  `scalpel-i18n`: scalpel's interface, its model driven on fixtures (`ps` and `footprint` outputs, trees, samples): the
+  trees listed and named, a tree opened down to its V8 spaces, the mark and its differences, two trees compared, auto,
+  the JSON saved, back and quit, the terminal given back; the hardware's parsers (`proc_pid_rusage` read through
+  JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
+  FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app;
+  every screen drawn in the five languages with no string missing, French's spaces before `: ; ? !`. And, when FrogLight
+  is built, the LilyFrame window itself on a live tree, run hidden through `SCALPEL_WINDOW_TEST` (its steps, then one
+  report a screen).
 
 `tools/vscode-parity.cjs` runs one scenario on VsCompiled's web and desktop editions and prints one table (see
 [Parity with the web edition](#parity-with-the-web-edition)); it needs both built.
@@ -1072,6 +1083,41 @@ It prints one table a case (role by role, the groups as columns), each role's bi
 by side. In unbound's processes it also reads each isolate's V8 heap, space by space: it sets
 `UNBOUND_ELECTRON_HEAP_STATS`, and each isolate (the main process's and each utility process's or thread's) writes its
 heap there. `--pid <pid>` dissects a tree that is already running, and `--json` writes everything it measured.
+
+**Interactive.** With no case, `node tools/scalpel.cjs` opens its interface (`tools/scalpel-ui.cjs`): in a LilyFrame
+window, `tools/scalpel-window`, an app on unbound-electron, when FrogLight is built and there is a terminal to start
+from; in the terminal itself with `--menu`, in raw mode, the terminal given back as it was on quitting. One model draws
+both: `update(state, input)` takes a key, a click or what an effect brought back, `view(state)` is plain data, and
+whatever touches the machine (`ps`, a sample, a file) is only asked for, so the tests drive it on fixtures.
+- **The trees running now**: unbound-electron's, VS Code's, FrogLight's (said as what they run, native or
+  unbound-electron's, and whether the JS bridge is in them), other Electron and Chromium apps, each with its processes
+  and RSS. ↑↓ and ⏎ or `1`–`9` open one, `p` takes a pid (the tree is then named after its program), `s` picks processes
+  by hand.
+- **A tree**, as spark opens a profile: its footprint, then by role, process, group, category and, in unbound's
+  isolates, V8 space, each line with its MB, its share of the tree and a bar. ⏎ or → opens a line, ← closes it, `e`
+  opens all; `g` puts the groups first (who holds the JS heap); `t` shows the role table and the groups' bar.
+- **Beyond memory** (`tools/scalpel-hardware.cjs`), `v` and `V`: the same tree sized by CPU (performance and efficiency
+  cores apart), GPU time, GPU memory, energy, disk, network or threads, a tab each, and the whole machine's.
+- **A process** (`i`): every category, biggest first, with its group, and what it takes of the machine, a tile a measure
+  with how it went over the last minute. **The V8 heaps** (`h`). **Frames** (`f`, on a FrogLight window): frames a
+  second, those longer than a 60 Hz frame, the work and the gaps between presents at percentiles, the work stage by
+  stage, the slowest frames, the GPU textures and the JS bridge's heaps, from what the window writes under
+  `FROGLIGHT_STATS`. `?` says what each line means.
+- **Picked by hand** (`s`): every process of every tree, filtered by name, role, app or pid (`/`), ticked with space,
+  then summed as one tree.
+- **Compare** (`c`): two trees, a tree and a pick, or two picks, side by side: memory by group, role and category, the
+  difference in MB and %, and every other measure.
+- **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
+  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run.
+
+On a tree, `r` samples again, `a` samples every few seconds (`+` and `−` change the interval), `m` marks a sample and
+every line then shows its difference against it (`u` unmarks), `s` saves the JSON (`--json`'s shape, with what each
+process took of the machine; `scalpel-<tree>-<time>.json` without `--json`), and `q` goes back (it quits from the list).
+The window draws its own title bar, with its title and icon and macOS's buttons, and follows the system's theme or keeps
+a light or a dark one. The interface speaks English, French, Spanish, German and Portuguese (`tools/scalpel-i18n.cjs`,
+the translations in `tools/scalpel-strings.cjs`): `--lang fr`, `L` for the next one, or the window's picker, which the
+window remembers. What names something (roles, macOS's categories, V8's spaces, a frame's stages, units) stays as it is,
+and so do scalpel's printout and its JSON.
 
 It ran at 00:57 on 2026-11-30, twice for each case, 2 samples from 45 s, 3 s apart. The load average was 18.9 at the
 start and 7.1 at the end, with 4.0 GB of swap in use. The cases:
