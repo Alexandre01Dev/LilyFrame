@@ -206,3 +206,87 @@ fn other_boxes_keep_their_min_content_widths() {
     let button = width(&view, "button-item");
     assert!(button > 300.0, "{button}");
 }
+
+/// A frame drawn again: its draw list.
+fn draw(view: &mut View, width: f64) -> DrawList {
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, width as f32, 600.0), 1.0).expect("a frame");
+    list
+}
+
+/// `#id`'s border box: x, y, width and height.
+fn border_box(view: &View, id: &str) -> (f32, f32, f32, f32) {
+    let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"));
+    let b = view.doc.box_of(n).unwrap_or_else(|| panic!("#{id} has no box"));
+    (b.x as f32, b.y as f32, b.width as f32, b.height as f32)
+}
+
+/// The glyphs (`FakeHost`'s texture 7) whose middle is within `top..bottom`, each with the clip it is drawn in.
+fn glyphs_between(list: &DrawList, top: f32, bottom: f32) -> Vec<(Rect, Option<Rect>)> {
+    list.items
+        .iter()
+        .filter(|i| i.texture == 7 && (top..bottom).contains(&(i.rect.y + i.rect.h / 2.0)))
+        .map(|i| (i.rect, (i.clip >= 0).then(|| list.clips[i.clip as usize])))
+        .collect()
+}
+
+#[test]
+fn a_shrunken_field_s_text_shows_within_its_content_box() {
+    // Chromium clips a field's text to its inner editor, the field's content box across, and to the field's padding
+    // box down (its `overflow: clip`): a long placeholder or value in a field shrunk to 100 px does not run past it.
+    let page = format!(
+        "<!doctype html><html><head><style>{STYLE} .row {{ height: 40px; align-items: center }} \
+         input {{ padding: 2px 9px 2px 5px }}</style></head><body>\
+         <div class=row><div class=one><input id=placeholder style=\"width: 100%; box-sizing: border-box\" placeholder=\"{LONG}\"></div></div>\
+         <div class=row><div class=one><input id=value style=\"width: 100%; box-sizing: border-box\" value=\"{LONG}\"></div></div>\
+         <div class=row><input id=fixed style=\"width: 60px\" value=\"{LONG}\"></div>\
+         </body></html>"
+    );
+    let Some(mut view) = open(&page, "clip", 800.0) else { return };
+    let list = draw(&mut view, 800.0);
+    for id in ["placeholder", "value", "fixed"] {
+        let (x, y, w, h) = border_box(&view, id);
+        let (left, right) = (x + 1.0 + 5.0, x + w - 1.0 - 9.0);
+        let glyphs = glyphs_between(&list, y, y + h);
+        assert!(glyphs.iter().any(|(r, _)| r.x >= right), "#{id}: its text is longer than its box (the test's premise)");
+        for (glyph, clip) in glyphs {
+            let clip = clip.unwrap_or_else(|| panic!("#{id}: a glyph at {} drawn unclipped", glyph.x));
+            assert!((clip.x - left).abs() < 0.01 && (clip.right() - right).abs() < 0.01, "#{id}: clipped across at {clip:?}, its content box {left}..{right}");
+            assert!((clip.y - (y + 1.0)).abs() < 0.01 && (clip.bottom() - (y + h - 1.0)).abs() < 0.01, "#{id}: clipped down at {clip:?}, its padding box");
+        }
+    }
+}
+
+#[test]
+fn vs_code_s_filter_text_stops_before_the_panel_s_icons() {
+    for bar in [600.0, 260.0] {
+        let Some(mut view) = open(FILTER, &format!("filter-text-{bar}"), bar) else { return };
+        let list = draw(&mut view, bar);
+        let (x, y, w, h) = border_box(&view, "input");
+        let (icon, ..) = border_box(&view, "icon");
+        let glyphs = glyphs_between(&list, y, y + h);
+        assert!(!glyphs.is_empty(), "{bar}: the placeholder is drawn");
+        for (glyph, clip) in glyphs {
+            let clip = clip.unwrap_or_else(|| panic!("{bar}: a glyph at {} drawn unclipped", glyph.x));
+            // Its padding (6 left, 25 right, where VS Code's buttons go) left out, well before the icons.
+            assert!((clip.x - (x + 6.0)).abs() < 0.01 && (clip.right() - (x + w - 25.0)).abs() < 0.01, "{bar}: {clip:?}");
+            assert!(clip.right() < icon, "{bar}: the placeholder shows up to {}, the icons at {icon}", clip.right());
+        }
+    }
+}
+
+#[test]
+fn a_text_area_s_text_keeps_the_core_s_clip() {
+    // A text area is its own scroll container (the core clips it at its padding box): no clip of the host's.
+    let page = format!(
+        "<!doctype html><html><head><style>{STYLE}</style></head><body>\
+         <textarea id=area style=\"width: 100px; padding: 0 9px; white-space: pre\">{LONG}</textarea></body></html>"
+    );
+    let Some(mut view) = open(&page, "area-clip", 800.0) else { return };
+    let list = draw(&mut view, 800.0);
+    let (x, y, w, h) = border_box(&view, "area");
+    for (glyph, clip) in glyphs_between(&list, y, y + h) {
+        let clip = clip.unwrap_or_else(|| panic!("a glyph at {} drawn unclipped", glyph.x));
+        assert!((clip.x - (x + 1.0)).abs() < 0.01 && (clip.right() - (x + w - 1.0)).abs() < 0.01, "{clip:?}");
+    }
+}
