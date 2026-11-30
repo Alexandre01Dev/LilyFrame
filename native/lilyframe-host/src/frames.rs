@@ -562,11 +562,23 @@ impl View {
         }
         view.pointer(host, *e);
         self.cursor = view.cursor;
+        // (Its page's cursor followed at each frame while the pointer stays over it: `update_cursor`.)
         self.put_frame(n, view, scripts);
         if e.kind == PointerKind::Up && e.button == 0 {
             self.pointer_frame = None;
         }
         true
+    }
+
+    /// The iframe showing a page of ours whose page has the pointer at `p` (`local` in this view): the one pressed in until
+    /// the release, else the one under it, as `iframe_pointer` finds it.
+    pub(crate) fn frame_under(&self, p: (f32, f32), local: (f32, f32)) -> Option<usize> {
+        if self.iframes.is_empty() {
+            return None;
+        }
+        self.pointer_frame.or_else(|| {
+            self.deepest_at(local.0, local.1).filter(|over| self.iframes.get(over).is_some_and(|f| inside(f.content, p.0, p.1)))
+        })
     }
 
     fn put_frame(&mut self, n: usize, view: Box<View>, scripts: Option<FrameScripts>) {
@@ -587,6 +599,7 @@ impl View {
         self.states_at = None;
         self.hover(None);
         self.cursor = crate::view::CursorShape::Default;
+        (self.cursor_point, self.cursor_key) = (None, None);
         for f in self.iframes.values_mut() {
             if let Some(v) = f.view.as_mut() {
                 v.pointer_left();

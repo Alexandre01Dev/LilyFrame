@@ -1207,6 +1207,7 @@ impl Node {
                 self.fixed = from.fixed;
                 self.click = from.click;
                 self.line_height_fixed = from.line_height_fixed;
+                self.no_pointer = from.no_pointer;
             }
             prop::CURSOR => self.cursor = from.cursor.clone(),
             prop::FIELD => self.field = from.field.clone(),
@@ -1277,8 +1278,8 @@ impl Node {
         check(prop::STRUT, self.strut == other.strut);
         check(
             prop::FLAGS,
-            (self.line_break, self.selectable, self.fixed, self.click, self.line_height_fixed)
-                == (other.line_break, other.selectable, other.fixed, other.click, other.line_height_fixed),
+            (self.line_break, self.selectable, self.fixed, self.click, self.line_height_fixed, self.no_pointer)
+                == (other.line_break, other.selectable, other.fixed, other.click, other.line_height_fixed, other.no_pointer),
         );
         check(prop::CURSOR, self.cursor == other.cursor);
         check(prop::FIELD, self.field == other.field);
@@ -1997,6 +1998,15 @@ impl Page {
                 || current.contexts_marked != value.contexts_marked
                 || current.style.stacking_context() != value.style.stacking_context();
             let (fields, semantics) = current.style.changes(&value.style);
+            // The core's pointer values (its cursor, its cursor image, user-select, editable, pointer-events: the
+            // POINTER group, `Document::style_of`) are written from the node's own, not from its style: told when one of
+            // them changed, or the core went on answering the cursor the node had (`View::cursor_for`) and hitting it as
+            // before. Blink's LayoutObject::StyleDidChange schedules a cursor update when the cursors differ.
+            let pointer = differing.contains(&prop::CURSOR)
+                || differing.contains(&prop::FIELD)
+                || current.selectable != value.selectable
+                || current.no_pointer != value.no_pointer;
+            let semantics = if pointer { semantics | crate::style::semantic::POINTER } else { semantics };
             let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
             // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
             let colour_only = text
