@@ -1005,15 +1005,19 @@ class BrowserWindow extends EventEmitter {
     const b = this._bounds;
     return { x: b.x ?? 0, y: b.y ?? 0, width: b.width, height: b.height };
   }
-  setBounds(bounds) {
+  // `animate` is Electron's: on macOS the window glides to its new frame as AppKit's
+  // setFrame:display:animate: does; elsewhere it is accepted and the window moves at once.
+  setBounds(bounds, animate) {
     this._bounds = { ...this._bounds, ...bounds };
-    this._command({ op: 'setBounds', ...bounds });
+    const command = { op: 'setBounds', ...bounds };
+    if (animate) command.animate = true;
+    this._command(command);
   }
   getContentBounds() {
     return this.getBounds();
   }
-  setContentBounds(b) {
-    this.setBounds(b);
+  setContentBounds(b, animate) {
+    this.setBounds(b, animate);
   }
   getNormalBounds() {
     return this.getBounds();
@@ -1021,20 +1025,20 @@ class BrowserWindow extends EventEmitter {
   getSize() {
     return [this._bounds.width, this._bounds.height];
   }
-  setSize(width, height) {
-    this.setBounds({ width, height });
+  setSize(width, height, animate) {
+    this.setBounds({ width, height }, animate);
   }
   getContentSize() {
     return this.getSize();
   }
-  setContentSize(width, height) {
-    this.setSize(width, height);
+  setContentSize(width, height, animate) {
+    this.setSize(width, height, animate);
   }
   getPosition() {
     return [this._bounds.x ?? 0, this._bounds.y ?? 0];
   }
-  setPosition(x, y) {
-    this.setBounds({ x, y });
+  setPosition(x, y, animate) {
+    this.setBounds({ x, y }, animate);
   }
   center() {
     const area = require('./system.cjs').screen.getPrimaryDisplay().workArea;
