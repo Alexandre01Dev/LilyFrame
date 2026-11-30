@@ -2982,6 +2982,7 @@ module.exports = {
   valueOf,
   withCpu,
   hardwareSummary,
+  HARDWARE_UNITS,
   initial,
   update,
   view,
