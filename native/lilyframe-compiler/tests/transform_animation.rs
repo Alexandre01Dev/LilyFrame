@@ -126,3 +126,29 @@ fn a_transformed_element_records_its_functions() {
     assert!(p.tree[named(&p, "u")].transform_source.is_none());
     assert!(!tags(named(&p, "u")).contains(&prop::TRANSFORM_SOURCE));
 }
+
+#[test]
+fn a_state_turning_an_element_gives_it_its_functions() {
+    // A chevron turned by :hover: the state's restyle patches the node, its functions with its matrix (else a
+    // transition of it falls back to the matrices and swings the box off its centre on the way).
+    let css = "#t { width: 20px; height: 100px; transition: transform .4s } #t:hover { transform: rotate(180deg) } \
+               #v { width: 20px; height: 20px; transform: rotate(0deg) } #v:hover { transform: rotate(360deg) }";
+    let mut p = page(css, "<div id=t></div><div id=v></div>");
+    let t = named(&p, "t");
+    assert!(p.tree[t].transform_source.is_none());
+    let (_, patched) = p.apply_states(Some(t), None, None, false);
+    assert!(patched.contains(&t));
+    let source = p.tree[t].transform_source.as_deref().expect("its functions while hovered");
+    assert_eq!(source.matrix().map(|m| m.to_ui()), Some(p.tree[t].style.transform));
+    let hovered = page(&css.replace("#t:hover", "#t"), "<div id=t></div><div id=v></div>");
+    assert_eq!(p.tree[t].transform_source, hovered.tree[named(&hovered, "t")].transform_source);
+    // Left again: none again.
+    p.apply_states(None, None, None, false);
+    assert!(p.tree[t].transform_source.is_none());
+    // rotate(0) to rotate(360deg), one matrix, other functions: the node is patched and reported.
+    let v = named(&p, "v");
+    let before = p.tree[v].transform_source.clone();
+    let (_, patched) = p.apply_states(Some(v), None, None, false);
+    assert!(patched.contains(&v));
+    assert_ne!(p.tree[v].transform_source, before);
+}

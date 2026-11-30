@@ -753,6 +753,13 @@ impl Compilation {
                     self.tree[old].motion = None;
                 }
             }
+            // Its transformation's functions (a state turning it: a chevron's :hover), what a transition of it
+            // interpolates: patched with its matrix, and alone where they differ while the matrix does not (rotate(0)
+            // to rotate(360deg)).
+            if self.tree[old].transform_source != self.tree[fresh].transform_source {
+                self.tree[old].transform_source = self.tree[fresh].transform_source.clone();
+                changed = true;
+            }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             if o.grid != f.grid || o.grid_placement != f.grid_placement {
                 let (grid, placement) = (f.grid.clone(), f.grid_placement.clone());
