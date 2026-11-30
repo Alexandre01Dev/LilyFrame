@@ -209,8 +209,15 @@
   .list .item:hover { background: var(--panel-2); }
   .list .item.sel { background: var(--sel); }
   .list .n { width: 20px; flex: none; font: 11px var(--mono); color: var(--faint); text-align: center; }
-  .badge { flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; color: #fff; min-width: 108px; text-align: center; }
-  .list .name { font-weight: 600; min-width: 190px; }
+  .list .kind { width: 236px; flex: none; display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .badge { flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; color: #fff; white-space: nowrap; }
+  .tag { flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .tag.native { border-color: var(--k-froglight); color: var(--k-froglight); }
+  .tag.bridge { border-color: var(--g-js); color: var(--g-js); }
+  .tag.exp { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); text-transform: uppercase; letter-spacing: 0.04em; font-size: 9.5px; }
+  .list .name { font-weight: 600; min-width: 150px; }
+  .list .go { flex: none; width: 124px; display: flex; justify-content: flex-end; }
+  .tool.mini { height: 22px; padding: 1px 7px; font-size: 12px; gap: 5px; }
   .list .label { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .list .num { width: 96px; flex: none; }
   .list .procs { width: 110px; flex: none; text-align: right; color: var(--muted); }
@@ -228,6 +235,26 @@
   }
   .pidrow input:focus { border-color: var(--accent); }
   .hint { color: var(--faint); font-size: 12px; padding: 0 14px 12px; }
+
+  /* the experimental unbound option */
+  .caution { display: flex; gap: 12px; padding: 14px; background: var(--warn-bg); border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+  .caution .sign { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--warn); color: var(--warn-bg); font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .caution h2 { margin: 0 0 4px; font-size: 14px; color: var(--warn); }
+  .caution p { margin: 0; max-width: 760px; }
+  .plan { padding: 6px 14px 4px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
+  .plan h3 { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 10px 0 6px; }
+  .plan ul { margin: 0; padding-left: 18px; }
+  .plan li { margin: 0 0 6px; }
+  .actions { display: flex; gap: 8px; align-items: center; padding: 10px 14px 14px; }
+  .tool.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tool.primary kbd { background: transparent; color: #fff; border-color: rgba(255, 255, 255, 0.5); }
+  .problem { color: var(--up); }
+  .run .head { display: flex; align-items: center; gap: 10px; padding: 10px 14px 0; }
+  .run .head b { font-size: 14px; }
+  .run .note { padding: 4px 14px 0; color: var(--muted); }
+  .log { margin: 8px 14px 12px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font: 11.5px/1.45 var(--mono); color: var(--muted); white-space: pre-wrap; word-break: break-all; max-height: 190px; overflow: auto; }
+  .pill.ended { background: var(--line-2); color: var(--text); }
+  .pill.failed { background: var(--up); color: #fff; }
 
   /* the keys */
   footer { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 7px 18px; }
@@ -294,11 +321,17 @@ const tool = (key, label, { on = false, disabled = false } = {}) => `<button cla
 
 function drawTools(v) {
   const t = [];
+  const unboundTool = (on) => `<button class="tool" data-key="x"${on ? '' : ' disabled'}>Run on unbound-electron<span class="tag exp">experimental</span><kbd>x</kbd></button>`;
   if (v.screen === 'trees') {
     t.push(tool('r', 'List again'));
+    const sel = v.trees.items.find((it) => it.selected);
+    if (v.trees.forCompare === null) t.push(unboundTool(sel && sel.unbound));
+  } else if (v.screen === 'unbound') {
+    t.push('<span class="muted">Starting an Electron app again on unbound-electron, beside itself</span>');
   } else {
     const st = v.status;
     t.push(tool('r', v.screen === 'compare' ? 'Sample both' : 'Sample'));
+    if (v.screen === 'compare' && v.compare.unbound) t.push(tool('a', 'Auto', { on: st.auto }));
     if (v.screen !== 'compare') {
       t.push(tool('a', 'Auto', { on: st.auto, disabled: st.gone }));
       t.push(`<div class="stepper"><button data-key="-">−</button><span>${st.every} s</span><button data-key="+">+</button></div>`);
@@ -310,6 +343,7 @@ function drawTools(v) {
       t.push(tool('i', 'Process', { disabled: !(sel && (sel.pid || sel.kind === 'role')) }));
       t.push(tool('h', 'V8 heaps', { disabled: !v.tree.heaps }));
       t.push(tool('c', 'Compare'));
+      if (v.tree.kind === 'electron') t.push(unboundTool(!st.gone));
     }
     t.push(tool('s', 'Save JSON'));
     if (v.screen === 'tree' && v.tree && !v.tree.loading) {
@@ -327,11 +361,12 @@ function drawTrees(t) {
     .map(
       (it) => `<div class="item${it.selected ? ' sel' : ''}" data-pick="${it.index}">
         <span class="n">${it.n <= 9 ? it.n : ''}</span>
-        <span class="badge" style="background:${kindColor(it.kind)}">${esc(it.kindLabel)}</span>
+        <span class="kind"><span class="badge" style="background:${kindColor(it.kind === 'froglight' && !it.native ? 'unbound-electron' : it.kind)}">${esc(it.kindLabel)}</span>${tags(it.tags)}</span>
         <span class="name">${esc(it.name)}</span>
         <span class="label">${esc(it.label)}</span>
         <span class="procs"><b class="num">${it.processes}</b> process${it.processes === 1 ? '' : 'es'}</span>
         <span class="num">${mb(it.rss)} MB</span>
+        <span class="go">${it.unbound ? `<button class="tool mini" data-unbound="${it.index}" title="Start it again on unbound-electron, beside itself (experimental)">Unbound<span class="tag exp">exp</span></button>` : ''}</span>
       </div>`,
     )
     .join('');
@@ -342,6 +377,9 @@ function drawTrees(t) {
     <div class="pidrow${t.promptSelected ? ' sel' : ''}"><span class="muted">Or a pid:</span><input id="pid" inputmode="numeric" placeholder="12345" value="${esc(t.typing || '')}"><button class="tool" id="pidgo">Open</button></div></div>
   </div>`;
 }
+
+// (A FrogLight tree's tags: native, and whether its windows run on the JS bridge.)
+const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : /bridge/.test(t) ? 'bridge' : ''}">${esc(t)}</span>`).join('');
 
 function summaryCard(title, totalMB, what, groups) {
   const stack = groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('');
@@ -374,7 +412,8 @@ function sinceCard(since) {
 function drawTree(t) {
   if (t.loading) return `<div class="card"><div class="empty">Sampling ${esc(t.name)}: one footprint call per process…</div></div>`;
   const parts = [];
-  parts.push(summaryCard(t.name, t.total, `${t.processes} process${t.processes === 1 ? '' : 'es'}${t.label ? ` · ${esc(t.label)}` : ''}`, t.groups));
+  const kind = t.tags && t.tags.length ? `<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap"><span class="badge" style="background:${kindColor(t.kind === 'froglight' && !t.tags.includes('native') ? 'unbound-electron' : t.kind)}">${esc(t.kindLabel)}</span>${tags(t.tags)}</div>` : '';
+  parts.push(summaryCard(t.name, t.total, `${t.processes} process${t.processes === 1 ? '' : 'es'}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`, t.groups));
   if (t.since) parts.push(sinceCard(t.since));
   if (t.tables) parts.push(roleTableCard(t.table));
   const rows = t.rows
@@ -436,8 +475,33 @@ function drawHeaps(h) {
   return `<div class="card"><div class="title">The V8 heaps of unbound-electron's isolates<span class="sub">space by space, in memory and live</span></div><div class="body">${heapsTable(h.isolates, h.sel)}</div></div>`;
 }
 
+function runCard(u) {
+  if (!u) return '';
+  const pill = { starting: 'live busy', running: 'live', ended: 'ended', failed: 'failed' }[u.phase];
+  return `<div class="card run">
+    <div class="head"><b>${esc(u.app)} on unbound-electron</b><span class="tag exp">experimental</span><span class="pill ${pill}">${u.phase === 'starting' || u.phase === 'running' ? '<span class="dot"></span>' : ''}${esc(u.state)}</span><span style="flex:1"></span><button class="tool" data-key="q">Stop the run<kbd>q</kbd></button></div>
+    <div class="note">${esc(u.warning)}</div>
+    ${u.error ? `<div class="note problem">${esc(u.error)}</div>` : ''}
+    <div class="log">${u.log.length ? u.log.map(esc).join('\n') : 'nothing written yet'}</div>
+  </div>`;
+}
+
+function drawUnbound(u) {
+  const list = (items) => `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`;
+  const go = u.ready
+    ? '<button class="tool primary" data-key="enter">Start on unbound-electron<kbd>⏎</kbd></button>'
+    : `<button class="tool primary" disabled>${u.reading ? 'Reading the bundle…' : 'It cannot start'}</button>`;
+  return `<div class="card">
+    <div class="caution"><div class="sign">!</div><div><h2>${esc(u.title)}</h2><p>${esc(u.warning)}</p></div></div>
+    <div class="title" style="padding-top:12px">${esc(u.app)}<span class="sub">pid ${u.pid} · ${esc(u.bundle)}</span></div>
+    <div class="plan"><div><h3>What it does</h3>${list(u.steps)}</div><div><h3>Its limits</h3>${list(u.limits)}</div></div>
+    ${u.problem ? `<div class="note problem" style="padding:0 14px">It cannot start: ${esc(u.problem)}</div>` : ''}
+    <div class="actions">${go}<button class="tool" data-key="q">Cancel<kbd>q</kbd></button></div>
+  </div>`;
+}
+
 function drawCompare(c) {
-  if (c.loading) return `<div class="card"><div class="empty">Sampling ${esc(c.names[1])}…</div></div>`;
+  if (c.loading) return `${runCard(c.unbound)}<div class="card"><div class="empty">${esc(c.waiting)}</div></div>`;
   const head = (what) => `<tr><th class="l">${what}</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>difference</th><th></th></tr>`;
   const table = (what, rows, total) => {
     const max = Math.max(...rows.map((r) => Math.max(r.a, r.b)), 0.001);
@@ -449,7 +513,7 @@ function drawCompare(c) {
       <td class="num">${delta(r.delta)}</td><td class="num muted">${ratio(r)}</td></tr>`;
     return `<table>${head(what)}${rows.map((r) => line(r)).join('')}${total ? line(total, 'all') : ''}</table>`;
   };
-  return `<div class="card"><div class="title">Side by side<span class="sub">MB · ${c.processes[0]} and ${c.processes[1]} processes · the difference is the second less the first</span></div><div class="body">${table('group', c.rows, c.total)}</div></div>
+  return `${runCard(c.unbound)}<div class="card"><div class="title">Side by side<span class="sub">MB · ${c.processes[0]} and ${c.processes[1]} processes · the difference is the second less the first</span></div><div class="body">${table('group', c.rows, c.total)}</div></div>
   <div class="card"><div class="title">By role<span class="sub">MB</span></div><div class="body">${table('role', c.roles, null)}</div></div>`;
 }
 
@@ -466,6 +530,9 @@ function draw(v) {
   else if (v.process) main.innerHTML = drawProcess(v.process);
   else if (v.heaps) main.innerHTML = drawHeaps(v.heaps);
   else if (v.compare) main.innerHTML = drawCompare(v.compare);
+  else if (v.unbound) main.innerHTML = drawUnbound(v.unbound);
+  const log = main.querySelector('.log');
+  if (log) log.scrollTop = log.scrollHeight;
   if (focusedPid && $('pid')) {
     $('pid').value = typed;
     $('pid').focus();
@@ -482,6 +549,7 @@ function draw(v) {
 function report(v) {
   const rows = [...document.querySelectorAll('.row')];
   window.scalpel.report({
+    seq: v.seq,
     screen: v.screen,
     crumbs: [...document.querySelectorAll('.crumb')].map((c) => c.textContent),
     items: document.querySelectorAll('.list .item').length,
@@ -493,6 +561,12 @@ function report(v) {
     categories: document.querySelectorAll('main table tr').length,
     total: (document.querySelector('.total .big') || {}).textContent || null,
     message: v.message,
+    kinds: [...document.querySelectorAll('.list .item .kind')].map((k) => k.textContent),
+    unboundButtons: document.querySelectorAll('[data-unbound]').length,
+    caution: (document.querySelector('.caution') || {}).textContent || null,
+    start: Boolean(document.querySelector('.actions [data-key="enter"]')),
+    run: v.compare && v.compare.unbound ? { phase: v.compare.unbound.phase, pid: v.compare.unbound.pid, dir: v.compare.unbound.dir, log: v.compare.unbound.lines } : null,
+    compared: v.compare && !v.compare.loading ? v.compare.processes : null,
   });
 }
 
@@ -527,7 +601,9 @@ function openPid() {
 document.addEventListener('click', (e) => {
   const at = (sel) => e.target.closest && e.target.closest(sel);
   let el;
-  if ((el = at('[data-key]'))) {
+  if ((el = at('[data-unbound]'))) {
+    send({ type: 'unbound', index: Number(el.dataset.unbound) });
+  } else if ((el = at('[data-key]'))) {
     if (el.dataset.key && !el.disabled) send(el.dataset.key);
   } else if ((el = at('.crumb'))) {
     if (!el.classList.contains('last')) send({ type: 'back', depth: Number(el.dataset.depth) });

@@ -24,7 +24,10 @@ const scalpel = require('./scalpel.cjs');
 const MIB = 1048576;
 const EVERY = [1, 2, 5, 10, 30, 60];
 const KINDS = ['unbound-electron', 'vscode', 'froglight', 'electron', 'chromium', 'pid'];
-const KIND_LABELS = { 'unbound-electron': 'unbound-electron', vscode: 'VS Code', froglight: 'FrogLight', electron: 'Electron', chromium: 'Chromium', pid: 'process' };
+// (FrogLight is said as what it runs: an unbound-electron app's windows, or a native one, a LilyFrame site of its own.)
+const ON_FROGLIGHT = 'unbound-electron (FrogLight)';
+const KIND_LABELS = { 'unbound-electron': ON_FROGLIGHT, vscode: 'VS Code', froglight: 'FrogLight', electron: 'Electron', chromium: 'Chromium', pid: 'process' };
+const KIND_NAMES = { 'unbound-electron': 'unbound-electron', vscode: 'VS Code', froglight: 'FrogLight', pid: 'process' };
 const GROUP_LABEL = Object.fromEntries(scalpel.GROUPS.map((g) => [g.key, g.label]));
 const V8_TAG = 'App-Specific Tag 16';
 const WRAPPER = /^(\S*\/)?(sh|bash|zsh|env)(\s|$)/;
@@ -48,12 +51,52 @@ function electronBundle(bundle) {
 }
 
 /** What a tree is called, from its top process's command line. */
-function treeName(kind, command, pid) {
+function treeName(kind, command, pid, native = true) {
   if (kind === 'electron' || kind === 'chromium') {
     const bundle = command.match(/\/([^/]+)\.app\/Contents\/MacOS\//);
     return `${bundle ? bundle[1] : command.split(/\s--?\w/)[0].split('/').pop()} ${pid}`;
   }
-  return `${KIND_LABELS[kind]} ${pid}`;
+  return `${kind === 'froglight' && !native ? ON_FROGLIGHT : KIND_NAMES[kind]} ${pid}`;
+}
+
+/** A FrogLight window is native unless unbound-electron started it (it then links to its main process: --electron). */
+const nativeFrogLight = (command) => !/\s--electron[= ]/.test(command);
+
+/** A tree's kind, said: FrogLight's as what it runs. */
+function kindLabel(t) {
+  return t.kind === 'froglight' && t.native === false ? ON_FROGLIGHT : KIND_LABELS[t.kind] || t.kind;
+}
+
+/** Whether a tree's FrogLight windows run on the JS bridge (liblilyframe_jsbridge mapped), said; null when unknown. */
+const bridgeText = (t) => (t && t.jsBridge === true ? 'JS bridge' : t && t.jsBridge === false ? 'no JS bridge' : null);
+
+/** What a tree is beside its kind: a FrogLight's native, and whether it is on the JS bridge. */
+function tagsOf(t) {
+  if (!t || (t.kind !== 'froglight' && t.kind !== 'unbound-electron')) return [];
+  return [t.kind === 'froglight' && t.native !== false && 'native', bridgeText(t)].filter(Boolean);
+}
+
+/** What a tree's FrogLight processes are called in it: an unbound-electron app's windows, or native ones. */
+function frogLightAs(t) {
+  if (!t || (t.kind !== 'froglight' && t.kind !== 'unbound-electron')) return null;
+  const base = t.kind === 'unbound-electron' || t.native === false ? ON_FROGLIGHT : 'FrogLight';
+  return [base, ...tagsOf(t)].join(' · ');
+}
+
+/** The pids whose mapped files (`lsof -Fpn`'s output) include the JS bridge: liblilyframe_jsbridge, or a build of it (_v8). */
+function bridgeMapped(text) {
+  const out = new Set();
+  let pid = 0;
+  for (const line of String(text).split('\n')) {
+    if (line[0] === 'p') pid = Number(line.slice(1));
+    else if (line[0] === 'n' && pid && /(^|[/\\])(lib)?lilyframe_jsbridge(_[a-z0-9]+)?\.(dylib|so|dll)$/.test(line)) out.add(pid);
+  }
+  return out;
+}
+
+/** Trees told whether their FrogLight windows run on the JS bridge: `mapped` the pids mapping it (bridgeMapped). */
+function withBridges(trees, mapped) {
+  return trees.map((t) => (t.froglights && t.froglights.length ? { ...t, jsBridge: t.froglights.some((p) => mapped.has(p)) } : t));
 }
 
 /** What it runs: unbound-electron's app, FrogLight's site and page, an Electron app's data folder. */
@@ -74,6 +117,8 @@ function treeLabel(kind, command) {
  * FrogLight windows that are no part of one of those. Each with its kind, name, label, processes (shells and `env`s
  * left out) and RSS in bytes; unbound's first, then VS Code's, FrogLight's, Electron's, Chromium's, the biggest first.
  * `self` (the window's own main process) is left out; `isElectron(bundle)` tells Electron's bundles from Chromium's.
+ * A FrogLight tree says whether it is `native`; an app's tree carries its `bundle` (the experimental unbound option);
+ * each its FrogLight processes' pids (`froglights`), and `jsBridge` null until withBridges says whether they run on it.
  */
 function findTrees(table, self = 0, isElectron = electronBundle) {
   const rows = [];
@@ -131,7 +176,10 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     if (pid === self || insideAnother(pid)) continue;
     const { command } = byPid.get(pid);
     const list = below(pid);
-    trees.push({ pid, kind, name: treeName(kind, command, pid), label: treeLabel(kind, command), processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0) });
+    const native = kind === 'froglight' ? nativeFrogLight(command) : null;
+    const bundle = kind === 'electron' || kind === 'chromium' || kind === 'vscode' ? bundleOf(command) : null;
+    const froglights = list.filter((r) => /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
+    trees.push({ pid, kind, name: treeName(kind, command, pid, native !== false), label: treeLabel(kind, command), processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, froglights, jsBridge: null });
   }
   return trees.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
 }
@@ -174,6 +222,8 @@ function categoryNodes(base, p, key, heaps) {
     .sort(byBytes);
 }
 
+const labelOf = (p, froglight) => (froglight && p.label === 'froglight' ? froglight : p.label);
+
 function processNode(base, p, heaps, label = `${p.pid} ${p.label}`) {
   const id = `${base}/p:${p.pid}`;
   const groups = scalpel.GROUPS.filter((g) => p.groups[g.key] > 0).map((g) => ({
@@ -192,9 +242,10 @@ function processNode(base, p, heaps, label = `${p.pid} ${p.label}`) {
  * A sample (collect's) as a tree of nodes { id, label, note, kind, group, pid, bytes, children }, each node's children
  * biggest first. `pivot` 'role': the tree, its roles, their processes, each process's groups, their categories, and
  * the V8 pages' isolates and spaces. 'group': the tree, its groups, their categories, the processes holding each.
- * The ids say the path, so that a node keeps its id from one sample to the next (and against a mark).
+ * The ids say the path, so that a node keeps its id from one sample to the next (and against a mark). `froglight`:
+ * what FrogLight's processes are called (frogLightAs), their command's name otherwise.
  */
-function buildTree(sample, pivot = 'role', name = 'tree') {
+function buildTree(sample, pivot = 'role', name = 'tree', { froglight = null } = {}) {
   const { processes, heaps = [] } = sample;
   const total = processes.reduce((s, p) => s + p.footprint, 0);
   const root = { id: '', label: name, note: `${processes.length} process${processes.length === 1 ? '' : 'es'}`, kind: 'tree', bytes: total, children: [] };
@@ -221,7 +272,7 @@ function buildTree(sample, pivot = 'role', name = 'tree') {
           children: holders
             .map(({ p, bytes }) => ({
               id: `${cid}/p:${p.pid}`,
-              label: `${p.role} · ${p.pid} ${p.label}`,
+              label: `${p.role} · ${p.pid} ${labelOf(p, froglight)}`,
               kind: 'process',
               group: g.key,
               pid: p.pid,
@@ -247,7 +298,7 @@ function buildTree(sample, pivot = 'role', name = 'tree') {
         note: list.length > 1 ? `${list.length} processes` : '',
         kind: 'role',
         bytes: list.reduce((s, p) => s + p.footprint, 0),
-        children: list.map((p) => processNode(rid, p, heaps)).sort(byBytes),
+        children: list.map((p) => processNode(rid, p, heaps, `${p.pid} ${labelOf(p, froglight)}`)).sort(byBytes),
       });
     }
   }
@@ -307,6 +358,8 @@ function openedAll(open, node) {
 function initial(options = {}) {
   return {
     screens: [{ name: 'trees', sel: 0, typing: null, forCompare: false }],
+    unbound: null,
+    runs: 0,
     trees: options.trees || [],
     listed: Boolean(options.trees),
     every: options.every || 5,
@@ -331,12 +384,17 @@ const here = (s) => s.screens[s.screens.length - 1];
 const patchHere = (s, patch) => ({ ...s, screens: [...s.screens.slice(0, -1), { ...here(s), ...patch }] });
 const push = (s, screen) => ({ ...s, screens: [...s.screens, screen], message: null });
 const ask = (s, effect) => ({ ...s, effects: [...s.effects, effect] });
-const quit = (s) => ask({ ...s, quit: true }, { kind: 'quit' });
+// (An unbound run lives as long as its comparison: leaving it, or quitting, stops the run.)
+const stopUnbound = (s) => (s.unbound ? ask({ ...s, unbound: null }, { kind: 'unbound-stop', id: s.unbound.id }) : s);
+const quit = (s) => ask({ ...stopUnbound(s), quit: true }, { kind: 'quit' });
 const pop = (s) => {
   if (s.screens.length === 1) return quit(s);
   const leaving = here(s);
   let next = { ...s, screens: s.screens.slice(0, -1), message: null };
-  if (leaving.name === 'compare') next = { ...next, b: null };
+  if (leaving.name === 'compare') {
+    if (s.unbound) next = { ...stopUnbound(next), auto: false, message: `${s.unbound.app} on unbound-electron stopped, its scratch folder deleted` };
+    next = { ...next, b: null };
+  }
   if (leaving.name === 'tree') next = { ...next, auto: false };
   return next;
 };
@@ -356,7 +414,7 @@ function stamp(at) {
   return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
 }
 
-const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', sample: null, at: null, gone: false });
+const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, sample: null, at: null, gone: false });
 const treeForPid = (s, pid) => s.trees.find((t) => t.pid === pid) || { pid, kind: 'pid', name: `pid ${pid}`, label: '' };
 const choices = (s) => (here(s).forCompare && s.a ? s.trees.filter((t) => t.pid !== s.a.pid) : s.trees);
 
@@ -367,7 +425,7 @@ function sample(s, slot) {
 function resample(s) {
   if (!s.a || s.busy) return s;
   let next = sample(s, 'a');
-  if (here(s).name === 'compare' && s.b) next = sample(next, 'b');
+  if (here(s).name === 'compare' && s.b && !s.b.gone) next = sample(next, 'b');
   return next;
 }
 
@@ -396,6 +454,107 @@ function save(s) {
   const result = { ...scalpel.resultOf(samples, commands, { top: s.top }), taken: new Date(s.a.at).toISOString() };
   const file = s.json || `scalpel-${s.a.name.replace(/[^\w.-]+/g, '-')}-${stamp(s.a.at)}.json`;
   return ask(s, { kind: 'save', file, result });
+}
+
+// ---- the experimental unbound option: an Electron app started again on unbound-electron, beside itself ----
+
+const LOG_LINES = 200;
+const UNBOUND = {
+  title: 'Experimental: not the best way to optimize an application',
+  warning:
+    "The app's JavaScript backend still runs (its main process, in Node): only the interface is compiled, its windows FrogLight's instead of Chromium's. For the best performance possible, develop the backend in Froglet.",
+  limits: [
+    "unbound-electron covers part of Electron's API: an app that needs what it lacks may fail to start, or show less.",
+    'Native modules built for Electron load only if they use Node-API.',
+  ],
+};
+
+/** Whether a tree's app can be started on unbound-electron from here: an Electron app's, for now. */
+function unboundOffered(t) {
+  return Boolean(t && t.kind === 'electron' && t.bundle);
+}
+
+/** Why a tree's cannot, said when x is pressed on it. */
+function whyNotUnbound(t) {
+  switch (t.kind) {
+    case 'chromium':
+      return `${t.name} is a Chromium app: its backend is native code, with no JavaScript main process for unbound-electron to run`;
+    case 'vscode':
+      return `${t.name}: VS Code is left out, a run of it needs its own isolation (a portable folder, scratch data folders)`;
+    case 'unbound-electron':
+    case 'froglight':
+      return `${t.name} already runs on FrogLight`;
+    default:
+      return `x starts an Electron app on unbound-electron: ${t.name} is not one`;
+  }
+}
+
+const appName = (t) => String(t.name).replace(new RegExp(` ${t.pid}$`), '');
+
+/** The confirmation first: what a run is, and is not; its bundle read meanwhile (unbound-probe). */
+function offerUnbound(s, t) {
+  if (!t) return { ...s, message: 'x starts an Electron app on unbound-electron: select one' };
+  if (!unboundOffered(t)) return { ...s, message: whyNotUnbound(t) };
+  const target = { pid: t.pid, kind: t.kind, name: t.name, app: appName(t), label: t.label || '', bundle: t.bundle };
+  return ask(push(s, { name: 'unbound', target, probe: null, problem: null }), { kind: 'unbound-probe', pid: t.pid, bundle: t.bundle });
+}
+
+/** The run started: the app's tree and the run's, side by side, sampled every few seconds. */
+function startUnbound(s) {
+  const screen = here(s);
+  const t = screen.target;
+  if (screen.problem) return { ...s, message: `${t.app} cannot start: ${screen.problem}` };
+  if (!screen.probe) return { ...s, message: `still reading ${t.app}'s bundle…` };
+  if (screen.probe.problem) return { ...s, message: `${t.app} cannot start: ${screen.probe.problem}` };
+  const id = (s.runs || 0) + 1;
+  // (From the app's tree, that tree is kept, its sample and mark too; from the list, it is opened under the comparison.)
+  const keep = Boolean(s.a && s.a.pid === t.pid && s.a.sample && s.screens[1] && s.screens[1].name === 'tree');
+  let next = {
+    ...s,
+    runs: id,
+    a: keep ? s.a : slotOf(t),
+    b: null,
+    mark: keep ? s.mark : null,
+    open: keep ? s.open : [''],
+    auto: true,
+    unbound: { id, app: t.app, of: t.pid, pid: null, dir: null, phase: 'starting', log: [], exit: null, error: null, source: screen.probe },
+    screens: [s.screens[0], keep ? s.screens[1] : { name: 'tree', sel: '' }, { name: 'compare', sel: 0 }],
+    message: null,
+  };
+  next = ask(next, { kind: 'unbound', id, pid: t.pid, bundle: t.bundle });
+  return keep ? next : sample(next, 'a');
+}
+
+function unboundKey(s, key) {
+  if (BACK.has(key) || key === 'left') return pop(s);
+  if (key === 'enter' || key === 'x') return startUnbound(s);
+  return s;
+}
+
+/** What the run's events change: its pid (then its tree sampled), its output, its end. Another run's are ignored. */
+function onUnbound(s, e) {
+  const u = s.unbound;
+  if (e.type === 'unbound-probe') {
+    const screen = here(s);
+    return screen.name === 'unbound' && screen.target.pid === e.pid ? patchHere(s, { probe: e.probe || null, problem: e.problem || null }) : s;
+  }
+  if (!u || u.id !== e.id) return s;
+  switch (e.type) {
+    case 'unbound-started': {
+      const b = slotOf({ pid: e.pid, kind: 'unbound-electron', name: `${u.app} · unbound-electron ${e.pid}`, label: 'experimental' });
+      return sample({ ...s, unbound: { ...u, pid: e.pid, dir: e.dir || null, phase: 'running' }, b }, 'b');
+    }
+    case 'unbound-log':
+      return { ...s, unbound: { ...u, log: [...u.log, ...(e.lines || []).map(String)].slice(-LOG_LINES) } };
+    case 'unbound-exit': {
+      const how = e.signal ? `ended (${e.signal})` : `ended, code ${e.code}`;
+      return { ...s, unbound: { ...u, phase: 'ended', exit: { code: e.code ?? null, signal: e.signal || null } }, b: s.b ? { ...s.b, gone: true } : s.b, message: `${u.app} on unbound-electron ${how}: its log is below` };
+    }
+    case 'unbound-failed':
+      return { ...s, unbound: { ...u, phase: 'failed', error: e.message }, message: `${u.app} on unbound-electron: ${e.message}` };
+    default:
+      return s;
+  }
 }
 
 /** The keys every screen of a tree understands: sample, auto, its interval, mark, unmark, save. */
@@ -462,6 +621,8 @@ function treesKey(s, key) {
       return patchHere(s, { typing: '', sel: items.length });
     case 'r':
       return { ...ask(s, { kind: 'list' }), message: null };
+    case 'x':
+      return screen.forCompare ? s : offerUnbound(s, items[screen.sel]);
     case 'left':
     case 'q':
     case 'escape':
@@ -474,7 +635,7 @@ function treesKey(s, key) {
 
 function treeOf(s, slot = 'a') {
   const x = s[slot];
-  return x && x.sample ? buildTree(x.sample, s.pivot, x.name) : null;
+  return x && x.sample ? buildTree(x.sample, s.pivot, x.name, { froglight: frogLightAs(x) }) : null;
 }
 
 function treeKey(s, key) {
@@ -527,6 +688,8 @@ function treeKey(s, key) {
     }
     case 'c':
       return ask(push(s, { name: 'trees', sel: 0, typing: null, forCompare: true }), { kind: 'list' });
+    case 'x':
+      return s.a.gone ? { ...s, message: `${s.a.name} is gone: nothing to start again` } : offerUnbound(s, s.a);
     default: {
       if (/^[1-9]$/.test(key)) {
         const node = root.children[Number(key) - 1];
@@ -571,6 +734,8 @@ function onKey(s, key) {
     case 'compare':
       if (BACK.has(key) || key === 'left') return pop(s);
       return actionKey(s, key) || s;
+    case 'unbound':
+      return unboundKey(s, key);
     default:
       return s;
   }
@@ -582,6 +747,8 @@ function onSample(s, e) {
   if (!x || x.pid !== e.pid) return next;
   if (e.sample.processes.length === 0) {
     const message = `pid ${e.pid}: nothing to read (gone, or footprint may not read it)`;
+    // (An unbound run's tree that has gone stays in its comparison, its log beside it; the app's own goes on.)
+    if (e.slot === 'b' && s.unbound) return { ...next, b: { ...x, gone: true }, message: x.sample ? `${x.name} is gone: its last sample (${clock(x.at)}) is shown` : `${x.name} went before it was sampled: its log is below` };
     if (x.sample) return { ...next, [e.slot]: { ...x, gone: true }, auto: false, message: `${x.name} is gone: its last sample (${clock(x.at)}) is shown` };
     if (e.slot === 'a') return ask({ ...next, a: null, mark: null, auto: false, screens: [{ ...next.screens[0], typing: null }], message }, { kind: 'list' });
     return { ...next, b: null, screens: next.screens.filter((sc) => sc.name !== 'compare'), message };
@@ -630,6 +797,19 @@ function onEvent(s, e) {
       while (next.screens.length > Math.max(1, e.depth + 1)) next = pop(next);
       return next;
     }
+    case 'unbound': {
+      // (A list's row button, by index, or a test's, by pid: that tree's app offered.)
+      const screen = here(s);
+      const index = e.pid ? choices(s).findIndex((t) => t.pid === e.pid) : e.index;
+      const t = choices(s)[index];
+      return screen.name === 'trees' && !screen.forCompare && t ? offerUnbound(patchHere(s, { sel: index }), t) : s;
+    }
+    case 'unbound-probe':
+    case 'unbound-started':
+    case 'unbound-log':
+    case 'unbound-exit':
+    case 'unbound-failed':
+      return onUnbound(s, e);
     case 'key':
       return onKey(s, e.key);
     default:
@@ -659,7 +839,8 @@ function crumbs(s) {
       const p = s.a && s.a.sample && s.a.sample.processes.find((x) => x.pid === screen.pid);
       out.push(p ? `${p.role} ${p.pid}` : `pid ${screen.pid}`);
     } else if (screen.name === 'heaps') out.push('V8 heaps');
-    else if (screen.name === 'compare') out.push(`with ${s.b ? s.b.name : '…'}`);
+    else if (screen.name === 'compare') out.push(`with ${s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…'}`);
+    else if (screen.name === 'unbound') out.push(`${screen.target.app} on unbound-electron`);
   }
   return out;
 }
@@ -670,14 +851,39 @@ function keysOf(s) {
   switch (screen.name) {
     case 'trees':
       if (screen.typing !== null && screen.typing !== undefined) return [['0-9', 'pid'], ['⏎', 'open'], ['esc', 'cancel']];
-      return [['↑↓', 'move'], ['⏎', 'open'], ['1-9', 'open #'], ['p', 'type a pid'], ['r', 'list again'], ['q', screen.forCompare ? 'back' : 'quit']];
+      return [
+        ['↑↓', 'move'],
+        ['⏎', 'open'],
+        ['1-9', 'open #'],
+        ['p', 'type a pid'],
+        ['r', 'list again'],
+        ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', 'unbound (experimental)']] : []),
+        ['q', screen.forCompare ? 'back' : 'quit'],
+      ];
     case 'tree':
-      return [['↑↓', 'move'], ['⏎ →', 'open'], ['←', 'close'], ['e', 'open all'], ['1-9', 'open #'], ['g', s.pivot === 'role' ? 'by group' : 'by role'], ['i', 'process'], ['h', 'V8 heaps'], ['t', s.tables ? 'hide tables' : 'tables'], ['c', 'compare'], ...sampling, ['q', 'back']];
+      return [
+        ['↑↓', 'move'],
+        ['⏎ →', 'open'],
+        ['←', 'close'],
+        ['e', 'open all'],
+        ['1-9', 'open #'],
+        ['g', s.pivot === 'role' ? 'by group' : 'by role'],
+        ['i', 'process'],
+        ['h', 'V8 heaps'],
+        ['t', s.tables ? 'hide tables' : 'tables'],
+        ['c', 'compare'],
+        ...(unboundOffered(s.a) && !s.a.gone ? [['x', 'unbound (experimental)']] : []),
+        ...sampling,
+        ['q', 'back'],
+      ];
     case 'process':
     case 'heaps':
       return [['↑↓', 'scroll'], ...sampling, ['q', 'back']];
     case 'compare':
+      if (s.unbound) return [['r', 'sample both'], ['a', s.auto ? 'auto off' : 'auto'], ['s', 'save'], ['q', 'stop the run, back']];
       return [['r', 'sample both'], ['s', 'save'], ['q', 'back']];
+    case 'unbound':
+      return [['⏎', 'start'], ['q', 'cancel']];
     default:
       return [];
   }
@@ -689,7 +895,22 @@ function treesView(s) {
     listed: s.listed,
     forCompare: screen.forCompare ? (s.a ? s.a.name : '') : null,
     typing: screen.typing ?? null,
-    items: choices(s).map((t, index) => ({ index, n: index + 1, kind: t.kind, kindLabel: KIND_LABELS[t.kind] || t.kind, pid: t.pid, name: t.name, label: t.label, processes: t.processes, rss: MB(t.rss), selected: screen.sel === index })),
+    items: choices(s).map((t, index) => ({
+      index,
+      n: index + 1,
+      kind: t.kind,
+      kindLabel: kindLabel(t),
+      tags: tagsOf(t),
+      native: t.kind === 'froglight' && t.native !== false,
+      jsBridge: t.jsBridge ?? null,
+      unbound: unboundOffered(t) && !screen.forCompare,
+      pid: t.pid,
+      name: t.name,
+      label: t.label,
+      processes: t.processes,
+      rss: MB(t.rss),
+      selected: screen.sel === index,
+    })),
     promptSelected: screen.sel === choices(s).length,
   };
 }
@@ -713,7 +934,7 @@ function treeView(s) {
   const screen = here(s);
   const a = s.a;
   if (!a || !a.sample) return { name: a ? a.name : '', loading: true };
-  const root = buildTree(a.sample, s.pivot, a.name);
+  const root = buildTree(a.sample, s.pivot, a.name, { froglight: frogLightAs(a) });
   const rows = flatten(root, s.open);
   const mark = s.mark ? bytesById(buildTree(s.mark.sample, s.pivot, a.name)) : null;
   const sel = Math.max(0, rows.findIndex((r) => r.node.id === screen.sel));
@@ -722,6 +943,8 @@ function treeView(s) {
     name: a.name,
     pid: a.pid,
     kind: a.kind,
+    kindLabel: kindLabel(a),
+    tags: tagsOf(a),
     label: a.label,
     gone: a.gone,
     pivot: s.pivot,
@@ -792,7 +1015,7 @@ function processView(s) {
   return {
     pid: p.pid,
     role: p.role,
-    label: p.label,
+    label: labelOf(p, frogLightAs(s.a)),
     footprint: MB(p.footprint),
     groups: scalpel.GROUPS.filter((g) => p.groups[g.key] > 0)
       .map((g) => ({ key: g.key, label: g.label, mb: MB(p.groups[g.key]), share: p.footprint ? p.groups[g.key] / p.footprint : 0 }))
@@ -823,9 +1046,27 @@ function heapsView(s) {
   return { isolates: heapIsolates(a.sample.heaps, roleOfPid), hint: a.sample.heaps.length ? null : HEAPS_HINT, lines: text ? text.split('\n') : [], sel: here(s).sel };
 }
 
+/** An unbound run as the comparison shows it: its state, the end of its output, the warning. */
+function unboundStatus(s) {
+  const u = s.unbound;
+  if (!u) return null;
+  const state = { starting: 'starting…', running: `running, pid ${u.pid}`, ended: u.exit && u.exit.signal ? `ended (${u.exit.signal})` : `ended, code ${u.exit ? u.exit.code : '?'}`, failed: 'did not start' }[u.phase];
+  return { app: u.app, phase: u.phase, state, pid: u.pid, dir: u.dir, error: u.error, log: u.log.slice(-12), lines: u.log.length, warning: UNBOUND.warning };
+}
+
+/** What the comparison waits for, said. */
+function waitingFor(s) {
+  const { a, b, unbound: u } = s;
+  if (!a || !a.sample) return `sampling ${a ? a.name : '…'}…`;
+  if (u && (u.phase === 'failed' || ((u.phase === 'ended' || (b && b.gone)) && !(b && b.sample)))) return `${u.app} on unbound-electron ${u.phase === 'failed' ? 'did not start' : 'ended before it was sampled'}: its log says why`;
+  if (u && !b) return `unpacking ${u.app} and starting it on unbound-electron…`;
+  return `sampling ${b ? b.name : '…'}…`;
+}
+
 function compareView(s) {
   const { a, b } = s;
-  if (!a || !b || !a.sample || !b.sample) return { names: [a ? a.name : '', b ? b.name : ''], loading: true };
+  const unbound = unboundStatus(s);
+  if (!a || !b || !a.sample || !b.sample) return { names: [a ? a.name : '', b ? b.name : unbound ? `${unbound.app} · unbound-electron` : ''], loading: true, waiting: waitingFor(s), unbound };
   const ra = scalpel.summarize([a.sample], s.top);
   const rb = scalpel.summarize([b.sample], s.top);
   const row = (label, x, y, key = null) => ({ key, label, a: x, b: y, delta: y - x, pct: x >= 0.5 ? ((y - x) / x) * 100 : null });
@@ -839,7 +1080,33 @@ function compareView(s) {
     rows,
     roles,
     total: row('total', ra.footprint, rb.footprint),
+    unbound,
     lines: [...scalpel.renderCase(a.name, ra).split('\n'), '', ...scalpel.renderCase(b.name, rb).split('\n'), '', ...scalpel.renderSideBySide({ [a.name]: ra, [b.name]: rb }).split('\n')],
+  };
+}
+
+/** The confirmation of an unbound run: the warning, what it does, its limits, whether it can start. */
+function unboundView(s) {
+  const { target: t, probe, problem } = here(s);
+  let code = `Its code is read from ${shortPath(t.bundle)}…`;
+  if (probe && probe.kind === 'asar') code = `Its code, Contents/Resources/app.asar (${probe.files} files, ${MB(probe.bytes).toFixed(1)} MB), is unpacked to a scratch folder and started on unbound-electron, as a packaged app.`;
+  else if (probe) code = 'Its code, the folder Contents/Resources/app, is started on unbound-electron from there, as a packaged app.';
+  return {
+    app: t.app,
+    pid: t.pid,
+    bundle: t.bundle,
+    title: UNBOUND.title,
+    warning: UNBOUND.warning,
+    steps: [
+      code,
+      `It gets a scratch home folder: it starts signed out, with a profile of its own; ${t.app}'s own data is neither read nor changed.`,
+      `${t.app} keeps running as it is; both trees are sampled side by side, every ${s.every} s. The comparison is rough: one is in use, the other on its first screen.`,
+      'Leaving the comparison stops the run and deletes its scratch folder.',
+    ],
+    limits: UNBOUND.limits,
+    reading: !probe && !problem,
+    ready: Boolean(probe && !probe.problem),
+    problem: problem || (probe && probe.problem) || null,
   };
 }
 
@@ -865,6 +1132,7 @@ function view(s) {
   else if (screen.name === 'process') v.process = processView(s);
   else if (screen.name === 'heaps') v.heaps = heapsView(s);
   else if (screen.name === 'compare') v.compare = compareView(s);
+  else if (screen.name === 'unbound') v.unbound = unboundView(s);
   return v;
 }
 
@@ -872,6 +1140,7 @@ function view(s) {
 
 const LABEL = 46;
 const BAR = 20;
+const KIND = 28;
 const EIGHTHS = ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 
 /** A bar `width` characters long at its fullest, in eighths of a character. */
@@ -915,11 +1184,14 @@ function treesBody(t) {
   const body = [];
   let selected = -1;
   if (t.forCompare !== null) body.push(`compare ${t.forCompare} with:`, '');
-  body.push(`     ${'kind'.padEnd(17)} ${'pid'.padStart(6)} ${'procs'.padStart(5)} ${'RSS MB'.padStart(8)}   what`);
+  body.push(`     ${'kind'.padEnd(KIND)} ${'pid'.padStart(6)} ${'procs'.padStart(5)} ${'RSS MB'.padStart(8)}   what`);
   for (const item of t.items) {
     if (item.selected) selected = body.length;
-    const what = [item.name.replace(new RegExp(` ${item.pid}$`), ''), item.label].filter(Boolean).join(' · ');
-    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(17)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}   ${what}`));
+    const tags = item.tags.length ? `[${item.tags.join(', ')}]` : '';
+    // (An app's name says what it is; unbound-electron's or FrogLight's would only say the kind again.)
+    const name = item.name.replace(new RegExp(` ${item.pid}$`), '');
+    const what = [tags, [item.kind === 'electron' || item.kind === 'chromium' ? name : '', item.label].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
+    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}   ${what}${item.unbound ? '   (x: unbound)' : ''}`));
   }
   if (!t.items.length) body.push(t.listed ? '   nothing running worth dissecting (unbound-electron, VS Code, FrogLight, Electron, Chromium): type a pid' : '   listing…');
   if (t.promptSelected) selected = body.length;
@@ -948,6 +1220,40 @@ function treeBody(t, cols) {
   }
   if (t.gone) body.push('', '  this tree is gone: its last sample is shown');
   return { body, selected };
+}
+
+/** A text cut into lines of `width` at most, at spaces. */
+function wrapText(text, width) {
+  const out = [];
+  let line = '';
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    if (line && line.length + 1 + word.length > width) {
+      out.push(line);
+      line = word;
+    } else line = line ? `${line} ${word}` : word;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+function unboundBody(u, cols) {
+  const width = Math.max(40, Math.min(100, (cols || 100) - 8));
+  const items = (list) => list.flatMap((text) => wrapText(text, width - 2).map((l, i) => `   ${i ? '  ' : '- '}${l}`));
+  const body = [`  ${u.app} (pid ${u.pid}) on unbound-electron`, '', `  ! ${u.title}`, ...wrapText(u.warning, width).map((l) => `    ${l}`), '', '  What it does:', ...items(u.steps), '', '  Its limits:', ...items(u.limits), ''];
+  if (u.problem) body.push(`  It cannot start: ${u.problem}`);
+  else body.push(u.reading ? '  reading the bundle…' : '  ⏎ starts it, q cancels.');
+  return { body, selected: -1 };
+}
+
+/** An unbound run's lines above its comparison: its state, the reminder, the end of its output. */
+function runLines(u, cols) {
+  const width = (cols || 120) - 6;
+  return [
+    `  ${u.app} on unbound-electron, experimental: ${u.state}${u.error ? `: ${u.error}` : ''}`,
+    ...wrapText(u.warning, width).map((l) => `    ${l}`),
+    ...(u.log.length ? ['  its output, the last lines:', ...u.log.slice(-6).map((l) => `  │ ${l}`)] : []),
+    '',
+  ];
 }
 
 function processBody(p) {
@@ -997,7 +1303,8 @@ function renderText(v, { height = 0, cols = 0 } = {}) {
   else if (v.tree) part = treeBody(v.tree, cols);
   else if (v.process) part = processBody(v.process);
   else if (v.heaps) part = heapsBody(v.heaps);
-  else if (v.compare) part = { body: v.compare.loading ? [`  sampling ${v.compare.names[1]}…`] : v.compare.lines, selected: -1 };
+  else if (v.compare) part = { body: [...(v.compare.unbound ? runLines(v.compare.unbound, cols) : []), ...(v.compare.loading ? [`  ${v.compare.waiting}`] : v.compare.lines)], selected: -1 };
+  else if (v.unbound) part = unboundBody(v.unbound, cols);
   const foot = ['', ...wrapKeys(v.keys, (cols || 120) - 4)];
   let body = part.body;
   if (height > 0 && head.length + body.length + foot.length > height) {
@@ -1016,8 +1323,12 @@ const runAsync = (file, args) =>
     execFile(file, args, { encoding: 'utf8', maxBuffer: 1 << 26 }, (error, stdout) => resolve(typeof stdout === 'string' ? stdout : ''));
   });
 
+/** The trees running now (findTrees), each told whether its FrogLight windows map the JS bridge (one lsof for all). */
 async function listTrees(self = 0) {
-  return findTrees(await runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']), self);
+  const trees = findTrees(await runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']), self);
+  const pids = trees.flatMap((t) => t.froglights);
+  if (!pids.length) return trees;
+  return withBridges(trees, bridgeMapped(await runAsync('/usr/sbin/lsof', ['-a', '-p', pids.join(','), '-d', 'txt', '-Fpn'])));
 }
 
 /**
@@ -1039,6 +1350,21 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
       Promise.resolve(write ? write(file, text) : fs.promises.writeFile(file, text)).then((written) => written !== false && dispatch({ type: 'saved', file: typeof written === 'string' ? written : file }), failed('save'));
       break;
     }
+    case 'unbound-probe':
+      setImmediate(() => {
+        try {
+          dispatch({ type: 'unbound-probe', pid: effect.pid, probe: require('./scalpel-unbound.cjs').probe(effect.bundle) });
+        } catch (error) {
+          dispatch({ type: 'unbound-probe', pid: effect.pid, probe: null, problem: error.message });
+        }
+      });
+      break;
+    case 'unbound':
+      require('./scalpel-unbound.cjs').start(effect, dispatch);
+      break;
+    case 'unbound-stop':
+      require('./scalpel-unbound.cjs').stop(effect.id);
+      break;
     default:
       break;
   }
@@ -1146,6 +1472,8 @@ function openWindow(options = {}, argv = []) {
   const launcher = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
   const args = argv.filter((a) => a !== '--window');
   const env = { UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', ...process.env };
+  // (An unbound run started from the window turns the check on again: tools/scalpel-unbound.cjs.)
+  if (!('UNBOUND_ELECTRON_BRIDGE_CHECK' in process.env)) env.SCALPEL_BRIDGE_CHECK_DEFAULTED = '1';
   const child = spawn(process.execPath, [launcher, path.join(__dirname, 'scalpel-window'), ...args], { stdio: 'inherit', env });
   return new Promise((resolve) => child.on('exit', (code) => resolve((process.exitCode = code || 0))));
 }
@@ -1158,8 +1486,12 @@ function windowMissing() {
 
 module.exports = {
   EVERY,
+  UNBOUND,
   findTrees,
   bundleOf,
+  bridgeMapped,
+  withBridges,
+  frogLightAs,
   buildTree,
   flatten,
   bytesById,

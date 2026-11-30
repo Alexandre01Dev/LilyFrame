@@ -6,8 +6,10 @@
 //
 // SCALPEL_WINDOW_TEST=<json>: a test's run. The JSON is a list of steps, each inputs to send once the page has drawn
 // the last view ({ "inputs": ["down", "enter"] }); the page reports what it drew after each step, the main process
-// prints one `SCALPEL-WINDOW {json}` line of those reports and quits. { "hold": true } stops there and keeps the
-// window, for FrogLight's scripted keys and shots (UNBOUND_ELECTRON_FROGLIGHT_ARGS).
+// prints one `SCALPEL-WINDOW {json}` line of those reports and quits as q would (an unbound run stopped with it).
+// { "wait": 4000 } reports the view as it is that long after; { "until": "running" } once an unbound run's tree has
+// been sampled with its window in it, 2 processes at least (30 s at most, or once the run has ended). { "hold": true } stops there and keeps the window, for FrogLight's scripted keys and
+// shots (UNBOUND_ELECTRON_FROGLIGHT_ARGS).
 const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
@@ -25,6 +27,9 @@ try {
 let state = ui.initial({ every: options.every, json: options.json, top: options.top, now: Date.now() });
 let win = null;
 let shown = '';
+// (Each view sent is numbered: a test's step takes the report of a view sent after it, not of one drawn before.)
+let seq = 0;
+let expectFrom = 0;
 
 function send() {
   if (!win || win.isDestroyed()) return;
@@ -32,7 +37,7 @@ function send() {
   const text = JSON.stringify(v);
   if (text === shown) return;
   shown = text;
-  win.webContents.send('view', v);
+  win.webContents.send('view', { ...v, seq: ++seq });
 }
 
 /** A file saved where the person says (the system's dialog, the model's name proposed); a test's where it is told. */
@@ -74,12 +79,13 @@ ipcMain.on('ready', () => {
 const reports = [];
 let held = false;
 ipcMain.on('report', (_event, what) => {
-  if (!TEST || held) return;
+  if (!TEST || held || !(what.seq >= expectFrom)) return;
+  expectFrom = Infinity;
   reports.push(what);
   const step = TEST[reports.length - 1];
   if (!step) {
     process.stdout.write(`SCALPEL-WINDOW ${JSON.stringify(reports)}\n`);
-    app.quit();
+    if (apply('ctrl-c')) app.quit();
     return;
   }
   if (step.hold) {
@@ -87,8 +93,21 @@ ipcMain.on('report', (_event, what) => {
     return;
   }
   for (const input of step.inputs || []) if (!apply(input)) return;
-  shown = '';
-  send();
+  const again = () => {
+    expectFrom = seq + 1;
+    shown = '';
+    send();
+  };
+  if (step.wait) setTimeout(again, step.wait);
+  else if (step.until === 'running') {
+    const since = Date.now();
+    const poll = setInterval(() => {
+      if ((state.b && state.b.sample && state.b.sample.processes.length >= 2 && !state.busy) || Date.now() - since > 30000 || (state.unbound && /ended|failed/.test(state.unbound.phase))) {
+        clearInterval(poll);
+        again();
+      }
+    }, 200);
+  } else again();
 });
 
 app.whenReady().then(() => {
