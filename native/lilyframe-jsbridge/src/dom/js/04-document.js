@@ -317,8 +317,8 @@
     get domain() { try { return new URL(documentURL(this[ID])).hostname; } catch { return ''; } }
     set domain(v) { void v; }
     get referrer() { return ''; }
-    get cookie() { return this[ID] === N.main() ? cookieString() : ''; }
-    set cookie(v) { if (this[ID] === N.main()) setCookie(String(v)); }
+    get cookie() { return this[ID] === N.main() ? documentCookie() : ''; }
+    set cookie(v) { if (this[ID] === N.main()) setDocumentCookie(String(v)); }
     get lastModified() {
       const d = new Date();
       const p = (n) => String(n).padStart(2, '0');

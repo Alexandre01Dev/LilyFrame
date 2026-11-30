@@ -57,6 +57,9 @@ struct HostState {
     /// What the host answers `css.supports` (lilyframe-host's `css_supports`, the compiler's); None: nothing, as a host
     /// without it.
     supports_answer: Option<&'static str>,
+    /// A page from the web's session's cookies, as lilyframe-host answers `cookie.get` for one (an Electron app's main
+    /// process keeps them); `cookie.set` adds the cookie's pair. None: the host answers neither, as for any other page.
+    web_cookies: Option<String>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -117,6 +120,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
         "frame.post" | "frame.up" => Some("1".to_string()),
         "css.supports" => state.supports_answer.map(str::to_owned),
+        "cookie.get" => state.web_cookies.clone(),
+        "cookie.set" => state.web_cookies.as_mut().map(|jar| {
+            let pair = arg.split_once('\n').map_or("", |(_, line)| line).split(';').next().unwrap_or("").trim();
+            jar.push_str(&format!("; {pair}"));
+            "1".to_string()
+        }),
+        // A page from the web's request, which its network answers (redirected, as an Electron app's main process says).
+        "fetch" if arg.contains("\"https://net.test/") => Some(r#"{"status":200,"statusText":"OK","headers":{"content-type":"text/plain"},"body":"ok","url":"https://net.test/final","redirected":true,"type":"basic"}"#.to_string()),
         "desktop.available" => state.desktop.map(str::to_owned),
         "dialog.open" | "dialog.save" | "shell.reveal" => Some("1".to_string()),
         "menu.set" if arg.contains("refused-by-the-host") => Some("{\"e\":\"the menu has no item\"}".to_string()),
@@ -210,7 +221,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             "marked.js" => Some(format!("\0lfjsbc:{:016x}", unsafe { lfjs_source_hash(MARKED.as_ptr().cast(), MARKED.len()) })),
             "unmarked.js" => Some(format!("\0lfjsbc:{:016x}", 0x1234u64)),
             "/lib/counter.js" | "/C:/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
-            "/lib/app.js" | "/C:/site/lib/app.js" => Some(APP_MODULE.to_string()),
+            "/lib/app.js" | "/C:/site/lib/app.js" | "lib/app.js" => Some(APP_MODULE.to_string()),
+            "/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
             _ => None,
         },
         _ => None,
@@ -2053,6 +2065,62 @@ fn a_page_cannot_load_itself_again_with_another_origin_cookies_frame_scripts_or_
     let records = w.call("__lily_mutations", "");
     assert!(records.contains("changed"), "the host still reads the page's changes: {records}");
     assert_eq!(w.eval("document.getElementById('label').textContent"), "changed", "the document is the one the host loaded");
+}
+
+/// A module script whose src is a relative path into a folder (`lib/app.js`) reads its own imports (`./counter.js`)
+/// against its address (`/site/lib/`), not the document's (`/site/`): as a browser, whose module's base is its URL.
+#[test]
+fn a_module_in_a_folder_imports_from_its_folder() {
+    let mut w = World::new();
+    const PAGE_WITH_A_MODULE: &str = r##"{"href":"file:///site/m.html","document":{"i":0,"t":"#document","c":[
+     {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+      {"i":3,"t":"script","a":{"type":"module","src":"lib/app.js"}}
+     ]}]}]}}"##;
+    w.call("__lily_load", PAGE_WITH_A_MODULE);
+    w.call("__lily_run", "");
+    for t in 0..3 {
+        w.call("__lily_pump", &format!("{}", 100 + t * 20));
+    }
+    assert_eq!(w.eval("String(globalThis.counterRuns)"), "1", "{:?} {:?}", w.host.console, w.host.asked.iter().filter(|(op, _)| op == "script.load").collect::<Vec<_>>());
+    assert!(w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg == "/site/lib/counter.js"), "{:?}", w.host.asked);
+}
+
+/// A page from the web in an Electron app's window (its load says `network`, as lilyframe-host's does for one): its
+/// document.cookie is its session's (the host's `cookie.get` and `cookie.set`: the cookies its servers set too), its
+/// fetch tells the host its credentials and mode and reads the address it was redirected to, and its navigation to
+/// another page of the web is the host's to make (the main process's will-navigate) on no gesture. Another page keeps
+/// its own cookies, and leaves for the web on a gesture only.
+#[test]
+fn a_page_from_the_web_has_its_sessions_cookies_and_network() {
+    let mut w = World::new();
+    w.host.web_cookies = Some("server=1".into());
+    let page = PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("document.cookie"), "server=1");
+    w.eval("document.cookie = 'mine=2; Path=/'");
+    assert_eq!(w.eval("document.cookie"), "server=1; mine=2");
+    assert!(w.host.asked.iter().any(|(op, arg)| op == "cookie.set" && arg == "https://net.test/app/page\nmine=2; Path=/"), "{:?}", w.host.asked);
+    w.eval("globalThis.got = ''; fetch('/api', { credentials: 'include' }).then((r) => r.text().then((t) => { got = [r.url, r.redirected, r.type, t].join(' '); }))");
+    for t in 0..4 {
+        w.call("__lily_pump", &format!("{}", 100 + t * 20));
+    }
+    assert_eq!(w.eval("got"), "https://net.test/final true basic ok");
+    let fetched = w.host.asked.iter().rev().find(|(op, _)| op == "fetch").map(|(_, a)| a.clone()).unwrap();
+    assert!(fetched.contains(r#""url":"https://net.test/api""#) && fetched.contains(r#""credentials":"include""#) && fetched.contains(r#""mode":"cors""#), "{fetched}");
+    w.eval("location.href = '/next'");
+    assert_eq!(w.host.navigated.last().map(String::as_str), Some(r#"{"url":"https://net.test/next","replace":false}"#), "no gesture needed: {:?}", w.host.console);
+
+    // Another page: its own cookies, and no navigation to the web without a gesture.
+    let mut w = World::new();
+    w.host.web_cookies = Some("server=1".into());
+    let page = PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page""#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    w.eval("document.cookie = 'own=3'");
+    assert_eq!(w.eval("document.cookie"), "own=3");
+    w.eval("location.href = '/next'");
+    assert!(w.host.navigated.is_empty(), "{:?}", w.host.navigated);
 }
 
 /// The host's entry points (`__lily_load`, `__lily_event`, `__lily_pump`...), the world's internal state, its origin and

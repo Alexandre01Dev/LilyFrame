@@ -963,6 +963,12 @@
       name = module ? currentURL().split('#')[0] + '#inline-module-' + ++inlineModules : currentURL() + ' (inline script)';
       code = N.string(id, 4);
     }
+    // A module's imports are read against its own address, not the document's: one whose src is a relative path into
+    // another folder (`js/main.mjs`, importing `./dep.mjs`) is named by its address, as the modules it imports are.
+    if (module && src !== null && /\//.test(src) && !/^\s*(\/|[a-zA-Z][a-zA-Z0-9+.-]*:)/.test(src)) {
+      const address = scriptAddress(src);
+      if (address !== null) name = moduleName(address);
+    }
     try {
       const evaluation = evalScript(code, name, module);
       // A module evaluates to a promise: its rejection is the module script's error.
@@ -1659,6 +1665,8 @@
       invalidateLayoutCache();
       // The host's on the first load only: a later __lily_load, which a page can make itself, keeps it.
       if (!hostLoaded) {
+        // (A page from the web whose network is an Electron app's main process: its cookies and navigations are its.)
+        networkPage = !!m.network;
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
         if (Array.isArray(m.standardSchemes)) {

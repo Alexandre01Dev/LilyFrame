@@ -56,6 +56,10 @@ pub struct Init {
     pub standard_schemes: Vec<String>,
     /// The schemes registered as privileged and `secure`, lower-case: a page of one is a secure context.
     pub secure_schemes: Vec<String>,
+    /// The page is from the web (`loadURL('https://…')`): the main process is its network, as Chromium's network service
+    /// is a renderer's. Its other files, its fetches and its cookies are asked of it (`answers`, `cookie`), so that they go
+    /// through the window's session: its webRequest listeners, its interception, its cookies.
+    pub network: bool,
 }
 
 #[derive(Default)]
@@ -169,7 +173,8 @@ pub fn connect_streams(
                     json.get(key).map_or(&[][..], |a| a.array()).iter().filter_map(|s| s.str()).map(str::to_ascii_lowercase).collect()
                 };
                 let (standard_schemes, secure_schemes) = (schemes("standardSchemes"), schemes("secureSchemes"));
-                break Init { text, preload, url, standard_schemes, secure_schemes };
+                let network = json.get("network").and_then(|n| n.boolean()).unwrap_or(false);
+                break Init { text, preload, url, standard_schemes, secure_schemes, network };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -216,7 +221,77 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
     if scheme.is_some_and(|s| own_scheme(href) && init.secure_schemes.contains(&s)) {
         out.push_str(",\"secureContext\":true");
     }
+    // (A page from the web: its navigations and its document.cookie are the main process's, as its network.)
+    if init.network && web_address(href) {
+        out.push_str(",\"network\":true");
+    }
     out
+}
+
+/// Whether `url` is an address of the web (http or https), which the main process answers for a page from the web.
+fn web_address(url: &str) -> bool {
+    url.trim().split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+}
+
+/// Whether the window's page is from the web and the main process its network (`Init::network`).
+pub fn network_page() -> bool {
+    LINK.get().is_some_and(|l| l.init.network)
+}
+
+/// Whether the main process answers `url` for this window: an address of the app's own scheme, and, for a page from
+/// the web, an address of the web.
+pub fn answers(url: &str) -> bool {
+    LINK.get().is_some_and(|l| own_scheme(url) || (l.init.network && web_address(url)))
+}
+
+/// The address of the web a page from the web names by `name` (a path from its origin's root, `/a/b.js`; a
+/// scheme-relative address, `//cdn.example.com/x.js`; an address of the web itself), which the main process answers;
+/// None for anything else, and outside a page from the web.
+pub fn network_address(name: &str) -> Option<String> {
+    let link = LINK.get()?;
+    if !link.init.network {
+        return None;
+    }
+    let name = name.trim();
+    if web_address(name) {
+        return Some(name.to_owned());
+    }
+    let page = link.init.url.as_deref()?;
+    network_address_from(page, name)
+}
+
+fn network_address_from(page: &str, name: &str) -> Option<String> {
+    let (scheme, rest) = page.split_once("://")?;
+    if let Some(after) = name.strip_prefix("//") {
+        return (!after.is_empty()).then(|| format!("{scheme}:{name}"));
+    }
+    if !name.starts_with('/') {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    Some(format!("{scheme}://{authority}{name}"))
+}
+
+/// A page from the web's `document.cookie` (`set` None) or a cookie its script sets (`set` Some): its session's cookies
+/// for the page's address, as the main process keeps them with the ones its servers set (HttpOnly ones neither read
+/// nor replaced). None outside a page from the web, and when the main process does not answer.
+pub fn cookie(url: &str, set: Option<&str>) -> Option<String> {
+    if !network_page() {
+        return None;
+    }
+    match set {
+        None => {
+            let answer = request(&format!("{{\"t\":\"cookie-get\",\"url\":{}}}", crate::json::quote(url)))?;
+            crate::json::parse(&answer).and_then(|j| j.str().map(str::to_owned))
+        }
+        Some(line) => request(&format!("{{\"t\":\"cookie-set\",\"url\":{},\"cookie\":{}}}", crate::json::quote(url), crate::json::quote(line))),
+    }
+}
+
+/// A page from the web asked to go elsewhere (`{url, replace}` or `{url, reload}`, the bridge's): the main process's to
+/// do, as Electron's will-navigate and loadURL, the window started again on the new page. Whether it was asked.
+pub fn navigate(request_json: &str) -> bool {
+    network_page() && request(&format!("{{\"t\":\"navigate\",\"request\":{request_json}}}")).is_some()
 }
 
 /// Whether `url` is of a scheme of the app's own (`vscode-file:`), which its main process's protocol handlers answer.
@@ -234,7 +309,7 @@ pub fn own_scheme(url: &str) -> bool {
 /// file may be anywhere it allows. Each address asked once (a module graph names thousands); None for a web scheme, a
 /// file the handler does not give, and when the main process does not answer.
 pub fn scheme_file(url: &str) -> Option<String> {
-    if !active() || !own_scheme(url) {
+    if !answers(url) {
         return None;
     }
     // (Its query and fragment are the handler's to read; the cache keeps the address as asked.)
@@ -488,6 +563,31 @@ mod tests {
         assert_eq!(page_schemes_of(&init, "app-other://x/"), r#","standardSchemes":["app-std"]"#);
         assert_eq!(page_schemes_of(&init, "http://app-std/"), r#","standardSchemes":["app-std"]"#);
         assert_eq!(page_schemes_of(&Init::default(), "app-std://app/"), "");
+    }
+
+    /// A page from the web is told so (its navigations and document.cookie are the main process's), for an address of
+    /// the web only; a page of the app's scheme or of a file is not.
+    #[test]
+    fn a_page_from_the_web_is_told_its_network_is_the_main_processs() {
+        let init = Init { network: true, ..Init::default() };
+        assert_eq!(page_schemes_of(&init, "https://claude.ai/new"), r#","network":true"#);
+        assert_eq!(page_schemes_of(&init, "HTTP://127.0.0.1:8080/"), r#","network":true"#);
+        assert_eq!(page_schemes_of(&init, "app-x://h/"), "");
+        assert_eq!(page_schemes_of(&Init::default(), "https://claude.ai/"), "");
+        assert!(web_address(" https://x/") && web_address("http:x") && !web_address("app://x") && !web_address("/a.js") && !web_address("httpx://y"));
+    }
+
+    /// The addresses a page from the web names its files by: a path from its origin's root, a scheme-relative address;
+    /// anything else (a relative name, the bridge reads it against the page itself) is not one.
+    #[test]
+    fn a_page_from_the_webs_names_for_its_files() {
+        let page = "https://app.test:8443/chat/new?x=1#top";
+        assert_eq!(network_address_from(page, "/assets/a.js?v=2").as_deref(), Some("https://app.test:8443/assets/a.js?v=2"));
+        assert_eq!(network_address_from(page, "//cdn.test/x.css").as_deref(), Some("https://cdn.test/x.css"));
+        assert_eq!(network_address_from("http://127.0.0.1:5000", "/a").as_deref(), Some("http://127.0.0.1:5000/a"));
+        assert_eq!(network_address_from(page, "a.js"), None);
+        assert_eq!(network_address_from(page, "//"), None);
+        assert_eq!(network_address_from("not an address", "/a.js"), None);
     }
 
     #[test]
