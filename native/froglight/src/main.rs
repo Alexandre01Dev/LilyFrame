@@ -3089,11 +3089,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             stats_at = Instant::now();
         }
         if let Some(shot) = pending_shot.take() {
-            let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
             #[cfg(target_os = "macos")]
-            if ok {
-                composite_views(compositor.as_ref(), &shot, fb_w, win_w);
-            }
+            let ok = capture_window(e, compositor.as_ref(), &shot, fb_w, fb_h, win_w);
+            #[cfg(not(target_os = "macos"))]
+            let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
             println!("shot: {}", if ok { shot.as_str() } else { "not captured" });
         }
         if let Some(shots) = frame_shots.as_mut()
@@ -3109,11 +3108,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 if let Some(rest) = text.strip_prefix("TODO-STEP ") {
                     let name = rest.split(' ').next().unwrap_or("step");
                     let shot = format!("{prefix}-{name}.bmp");
-                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
                     #[cfg(target_os = "macos")]
-                    if ok {
-                        composite_views(compositor.as_ref(), &shot, fb_w, win_w);
-                    }
+                    let ok = capture_window(e, compositor.as_ref(), &shot, fb_w, fb_h, win_w);
+                    #[cfg(not(target_os = "macos"))]
+                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
                     println!("step {name}: {} ({} compiles)", if ok { shot.as_str() } else { "not captured" }, s.compiles);
                 }
             }
@@ -3155,11 +3153,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     if args.select_all || args.select_word_at.is_some() || args.select.is_some() {
                         println!("selected: {:?}", view.selected_text());
                     }
-                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
                     #[cfg(target_os = "macos")]
-                    if ok {
-                        composite_views(compositor.as_ref(), shot, fb_w, win_w);
-                    }
+                    let ok = capture_window(e, compositor.as_ref(), shot, fb_w, fb_h, win_w);
+                    #[cfg(not(target_os = "macos"))]
+                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
                     cpuprof::report();
                     heapprof::report();
                     unsafe { (e.window_destroy)(window) };
@@ -3292,14 +3289,24 @@ impl FrameTimes {
     }
 }
 
-/// A capture of a window whose views' pages run in page hosts: their frames drawn into it where the screen shows them.
+/// The window's picture captured into the BMP at `shot`, as the screen shows it: the frames of its views' page hosts
+/// drawn into it where they are. (Written beside it first and renamed when whole: whoever waits for the file never
+/// reads the window's page without its views.)
 #[cfg(target_os = "macos")]
-fn composite_views(compositor: Option<&view_surface::Compositor>, shot: &str, fb_w: i32, win_w: i32) {
-    let Some(c) = compositor else { return };
+fn capture_window(e: &Engine, compositor: Option<&view_surface::Compositor>, shot: &str, fb_w: i32, fb_h: i32, win_w: i32) -> bool {
+    let layers = compositor.map(|c| c.shown()).unwrap_or_default();
+    if layers.is_empty() {
+        return unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
+    }
+    let part = format!("{shot}.part");
+    if unsafe { (e.engine_debug_capture_framebuffer)(c(&part).as_ptr(), fb_w, fb_h) } != 0 {
+        return false;
+    }
     let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
-    if let Err(why) = view_surface::composite_into_bmp(shot, scale, &c.shown()) {
+    if let Err(why) = view_surface::composite_into_bmp(&part, scale, &layers) {
         eprintln!("froglight: the views' frames not drawn into {shot}: {why}");
     }
+    std::fs::rename(&part, shot).is_ok()
 }
 
 /// Sleeps until input, a wake from another thread or `ms` pass. Windows: a wait on the thread's messages (and the
