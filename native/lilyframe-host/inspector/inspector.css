@@ -89,17 +89,26 @@ input {
 
 .grow { flex: 1; }
 
-/* The bar */
+/* The bar: the pick tool, the panels as tabs (as in DevTools), the tools at the end. */
 
 .bar {
   display: flex;
   align-items: center;
-  gap: 2px;
-  height: 40px;
-  padding: 0 8px;
+  height: 38px;
+  padding: 0 6px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   flex: none;
+  position: relative;
+  z-index: 5;
+}
+
+.divider {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: var(--line);
 }
 
 .tool {
@@ -107,16 +116,19 @@ input {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: 28px;
   height: 28px;
   border-radius: 7px;
   color: var(--dim);
-  transition: background-color 120ms ease-out, opacity 120ms ease-out;
+  transition: background-color 120ms ease-out, opacity 120ms ease-out, transform 120ms ease-out;
 }
 
 .tool:hover { background: var(--raised); }
+.tool:active { transform: scale(0.92); }
 .tool:disabled { opacity: 0.35; cursor: default; }
 .tool:disabled:hover { background: none; }
+.tool:disabled:active { transform: none; }
 .tool.on { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); }
 
 /* Pick mode: the button rings while the page waits for a click. */
@@ -132,48 +144,95 @@ input {
   animation: ping 1.2s ease-out infinite;
 }
 
-.views {
+/* Tabs, the panels' and the side pane's: the one shown is bright and underlined, and the line slides to the next. */
+.tabstrip {
+  position: relative;
   display: flex;
-  gap: 2px;
-  margin-left: 8px;
-  padding: 3px;
-  border-radius: 9px;
-  background: var(--bg);
-  border: 1px solid var(--line-soft);
-  align-items: center;
+  align-items: stretch;
+  align-self: stretch;
+  flex: none;
+  min-width: 0;
 }
 
-.views button, .tabs button {
-  position: relative;
-  height: 24px;
-  padding: 0 11px;
-  border-radius: 6px;
+.tabstrip button {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
   color: var(--dim);
   font-weight: 500;
   white-space: nowrap;
-  transition: background-color 140ms ease-out, color 140ms ease-out;
+  border-bottom: 2px solid transparent;
+  transition: color 140ms ease-out, background-color 140ms ease-out, border-color 160ms ease-out;
 }
 
-.views button:hover, .tabs button:hover { color: var(--text); }
-.views button.on {
-  color: var(--text);
-  background: var(--raised);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+.tabstrip button:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); }
+.tabstrip button.on { color: var(--text); border-bottom-color: var(--accent); }
+/* The sliding line placed, the tab's own steps aside. */
+.tabstrip.has-ink button.on { border-bottom-color: transparent; }
+
+.ink {
+  display: none;
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  transition: left 220ms ease-out, width 220ms ease-out;
 }
+
+.has-ink .ink { display: block; }
 
 .count {
   margin-left: 6px;
-  padding: 0 6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
   border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 10px/16px var(--ui);
+  text-align: center;
   animation: pop 220ms ease-out;
-  background: var(--raised);
-  color: var(--dim);
-  font-size: 10.5px;
-  font-weight: 600;
 }
 
 .count:empty { display: none; }
-.count.err { background: rgba(255, 123, 123, 0.18); color: var(--err); }
+.count.err { background: rgba(255, 123, 123, 0.16); color: var(--err); }
+
+/* Where the inspector goes, as DevTools' "Dock side": a window of its own, the bottom, the right. */
+.dock-wrap { position: relative; flex: none; }
+
+.menu {
+  display: none;
+  position: absolute;
+  top: 34px;
+  right: 0;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+  z-index: 10;
+}
+
+.menu.on { display: block; animation: rise 140ms ease-out; }
+.menu-title { padding: 0 2px 7px; color: var(--dim); font-size: 11px; }
+.menu-row { display: flex; gap: 4px; }
+
+.menu-row button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 30px;
+  border-radius: 7px;
+  transition: background-color 120ms ease-out;
+}
+
+.menu-row button:hover { background: rgba(255, 255, 255, 0.07); }
+.menu-row button.on { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); }
 
 .agent {
   display: none;
@@ -216,23 +275,74 @@ input {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
+  height: 40px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--line-soft);
+  flex: none;
 }
 
+/* Fields: flat, lit on hover, ringed when typed in. */
 .search {
   flex: 1;
   height: 26px;
   padding: 0 10px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 7px;
-  background: var(--bg);
+  background: rgba(255, 255, 255, 0.045);
   outline: none;
-  transition: border-color 140ms ease-out, background-color 140ms ease-out;
+  transition: border-color 140ms ease-out, background-color 140ms ease-out, box-shadow 140ms ease-out;
 }
 
-.search:hover { border-color: #323744; }
-.search:focus { border-color: var(--accent); background: #0e1015; box-shadow: 0 0 0 3px rgba(124, 156, 255, 0.15); }
+.search:hover { background: rgba(255, 255, 255, 0.065); }
+.search:focus { border-color: var(--accent-line); background: var(--bg); box-shadow: 0 0 0 3px rgba(124, 156, 255, 0.12); }
+
+/* The tree's search: a selector, or text, with the matches counted and stepped through. */
+.searchbox {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+  cursor: text;
+  transition: border-color 140ms ease-out, background-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+
+.searchbox:hover { background: rgba(255, 255, 255, 0.065); }
+.searchbox.focus { border-color: var(--accent-line); background: var(--bg); box-shadow: 0 0 0 3px rgba(124, 156, 255, 0.12); }
+.searchbox svg { flex: none; }
+
+.searchbox input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  outline: none;
+}
+
+.find-count { flex: none; color: var(--dim); font-size: 11px; white-space: nowrap; }
+.find-count:empty { display: none; }
+.find-count.none { color: var(--err); }
+
+.mini {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  transition: background-color 120ms ease-out;
+}
+
+.searchbox.has-results .mini { display: flex; }
+.mini:hover { background: var(--raised); }
 
 .kind {
   color: var(--faint);
@@ -277,7 +387,18 @@ input {
 /* As in DevTools: the selection is $0 in the console. */
 .row.sel .markup::after { content: "  == $0"; color: var(--faint); }
 .row.flash { animation: flash 900ms ease-out; }
-.row.match .tagname { text-decoration: underline; }
+/* What the search found: tinted, as DevTools marks its matches. */
+.row.match:not(.sel) { background: rgba(242, 198, 92, 0.08); }
+.row.match:not(.sel)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: rgba(242, 198, 92, 0.7);
+}
 .row.gone { opacity: 0.45; }
 
 .twisty {
@@ -318,33 +439,44 @@ input {
 
 .row-tools button:hover { background: var(--raised); color: var(--text); }
 
+/* The selection's ancestors under the tree, as in DevTools. The selection is always whole: its ancestors give way,
+   cut with an ellipsis, when the line is short. */
 .crumbs {
   display: flex;
-  gap: 2px;
-  padding: 0 6px;
-  height: 26px;
   align-items: center;
+  height: 30px;
+  padding: 0 6px;
   border-top: 1px solid var(--line-soft);
+  background: var(--panel);
   overflow: hidden;
   white-space: nowrap;
   font: 11px var(--mono);
   color: var(--dim);
+  flex: none;
 }
 
 .crumbs:empty { display: none; }
 
 .crumbs button {
-  padding: 2px 5px;
-  border-radius: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 6px;
+  border-radius: 5px;
   color: var(--dim);
   font: inherit;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
 }
 
 .crumbs button:hover { background: var(--hover); color: var(--text); }
-.crumbs button { transition: background-color 120ms ease-out, color 120ms ease-out; }
-.crumbs button.last { color: var(--tag); background: var(--accent-soft); }
-.crumbs .sep { color: var(--faint); }
+.crumbs button.last { flex: none; color: var(--text); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.crumbs .sep { flex: none; padding: 0 1px; color: var(--faint); }
+.crumbs .ci { color: var(--value); }
+.crumbs .cc { color: var(--prop); }
 
+/* The splitter: a line on the edge, a wider grip, lit when held. */
 .split {
   flex: none;
   height: 5px;
@@ -352,29 +484,30 @@ input {
   position: relative;
   z-index: 2;
   cursor: row-resize;
-  border-top: 1px solid var(--line);
-  background-clip: content-box;
-  padding-top: 2px;
+  border-top: 2px solid transparent;
+  border-bottom: 2px solid transparent;
+  background: var(--line);
+  background-clip: padding-box;
+  transition: background-color 140ms ease-out;
 }
 
-.split { transition: border-color 140ms ease-out; }
-.split:hover { border-top-color: var(--accent); }
+.split:hover, .split.drag { background-color: var(--accent); }
 
 /* Wide (docked at the bottom, or a window of its own): the tree and the side panes side by side. */
 @media (min-width: 760px) {
   #elements { flex-direction: row; }
   .tree-pane { flex: 1 1 55%; min-height: 0; min-width: 200px; }
-  .side-pane { flex: 1 1 45%; min-height: 0; min-width: 240px; border-left: none; }
+  .side-pane { flex: 1 1 45%; min-height: 0; min-width: 240px; }
   .split {
     width: 5px;
     height: auto;
     margin: 0 -2px;
-    padding: 0 0 0 2px;
     cursor: col-resize;
-    border-top: none;
-    border-left: 1px solid var(--line);
+    border-top: 0;
+    border-bottom: 0;
+    border-left: 2px solid transparent;
+    border-right: 2px solid transparent;
   }
-  .split:hover { border-left-color: var(--accent); }
 }
 
 .side-pane {
@@ -386,25 +519,13 @@ input {
 }
 
 .tabs {
-  display: flex;
-  gap: 2px;
-  padding: 5px 6px;
+  height: 34px;
+  padding: 0 4px;
   border-bottom: 1px solid var(--line-soft);
   overflow: hidden;
-  flex: none;
 }
 
-/* As in DevTools: the side pane's tabs are underlined; the line fades in under the one chosen. */
-.tabs { gap: 0; padding: 0 6px; height: 34px; align-items: stretch; }
-.tabs button {
-  height: auto;
-  margin: 0 2px;
-  padding: 2px 8px 0;
-  border-radius: 0;
-  border-bottom: 2px solid rgba(124, 156, 255, 0);
-  transition: border-color 180ms ease-out, color 140ms ease-out;
-}
-.tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.tabs button { padding: 0 9px; font-size: 11.5px; }
 
 .side { flex: 1; min-height: 0; overflow: auto; }
 .pane { display: none; padding: 8px 0 16px; }
@@ -494,10 +615,12 @@ input {
 
 .decls { padding: 0 0 5px; }
 
+/* A value that wraps keeps its name on its first line and its ";" right after its last word, as in DevTools. */
 .decl {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   min-height: 19px;
+  line-height: 19px;
   padding: 0 10px 0 4px;
 }
 
@@ -508,7 +631,7 @@ input {
   flex: none;
   width: 12px;
   height: 12px;
-  margin: 0 6px 0 2px;
+  margin: 4px 6px 0 2px;
   border-radius: 4px;
   border: 1px solid var(--faint);
   opacity: 0;
@@ -521,6 +644,7 @@ input {
 
 .prop { color: var(--prop); }
 .val { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.val::after { content: ";"; color: var(--faint); }
 .val:hover, .prop:hover { outline: 1px dashed var(--faint); outline-offset: 1px; border-radius: 2px; }
 .imp { color: var(--warn); }
 .decl.over .prop, .decl.over .val { text-decoration: line-through; opacity: 0.5; }

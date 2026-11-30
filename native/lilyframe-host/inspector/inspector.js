@@ -98,9 +98,42 @@
     historyAt: 0,
     changes: [],
     dock: 'right',
+    // The side it was docked at before it went to a window of its own (where Cmd+Shift+D brings it back).
+    docked: 'right',
+    found: new Set(),
   };
 
   const has = (f) => state.features.includes(f);
+
+  // What the inspector remembers from one opening to the next: the side pane's tab, the panel, the splitter. (Storage
+  // may be missing or refused: then nothing is remembered.)
+  const PREFS = 'lily-inspector';
+  const prefs = (() => {
+    try { return JSON.parse(localStorage.getItem(PREFS) || '{}') || {}; } catch (e) { return {}; }
+  })();
+  function remember(key, value) {
+    prefs[key] = value;
+    try { localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch (e) { /* not remembered */ }
+  }
+
+  // The sliding line under the tab shown (both strips). Placed once the layout has measured the tabs; until then, the
+  // tab's own border shows the same line.
+  function placeInk(nav) {
+    const ink = nav && $('.ink', nav);
+    const on = nav && $('button.on', nav);
+    if (!ink || !on) return;
+    const a = on.getBoundingClientRect();
+    const b = nav.getBoundingClientRect();
+    if (!a.width) return;
+    const inset = Math.min(10, a.width / 4);
+    ink.style.left = `${a.left - b.left + nav.scrollLeft + inset}px`;
+    ink.style.width = `${Math.max(0, a.width - 2 * inset)}px`;
+    nav.classList.add('has-ink');
+  }
+  function placeInks() {
+    placeInk($('#views'));
+    placeInk($('#tabs'));
+  }
 
   // The tree.
 
@@ -194,7 +227,7 @@
     const pad = 4 + n.depth * 14;
     const sel = id === state.selected ? ' sel' : '';
     const gone = r.shown === false ? ' gone' : '';
-    const match = matches(r) ? ' match' : '';
+    const match = state.found.has(id) ? ' match' : '';
     let twisty = '<span class="twisty"></span>';
     if (r.children > 0) twisty = `<span class="twisty" data-twisty>${state.expanded.has(id) ? '▼' : '▶'}</span>`;
     let markup;
@@ -318,12 +351,14 @@
       const n = state.nodes.get(id);
       if (!n || n.row.kind !== 'element') continue;
       const r = n.row;
-      let label = r.tag;
+      let hash = '';
+      let dots = '';
       for (const [k, v] of r.attrs || []) {
-        if (k === 'id' && v) label += '#' + v;
-        if (k === 'class' && v.trim()) label += '.' + v.trim().split(/\s+/).slice(0, 2).join('.');
+        if (k === 'id' && v) hash = '#' + v;
+        if (k === 'class' && v.trim()) dots = '.' + v.trim().split(/\s+/).slice(0, 2).join('.');
       }
-      parts.push(`<button data-node="${id}" class="${id === state.selected ? 'last' : ''}">${esc(label)}</button>`);
+      const label = `${esc(r.tag)}${hash ? `<span class="ci">${esc(hash)}</span>` : ''}${dots ? `<span class="cc">${esc(dots)}</span>` : ''}`;
+      parts.push(`<button data-node="${id}" class="${id === state.selected ? 'last' : ''}" title="${esc(r.tag + hash + dots)}">${label}</button>`);
     }
     c.innerHTML = parts.join('<span class="sep">›</span>');
     c.scrollLeft = c.scrollWidth;
@@ -381,7 +416,7 @@
         const cls = (x.overridden ? ' over' : '') + (x.disabled ? ' off' : '') + (x.edited ? ' edited' : '');
         html += `<div class="decl${cls}" data-decl="${x.index}"><span class="check${x.disabled ? '' : ' on'}"${editable && !ua ? ' data-check' : ''}></span>`;
         html += `<span class="prop"${editable && !ua ? ' data-edit' : ''}>${esc(x.property)}</span><span class="punct">:&nbsp;</span>`;
-        html += `<span class="val"${editable && !ua ? ' data-edit' : ''}>${valueMarkup(x.value)}${x.important ? ' <span class="imp">!important</span>' : ''}</span><span class="punct">;</span></div>`;
+        html += `<span class="val"${editable && !ua ? ' data-edit' : ''}>${valueMarkup(x.value)}${x.important ? ' <span class="imp">!important</span>' : ''}</span></div>`;
       }
       html += '</div>';
       if (editable && !ua) html += '<button class="add" data-add>+ add a declaration</button>';
@@ -478,17 +513,27 @@
   }
 
   function showTab(tab) {
+    if (!$(`#tabs button[data-tab="${tab}"]`)) return;
     state.tab = tab;
     for (const b of $$('#tabs button')) b.classList.toggle('on', b.dataset.tab === tab);
     for (const p of $$('.pane')) p.classList.toggle('on', p.dataset.pane === tab);
+    placeInk($('#tabs'));
+    remember('tab', tab);
     renderSide();
   }
 
+  // The panels the page offers (no console without scripts), in their order.
+  const views = () => $$('#views button').filter((b) => b.style.display !== 'none').map((b) => b.dataset.view);
+
   function showView(view) {
+    if (!views().includes(view)) return;
     state.view = view;
     for (const b of $$('#views button')) b.classList.toggle('on', b.dataset.view === view);
     for (const v of $$('.view')) v.classList.toggle('on', v.id === view);
+    placeInk($('#views'));
+    remember('view', view);
     if (view === 'console') { $('#console-input').focus(); readConsole(); }
+    if (view === 'elements') tree.focus();
   }
 
   // Changes.
@@ -624,6 +669,7 @@
     $('#s-items').innerHTML = `<b>${group(s.items)}</b> draws`;
     $('#s-layers').innerHTML = `<b>${s.layers}</b> layers · <b>${s.masks}</b> masks`;
     $('#s-memory').innerHTML = s.memoryMb ? `<b>${group(s.memoryMb)}</b> MB` : '';
+    placeInks();
   }
 
   // Pick mode.
@@ -653,6 +699,7 @@
     $('#pick').classList.remove('on');
     showView('elements');
     await select(m.node, { reveal: true });
+    tree.focus();
     if (m.x !== undefined) await paintAt(m.x, m.y);
   });
 
@@ -666,7 +713,13 @@
 
   on('changed', () => refreshSoon());
   on('agent', (m) => $('#agent').classList.toggle('on', !!m.connected));
-  on('docked', (m) => { state.dock = m.side; dockIcon(); $('.tree-pane').style.flex = ''; });
+  on('docked', (m) => {
+    state.dock = m.side;
+    if (m.side !== 'window') state.docked = m.side;
+    dockIcon();
+    // The panes turn (side by side, or one above the other): the splitter as it was left for that way.
+    setTimeout(() => { applySplit(); placeInks(); }, 120);
+  });
 
   // Input.
 
@@ -709,26 +762,93 @@
     else if (e.key === 'ArrowUp' && at > 0) { select(rows[at - 1]); scrollToRow(rows[at - 1]); }
     else if (e.key === 'ArrowRight' && n) {
       if (n.row.children > 0 && !state.expanded.has(id)) toggle(id);
-      else if (n.children && n.children.length) select(n.children[0]);
+      else if (n.children && n.children.length) { select(n.children[0]); scrollToRow(n.children[0]); }
     } else if (e.key === 'ArrowLeft' && n) {
       if (state.expanded.has(id)) toggle(id);
       else if (n.parent && n.parent !== state.rootId) { select(n.parent); scrollToRow(n.parent); }
+    } else if ((e.key === 'Home' || e.key === 'End' || e.key === 'PageUp' || e.key === 'PageDown') && rows.length) {
+      const page = Math.max(1, Math.floor(tree.clientHeight / 20) - 1);
+      const to = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1
+        : Math.max(0, Math.min(rows.length - 1, (at < 0 ? 0 : at) + (e.key === 'PageDown' ? page : -page)));
+      select(rows[to]);
+      scrollToRow(rows[to]);
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && n && has('edit')) change('node.remove', { node: id });
     else if (e.key === 'h' && n && has('edit')) change('node.hide', { node: id, how: 'visibility' });
     else return;
     e.preventDefault();
   });
 
-  $('#tree-filter').addEventListener('input', (e) => {
-    state.filter = e.target.value;
+  // The tree's search (Cmd+F): a CSS selector's matches, or else the text in tags, attributes and text, as DevTools'
+  // search. Enter steps to the next match (and selects it), Shift+Enter back, Escape clears it.
+  const find = { list: [], at: -1, timer: 0, asked: '' };
+  const searchbox = $('.searchbox');
+  const filterInput = $('#tree-filter');
+
+  function showFound() {
+    const count = $('#find-count');
+    const text = state.filter.trim();
+    count.textContent = !text ? '' : !find.list.length ? 'No match'
+      : find.at >= 0 ? `${find.at + 1} of ${find.list.length}` : `${find.list.length} found`;
+    count.classList.toggle('none', !!text && !find.list.length);
+    searchbox.classList.toggle('has-results', find.list.length > 0);
+  }
+
+  async function runFind() {
+    clearTimeout(find.timer);
+    find.timer = 0;
+    const text = state.filter.trim();
+    find.asked = text;
+    let list = [];
+    if (text && has('query')) {
+      try { list = (await rpc('node.query', { text, limit: 500 })).nodes.map((n) => n.node); } catch (e) { list = []; }
+    } else if (text) {
+      list = visibleRows().filter((id) => matches(state.nodes.get(id).row));
+    }
+    if (find.asked !== state.filter.trim()) return; // A newer search began meanwhile.
+    find.list = list;
+    find.at = -1;
+    state.found = new Set(list);
+    showFound();
     renderTree();
+  }
+
+  async function findStep(dir) {
+    if (find.timer || find.asked !== state.filter.trim()) await runFind();
+    if (!find.list.length) return;
+    find.at = find.at < 0 ? (dir > 0 ? 0 : find.list.length - 1) : (find.at + dir + find.list.length) % find.list.length;
+    showFound();
+    await select(find.list[find.at], { reveal: true });
+  }
+
+  filterInput.addEventListener('input', () => {
+    state.filter = filterInput.value;
+    clearTimeout(find.timer);
+    find.timer = setTimeout(runFind, 150);
   });
 
-  $('#tree-filter').addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter') return;
-    const found = visibleRows().find((id) => matches(state.nodes.get(id).row));
-    if (found) { select(found); scrollToRow(found); }
+  filterInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      findStep(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      filterInput.value = '';
+      state.filter = '';
+      runFind();
+      tree.focus();
+    }
   });
+
+  filterInput.addEventListener('focus', () => searchbox.classList.add('focus'));
+  filterInput.addEventListener('blur', () => searchbox.classList.remove('focus'));
+  // The whole box is the field: a press anywhere on it but its buttons types in it.
+  searchbox.addEventListener('mousedown', (e) => {
+    if (e.target.closest('button') || e.target === filterInput) return;
+    e.preventDefault();
+    filterInput.focus();
+  });
+  $('#find-next').addEventListener('click', () => findStep(1));
+  $('#find-prev').addEventListener('click', () => findStep(-1));
 
   $('#crumbs').addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -830,22 +950,41 @@
   });
   $('#close').addEventListener('click', () => rpc('close').catch(fail));
 
+  const DOCK_ICONS = {
+    right: '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="#c9ced8" stroke-width="1.2"/><rect x="9" y="3" width="5" height="10" fill="#c9ced8"/></svg>',
+    bottom: '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="#c9ced8" stroke-width="1.2"/><rect x="2" y="9" width="12" height="4" fill="#c9ced8"/></svg>',
+    window: '<svg viewBox="0 0 16 16" width="16" height="16"><path d="M4 5.5H2.6a1.1 1.1 0 00-1.1 1.1v6.3a1.1 1.1 0 001.1 1.1h6.3a1.1 1.1 0 001.1-1.1v-1.4" fill="none" stroke="#c9ced8" stroke-width="1.2"/><rect x="5.5" y="1.5" width="9" height="8.5" rx="1.3" fill="none" stroke="#c9ced8" stroke-width="1.2"/><rect x="6" y="2" width="8" height="2" fill="#c9ced8"/></svg>',
+  };
+
   function dockIcon() {
-    const m = $('#dock-mark');
-    const bottom = state.dock === 'bottom';
-    if (m) {
-      m.setAttribute('x', bottom ? '2' : '9');
-      m.setAttribute('y', bottom ? '9' : '3');
-      m.setAttribute('width', bottom ? '12' : '5');
-      m.setAttribute('height', bottom ? '4' : '10');
+    $('#dock').innerHTML = DOCK_ICONS[state.dock] || DOCK_ICONS.right;
+    for (const b of $$('#dock-menu button')) {
+      if (!b.innerHTML) b.innerHTML = DOCK_ICONS[b.dataset.dock];
+      b.classList.toggle('on', b.dataset.dock === state.dock);
     }
-    $('#dock').title = bottom ? 'Dock to the right' : 'Dock to the bottom';
   }
 
-  $('#dock').addEventListener('click', () => {
-    state.dock = state.dock === 'bottom' ? 'right' : 'bottom';
+  function dockMenu(on) {
+    $('#dock-menu').classList.toggle('on', on);
+    $('#dock').classList.toggle('on', on);
+  }
+
+  function dockTo(side) {
+    dockMenu(false);
+    if (!side || side === state.dock) return;
+    if (state.dock !== 'window') state.docked = state.dock;
+    state.dock = side;
     dockIcon();
-    rpc('dock', { side: state.dock }).catch(fail);
+    rpc('dock', { side }).catch(fail);
+  }
+
+  $('#dock').addEventListener('click', () => dockMenu(!$('#dock-menu').classList.contains('on')));
+  $('#dock-menu').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-dock]');
+    if (b) dockTo(b.dataset.dock);
+  });
+  document.addEventListener('mousedown', (e) => {
+    if (!e.target.closest || !e.target.closest('.dock-wrap')) dockMenu(false);
   });
 
   $('#console-input').addEventListener('keydown', (e) => {
@@ -865,7 +1004,23 @@
 
   document.addEventListener('keydown', (e) => {
     const typing = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'c' || e.key === 'C')) { e.preventDefault(); pick(!picking); }
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.shiftKey && (e.key === 'c' || e.key === 'C')) { e.preventDefault(); pick(!picking); }
+    // As in DevTools: Cmd+Shift+D between a window of its own and the side it was docked at.
+    else if (mod && e.shiftKey && (e.key === 'd' || e.key === 'D')) { e.preventDefault(); dockTo(state.dock === 'window' ? state.docked : 'window'); }
+    // Cmd+] and Cmd+[ go from panel to panel.
+    else if (mod && !e.shiftKey && (e.key === ']' || e.key === '[')) {
+      e.preventDefault();
+      const v = views();
+      showView(v[(v.indexOf(state.view) + (e.key === ']' ? 1 : -1) + v.length) % v.length]);
+    }
+    else if (mod && !e.shiftKey && (e.key === 'f' || e.key === 'F')) {
+      e.preventDefault();
+      showView('elements');
+      filterInput.focus();
+      filterInput.select();
+    }
+    else if (e.key === 'Escape' && $('#dock-menu').classList.contains('on')) dockMenu(false);
     else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && !typing) { e.preventDefault(); undo(); }
     else if (e.key === 'Escape' && picking) pick(false);
   });
@@ -878,6 +1033,7 @@
     const pane = $('.tree-pane');
     const wide = getComputedStyle($('#elements')).flexDirection === 'row';
     dragging = { wide, start: wide ? e.clientX : e.clientY, size: wide ? pane.offsetWidth : pane.offsetHeight };
+    split.classList.add('drag');
     e.preventDefault();
   });
   document.addEventListener('mousemove', (e) => {
@@ -887,7 +1043,23 @@
     const size = Math.max(80, Math.min(total - 80, dragging.size + (dragging.wide ? e.clientX : e.clientY) - dragging.start));
     pane.style.flex = `0 0 ${size}px`;
   });
-  document.addEventListener('mouseup', () => { dragging = null; });
+  document.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    split.classList.remove('drag');
+    const pane = $('.tree-pane');
+    const total = dragging.wide ? $('#elements').offsetWidth : $('#elements').offsetHeight;
+    const size = dragging.wide ? pane.offsetWidth : pane.offsetHeight;
+    if (total > 0) remember('split', Object.assign({}, prefs.split, { [dragging.wide ? 'row' : 'column']: size / total }));
+    dragging = null;
+  });
+
+  function applySplit() {
+    const wide = getComputedStyle($('#elements')).flexDirection === 'row';
+    const share = prefs.split && prefs.split[wide ? 'row' : 'column'];
+    $('.tree-pane').style.flex = share > 0.05 && share < 0.95 ? `0 0 ${Math.round(share * 1000) / 10}%` : '';
+  }
+
+  window.addEventListener('resize', placeInks);
 
   // Plugins: `inspector.addPanel({ id, title, render(element, api) })` (docs/inspector.md, "Plugins and agents").
 
@@ -909,12 +1081,14 @@
       const b = document.createElement('button');
       b.dataset.tab = id;
       b.textContent = panel.title || panel.id;
-      $('#tabs').appendChild(b);
+      $('#tabs').insertBefore(b, $('#tabs .ink'));
       const p = document.createElement('div');
       p.className = 'pane';
       p.dataset.pane = id;
       $('#side').appendChild(p);
       on('described', () => { if (state.tab === id) renderSide(); });
+      if (prefs.tab === id) showTab(id);
+      placeInks();
     },
     api,
   });
@@ -929,6 +1103,10 @@
     document.title = 'Inspector — ' + (hello.title || hello.url || hello.host);
     $('#page-kind').textContent = hello.kind === 'core' ? 'bundle · read-only' : has('edit') ? '' : 'read-only';
     if (!has('console')) $('#views button[data-view="console"]').style.display = 'none';
+    dockIcon();
+    if (prefs.view && prefs.view !== state.view) showView(prefs.view);
+    if (prefs.tab && prefs.tab !== state.tab) showTab(prefs.tab);
+    applySplit();
     try { await loadRoot(); } catch (e) { fail(e); }
     renderTree();
     // The body selected, as a browser's inspector opens on it (unless the host selected something already).
@@ -940,7 +1118,9 @@
     setInterval(readStats, 1000);
     setInterval(() => { if (has('console')) readConsole(); }, 700);
     // An element the host had selected already (an agent's, a pick before the UI was ready).
-    tree.focus();
+    if (state.view === 'elements') tree.focus();
+    // The lines under the tabs, once the layout has measured them.
+    for (const ms of [30, 200, 600]) setTimeout(placeInks, ms);
   }
 
   renderTree();

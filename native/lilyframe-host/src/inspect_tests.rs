@@ -542,3 +542,30 @@ fn a_path_counts_elements_and_text_so_white_space_cannot_shift_it() {
     let a = dom.nodes.iter().position(|e| e.is_text() && e.text.as_deref() == Some("a")).unwrap();
     assert_eq!(path_of(&dom, a), Some(vec![0, 1, 0, -1]));
 }
+
+#[test]
+fn a_search_takes_a_selector_or_else_finds_the_text() {
+    let mut o = open("query");
+    let (card, bar) = (o.id("card"), o.id("bar"));
+    let nodes = |r: &Json| -> Vec<String> { r.get("nodes").unwrap().array().iter().map(|n| n.get("node").and_then(Json::str).unwrap().to_string()).collect() };
+    // A selector: its matches in document order.
+    let r = o.result(r#"{"id":1,"op":"node.query","text":"div"}"#);
+    assert_eq!((nodes(&r), r.get("how").and_then(Json::str)), (vec![card.clone(), bar.clone()], Some("selector")));
+    let r = o.result(r#"{"id":2,"op":"node.query","text":"body > #bar"}"#);
+    assert_eq!(nodes(&r), vec![bar.clone()]);
+    // No element is a <card>: the text is looked for in tags, attributes and text.
+    let r = o.result(r#"{"id":3,"op":"node.query","text":"card"}"#);
+    assert_eq!((nodes(&r), r.get("how").and_then(Json::str)), (vec![card.clone()], Some("text")));
+    let r = o.result(r#"{"id":4,"op":"node.query","text":"rgb(0, 128"}"#);
+    assert_eq!(nodes(&r), vec![bar.clone()]);
+    // The labels name what was found; a limit keeps the count whole.
+    let r = o.result(r#"{"id":5,"op":"node.query","text":"div","limit":1}"#);
+    assert_eq!((nodes(&r).len(), r.get("count").and_then(Json::int)), (1, Some(2)));
+    assert_eq!(r.get("nodes").unwrap().array()[0].get("label").and_then(Json::str), Some("div#card.card"));
+    // Nothing, and the empty search.
+    assert!(nodes(&o.result(r#"{"id":6,"op":"node.query","text":"zebra"}"#)).is_empty());
+    assert!(nodes(&o.result(r#"{"id":7,"op":"node.query","text":"  "}"#)).is_empty());
+    // The host says it can search.
+    let hello = o.result(r#"{"id":8,"op":"hello"}"#);
+    assert!(hello.get("features").unwrap().array().iter().any(|f| f.str() == Some("query")));
+}

@@ -18,6 +18,7 @@ use crate::view::{Host, View};
 use lilyframe_compiler::cascade::{self, DeclarationEdit, EditKey, MatchedRule};
 use lilyframe_compiler::css_parser::{self, Declaration};
 use lilyframe_compiler::html::{Dom, ElementId, DOCUMENT};
+use lilyframe_compiler::selector;
 use std::collections::{BTreeMap, HashMap};
 
 /// A node as the protocol names it: `e<id>`, an element (or text) of the page's DOM by its index there, the same
@@ -603,6 +604,7 @@ impl Inspector {
                 self.quiet = true;
                 Ok(ok())
             }
+            "node.query" => self.query(t, r),
             "node.describe" => {
                 let node = Self::node_arg(r)?;
                 self.describe(t, node)
@@ -674,7 +676,7 @@ impl Inspector {
         let editable = t.scripts.is_some() || t.live.is_some() || t.view.page.live().is_some();
         let mut features = vec!["tree", "overlay", "pick", "describe", "paint", "stats"];
         if dom {
-            features.push("rules");
+            features.extend(["rules", "query"]);
         }
         if editable && dom {
             features.extend(["edit", "hide", "remove", "undo"]);
@@ -1491,6 +1493,57 @@ impl Inspector {
 
     /// What a model needs to help with the selection, in one answer, kept small (docs/inspector.md, "Plugins and
     /// agents").
+    /// What a search finds, in document order (`node.query {text, limit}`): a CSS selector's matches, or else (the text
+    /// is no selector, or matches nothing) every element whose tag, attribute name or value contains the text, and every
+    /// text node that contains it, ignoring case, as DevTools' search does. `{nodes: [{node, label}], count, how}`, `how`
+    /// being "selector" or "text"; `count` counts them all, `nodes` lists the first `limit` (200).
+    fn query(&mut self, t: &mut Target, r: &Json) -> Result<Json, String> {
+        let text = r.get("text").or_else(|| r.get("selector")).and_then(Json::str).unwrap_or("").trim().to_string();
+        let limit = r.get("limit").and_then(Json::int).unwrap_or(200).clamp(1, 1000) as usize;
+        let dom = dom_of(&t.scripts, &t.live, t.view).ok_or("this page has no DOM to search")?;
+        let mut found: Vec<ElementId> = Vec::new();
+        let mut how = "selector";
+        if text.is_empty() {
+            return Ok(obj(vec![("nodes", Json::Array(Vec::new())), ("count", n(0.0)), ("how", s(how))]));
+        }
+        // The tree's nodes in document order (what the tree shows: no comments, doctypes or blank text).
+        let mut order = Vec::new();
+        let mut stack: Vec<ElementId> = dom[DOCUMENT].children.iter().rev().copied().collect();
+        while let Some(e) = stack.pop() {
+            if !shown_in_tree(dom, e) {
+                continue;
+            }
+            order.push(e);
+            stack.extend(dom[e].children.iter().rev().copied());
+        }
+        if let Ok(list) = selector::parse(&text, false) {
+            for &e in order.iter().filter(|&&e| !dom[e].is_text()) {
+                let mut unknown = None;
+                if selector::match_list(dom, &list, e, &mut unknown) == selector::Match::Yes {
+                    found.push(e);
+                }
+            }
+        }
+        if found.is_empty() {
+            how = "text";
+            let needle = text.trim_start_matches('<').trim_end_matches('>').to_lowercase();
+            for &e in &order {
+                let el = &dom[e];
+                let hit = if el.is_text() {
+                    el.text.as_deref().is_some_and(|x| x.to_lowercase().contains(&needle))
+                } else {
+                    el.local_name().contains(&needle)
+                        || el.attributes.iter().any(|(k, v)| !k.starts_with("data-lily-") && (k.contains(&needle) || v.to_lowercase().contains(&needle)))
+                };
+                if hit && !needle.is_empty() {
+                    found.push(e);
+                }
+            }
+        }
+        let nodes = found.iter().take(limit).map(|&e| obj(vec![("node", s(NodeRef::Element(e).name())), ("label", s(label_of(dom, e)))])).collect();
+        Ok(obj(vec![("nodes", Json::Array(nodes)), ("count", n(found.len() as f64)), ("how", s(how))]))
+    }
+
     fn context(&mut self, t: &mut Target, r: &Json) -> Result<Json, String> {
         let node = r.get("node").and_then(Json::str).and_then(NodeRef::parse).or(self.selected);
         let mut fields = vec![
