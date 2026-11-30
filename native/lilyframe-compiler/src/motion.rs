@@ -657,6 +657,11 @@ pub struct Keyframe {
     pub lengths: Option<Vec<UiLength>>,
     /// Its font (format 12).
     pub font: Option<KeyframeFont>,
+    /// Its transformation's functions (`translate`, `rotate`, `scale`, the `transform` list and the origin), which
+    /// the animation interpolates as Blink does (rotate(0) to rotate(360deg) turns once); None where they are not
+    /// known (a record without ANIMATION_TRANSFORMS, a keyframe the animation does not transform), which interpolates
+    /// the matrices.
+    pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
 }
 
 /// One animation of an element: its keyframes as the element's values, its timing, the fields its keyframes name.
@@ -735,7 +740,9 @@ impl Animation {
     /// The values at a directed progress: between the keyframes around it, eased by the earlier one's timing function.
     pub fn at(&self, progress: f64) -> Keyframe {
         let f = &self.frames;
-        if progress <= f[0].offset {
+        // At the first keyframe's offset itself the values are still interpolated (at 0), as Blink does: a transform
+        // from none is then an identity transform, not none, so the box keeps its stacking context as each cycle starts.
+        if progress < f[0].offset || f.len() < 2 {
             return f[0].clone();
         }
         for i in 1..f.len() {
@@ -749,7 +756,10 @@ impl Animation {
                     rgba: mix(a.rgba, b.rgba, e),
                     border_rgba: mix(a.border_rgba, b.border_rgba, e),
                     text_rgba: mix(a.text_rgba, b.text_rgba, e),
-                    transform: interpolate_transform(&a.transform, &b.transform, e),
+                    transform: match (&a.transform_source, &b.transform_source) {
+                        (Some(from), Some(to)) => from.interpolate(to, e).map(|m| m.to_ui()).unwrap_or_default(),
+                        _ => interpolate_transform(&a.transform, &b.transform, e),
+                    },
                     opacity: a.opacity + (b.opacity - a.opacity) * e,
                     easing: a.easing.clone(),
                     lengths: match (&a.lengths, &b.lengths) {
@@ -777,6 +787,7 @@ impl Animation {
                         }
                         _ => None,
                     },
+                    transform_source: None,
                 };
             }
         }
@@ -798,17 +809,27 @@ pub fn mix(from: u32, to: u32, p: f64) -> u32 {
     (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | (a * 255.0).round_ties_even().clamp(0.0, 255.0) as u32
 }
 
-/// Between two transformations, number by number (none as the identity). None only between two nones: while a
-/// transformation moves, the box keeps one, the identity included (document ABI 43: a stacking context and a containing
-/// block, as Blink's `HasCurrentTransformRelatedAnimation` in core/style/computed_style.h @158.0.8127.100).
+/// Between two transformations known only as matrices (none as the identity), as Chromium's `Transform::Blend` mixes
+/// two matrices: decomposed into translation, rotation, skew and scale, these mixed, the rotation the shorter way
+/// round (`compiler::transform::blend_matrices`); one or the other, switching halfway, when one is singular (Blink's
+/// fallback to discrete interpolation). Where the functions are known, `TransformSource::interpolate` is faithful and
+/// this is not: a rotation of 360° is no rotation here, and the origin, folded into the matrices, moves on the way.
+/// None only between two nones: while a transformation moves, the box keeps one, the identity included (document ABI
+/// 43: a stacking context and a containing block, as Blink's `HasCurrentTransformRelatedAnimation` in
+/// core/style/computed_style.h @158.0.8127.100).
 pub fn interpolate_transform(from: &UiTransform, to: &UiTransform, p: f64) -> UiTransform {
+    use crate::compiler::transform::{blend_matrices, CssTransform};
     if from.is_none() && to.is_none() {
         return UiTransform::default();
     }
     let a = if from.is_none() { UiTransform::IDENTITY } else { *from };
     let b = if to.is_none() { UiTransform::IDENTITY } else { *to };
-    let l = |x: f64, y: f64| x + (y - x) * p;
-    UiTransform::new(l(a.a, b.a), l(a.b, b.b), l(a.c, b.c), l(a.d, b.d), l(a.e, b.e), l(a.f, b.f), l(a.ew, b.ew), l(a.fw, b.fw), l(a.eh, b.eh), l(a.fh, b.fh))
+    let css = |t: &UiTransform| CssTransform { a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f, ew: t.ew, fw: t.fw, eh: t.eh, fh: t.fh };
+    match blend_matrices(&css(&a), &css(&b), p) {
+        Some(m) => m.to_ui(),
+        None if p < 0.5 => a,
+        None => b,
+    }
 }
 
 /// The animation-* lists of an element, from the shorthand (§3.10) or its longhands.

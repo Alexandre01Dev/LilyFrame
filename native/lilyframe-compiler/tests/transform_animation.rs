@@ -1,0 +1,106 @@
+//! Transform animations interpolated as Chromium interpolates them (CSS Transforms 2 §10, Blink's
+//! TransformOperations::Blend and Rotation::Slerp, gfx::Transform::Blend): by function, so that a spinner's
+//! rotate(0) to rotate(360deg) turns once, and by matrix decomposition where only the matrices are known.
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::motion::{interpolate_transform, Animation};
+use lilyframe_compiler::node::NodeId;
+use lilyframe_compiler::record::{prop, record};
+use lilyframe_compiler::ui::UiTransform;
+use std::collections::HashMap;
+
+fn page(css: &str, body: &str) -> CompiledPage {
+    let html = format!("<!doctype html><html><head><style>body {{ margin: 0 }} {css}</style></head><body>{body}</body></html>");
+    compile(&html, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, states: true, best_effort: true, ..CompileOptions::default() })
+}
+
+fn named(p: &CompiledPage, name: &str) -> NodeId {
+    p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn animation(p: &CompiledPage, name: &str) -> Animation {
+    let motion = p.tree[named(p, name)].motion.as_deref().expect("its motion");
+    motion.animations.as_ref().expect("its animations")[0].clone()
+}
+
+fn close(t: &UiTransform, want: [f64; 10]) -> bool {
+    let got = [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh];
+    got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9)
+}
+
+/// Tailwind's `animate-spin`: only a `to` keyframe, the element's own none as its `from`.
+const SPIN: &str = "@keyframes spin { to { transform: rotate(360deg) } } #s { width: 20px; height: 20px; animation: spin 1s linear infinite }";
+
+#[test]
+fn a_spinner_turns_once_a_cycle() {
+    let p = page(SPIN, "<div id=s></div>");
+    let a = animation(&p, "s");
+    // A quarter of the way: a quarter turn about the box's centre (50% 50%): x' = -y + w/2 + h/2, y' = x - w/2 + h/2.
+    let quarter = a.at(0.25).transform;
+    assert!(close(&quarter, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.5, -0.5, 0.5, 0.5]), "{quarter:?}");
+    // Halfway: a half turn, not the identity a matrix interpolation gives between two identities.
+    let half = a.at(0.5).transform;
+    assert!(close(&half, [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), "{half:?}");
+    // At its ends, no turn, still a transformation (the box keeps its stacking context while it runs).
+    assert!(close(&a.at(0.0).transform, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+}
+
+#[test]
+fn the_record_carries_the_keyframes_functions() {
+    let p = page(SPIN, "<div id=s></div>");
+    let id = named(&p, "s");
+    let index: HashMap<NodeId, i32> = p.tree.descendants_and_self(p.root.unwrap()).into_iter().enumerate().map(|(i, n)| (n, i as i32)).collect();
+    let bytes = record(&p.tree, id, &index);
+    // The properties: a u16 count, then each a u16 tag and a u32 length.
+    let (mut at, mut tags) = (2usize, Vec::new());
+    for _ in 0..u16::from_le_bytes([bytes[0], bytes[1]]) {
+        let tag = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+        let len = u32::from_le_bytes(bytes[at + 2..at + 6].try_into().unwrap()) as usize;
+        tags.push(tag);
+        at += 6 + len;
+    }
+    let animations = tags.iter().position(|&t| t == prop::ANIMATIONS).expect("ANIMATIONS");
+    assert_eq!(tags.get(animations + 1), Some(&prop::ANIMATION_TRANSFORMS), "{tags:?}");
+    // A colour animation does not carry them.
+    let p = page("@keyframes glow { to { background: red } } #g { animation: glow 1s }", "<div id=g></div>");
+    assert!(animation(&p, "g").frames.iter().all(|k| k.transform_source.is_none()));
+}
+
+#[test]
+fn functions_blend_by_primitive_and_rotations_about_their_axis() {
+    // translateX and translate share a primitive; rotate(30deg) to rotate(390deg) turns a full turn on the way.
+    let p = page(
+        "@keyframes m { from { transform: translateX(10px) rotate(30deg) } to { transform: translate(30px, 20px) rotate(390deg) } } #m { animation: m 1s linear }",
+        "<div id=m></div>",
+    );
+    let half = animation(&p, "m").at(0.5).transform;
+    let (s, c) = (210f64.to_radians().sin(), 210f64.to_radians().cos());
+    // translate(20px, 10px) rotate(210deg), about the centre.
+    assert!((half.a - c).abs() < 1e-9 && (half.b - s).abs() < 1e-9, "{half:?}");
+    assert!((half.e - 20.0).abs() < 1e-9 && (half.f - 10.0).abs() < 1e-9, "{half:?}");
+    // The translate, rotate and scale properties, each from its none.
+    let p = page("@keyframes r { to { rotate: 270deg; scale: 4 } } #r { animation: r 1s linear }", "<div id=r></div>");
+    let third = animation(&p, "r").at(1.0 / 3.0).transform;
+    // rotate(90deg) scale(2): x' = -2y, y' = 2x.
+    assert!((third.a).abs() < 1e-9 && (third.b - 2.0).abs() < 1e-9 && (third.c + 2.0).abs() < 1e-9, "{third:?}");
+}
+
+#[test]
+fn matrices_blend_by_decomposition() {
+    // Known only as matrices (a transition): rotate(90deg) halfway is rotate(45deg), not a shrunken box.
+    let r = |deg: f64| {
+        let t = deg.to_radians();
+        UiTransform::new(t.cos(), t.sin(), -t.sin(), t.cos(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    };
+    let half = interpolate_transform(&UiTransform::IDENTITY, &r(90.0), 0.5);
+    let want = r(45.0);
+    assert!(close(&half, [want.a, want.b, want.c, want.d, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), "{half:?}");
+    // The shorter way round: from 170° to -170° through 180°.
+    let mid = interpolate_transform(&r(170.0), &r(-170.0), 0.5);
+    assert!((mid.a + 1.0).abs() < 1e-9 && mid.b.abs() < 1e-9, "{mid:?}");
+    // A singular end does not decompose: one or the other, switching halfway.
+    let flat = UiTransform::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let squashed = UiTransform::new(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    assert_eq!(interpolate_transform(&squashed, &r(90.0), 0.4), squashed);
+    assert_eq!(interpolate_transform(&squashed, &r(90.0), 0.6), r(90.0));
+    let _ = flat;
+}

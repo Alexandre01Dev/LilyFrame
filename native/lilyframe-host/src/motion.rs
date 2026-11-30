@@ -1194,6 +1194,7 @@ mod tests {
                 easing: Easing::linear(),
                 lengths: Some(lengths),
                 font: None,
+                transform_source: None,
             }
         };
         Animation {

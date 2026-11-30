@@ -2073,6 +2073,17 @@ impl Compilation {
                 k.opacity = before.opacity;
                 let mut s = this.finish(&mut k, parent, is_root, tag, &mut ignored, true);
                 this.finish_paint(&mut s, &k, &mut ignored, false);
+                // Its transformation's functions, which the animation interpolates (as `finish` reads them).
+                let transform_source = k.motion.as_deref().and_then(|m| {
+                    super::transform::TransformSource::of(
+                        m.transform.as_deref(),
+                        m.translate.as_deref(),
+                        m.rotate.as_deref(),
+                        m.scale.as_deref(),
+                        m.transform_origin.as_deref(),
+                        &super::transform::compiled_length,
+                    )
+                });
                 Keyframe {
                     offset,
                     rgba: s.rgba,
@@ -2090,6 +2101,7 @@ impl Compilation {
                             letter_spacing: strut.letter_spacing,
                         }
                     }),
+                    transform_source: transform_source.map(Box::new),
                 }
             };
             let mut frames: Vec<Keyframe> = Vec::new();
@@ -2107,6 +2119,12 @@ impl Compilation {
             }
             if fields == field::NONE {
                 continue;
+            }
+            // The functions only matter to an animation that moves the transformation.
+            if fields & field::TRANSFORM == 0 {
+                for f in &mut frames {
+                    f.transform_source = None;
+                }
             }
             result.get_or_insert_with(Vec::new).push(Animation {
                 name: name.clone(),

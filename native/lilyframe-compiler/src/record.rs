@@ -70,6 +70,11 @@ pub mod prop {
     pub const LABEL_FOR: u16 = 33;
     pub const TRANSITIONS: u16 = 34;
     pub const ANIMATIONS: u16 = 35;
+    /// Each keyframe's transformation as its functions (`compiler::transform::TransformSource::encode`), written after
+    /// ANIMATIONS when an animation moves a transformation (format 14 too: an older reader skips it and interpolates
+    /// the keyframes' matrices): an i32, the animations' count, then for each its keyframes' count (i32) and for each
+    /// keyframe the count of its numbers (i32, 0 for none) and the numbers (doubles).
+    pub const ANIMATION_TRANSFORMS: u16 = 53;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
@@ -597,6 +602,21 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
                 }
             }
         });
+        if animations.iter().any(|a| a.frames.iter().any(|k| k.transform_source.is_some())) {
+            add(prop::ANIMATION_TRANSFORMS, &|b| {
+                b.i32(animations.len() as i32);
+                for a in animations {
+                    b.i32(a.frames.len() as i32);
+                    for k in &a.frames {
+                        let numbers = k.transform_source.as_deref().map(|t| t.encode()).unwrap_or_default();
+                        b.i32(numbers.len() as i32);
+                        for v in numbers {
+                            b.f64(v);
+                        }
+                    }
+                }
+            });
+        }
     }
     // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
     if let Some(date) = n.date_input.as_deref() {

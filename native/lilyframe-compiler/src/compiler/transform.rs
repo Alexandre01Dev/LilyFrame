@@ -109,71 +109,21 @@ pub fn of(
     origin: Option<&str>,
     length: &dyn Fn(&str) -> Option<Length>,
 ) -> Option<CssTransform> {
-    let mut m = IDENTITY;
-    if let Some(t) = translate_value.filter(|&t| t != "none") {
-        let parts = split(t);
-        if parts.is_empty() || parts.len() > 3 {
-            return None;
-        }
-        let tx = length(parts[0])?;
-        let mut ty = Length::ZERO;
-        if parts.len() > 1 {
-            ty = length(parts[1])?;
-        }
-        // A z translation does not move a flat box.
-        if parts.len() == 3 && !length(parts[2]).is_some_and(|z| z.fraction == 0.0) {
-            return None;
-        }
-        m = m.then(&translate(tx, ty));
-    }
-    if let Some(r) = rotate.filter(|&r| r != "none") {
-        let parts = split(r);
-        // An angle, or an axis (x, y, z, or three numbers) then an angle.
-        let angle = angle(parts.last()?)?;
-        let turn = match parts.len() {
-            1 => Some(rotate_z(angle)),
-            2 => match parts[0] {
-                "x" => Some(rotate_x(angle)),
-                "y" => Some(rotate_y(angle)),
-                "z" => Some(rotate_z(angle)),
-                _ => None,
-            },
-            4 => rotate_3d(parts[0], parts[1], parts[2], angle),
-            _ => None,
-        }?;
-        m = m.then(&turn);
-    }
-    if let Some(s) = scale.filter(|&s| s != "none") {
-        let parts = split(s);
-        if parts.is_empty() || parts.len() > 3 {
-            return None;
-        }
-        let sx = factor(parts[0])?;
-        let mut sy = sx;
-        if parts.len() > 1 {
-            sy = factor(parts[1])?;
-        }
-        if parts.len() == 3 {
-            factor(parts[2])?;
-        }
-        m = m.then(&linear(sx, 0.0, 0.0, sy));
-    }
-    if let Some(list) = transform.filter(|&l| l != "none") {
-        m = m.then(&functions(list, length)?);
-    }
-    if m.is_identity() {
-        return Some(m);
-    }
-    // About the origin: translate(origin) · m · translate(−origin).
-    let (ox, oy) = transform_origin(origin, length)?;
-    Some(translate(ox, oy).then(&m).then(&translate(ox.negate(), oy.negate())))
+    let source = TransformSource::of(transform, translate_value, rotate, scale, origin, length)?;
+    Some(source.matrix().unwrap_or(IDENTITY))
 }
 
-/// A `transform` list's functions, composed left to right; None when one is not valid.
+/// A `transform` list's functions, composed left to right; None when one is not valid or there is none.
 pub fn functions(value: &str, length: &dyn Fn(&str) -> Option<Length>) -> Option<CssTransform> {
-    let mut m = IDENTITY;
+    let list = primitives(value, length)?;
+    (!list.is_empty()).then(|| fold(&list))
+}
+
+/// A `transform` list's functions as they interpolate (CSS Transforms 2 §10); None when one is not valid. Empty for an
+/// empty value.
+pub fn primitives(value: &str, length: &dyn Fn(&str) -> Option<Length>) -> Option<Vec<Primitive>> {
+    let mut list = Vec::new();
     let mut i = 0;
-    let mut any = false;
     while i < value.len() {
         let rest = &value[i..];
         let skipped = rest.len() - rest.trim_start().len();
@@ -185,14 +135,42 @@ pub fn functions(value: &str, length: &dyn Fn(&str) -> Option<Length>) -> Option
         let close = open + value[open..].find(')')?;
         let name = value[i..open].trim().to_lowercase();
         let args = arguments(&value[open + 1..close]);
-        m = m.then(&function(&name, &args, length)?);
-        any = true;
+        list.push(primitive(&name, &args, length)?);
         i = close + 1;
     }
-    any.then_some(m)
+    Some(list)
 }
 
-fn function(name: &str, a: &[&str], length: &dyn Fn(&str) -> Option<Length>) -> Option<CssTransform> {
+/// Functions composed left to right (the first applied last).
+fn fold(list: &[Primitive]) -> CssTransform {
+    list.iter().fold(IDENTITY, |m, f| m.then(&f.matrix()))
+}
+
+/// A transform function as Blink keeps it to interpolate it, by its primitive (`TransformOperation::PrimitiveType`,
+/// third_party/blink/renderer/platform/transforms/transform_operation.h, Chromium main of 2026-11): the translations
+/// share one, the scales one, every rotation one (kRotate3D), while skewX, skewY and skew are three, and matrix and
+/// matrix3d two. z is dropped where a flat box does not show it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Primitive {
+    /// translate, translateX, translateY, translateZ, translate3d.
+    Translate(Length, Length),
+    /// scale, scaleX, scaleY, scaleZ, scale3d.
+    Scale(f64, f64),
+    /// rotate, rotateX, rotateY, rotateZ, rotate3d: an axis as written (not normalised) and an angle in radians.
+    Rotate([f64; 3], f64),
+    SkewX(f64),
+    SkewY(f64),
+    /// skew(x, y), angles in radians.
+    Skew(f64, f64),
+    Matrix(CssTransform),
+    /// matrix3d, flattened.
+    Matrix3d(CssTransform),
+    /// perspective(): nothing a flat box shows (with a rotation about x or y it would foreshorten it, not drawn).
+    Perspective,
+}
+
+fn primitive(name: &str, a: &[&str], length: &dyn Fn(&str) -> Option<Length>) -> Option<Primitive> {
+    use Primitive::*;
     let l = |i: usize| a.get(i).and_then(|v| length(v));
     let g = |i: usize| a.get(i).and_then(|v| angle(v));
     let fac = |i: usize| a.get(i).and_then(|v| factor(v));
@@ -200,7 +178,7 @@ fn function(name: &str, a: &[&str], length: &dyn Fn(&str) -> Option<Length>) -> 
     match name {
         "matrix" if a.len() == 6 => {
             let v = numbers()?;
-            Some(CssTransform { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5], ew: 0.0, fw: 0.0, eh: 0.0, fh: 0.0 })
+            Some(Matrix(CssTransform { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5], ew: 0.0, fw: 0.0, eh: 0.0, fh: 0.0 }))
         }
         "matrix3d" if a.len() == 16 => {
             // Column-major; flattened: x' = m11 x + m21 y + m41, y' = m12 x + m22 y + m42, without perspective.
@@ -208,74 +186,573 @@ fn function(name: &str, a: &[&str], length: &dyn Fn(&str) -> Option<Length>) -> 
             if v[3] != 0.0 || v[7] != 0.0 || v[11] != 0.0 || v[15] != 1.0 {
                 return None;
             }
-            Some(CssTransform { a: v[0], b: v[1], c: v[4], d: v[5], e: v[12], f: v[13], ew: 0.0, fw: 0.0, eh: 0.0, fh: 0.0 })
+            Some(Matrix3d(CssTransform { a: v[0], b: v[1], c: v[4], d: v[5], e: v[12], f: v[13], ew: 0.0, fw: 0.0, eh: 0.0, fh: 0.0 }))
         }
         "translate" if a.len() == 1 || a.len() == 2 => {
             let x = l(0)?;
             let y = if a.len() == 2 { l(1)? } else { Length::ZERO };
-            Some(translate(x, y))
+            Some(Translate(x, y))
         }
-        "translatex" if a.len() == 1 => Some(translate(l(0)?, Length::ZERO)),
-        "translatey" if a.len() == 1 => Some(translate(Length::ZERO, l(0)?)),
-        "translatez" if a.len() == 1 && l(0).is_some_and(|z| z.fraction == 0.0) => Some(IDENTITY),
+        "translatex" if a.len() == 1 => Some(Translate(l(0)?, Length::ZERO)),
+        "translatey" if a.len() == 1 => Some(Translate(Length::ZERO, l(0)?)),
+        "translatez" if a.len() == 1 && l(0).is_some_and(|z| z.fraction == 0.0) => Some(Translate(Length::ZERO, Length::ZERO)),
         "translate3d" if a.len() == 3 => {
             let (x, y) = (l(0)?, l(1)?);
             l(2).filter(|z| z.fraction == 0.0)?;
-            Some(translate(x, y))
+            Some(Translate(x, y))
         }
         "scale" if a.len() == 1 || a.len() == 2 => {
             let sx = fac(0)?;
             let sy = if a.len() == 2 { fac(1)? } else { sx };
-            Some(linear(sx, 0.0, 0.0, sy))
+            Some(Scale(sx, sy))
         }
-        "scalex" if a.len() == 1 => Some(linear(fac(0)?, 0.0, 0.0, 1.0)),
-        "scaley" if a.len() == 1 => Some(linear(1.0, 0.0, 0.0, fac(0)?)),
-        "scalez" if a.len() == 1 => fac(0).map(|_| IDENTITY),
+        "scalex" if a.len() == 1 => Some(Scale(fac(0)?, 1.0)),
+        "scaley" if a.len() == 1 => Some(Scale(1.0, fac(0)?)),
+        "scalez" if a.len() == 1 => fac(0).map(|_| Scale(1.0, 1.0)),
         "scale3d" if a.len() == 3 => {
             let (sx, sy) = (fac(0)?, fac(1)?);
             fac(2)?;
-            Some(linear(sx, 0.0, 0.0, sy))
+            Some(Scale(sx, sy))
         }
-        "rotate" | "rotatez" if a.len() == 1 => Some(rotate_z(g(0)?)),
-        "rotatex" if a.len() == 1 => Some(rotate_x(g(0)?)),
-        "rotatey" if a.len() == 1 => Some(rotate_y(g(0)?)),
-        "rotate3d" if a.len() == 4 => rotate_3d(a[0], a[1], a[2], g(3)?),
+        "rotate" | "rotatez" if a.len() == 1 => Some(Rotate([0.0, 0.0, 1.0], g(0)?)),
+        "rotatex" if a.len() == 1 => Some(Rotate([1.0, 0.0, 0.0], g(0)?)),
+        "rotatey" if a.len() == 1 => Some(Rotate([0.0, 1.0, 0.0], g(0)?)),
+        "rotate3d" if a.len() == 4 => Some(Rotate([number(a[0])?, number(a[1])?, number(a[2])?], g(3)?)),
         "skew" if a.len() == 1 || a.len() == 2 => {
             let ax = g(0)?;
             let ay = if a.len() == 2 { g(1)? } else { 0.0 };
-            Some(linear(1.0, ay.tan(), ax.tan(), 1.0))
+            Some(Skew(ax, ay))
         }
-        "skewx" if a.len() == 1 => Some(linear(1.0, 0.0, g(0)?.tan(), 1.0)),
-        "skewy" if a.len() == 1 => Some(linear(1.0, g(0)?.tan(), 0.0, 1.0)),
-        // Alone it changes nothing a flat box shows (with a rotation about x or y it would foreshorten it, not drawn).
-        "perspective" if a.len() == 1 && (a[0] == "none" || l(0).is_some_and(|p| p.fraction == 0.0)) => Some(IDENTITY),
+        "skewx" if a.len() == 1 => Some(SkewX(g(0)?)),
+        "skewy" if a.len() == 1 => Some(SkewY(g(0)?)),
+        "perspective" if a.len() == 1 && (a[0] == "none" || l(0).is_some_and(|p| p.fraction == 0.0)) => Some(Perspective),
         _ => None,
     }
 }
 
-// The rotation matrices of Transforms 2 §13, flattened (z dropped).
-fn rotate_z(t: f64) -> CssTransform {
-    linear(t.cos(), t.sin(), -t.sin(), t.cos())
-}
-fn rotate_x(t: f64) -> CssTransform {
-    linear(1.0, 0.0, 0.0, t.cos())
-}
-fn rotate_y(t: f64) -> CssTransform {
-    linear(t.cos(), 0.0, 0.0, 1.0)
+impl Primitive {
+    /// What it draws.
+    pub fn matrix(&self) -> CssTransform {
+        match *self {
+            Primitive::Translate(x, y) => translate(x, y),
+            Primitive::Scale(sx, sy) => linear(sx, 0.0, 0.0, sy),
+            Primitive::Rotate(axis, t) => rotation(axis, t),
+            Primitive::SkewX(ax) => linear(1.0, 0.0, ax.tan(), 1.0),
+            Primitive::SkewY(ay) => linear(1.0, ay.tan(), 0.0, 1.0),
+            Primitive::Skew(ax, ay) => linear(1.0, ay.tan(), ax.tan(), 1.0),
+            Primitive::Matrix(m) | Primitive::Matrix3d(m) => m,
+            Primitive::Perspective => IDENTITY,
+        }
+    }
+
+    /// Whether it blends with `other` function by function (`TransformOperation::CanBlendWith`: the same primitive).
+    fn can_blend_with(&self, other: &Primitive) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
+    /// Whether what it draws depends on the box's size (a percentage; Blink's `BoxSizeDependencies`).
+    fn depends_on_size(&self) -> bool {
+        matches!(*self, Primitive::Translate(x, y) if x.fraction != 0.0 || y.fraction != 0.0)
+    }
+
+    /// Itself at `p` from `from` (None: the identity of its kind), as Blink's `TransformOperation::Blend` without
+    /// `blend_to_identity`; None where Blink's gives none (a matrix that does not decompose).
+    fn blend(&self, from: Option<&Primitive>, p: f64) -> Option<Primitive> {
+        use Primitive::*;
+        let l = |a: f64, b: f64| a + (b - a) * p;
+        let len = |a: Length, b: Length| Length { points: l(a.points, b.points), fraction: l(a.fraction, b.fraction) };
+        Some(match (*self, from.copied()) {
+            (Translate(x, y), f) => {
+                let (fx, fy) = if let Some(Translate(fx, fy)) = f { (fx, fy) } else { (Length::ZERO, Length::ZERO) };
+                Translate(len(fx, x), len(fy, y))
+            }
+            (Scale(x, y), f) => {
+                let (fx, fy) = if let Some(Scale(fx, fy)) = f { (fx, fy) } else { (1.0, 1.0) };
+                Scale(l(fx, x), l(fy, y))
+            }
+            (Rotate(axis, t), Some(Rotate(fa, ft))) => {
+                let (axis, t) = slerp_rotation((fa, ft), (axis, t), p);
+                Rotate(axis, t)
+            }
+            // Without a from: Rotation(Axis(), Angle() * progress).
+            (Rotate(axis, t), _) => Rotate(axis, t * p),
+            (SkewX(x), f) => SkewX(l(if let Some(SkewX(fx)) = f { fx } else { 0.0 }, x)),
+            (SkewY(y), f) => SkewY(l(if let Some(SkewY(fy)) = f { fy } else { 0.0 }, y)),
+            (Skew(x, y), f) => {
+                let (fx, fy) = if let Some(Skew(fx, fy)) = f { (fx, fy) } else { (0.0, 0.0) };
+                Skew(l(fx, x), l(fy, y))
+            }
+            (Matrix(m), f) => Matrix(blend_matrices(&if let Some(Matrix(fm)) = f { fm } else { IDENTITY }, &m, p)?),
+            (Matrix3d(m), f) => Matrix3d(blend_matrices(&if let Some(Matrix3d(fm)) = f { fm } else { IDENTITY }, &m, p)?),
+            (Perspective, _) => Perspective,
+        })
+    }
+
+    /// Itself at `p` towards the identity of its kind (Blink's `Blend(nullptr, progress, true)`).
+    fn blend_to_identity(&self, p: f64) -> Option<Primitive> {
+        use Primitive::*;
+        let identity = match *self {
+            Translate(..) => Translate(Length::ZERO, Length::ZERO),
+            Scale(..) => Scale(1.0, 1.0),
+            // Rotation(Axis(), Angle() * (1 - progress)).
+            Rotate(axis, t) => return Some(Rotate(axis, t * (1.0 - p))),
+            SkewX(_) => SkewX(0.0),
+            SkewY(_) => SkewY(0.0),
+            Skew(..) => Skew(0.0, 0.0),
+            Matrix(_) => Matrix(IDENTITY),
+            Matrix3d(_) => Matrix3d(IDENTITY),
+            Perspective => Perspective,
+        };
+        identity.blend(Some(self), p)
+    }
 }
 
-fn rotate_3d(sx: &str, sy: &str, sz: &str, t: f64) -> Option<CssTransform> {
-    let (mut x, mut y, mut z) = (number(sx)?, number(sy)?, number(sz)?);
+/// The rotation about `axis` by `t` radians (none about a zero axis, as Chromium's `Transform::RotateAbout`), flattened.
+fn rotation(axis: [f64; 3], t: f64) -> CssTransform {
+    let [mut x, mut y, mut z] = axis;
     let n = (x * x + y * y + z * z).sqrt();
-    if n == 0.0 {
-        return Some(IDENTITY);
+    if n == 0.0 || t == 0.0 {
+        return IDENTITY;
     }
     (x, y, z) = (x / n, y / n, z / n);
     let s = (t / 2.0).sin();
     let sc = s * (t / 2.0).cos();
     let sq = s * s;
-    // m11, m12, m21, m22 of the 3D rotation.
-    Some(linear(1.0 - 2.0 * (y * y + z * z) * sq, 2.0 * (x * y * sq + z * sc), 2.0 * (x * y * sq - z * sc), 1.0 - 2.0 * (x * x + z * z) * sq))
+    // m11, m12, m21, m22 of the 3D rotation (Transforms 2 §13).
+    linear(1.0 - 2.0 * (y * y + z * z) * sq, 2.0 * (x * y * sq + z * sc), 2.0 * (x * y * sq - z * sc), 1.0 - 2.0 * (x * x + z * z) * sq)
+}
+
+/// Blink's `Rotation::Slerp` (platform/transforms/rotation.cc): about a common axis (either angle zero, or the axes
+/// parallel and the same way round) the angles mixed, so that 0 to 360° turns once; else the quaternions slerped.
+fn slerp_rotation(from: ([f64; 3], f64), to: ([f64; 3], f64), p: f64) -> ([f64; 3], f64) {
+    // kAngleEpsilon: 1e-4 degrees.
+    let epsilon = 1e-4_f64.to_radians();
+    let zero = |a: [f64; 3]| a == [0.0, 0.0, 0.0];
+    let normal = |a: [f64; 3]| {
+        let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        if n > 0.0 && n.is_finite() { [a[0] / n, a[1] / n, a[2] / n] } else { [0.0, 0.0, 1.0] }
+    };
+    let l = |a: f64, b: f64| a + (b - a) * p;
+    let ((a, ta), (b, tb)) = (from, to);
+    let (zero_a, zero_b) = if zero(a) || zero(b) { (zero(a), zero(b)) } else { (ta.abs() < epsilon, tb.abs() < epsilon) };
+    if zero_a && zero_b {
+        return ([0.0, 0.0, 1.0], 0.0);
+    }
+    if zero_a {
+        return (normal(b), l(0.0, tb));
+    }
+    if zero_b {
+        return (normal(a), l(ta, 0.0));
+    }
+    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (a2, b2) = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2], b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+    if dot >= 0.0 && (1.0 - (dot * dot) / (a2 * b2)).abs() <= epsilon {
+        return (normal(a), l(ta, tb));
+    }
+    let q = Quaternion::from_axis_angle(a, ta).slerp(&Quaternion::from_axis_angle(b, tb), p);
+    // ComputeRotation: the angle 2 acos(w), the axis (x, y, z) normalised.
+    (normal([q.x, q.y, q.z]), 2.0 * q.w.clamp(-1.0, 1.0).acos())
+}
+
+/// A rotation as a unit quaternion (Chromium's `gfx::Quaternion`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Quaternion {
+    x: f64,
+    y: f64,
+    z: f64,
+    w: f64,
+}
+
+impl Quaternion {
+    fn from_axis_angle(axis: [f64; 3], t: f64) -> Quaternion {
+        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        // kEpsilon of ui/gfx/geometry/quaternion.cc.
+        if n < 1e-5 {
+            return Quaternion { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+        }
+        let s = (0.5 * t).sin() / n;
+        Quaternion { x: s * axis[0], y: s * axis[1], z: s * axis[2], w: (0.5 * t).cos() }
+    }
+
+    /// `Quaternion::Slerp`: the shorter way round (a half angle under 90°); itself when both are one rotation.
+    fn slerp(&self, to: &Quaternion, t: f64) -> Quaternion {
+        let mut from = *self;
+        let mut cos_half = from.x * to.x + from.y * to.y + from.z * to.z + from.w * to.w;
+        if cos_half < 0.0 {
+            from = Quaternion { x: -from.x, y: -from.y, z: -from.z, w: -from.w };
+            cos_half = -cos_half;
+        }
+        cos_half = cos_half.min(1.0);
+        let sin_half = (1.0 - cos_half * cos_half).sqrt();
+        if sin_half < 1e-5 {
+            return *self;
+        }
+        let half = cos_half.acos();
+        let (sa, sb) = (((1.0 - t) * half).sin() / sin_half, (t * half).sin() / sin_half);
+        Quaternion { x: sa * from.x + sb * to.x, y: sa * from.y + sb * to.y, z: sa * from.z + sb * to.z, w: sa * from.w + sb * to.w }
+    }
+}
+
+/// A flat matrix decomposed as Chromium's `Matrix44::Decompose2d` (ui/gfx/geometry/matrix44.cc; CSS Transforms 1
+/// §Decomposing a 2D matrix): M = translate · rotate · skew · scale, its translation with the parts that follow the
+/// box's size.
+#[derive(Clone, Copy, Debug)]
+struct Decomposed {
+    translate: [f64; 6],
+    scale: [f64; 2],
+    skew: f64,
+    rotation: Quaternion,
+}
+
+/// None for a singular matrix (it does not decompose).
+fn decompose(m: &CssTransform) -> Option<Decomposed> {
+    let (mut m11, mut m12, mut m21, mut m22) = (m.a, m.b, m.c, m.d);
+    let determinant = m11 * m22 - m12 * m21;
+    if determinant == 0.0 || !determinant.is_finite() {
+        return None;
+    }
+    let mut scale = [1.0, 1.0];
+    // A flip, of x or of y (flipping both is a half turn).
+    if determinant < 0.0 {
+        if m11 < m22 {
+            scale[0] = -1.0;
+        } else {
+            scale[1] = -1.0;
+        }
+    }
+    scale[0] *= (m11 * m11 + m12 * m12).sqrt();
+    m11 /= scale[0];
+    m12 /= scale[0];
+    let shear = m11 * m21 + m12 * m22;
+    m21 -= m11 * shear;
+    m22 -= m12 * shear;
+    scale[1] *= (m21 * m21 + m22 * m22).sqrt();
+    let angle = m12.atan2(m11);
+    Some(Decomposed {
+        translate: [m.e, m.f, m.ew, m.fw, m.eh, m.fh],
+        scale,
+        skew: shear / scale[1],
+        rotation: Quaternion { x: 0.0, y: 0.0, z: (0.5 * angle).sin(), w: (0.5 * angle).cos() },
+    })
+}
+
+/// `Transform::Compose`: the translation, then the rotation, the skew (row 0, column 1) and the scale.
+fn compose(d: &Decomposed) -> CssTransform {
+    let q = d.rotation;
+    // Transform(const Quaternion&), flattened.
+    let r = linear(1.0 - 2.0 * (q.y * q.y + q.z * q.z), 2.0 * (q.x * q.y + q.z * q.w), 2.0 * (q.x * q.y - q.z * q.w), 1.0 - 2.0 * (q.x * q.x + q.z * q.z));
+    let m = r.then(&linear(1.0, 0.0, d.skew, 1.0)).then(&linear(d.scale[0], 0.0, 0.0, d.scale[1]));
+    let [e, f, ew, fw, eh, fh] = d.translate;
+    CssTransform { e, f, ew, fw, eh, fh, ..m }
+}
+
+/// Two flat matrices at `p` as Chromium's `Transform::Blend` mixes them (BlendDecomposedTransforms): decomposed, their
+/// translations, scales and skews mixed, their rotations slerped. None when one is singular.
+pub fn blend_matrices(from: &CssTransform, to: &CssTransform, p: f64) -> Option<CssTransform> {
+    let (a, b) = (decompose(from)?, decompose(to)?);
+    let l = |x: f64, y: f64| x * (1.0 - p) + y * p;
+    let mut translate = [0.0; 6];
+    for (i, t) in translate.iter_mut().enumerate() {
+        *t = l(a.translate[i], b.translate[i]);
+    }
+    Some(compose(&Decomposed {
+        translate,
+        scale: [l(a.scale[0], b.scale[0]), l(a.scale[1], b.scale[1])],
+        skew: l(a.skew, b.skew),
+        rotation: a.rotation.slerp(&b.rotation, p),
+    }))
+}
+
+/// Two `transform` lists at `p` as Blink's `TransformOperations::Blend` (platform/transforms/transform_operations.cc):
+/// equal lists as they are; function by function while their primitives match (the shorter padded with identities
+/// when they match to its end); the rest of both as two matrices blended by decomposition. Where a function or the rest
+/// does not blend (a singular matrix), the whole list is the nearer end's; only the rest is when it depends on the
+/// box's size (`InterpolatedTransformOperation::Apply`).
+pub fn blend_lists(from: &[Primitive], to: &[Primitive], p: f64) -> CssTransform {
+    fold(&blend_list(from, to, p))
+}
+
+/// `blend_lists` as functions (what Blink's blended `TransformOperations` hold, a transition's value of this moment to
+/// start the next one from): the matched functions blended, the rest of both as one matrix (Blink's
+/// `InterpolatedTransformOperation`, here applied at once: its box-relative translation stays relative).
+pub fn blend_list(from: &[Primitive], to: &[Primitive], p: f64) -> Vec<Primitive> {
+    if from == to {
+        return to.to_vec();
+    }
+    let shorter = from.len().min(to.len());
+    let longer = from.len().max(to.len());
+    let matching = (0..shorter).find(|&i| !to[i].can_blend_with(&from[i])).unwrap_or(longer);
+    let nearer = || if p < 0.5 { from.to_vec() } else { to.to_vec() };
+    let mut out = Vec::with_capacity(matching + 1);
+    for i in 0..matching {
+        let blended = match (from.get(i), to.get(i)) {
+            (f, Some(t)) => t.blend(f, p),
+            (Some(f), None) => f.blend_to_identity(p),
+            (None, None) => None,
+        };
+        match blended {
+            Some(b) => out.push(b),
+            None => return nearer(),
+        }
+    }
+    if matching < longer {
+        let (rest_from, rest_to) = (&from[matching.min(from.len())..], &to[matching.min(to.len())..]);
+        let sized = rest_from.iter().chain(rest_to).any(Primitive::depends_on_size);
+        match blend_matrices(&fold(rest_from), &fold(rest_to), p) {
+            Some(r) => out.push(Primitive::Matrix(r)),
+            None if sized => out.extend_from_slice(if p < 0.5 { rest_from } else { rest_to }),
+            None => return nearer(),
+        }
+    }
+    out
+}
+
+/// A box's transformation as its parts, to interpolate them as Blink does: the `translate`, `rotate` and `scale`
+/// properties (each interpolated alone, none as its identity), the `transform` list, and `transform-origin`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformSource {
+    pub translate: Option<Primitive>,
+    pub rotate: Option<Primitive>,
+    pub scale: Option<Primitive>,
+    pub list: Option<Vec<Primitive>>,
+    pub origin: (Length, Length),
+}
+
+impl TransformSource {
+    /// From the computed `transform`, `translate`, `rotate`, `scale` and `transform-origin` (None where one is none or
+    /// initial). None when a value is not valid.
+    pub fn of(
+        transform: Option<&str>,
+        translate_value: Option<&str>,
+        rotate: Option<&str>,
+        scale: Option<&str>,
+        origin: Option<&str>,
+        length: &dyn Fn(&str) -> Option<Length>,
+    ) -> Option<TransformSource> {
+        let mut source = TransformSource { translate: None, rotate: None, scale: None, list: None, origin: transform_origin(origin, length)? };
+        if let Some(t) = translate_value.filter(|&t| t != "none") {
+            let parts = split(t);
+            if parts.is_empty() || parts.len() > 3 {
+                return None;
+            }
+            let tx = length(parts[0])?;
+            let mut ty = Length::ZERO;
+            if parts.len() > 1 {
+                ty = length(parts[1])?;
+            }
+            // A z translation does not move a flat box.
+            if parts.len() == 3 && !length(parts[2]).is_some_and(|z| z.fraction == 0.0) {
+                return None;
+            }
+            source.translate = Some(Primitive::Translate(tx, ty));
+        }
+        if let Some(r) = rotate.filter(|&r| r != "none") {
+            let parts = split(r);
+            // An angle, or an axis (x, y, z, or three numbers) then an angle.
+            let angle = angle(parts.last()?)?;
+            let axis = match parts.len() {
+                1 => [0.0, 0.0, 1.0],
+                2 => match parts[0] {
+                    "x" => [1.0, 0.0, 0.0],
+                    "y" => [0.0, 1.0, 0.0],
+                    "z" => [0.0, 0.0, 1.0],
+                    _ => return None,
+                },
+                4 => [number(parts[0])?, number(parts[1])?, number(parts[2])?],
+                _ => return None,
+            };
+            source.rotate = Some(Primitive::Rotate(axis, angle));
+        }
+        if let Some(s) = scale.filter(|&s| s != "none") {
+            let parts = split(s);
+            if parts.is_empty() || parts.len() > 3 {
+                return None;
+            }
+            let sx = factor(parts[0])?;
+            let mut sy = sx;
+            if parts.len() > 1 {
+                sy = factor(parts[1])?;
+            }
+            if parts.len() == 3 {
+                factor(parts[2])?;
+            }
+            source.scale = Some(Primitive::Scale(sx, sy));
+        }
+        if let Some(list) = transform.filter(|&l| l != "none") {
+            let list = primitives(list, length)?;
+            if list.is_empty() {
+                return None;
+            }
+            source.list = Some(list);
+        }
+        Some(source)
+    }
+
+    /// Whether every part is none.
+    pub fn is_none(&self) -> bool {
+        self.translate.is_none() && self.rotate.is_none() && self.scale.is_none() && self.list.is_none()
+    }
+
+    /// What it draws (CSS Transforms 2 §6: translate, rotate, scale, then the list, about the origin); None when every
+    /// part is none.
+    pub fn matrix(&self) -> Option<CssTransform> {
+        if self.is_none() {
+            return None;
+        }
+        let mut m = IDENTITY;
+        for part in [&self.translate, &self.rotate, &self.scale].into_iter().flatten() {
+            m = m.then(&part.matrix());
+        }
+        if let Some(list) = &self.list {
+            m = m.then(&fold(list));
+        }
+        Some(about(m, self.origin))
+    }
+
+    /// Between itself and `to` at `p`, each part as Blink interpolates it (CSSTranslateInterpolationType;
+    /// CSSRotateInterpolationType, Rotation::Slerp; CSSScaleInterpolationType; the list's TransformOperations::Blend;
+    /// the origin's lengths), composed as a box draws them. None between two nones.
+    pub fn interpolate(&self, to: &TransformSource, p: f64) -> Option<CssTransform> {
+        self.blend(to, p).matrix()
+    }
+
+    /// The value between itself and `to` at `p`, as its parts (what an interrupted transition starts the next from,
+    /// Blink's animated `ComputedStyle`): none between two nones.
+    pub fn blend(&self, to: &TransformSource, p: f64) -> TransformSource {
+        let one = |a: &Option<Primitive>, b: &Option<Primitive>| -> Option<Primitive> {
+            match (a, b) {
+                (None, None) => None,
+                // Two of one property's functions always blend (a translate, a rotate, a scale).
+                (a, Some(b)) => b.blend(a.as_ref(), p).or_else(|| Some(b.clone())),
+                (Some(a), None) => a.blend_to_identity(p).or_else(|| Some(a.clone())),
+            }
+        };
+        let list = (self.list.is_some() || to.list.is_some())
+            .then(|| blend_list(self.list.as_deref().unwrap_or(&[]), to.list.as_deref().unwrap_or(&[]), p));
+        let l = |a: Length, b: Length| Length { points: a.points + (b.points - a.points) * p, fraction: a.fraction + (b.fraction - a.fraction) * p };
+        TransformSource {
+            translate: one(&self.translate, &to.translate),
+            rotate: one(&self.rotate, &to.rotate),
+            scale: one(&self.scale, &to.scale),
+            list,
+            origin: (l(self.origin.0, to.origin.0), l(self.origin.1, to.origin.1)),
+        }
+    }
+
+    /// As numbers, for a record: translate, rotate and scale (each a function, or 0 for none), the list's length (-1 for
+    /// none) then its functions, the origin's four numbers (x's points and fraction, then y's). A function is its kind
+    /// (1 translate, 2 scale, 3 rotate, 4 skewX, 5 skewY, 6 skew, 7 matrix, 8 matrix3d, 9 perspective) then its numbers.
+    pub fn encode(&self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(16);
+        let function = |out: &mut Vec<f64>, f: &Primitive| match *f {
+            Primitive::Translate(x, y) => out.extend([1.0, x.points, x.fraction, y.points, y.fraction]),
+            Primitive::Scale(x, y) => out.extend([2.0, x, y]),
+            Primitive::Rotate(a, t) => out.extend([3.0, a[0], a[1], a[2], t]),
+            Primitive::SkewX(x) => out.extend([4.0, x]),
+            Primitive::SkewY(y) => out.extend([5.0, y]),
+            Primitive::Skew(x, y) => out.extend([6.0, x, y]),
+            Primitive::Matrix(m) => out.extend([7.0, m.a, m.b, m.c, m.d, m.e, m.f, m.ew, m.fw, m.eh, m.fh]),
+            Primitive::Matrix3d(m) => out.extend([8.0, m.a, m.b, m.c, m.d, m.e, m.f, m.ew, m.fw, m.eh, m.fh]),
+            Primitive::Perspective => out.push(9.0),
+        };
+        for part in [&self.translate, &self.rotate, &self.scale] {
+            match part {
+                Some(f) => function(&mut out, f),
+                None => out.push(0.0),
+            }
+        }
+        match &self.list {
+            Some(list) => {
+                out.push(list.len() as f64);
+                for f in list {
+                    function(&mut out, f);
+                }
+            }
+            None => out.push(-1.0),
+        }
+        out.extend([self.origin.0.points, self.origin.0.fraction, self.origin.1.points, self.origin.1.fraction]);
+        out
+    }
+
+    /// From `encode`'s numbers; None unless they read whole so.
+    pub fn decode(values: &[f64]) -> Option<TransformSource> {
+        let mut r = Numbers { values, at: 0 };
+        let (translate, rotate, scale) = (r.function()?, r.function()?, r.function()?);
+        let count = r.take(1)?[0];
+        let list = if count < 0.0 {
+            None
+        } else {
+            let count = count as usize;
+            if count > values.len() {
+                return None;
+            }
+            let mut list = Vec::with_capacity(count);
+            for _ in 0..count {
+                list.push(r.function()??);
+            }
+            Some(list)
+        };
+        let o = r.take(4)?;
+        let origin = (Length { points: o[0], fraction: o[1] }, Length { points: o[2], fraction: o[3] });
+        (r.at == values.len()).then_some(TransformSource { translate, rotate, scale, list, origin })
+    }
+}
+
+/// `encode`'s numbers as they are read.
+struct Numbers<'a> {
+    values: &'a [f64],
+    at: usize,
+}
+
+impl<'a> Numbers<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [f64]> {
+        let s = self.values.get(self.at..self.at + n)?;
+        self.at += n;
+        Some(s)
+    }
+
+    /// A function, or None for kind 0; None outside (an unknown kind, too few numbers).
+    fn function(&mut self) -> Option<Option<Primitive>> {
+        let length = |v: &[f64], i: usize| Length { points: v[i], fraction: v[i + 1] };
+        let matrix = |v: &[f64]| CssTransform { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5], ew: v[6], fw: v[7], eh: v[8], fh: v[9] };
+        let kind = self.take(1)?[0];
+        if kind.fract() != 0.0 {
+            return None;
+        }
+        Some(Some(match kind as i64 {
+            0 => return Some(None),
+            1 => {
+                let v = self.take(4)?;
+                Primitive::Translate(length(v, 0), length(v, 2))
+            }
+            2 => {
+                let v = self.take(2)?;
+                Primitive::Scale(v[0], v[1])
+            }
+            3 => {
+                let v = self.take(4)?;
+                Primitive::Rotate([v[0], v[1], v[2]], v[3])
+            }
+            4 => Primitive::SkewX(self.take(1)?[0]),
+            5 => Primitive::SkewY(self.take(1)?[0]),
+            6 => {
+                let v = self.take(2)?;
+                Primitive::Skew(v[0], v[1])
+            }
+            7 => Primitive::Matrix(matrix(self.take(10)?)),
+            8 => Primitive::Matrix3d(matrix(self.take(10)?)),
+            9 => Primitive::Perspective,
+            _ => return None,
+        }))
+    }
+}
+
+/// `m` about an origin, translate(origin) · m · translate(−origin); the identity as it is.
+fn about(m: CssTransform, (ox, oy): (Length, Length)) -> CssTransform {
+    if m.is_identity() {
+        return m;
+    }
+    translate(ox, oy).then(&m).then(&translate(ox.negate(), oy.negate()))
 }
 
 /// `transform-origin`: keywords, lengths or percentages, x then y (a z is ignored); 50% 50% by default.
@@ -368,5 +845,51 @@ mod tests {
         assert!(of(Some("rotate(10deg) bogus(1)"), None, None, None, None, &compiled_length).is_none());
         assert_eq!(angle("0"), Some(0.0));
         assert_eq!(angle("0.5turn"), Some(std::f64::consts::PI));
+    }
+
+    fn list(value: &str) -> Vec<Primitive> {
+        primitives(value, &compiled_length).unwrap()
+    }
+
+    fn near(a: &CssTransform, b: &CssTransform) -> bool {
+        let (x, y) = ([a.a, a.b, a.c, a.d, a.e, a.f, a.ew, a.fw, a.eh, a.fh], [b.a, b.b, b.c, b.d, b.e, b.f, b.ew, b.fw, b.eh, b.fh]);
+        x.iter().zip(y).all(|(p, q)| (p - q).abs() < 1e-9)
+    }
+
+    #[test]
+    fn lists_blend_as_blink_blends_them() {
+        let at = |from: &str, to: &str, p: f64| blend_lists(&list(from), &list(to), p);
+        let f = |value: &str| functions(value, &compiled_length).unwrap();
+        // None's identity functions: a full turn turns.
+        assert!(near(&blend_lists(&[], &list("rotate(360deg)"), 0.25), &f("rotate(90deg)")));
+        // Matched to the shorter's end, padded with identities.
+        assert!(near(&at("translate(10px)", "translate(30px) scale(3)", 0.5), &f("translate(20px) scale(2)")));
+        // skewX and skew are two primitives: from there on, the matrices by decomposition (a skew of 0.5 halfway).
+        let rest = at("skewX(0deg)", "skew(45deg)", 0.5);
+        assert!(near(&rest, &linear(1.0, 0.0, 0.5, 1.0)), "{rest:?}");
+        // A rest that does not decompose (singular): the whole list switches halfway.
+        assert!(near(&at("translate(10px) scale(0)", "translate(30px) rotate(90deg)", 0.4), &f("translate(10px) scale(0)")));
+        assert!(near(&at("translate(10px) scale(0)", "translate(30px) rotate(90deg)", 0.6), &f("translate(30px) rotate(90deg)")));
+        // Unless it depends on the box's size: then only the rest switches, the matched translate still moving.
+        let sized = at("translate(10px) scale(0) translate(10%)", "translate(30px) rotate(90deg)", 0.4);
+        assert!(near(&sized, &f("translate(18px) scale(0) translate(10%)")), "{sized:?}");
+        // Two rotations about different axes slerp: rotateX(90deg) to rotateY(90deg) halfway is the normalised sum of
+        // their quaternions, (s, s, 0, 2c)/√3 with s = c = √½, a turn of 2 acos(√(2/3)) about (1, 1, 0).
+        let x_to_y = at("rotateX(90deg)", "rotateY(90deg)", 0.5);
+        let slerped = rotation([1.0, 1.0, 0.0], 2.0 * (2.0f64 / 3.0).sqrt().acos());
+        assert!(near(&x_to_y, &slerped), "{x_to_y:?} {slerped:?}");
+        // About one axis the angles mix, a turn and more on the way: rotateZ(30deg) to rotate(390deg) halfway.
+        assert!(near(&at("rotateZ(30deg)", "rotate(390deg)", 0.25), &f("rotate(120deg)")));
+    }
+
+    #[test]
+    fn a_source_reads_back_as_written() {
+        let s = TransformSource::of(Some("translate(10px, 50%) skewX(10deg) matrix(1, 2, 3, 4, 5, 6) perspective(100px)"), Some("5px 6px"), Some("x 30deg"), Some("2 3"), Some("left 20px"), &compiled_length).unwrap();
+        assert_eq!(TransformSource::decode(&s.encode()), Some(s.clone()));
+        assert!(near(&s.matrix().unwrap(), &of(Some("translate(10px, 50%) skewX(10deg) matrix(1, 2, 3, 4, 5, 6) perspective(100px)"), Some("5px 6px"), Some("x 30deg"), Some("2 3"), Some("left 20px"), &compiled_length).unwrap()));
+        let none = TransformSource::of(None, None, None, None, None, &compiled_length).unwrap();
+        assert_eq!(TransformSource::decode(&none.encode()), Some(none));
+        assert_eq!(TransformSource::decode(&[0.0, 0.0, 0.0, -1.0, 0.0, 0.5, 0.0]), None);
+        assert_eq!(TransformSource::decode(&[42.0]), None);
     }
 }

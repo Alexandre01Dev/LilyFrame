@@ -415,6 +415,9 @@ pub mod prop {
     pub const LABEL_FOR: u16 = 33;
     pub const TRANSITIONS: u16 = 34;
     pub const ANIMATIONS: u16 = 35;
+    /// After ANIMATIONS: each keyframe's transformation as its functions (`TransformSource::encode`), for the
+    /// animation to interpolate them as Blink does (format 14 too).
+    pub const ANIMATION_TRANSFORMS: u16 = 53;
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix: twelve floats (format 13 too; an older reader skips it).
     pub const FILTER: u16 = 37;
@@ -792,6 +795,45 @@ impl Node {
                 let motion = self.motion.get_or_insert_with(Default::default);
                 (motion.animations, motion.animated_opacity) = (Some(animations), animated_opacity);
             }
+            prop::ANIMATION_TRANSFORMS => {
+                // Read whole first (a record that does not is refused); given to the keyframes of the animations read
+                // before it when they are as many.
+                use lilyframe_compiler::compiler::transform::TransformSource;
+                let count = r.i32()?;
+                if !(0..=64).contains(&count) {
+                    return None;
+                }
+                let mut all: Vec<Vec<Option<Box<TransformSource>>>> = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let frames = r.i32()?;
+                    if !(0..=1024).contains(&frames) {
+                        return None;
+                    }
+                    let mut sources = Vec::with_capacity(frames as usize);
+                    for _ in 0..frames {
+                        let n = r.i32()?;
+                        if !(0..=4096).contains(&n) {
+                            return None;
+                        }
+                        let mut numbers = Vec::with_capacity(n as usize);
+                        for _ in 0..n {
+                            numbers.push(r.f64()?);
+                        }
+                        sources.push(if n == 0 { None } else { Some(Box::new(TransformSource::decode(&numbers)?)) });
+                    }
+                    all.push(sources);
+                }
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                    && animations.iter().zip(&all).all(|(a, s)| a.frames.len() == s.len())
+                {
+                    for (a, sources) in animations.iter_mut().zip(all) {
+                        for (k, source) in a.frames.iter_mut().zip(sources) {
+                            k.transform_source = source;
+                        }
+                    }
+                }
+            }
             prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
             prop::FILTER => {
                 // Its colour matrix, unless its steps were read (FILTER_STEPS comes after it and wins).
@@ -975,7 +1017,7 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
             if format >= 12 && r.u8()? != 0 {
                 font = Some(KeyframeFont { size: r.f64()?, line_height: r.f64()?, letter_spacing: r.f64()? });
             }
-            frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing, lengths: values, font });
+            frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing, lengths: values, font, transform_source: None });
         }
         if frames.is_empty() {
             continue;
@@ -1040,7 +1082,7 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
-            prop::TRANSITIONS | prop::ANIMATIONS => self.motion = from.motion.clone(),
+            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS => self.motion = from.motion.clone(),
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
@@ -1891,6 +1933,7 @@ mod animation_record_tests {
             easing: Easing::linear(),
             lengths: Some(lengths),
             font: Some(lilyframe_compiler::motion::KeyframeFont { size: 16.0, line_height: 1.25, letter_spacing: 0.5 }),
+            transform_source: None,
         }
     }
 
@@ -1924,6 +1967,38 @@ mod animation_record_tests {
         let read = Node::from_record(&record(animation())).expect("the record reads");
         let animations = read.motion.and_then(|m| m.animations).expect("its animations");
         assert_eq!(animations, vec![animation()]);
+    }
+
+    #[test]
+    fn keyframe_transform_functions_read_as_written() {
+        // A spinner's keyframes (none, rotate(360deg)): the host interpolates their functions, not their matrices
+        // (two identities), so it needs them back from the record.
+        use lilyframe_compiler::compiler::transform::{compiled_length, TransformSource};
+        let source = |value: Option<&str>| TransformSource::of(value, None, None, None, None, &compiled_length).map(Box::new);
+        let spin = Animation {
+            frames: vec![
+                Keyframe { transform_source: source(None), ..keyframe(0.0, 100.0) },
+                Keyframe { transform: UiTransform::IDENTITY, transform_source: source(Some("rotate(360deg)")), ..keyframe(1.0, 300.0) },
+            ],
+            fields: lilyframe_compiler::motion::field::LENGTH | lilyframe_compiler::motion::field::TRANSFORM,
+            ..animation()
+        };
+        let read = Node::from_record(&record(spin.clone())).expect("the record reads");
+        let animations = read.motion.and_then(|m| m.animations).expect("its animations");
+        assert_eq!(animations, vec![spin.clone()]);
+        // A quarter of the way, a quarter turn (about the centre).
+        let quarter = animations[0].at(0.25).transform;
+        assert!(quarter.a.abs() < 1e-9 && (quarter.b - 1.0).abs() < 1e-9, "{quarter:?}");
+        // An unknown function refuses the node, as any malformed property does: the first keyframe's first number (its
+        // translate's kind, after the animations', the frames' and its numbers' counts) made 42.
+        let mut bytes = record(spin);
+        let at = {
+            let props = super::props(&bytes).expect("its properties");
+            let (_, body) = props.iter().find(|(tag, _)| *tag == super::prop::ANIMATION_TRANSFORMS).copied().expect("ANIMATION_TRANSFORMS");
+            body.as_ptr() as usize - bytes.as_ptr() as usize + 12
+        };
+        bytes[at..at + 8].copy_from_slice(&42f64.to_le_bytes());
+        assert!(Node::from_record(&bytes).is_none());
     }
 
     #[test]
