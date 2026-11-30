@@ -93,6 +93,40 @@
   };
   for (const k of ['window', 'self', 'parent', 'top', 'frames']) Object.defineProperty(frameParent, k, { get: () => frameParent, enumerable: true });
   Object.freeze(frameParent);
+  // The page around, when it is of another origin (`__lily_load`'s crossOrigin, the host's word: this page's origin
+  // opaque, or not the page around's): HTML's cross-origin WindowProxy (086-frames.js's crossOriginObject), whose
+  // document, or anything else off its list, is a SecurityError, as Blink's v8_cross_origin_property_support.cc has
+  // it. Navigating it from here is blocked, as Chromium blocks a cross-origin frame's navigation of its top without
+  // a user gesture (a console error worded after Chromium's): this world has no way to navigate the page around it.
+  let frameCrossOrigin = false;
+  const blockedNavigation = (url) => {
+    let origin = 'null';
+    try { origin = location.origin; } catch { /* not loaded */ }
+    hostCall('console', ['error', `Unsafe attempt to initiate navigation for frame with origin '${origin}' to '${String(url)}'. The frame attempting navigation is neither same-origin with its target nor allowed to navigate it.`]);
+  };
+  const crossOriginParent = (() => {
+    const parentLocation = crossOriginObject('Location', {
+      href: { set: blockedNavigation },
+      replace: { value: function replace(url) { blockedNavigation(url); } },
+    });
+    let proxy;
+    const self = { get: () => proxy };
+    proxy = crossOriginObject('Window', {
+      window: self, self, frames: self, parent: self, top: self,
+      location: { get: () => parentLocation, set: blockedNavigation },
+      postMessage: { value: function postMessage(message, targetOrigin, transfer) { frameParent.postMessage(message, targetOrigin, transfer); } },
+      close: { value: function close() {} },
+      focus: { value: function focus() {} },
+      blur: { value: function blur() {} },
+      closed: { get: () => false },
+      // (This frame is one of its frames.)
+      length: { get: () => 1 },
+      opener: { get: () => null, set() {} },
+    });
+    return proxy;
+  })();
+  // The page around as this world reaches it.
+  const parentWindow = () => frameCrossOrigin ? crossOriginParent : frameParent;
   // A message of another world's (the page around this iframe's, or an iframe's page's) as this window's message
   // event, from `source`, with its ports; a messageerror when it cannot be read.
   function fireFrameMessage(origin, text, source) {
@@ -165,7 +199,7 @@
     for (const name of ['parent', 'top']) {
       let own;
       Object.defineProperty(G, name, {
-        get: () => own !== undefined ? own : frameWorld ? frameParent : G,
+        get: () => own !== undefined ? own : frameWorld ? parentWindow() : G,
         set: (v) => { own = v; },
         configurable: true, enumerable: false,
       });
@@ -1669,6 +1703,7 @@
         networkPage = !!m.network;
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
+        frameCrossOrigin = frameWorld && !!m.crossOrigin;
         // (The user agent the host gives this page: navigator's, and its requests'.)
         if (typeof m.userAgent === 'string' && m.userAgent.trim()) pageUserAgent = m.userAgent;
         if (Array.isArray(m.standardSchemes)) {
@@ -1821,7 +1856,7 @@
       if (!frameWorld) return '';
       const nl = S.apply(S.indexOf, text, ['\n']);
       if (nl < 0) return '';
-      fireFrameMessage(S.apply(S.slice, text, [0, nl]), S.apply(S.slice, text, [nl + 1]), frameParent);
+      fireFrameMessage(S.apply(S.slice, text, [0, nl]), S.apply(S.slice, text, [nl + 1]), parentWindow());
       return '';
     },
     // A message one of this page's iframes posted (`parent.postMessage` in its world): the iframe element's host id,

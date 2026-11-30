@@ -245,3 +245,127 @@ fn a_message_the_host_drops_closes_the_ports_it_transferred() {
     frame.call("__lily_message", &format!("null\n{text}"));
     assert_eq!(frame.eval("events.join()"), "messageerror");
 }
+
+/// A page with iframes of other origins (host ids 4, 5, 6: another site, a sandbox without allow-same-origin, a data:
+/// page) and one of its own (7).
+const TOP_CROSS: &str = r##"{"href":"https://page.example/top.html","viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[
+ {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[
+  {"i":4,"t":"iframe","a":{"id":"web","src":"https://other.example/frame.html"},"c":[]},
+  {"i":5,"t":"iframe","a":{"id":"opaque","sandbox":"allow-scripts","srcdoc":"<p>sandboxed</p>"},"c":[]},
+  {"i":6,"t":"iframe","a":{"id":"data","src":"data:text/html,<p>data</p>"},"c":[]},
+  {"i":7,"t":"iframe","a":{"id":"same","srcdoc":"<p>same</p>"},"c":[]}]}]}]}}"##;
+
+/// The iframe's page of another origin than the page around it, as the host loads it (`crossOrigin`: the host's word).
+const FRAME_CROSS: &str = r##"{"href":"https://other.example/frame.html","frame":true,"crossOrigin":true,"viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[
+ {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[]}]}]}}"##;
+
+/// HTML's cross-origin WindowProxy (§7.2.1.3, CrossOriginProperties; Blink's v8_cross_origin_property_support.cc): a
+/// page reaches an iframe of another origin (another site, a sandbox without allow-same-origin, a data: page) only by
+/// its window, self, frames, top, parent, length, closed, opener, location (set only, and replace), postMessage, close,
+/// focus and blur; contentDocument is null, and its document, or any other property read, written, defined, deleted
+/// or asked with `in`, is a SecurityError with Chromium's message. This world never fetches such a page. A frame of
+/// the page's own origin is still reached whole. (It failed before: contentDocument was the other origin's page,
+/// fetched and parsed here, and `contentWindow.document` read it.)
+#[test]
+fn a_page_reaches_another_origins_iframe_only_as_htmls_cross_origin_window_proxy() {
+    let w = World::new();
+    w.call("__lily_load", TOP_CROSS);
+    w.call("__lily_run", "");
+    let each = w.eval(
+        r#"
+        const threw = (f) => { try { f(); return 'none'; } catch (e) { return e.name; } };
+        ['web', 'opaque', 'data'].map((id) => {
+          const f = document.getElementById(id), x = f.contentWindow;
+          return [id, f.contentDocument === null, threw(() => x.document), threw(() => 'document' in x), threw(() => { x.name = 'n'; }),
+            threw(() => x.location.href), threw(() => Object.defineProperty(x, 'y', { value: 1 })), threw(() => delete x.close),
+            threw(() => Object.keys(x.location).length + x.location.origin), Object.getPrototypeOf(x) === null,
+            x.window === x && x.self === x && x.frames === x, x.top === top, x.parent === window, x.length, x.closed, x.opener === null,
+            x.postMessage === x.postMessage, typeof x.location.replace, x.then === undefined, x[Symbol.toStringTag] === undefined,
+            threw(() => x.postMessage(1, 'not an origin'))].join(' ');
+        }).join('|')
+        "#,
+    );
+    for id in ["web", "opaque", "data"] {
+        let line = format!(
+            "{id} true SecurityError SecurityError SecurityError SecurityError SecurityError SecurityError SecurityError true true true true 0 false true true function true true SyntaxError"
+        );
+        assert!(each.split('|').any(|l| l == line), "{each}");
+    }
+    assert_eq!(
+        w.eval("try { document.getElementById('web').contentWindow.document; '' } catch (e) { e.message }"),
+        r#"Failed to read a named property 'document' from 'Window': Blocked a frame with origin "https://page.example" from accessing a cross-origin frame."#
+    );
+    // Its own origin's frame: reached whole.
+    assert_eq!(w.eval("const s = document.getElementById('same'); String(s.contentDocument.body.textContent + ' ' + (s.contentWindow.document === s.contentDocument))"), "same true");
+    // Never fetched in this world.
+    assert!(!w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg.contains("frame.html")), "{:?}", w.host.asked);
+    // Its messages go to its world through the host, with their target origin.
+    w.eval("document.getElementById('web').contentWindow.postMessage({ to: 'other' }, 'https://other.example/any')");
+    let posts = asked(&w, "frame.post");
+    assert!(posts.last().unwrap().starts_with("4\nhttps://other.example\n"), "{posts:?}");
+    // A message from it: its source is that WindowProxy, which posts back.
+    let frame = World::new();
+    frame.call("__lily_load", FRAME_CROSS);
+    frame.call("__lily_run", "");
+    frame.eval("parent.postMessage({ from: 'other' }, 'https://page.example')");
+    let (target, text) = last_carried(&frame, "frame.up");
+    assert_eq!(target, "https://page.example");
+    w.eval("var heard = []; addEventListener('message', (e) => { heard.push(e.data.from + ' ' + e.origin + ' ' + (e.source === document.getElementById('web').contentWindow)); e.source.postMessage('back', e.origin); })");
+    w.call("__lily_frame_message", &format!("4\nhttps://other.example\n{text}"));
+    assert_eq!(w.eval("heard.join('|')"), "other https://other.example true");
+    assert!(asked(&w, "frame.post").last().unwrap().starts_with("4\nhttps://other.example\n"));
+    // Its navigation, the one thing of its Location the page may do: its src set.
+    w.eval("const x = document.getElementById('web').contentWindow; x.location.href = 'https://other.example/next.html'");
+    assert_eq!(w.eval("document.getElementById('web').getAttribute('src')"), "https://other.example/next.html");
+    w.eval("document.getElementById('web').contentWindow.location.replace('https://other.example/third.html')");
+    assert_eq!(w.eval("document.getElementById('web').getAttribute('src')"), "https://other.example/third.html");
+    // Gone with its iframe.
+    assert_eq!(w.eval("const g = document.getElementById('opaque').contentWindow; document.getElementById('opaque').remove(); String(g.closed)"), "true");
+}
+
+/// The other side (HTML's cross-origin WindowProxy, the page around seen from an iframe of another origin, the host
+/// saying so in `__lily_load`): its document, or any property off the list, is a SecurityError; its location may only
+/// be set, and this world cannot navigate the page around it (blocked with a console error worded after Chromium's, as it
+/// blocks a cross-origin frame's navigation of its top without a gesture); its messages carry their source, a window
+/// posted back to. A frame of the page's own origin keeps the plain window it had. (It failed before: `parent.document`
+/// read undefined, as of a plain object.)
+#[test]
+fn an_iframe_of_another_origin_reaches_the_page_around_only_as_htmls_cross_origin_window_proxy() {
+    let w = World::new();
+    w.call("__lily_load", FRAME_CROSS);
+    w.call("__lily_run", "");
+    assert_eq!(
+        w.eval(
+            r#"
+            const threw = (f) => { try { f(); return 'none'; } catch (e) { return e.name; } };
+            [threw(() => parent.document), threw(() => top.document.cookie), threw(() => parent.location.href), threw(() => 'localStorage' in parent),
+             threw(() => { parent.x = 1; }), parent !== window, parent === top, parent.parent === parent, parent.self === parent,
+             Object.getPrototypeOf(parent) === null, typeof parent.location.replace, parent.closed, parent.length].join(' ')
+            "#
+        ),
+        "SecurityError SecurityError SecurityError SecurityError SecurityError true true true true true function false 1"
+    );
+    assert_eq!(w.eval("threw(() => parent.frameElement)"), "SecurityError");
+    w.eval("parent.location.href = 'https://evil.example/'; parent.location.replace('https://evil.example/2'); parent.location = 'https://evil.example/3'");
+    assert!(w.host.navigated.is_empty(), "{:?}", w.host.navigated);
+    let blocked = w.host.asked.iter().filter(|(op, arg)| op == "console" && arg.contains("Unsafe attempt to initiate navigation")).count();
+    assert_eq!(blocked, 3, "{:?}", w.host.console);
+    w.eval("parent.postMessage({ up: 1 }, 'https://page.example')");
+    assert_eq!(last_carried(&w, "frame.up").0, "https://page.example");
+    // A message from the page around: its source is that WindowProxy.
+    let page = World::new();
+    page.call("__lily_load", TOP_CROSS);
+    page.call("__lily_run", "");
+    page.eval("document.getElementById('web').contentWindow.postMessage({ down: 2 }, '*')");
+    let (_, text) = last_carried(&page, "frame.post");
+    w.eval("var heard = []; addEventListener('message', (e) => { heard.push(e.data.down + ' ' + e.origin + ' ' + (e.source === parent)); e.source.postMessage('ack', e.origin); })");
+    let before = asked(&w, "frame.up").len();
+    w.call("__lily_message", &format!("https://page.example\n{text}"));
+    assert_eq!(w.eval("heard.join('|')"), "2 https://page.example true");
+    assert_eq!(asked(&w, "frame.up").len(), before + 1);
+    // The witness: a frame of the page's origin keeps its plain window.
+    let same = World::new();
+    same.call("__lily_load", FRAME);
+    same.call("__lily_run", "");
+    assert_eq!(same.eval("String(parent.document)"), "undefined");
+}
