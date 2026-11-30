@@ -595,9 +595,10 @@ async function respond(url, init = {}, redirects = 0) {
           ? `failed net::${answer.failed.code} (${answer.failed.errno})`
           : answer.file
             ? `file ${answer.file}`
-            : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes${answer.redirected ? ` (from ${url})` : ''}`;
-    const at = answer && answer.redirected && answer.url ? answer.url : url;
-    process.stderr.write(`unbound-electron: ${String(init.method || 'GET').toUpperCase()} ${at} (${(init.context && init.context.resourceType) || 'other'}) → ${what}\n`);
+            : answer.redirected && answer.url && answer.url !== url
+              ? `redirected to ${answer.url}`
+              : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes`;
+    process.stderr.write(`unbound-electron: ${String(init.method || 'GET').toUpperCase()} ${url} (${(init.context && init.context.resourceType) || 'other'}) → ${what}\n`);
   }
   return answer;
 }

@@ -7,11 +7,14 @@
 // named by Chromium's error code; the session's cookies (lib/electron/cookies.cjs) are the server's, the page's
 // document.cookie's and the app's `session.cookies`.
 //
-// The probes run a main process against an HTTP server of their own on 127.0.0.1.
+// The probes run a main process against an HTTP server of their own on 127.0.0.1. The live test (skipped when
+// FrogLight, the engine or the JS bridge has not been built) runs test/fixtures/remote-page: a page served by such a
+// server, behind a redirect, whose script, style sheet, image, module, fetch and cookies report what they saw.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
+const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const REGISTER = path.join(ROOT, 'lib', 'register.cjs');
@@ -366,4 +369,58 @@ test("a page from the web is kept where the spool mirrors its address, at the ad
   // (The page's script sets a cookie, may not replace an HttpOnly one, and reads its own origin's only.)
   assert.deepEqual(out.answers, ['1', '1', 'seen=1; fromPage=3', '1']);
   assert.deepEqual(out.prevented, ['/app/other'], "will-navigate is told the address, read against the page's");
+});
+
+// ---- The live test: a page from the web in a FrogLight window ----
+
+const built = (() => {
+  try {
+    return !!(froglightPath() && enginePath() && bridgePath());
+  } catch {
+    return false;
+  }
+})();
+
+test('a window loads a page from an HTTP server: its script, style sheet, image, module, fetch and cookies, behind a redirect', { skip: !built && 'FrogLight, the engine or the JS bridge is not built', timeout: 90000 }, async () => {
+  const app = path.join(__dirname, 'fixtures', 'remote-page');
+  const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), app], {
+    env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '["--hidden"]' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (err += d));
+  const code = await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      resolve('timeout');
+    }, 80000);
+    child.on('exit', (c) => {
+      clearTimeout(timer);
+      resolve(c);
+    });
+  });
+  const line = out.split('\n').find((l) => l.startsWith('REMOTE '));
+  assert.ok(line, `no report (exit ${code})\n${out}\n${err.slice(-4000)}`);
+  const report = JSON.parse(line.slice('REMOTE '.length));
+  assert.equal(report.error, undefined, report.error);
+  const seen = report.seen;
+  assert.equal(seen.href, report.base + '/app/index.html?q=1', "location is the address the page ended at, after the server's redirect");
+  assert.equal(seen.origin, report.base);
+  assert.equal(seen.script, 'classic script ran');
+  assert.equal(seen.module, 'module ran: 42');
+  assert.equal(seen.style, '7px', "the style sheet's rule applies");
+  assert.equal(seen.image, '3x2', 'the image is drawn at its size');
+  assert.equal(seen.fetch, 'fetched {"answer":42}');
+  assert.equal(seen.link, report.base + '/app/next.html');
+  assert.equal(seen.cookieBefore, 'server=1', "the server's cookie is the page's (its HttpOnly one is not)");
+  assert.equal(seen.preload, 'preload ran', "the app's preload runs in a page from the web");
+  assert.deepEqual(report.sessionCookies, ['page=2', 'secret=hidden', 'server=1'], "the page's cookie is the session's, which has the server's");
+  assert.equal(report.cookieOnFetch, 'server=1; secret=hidden; page=2', "the page's fetch carries the session's cookies");
+  assert.deepEqual(report.events, ['did-start-loading', 'did-start-navigation', 'did-redirect-navigation', 'did-navigate', 'did-finish-load']);
+  assert.deepEqual(report.ipc, 'pong from main');
+  // The page's own navigation to the next page: the main process's to load (will-navigate), the preload in it again.
+  assert.equal(report.willNavigate, report.base + '/app/next.html');
+  assert.deepEqual(report.next, { next: report.base + '/app/next.html', cookie: 'server=1; page=2', preload: 'preload ran' });
 });

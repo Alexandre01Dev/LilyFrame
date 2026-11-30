@@ -910,7 +910,7 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'navigate':
         answer('1');
-        this._pageNavigation(msg);
+        this._pageNavigation(msg.request || msg);
         break;
       default:
         answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
