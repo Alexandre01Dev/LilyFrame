@@ -129,6 +129,10 @@
     return DOMException;
   })();
   const fail = (name, message) => new DOMException(message || name, name);
+  // A URL that does not parse, in Chrome's words (the node runtime has Node's: src/node/js/00-prelude.js). `what` is
+  // 'base' for the base, 'href' for the href setter.
+  const invalidURL = (input, base, what) => new TypeError(what === 'href' ? `Failed to set 'href': Invalid URL '${input}'.`
+    : what === 'base' ? `Failed to construct 'URL': Invalid base URL '${base}'.` : `Failed to construct 'URL': Invalid URL '${input}'.`);
 
   // ---- Names (XML's Name production, namespaces' validate and extract). ----
 

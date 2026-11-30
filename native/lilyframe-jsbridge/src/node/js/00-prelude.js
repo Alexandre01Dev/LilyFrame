@@ -1,6 +1,6 @@
 (function (natives, optionsText) {
   'use strict';
-  // LillyFrame's node runtime (src/node/mod.rs): Node's API for a script run on an isolate of the bridge's, over the
+  // LilyFrame's node runtime (src/node/mod.rs): Node's API for a script run on an isolate of the bridge's, over the
   // natives the host gives it (`natives`, kept as `lf`). The script's options (`optionsText`, JSON): main, args,
   // execPath, execArgv, env, cwd. docs/node-isolate.md says what it has of Node and what it lacks.
   //
@@ -32,6 +32,15 @@
     }
   }
   const fail = (name, message) => new DOMException(message || name, name);
+  // A URL that does not parse (the DOM's URL throws it: src/dom/js/01-core.js has Chrome's): Node's ERR_INVALID_URL,
+  // with the input (and the base) it was given.
+  const invalidURL = (input, base, what) => {
+    const e = new TypeError('Invalid URL');
+    Object.defineProperty(e, 'code', { value: 'ERR_INVALID_URL', writable: true, enumerable: true, configurable: true });
+    e.input = String(input);
+    if (base !== undefined && what !== 'href') e.base = String(base);
+    return e;
+  };
 
   function systemUUID() {
     const b = new Uint8Array(16);
@@ -61,7 +70,7 @@
   const invalidArgType = (name, expected, actual) =>
     nodeError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${name}" argument must be ${expected}. Received${describe(actual)}`);
   const notSupported = (what) =>
-    nodeError(Error, 'ERR_LILYFRAME_UNSUPPORTED', `${what} is not supported by LillyFrame's node runtime`);
+    nodeError(Error, 'ERR_LILYFRAME_UNSUPPORTED', `${what} is not supported by LilyFrame's node runtime`);
   const errnoNames = Object.create(null);
   for (const k of Object.keys(info.errno)) errnoNames[info.errno[k]] = k;
   // An error as libuv's: `code: message, syscall 'path'`.

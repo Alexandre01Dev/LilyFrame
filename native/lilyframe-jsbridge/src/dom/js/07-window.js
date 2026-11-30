@@ -755,10 +755,10 @@
       let baseRecord = null;
       if (base !== undefined) {
         baseRecord = parseURL(String(base), null);
-        if (!baseRecord) throw new TypeError(`Failed to construct 'URL': Invalid base URL '${base}'.`);
+        if (!baseRecord) throw invalidURL(url, base, 'base');
       }
       const record = parseURL(String(url), baseRecord);
-      if (!record) throw new TypeError(`Failed to construct 'URL': Invalid URL '${url}'.`);
+      if (!record) throw invalidURL(url, base);
       urlRecords.set(this, record);
     }
     static canParse(url, base) { try { new URL(url, base); return true; } catch { return false; } }
@@ -772,7 +772,7 @@
     get href() { return serializeURL(urlRecords.get(this)); }
     set href(v) {
       const r = parseURL(String(v), null);
-      if (!r) throw new TypeError(`Failed to set 'href': Invalid URL '${v}'.`);
+      if (!r) throw invalidURL(v, undefined, 'href');
       urlRecords.set(this, r);
       const p = searchParamsOf.get(this);
       if (p) paramsList.set(p, parseQuery(r.query ?? ''));

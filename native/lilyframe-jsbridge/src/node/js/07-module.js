@@ -397,7 +397,7 @@
   Module.register = () => { throw notSupported("module.register (asynchronous loader hooks; registerHooks is)"); };
   Module.constants = { compileCacheStatus: { FAILED: 0, ENABLED: 1, ALREADY_ENABLED: 2, DISABLED: 3 } };
   // The host caches compiled code itself (the bridge's code cache), for every module.
-  Module.enableCompileCache = () => ({ status: 3, message: "LillyFrame's node runtime has its own code cache" });
+  Module.enableCompileCache = () => ({ status: 3, message: "LilyFrame's node runtime has its own code cache" });
   Module.getCompileCacheDir = () => undefined;
   Module.flushCompileCache = () => {};
   Module.stripTypeScriptTypes = () => { throw notSupported('module.stripTypeScriptTypes'); };

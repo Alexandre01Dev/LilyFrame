@@ -326,7 +326,9 @@
     return id;
   }
 
-  // process.nextTick's queue, run with the microtasks after every callback the loop makes.
+  // process.nextTick's queue, run with the microtasks after every callback the loop makes. As Node's
+  // processTicksAndRejections: every tick first, those they queue included, and then the microtasks (http's Agent
+  // frees a kept-alive socket on a tick that must come before the promise its response's 'end' resolved).
   let tickQueue = [];
   let ticking = false;
   function drainTicks() {
@@ -344,7 +346,6 @@
             } catch (e) {
               uncaught(e);
             }
-            lf.runMicrotasks();
           }
         }
         lf.runMicrotasks();
