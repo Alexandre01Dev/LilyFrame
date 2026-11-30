@@ -112,3 +112,216 @@ test('win.contentView is one WebContentsView of the window’s own contents; vie
   assert.equal(out.visible, false);
   assert.equal(out.typeError, 'TypeError');
 });
+
+// ---- A view's page drawn in the window it is in (a FrogLight stand-in, test/fixtures/fake-froglight.cjs) ----
+
+const fs = require('node:fs');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
+
+const FAKE = path.join(__dirname, 'fixtures', 'fake-froglight.cjs');
+
+/**
+ * `body` run in a main process whose windows are fake FrogLights, which write what they are told to a log: the body
+ * reads it with `log()` and waits for a line with `until(pred)`. Its folders (`dir`) are a temporary one of its own,
+ * the app's userData included.
+ */
+async function withFakeFrogLight(body) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-views-'));
+  const logFile = path.join(dir, 'froglight.log');
+  const script = `require(${JSON.stringify(REGISTER)}).register({ kind: 'main' });
+process.emitWarning = () => {};
+const fs = require('node:fs');
+const path = require('node:path');
+const dir = ${JSON.stringify(dir)};
+require('electron').app.setPath('userData', path.join(dir, 'user-data'));
+const log = () => { try { return fs.readFileSync(${JSON.stringify(logFile)}, 'utf8').split('\\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const until = async (pred, what) => {
+  for (let i = 0; i < 400; i++) { const hit = log().filter(pred); if (hit.length) return hit[hit.length - 1]; await new Promise((r) => setTimeout(r, 10)); }
+  throw new Error('never: ' + what + '\\n' + log().map((l) => JSON.stringify(l)).join('\\n'));
+};
+const settle = () => new Promise((r) => setTimeout(r, 60));
+(async () => { ${body} })().then((out) => { process.stdout.write(JSON.stringify(out)); process.exit(0); }, (e) => { process.stdout.write(JSON.stringify({ error: String(e && e.stack || e) })); process.exit(0); });`;
+  const env = { ...process.env, UNBOUND_ELECTRON_FROGLIGHT: FAKE, FAKE_FROGLIGHT_LOG: logFile, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ''}` };
+  delete env.UNBOUND_ELECTRON_FROGLIGHT_ARGS;
+  try {
+    const child = spawn(process.execPath, ['--input-type=commonjs', '-e', script], { env, cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    const code = await new Promise((resolve) => {
+      const timer = setTimeout(() => (child.kill('SIGKILL'), resolve('timeout')), 30000);
+      child.on('exit', (c) => (clearTimeout(timer), resolve(c)));
+    });
+    assert.ok(out, `no output (exit ${code})\n${err}`);
+    return JSON.parse(out);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Two pages of their own, a preload each, in the probe's folder. */
+const TWO_PAGES = `
+  for (const name of ['a', 'b', 'c']) {
+    fs.writeFileSync(path.join(dir, name + '.html'), '<!doctype html><p>' + name + '</p>');
+    fs.writeFileSync(path.join(dir, 'preload-' + name + '.js'), '// PRELOAD-MARK-' + name + '\\n');
+  }
+  const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
+  app._emitReady(); // (no main module here to be loaded)
+  const ready = [];
+  ipcMain.on('page-ready', (e, id) => ready.push({ sender: e.sender.id, id }));
+  const view = (name) => new WebContentsView({ webPreferences: { preload: path.join(dir, 'preload-' + name + '.js') } });
+`;
+
+test('two WebContentsViews side by side: each page opened in the window’s FrogLight, laid out, with its own preload and IPC', async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const win = new BrowserWindow({ width: 800, height: 600, show: false });
+    const a = view('a');
+    const b = view('b');
+    win.contentView.addChildView(a);
+    win.contentView.addChildView(b);
+    a.setBounds({ x: 0, y: 0, width: 400, height: 600 });
+    b.setBounds({ x: 400, y: 0, width: 400, height: 600 });
+    await Promise.all([a.webContents.loadFile(path.join(dir, 'a.html')), b.webContents.loadFile(path.join(dir, 'b.html'))]);
+    const [ha, hb] = [a.webContents._win.id, b.webContents._win.id];
+    await until((l) => l.kind === 'init' && l.page === hb, 'b’s page link');
+    await settle();
+    const firstLayout = await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.length === 2, 'both laid out');
+    // One moved and resized: laid out again.
+    b.setBounds({ x: 420, y: 20, width: 300, height: 200 });
+    const moved = await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.some((v) => v.id === hb && v.x === 420), 'b moved');
+    const pids = [a.webContents.getProcessId(), b.webContents.getProcessId(), win.webContents.getProcessId()];
+    const focused = BrowserWindow.getFocusedWindow();
+    const all = log();
+    return {
+      ha, hb, aId: a.webContents.id, bId: b.webContents.id, winId: win.id,
+      spawns: all.filter((l) => l.kind === 'spawn').map((l) => ({ window: l.window, site: path.basename(l.site) })),
+      opened: all.filter((l) => l.kind === 'command' && l.cmd.op === 'viewPage').map((l) => ({ window: l.window, id: l.cmd.id, page: path.basename(l.cmd.page), size: [l.cmd.width, l.cmd.height] })),
+      inits: Object.fromEntries(all.filter((l) => l.kind === 'init').map((l) => [l.page, l.marks])),
+      firstLayout: firstLayout.cmd.views.map(({ id, x, y, width, height, clip, visible }) => ({ id, x, y, width, height, clip, visible })),
+      moved: moved.cmd.views.find((v) => v.id === hb),
+      ready: ready.filter((r) => r.id !== win.id),
+      pids, samePid: pids.every((p) => p === pids[2] && p > 0),
+      focused: focused ? focused.id : null,
+    };`);
+  assert.equal(out.error, undefined, out.error);
+  // The window's FrogLight alone, on a page of its own (the app loaded none in the window), not one per view.
+  assert.deepEqual(out.spawns, [{ window: out.winId, site: 'blank' }]);
+  assert.deepEqual(
+    out.opened.sort((x, y) => x.id - y.id),
+    [
+      { window: out.winId, id: out.ha, page: 'a.html', size: [400, 600] },
+      { window: out.winId, id: out.hb, page: 'b.html', size: [400, 600] },
+    ],
+  );
+  assert.deepEqual(out.inits[out.ha], ['PRELOAD-MARK-a'], 'a’s page given its own preload');
+  assert.deepEqual(out.inits[out.hb], ['PRELOAD-MARK-b']);
+  assert.deepEqual(out.inits[out.winId], [], 'the window’s blank page runs none of the views’ preloads');
+  assert.deepEqual(out.firstLayout, [
+    { id: out.ha, x: 0, y: 0, width: 400, height: 600, clip: { x: 0, y: 0, width: 400, height: 600 }, visible: true },
+    { id: out.hb, x: 400, y: 0, width: 400, height: 600, clip: { x: 400, y: 0, width: 400, height: 600 }, visible: true },
+  ]);
+  assert.deepEqual([out.moved.x, out.moved.y, out.moved.width, out.moved.height], [420, 20, 300, 200]);
+  // Each page's IPC on its own link: the main process hears it from that view's contents.
+  assert.deepEqual(
+    out.ready.sort((x, y) => x.id - y.id),
+    [
+      { sender: out.aId, id: out.ha },
+      { sender: out.bId, id: out.hb },
+    ],
+  );
+  assert.equal(out.samePid, true, `a view's page runs in its window's process: ${out.pids}`);
+  assert.equal(out.focused, out.winId, 'a view’s page focused is its webContents’ focus, not a window of its own');
+});
+
+test('views laid out as the tree paints: nested bounds, clips, hidden parents, removed views; a view loaded before it is in a window moves there', async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const { View } = require('electron');
+    const win = new BrowserWindow({ width: 800, height: 600, show: false });
+    const box = new View();
+    box.setBounds({ x: 100, y: 50, width: 300, height: 200 });
+    win.contentView.addChildView(box);
+    const a = view('a');
+    box.addChildView(a);
+    a.setBounds({ x: 50, y: 20, width: 400, height: 100 });
+    a.setBackgroundColor('#80112233');
+    await a.webContents.loadFile(path.join(dir, 'a.html'));
+    const ha = a.webContents._win.id;
+    const nested = await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.length === 1, 'a laid out');
+    // c loaded in no window: a hidden FrogLight of its own; put in the window, it moves there.
+    const c = view('c');
+    await c.webContents.loadFile(path.join(dir, 'c.html'));
+    const hc = c.webContents._win.id;
+    await until((l) => l.kind === 'init' && l.page === hc, 'c in its own window');
+    const alonePid = c.webContents.getProcessId();
+    win.contentView.addChildView(c);
+    c.setBounds({ x: 0, y: 300, width: 200, height: 100 });
+    await until((l) => l.kind === 'command' && l.cmd.op === 'viewPage' && l.cmd.id === hc, 'c opened in the window');
+    await until((l) => l.kind === 'init' && l.page === hc && l.window !== hc, 'c’s page link from the window');
+    const killed = await until((l) => l.kind === 'killed' && l.window === hc, 'c’s own FrogLight ended');
+    // The box hidden: a with it. Then a taken out of the window: no longer laid out.
+    box.setVisible(false);
+    const hidden = await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.some((v) => v.id === ha && !v.visible), 'a hidden with its parent');
+    box.removeChildView(a);
+    const removed = await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && !l.cmd.views.some((v) => v.id === ha), 'a removed');
+    const all = log();
+    return {
+      winId: win.id, ha, hc, alonePid, killedPid: killed.pid,
+      cPid: c.webContents.getProcessId(), winPid: win.webContents.getProcessId(),
+      nested: nested.cmd.views[0],
+      hidden: hidden.cmd.views.find((v) => v.id === ha).visible,
+      removed: removed.cmd.views.map((v) => v.id),
+      drops: all.filter((l) => l.kind === 'command' && l.cmd.op === 'viewPageDrop').map((l) => l.cmd.id),
+    };`);
+  assert.equal(out.error, undefined, out.error);
+  // A view's bounds are its parent's coordinates; what its parents leave of it is its clip.
+  assert.deepEqual(out.nested, {
+    id: out.ha,
+    x: 150,
+    y: 70,
+    width: 400,
+    height: 100,
+    clip: { x: 150, y: 70, width: 250, height: 100 },
+    visible: true,
+    background: '#80112233',
+  });
+  assert.equal(out.killedPid, out.alonePid, 'the hidden FrogLight c ran in ended when c moved into the window');
+  assert.equal(out.cPid, out.winPid, 'c now runs in the window’s FrogLight');
+  assert.equal(out.hidden, false);
+  assert.deepEqual(out.removed, [out.hc], 'a view taken out of the window is laid out no more');
+  assert.deepEqual(out.drops, [], 'its page stays in the window’s FrogLight, hidden (shown again without a reload)');
+});
+
+test('a window resized lays its views out again: its root view fills it', async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const win = new BrowserWindow({ width: 800, height: 600, show: false });
+    const a = view('a');
+    win.contentView.addChildView(a);
+    a.setBounds({ x: 600, y: 0, width: 400, height: 600 });
+    await a.webContents.loadFile(path.join(dir, 'a.html'));
+    const ha = a.webContents._win.id;
+    const before = await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.length === 1, 'a laid out');
+    let rootChanged = 0;
+    win.contentView.on('bounds-changed', () => rootChanged++);
+    win._windowEvent({ ev: 'resize', bounds: { x: 0, y: 0, width: 1000, height: 700 } });
+    const after = await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views[0].clip.width === 400, 'laid out again');
+    return { before: before.cmd.views[0].clip, after: after.cmd.views[0].clip, root: win.contentView.getBounds(), rootChanged };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.before, { x: 600, y: 0, width: 200, height: 600 }, 'the window’s edge clips the view');
+  assert.deepEqual(out.after, { x: 600, y: 0, width: 400, height: 600 });
+  assert.deepEqual(out.root, { x: 0, y: 0, width: 1000, height: 700 });
+  assert.equal(out.rootChanged, 1);
+});
+
+test('two windows loading in the same turn both connect (the link’s server listening before either is started)', async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const one = new BrowserWindow({ width: 300, height: 200, show: false });
+    const two = new BrowserWindow({ width: 300, height: 200, show: false });
+    await Promise.all([one.loadFile(path.join(dir, 'a.html')), two.loadFile(path.join(dir, 'b.html'))]);
+    const all = log();
+    return { ids: [one.id, two.id], inits: all.filter((l) => l.kind === 'init').map((l) => l.page).sort(), errors: all.filter((l) => l.kind === 'link-error') };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.errors, []);
+  assert.deepEqual(out.inits, out.ids);
+});

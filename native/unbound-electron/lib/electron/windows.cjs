@@ -44,11 +44,12 @@ const lazy = {
 const PAGE_HOST = Symbol('the page host of a WebContentsView');
 
 let server = null;
-async function ensureServer() {
-  if (!server) {
-    server = new Server(onWindow);
-    await server.listen();
-  }
+/**
+ * The link's server, listening. (One promise for all: two windows loading in the same turn both wait for it to listen;
+ * the second one was given it before, its address not known yet, and its FrogLight could not connect.)
+ */
+function ensureServer() {
+  if (!server) server = new Server(onWindow).listen();
   return server;
 }
 
@@ -379,7 +380,9 @@ class WebContents extends EventEmitter {
   }
   stopFindInPage() {}
   getProcessId() {
-    return this._win._child ? this._win._child.pid : 0;
+    // (A view's page drawn in a window runs in that window's FrogLight.)
+    const win = this._win._hostWindow || this._win;
+    return win._child ? win._child.pid : 0;
   }
   getOSProcessId() {
     return this.getProcessId();
@@ -607,6 +610,12 @@ class BrowserWindow extends EventEmitter {
     this._closeSent = false;
     this._pageHost = options[PAGE_HOST] === true;
     if (this._pageHost) this._visible = false;
+    // (The page hosts whose pages this window's FrogLight draws, at their views' bounds; and, for a page host, the
+    // window drawing its page, null while it runs in a hidden window of its own or not at all.)
+    this._hosted = new Set();
+    this._hostWindow = null;
+    this._viewsOnly = false;
+    this._layoutDue = false;
     this._contentView = null;
     this.webContents = new WebContents(this, prefs);
     this._prefs = prefs;
@@ -675,8 +684,9 @@ class BrowserWindow extends EventEmitter {
     wc.emit('did-start-navigation', { url, isSameDocument: false, isMainFrame: true, frame: wc.mainFrame, initiator: undefined }, url, false, true);
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
     const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
-    if (this._child) {
-      // Another page: this window's FrogLight starts again (its link closes, the window stays).
+    if (this._child || this._hostWindow) {
+      // Another page: this window's FrogLight starts again (its link closes, the window stays); a view's page drawn
+      // in a window is opened again there.
       this._respawning = true;
       this._kill();
     }
@@ -745,7 +755,7 @@ class BrowserWindow extends EventEmitter {
     wc.emit('did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
     const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
-    if (this._child) {
+    if (this._child || this._hostWindow) {
       this._respawning = true;
       this._kill();
     }
@@ -754,9 +764,17 @@ class BrowserWindow extends EventEmitter {
   }
   async _spawn(resolved) {
     const s = await ensureServer();
+    // A WebContentsView's page whose view is in a window: drawn in that window, at the view's bounds (_hostView). One
+    // in no window runs in a FrogLight window of its own, never shown, until its view is put in one.
+    const into = this._pageHost && !this._destroyed ? viewWindow(this.webContents._view) : null;
+    if (into) {
+      into._hostView(this, resolved);
+      return;
+    }
     this._site = resolved;
     this._link = null;
     this._closeSent = false;
+    this._viewsOnly = !!resolved.blank;
     const child = spawnWindow({
       site: resolved.site,
       page: resolved.page,
@@ -799,8 +817,10 @@ class BrowserWindow extends EventEmitter {
     });
     const wc = this.webContents;
     const files = [];
-    if (this._prefs.preload) files.push(path.resolve(String(this._prefs.preload)));
-    for (const f of wc.session.getPreloads ? wc.session.getPreloads() : []) files.push(path.resolve(f));
+    // (A window started on a blank page of its own for its views runs none of the app's preloads: Electron's window
+    // that loaded nothing runs no page.)
+    if (this._prefs.preload && !this._viewsOnly) files.push(path.resolve(String(this._prefs.preload)));
+    for (const f of wc.session.getPreloads && !this._viewsOnly ? wc.session.getPreloads() : []) files.push(path.resolve(f));
     const init = {
       platform: process.platform,
       arch: process.arch,
@@ -852,6 +872,98 @@ class BrowserWindow extends EventEmitter {
     if (this._fullscreen) this._command({ op: 'setFullScreen', flag: true });
     const queued = this._queue.splice(0);
     for (const [kind, value] of queued) link.sendJson(kind, value);
+    // The views' pages this window draws, opened in its (new) FrogLight, and laid out.
+    for (const host of this._hosted) if (host._site && !host._destroyed) link.sendJson(TO_WINDOW.COMMAND, viewPageCommand(host));
+    if (this._hosted.size > 0) this._layoutViews();
+  }
+  /**
+   * A WebContentsView's page drawn in this window, as Electron draws it: `host` (the page host holding the view's
+   * contents) loaded `resolved`, which this window's FrogLight opens as a page of its own (`viewPage`), with its own
+   * document, scripts and preload; that page connects to this process as `host` (its own link: its IPC, its events), and
+   * is drawn at its view's bounds (`viewLayout`). A window that has no page yet is started on a blank page of its own
+   * (an app whose window is all views). A page that ran in a hidden window of its own, or in another window, starts
+   * again here: Electron keeps it running across the move (docs/electron-compat.md).
+   */
+  _hostView(host, resolved) {
+    if (this._destroyed) return;
+    // (Out of its hidden window, or of the window that drew it: that page ends, its link and ports with it.)
+    if (host._child || (host._hostWindow && host._hostWindow !== this)) {
+      host._respawning = true;
+      host._kill();
+      host._child = null;
+    }
+    host._site = resolved;
+    host._link = null;
+    host._closeSent = false;
+    host._hostWindow = this;
+    this._hosted.add(host);
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, viewPageCommand(host));
+    else if (!this._child && !this._blankSpawn) {
+      this._blankSpawn = this._spawn({ site: path.join(__dirname, 'blank'), page: 'index.html', blank: true })
+        .catch((e) => process.stderr.write(`unbound-electron: window ${this.id}: ${e.message}\n`))
+        .finally(() => (this._blankSpawn = null));
+    }
+    this._scheduleLayout();
+  }
+  /** The links of the views' pages this window draws, closed with its FrogLight (their ports with them). */
+  _closeHostedLinks() {
+    for (const host of this._hosted) {
+      if (host._link) host._link.close();
+      host._link = null;
+      ports.endpointGone(host._endpoint);
+    }
+  }
+  /** A view's page this window drew no more (its contents navigated, closed, or drawn in another window). */
+  _unhost(host) {
+    if (!this._hosted.delete(host)) return;
+    if (host._hostWindow === this) host._hostWindow = null;
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewPageDrop', id: host.id });
+  }
+  /** The window's views laid out again once this turn is over (several changes, one layout). */
+  _scheduleLayout() {
+    if (this._layoutDue || this._destroyed) return;
+    this._layoutDue = true;
+    process.nextTick(() => {
+      this._layoutDue = false;
+      this._layoutViews();
+    });
+  }
+  /**
+   * Where each view's page is drawn, bottom to top as the view tree paints (a view's children over it, later
+   * siblings over earlier ones): its bounds in the window (each view's bounds are its parent's coordinates), what its
+   * parents leave of it (clip), whether it and its parents are visible, its background. A loaded view's page that this
+   * window does not draw yet is opened here. Sent to the window's FrogLight (`viewLayout`); a page it holds that is not
+   * listed (its view taken out of the window) stays there, hidden, running.
+   */
+  _layoutViews() {
+    if (this._destroyed) return;
+    const views = [];
+    const root = this._contentView;
+    if (root) {
+      const { width, height } = this.getContentBounds();
+      const within = (a, b) => {
+        const x = Math.max(a.x, b.x);
+        const y = Math.max(a.y, b.y);
+        return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x), height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) };
+      };
+      const walk = (view, ox, oy, clip, visible) => {
+        for (const child of view.children) {
+          const b = child._bounds;
+          const box = { x: ox + b.x, y: oy + b.y, width: b.width, height: b.height };
+          const shown = visible && child._visible !== false;
+          const inner = within(clip, box);
+          const wc = child.webContents;
+          const host = wc && wc._view === child && wc._win && wc._win._pageHost && !wc._win._destroyed ? wc._win : null;
+          if (host) {
+            if (host._hostWindow !== this && host._site) this._hostView(host, host._site);
+            if (host._hostWindow === this) views.push({ id: host.id, ...box, clip: inner, visible: shown, background: child._background || null });
+          }
+          walk(child, box.x, box.y, inner, shown);
+        }
+      };
+      walk(root, 0, 0, { x: 0, y: 0, width, height }, root._visible !== false);
+    }
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views });
   }
   _frame(kind, body) {
     let msg;
@@ -952,6 +1064,8 @@ class BrowserWindow extends EventEmitter {
         this.close();
         break;
       case 'did-finish-load':
+        // (The blank page a window of views was started on is none of the app's: Electron's window loaded nothing.)
+        if (this._viewsOnly) break;
         wc._loading = false;
         wc.emit('dom-ready', cancelable());
         wc.emit('did-frame-finish-load', cancelable(), true, 1, 1);
@@ -966,6 +1080,7 @@ class BrowserWindow extends EventEmitter {
         this.emit('ready-to-show');
         break;
       case 'page-title-updated': {
+        if (this._viewsOnly) break;
         const e = cancelable();
         wc._title = String(msg.title || '');
         this.emit('page-title-updated', e, wc._title, true);
@@ -976,11 +1091,22 @@ class BrowserWindow extends EventEmitter {
       case 'resize':
       case 'move':
         if (msg.bounds) this._bounds = { ...msg.bounds };
+        // (Its root view fills it, as Electron lays it out: its views are not moved, an app sets their bounds itself on
+        // 'resize', but what the window's size clips of them changes.)
+        if (msg.ev === 'resize' && this._contentView && this._contentView._window === this) {
+          const { width, height } = this.getContentBounds();
+          this._contentView.setBounds({ x: 0, y: 0, width, height });
+        }
         this.emit(msg.ev);
         this.emit(msg.ev === 'resize' ? 'resized' : 'moved');
         break;
       case 'focus':
         this._focused = true;
+        // (A view's contents focused in the window it is drawn in: its webContents' focus, not a window's.)
+        if (this._pageHost) {
+          wc.emit('focus');
+          break;
+        }
         focusedWindow = this;
         this.emit('focus');
         wc.emit('focus');
@@ -988,6 +1114,10 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'blur':
         this._focused = false;
+        if (this._pageHost) {
+          wc.emit('blur');
+          break;
+        }
         if (focusedWindow === this) focusedWindow = null;
         this.emit('blur');
         wc.emit('blur');
@@ -1054,12 +1184,22 @@ class BrowserWindow extends EventEmitter {
     });
   }
   _kill() {
+    const into = this._hostWindow;
+    if (into) {
+      if (this._link) this._link.close();
+      this._link = null;
+      ports.endpointGone(this._endpoint);
+      into._unhost(this);
+      return;
+    }
     const child = this._child;
     if (!child) return;
     if (this._link) this._link.close();
     this._link = null;
-    // (The page's ports went with it.)
+    // (The page's ports went with it, and the views' pages it drew with their links: its next FrogLight opens them
+    // again, _attach.)
     ports.endpointGone(this._endpoint);
+    this._closeHostedLinks();
     try {
       child.kill();
     } catch {}
@@ -1073,6 +1213,11 @@ class BrowserWindow extends EventEmitter {
     for (const d of this._dialogs.values()) d.resolve([]);
     this._dialogs.clear();
     ports.endpointGone(this._endpoint);
+    if (this._hostWindow) this._hostWindow._unhost(this);
+    // (The views' pages it drew stop with its FrogLight: loaded again, or put in another window, they start again.)
+    this._closeHostedLinks();
+    for (const host of this._hosted) if (host._hostWindow === this) host._hostWindow = null;
+    this._hosted.clear();
     this.webContents._gone();
     this.emit('closed');
     if (!this._pageHost) lazy.app._windowGone(this);
@@ -1457,6 +1602,7 @@ class BrowserWindow extends EventEmitter {
     if (this._contentView && this._contentView !== view) this._contentView._window = null;
     this._contentView = view || null;
     if (view) view._window = this;
+    this._scheduleLayout();
   }
   getContentView() {
     return this.contentView;
@@ -1465,21 +1611,35 @@ class BrowserWindow extends EventEmitter {
 
 /** The WebContentsViews' page hosts (PAGE_HOST). */
 const pageHosts = new Set();
-let warnedHidden = false;
 
 /**
  * The WebContents of a WebContentsView: `webContents` when it is given one (a window's, or another view's), else a new
- * one, as Electron makes, its page held by a page host of its own. That page runs (its scripts, its preload, its
- * messages) in a FrogLight window that is never shown: FrogLight draws one page per window, and a view's page is not
- * drawn inside the window it is in yet (docs/electron-compat.md).
+ * one, as Electron makes, its page held by a page host of its own. Its page is drawn in the window its view is in, at
+ * the view's bounds (BrowserWindow._hostView); loaded while its view is in no window, it runs in a FrogLight window of
+ * its own that is never shown, until the view is put in one (docs/electron-compat.md).
  */
 function viewWebContents({ webContents, webPreferences } = {}) {
   if (webContents instanceof WebContents) return webContents;
-  if (!warnedHidden) {
-    warnedHidden = true;
-    process.emitWarning('unbound-electron: a WebContentsView\'s page runs but is not shown in its window yet (docs/electron-compat.md)');
-  }
   return new BrowserWindow({ show: false, webPreferences: { ...(webPreferences || {}) }, [PAGE_HOST]: true }).webContents;
+}
+
+/** The command that opens a page host's page in the window drawing it, at its view's size. */
+function viewPageCommand(host) {
+  const view = host.webContents._view;
+  const b = view ? view._bounds : host._bounds;
+  return { op: 'viewPage', id: host.id, site: host._site.site, page: host._site.page, width: b.width, height: b.height };
+}
+
+/** The view tree of `views` changed (a child added or removed, bounds, visibility, colour): their windows lay it out. */
+function viewsChanged(...views) {
+  const seen = new Set();
+  for (const v of views) {
+    const win = viewWindow(v);
+    if (win && !seen.has(win)) {
+      seen.add(win);
+      win._scheduleLayout();
+    }
+  }
 }
 
 /** The BrowserWindow a view is in (through its parents), or null. */
@@ -1628,4 +1788,4 @@ const webFrameMainModule = {
   fromFrameToken: (processId, frameToken) => [...contents.values()].map((wc) => wc.mainFrame).find((f) => f.processId === processId && f.frameToken === frameToken) || null,
 };
 
-module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, webFrameMain: webFrameMainModule, resolvePage, resourceTypeOf, protocolFetch, ensureServer, viewWebContents, viewWindow, _windows: windows, _pageHosts: pageHosts };
+module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, webFrameMain: webFrameMainModule, resolvePage, resourceTypeOf, protocolFetch, ensureServer, viewWebContents, viewWindow, viewsChanged, _windows: windows, _pageHosts: pageHosts };
