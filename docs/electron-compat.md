@@ -451,7 +451,10 @@ again from it, once and in place (`process.execve`, the same restart the V8 flag
 - `UNBOUND_ELECTRON_APP_BUNDLE=0` runs the main process from its Node as it is. So does a Node already in a bundle (an
   Electron's own, under `ELECTRON_RUN_AS_NODE`). If the bundle cannot be written, the launcher warns and runs the app
   from its Node.
-- Utility processes do not run from a bundle: an addon that needs one there still aborts.
+- Utility processes (`utilityProcess.fork`) and the app's forks of its Node (`child_process.fork` with no `execPath`
+  of its own) start from the bundle's executable too (`lib/app-bundle.cjs`'s `startedFrom`), as Electron's start from
+  the app's: they have the same main bundle, and an addon that needs one works there as well. A utility process run as
+  a thread shares the main process's.
 
 **The system's libraries.** Electron's framework links about sixty system libraries and frameworks (AppKit,
 AuthenticationServices, Security, LocalAuthentication…). An addon built with `-undefined dynamic_lookup` can leave
@@ -491,7 +494,7 @@ runtime holds it: the runtime takes the page's `lilyframe` object before the pag
 - What happens to the window comes back as an `EVENT`: the user's close (`close` can be prevented), resize, move,
   focus, blur, `did-finish-load`, a menu click.
 
-A page is loaded from a `file:` URL, or from a URL of a custom scheme whose handler gives a file (see
+A page is loaded from a `file:` URL, or from a URL of a custom scheme whose handler gives a file or bytes (see
 [Custom schemes](#custom-schemes)).
 - The window serves a folder: `UNBOUND_ELECTRON_SITE`, else the app's folder when the page is in it, else the page's
   folder.
@@ -512,12 +515,38 @@ for `window-all-closed`.
 
 **What is missing: the page is not drawn in the window the view is in.** FrogLight draws one page a window, and warns
 once ("a WebContentsView's page runs but is not shown in its window yet"). Claude desktop shows its pages that way, so
-its window stays blank. Drawing them needs FrogLight to lay out several pages in one window, at their views' bounds:
-host work, not started.
+its window stays blank. Drawing them is host work, not started. What it takes:
+1. **Several pages in one FrogLight window.** Each `WebContentsView` is a page of its own: its own JS world (its
+   preload, its IPC, its `webContents`), its own document and layout. FrogLight's window holds one `View` (one
+   document, one script world). It would hold a list of them, each with its bounds in the window, its z-order (the
+   view tree's order) and its visibility, and draw each into its rectangle, clipped, the window's own page first.
+2. **Input routed by bounds.** The pointer goes to the topmost visible view under it; the keyboard to the focused
+   view (`webContents.focus()`, a click). Each view's page gets coordinates relative to its rectangle.
+3. **The link.** Today each page host is a FrogLight process of its own, linked to the main process. The view's page
+   would instead live in its window's FrogLight: the link would carry several pages over one connection (a page id in
+   every frame), and `setBounds`, `setVisible`, `addChildView` and `removeChildView` become commands of that window.
+4. **Resizing.** A view keeps the bounds the app gives it (Claude sets them on the window's `resize`); nothing
+   automatic, as in Electron.
+
+The cheaper alternative, a FrogLight window of its own per view placed over its parent window (a borderless child
+window that moves with it), needs child windows from the engine's window layer (`addChildWindow:ordered:` on macOS;
+GLFW has none), and still a different process per view. Neither is small; the first is the one that behaves as
+Electron does.
 
 **Remote pages are not loaded.** A window's page is a file: a `file:` URL, or a URL of the app's scheme whose handler
-gives a file. `loadURL('https://…')` fails with `ERR_UNKNOWN_URL_SCHEME` (Claude desktop's `https://claude.ai`). A
-page's own fetches do reach the network.
+gives a file or bytes. `loadURL('https://…')` fails with `ERR_UNKNOWN_URL_SCHEME` (Claude desktop's
+`https://claude.ai`). A page's own fetches do reach the network. Loading a remote page takes:
+1. the page fetched over the network (cookies, redirects, the session's user agent and `webRequest` included), its
+   address kept as its `location`, as a scheme page's is;
+2. each of its scripts, modules, style sheets, fonts and images fetched by address, cached, under the page's
+   origin's rules (CORS, CSP), rather than read from a site folder;
+3. `session.cookies` shared between the main process's `net` and the page.
+
+FrogLight shows web addresses in one place today: an iframe at a web address, through the platform's web view
+(`froglight/src/webview.rs`, the `lilyframe_webview` module). That module exists for Windows only (WebView2), and a
+system web view would not run the app's preload or its IPC, which Claude's pages need. So remote pages wait for the
+host to load a page by address (the three items above); with them, and with several pages in one window, Claude's
+window would show its pages. It would then stop at its sign-in page, which is as far as any run goes here.
 
 ### The renderer: preload and IPC
 
@@ -574,21 +603,41 @@ once per address, and loads that file:
 A scheme counts as the app's when it is not a web scheme (`http`, `https`, `file`, `data`, `blob`, `about`, `lily`…)
 and is longer than one letter, since `C:` is a Windows drive.
 
-**Handlers that answer with a body are not served yet.** A `protocol.handle` handler answering with bytes, a string
-or a stream (a `Response` built from a body, not `net.fetch` of a file) gives the window no file. The page then fails
-with `ERR_UNKNOWN_URL_SCHEME` (-302). Fluxer (Electron 44) serves its whole app that way:
-- `fluxer-app://app/channels/@me`, an `index.html` written for each request, with a CSP nonce;
-- its assets, as streams;
-- an API proxy, over `POST`.
+**Handlers that answer with a body.** A `protocol.handle` handler may answer with bytes, a string or a stream (a
+`Response` built from a body), and the buffer, string and stream protocols always do. Fluxer (Electron 44) serves its
+whole app that way: `fluxer-app://app/channels/@me` is an `index.html` written for each request (with a CSP nonce),
+its assets are streams, and an API proxy answers `POST`s. unbound-electron serves them as Electron does:
+- **The spool.** What a window loads as a file (its page, scripts, style sheets, fonts, images) is written to a
+  private folder that mirrors the scheme's addresses: `$TMPDIR/unbound-electron-schemes-XXXXXX/<scheme>/<host>/<path>`
+  (a page whose path ends in `/` is its `index.html`). The folder is removed when the main process exits.
+- **The page keeps its address.** The window's INIT names the folder and the address it stands for (`schemeSite`),
+  and `lilyframe-compiler`'s `site::set_scheme_site` maps one to the other. So the page's `location` is
+  `fluxer-app://app/channels/@me`, not a file path, and a relative address (`assets/a.js`) goes back to the handler.
+- **Scripts added at run time and modules** (`<script src="/assets/x.js">`, `import('/assets/m.js')`) are asked of the
+  handler by their address, read against the document's base URL.
+- **Whether a file exists** (an image's or a style sheet's `load` or `error`) is the handler's answer too: the host's
+  `resource.exists` asks the main process for the address.
+- **A page's `fetch` and XHR** of the app's scheme reach the handler whole: `REQUEST {t:'protocol-fetch', url, method,
+  headers, body}` → `{status, statusText, headers, body64}`. A `Response` keeps its status and headers, and a request
+  its method and body (`request.text()`, `uploadData`).
+- **`webRequest` on scheme requests.** `onBeforeRequest` (cancel, `redirectURL`), `onBeforeSendHeaders`,
+  `onHeadersReceived` (headers added or removed), `onCompleted` and `onErrorOccurred` run for them, with Chromium's
+  match patterns and Electron's details (`id`, `resourceType`, `webContents`, `frame`, `uploadData`).
+  `webFrameMain.fromId`, `webFrameMain.fromFrameToken` and `webContents.fromFrame` find a window's main frame: Fluxer
+  checks the frame before it adds the secret its handler requires.
+- `UNBOUND_ELECTRON_TRACE_SCHEMES=1` prints each scheme request and its outcome (`GET fluxer-app://app/assets/x.js
+  (script) → 200 18728 bytes`).
 
-It retries the load with a backoff and never gets a window. Serving it means work in the host (`lilyframe-host`,
-`lilyframe-compiler`) and a FrogLight rebuild, not in unbound-electron alone:
-1. a scheme request carrying its method, headers and body (`REQUEST {t:'protocol', url, method, headers, body}`),
-   answered with a status, headers, and either a file or the bytes (spooled to a private file, or sent in frames);
-2. the page's base URL kept as the scheme's URL, so that a relative address goes to the handler. Today
-   `site::resolve` maps a relative address to the site folder's files, and only an absolute address of the app's
-   scheme goes to the authority;
-3. `fetch` and XHR of the app's scheme with their methods and bodies.
+**Privileged schemes.** `protocol.registerSchemesAsPrivileged` is honoured in the page as Chromium honours it. The
+window's INIT carries the schemes registered `standard` and `secure`; the host passes them to the page's first
+`__lily_load`.
+- An address of a **standard** scheme with a host has an origin of its own (`fluxer-app://app`, as `https://` has),
+  not an opaque one. `location.origin`, `URL.prototype.origin` and the history API's same-origin check follow it:
+  Fluxer's router replaces `/channels/@me` by `/login` with `history.replaceState`, which threw a `SecurityError`
+  while every custom scheme had an opaque origin. Another host of the same scheme is another origin.
+- A page of a **secure** scheme is a secure context (`isSecureContext`, `crypto.subtle`).
+- The other privileges (`supportFetchAPI`, `corsEnabled`, `stream`, `codeCache`, `bypassCSP`) are not read: a page's
+  fetch of its app's scheme reaches the handler whatever they say.
 
 ### Menus, dialogs, zoom, the title bar
 
@@ -647,6 +696,9 @@ The process stays alive until `app.quit()` or `app.exit()`, even with no window,
 - `app.quit()` emits `before-quit` (cancelable), closes each window (each `close` cancelable), emits `will-quit`
   (cancelable) and `quit`, then exits.
 - `window-all-closed` is emitted when the last window closes. With no listener, the app quits, as in Electron.
+- The first `SIGTERM`, `SIGINT` or `SIGHUP` quits the app as `app.quit()` does (`before-quit` can still cancel it), as
+  Electron's shutdown detector does on POSIX; the same signal again ends the process. So a stop from scalpel or from
+  the terminal runs the app's cleanup and removes the scheme spool, which a bare Node left behind.
 - `app.requestSingleInstanceLock()` answers `true`: there is no lock between processes yet, and `second-instance`,
   `open-file` and `open-url` are never emitted. VS Code does not need them: it keeps a single instance with its own
   socket in the user data folder.
@@ -787,6 +839,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | --- | --- |
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
+| `UNBOUND_ELECTRON_TRACE_SCHEMES=1` | Each request of the app's scheme and its outcome, on stderr: method, address, kind, status, size ([Custom schemes](#custom-schemes)) |
 | `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
 | `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). One asked for in another working folder or with a debugger at the start stays a process. Off by default ([Utility processes as threads](#utility-processes-as-threads)) |
 | `UNBOUND_ELECTRON_APP_BUNDLE=0` | macOS: the main process runs from its Node as it is, not from an app bundle made for the app ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)) |
@@ -815,7 +868,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 223 tests (`node --test test/*.test.cjs`; 222 passed and 1 skipped, the
+`cd native/unbound-electron && npm test` runs 235 tests (`node --test test/*.test.cjs`; 234 passed and 1 skipped, the
 `frog` loop, on 2026-11-30; the live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk
 has less):
 
@@ -832,7 +885,8 @@ has less):
   (Claude);
 - `configure-webauthn`: `app.configureWebAuthn` on macOS only, its options kept and a wrong one refused (Claude);
 - `app-bundle`: the bundle's link and `Info.plist`, its identifier, when there is none; and, on macOS, the main process
-  started again from it, its arguments and `process.execPath` unchanged (Claude);
+  started again from it, its arguments and `process.execPath` unchanged (Claude); what a process started from it forks
+  (a utility process, a fork of its Node) starts from it too, and nothing else does, units and a live app;
 - `macos-libraries`: an addon failing for a flat-namespace symbol loaded again once the libraries are, any other error
   left as it is and no addon started twice; on macOS, every library of the list the system's, and a real addon built
   with `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden);
@@ -851,6 +905,16 @@ has less):
 - `js-flags`: Electron's `--js-flags` split into V8's flags, unbound-electron's own before the app's, a utility process
   started with them (its young generation's size checked), the main process started again in place with them, the
   app's forks of this Node given the ones they lack (every call shape of `fork`, an ES module's import included);
+- `quit-on-signal`: SIGTERM quits the app as `app.quit()` does (its quit events, then its exit); a quit the app
+  prevents goes on living, and the same signal again ends it at once (`test/fixtures/quit-on-signal`);
+- `scheme-bodies`: `protocol.handle`'s `Response` (status, headers, bytes, a stream's, a request's method and body),
+  the buffer, string and stream protocols, a window's page spooled and fetched whole; and, live, a page of
+  `app-z://` answered with bytes (`test/fixtures/scheme-bodies`): its scripts streamed and added, a module it
+  imports, a sheet that loads and one that fails, its `POST` the handler's, its location, its origin
+  `app-z://site`, a secure context, the history API within its origin and refused outside it (Fluxer);
+- `web-request`: Chromium's match patterns, a scheme request through the session's `webRequest` (headers added and
+  filtered, cancelled, redirected, answered), a window's request naming its main frame, found again by
+  `webFrameMain.fromId`, `fromFrameToken` and `webContents.fromFrame` (Fluxer);
 - `hello`: the example app end to end in a real FrogLight window (`UNBOUND_ELECTRON_TEST_DIALOG`). It checks 12 things
   in the page, a menu click and a clean exit.
 - `package`:
@@ -895,7 +959,8 @@ has less):
 - `scalpel-ui`, `scalpel-hardware`, `scalpel-pick`, `scalpel-frames`, `scalpel-identity`, `scalpel-unbound`,
   `scalpel-i18n`: scalpel's interface, its model driven on fixtures (`ps` and `footprint` outputs, trees, samples): the
   trees listed and named, a tree opened down to its V8 spaces, the mark and its differences, two trees compared, auto,
-  the JSON saved, back and quit, the terminal given back; the hardware's parsers (`proc_pid_rusage` read through
+  the JSON saved, back and quit, the terminal given back; an unbound run's home under `/tmp`, short enough for a
+  socket an app makes in its caches (Bitwarden); the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
   FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app;
   every screen drawn in the five languages with no string missing, French's spaces before `: ; ? !`. And, when FrogLight
@@ -907,11 +972,16 @@ has less):
 
 On the Rust side:
 - `lilyframe-host`'s `electron` tests: frames, endpoints, the app's schemes, and a window and its main process over
-  a socket pair (IPC, `sendSync`, scheme requests asked once);
-- `lilyframe-compiler`'s `site` tests: resolution through an installed scheme authority;
-- `lilyframe-jsbridge`'s tests:
+  a socket pair (IPC, `sendSync`, scheme requests asked once, a `protocol-fetch` round trip);
+  `a_scheme_page_keeps_the_address_it_was_loaded_by`, `a_page_is_told_the_privileged_schemes`;
+- `lilyframe-compiler`'s `site` tests: resolution through an installed scheme authority,
+  `a_folder_that_stands_for_a_scheme_asks_its_authority`;
+- `lilyframe-jsbridge`'s tests (V8: `cargo test --release --lib --features v8 --target-dir target/v8`):
   - `window_post_message_hands_over_the_ports_it_transfers`;
-  - `an_import_map_a_script_inserts_maps_the_imports_after_it`.
+  - `an_import_map_a_script_inserts_maps_the_imports_after_it`;
+  - `rel_lists_say_the_keywords_they_support_and_other_token_lists_throw` (Claude);
+  - `a_style_sheet_link_fires_load_or_error`, `an_http_page_asks_for_its_own_origin_images_by_their_path`,
+    `a_standard_scheme_has_an_origin_of_its_own` (Fluxer).
 - FrogLight's: `an_electron_page_has_the_network_of_a_renderer`, the scripted steps (`a_last_wait_ends_the_steps_when_it_is_over`,
   `a_chord_names_its_modifiers_and_one_key`), and `tests/shots.rs` (a `--shot` mid-run, read back by pixel).
 
@@ -1524,26 +1594,33 @@ itself does; none is for one app.
 
 | App | Electron | What stopped it | Fixed by | Where it gets to |
 | --- | --- | --- | --- | --- |
-| Fluxer 2026.1124 | 44.10.0 | "The requested module 'electron' does not provide an export named 'ClipboardItem'" | The ES module of `electron` made from the CommonJS one's keys; Electron 44's names (`ClipboardItem` and the clipboard's promises, `ServiceWorkerMain`, `sharedTexture`) | Its main process runs and makes its window, whose page `fluxer-app://app/…` its handler serves as a body: `ERR_UNKNOWN_URL_SCHEME`, retried, no window shown ([Custom schemes](#custom-schemes)) |
+| Fluxer 2026.1124 | 44.10.0 | "The requested module 'electron' does not provide an export named 'ClipboardItem'" | The ES module of `electron` made from the CommonJS one's keys; Electron 44's names (`ClipboardItem` and the clipboard's promises, `ServiceWorkerMain`, `sharedTexture`) | — |
+| | | Then `ERR_UNKNOWN_URL_SCHEME`, retried, no window shown: its page `fluxer-app://app/…` is a body its handler writes for each request | Handlers that answer with bytes: the spool, the page's scheme address kept, its fetches the handler's, `webRequest` on scheme requests, `webFrameMain.fromId` ([Custom schemes](#custom-schemes)) | — |
+| | | Then its runtime chunks failed ("Failed to load the script /assets/…": 7 of its 82 scripts reached the handler) | A scheme page's added scripts and imported modules are asked of the handler by address | — |
+| | | Then its React app never mounted: rspack waits for a style sheet link's `load` or `error`, which never fired | A style sheet link fires `load` or `error`, as Chromium's; whether a scheme address exists is the handler's answer | — |
+| | | Then "SecurityError" from `history.replaceState` (its router, `/channels/@me` to `/login`): every custom scheme had an opaque origin | A `standard` scheme's address has an origin of its own, a `secure` scheme's page is a secure context ([Custom schemes](#custom-schemes)) | Its first screen, drawn: "Choisir vos paramètres par défaut" (language and theme); nothing chosen |
 | Claude 6.28899 | 45.3.3 | "Invalid value used as weak map key", after the warning that a WebContentsView shows nothing | A `WebContentsView` has its WebContents from the start, its page in a hidden page host; the view tree ([Windows](#windows)) | — |
 | | | Then the process aborted: "bundleProxyForCurrentProcess is nil" (its Swift addon's notifications) | The main process runs from an app bundle ([macOS](#macos-an-app-bundle-and-the-systems-libraries)) | — |
-| | | Then "app.configureWebAuthn is not a function" | `app.configureWebAuthn` on macOS, as Electron 45 has it | Its window opens and stays up, blank: its pages are WebContentsViews, run but not drawn, and one of them is the remote `https://claude.ai` |
+| | | Then "app.configureWebAuthn is not a function" | `app.configureWebAuthn` on macOS, as Electron 45 has it | — |
+| | | Then its page logged "'rel' has no supported tokens" (`link.relList.supports(…)` threw) | A link's `relList` supports Chromium's keywords (`preload`, `modulepreload`, `stylesheet`…) | Its window opens and stays up, blank: its pages are WebContentsViews, run but not drawn, and one of them is the remote `https://claude.ai`; it quits cleanly (code 0) |
 | Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
 | | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
-| | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | Its login page, drawn ("Se connecter à Bitwarden"); nothing typed into it |
+| | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |
+| | | Then "path must be shorter than SUN_LEN" for its IPC socket: scalpel's scratch home was under the system's long temporary folder (113 bytes, past `sun_path`'s 104) | scalpel gives an unbound run a short home, `/tmp/scalpel-home-XXXXXX` (scalpel's, not the emulation's) | Its login page, drawn ("Se connecter à Bitwarden"); nothing typed into it |
 
-What is left, beside the two host gaps above:
-- **Bitwarden** logs "path must be shorter than SUN_LEN" for its IPC socket, then "No handler registered for
-  'sshagent.clearkeys'". The socket is in its cache folder under the scratch home, and scalpel's scratch home is under
-  the system's long temporary folder (`/var/folders/…/scalpel-unbound-…/home/Library/Caches/com.bitwarden.desktop/s.af`,
-  past a Unix socket's 104 bytes). The missing SSH agent handler most likely follows from that failure (not checked).
-  Run from a real home, or a scratch home at a short path, the socket fits. That is scalpel's to change, not the
-  emulation's.
+What is left:
+- **Claude's window stays blank**, for two host gaps: a `WebContentsView`'s page is not drawn in its window, and a
+  remote `https://` page is not loaded ([Windows](#windows) says what each takes). Its pages run, hidden; nothing it
+  shows would go past its sign-in page here anyway.
+- **Fluxer's first screen**: its language list draws open and empty, and its flag shows as a missing glyph
+  (LilyFrame's rendering: the bridge has `popover`, so the cause is elsewhere, not looked into). When it is stopped
+  it logs "The account engine exited unexpectedly" (code 1), at stop only.
+- **Bitwarden** logs "No handler registered for 'sshagent.clearkeys'". That is Bitwarden's own behaviour, and
+  Electron answers the same: its `MainSshAgentService` registers `sshagent.init` and `sshagent.isloaded` when it is
+  made, and `setkeys`, `signrequestresponse`, `lock` and `clearkeys` only in `init()`, which runs on
+  `sshagent.init`; a renderer asking `clearkeys` before that gets this error in Electron too.
 - **Bitwarden's page**: its checkbox draws as a plain white box, and a dark band shows along the window's bottom
   (LilyFrame's rendering, not looked into).
-- **Claude**: its window's page logs "'rel' has no supported tokens". A link's `relList.supports(…)` throws in the JS
-  bridge's DOM (`lily-dom.js`), as a `DOMTokenList` with no supported tokens does; Chromium's link `relList` has them
-  (`modulepreload`, `preload`…). That is `lilyframe-jsbridge`'s to fix.
 - None of the three was used past its first page: no sign-in, no vault, no messages.
 
 ## Next steps
@@ -1562,9 +1639,9 @@ What is left, beside the two host gaps above:
 4. The buttons' x (open item 3): an x in the engine's `window_install_system_buttons`, then
    `trafficLightPosition` and `setWindowButtonPosition` honoured whole.
 5. Startup time against VS Code's desktop and VsCompiled's web build.
-6. Handlers answering with bytes (`protocol.handle` returning a `Response` with a body), for apps that serve generated
-   content: Fluxer's whole app ([Custom schemes](#custom-schemes) says what it takes, in the host).
+6. Done: handlers answering with bytes, standard and secure schemes ([Custom schemes](#custom-schemes)); Fluxer shows
+   its first screen. Next: its language list and flag glyph (LilyFrame's rendering).
 7. A `WebContentsView`'s page drawn in its window, at its view's bounds (Claude desktop's pages), and remote
-   `http(s)` pages ([Other Electron apps](#other-electron-apps-claude-bitwarden-fluxer)).
+   `http(s)` pages: designed, not started ([Windows](#windows) lays out both).
 8. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
    system commands), but only macOS has been run, and the application menu has no menu bar there yet.
