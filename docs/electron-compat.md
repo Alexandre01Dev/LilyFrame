@@ -129,6 +129,31 @@ FrogLight finds its engine and bridge through the environment its main process g
 manifest. FrogLight no longer prints its "manifest beside the content is not read" notice for an Electron window,
 since the manifest it would find is the app's own.
 
+### The bridge's age
+
+The JS bridge is built apart from unbound-electron, so it can be older. Before the app's first window,
+`lib/bridge-check.cjs` checks it at two levels:
+
+- **The features refuse.** Each fix the windows need of the bridge is found by a line of its DOM sources, which the
+  bridge carries as text. A bridge without one of them would open the window and fail deep in the app, so
+  unbound-electron exits 1 and says what the bridge lacks, which LilyFrame commits brought it, and the command that
+  builds it again. make-package refuses to carry such a bridge.
+- **The build stamp warns.** Every bridge carries the last commit that touched `native/lilyframe-jsbridge` when it was
+  built, with `-dirty` when that folder had changes not committed
+  ([the bridge's README](../native/lilyframe-jsbridge/README.md#build-stamp)). From a git checkout, unbound-electron
+  asks git which of the checkout's commits touched the folder since then
+  (`git log <stamp>..HEAD -- native/lilyframe-jsbridge`, one call per start, about 20 ms). When there are some, or the
+  stamp is dirty, it prints a warning with how many there are and their subjects (five at most), then runs the app.
+  make-package warns the same way.
+  - A note of one line, and no warning, when the age cannot be known: the bridge has no stamp (it was built before
+    bridges had one), its stamp is `unknown` (built without git), there is no git, or the commit is not in this
+    checkout. `UNBOUND_ELECTRON_QUIET=1` leaves the note out.
+  - A package is not a checkout, so it compares nothing.
+
+Most of the bridge's commits are not something the windows need, and refusing a bridge for each would stop every run
+on a branch that touched the bridge. So the stamp only warns, and refusing stays the features' job.
+`UNBOUND_ELECTRON_BRIDGE_CHECK=0` skips both checks.
+
 ### Making and publishing it
 
 In a LilyFrame checkout, once FrogLight, the engine and the JS bridge (V8's) are built:
@@ -988,7 +1013,8 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
 | `UNBOUND_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
-| `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output |
+| `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output, and no note on the JS bridge's age (its warnings stay) |
+| `UNBOUND_ELECTRON_BRIDGE_CHECK=0` | The JS bridge is not checked before the app starts: neither its features (a bridge without one is refused) nor its build stamp (a bridge that lacks commits of this checkout is a warning) ([The bridge's age](#the-bridges-age)) |
 | `UNBOUND_ELECTRON_HEAP_STATS` | A folder: each isolate (the main process's, each utility process's or thread's) writes its V8 heap there, space by space, every two seconds (`lib/heap-stats.cjs`), and each window its frames, drops, GPU and JS heaps, its workers' included (`<pid>-window.json`: FrogLight's `FROGLIGHT_STATS`, [froglight.md](froglight.md)), for `tools/scalpel.cjs`, which sets it ([Memory](#memory)). Not set: nothing runs |
 | `FROGLIGHT_STATS` | FrogLight: a folder where each window writes `<pid>-window.json` every two seconds (its frames, their stages, its GPU textures, the JS bridge's heaps). Default for unbound-electron's windows: `UNBOUND_ELECTRON_HEAP_STATS`'s folder, when that is set (`lib/froglight.cjs`). `tools/scalpel.cjs` sets both to one folder for its cases and its unbound run, and reads it for its Frames screen. unbound-electron passes its environment to its windows, so setting it for the app is enough; FrogLight builds without `window_stats.rs` write nothing |
 | `UNBOUND_ELECTRON_SITE` | The folder the windows serve |

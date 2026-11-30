@@ -14,7 +14,8 @@
 // main script of an app folder, instead of its package.json's), UNBOUND_ELECTRON_JS_FLAGS (the V8 flags given to the main
 // process and the utility processes before the app's own; lib/js-flags.cjs's default when not set, none when empty),
 // UNBOUND_ELECTRON_APP_BUNDLE=0 (macOS: the main process runs from its Node, not from an app bundle: lib/app-bundle.cjs),
-// UNBOUND_ELECTRON_BUNDLE_ID (that bundle's identifier, instead of unbound-electron.<name>).
+// UNBOUND_ELECTRON_BUNDLE_ID (that bundle's identifier, instead of unbound-electron.<name>), UNBOUND_ELECTRON_BRIDGE_CHECK=0
+// (no check of the JS bridge's features and build stamp: lib/bridge-check.cjs).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -74,11 +75,18 @@ if (!restarted && typeof process.execve === 'function') {
 }
 
 // A JS bridge older than this unbound-electron is said now, rather than as an error deep in the app's first window.
+// Lacking a feature the windows need refuses it; lacking commits of this checkout (its build stamp) is a warning.
 if (process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
-  const problem = require('../lib/bridge-check.cjs').bridgeProblem(require('../lib/froglight.cjs').bridgePath());
+  const { bridgeProblem, bridgeStampCheck } = require('../lib/bridge-check.cjs');
+  const bridge = require('../lib/froglight.cjs').bridgePath();
+  const problem = bridgeProblem(bridge);
   if (problem) {
     process.stderr.write(`unbound-electron: ${problem}\n`);
     process.exit(1);
+  }
+  const age = bridgeStampCheck(bridge);
+  if (age && (age.level === 'warn' || process.env.UNBOUND_ELECTRON_QUIET !== '1')) {
+    process.stderr.write(`unbound-electron: ${age.level === 'warn' ? 'warning' : 'note'}: ${age.text}\n`);
   }
 }
 

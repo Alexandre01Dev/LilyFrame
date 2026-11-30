@@ -19,6 +19,8 @@ mod world;
 /// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
 pub mod crypto;
 mod ports;
+/// The build stamp (build.rs, `lfjs_source_stamp`): the commit this library was built from.
+pub mod stamp;
 mod trust;
 mod workers;
 
