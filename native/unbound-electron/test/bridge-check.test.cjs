@@ -92,7 +92,8 @@ test('unbound-electron refuses an old bridge before the app starts, and UNBOUND_
     const run = (extra) =>
       spawnSync(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), main], {
         encoding: 'utf8',
-        env: { ...process.env, FROG_JSBRIDGE: old, ...extra },
+        // (No app bundle: this app is named after its scratch folder, and a bundle for it would outlive the folder.)
+        env: { ...process.env, FROG_JSBRIDGE: old, UNBOUND_ELECTRON_APP_BUNDLE: '0', ...extra },
         timeout: 30000,
       });
     const refused = run({});

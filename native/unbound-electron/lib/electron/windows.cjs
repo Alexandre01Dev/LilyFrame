@@ -32,7 +32,16 @@ const lazy = {
   get protocol() {
     return require('./protocol.cjs');
   },
+  get system() {
+    return require('./system.cjs');
+  },
 };
+
+/**
+ * The option that makes a BrowserWindow the page host of a WebContentsView (viewWebContents): it holds the view's page
+ * in a FrogLight window of its own, never shown, and is none of the app's windows (getAllWindows, the app's quit).
+ */
+const PAGE_HOST = Symbol('the page host of a WebContentsView');
 
 let server = null;
 async function ensureServer() {
@@ -91,7 +100,7 @@ class WebContents extends EventEmitter {
     this._nextExec = 1;
     this._windowOpenHandler = null;
     this._audioMuted = false;
-    this._userAgent = `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/${versions.lilyframe} Electron/${versions.electron} Safari/537.36`;
+    this._userAgent = null; // (its session's until it is set)
     this.ipc = new IpcMain();
     this.session = lazy.protocol.session.defaultSession;
     this.hostWebContents = null;
@@ -313,7 +322,14 @@ class WebContents extends EventEmitter {
     this._userAgent = String(ua);
   }
   getUserAgent() {
-    return this._userAgent;
+    return this._userAgent === null ? this.session.getUserAgent() : this._userAgent;
+  }
+  /** Electron's `userAgent` property: getUserAgent and setUserAgent. */
+  get userAgent() {
+    return this.getUserAgent();
+  }
+  set userAgent(ua) {
+    this.setUserAgent(ua);
   }
   setDevToolsWebContents() {}
   openDevTools() {
@@ -383,7 +399,7 @@ class WebContents extends EventEmitter {
   incrementCapturerCount() {}
   decrementCapturerCount() {}
   getOwnerBrowserWindow() {
-    return this._win;
+    return BrowserWindow.fromWebContents(this);
   }
   close() {
     this._win.close();
@@ -585,10 +601,17 @@ class BrowserWindow extends EventEmitter {
     this._navigating = null; // { resolve, reject } of the load under way
     this._respawning = false;
     this._closeSent = false;
+    this._pageHost = options[PAGE_HOST] === true;
+    if (this._pageHost) this._visible = false;
+    this._contentView = null;
     this.webContents = new WebContents(this, prefs);
     this._prefs = prefs;
-    windows.set(this.id, this);
-    process.nextTick(() => lazy.app.emit('browser-window-created', cancelable(), this));
+    if (this._pageHost) {
+      pageHosts.add(this);
+    } else {
+      windows.set(this.id, this);
+      process.nextTick(() => lazy.app.emit('browser-window-created', cancelable(), this));
+    }
     if (this.webContents) setImmediate(() => !this._destroyed && lazy.app.emit('web-contents-created', cancelable(), this.webContents));
   }
 
@@ -599,7 +622,9 @@ class BrowserWindow extends EventEmitter {
     return focusedWindow && !focusedWindow._destroyed ? focusedWindow : null;
   }
   static fromWebContents(wc) {
-    return (wc && wc._win && !wc._win._destroyed && wc._win) || null;
+    if (!(wc && wc._win && !wc._win._destroyed)) return null;
+    // (A view's contents belong to the window the view is in, when it is in one.)
+    return wc._win._pageHost ? viewWindow(wc._view) : wc._win;
   }
   static fromId(id) {
     return windows.get(id) || null;
@@ -915,13 +940,14 @@ class BrowserWindow extends EventEmitter {
     if (this._destroyed) return;
     this._destroyed = true;
     windows.delete(this.id);
+    pageHosts.delete(this);
     if (focusedWindow === this) focusedWindow = null;
     for (const d of this._dialogs.values()) d.resolve([]);
     this._dialogs.clear();
     ports.endpointGone(this._endpoint);
     this.webContents._gone();
     this.emit('closed');
-    lazy.app._windowGone(this);
+    if (!this._pageHost) lazy.app._windowGone(this);
   }
 
   // ---- Closing ----
@@ -1285,9 +1311,49 @@ class BrowserWindow extends EventEmitter {
     return [];
   }
   setTopBrowserView() {}
+  /** The window's root view: a WebContentsView of its own webContents, as Electron's BrowserWindow has. */
   get contentView() {
-    return { children: [], addChildView() {}, removeChildView() {}, setBounds() {}, getBounds: () => this.getBounds() };
+    if (!this._contentView) {
+      this._contentView = new (lazy.system.WebContentsView)({ webContents: this.webContents });
+      this._contentView._window = this;
+      const { width, height } = this.getContentBounds();
+      this._contentView._bounds = { x: 0, y: 0, width, height };
+    }
+    return this._contentView;
   }
+  setContentView(view) {
+    if (this._contentView && this._contentView !== view) this._contentView._window = null;
+    this._contentView = view || null;
+    if (view) view._window = this;
+  }
+  getContentView() {
+    return this.contentView;
+  }
+}
+
+/** The WebContentsViews' page hosts (PAGE_HOST). */
+const pageHosts = new Set();
+let warnedHidden = false;
+
+/**
+ * The WebContents of a WebContentsView: `webContents` when it is given one (a window's, or another view's), else a new
+ * one, as Electron makes, its page held by a page host of its own. That page runs (its scripts, its preload, its
+ * messages) in a FrogLight window that is never shown: FrogLight draws one page per window, and a view's page is not
+ * drawn inside the window it is in yet (docs/electron-compat.md).
+ */
+function viewWebContents({ webContents, webPreferences } = {}) {
+  if (webContents instanceof WebContents) return webContents;
+  if (!warnedHidden) {
+    warnedHidden = true;
+    process.emitWarning('unbound-electron: a WebContentsView\'s page runs but is not shown in its window yet (docs/electron-compat.md)');
+  }
+  return new BrowserWindow({ show: false, webPreferences: { ...(webPreferences || {}) }, [PAGE_HOST]: true }).webContents;
+}
+
+/** The BrowserWindow a view is in (through its parents), or null. */
+function viewWindow(view) {
+  for (let v = view; v; v = v._parent) if (v._window) return v._window instanceof BrowserWindow && !v._window._destroyed ? v._window : null;
+  return null;
 }
 
 /** The windows' page for `url`: the folder FrogLight serves (`site`) and the page in it, or null. */
@@ -1335,4 +1401,4 @@ const webContentsModule = {
   },
 };
 
-module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, resolvePage, ensureServer, _windows: windows };
+module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, resolvePage, ensureServer, viewWebContents, viewWindow, _windows: windows, _pageHosts: pageHosts };

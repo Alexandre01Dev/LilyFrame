@@ -13,6 +13,9 @@ const { EventEmitter } = require('node:events');
 const { fileURLToPath } = require('node:url');
 
 const lazy = {
+  get app() {
+    return require('./app.cjs').app;
+  },
   get net() {
     return require('./system.cjs').net;
   },
@@ -233,8 +236,9 @@ class Session extends EventEmitter {
   setUserAgent(ua) {
     this._userAgent = String(ua);
   }
+  /** The session's user agent: the one it was given, else the app's fallback (app.userAgentFallback), as Electron's. */
   getUserAgent() {
-    return this._userAgent;
+    return this._userAgent || lazy.app.userAgentFallback;
   }
   setProxy() {
     return Promise.resolve();
