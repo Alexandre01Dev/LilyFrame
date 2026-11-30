@@ -350,6 +350,21 @@ impl Compilation {
             let animated_opacity = if animations.is_some() { animated_opacity } else { None };
             node.motion = (transitions.is_some() || animations.is_some())
                 .then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }));
+            // Its transformation's functions, for a transition of it, when it draws one (as `finish` folds them).
+            node.transform_source = m
+                .filter(|_| !node.style.transform.is_none())
+                .and_then(|m| {
+                    super::transform::TransformSource::of(
+                        m.transform.as_deref(),
+                        m.translate.as_deref(),
+                        m.rotate.as_deref(),
+                        m.scale.as_deref(),
+                        m.transform_origin.as_deref(),
+                        &super::transform::compiled_length,
+                    )
+                })
+                .filter(|s| s.matrix().map(|t| t.to_ui()) == Some(node.style.transform))
+                .map(Box::new);
             node.group_opacity = if none { None } else { group_opacity };
             // A filter that draws (even brightness(1) or opacity() alone): a filtered layer, an empty filter at least, so its
             // text is drawn in grayscale as Edge draws it.

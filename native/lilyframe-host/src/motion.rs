@@ -13,6 +13,7 @@ use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
     mix_length, Animation, Easing, Fill, Keyframe, TransitionSpec,
 };
+use lilyframe_compiler::compiler::transform::TransformSource;
 use lilyframe_compiler::ui::{UiLength, UiLengthUnit, UiTransform};
 
 use crate::page::{Page, TextStyle};
@@ -360,6 +361,9 @@ struct Running {
     target: usize,
     properties: Vec<String>,
     started: bool,
+    // A transformation's functions at its ends, interpolated as Blink does (`TransformSource::blend`); None where one
+    // is not known (its matrices are then blended).
+    sources: Option<Box<(TransformSource, TransformSource)>>,
 }
 
 impl Running {
@@ -368,7 +372,27 @@ impl Running {
     }
 
     fn at(&self, now: f64) -> Value {
-        interpolate(self.kind, self.from, self.to, self.easing.at(self.progress(now)))
+        let p = self.easing.at(self.progress(now));
+        match &self.sources {
+            Some(s) => Value { transform: canonical(raw(&s.0.interpolate(&s.1, p).map(|m| m.to_ui()).unwrap_or_default())), ..NONE },
+            None => interpolate(self.kind, self.from, self.to, p),
+        }
+    }
+
+    /// Its transformation's functions now (what a transition replacing it starts from), when it has them.
+    fn source_at(&self, now: f64) -> Option<TransformSource> {
+        self.sources.as_ref().map(|s| s.0.blend(&s.1, self.easing.at(self.progress(now))))
+    }
+}
+
+/// A transformation's functions, given with its values `v` (`Page`'s TRANSFORM_SOURCE): those when they draw its very
+/// matrix, none's when it has none, else not known (None).
+fn source_of(given: Option<&TransformSource>, v: &Values) -> Option<TransformSource> {
+    let matrix = canonical(v.transform);
+    match given {
+        Some(s) if canonical(raw(&s.matrix().map(|m| m.to_ui()).unwrap_or_default())) == matrix => Some(s.clone()),
+        _ if ui(&matrix).is_none() => TransformSource::of(None, None, None, None, None, &lilyframe_compiler::compiler::transform::compiled_length),
+        _ => None,
     }
 }
 
@@ -449,9 +473,18 @@ impl Transitions {
 
     /// An element going from `current` to `target` (a state, or anything restyling it): the values to give it now, its
     /// transitioned fields where they are at this moment (the transitions started or retargeted to the target), the
-    /// others at the target. `specs` are the after-change style's transitions.
-    pub fn intercept(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, current: &Values, target: &Values) -> Values {
-        self.intercept_kinds(now, node, node, specs, false, current, target)
+    /// others at the target. `specs` are the after-change style's transitions; `sources` its transformation's
+    /// functions before and after (`Node::transform_source`), which a transition of it interpolates as Blink does.
+    pub fn intercept(
+        &mut self,
+        now: f64,
+        node: usize,
+        specs: Option<&[TransitionSpec]>,
+        current: &Values,
+        target: &Values,
+        sources: (Option<&TransformSource>, Option<&TransformSource>),
+    ) -> Values {
+        self.intercept_kinds(now, node, node, specs, false, current, target, sources)
     }
 
     /// A text leaf's colour and font going from `current` to `target` (`parent` its element, which its events go to, whose
@@ -468,7 +501,7 @@ impl Transitions {
         current: &Values,
         target: &Values,
     ) -> Values {
-        let mut shown = self.intercept_kinds(now, leaf, parent.unwrap_or(leaf), specs, true, current, target);
+        let mut shown = self.intercept_kinds(now, leaf, parent.unwrap_or(leaf), specs, true, current, target, (None, None));
         if line_height_fixed && self.find(leaf, LINE_HEIGHT).is_none() && target.font[1] > 0.0 && shown.font[0] > 0.0 {
             shown.font[1] = target.font[1] * target.font[0] / shown.font[0];
         }
@@ -485,6 +518,7 @@ impl Transitions {
         leaf_kinds: bool,
         current: &Values,
         target: &Values,
+        sources: (Option<&TransformSource>, Option<&TransformSource>),
     ) -> Values {
         let mut shown = *target;
         let Some(specs) = specs.filter(|s| !s.is_empty()) else {
@@ -498,12 +532,39 @@ impl Transitions {
                 continue;
             }
             let old = self.find(node, kind);
-            let from = match old {
+            let mut from = match old {
                 Some(i) => self.running[i].at(now),
                 None => of(kind, current),
             };
             let to = of(kind, target);
-            if from == to && old.is_none() {
+            // A transformation's functions at both ends (CSS Transforms 2 §10), when known: from where a running
+            // transition of it is, or the element's before; to its after. Its transform-origin moves with them only
+            // when a transition names it, as Blink transitions it as a property of its own.
+            let sources = match kind {
+                TRANSFORM => {
+                    let before = match old {
+                        Some(i) => self.running[i].source_at(now),
+                        None => source_of(sources.0, current),
+                    };
+                    match (before, source_of(sources.1, target)) {
+                        (Some(mut a), Some(b)) => {
+                            if !specs.iter().any(|s| s.property == "transform-origin" || s.property == "all") {
+                                a.origin = b.origin;
+                            }
+                            from = Value { transform: canonical(raw(&a.matrix().map(|m| m.to_ui()).unwrap_or_default())), ..NONE };
+                            Some(Box::new((a, b)))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            // The same value: no transition (two functions drawing one matrix are not, rotate(0) and rotate(360deg)).
+            let same = match &sources {
+                Some(s) => s.0 == s.1,
+                None => from == to,
+            };
+            if same && old.is_none() {
                 continue;
             }
             let Some(spec) = spec(specs, kind, leaf_kinds) else {
@@ -518,6 +579,7 @@ impl Transitions {
             }
             if let Some(i) = old
                 && self.running[i].to == to
+                && self.running[i].sources.as_ref().map(|s| &s.1) == sources.as_ref().map(|s| &s.1)
             {
                 // Already going there (§3: a running transition to the same value goes on).
                 with(&mut shown, kind, from);
@@ -525,10 +587,13 @@ impl Transitions {
             }
             let Some((duration, delay, shortening, reversing_start)) = self.timing(now, old, spec, from, to) else { continue };
             self.remove(now, node, kind);
-            if duration <= 0.0 || from == to {
+            if duration <= 0.0 || same {
                 continue;
             }
             self.begin(now, node, kind, from, to, (duration, delay, shortening, reversing_start), spec, event_target);
+            if let Some(r) = self.running.last_mut() {
+                r.sources = sources;
+            }
             with(&mut shown, kind, from);
         }
         shown
@@ -571,6 +636,7 @@ impl Transitions {
             target,
             properties: properties_of(kind, &spec.property),
             started: false,
+            sources: None,
         };
         Self::emit(&mut self.events, &started, "transitionrun", now);
         self.running.push(started);
@@ -1219,7 +1285,7 @@ mod tests {
         let mut target = current;
         target.lengths[0] = UiLength::Points(300.0);
         let mut t = Transitions::default();
-        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target);
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
         assert_eq!(shown.lengths[0], UiLength::Points(100.0));
         write(&mut page.nodes[0].style, &shown);
         let moved = t.advance(200.0, &mut page);
@@ -1235,6 +1301,44 @@ mod tests {
     }
 
     #[test]
+    fn a_transformation_transitions_by_its_functions() {
+        use lilyframe_compiler::compiler::transform::{compiled_length, TransformSource};
+        let source = |t: &str| TransformSource::of(Some(t), None, None, None, None, &compiled_length).unwrap();
+        let matrix = |s: &TransformSource| raw(&s.matrix().unwrap().to_ui());
+        let close = |a: [f64; 10], b: [f64; 10]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        let spec = TransitionSpec { property: "transform".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() };
+        let specs = Some(std::slice::from_ref(&spec));
+        let drawn = |page: &Page| Values::of(&page.nodes[0].style, 0).transform;
+        // A chevron turned (none to rotate(180deg), about its centre): halfway a quarter turn about its centre, where
+        // its matrices blended would have moved it half its size off.
+        let mut page = page(None);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let turned = source("rotate(180deg)");
+        let mut target = current;
+        target.transform = matrix(&turned);
+        let mut t = Transitions::default();
+        let shown = t.intercept(0.0, 0, specs, &current, &target, (None, Some(&turned)));
+        write(&mut page.nodes[0].style, &shown);
+        t.advance(200.0, &mut page);
+        assert!(close(drawn(&page), matrix(&source("rotate(90deg)"))), "{:?}", drawn(&page));
+        // Turned back from there: from its functions of this moment, back about its centre in half the time (§3.1).
+        let shown = t.intercept(200.0, 0, specs, &Values::of(&page.nodes[0].style, 0), &current, (Some(&turned), None));
+        write(&mut page.nodes[0].style, &shown);
+        t.advance(300.0, &mut page);
+        assert!(close(drawn(&page), matrix(&source("rotate(45deg)"))), "{:?}", drawn(&page));
+        t.advance(400.0, &mut page);
+        assert_eq!(drawn(&page), [0.0; 10]);
+        // Two functions drawing one matrix are two values: rotate(0) to rotate(360deg) turns once.
+        let mut t = Transitions::default();
+        let (still, round) = (source("rotate(0deg)"), source("rotate(360deg)"));
+        let (mut at_rest, mut turned_once) = (current, current);
+        (at_rest.transform, turned_once.transform) = (matrix(&still), matrix(&round));
+        t.intercept(0.0, 0, specs, &at_rest, &turned_once, (Some(&still), Some(&round)));
+        t.advance(100.0, &mut page);
+        assert!(close(drawn(&page), matrix(&source("rotate(90deg)"))), "{:?}", drawn(&page));
+    }
+
+    #[test]
     fn auto_to_pixels_does_not_transition() {
         let spec = TransitionSpec { property: "all".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() };
         let mut current = Values::default();
@@ -1242,7 +1346,7 @@ mod tests {
         let mut target = current;
         target.lengths[0] = UiLength::Points(300.0);
         let mut t = Transitions::default();
-        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target);
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
         assert_eq!(shown.lengths[0], UiLength::Points(300.0));
         assert!(!t.active() && !t.events.any());
     }

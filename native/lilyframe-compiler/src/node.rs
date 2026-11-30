@@ -577,6 +577,10 @@ pub struct Node {
     pub iframe: Option<Box<Iframe>>,
     /// The element's transitions and animations, and the opacity an animation moves (the C# `Transitions`,
     /// `Animations`, `AnimatedOpacity`).
+    /// Its transformation's functions (`transform`, `translate`, `rotate`, `scale` and `transform-origin`), when it
+    /// has one: a transition of it interpolates them as Blink does (a chevron turned about its centre stays there), not
+    /// its matrix.
+    pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
     pub motion: Option<Box<NodeMotion>>,
     /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
     /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
@@ -674,6 +678,7 @@ impl Node {
             list_text_rgba: 0,
             iframe: None,
             motion: None,
+            transform_source: None,
             group_opacity: None,
             filter: None,
             clip_path: None,

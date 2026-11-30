@@ -564,8 +564,12 @@ struct Plan {
 struct Adoption {
     animations: crate::motion::Animations,
     before: HashMap<usize, usize>,
-    was: HashMap<usize, (crate::motion::Values, Option<f64>)>,
+    was: HashMap<usize, Drawn>,
 }
+
+/// How a node was drawn before a change: its colours, transformation, lengths and font, its group opacity, its
+/// transformation's functions (what its transitions start from).
+type Drawn = (crate::motion::Values, Option<f64>, Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>);
 
 /// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
 #[derive(Debug, Clone, Copy)]
@@ -632,7 +636,7 @@ impl View {
             let n = &old[prev];
             let mut values = crate::motion::Values::of(&n.style, n.text_style.rgba);
             values.font = crate::motion::font_of(&n.text_style);
-            was.insert(new, (values, n.group_opacity));
+            was.insert(new, (values, n.group_opacity, n.transform_source.clone()));
         };
         for (prev, node) in old.iter().enumerate() {
             if node.text.is_some() {
@@ -1011,7 +1015,8 @@ impl View {
                     continue;
                 }
                 let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
-                let shown = self.transitions.intercept(now, n, specs.as_deref(), &c.before, &target);
+                let sources = (c.before_source.as_deref(), self.page.nodes[n].transform_source.as_deref());
+                let shown = self.transitions.intercept(now, n, specs.as_deref(), &c.before, &target, sources);
                 if shown != target {
                     crate::motion::write(&mut self.page.nodes[n].style, &shown);
                 }
@@ -2039,7 +2044,7 @@ impl View {
         }
         // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
-        let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
+        let drawn: HashMap<usize, Drawn> = change
             .records
             .iter()
             .filter_map(|&(n, _)| change.was(n).map(|o| (n, o)))
@@ -2047,7 +2052,7 @@ impl View {
                 let node = self.page.nodes.get(o)?;
                 let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
                 values.font = crate::motion::font_of(&node.text_style);
-                Some((n, (values, node.group_opacity)))
+                Some((n, (values, node.group_opacity, node.transform_source.clone())))
             })
             .collect();
         let paged = std::time::Instant::now();
@@ -2185,11 +2190,11 @@ impl View {
 
     // Nodes a change restyled (`drawn`: how each was drawn before): each one's colours, transformation, lengths, font and
     // group opacity moved over its transitions from there, the document told.
-    fn restyled_over_transitions(&mut self, now: f64, drawn: HashMap<usize, (crate::motion::Values, Option<f64>)>) {
+    fn restyled_over_transitions(&mut self, now: f64, drawn: HashMap<usize, Drawn>) {
         let mut nodes: Vec<usize> = drawn.keys().copied().collect();
         nodes.sort_unstable();
         for n in nodes {
-            let Some((values, opacity)) = drawn.get(&n) else { continue };
+            let Some((values, opacity, source)) = drawn.get(&n) else { continue };
             // (A node the page no longer has moves over nothing.)
             if n >= self.page.nodes.len() {
                 continue;
@@ -2206,7 +2211,8 @@ impl View {
                 continue;
             }
             let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
-            let shown = self.transitions.intercept(now, n, specs.as_deref(), values, &target);
+            let sources = (source.as_deref(), self.page.nodes[n].transform_source.as_deref());
+            let shown = self.transitions.intercept(now, n, specs.as_deref(), values, &target, sources);
             let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
             if fields == 0 {
                 continue;

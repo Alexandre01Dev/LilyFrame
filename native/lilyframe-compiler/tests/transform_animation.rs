@@ -104,3 +104,25 @@ fn matrices_blend_by_decomposition() {
     assert_eq!(interpolate_transform(&squashed, &r(90.0), 0.6), r(90.0));
     let _ = flat;
 }
+
+#[test]
+fn a_transformed_element_records_its_functions() {
+    let p = page("#t { width: 20px; height: 20px; transform: rotate(180deg); transform-origin: left top; transition: transform .2s } #u { width: 20px }", "<div id=t></div><div id=u></div>");
+    let t = &p.tree[named(&p, "t")];
+    let source = t.transform_source.as_deref().expect("its functions");
+    assert_eq!(source.matrix().map(|m| m.to_ui()), Some(t.style.transform));
+    let index: HashMap<NodeId, i32> = p.tree.descendants_and_self(p.root.unwrap()).into_iter().enumerate().map(|(i, n)| (n, i as i32)).collect();
+    let tags = |id: NodeId| {
+        let bytes = record(&p.tree, id, &index);
+        let (mut at, mut tags) = (2usize, Vec::new());
+        for _ in 0..u16::from_le_bytes([bytes[0], bytes[1]]) {
+            tags.push(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            at += 6 + u32::from_le_bytes(bytes[at + 2..at + 6].try_into().unwrap()) as usize;
+        }
+        tags
+    };
+    assert!(tags(named(&p, "t")).contains(&prop::TRANSFORM_SOURCE));
+    // An untransformed element records none.
+    assert!(p.tree[named(&p, "u")].transform_source.is_none());
+    assert!(!tags(named(&p, "u")).contains(&prop::TRANSFORM_SOURCE));
+}

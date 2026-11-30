@@ -204,6 +204,46 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   h5up-stellar (columns in its CSS), h5up-editorial: NODE, STAT and MDIA identical.
 - Tests: `tests/multicol.rs` (the C# `MulticolTests`, the same cases).
 
+## Transformations interpolated as Chromium does (written here first: the C# runners still mix matrices)
+
+- Keyframes and transitions of `transform`, `translate`, `rotate` and `scale` interpolate their functions, as Blink
+  does, and no longer the ten numbers of their matrices. With the matrices, a spinner (`@keyframes spin { to {
+  transform: rotate(360deg) } }`, Tailwind's `animate-spin`) did not turn: it went between two identities. A rotation
+  shrank its box on the way, and a chevron turned about its centre drifted half its size off on the way.
+  - The lists use `TransformOperations::Blend` (platform/transforms/transform_operations.cc, `transform::blend_list`).
+    Functions match by primitive (translateX and translate are one, skewX and skew two), and the shorter list is
+    padded with identities. The rest of both lists is blended as one matrix. A function or a rest that does not blend
+    (a singular matrix) switches the whole list halfway, or only the rest when it depends on the box's size.
+  - Rotations use `Rotation::Slerp`. About a common axis (or from a zero angle) the angles are mixed, so 0 to 360deg
+    turns once; otherwise the quaternions are slerped. `translate`, `rotate` and `scale` each start from their own
+    none, and are composed translate, rotate, scale, then the list, about `transform-origin`.
+  - Matrices alone (an older record, or a transition that interrupts one run by matrices) are blended as
+    `gfx::Transform::Blend` blends them: `Decompose2d`, then the translation, scale and skew are mixed and the
+    rotation's quaternion slerped (`transform::blend_matrices`, `motion::interpolate_transform`).
+  - A transition's transform-origin moves with it only when a transition names `transform-origin` (or `all`), as
+    Blink transitions it as a property of its own. An interrupted transition starts the next from its functions of
+    that moment (`TransformSource::blend`). Two lists that draw one matrix are still two values: rotate(0) to
+    rotate(360deg) transitions and turns once.
+  - At an animation's first keyframe the values are interpolated too (at 0): an animation from none gives an identity
+    transform, not none, as each cycle starts. The box keeps its stacking context, as in Blink.
+- Records:
+  - ANIMATION_TRANSFORMS (53), after ANIMATIONS, carries each keyframe's functions.
+  - TRANSFORM_SOURCE (54) carries an element's own functions, written only when they draw the element's very matrix.
+  - Both are written with `TransformSource::encode`. An older reader skips them and mixes the matrices.
+- Not as in Chromium:
+  - 3D functions are flattened before a rest is blended as a matrix (Chrome decomposes the rest in 3D: a rest with a
+    rotateX differs).
+  - `perspective()` draws nothing.
+  - `transform-origin` changing alone is not transitioned (it is not one of the kinds a transition moves).
+  - A reversed transition's shortening compares the ends' matrices, not their lists.
+- Tests:
+  - `tests/transform_animation.rs`: a spinner turns; functions blend by primitive and rotate about their axis;
+    matrices blend by decomposition; the records carry the functions.
+  - The unit tests in `compiler::transform`.
+  - `lilyframe_host::motion`'s `a_transformation_transitions_by_its_functions`: a chevron turns about its centre,
+    there and back, and rotate(0) to rotate(360deg) turns.
+  - `lilyframe_host::page`'s record round trips.
+
 ## Checked (document ABIs 41 and 43 sent, with the C# host's `lf-lily-hosts-abi43` 007a6bb4)
 
 - Written here first, then the C# (H4: compiler-rs is the implementation, the C# its copy): `values::box_length` /

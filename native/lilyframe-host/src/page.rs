@@ -308,6 +308,8 @@ pub struct Node {
     pub form: Option<Box<FormLink>>,
     /// Its transitions and animations, the opacity an animation moves (bundle format 10).
     pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
+    /// Its transformation's functions (TRANSFORM_SOURCE), when it draws one: what a transition of it interpolates.
+    pub transform_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
     /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
     pub group_opacity: Option<f64>,
@@ -418,6 +420,8 @@ pub mod prop {
     /// After ANIMATIONS: each keyframe's transformation as its functions (`TransformSource::encode`), for the
     /// animation to interpolate them as Blink does (format 14 too).
     pub const ANIMATION_TRANSFORMS: u16 = 53;
+    /// An element's transformation as its functions (`TransformSource::encode`): an i32 count, then the doubles.
+    pub const TRANSFORM_SOURCE: u16 = 54;
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix: twelve floats (format 13 too; an older reader skips it).
     pub const FILTER: u16 = 37;
@@ -795,6 +799,18 @@ impl Node {
                 let motion = self.motion.get_or_insert_with(Default::default);
                 (motion.animations, motion.animated_opacity) = (Some(animations), animated_opacity);
             }
+            prop::TRANSFORM_SOURCE => {
+                let n = r.i32()?;
+                if !(1..=4096).contains(&n) {
+                    return None;
+                }
+                let mut numbers = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    numbers.push(r.f64()?);
+                }
+                let source = lilyframe_compiler::compiler::transform::TransformSource::decode(&numbers)?;
+                self.transform_source = Some(Box::new(source));
+            }
             prop::ANIMATION_TRANSFORMS => {
                 // Read whole first (a record that does not is refused); given to the keyframes of the animations read
                 // before it when they are as many.
@@ -1083,6 +1099,7 @@ impl Node {
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
             prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS => self.motion = from.motion.clone(),
+            prop::TRANSFORM_SOURCE => self.transform_source = from.transform_source.clone(),
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
@@ -1147,6 +1164,7 @@ impl Node {
         check(prop::IFRAME, self.iframe == other.iframe);
         check(prop::RADIO, self.form == other.form);
         check(prop::TRANSITIONS, self.motion == other.motion);
+        check(prop::TRANSFORM_SOURCE, self.transform_source == other.transform_source);
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);
         check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
@@ -1315,7 +1333,7 @@ pub struct Page {
 }
 
 /// What a change of states did to one node.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Changed {
     pub node: usize,
     pub fields: u32,
@@ -1330,6 +1348,9 @@ pub struct Changed {
     pub outline: bool,
     /// Its colours, transformation and lengths before the change: what a transition starts from.
     pub before: crate::motion::Values,
+    /// Its transformation's functions before the change (None: none, or not known): what a transition of it starts
+    /// from.
+    pub before_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
     /// Its animations changed (a state gave it some, took them away or changed them): started or stopped.
     pub animations: bool,
     /// Its group opacity changed (a state fading it): what it was (None: none).
@@ -1766,6 +1787,7 @@ impl Page {
             }
             let mut before = crate::motion::Values::of(&current.style, current.text_style.rgba);
             before.font = crate::motion::font_of(&current.text_style);
+            let before_source = current.transform_source.clone();
             let animations = !lilyframe_compiler::motion::same_animations(
                 current.motion.as_ref().and_then(|m| m.animations.as_deref()),
                 value.motion.as_ref().and_then(|m| m.animations.as_deref()),
@@ -1818,7 +1840,7 @@ impl Page {
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
             let outline = differing.contains(&prop::OUTLINE);
-            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, animations, opacity, filter_layer })
+            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, before_source, animations, opacity, filter_layer })
         }
     }
 
@@ -1999,6 +2021,25 @@ mod animation_record_tests {
         };
         bytes[at..at + 8].copy_from_slice(&42f64.to_le_bytes());
         assert!(Node::from_record(&bytes).is_none());
+    }
+
+    #[test]
+    fn a_transformation_s_functions_read_as_written() {
+        use lilyframe_compiler::compiler::transform::{compiled_length, TransformSource};
+        let source = TransformSource::of(Some("translate(10px) rotate(180deg)"), None, None, None, Some("left 20%"), &compiled_length).unwrap();
+        let mut style = UiStyle::initial();
+        style.transform = source.matrix().unwrap().to_ui();
+        let mut node = CompiledNode::new(style);
+        node.transform_source = Some(Box::new(source.clone()));
+        let mut tree = Tree::default();
+        let id = tree.add_node(node);
+        let bytes = lilyframe_compiler::record::record(&tree, id, &std::collections::HashMap::from([(id, 0)]));
+        let read = Node::from_record(&bytes).expect("the record reads");
+        assert_eq!(read.transform_source.as_deref(), Some(&source));
+        // A node whose functions alone changed (rotate(0) to rotate(360deg)) differs: a transition can start.
+        let mut other = read.clone();
+        other.transform_source = Some(Box::new(TransformSource::of(Some("translate(10px) rotate(540deg)"), None, None, None, Some("left 20%"), &compiled_length).unwrap()));
+        assert_eq!(read.differing(&other), vec![super::prop::TRANSFORM_SOURCE]);
     }
 
     #[test]

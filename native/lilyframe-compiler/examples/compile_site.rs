@@ -102,6 +102,7 @@ fn prop_name(tag: u16) -> &'static str {
         prop::TRANSITIONS => "transitions",
         prop::ANIMATIONS => "animations",
         prop::ANIMATION_TRANSFORMS => "animation transforms",
+        prop::TRANSFORM_SOURCE => "transform source",
         prop::GROUP_OPACITY => "group opacity",
         prop::FILTER => "filter",
         prop::BACKGROUND_CLIP => "background clip",

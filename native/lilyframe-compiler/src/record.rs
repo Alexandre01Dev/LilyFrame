@@ -75,6 +75,10 @@ pub mod prop {
     /// the keyframes' matrices): an i32, the animations' count, then for each its keyframes' count (i32) and for each
     /// keyframe the count of its numbers (i32, 0 for none) and the numbers (doubles).
     pub const ANIMATION_TRANSFORMS: u16 = 53;
+    /// An element's transformation as its functions (`compiler::transform::TransformSource::encode`), when it draws
+    /// one: an i32, the count of its numbers, then the numbers (doubles). A transition of it interpolates them (format
+    /// 14 too: an older reader skips it and interpolates the matrices).
+    pub const TRANSFORM_SOURCE: u16 = 54;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
@@ -454,6 +458,16 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
                 b.f64(spec.duration);
                 b.f64(spec.delay);
                 easing_of(b, &spec.easing);
+            }
+        });
+    }
+    // Its transformation's functions, which a transition of it interpolates.
+    if let Some(source) = n.transform_source.as_deref() {
+        add(prop::TRANSFORM_SOURCE, &|b| {
+            let numbers = source.encode();
+            b.i32(numbers.len() as i32);
+            for v in numbers {
+                b.f64(v);
             }
         });
     }
