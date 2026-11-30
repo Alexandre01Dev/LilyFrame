@@ -903,20 +903,36 @@
     if (asURL) return asURL;
     throw new TypeError(`Failed to resolve module specifier "${specifier}". Relative references must start with either "/", "./", or "../".`);
   }
-  // A URL of the page's site as the host knows it: its path when it is the page's origin, the URL otherwise.
+  // A URL of the page's site as the host knows it: its path when it is a file of the page's origin, the URL otherwise
+  // (a page of an Electron app's own scheme, `app://host/…`: the host asks the app for the address, never a path of
+  // this disk).
   function sitePath(url) {
     try {
       const u = new URL(url);
       const page = new URL(currentURL());
       // (Its path as the disk has it: VS Code's file URIs encode the drive's colon, file:///c%3A/...)
-      if (u.protocol === page.protocol && u.host === page.host) return (u.protocol === 'file:' ? decodeURIComponent(u.pathname) : u.pathname) + u.search;
+      if (u.protocol === 'file:' && page.protocol === 'file:' && u.host === page.host) return decodeURIComponent(u.pathname) + u.search;
     } catch { /* not a URL */ }
     return url;
+  }
+  // A script element's `src` as an address of its own (read against the document's base URL), or null when it is one
+  // already or names none: what the host is asked for when the `src` as written is no file it knows (a script a script
+  // added, `/assets/a.js` of a page of `app://host/`).
+  function scriptAddress(src) {
+    try {
+      const href = new URL(src.trim(), documentBaseURL(mainDocument)).href;
+      return href === src ? null : href;
+    } catch { return null; }
   }
   const moduleSources = (url) => {
     // (A blob: module is the page's own bytes, a data: one its URL's: VS Code's import map of its style sheets gives
     // each one a blob: module that adds its <link>.)
-    const code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
+    let code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
+    // (A module of a page of an Electron app's own scheme is named by its path too, which the host reads as one of this
+    // disk: its address is what it is asked for then, as a script element's.)
+    if ((code === undefined || code === null) && url.startsWith('/') && !/^(https?|file):/i.test(currentURL())) {
+      try { code = hostCall('script.load', new URL(url, currentURL()).href); } catch { /* not a URL */ }
+    }
     if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
     return code;
   };
@@ -930,7 +946,11 @@
       if (/^\s*data:/i.test(src)) {
         const r = hostFetch(src.trim(), 'GET', new Headers(), null);
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
-      } else code = hostCall('script.load', src);
+      } else {
+        code = hostCall('script.load', src);
+        const address = code === undefined || code === null ? scriptAddress(src) : null;
+        if (address !== null) code = hostCall('script.load', address.startsWith('file:') ? sitePath(address) : address);
+      }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
         currentScript = previous;
