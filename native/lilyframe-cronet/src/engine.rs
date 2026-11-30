@@ -56,8 +56,64 @@ pub struct Head {
     pub cached: bool,
     /// A redirect's target, absolute: the request ended here, the caller decides what follows.
     pub location: Option<String>,
-    /// Where the response came from (through a proxy, the proxy).
-    pub remote: Option<SocketAddr>,
+    /// Where the response came from, and whether that address is the server's.
+    pub remote: Option<Connected>,
+}
+
+/// How a connection's bytes come: Chromium's `net::TransportType`. With the system's proxy settings or a PAC script,
+/// the proxy (or none) is chosen per URL, so only this says whose address a `Connected` is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// The server's own address.
+    Direct,
+    /// The proxy's address: the server's is not known.
+    Proxy,
+    /// The HTTP cache answers: the server's address when the entry was stored.
+    Cache,
+    /// The HTTP cache answers, for an entry that came through a proxy: the proxy's address.
+    CacheFromProxy,
+}
+
+impl Via {
+    fn of(raw: u8) -> Option<Via> {
+        Some(match raw {
+            api::LFNET_VIA_DIRECT => Via::Direct,
+            api::LFNET_VIA_PROXY => Via::Proxy,
+            api::LFNET_VIA_CACHE => Via::Cache,
+            api::LFNET_VIA_CACHE_FROM_PROXY => Via::CacheFromProxy,
+            _ => return None,
+        })
+    }
+
+    /// As the service's protocol spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Via::Direct => "direct",
+            Via::Proxy => "proxy",
+            Via::Cache => "cache",
+            Via::CacheFromProxy => "cache-from-proxy",
+        }
+    }
+}
+
+/// An address a request is connected to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Connected {
+    pub address: SocketAddr,
+    pub via: Via,
+}
+
+impl Connected {
+    /// The library's endpoint, or None when it names no address or a `via` this binding does not know: the local
+    /// network check cannot pass on either.
+    pub fn of(endpoint: &api::lfnet_endpoint) -> Option<Connected> {
+        Some(Connected { address: endpoint.socket_addr()?, via: Via::of(endpoint.via)? })
+    }
+
+    /// The server's own address, unless this is a proxy's.
+    pub fn server(&self) -> Option<SocketAddr> {
+        matches!(self.via, Via::Direct | Via::Cache).then_some(self.address)
+    }
 }
 
 /// Chromium's network: a context with its connection pools, QUIC sessions and (later) cache.
@@ -198,8 +254,8 @@ impl Call {
 
     /// `head`, and before anything is sent, the address connected to: `connected` returning false ends the request
     /// with `ERR_BLOCKED_BY_CLIENT` (the local network check, which defeats DNS rebinding). It is asked again for each
-    /// connection the request uses.
-    pub fn head_checked(&mut self, progress: &mut dyn FnMut(u64, u64), connected: &mut dyn FnMut(SocketAddr) -> bool) -> Result<Head, Error> {
+    /// connection the request uses. Through a proxy, the address is the proxy's, and `Connected::via` says so.
+    pub fn head_checked(&mut self, progress: &mut dyn FnMut(u64, u64), connected: &mut dyn FnMut(Connected) -> bool) -> Result<Head, Error> {
         if let Some(head) = &self.head {
             return Ok(head.clone());
         }
@@ -211,7 +267,7 @@ impl Call {
                     let mut endpoint = api::lfnet_endpoint::default();
                     let known = unsafe { (api.lfnet_request_endpoint)(self.request, &mut endpoint) } == api::LFNET_OK;
                     // An address the library cannot name is refused: the check cannot pass on nothing.
-                    let allow = known && endpoint.socket_addr().is_some_and(&mut *connected);
+                    let allow = known && Connected::of(&endpoint).is_some_and(&mut *connected);
                     unsafe { (api.lfnet_request_resume)(self.request, if allow { api::LFNET_OK } else { ERR_BLOCKED_BY_CLIENT }) };
                 }
                 api::LFNET_UPLOAD_PROGRESS => {
@@ -277,6 +333,6 @@ unsafe fn head_of(raw: &lfnet_head) -> Head {
         protocol: bytes(&raw.protocol).map(text).unwrap_or_default(),
         cached: raw.was_cached != 0,
         location: bytes(&raw.location).map(text),
-        remote: raw.remote.socket_addr(),
+        remote: Connected::of(&raw.remote),
     }
 }

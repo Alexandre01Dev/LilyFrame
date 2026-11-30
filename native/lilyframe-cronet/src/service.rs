@@ -9,9 +9,10 @@
 //!
 //! The service answers:
 //! - first, once: `{"op":"ready","version":"<Chromium's>","n":0}`, or `{"op":"fatal","message":"…","n":0}` and exits;
-//! - per request, in order: `head` `{status, statusText, url, protocol, cached, location, remote, headers}`
+//! - per request, in order: `head` `{status, statusText, url, protocol, cached, location, remote, via, headers}`
 //!   (location: a redirect's absolute target, or null; remote: the address the response came from, `ip:port` or
-//!   `[ip]:port`, or null), then `data` with `n` bytes, as many as there are, then `end`; or `error`
+//!   `[ip]:port`, or null; via: whose address that is, `direct`, `proxy`, `cache` or `cache-from-proxy`, or null),
+//!   then `data` with `n` bytes, as many as there are, then `end`; or `error`
 //!   `{net, name, message}` at any point. Nothing follows `end` or `error`.
 //!
 //! Header names and values are byte strings both ways: each character up to U+00FF is one byte.
@@ -151,14 +152,15 @@ fn run(engine: &Engine, id: u64, request: Request, output: &Output, calls: &Call
 
 pub fn head_message(id: u64, head: &crate::Head) -> String {
     let mut m = format!(
-        "{{\"id\":{id},\"op\":\"head\",\"status\":{},\"statusText\":{},\"url\":{},\"protocol\":{},\"cached\":{},\"location\":{},\"remote\":{},\"headers\":[",
+        "{{\"id\":{id},\"op\":\"head\",\"status\":{},\"statusText\":{},\"url\":{},\"protocol\":{},\"cached\":{},\"location\":{},\"remote\":{},\"via\":{},\"headers\":[",
         head.status,
         quote(&head.status_text),
         quote(&head.url),
         quote(&head.protocol),
         head.cached,
         head.location.as_deref().map_or("null".to_string(), quote),
-        head.remote.map_or("null".to_string(), |r| quote(&r.to_string())),
+        head.remote.map_or("null".to_string(), |r| quote(&r.address.to_string())),
+        head.remote.map_or("null".to_string(), |r| quote(r.via.as_str())),
     );
     for (i, (name, value)) in head.headers.iter().enumerate() {
         if i > 0 {

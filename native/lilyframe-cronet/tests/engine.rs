@@ -76,7 +76,8 @@ fn a_get(engine: &'static Engine) {
     assert_eq!(head.url, server.url("/hello?x=1"));
     assert_eq!(head.protocol, "http/1.1");
     assert_eq!(head.location, None);
-    assert_eq!(head.remote, Some(format!("127.0.0.1:{}", server.port).parse().unwrap()), "where it came from");
+    let from = lilyframe_cronet::Connected { address: format!("127.0.0.1:{}", server.port).parse().unwrap(), via: lilyframe_cronet::Via::Direct };
+    assert_eq!(head.remote, Some(from), "where it came from");
     // Names in their case, Set-Cookie kept: what a consumer shows or hides is its own business.
     assert!(head.headers.contains(&("X-Test".to_string(), "a".to_string())), "{:?}", head.headers);
     assert!(head.headers.contains(&("Set-Cookie".to_string(), "s=1".to_string())));
@@ -180,22 +181,23 @@ fn the_connection_is_checked(engine: &'static Engine) {
     let mut asked = Vec::new();
     let mut call = engine.start(get(&server.url("/no"))).unwrap();
     let e = call
-        .head_checked(&mut no_progress, &mut |addr| {
-            asked.push(addr);
+        .head_checked(&mut no_progress, &mut |c| {
+            asked.push(c);
             false
         })
         .unwrap_err();
     assert_eq!(e.net, lilyframe_cronet::ERR_BLOCKED_BY_CLIENT);
     assert_eq!(e.message, "net::ERR_BLOCKED_BY_CLIENT");
     let at: std::net::SocketAddr = format!("127.0.0.1:{}", server.port).parse().unwrap();
-    assert_eq!(asked, vec![at]);
+    let direct = lilyframe_cronet::Connected { address: at, via: lilyframe_cronet::Via::Direct };
+    assert_eq!(asked, vec![direct]);
     drop(call);
     std::thread::sleep(Duration::from_millis(50));
     assert!(server.seen().is_empty(), "nothing was sent to a refused address");
 
     let mut call = engine.start(get(&server.url("/yes"))).unwrap();
-    let head = call.head_checked(&mut no_progress, &mut |addr| addr == at).unwrap();
-    assert_eq!(head.remote, Some(at));
+    let head = call.head_checked(&mut no_progress, &mut |c| c.server() == Some(at)).unwrap();
+    assert_eq!(head.remote, Some(direct));
     assert_eq!(read_all(&mut call).unwrap(), b"reached");
 }
 

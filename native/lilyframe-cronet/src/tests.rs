@@ -130,14 +130,38 @@ fn a_head_message_carries_everything() {
         protocol: "h2".into(),
         cached: false,
         location: Some("https://a.test/b".into()),
-        remote: Some("[2001:db8::1]:443".parse().unwrap()),
+        remote: Some(crate::Connected { address: "[2001:db8::1]:443".parse().unwrap(), via: crate::Via::Proxy }),
     };
     let m = crate::service::head_message(3, &head);
     let parsed = crate::json::Json::parse(&m).unwrap();
     assert_eq!(parsed.get("status").and_then(|s| s.num()), Some(302.0));
     assert_eq!(parsed.get("location").and_then(|s| s.str()), Some("https://a.test/b"));
     assert_eq!(parsed.get("remote").and_then(|s| s.str()), Some("[2001:db8::1]:443"));
+    assert_eq!(parsed.get("via").and_then(|s| s.str()), Some("proxy"));
     assert_eq!(parsed.get("headers").map(|h| h.array().len()), Some(2));
     assert_eq!(parsed.get("headers").unwrap().array()[1].array()[1].str(), Some("\u{e9}"));
     assert_eq!(parsed.get("n").and_then(|s| s.num()), Some(0.0));
+}
+
+#[test]
+fn an_endpoint_says_whose_address_it_is() {
+    use crate::api::{lfnet_endpoint, LFNET_VIA_CACHE, LFNET_VIA_CACHE_FROM_PROXY, LFNET_VIA_DIRECT, LFNET_VIA_PROXY};
+    use crate::{Connected, Via};
+    let at: std::net::SocketAddr = "10.0.0.7:8080".parse().unwrap();
+    let with = |via: u8| Connected::of(&lfnet_endpoint { via, ..lfnet_endpoint::of(at) });
+    assert_eq!(lfnet_endpoint::of(at).via, LFNET_VIA_DIRECT, "of() is a direct connection");
+    for (raw, via, server) in [
+        (LFNET_VIA_DIRECT, Via::Direct, Some(at)),
+        (LFNET_VIA_PROXY, Via::Proxy, None),
+        (LFNET_VIA_CACHE, Via::Cache, Some(at)),
+        (LFNET_VIA_CACHE_FROM_PROXY, Via::CacheFromProxy, None),
+    ] {
+        let c = with(raw).unwrap();
+        assert_eq!((c.address, c.via, c.server()), (at, via, server), "via {raw}");
+    }
+    // What the check cannot read, it cannot pass: an unknown `via`, an address of no family.
+    assert_eq!(with(4), None);
+    assert_eq!(Connected::of(&lfnet_endpoint { family: 0, ..lfnet_endpoint::of(at) }), None);
+    let v6: std::net::SocketAddr = "[::1]:443".parse().unwrap();
+    assert_eq!(Connected::of(&lfnet_endpoint::of(v6)).map(|c| c.address), Some(v6));
 }

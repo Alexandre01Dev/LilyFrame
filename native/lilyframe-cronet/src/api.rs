@@ -39,6 +39,11 @@ pub const LFNET_CACHE_NONE: u32 = 0;
 pub const LFNET_CACHE_MEMORY: u32 = 1;
 pub const LFNET_CACHE_DISK: u32 = 2;
 
+pub const LFNET_VIA_DIRECT: u8 = 0;
+pub const LFNET_VIA_PROXY: u8 = 1;
+pub const LFNET_VIA_CACHE: u8 = 2;
+pub const LFNET_VIA_CACHE_FROM_PROXY: u8 = 3;
+
 pub const LFNET_REQUEST_PAUSE_ON_CONNECT: u32 = 0x1;
 pub const LFNET_REQUEST_BYPASS_CACHE: u32 = 0x2;
 
@@ -116,7 +121,7 @@ pub struct lfnet_request_options {
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct lfnet_endpoint {
     pub family: u8,
-    pub reserved: u8,
+    pub via: u8,
     pub port: u16,
     pub address: [u8; 16],
 }
@@ -131,6 +136,7 @@ impl lfnet_endpoint {
         Some(std::net::SocketAddr::new(ip, self.port))
     }
 
+    /// A direct connection to `addr` (LFNET_VIA_DIRECT).
     pub fn of(addr: std::net::SocketAddr) -> lfnet_endpoint {
         let mut e = lfnet_endpoint { port: addr.port(), ..Default::default() };
         match addr.ip() {

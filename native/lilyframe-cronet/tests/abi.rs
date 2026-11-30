@@ -68,6 +68,12 @@ macro_rules! field {
     };
 }
 
+macro_rules! constant {
+    ($c:ident) => {
+        (format!("constant {}", stringify!($c)), $c as usize)
+    };
+}
+
 #[test]
 fn the_rust_mirror_matches_the_header() {
     let Some(cc) = cc() else {
@@ -103,7 +109,7 @@ fn the_rust_mirror_matches_the_header() {
         field!(lfnet_request_options, notify_context),
         size!(lfnet_endpoint),
         field!(lfnet_endpoint, family),
-        field!(lfnet_endpoint, reserved),
+        field!(lfnet_endpoint, via),
         field!(lfnet_endpoint, port),
         field!(lfnet_endpoint, address),
         size!(lfnet_bytes),
@@ -119,11 +125,30 @@ fn the_rust_mirror_matches_the_header() {
         field!(lfnet_head, headers),
         field!(lfnet_head, header_count),
         field!(lfnet_head, remote),
-        ("constant LFNET_ABI_VERSION".to_string(), LFNET_ABI_VERSION as usize),
-        ("constant LFNET_WAIT_FOREVER".to_string(), LFNET_WAIT_FOREVER as usize),
-        ("constant LFNET_CONNECTED".to_string(), LFNET_CONNECTED as usize),
-        ("constant LFNET_UPLOAD_PROGRESS".to_string(), LFNET_UPLOAD_PROGRESS as usize),
-        ("constant LFNET_REQUEST_PAUSE_ON_CONNECT".to_string(), LFNET_REQUEST_PAUSE_ON_CONNECT as usize),
+        constant!(LFNET_ABI_VERSION),
+        constant!(LFNET_OK),
+        constant!(LFNET_PENDING),
+        constant!(LFNET_CONNECTED),
+        constant!(LFNET_UPLOAD_PROGRESS),
+        constant!(LFNET_BUSY),
+        constant!(LFNET_WAIT_FOREVER),
+        constant!(LFNET_ENGINE_NO_HTTP2),
+        constant!(LFNET_ENGINE_NO_QUIC),
+        constant!(LFNET_ENGINE_NO_BROTLI),
+        constant!(LFNET_ENGINE_NO_ZSTD),
+        constant!(LFNET_PROXY_SYSTEM),
+        constant!(LFNET_PROXY_DIRECT),
+        constant!(LFNET_PROXY_FIXED),
+        constant!(LFNET_PROXY_PAC),
+        constant!(LFNET_CACHE_NONE),
+        constant!(LFNET_CACHE_MEMORY),
+        constant!(LFNET_CACHE_DISK),
+        constant!(LFNET_REQUEST_PAUSE_ON_CONNECT),
+        constant!(LFNET_REQUEST_BYPASS_CACHE),
+        constant!(LFNET_VIA_DIRECT),
+        constant!(LFNET_VIA_PROXY),
+        constant!(LFNET_VIA_CACHE),
+        constant!(LFNET_VIA_CACHE_FROM_PROXY),
     ];
     for cplusplus in [false, true] {
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(if cplusplus { "lfnet-layout-cpp" } else { "lfnet-layout-c" });
@@ -139,6 +164,16 @@ fn the_rust_mirror_matches_the_header() {
             .collect();
         assert_eq!(c, rust, "lfnet.h compiled as {} and src/api.rs disagree", if cplusplus { "C++" } else { "C" });
     }
+    // Each constant the header defines is compared: a new one cannot be left out of tests/c/layout.c.
+    let header = std::fs::read_to_string(crate_dir().join("lfnet/lfnet.h")).unwrap();
+    let defined: Vec<String> = header
+        .lines()
+        .filter_map(|l| l.strip_prefix("#define LFNET_"))
+        .map(|l| format!("constant LFNET_{}", l.split_whitespace().next().unwrap()))
+        .filter(|name| name != "constant LFNET_EXPORT")
+        .collect();
+    let compared: Vec<String> = rust.iter().map(|(what, _)| what.clone()).filter(|w| w.starts_with("constant ")).collect();
+    assert_eq!(defined, compared, "lfnet.h's constants, in order, against those tests/c/layout.c prints");
 }
 
 #[cfg(unix)]
@@ -188,7 +223,7 @@ fn engine_open_through_dlopen() {
         .start(lilyframe_cronet::Request { url: server.url("/"), method: "GET".into(), headers: Vec::new(), body: Vec::new() })
         .unwrap();
     let head = call.head(&mut |_, _| {}).unwrap();
-    assert_eq!(head.remote.map(|r| r.port()), Some(server.port));
+    assert_eq!(head.remote.map(|r| r.address.port()), Some(server.port));
     let mut body = [0u8; 64];
     let n = call.read(&mut body).unwrap();
     assert_eq!(&body[..n], b"through dlopen");
@@ -369,6 +404,35 @@ fn contract(api: &Api, stand_in: bool) {
         assert_eq!(got, 0, "the end");
         (api.lfnet_request_destroy)(request);
     }
+
+    // What goes out is the caller's headers: no user agent, cookie, language or referrer of the library's own. Chromium
+    // adds an empty User-Agent to every request (URLRequestHttpJob); lfnet.cc must take it back out, and keep the
+    // caller's own, an empty one included.
+    let run = |path: &str, headers: Vec<(Vec<u8>, Vec<u8>)>| unsafe {
+        let mut o = options(&server.url(path));
+        o.headers = headers;
+        let request = start(api, &engine, &mut o, 0).unwrap();
+        assert_eq!((api.lfnet_request_wait_head)(request, LFNET_WAIT_FOREVER), LFNET_OK, "{path}");
+        let (mut body, mut got) = ([0u8; 64], 1);
+        while got != 0 {
+            assert_eq!((api.lfnet_request_read)(request, body.as_mut_ptr().cast(), body.len(), &mut got, LFNET_WAIT_FOREVER), LFNET_OK);
+        }
+        (api.lfnet_request_destroy)(request);
+    };
+    run("/as-is", vec![]);
+    run("/empty-agent", vec![(b"User-Agent".to_vec(), Vec::new())]);
+    run("/own-agent", vec![(b"User-Agent".to_vec(), b"lilyframe-contract/1".to_vec())]);
+    let seen = server.seen();
+    // The test server lowercases names.
+    let sent = |path: &str, name: &str| -> Vec<String> {
+        let request = seen.iter().find(|s| s.path == path).unwrap_or_else(|| panic!("{path} reached the server"));
+        request.headers.iter().filter(|(n, _)| n == name).map(|(_, v)| v.clone()).collect()
+    };
+    for name in ["user-agent", "cookie", "accept-language", "referer"] {
+        assert_eq!(sent("/as-is", name), Vec::<String>::new(), "{name}: nothing of the library's own");
+    }
+    assert_eq!(sent("/empty-agent", "user-agent"), vec![String::new()], "the caller's empty User-Agent, kept");
+    assert_eq!(sent("/own-agent", "user-agent"), vec!["lilyframe-contract/1".to_string()], "the caller's, once");
 
     // The upload's progress comes as news before the head.
     let mut o = options(&server.url("/upload"));

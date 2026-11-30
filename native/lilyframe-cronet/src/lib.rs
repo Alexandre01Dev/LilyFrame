@@ -21,7 +21,7 @@ pub mod select;
 pub mod service;
 pub mod testing;
 
-pub use engine::{Call, Canceller, Engine, Head, Request, ERR_BLOCKED_BY_CLIENT};
+pub use engine::{Call, Canceller, Connected, Engine, Head, Request, Via, ERR_BLOCKED_BY_CLIENT};
 pub use error::{net_error_name, Error};
 
 #[cfg(test)]

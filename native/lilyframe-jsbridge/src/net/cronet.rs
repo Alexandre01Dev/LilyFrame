@@ -60,7 +60,8 @@ pub fn send(
                 cancel.arm(req.idle_timeout_ms.saturating_add(req.connect_timeout_ms));
                 progress(sent, total);
             },
-            &mut |at| match connected(Some(at.ip())) {
+            // Through a proxy, the proxy's address, as the other transports check it (mod.rs, "Known limits").
+            &mut |at| match connected(Some(at.address.ip())) {
                 Ok(()) => true,
                 Err(e) => {
                     refused = Some(e);
@@ -89,7 +90,7 @@ fn bridge_head(head: &lilyframe_cronet::Head) -> Head {
         status: head.status,
         status_text: head.status_text.clone(),
         headers: policy::parse_response_headers(&raw),
-        remote: head.remote.map(|r| r.ip()),
+        remote: head.remote.map(|r| r.address.ip()),
     }
 }
 

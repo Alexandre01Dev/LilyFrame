@@ -7,6 +7,8 @@
 
 #define SIZE(t) printf("size %s %zu\n", #t, sizeof(t))
 #define FIELD(t, f) printf("offset %s.%s %zu\n", #t, #f, offsetof(t, f))
+/* Every constant the header defines: tests/abi.rs also checks that none is missing here. */
+#define CONSTANT(c) printf("constant %s %llu\n", #c, (unsigned long long)(c))
 
 int main(void) {
   SIZE(lfnet_engine_options);
@@ -37,7 +39,7 @@ int main(void) {
   FIELD(lfnet_request_options, notify_context);
   SIZE(lfnet_endpoint);
   FIELD(lfnet_endpoint, family);
-  FIELD(lfnet_endpoint, reserved);
+  FIELD(lfnet_endpoint, via);
   FIELD(lfnet_endpoint, port);
   FIELD(lfnet_endpoint, address);
   SIZE(lfnet_bytes);
@@ -53,10 +55,29 @@ int main(void) {
   FIELD(lfnet_head, headers);
   FIELD(lfnet_head, header_count);
   FIELD(lfnet_head, remote);
-  printf("constant LFNET_ABI_VERSION %u\n", LFNET_ABI_VERSION);
-  printf("constant LFNET_WAIT_FOREVER %u\n", LFNET_WAIT_FOREVER);
-  printf("constant LFNET_CONNECTED %d\n", LFNET_CONNECTED);
-  printf("constant LFNET_UPLOAD_PROGRESS %d\n", LFNET_UPLOAD_PROGRESS);
-  printf("constant LFNET_REQUEST_PAUSE_ON_CONNECT %u\n", LFNET_REQUEST_PAUSE_ON_CONNECT);
+  CONSTANT(LFNET_ABI_VERSION);
+  CONSTANT(LFNET_OK);
+  CONSTANT(LFNET_PENDING);
+  CONSTANT(LFNET_CONNECTED);
+  CONSTANT(LFNET_UPLOAD_PROGRESS);
+  CONSTANT(LFNET_BUSY);
+  CONSTANT(LFNET_WAIT_FOREVER);
+  CONSTANT(LFNET_ENGINE_NO_HTTP2);
+  CONSTANT(LFNET_ENGINE_NO_QUIC);
+  CONSTANT(LFNET_ENGINE_NO_BROTLI);
+  CONSTANT(LFNET_ENGINE_NO_ZSTD);
+  CONSTANT(LFNET_PROXY_SYSTEM);
+  CONSTANT(LFNET_PROXY_DIRECT);
+  CONSTANT(LFNET_PROXY_FIXED);
+  CONSTANT(LFNET_PROXY_PAC);
+  CONSTANT(LFNET_CACHE_NONE);
+  CONSTANT(LFNET_CACHE_MEMORY);
+  CONSTANT(LFNET_CACHE_DISK);
+  CONSTANT(LFNET_REQUEST_PAUSE_ON_CONNECT);
+  CONSTANT(LFNET_REQUEST_BYPASS_CACHE);
+  CONSTANT(LFNET_VIA_DIRECT);
+  CONSTANT(LFNET_VIA_PROXY);
+  CONSTANT(LFNET_VIA_CACHE);
+  CONSTANT(LFNET_VIA_CACHE_FROM_PROXY);
   return 0;
 }

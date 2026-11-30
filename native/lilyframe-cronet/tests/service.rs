@@ -87,6 +87,7 @@ fn the_service_speaks_its_protocol() {
     let (messages, body) = until_done(&rx, 1);
     assert!(messages[0].has("\"op\":\"head\"") && messages[0].has("\"status\":200") && messages[0].has("\"location\":null"), "{}", messages[0].line);
     assert!(messages[0].has(&format!("\"remote\":\"127.0.0.1:{}\"", server.port)), "the address it came from: {}", messages[0].line);
+    assert!(messages[0].has("\"via\":\"direct\""), "and whose address it is: {}", messages[0].line);
     assert!(messages.last().unwrap().has("\"op\":\"end\""));
     assert_eq!(body, b"hello");
 

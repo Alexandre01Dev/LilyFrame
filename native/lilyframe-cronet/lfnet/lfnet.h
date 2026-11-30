@@ -181,16 +181,23 @@ LFNET_EXPORT int lfnet_request_start(lfnet_engine* engine,
  * error, it returns the same again. */
 LFNET_EXPORT int lfnet_request_wait_head(lfnet_request* request, uint32_t timeout_ms);
 
+/* lfnet_endpoint.via: how the bytes come, as Chromium's net::TransportType says. With LFNET_PROXY_SYSTEM or a PAC
+ * script, the proxy (or none) is chosen per URL, so only this says whose address the endpoint is. */
+#define LFNET_VIA_DIRECT 0u           /* the server's own address */
+#define LFNET_VIA_PROXY 1u            /* the proxy's address: the server's is not known to the library */
+#define LFNET_VIA_CACHE 2u            /* the HTTP cache answers; the server's address when the entry was stored */
+#define LFNET_VIA_CACHE_FROM_PROXY 3u /* the HTTP cache answers; the entry came through a proxy, whose address it is */
+
 /* An address as connected to: IPv4 in the first four bytes of `address`. */
 typedef struct lfnet_endpoint {
   uint8_t family;  /* 0 not known, 4 IPv4, 6 IPv6 */
-  uint8_t reserved;
+  uint8_t via;     /* LFNET_VIA_* */
   uint16_t port;   /* host byte order */
   uint8_t address[16];
 } lfnet_endpoint;
 
 /* The address the request is connected to: LFNET_OK once known (from LFNET_CONNECTED, and with the head), else
- * LFNET_PENDING. Through a proxy, the proxy's address. */
+ * LFNET_PENDING. Through a proxy, the proxy's address, and `via` says so. */
 LFNET_EXPORT int lfnet_request_endpoint(lfnet_request* request, lfnet_endpoint* endpoint);
 
 /* Answers LFNET_CONNECTED: LFNET_OK sends the request; a net error ends it with that error (the caller's choice, for

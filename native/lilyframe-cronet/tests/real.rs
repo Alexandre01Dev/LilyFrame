@@ -30,7 +30,8 @@ fn a_hop_through_chromium() {
     let head = call.head(&mut |_, _| {}).unwrap();
     assert_eq!(head.status, 200);
     assert_eq!(head.protocol, "http/1.1");
-    assert_eq!(head.remote, Some(format!("127.0.0.1:{}", server.port).parse().unwrap()), "GetResponseRemoteEndpoint()");
+    let from = lilyframe_cronet::Connected { address: format!("127.0.0.1:{}", server.port).parse().unwrap(), via: lilyframe_cronet::Via::Direct };
+    assert_eq!(head.remote, Some(from), "the connection's TransportInfo");
     assert!(head.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("x-test") && v == "a"), "{:?}", head.headers);
     let mut body = vec![0; 100];
     let n = call.read(&mut body).unwrap();
