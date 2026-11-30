@@ -735,6 +735,14 @@ host's `LilyFrameView.Iframes` (35aa94b7) shows it: `lilyframe_host::frames`, sh
 - **Recompiled pages**: a page compiled again (its scripts, or a resize) keeps the iframes still showing the same page
   (the same element, the C# `LilyIframe.SamePage`) with their page, scripts and scroll; the others are loaded anew.
   An iframe's page that a resize must compile again is compiled again for its new box.
+- **Origins**: an iframe whose page is of another origin than the page around it (a `sandbox` without
+  `allow-same-origin`, whose origin is opaque) and its page reach each other only as HTML's cross-origin `WindowProxy`
+  and `Location`, both ways: `parent.document`, `contentWindow.document` and the like throw a `SecurityError`, and
+  `contentDocument` is null. Their messages carry the sender's origin and its window as `source`, and messages waiting
+  for an iframe follow it when the page's nodes move. The host tells the iframe's world (`crossOrigin` in the load);
+  the bridge keeps the rules (`086-frames.js`, `09-host.js`). There is no site isolation: the iframe's world runs in
+  its page's process, as every iframe here does. `tests/frame_ports.rs` checks it without any Electron layer.
+  ([Electron compatibility](electron-compat.md#windows): what unbound-electron adds for a page from the web.)
 
 Checked against LilyFrameDesktop (lf-lily-desktop-host a8137a7c, same Engine.dll, hidden captures): the `iframe` site
 (7 iframes: a site file, a srcdoc, one that scrolls, one with a script, `scrolling="no"`, one nested, one hidden, one in

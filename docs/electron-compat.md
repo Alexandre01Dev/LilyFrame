@@ -662,9 +662,8 @@ messages, and sleeps otherwise. There:
   at a time (each given 3 s).
 - The image decoder's worker threads ask the window's link, not the view page's, for files of the app's scheme. This
   matters only for a view of another session whose handlers differ (the fallback only).
-- `did-frame-navigate` is not emitted. Claude desktop waits for a subframe's `did-frame-navigate` to show its view
-  again ([Other Electron apps](#other-electron-apps-claude-bitwarden-fluxer)). Emitting it for a subframe needs the
-  page to tell the main process which of its requests is for an iframe's document.
+- Only an iframe at a web address (http or https) is a frame of the main process's tree (next section): an iframe of
+  the app's own files, of a scheme or a `srcdoc` one runs in its page, but no `WebFrameMain` stands for it.
 
 `UNBOUND_ELECTRON_TRACE_VIEWS=1` prints a window's views each time their layout changes: each one's page, whether it is
 shown or hidden (by itself or by a parent), its box and its clip. `FROGLIGHT_TRACE_VIEWS=1` prints, in a window, each
@@ -690,7 +689,7 @@ main process is the page's network, as Chromium's network service is a renderer'
   (`//cdn/x.js`) names resolve against it.
 - **Its files and fetches** are asked of the main process by address, through the same session: classic scripts,
   modules (their imports read against the module's own address), style sheets (another origin's sheet has its `url()`s
-  made absolute), images, fonts (another origin's not tested), iframes' documents, `fetch` and `XMLHttpRequest`. A page's fetch gives its credentials
+  made absolute), images, fonts (another origin's not tested), `fetch` and `XMLHttpRequest`. A page's fetch gives its credentials
   and mode: another origin's answer is CORS's to let through (refused without `Access-Control-Allow-Origin`, a preflight
   `OPTIONS` for a non-simple request, only the exposed headers kept, `no-cors` opaque), and `Response.url`,
   `redirected` and `type` are the network's.
@@ -701,8 +700,47 @@ main process is the page's network, as Chromium's network service is a renderer'
 - **Its navigations are the main process's**: the page going to another address of the web (`location.href`, a link,
   `location.reload()`) needs no gesture there, emits `will-navigate` (preventable) and loads the new page as
   `loadURL` does, the window's FrogLight started again on it.
+- **Its iframes are subframes, as Electron has them** (`lib/electron/windows.cjs`; Electron's
+  `electron_api_web_frame_main.cc`). The page asks the main process for an iframe's document (`frame-load`). The main
+  process makes the frame: `frame-created`, a `WebFrameMain` with its url, origin, name, parent, top, routing id,
+  token and `processId`, in `mainFrame.frames` and `framesInSubtree`, found by `webFrameMain.fromId`,
+  `fromFrameToken` and `webContents.fromFrame`. It loads the document through the session as a `subFrame` request
+  (`webRequest` and protocol handlers see `details.frame`), redirects included, then emits `did-frame-navigate(url,
+  code, text, false, processId, routingId)` (or `did-fail-load`), and `did-frame-finish-load(false, …)` once the
+  frame's document is up. The frame runs in a JS world of its own at the address it ended at. Its requests, files,
+  fetches and cookies are asked as that frame's: its own address is their initiator, and it gets its own origin's
+  cookies. The jar stays one per profile, scoped by host and path (RFC 6265, as Chromium), never by port. A subframe
+  has no preload, as in Electron without `nodeIntegrationInSubFrames`, and `executeJavaScript` in it is refused.
+  The page navigating, or the iframe going, detaches it.
 
-The live test (`remote-page`) loads such a page from a server on 127.0.0.1, in a window and in a `WebContentsView`.
+The live tests load such a page from a server on 127.0.0.1, in a window and in a `WebContentsView` (`remote-page`),
+and a page whose iframe is of another origin, `localhost` on the same server (`cross-origin-frame`).
+
+**Another origin's iframe: what is LilyFrame's, and what is unbound-electron's.** The iframe's world and the rules
+between it and its page are LilyFrame's, and work in plain FrogLight without unbound-electron; only the frame tree, its
+events and the network are the Electron layer's.
+- LilyFrame (`lilyframe_host::frames` and the JS bridge, any host):
+  - each iframe's page runs in a JS world of its own. The host tells that world whether its page is of another origin
+    than the page around it (`crossOrigin` in `__lily_load`): an opaque origin (a `sandbox` without
+    `allow-same-origin`) or another origin;
+  - the two sides reach each other only as HTML's cross-origin `WindowProxy` and `Location` (`086-frames.js`,
+    `09-host.js`; Blink's `v8_cross_origin_property_support.cc` and `binding_security.cc`): `window`, `self`,
+    `frames`, `top`, `parent`, `length`, `closed`, `opener`, `location` (set, and `replace`, only), `postMessage`,
+    `close`, `focus` and `blur`. Anything else read, written, defined, deleted or asked with `in` throws a
+    `SecurityError` with Chromium's message, and `contentDocument` is null. Such a page is never fetched into its
+    parent's world. An iframe cannot navigate the page around it (a console error, as Chromium blocks a cross-origin
+    frame's navigation of its top without a gesture);
+  - `postMessage` between the worlds is a structured clone with its transfer list (MessagePorts included). The target
+    origin is checked. `event.origin` is the sender's origin, and `event.source` is the sender's `WindowProxy`, which
+    can post back. Messages waiting for an iframe follow it when its page's nodes move. Every `postMessage` needs its
+    message, as Blink's bindings (a `TypeError` when it has none), and an `undefined` message arrives as `undefined`;
+  - tests: the bridge's `src/tests/frame_messages.rs` and the host's `tests/frame_ports.rs`, neither with Electron.
+- unbound-electron: the subframe in the main process's tree and its events (above), its document loaded through the
+  session as a `subFrame` request, and its requests and cookies asked as that frame's, through the main process.
+- **No site isolation.** Chromium puts a frame of another site in a renderer process of its own. Here the frame is a
+  world in its page's process: its page's FrogLight, its page host for a view, its window's in the fallback. Its
+  `processId` is its page's. The rules above keep the two worlds apart, but a fault in the bridge or the engine is not
+  contained by a process boundary.
 
 What is not done, and what differs from Chromium:
 - **A page's requests are synchronous on its thread.** The page waits while the main process fetches (30 s at most for
@@ -714,9 +752,8 @@ What is not done, and what differs from Chromium:
 - **Missing from the network**: an HTTP cache (each address is fetched once per page: the spool), the preflight cache,
   `SameSite` (cookies are sent cross-site), the public suffix list (a `Domain` cookie is refused only for a bare
   top-level name), authentication prompts (`login`), client certificates, proxies.
-- **Another origin's iframe** (a CAPTCHA's frame, a sign-in provider's) is fetched through the session but shown
-  without its scripts: the realms of one world are not isolated from one another, so the bridge runs no other origin's
-  scripts in them. A request made from inside an iframe names the top page as its initiator.
+- **Another origin's iframe** runs in its page's process (no site isolation, above). `SameSite` is not applied, so
+  it gets its cookies as a first-party frame would.
 - **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
   charset>` is read). The spool keeps one file per path: two addresses differing by their query share it.
 - **A module script of another origin is not CORS-checked.**
@@ -1012,8 +1049,9 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | --- | --- |
 | `app` | Real: lifecycle, quit sequence, paths (`getPath`, `setPath`), name, version, locale, command-line switches, `whenReady`, `focus`, `relaunch` (a new main process), `userAgentFallback`, `configureWebAuthn` (macOS: its options checked and kept, as Electron's; no platform authenticator behind them). Accepted: the single-instance lock (always granted), badge, Dock menu, jump lists, login items |
 | `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)), `contentView` and `setContentView`, the bounds setters' `animate` (macOS glides, [Window animations](#window-animations)). Not yet: navigation, child windows (see below) |
-| `View`, `WebContentsView`, `ImageView` | Partial: the tree, bounds and visibility as Electron keeps them; a plain `View`'s background colour; a `WebContentsView`'s page shown in its window at its view's bounds, with its input (the sideways wheel, a trackpad's scroll and pinch latched to the page they began on), its zoom and its drag regions; on macOS each view's page runs in a process of its own for its webContents' whole life (moves between windows, navigations of the window, a busy page beside it), elsewhere in its window's; no `did-frame-navigate` ([Windows](#windows)) |
+| `View`, `WebContentsView`, `ImageView` | Partial: the tree, bounds and visibility as Electron keeps them; a plain `View`'s background colour; a `WebContentsView`'s page shown in its window at its view's bounds, with its input (the sideways wheel, a trackpad's scroll and pinch latched to the page they began on), its zoom and its drag regions; on macOS each view's page runs in a process of its own for its webContents' whole life (moves between windows, navigations of the window, a busy page beside it), elsewhere in its window's; its page's iframes at web addresses are subframes ([Windows](#windows)) |
 | `webContents` | Real: `send`, `postMessage`, `ipc`, `loadURL`, `loadFile`, `executeJavaScript`, `insertCSS`, zoom, `getURL`, `getTitle`, `isLoading`, the load events, `userAgent` (its session's until it is set; its page's `navigator.userAgent` and `navigator.appVersion` as of each load, as a Chromium renderer takes its frame's at commit: the window is told it in `INIT`, a navigation the page makes itself keeps it, an iframe's document has its page's). Accepted: devtools, printing, `capturePage` (an empty image) |
+| `webFrameMain`, `WebFrameMain` | Real for a page from the web's frames: the main frame and each iframe at a web address (url, origin, name, parent, top, `frames`, `framesInSubtree`, routing id, token, `processId`), `fromId`, `fromFrameToken`, `webContents.fromFrame`, and the frame events (`frame-created`, `did-frame-navigate`, `did-frame-finish-load`). Partial: `executeJavaScript` in a subframe is refused; an iframe of the app's own files or of a scheme has no `WebFrameMain` |
 | `ipcMain` / `ipcRenderer` | Real: `send`, `on`, `once`, `invoke`, `handle`, `sendSync`, `postMessage` with ports, `sendTo` |
 | `contextBridge` | Partial: `exposeInMainWorld` defines the API on the page's window (no isolated world; see below) |
 | `MessageChannelMain`, `MessagePortMain` | Real, across the main process, windows and utility processes |
@@ -1049,7 +1087,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
   (the structured clone throws on them).
 - **Custom-scheme handlers** must answer with a file ([Custom schemes](#custom-schemes): what a body would take).
 - **A page from the web** (`loadURL('https://…')`) is loaded through the main process's network: no HTTP cache, no
-  `SameSite`, its requests synchronous, another origin's iframe without its scripts ([Windows](#windows)).
+  `SameSite`, its requests synchronous, another origin's iframe in its page's process ([Windows](#windows)).
 - **macOS: only the main process runs from an app bundle**, not the utility processes
   ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)).
 - **Dialogs** ignore `filters` and `securityScopedBookmarks`; a message box shows at most three buttons.
@@ -1059,8 +1097,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
     frame, clipped, for about a frame;
   - off macOS (and with `UNBOUND_ELECTRON_VIEWS=inprocess`) it runs in its window's FrogLight: it starts again when
     its view moves into another window and when the window's own page navigates, and a busy page holds up the whole
-    window;
-  - `did-frame-navigate` is not emitted.
+    window.
 - **No Chromium surface**: no devtools, no printing, no `webview` tag, no `BrowserView`, no service workers, no shared
   textures, no `desktopCapturer`, no WebRTC beyond what LilyFrame has.
 
@@ -1102,9 +1139,10 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 251 tests (`node --test test/*.test.cjs`; 250 passed and 1 skipped, the
-`frog` loop, on 2026-11-30; the live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk
-has less):
+`cd native/unbound-electron && npm test` runs 268 tests (`node --test test/*.test.cjs`; on 2026-11-30, 265 passed and
+1 skipped, the `frog` loop; 2 of `web-contents-view`'s failed to remove their temporary folder (`ENOTEMPTY`) under the
+whole suite's load, and that file alone passes 16 of 16; the live `scalpel-unbound` window's run keeps 512 MB of disk
+free, and fails when the disk has less):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
@@ -1203,7 +1241,14 @@ has less):
   whose `WebContentsView`, loads a page from 127.0.0.1 behind a redirect that sets cookies
   (`test/fixtures/remote-page`): its classic script, module and the module it imports, style sheet, image, fetch, its
   `location` and origin, `document.cookie` and the session's cookies, the preload and IPC in it, the load events, and
-  its own navigation to the next page (`will-navigate`, the preload there again);
+  its own navigation to the next page (`will-navigate`, the preload there again); and a main-process probe of
+  subframes: two hosts, the frame events and their arguments, `webRequest`'s `subFrame` and `details.frame`, the frame
+  tree and its lookups, each frame's cookies (a forged address included), detaching;
+- `cross-origin-frame`: live, a page from 127.0.0.1 whose iframe is from `localhost` (`test/fixtures/cross-origin-frame`),
+  in a window, in a `WebContentsView`, and in a view in the fallback. The iframe's document, script and cookies are its
+  own origin's; it reaches its parent only as a cross-origin window (`SecurityError` for `parent.document` and
+  `top.location.href`); its first message reaches the page with its origin and source, and the page's answer reaches
+  it; a script the page adds loads; the main process sees the frame events, the tree and the `subFrame` requests;
 - `hello`: the example app end to end in a real FrogLight window (`UNBOUND_ELECTRON_TEST_DIALOG`). It checks 12 things
   in the page, a menu click and a clean exit.
 - `package`:
@@ -1939,21 +1984,36 @@ itself does; none is for one app.
 | | | Then its window stayed blank: a `WebContentsView`'s page ran in a hidden page host and was not drawn | Each view's page drawn in its window's FrogLight at its view's bounds, with its input ([Windows](#windows)); the parser adds a long text in linear time (the challenge frame's 665 KB inline script held the window about 35 s); an overlay scroll bar at rest and a hidden page's animations no longer keep the window drawing (a core spun) | Its window draws its own page: Claude's "Couldn't connect to Claude" card, retrying, with its Reload button (drawn without its styles). Its `https://claude.ai` view loads in the window's process, its page laid out unseen, and stops at the challenge. Claude keeps that view hidden: it hides it on the load error (Cloudflare's 403) and shows it again only on a subframe's `did-frame-navigate` once a Turnstile frame is there, an event unbound-electron does not emit. At rest its window's FrogLight uses under 1% of a core (it spun one before). Nothing was signed in to, and the challenge was not interacted with |
 | | | Then its `https://claude.ai` view's page started again when its view was put in the window (it loads first in a hidden page host), and ran on the window's thread | Each view's page in a page host of its own for its webContents' whole life, its frames shown by its window (macOS, [Windows](#windows)) | Its `https://claude.ai` view's page runs in its page host from its first load on, the window never reloading it: it gets to Cloudflare's challenge, Turnstile's script and frame fetched, and stops at the challenge; Claude loads it again after its own timer (about 15 s). Its window shows its "Couldn't connect to Claude" card and Reload button, styled (the row below). Nothing was signed in to, and the challenge was not interacted with |
 | | | Then its window's own page drew without its styles (a serif font, a solid red disc), its "Retrying automatically…" spinner stood still, and it logged "getInitialLocale failed … (origin null) did not pass origin validation" | A style sheet linked by a `file:` URL inside the site is read (Vite's preload helper links one so); a corner radius past the core's largest coordinate (Tailwind 4's `rounded-full`, `calc(infinity * 1px)`) is that largest, instead of the core refusing the whole page; `@supports` answers for the colour properties (Tailwind 4 puts its translucent colours behind `@supports (color: color-mix(…))`); keyframed and transitioned transforms interpolated by their functions, as Blink does (`rotate(360deg)` turns; the compiler's `PORT.md`); a frame's origin serialized as Chromium's `url::Origin` (`file://` for a `file:` page: Node's URL gave `null`, and Claude refuses IPC from an opaque origin) | Its "Couldn't connect to Claude" card drawn as in Electron: its font, the pale disc behind the warning icon, the Reload button, the spinner turning (two captures 150 ms apart show its arc at two angles); no origin error. Its view stops at the challenge. Nothing was signed in to |
+| | | Then Claude kept its `https://claude.ai` view hidden: it shows it again only on a subframe's `did-frame-navigate`, and the challenge's frame (`challenges.cloudflare.com`) was another origin's, run without its scripts | A page's iframes are subframes as Electron has them, with their events ([Windows](#windows)); another origin's iframe runs in a world of its own, reached only as HTML's cross-origin `WindowProxy`; messages waiting for an iframe follow it when the page's nodes move; `postMessage` needs its message and an `undefined` one arrives as `undefined`, as Blink's | Its window shows its `https://claude.ai` view: Cloudflare's "Performing security verification" page, with Turnstile's widget drawn in its frame ("Verify you are human", its checkbox, Cloudflare's logo). It **stops at the challenge**: nothing was clicked or typed, no user agent was set, nothing was signed in to |
 | Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
 | | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
 | | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |
 | | | Then "path must be shorter than SUN_LEN" for its IPC socket: scalpel's scratch home was under the system's long temporary folder (113 bytes, past `sun_path`'s 104) | scalpel gives an unbound run a short home, `/tmp/scalpel-home-XXXXXX` (scalpel's, not the emulation's) | Its login page, drawn ("Se connecter à Bitwarden"); nothing typed into it |
 
 What is left:
-- **Claude's main view stays hidden by Claude**: its window draws, but Claude shows its `https://claude.ai` view
-  again only on a subframe's `did-frame-navigate`, which unbound-electron does not emit. Emitting it needs the window
-  to tell the main process which request is an iframe's document ([Windows](#windows)). Shown, that view would show
-  Cloudflare's challenge, where it stops: its frame (`challenges.cloudflare.com`) is another origin's, run without its
-  scripts. Nothing would go past its sign-in page here anyway.
-- **Claude's view in the fallback** (`UNBOUND_ELECTRON_VIEWS=inprocess`): drawn in the window's process, the view's
-  page fails to load Turnstile's script at once ("Failed to load the script
-  https://challenges.cloudflare.com/turnstile/…"), and Claude loads it again after about 3 s, over and over; in its
-  page host the same script loads. Not looked into.
+- **Claude stops at Cloudflare's challenge**, by design of this work: it is never clicked, scripted or bypassed, and
+  the engine does not pretend to be another browser to pass it. Nothing would go past its sign-in page here anyway.
+  What its frame and Claude needed, each done as Chromium or Electron does it:
+  - the subframe and its events: Electron's `electron_api_web_frame_main.cc` (the frame) and
+    `electron_api_web_contents.cc` (`did-frame-navigate`'s arguments);
+  - another origin's window and location, both ways: Blink's `v8_cross_origin_property_support.cc` and
+    `binding_security.cc`;
+  - `postMessage`'s required message: Blink's bindings generated from `window.idl`, `message_port.idl`,
+    `broadcast_channel.idl`, `worker.idl` and `dedicated_worker_global_scope.idl`. Before, a `postMessage` without a message reached
+    the frame's own handler, which threw "Cannot read properties of null (reading 'source')";
+  - an `undefined` message delivered as `undefined`: Blink's `message_event.cc` (`MessageEvent::Create` from the
+    message's `SerializedScriptValue`);
+  - a frame's cookies, its own origin's, scoped by host and not by port (RFC 6265 §8.5).
+  What its frame does here, and Chromium would not:
+  - its console probes (objects with their own `toString`, `%c%o` formats) are formatted by LilyFrame's console,
+    which calls a page's `toString`; Chromium formats nothing without DevTools open. Not changed;
+  - two runs of four logged "Worker blob:https://challenges.cloudflare.com/…: Error: blob:… could not be loaded".
+    Not looked into.
+- **Claude's view in the fallback** (`UNBOUND_ELECTRON_VIEWS=inprocess`): before, the view's page failed to load
+  Turnstile's script ("Failed to load the script https://challenges.cloudflare.com/turnstile/…"). In the
+  `cross-origin-frame` test, that script (`api.js?render=explicit`, added by a script) loads in the fallback. In a
+  run of Claude in the fallback (2026-11-30), its window showed its "Couldn't connect to Claude" card, and the log had
+  no line from the view's page at all, that error included. Not looked into.
 - **Fluxer's first screen**: its language list draws open and empty, and its flag shows as a missing glyph
   (LilyFrame's rendering: the bridge has `popover`, so the cause is elsewhere, not looked into). When it is stopped
   it logs "The account engine exited unexpectedly" (code 1), at stop only.
@@ -1988,10 +2048,11 @@ What is left:
    session's cookies, `webRequest`, interception, redirects and Chromium's error codes ([Windows](#windows)). Done: a
    `WebContentsView`'s page drawn in its window at its view's bounds, its input routed to it; on macOS each view's
    page in a page host of its own for its webContents' whole life (kept through moves and navigations, not held up by
-   a busy page), with its zoom, drag regions, pinch and sideways wheel ([Windows](#windows)). Next:
-   - `did-frame-navigate` (a subframe's needs the window to say which request is an iframe's document), which Claude
-     waits for to show its view;
+   a busy page), with its zoom, drag regions, pinch and sideways wheel ([Windows](#windows)). Done: a page's iframes
+   as subframes (`did-frame-navigate` and the frame tree), another origin's iframe in a world of its own behind HTML's
+   cross-origin `WindowProxy`. Next:
    - page hosts off macOS (a DXGI shared handle, a dma-buf), and drawing them with Metal (an engine export);
-   - for the web, an HTTP cache, `SameSite`, streamed responses, and another origin's iframe run in a world of its own.
+   - for the web, an HTTP cache, `SameSite`, streamed responses, and a frame of another site in a process of its own
+     (site isolation).
 8. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
    system commands), but only macOS has been run, and the application menu has no menu bar there yet.
