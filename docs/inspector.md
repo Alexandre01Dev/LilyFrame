@@ -61,19 +61,28 @@ recompilations wherever the host can keep them so:
 | `tree.path {node}` | The ancestors' ids, root first, to reveal a picked node. |
 | `overlay.highlight {node, show}` | Draws (or clears) the node's boxes on the inspected screen. |
 | `overlay.pick {on}` | Pick mode: the host follows the pointer, highlights what is under it and swallows the click. Events `hovered {node}` and `picked {node}`. |
+| `node.select {node}` | The selection, outlined quietly on the page. |
+| `node.query {text, limit}` | The Elements search: a CSS selector's matches, or else every element and text node containing the text, ignoring case. `{nodes: [{node, label}], count, how}`. |
 | `node.describe {node}` | `{box, layout, computed, rules, inline, classes}`, as below. |
 | `style.toggle {node, rule, decl, on}` | A declaration of a rule switched off or back on. |
 | `style.set {node, rule, decl, property, value}` | A declaration edited (`decl` -1 adds one). |
 | `inline.set {node, text}` | The element's `style` attribute. |
 | `class.toggle {node, name, on}` | A class added or removed. |
+| `attr.set {node, name, value}` | An attribute set (no `value`: removed). |
 | `node.hide {node, how}` | `how`: `display`, `visibility` or `opacity`; again to show it. |
 | `node.remove {node}` | The element taken out of the document. |
-| `undo` | The last change undone. Changes are a stack the UI lists. |
+| `undo` / `changes` | The last change undone; the changes' labels. Changes are a stack the UI lists. |
 | `paint.at {x, y}` | Every draw item covering the point, topmost first: `{index, kind, rgba, rect, clip, layer, node}`. |
-| `stats` | Frame times, nodes, draw items, layers and masks, textures, memory. |
+| `paint.highlight {rect}` | A draw item's rectangle outlined on the page (none: cleared). |
+| `stats` | Frame times, nodes, draw items, layers and masks, textures, memory, `requests` (the Network log's length). |
 | `console.eval {code}` / `console.read {from}` | Runs JS in the inspected page, reads its console. |
 | `device.get` | Device mode's state (below), with `presets`, the devices offered: `[{name, width, height, kind}]`. |
 | `device.set {on, device, width, height, rotate, zoom, menu}` | Any of them, applied in that order; answers the state. Event `device` when it changed. |
+| `network.list {since, epoch}` / `network.body {request}` / `network.clear` / `network.record {on}` | The Network panel, below. |
+| `storage.list {kind}` / `storage.usage` / `storage.set {kind, key, value, old}` / `storage.remove {kind, key}` / `storage.clear {kind}` | The Application panel's storage, below. `kind`: `local`, `session` or `cookies`. |
+| `idb.start {action, db, store, …}` / `idb.result {ticket}` | IndexedDB, below. |
+| `sources.list` / `sources.read {path}` or `{node}` | The Sources panel, below. |
+| `prefs.set {key, value}` / `dock {side}` / `close` | The UI's remembered settings, where it is docked (`right`, `bottom`, `window`), closing it. |
 
 `node.describe` gives:
 
@@ -128,6 +137,8 @@ A dark, dense panel, docked on the right by default (Cmd+Alt+I or F12; `--inspec
   classes as chips you switch), **Computed** (filterable), **Box** (the nested box model with its numbers),
   **Layout** (display, flex or grid, overflow, stacking), **Paint** (what painted the last picked pixel) and
   **Console**;
+- beside Elements, as DevTools has them: **Console**, **Sources**, **Network**, **Performance**, **Application** and
+  **Changes** (the list of what was changed, see "Changes" above). A narrow inspector shows the views' icons only, the current one with its name;
 - a footer with the frame time, the node and draw counts and the memory.
 
 ### Device mode
@@ -153,6 +164,62 @@ at a phone's or a tablet's size, or at any size, and shown at that size in the p
   Pick mode and the overlay work in the device's coordinates.
 - **Responsive** shows handles beside the device's right and bottom edges and at their corner. Dragging one resizes
   the device. The page is centred, so the width grows by twice what the pointer moved and the handle stays under it.
+
+### Network
+
+DevTools' Network panel: a table (name, status, type, initiator, size, time, waterfall), filters by type (Fetch/XHR,
+Doc, CSS, JS, Font, Img, Media, WS, Other) and by text, and a request's details in tabs (Headers, Payload, Preview,
+Response, Messages for a socket). Two sources feed it:
+
+- **What the document loads.** The host compiles the page itself: the HTML, its style sheets, scripts, images and
+  fonts are read from the site's folder, and no request is made. They are listed from the compiled DOM
+  (`inspect_panels::document_resources`, then each style sheet's `url()`s and `@import`s), with their size on disk,
+  and marked `(compiled)` in the Time column; their General section says "Loaded: from the site's folder, as the page
+  was compiled". Their body is read from the site when it is opened. An address outside the site is refused, as the
+  compiler refuses it; another origin's is listed with no size.
+- **What the page's scripts ask for.** A helper in the page's world (`inspector/page-world/panels.js`,
+  `__lilyInspectNet`) wraps `fetch`, `XMLHttpRequest` and `WebSocket` and records each request: method, address,
+  headers both ways, the request's body (64 kB at most), the response's first megabyte, its timings, its state, a
+  socket's last 200 messages, and its **initiator**: the first frame of the stack that is not the helper's nor the
+  wrapper's, `app.js:9` for a `fetch` on line 9. Clicking it opens that line in Sources.
+- **When it starts recording.** The helper is installed when the inspector opens. Opened with the page (FrogLight's
+  `--inspect`), it is installed before the page's scripts run, so their first requests are listed. Opened later, the
+  requests made before are not: reload the page with the inspector open to see them, as in DevTools.
+- **What goes wrong.** A request that failed, or answered 4xx or 5xx, is red in the table and its waterfall bar, and
+  counted in the badge on the Network pill ("N requests went wrong").
+- **The log** keeps the last thousand requests (`NetLog`). `network.list {since, epoch}` answers what changed since the
+  `seq` the UI last read: the UI polls it while the panel is shown, and reads everything again when `epoch` moved
+  (cleared, or trimmed past its oldest). `network.record {on}` pauses recording, `network.clear` empties the log.
+
+### Application
+
+DevTools' Application panel, for what the page keeps: **Local storage**, **Session storage**, **Cookies** and
+**IndexedDB**. A tree on the left (with an overview of each area's count and size, `storage.usage`), a table of keys
+and values on the right, edited in place (double-click a key or a value; Enter keeps it, Escape puts it back; a new
+row at the end adds one), the selected value shown under the table (as a JSON tree when it is JSON), and buttons to
+delete a row or clear an area. IndexedDB lists each database's version and stores (key path, auto-increment,
+indexes) and a store's entries, a page at a time, each value previewed as a JSON tree (Map, Set, Date and binary
+values shown as such, six levels at most); an entry can be deleted, a store cleared, a database deleted.
+
+All of it runs in the page's world (`__lilyInspectApp`), where the storage is: a page that runs no scripts has none
+and the panel is not offered. IndexedDB answers later: `idb.start` gives a ticket, `idb.result {ticket}` is asked
+until it is done.
+
+### Sources
+
+The site's files as a tree (folders first; hidden folders, `node_modules`, `target`, `bin` and `obj` left out; 2000
+files at most), and the page's inline `<script>` and `<style>` elements. A file opens in a tab, its lines numbered and
+coloured by its language (HTML with its `<style>` and `<script>` bodies coloured as CSS and JavaScript, CSS,
+JavaScript, JSON); an image is shown, any other file named with its size. The page's own file opens first. The site
+is found from what the page was compiled from (its real path, so a site opened through `..` or a link is found too).
+Read-only: editing a sheet's text is a milestone below.
+
+### Performance
+
+DevTools' performance monitor: the frame rate, the frame time, the nodes, the draw items, the layers, the memory and
+the requests over the last minute, one chart each, any of them switched off. Sampled from `stats`, twice a second
+while the panel is shown and once a second otherwise (the status line's own reading), so the charts are already
+filled when it opens.
 
 ## Plugins and agents
 
@@ -191,5 +258,6 @@ The protocol is the extension surface. Anything that speaks it can inspect and c
    `ViewPages`.
 3. **FrogUI and the Studio**: a C# provider over FrogUI's element tree (boxes, layout, its style values, visibility)
    behind a WebSocket endpoint (`FROG_INSPECT_PORT`). The Studio opens FrogLight's UI with `--inspect-remote`.
-4. **More**: event listeners, a performance timeline over frames, a network panel, and editing a style sheet's text
-   for sheets in the site's folder.
+4. **More** (done on this branch: the Network, Application, Sources and Performance panels): event listeners, a
+   timeline of each frame's work, throttling the network, and editing a style sheet's text for sheets in the site's
+   folder.
