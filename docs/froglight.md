@@ -181,7 +181,8 @@ What `view` and `input` do, as the C# host does it:
 - **Scrolling**: Chromium's wheel and keyboard scrolling and easing (`scroll`), and the scrollbar in its six looks
   (`scrollbar`, arrows rasterized by `raster`). A scrolling box's bars are drawn over everything it clips, its
   positioned descendants too: where its clip closes for the last time (`paint_order::last_clip_closes`), as Chromium
-  reorders its overlay overflow controls. The stock macOS overlay look follows what is behind the bar, as AppKit and
+  reorders its overlay overflow controls, and still inside that clip, so a styled track stops at the box's border and
+  follows its rounded corners. The stock macOS overlay look follows what is behind the bar, as AppKit and
   Chromium do: over a background whose lightness is at most a half, a light thumb on a dark hovered track
   (`ScrollbarStyle::on_dark`). A box's own bars come from its record (`SCROLLBAR`, 53): `scrollbar-width: none` or a
   `::-webkit-scrollbar` that is not drawn hides them (the box still scrolls), `thin` and `scrollbar-color` restyle the
