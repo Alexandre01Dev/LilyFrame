@@ -636,6 +636,8 @@ void EnsureProcess() {
   static const bool started = [] {
     // Leaked on purpose: //base's singletons are torn down with the process, never before.
     new base::AtExitManager;
+    // Chromium's defaults. UNVERIFIED: whether zstd also waits for a base::Feature at 159 besides set_enable_zstd
+    // (docs/cronet.md, "Building it ourselves"); if it does, its name goes in the first argument, as Chrome turns it on.
     base::FeatureList::InitInstance(std::string(), std::string());
     base::ThreadPoolInstance::CreateAndStartWithDefaultParams("lfnet");
     // The network change notifier, one per process, on a thread of its own that lives as long (connection

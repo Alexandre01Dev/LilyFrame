@@ -1,12 +1,13 @@
 # Chromium's network stack as a package: `lilyframe_cronet`
 
 `lilyframe_cronet` is an optional Frog package. With it installed (`frog add lilyframe_cronet`), LilyFrame's network
-requests go through Chromium's own network code (`//net`, packaged as Cronet): BoringSSL for TLS, HTTP/2, HTTP/3 over
+requests go through Chromium's own network code (`//net`, built by us behind a small C ABI, as Cronet once
+packaged it): BoringSSL for TLS, HTTP/2, HTTP/3 over
 QUIC, brotli and zstd, Chromium's connection pools and its error codes. This is the network Electron apps get, because
 Electron runs Chromium's code. Without the package, the built-in network stays the default. Nothing changes for a
 project that does not list it.
 
-It serves three consumers, through **one C ABI**, the library's own ([The binding](#the-binding)):
+It serves three consumers, through **one C ABI**, the library's own ([The ABI, `lfnet.h`](#the-abi-lfneth)):
 
 - **LilyFrame's own engine ("legacy")**: the JS bridge's `fetch`, `XMLHttpRequest` and `WebSocket`
   (`native/lilyframe-jsbridge/src/net/`), which FrogLight's plain pages use. Today their transport is the system's:
@@ -26,7 +27,7 @@ adds by itself.
 
 Contents: [Which network stack](#which-network-stack) ·
 [Where the binaries come from](#where-the-binaries-come-from) ·
-[The trusted build path](#the-trusted-build-path) ·
+[The trusted build path](#the-trusted-build-path) · [The ABI, `lfnet.h`](#the-abi-lfneth) ·
 [The binding](#the-binding) · [Choosing the network at start-up](#choosing-the-network-at-start-up) ·
 [What changes](#what-changes) · [The package and how it is found](#the-package-and-how-it-is-found) ·
 [FrogEngine](#frogengine-the-third-consumer) · [Test plan](#test-plan) · [Prototype](#prototype) ·
@@ -128,18 +129,18 @@ are two ways to get the C ABI.
    - a proxy configuration set per session (Electron's `session.setProxy`);
    - empty header values, which Cronet refuses (`Cronet_RESULT_NULL_POINTER_HEADER_VALUE`) while HTTP allows them.
 
-   It also depends on nothing Android-shaped. The Rust binding below is written against a narrow internal interface
-   (`Transport`), so whether the library under it speaks `cronet_c.h` (today, tested over its stand-in) or `lfnet_*` (the product)
-   changes one module.
+   It also depends on nothing Android-shaped. This is the option taken: [`lfnet.h`](#the-abi-lfneth), and the Rust
+   binding below speaks it through one module (`api.rs`).
 
 Either way, **no file of Chromium's own tree is patched**: our directory is added beside it, and `//net` is built as
 Chrome builds it. If a patch were ever needed, it would be listed in the package's provenance file ([below](#the-package-and-how-it-is-found)).
 
 **Build arguments** start from Cronet's own release arguments (`cr_cronet.py gn --release`):
 `is_official_build=true`, `is_component_build=false`, `use_platform_icu_alternatives=true` (no ICU),
-`disable_file_support=true`, `enable_websockets=true` (option 2), `symbol_level=0`, plus `target_cpu`. zstd is behind
+`disable_file_support=true`, `enable_websockets=true` (for version 2's WebSocket), `symbol_level=0`, plus `target_cpu`. zstd is behind
 the base feature `EnableZstdV2`, off by default in Cronet's context (`cronet_context.cc`). Chrome turns it on, so our
-library turns it on at start-up. That is Chromium's own code path, not an imitation. The exact arguments for each
+library turns it on at start-up (`set_enable_zstd`, and the feature if 159 still gates it there: to confirm in the
+first build). That is Chromium's own code path, not an imitation. The exact arguments for each
 build are in [The trusted build path](#the-trusted-build-path).
 
 **Machines and disk.** A full Chromium checkout is about 100 GB with history (`fetch --no-history` is about 35 GB),
@@ -203,9 +204,9 @@ ourselves](#building-it-ourselves)), in a directory of ours added beside Chromiu
   It would still lack what LilyFrame needs (the remote endpoint, WebSocket, the verifier and proxy hooks, empty header
   values). More upkeep for less.
 
-So no file of Chromium's tree is patched, and the library is current. Until `lfnet_*` exists, the Rust binding speaks
-a Cronet-shaped interface (`cronet_c.h`'s functions), tested over its own stand-in ([Prototype](#prototype)); moving it
-to `lfnet_*` changes one module, `api.rs`.
+So no file of Chromium's tree is patched, and the library is current. The ABI is
+[`lfnet.h`](../native/lilyframe-cronet/lfnet/lfnet.h) ([The ABI, `lfnet.h`](#the-abi-lfneth)). The binding and every
+consumer already speak it, over a stand-in until the library is built ([Prototype](#prototype)).
 
 ### Sources
 
@@ -248,7 +249,8 @@ data" counts directories named `test`, `data`, `fuzz`… and `*_unittest` files,
 
 That is about **0.8 GB of files with whole directories, about 0.45 GB without tests and data**. NaiveProxy gets the
 same set to 257 MB by trimming file by file; we start with directory patterns and trim when `gn` says what is unused.
-`components/cronet` (5.3 MB) is not needed with `lfnet_*`.
+`components/cronet` (5.3 MB) is not needed with `lfnet_*`. One file joins the sparse patterns: `chrome/VERSION`,
+from which `BUILD.gn` takes the version `lfnet_chromium_version()` reports.
 
 ### Toolchain
 
@@ -271,13 +273,18 @@ Debian sysroot (`build/linux/sysroot_scripts`), from Chromium's storage.
 
 ### Building
 
-Our directory (`lilyframe/net/` beside Chromium's, with `BUILD.gn`, `lfnet.h`, `lfnet.cc` and its tests) defines two
-targets: `//lilyframe/net:lfnet` (the shared library, over `//net`, `//base` and `//url`) and
-`//lilyframe/net:lfnet_unittests`.
+Our directory is [`native/lilyframe-cronet/lfnet`](../native/lilyframe-cronet/lfnet/README.md), copied to
+`src/lilyframe/net`. It holds `lfnet.h`, `lfnet.cc`, `BUILD.gn`, the version template and the export lists, and it
+defines one target: `//lilyframe/net:lfnet`, the shared library over `//net`, `//base` and `//url`, exporting
+`lfnet_*` only. `lfnet.cc` and `BUILD.gn` are drafts that have never been compiled; the README has the commands. No
+C++ unit test target is planned: the conformance test is the crate's contract run against the built library
+(`LILYFRAME_CRONET=… cargo test --test abi --test real`).
 
 - **On this Mac, first:** `is_debug=false is_component_build=false is_official_build=false symbol_level=0
-  use_platform_icu_alternatives=true disable_file_support=true enable_websockets=true target_cpu="arm64"`. Not an
-  official build, so no PGO profile to download and no ThinLTO cache, and the installed SDK is accepted.
+  use_platform_icu_alternatives=true disable_file_support=true enable_websockets=true
+  use_partition_alloc_as_malloc=false use_allocator_shim=false target_cpu="arm64"`. Not an official build, so no PGO
+  profile to download and no ThinLTO cache, and the installed SDK is accepted. The allocator stays inside the
+  library: a library loaded into FrogEngine's or Node's process must not replace that process's `malloc`.
 - **Shipped builds, on CI:** the same plus `is_official_build=true`, `chrome_pgo_phase=0` (Chrome's PGO profiles are
   for the browser and are one more download) and, on a Mac without Google's pinned Xcode,
   `mac_allow_system_xcode_for_official_builds_for_testing=true`, as NaiveProxy does.
@@ -297,7 +304,7 @@ targets: `//lilyframe/net:lfnet` (the shared library, over `//net`, `//base` and
 | **Total** | **about 4 to 4.7 GB** |
 | Margin kept free | 1.5 GiB |
 
-**So the build starts only with at least 6.5 GiB free** (3.6 GiB on 2026-11-30 at 21:10). The downloads come to about
+**So the build starts only with at least 6.5 GiB free** (3.6 GiB on 2026-11-30 at 21:10, 6.0 GiB later that day). The downloads come to about
 0.8 GB in all. Time, estimated: the fetches take minutes; the first build of about 6,000 compile units takes 20 to 40
 minutes on this MacBook Pro, and rebuilds of our directory take seconds.
 
@@ -315,6 +322,68 @@ minutes on this MacBook Pro, and rebuilds of our directory take seconds.
 **No vendor ships desktop Cronet or `//net`:** `gs://chromium-cronet` holds `android/`, `ios/` and `experimental/`
 only ([What exists](#what-exists-checked-2026-11-30)), so there is nothing official to download instead of building.
 
+## The ABI, `lfnet.h`
+
+[`native/lilyframe-cronet/lfnet/lfnet.h`](../native/lilyframe-cronet/lfnet/lfnet.h), version 1 (HTTP), is the one
+C ABI every consumer calls. [`lfnet.cc`](../native/lilyframe-cronet/lfnet/lfnet.cc) implements it over
+`net::URLRequest` at Chrome 159. It is a draft that has never been compiled: its
+[README](../native/lilyframe-cronet/lfnet/README.md) explains how it works and how it is built and checked.
+
+- **Shape.** An engine is one `URLRequestContext` on its own network thread, and a request is one hop. Calls are
+  pull-style and thread-safe. `lfnet_request_wait_head` and `lfnet_request_read` block for up to a timeout the caller
+  gives. An optional `notify` callback lets an asynchronous consumer wait in its own way. Structures passed in start
+  with their `size`, so a consumer built against an older header keeps working. Every negative result is one of
+  Chromium's net errors, and `lfnet_error_name` gives its name.
+- **Connecting.** With `LFNET_REQUEST_PAUSE_ON_CONNECT`, a request stops in `URLRequest::Delegate::OnConnected`,
+  before anything is sent, and waits for `lfnet_request_resume`. This can happen once per connection the request
+  uses. `lfnet_request_endpoint` gives the address. Its `via` says whose address it is, from `net::TransportType`:
+  `DIRECT` (the server's), `PROXY` (the proxy's), `CACHE` or `CACHE_FROM_PROXY`. The binding refuses an endpoint
+  with a `via` or a family it does not know.
+- **Headers out.** The caller's own, in its order. The library adds no `User-Agent`, `Cookie`, `Accept-Language` or
+  `Referer` of its own. Chromium's `URLRequestHttpJob` gives every request an empty `User-Agent`, and `lfnet.cc`'s
+  network delegate removes it unless the caller set one; a caller's empty one is kept. The rules:
+  - A name given twice goes out once, where it first came, with its values joined by `, ` (`; ` for `Cookie`).
+    Chromium keeps one value per name.
+  - The headers the transport writes are refused (`-4`): `Host`, `Connection`, `Content-Length`,
+    `Transfer-Encoding`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Upgrade`. Otherwise
+    `HttpNetworkTransaction` would let the caller's replace its own framing.
+  - `Referer` goes through `URLRequest::SetReferrer`. It must be an absolute http(s) URL without credentials, given
+    once; Chromium sends it without its fragment, after the other headers. The library never clears it, because the
+    referrer policy belongs to the caller (`NEVER_CLEAR`). Chromium would silently drop a referrer that is not
+    http(s) (`GURL::GetAsReferrer`); `lfnet` refuses it instead, so a consumer drops such a referrer itself.
+- **Back.** The head as Chromium received it: status, status text, headers in order with repeats, the URL, ALPN
+  protocol, `was_cached`, the endpoint and a redirect's `Location`. Then the decoded body. The library holds at most
+  about 1 MiB the caller has not read, and stops reading the network beyond that. Upload progress
+  (`LFNET_UPLOAD_PROGRESS`) comes before the head, and the last report says how much of the body went out before the
+  answer.
+- **What it never does:** follow a redirect, keep a cookie, continue past a certificate error, answer an
+  authentication challenge (the 401 or 407 is the head), send a client certificate (`-110`), or claim a user agent.
+
+**How it is held to its word.** `src/testing.rs` is a stand-in that exports the same functions over plain HTTP/1.1.
+`tests/abi.rs` runs four checks:
+
+- It compiles `lfnet.h` as C and as C++ against the Rust mirror (`src/api.rs`), comparing every size, offset and
+  constant.
+- It loads the stand-in from a C program, as P/Invoke will.
+- It checks that `lfnet.cc` defines, and the export lists name, exactly the functions the header declares.
+- It runs **the contract**: refusals, timeouts, notify, the headers that reach the server, the Referer rule, upload
+  progress, cancellation from another thread, `LFNET_BUSY`.
+
+The contract runs against the stand-in on every `cargo test`, and against Chromium when `LILYFRAME_CRONET` names the
+built library. That second run is `lfnet.cc`'s conformance test.
+
+**Version 1's limits**, said rather than hidden:
+
+- No WebSocket, no certificate verifier hook, no proxy authentication, no streamed upload (the body is copied whole).
+  These are for version 2.
+- `storage_path` keeps the disk cache and the HSTS entries servers set. It does not keep HTTP server properties or
+  `Alt-Svc`, so HTTP/3 is used only once a server advertises it in the same run.
+- No Reporting API or Network Error Logging: nothing is reported anywhere.
+- Certificate Transparency is not enforced. Chrome gets its CT log list from the component updater, which
+  `//net` alone does not have. HSTS preloading is kept
+  (`include_transport_security_state_preload_list`).
+- PAC scripts are refused on Linux ([Proxies](#proxies)).
+
 ## The binding
 
 A Rust crate, `native/lilyframe-cronet` (library `lilyframe_cronet`), the way `lilyframe-jsbridge` is one. It has no
@@ -324,16 +393,18 @@ LilyFrame builds and runs without the package.
 
 What it gives:
 
-- `Engine`: one Chromium context per process, started on first use. HTTP/2 and QUIC on, brotli on, zstd on (option 2),
-  no HTTP cache in the first version, and **no user agent**: the engine's `user_agent` stays empty, and each request
-  carries the caller's own `User-Agent` header or none.
-- `Engine::send(request) -> (Head, Body)`: **one hop**, blocking the calling thread until the response's head, its
-  body read in chunks after that. A redirect is a head with its 3xx status and its `Location`. The request is then
-  cancelled and nothing is followed, because every consumer follows redirects itself: the bridge checks its policy
-  at each hop, unbound-electron runs `webRequest` and cookies at each hop, and FrogEngine's handler follows them only
-  when its caller asks. Errors carry Chromium's own net error
-  number (`-105`, `-202`…), not a translation.
-- Cancellation from any thread. A timeout is the caller's.
+- `Engine`: one `lfnet_engine` per process, started on first use, with Chromium's defaults: HTTP/2, QUIC, brotli and
+  zstd on, the system's proxy settings, no HTTP cache. It has **no user agent**: `lfnet.h` has no option for one,
+  and each request carries the caller's own `User-Agent` header or none.
+- `Engine::start(request) -> Call`, then `Call::head` and `Call::read`: **one hop**. The head blocks the calling
+  thread, and the body is read in chunks after it. A redirect is a head with its 3xx status and its `Location`, and
+  the request ends there. Nothing is followed, because every consumer follows redirects itself: the bridge checks its
+  policy at each hop, unbound-electron runs `webRequest` and cookies at each hop, and FrogEngine's handler follows
+  them only when its caller asks. Errors carry Chromium's own net error number (`-105`, `-202`…), not a translation.
+- `Call::head_checked` stops once the request has connected and before anything is sent
+  (`LFNET_REQUEST_PAUSE_ON_CONNECT`). It shows the caller where it connected, as a `Connected { address, via }`
+  ([The local network check](#the-local-network-check-bridge-audit-e3)), and continues only if the caller agrees.
+- Upload progress, cancellation from any thread (`Canceller`). A timeout is the caller's.
 
 **One C ABI for all three consumers: the library's.** The product library exports `lfnet_*`. The Rust crate binds it
 for the bridge and the service, and FrogEngine binds the same functions from C#. No consumer gets an ABI of its own
@@ -400,10 +471,10 @@ In the bridge, the transports stay modules with the same two functions. `sys` is
 
 ### Cookies
 
-Cronet keeps **no cookies**. Its context is built with `SetCookieStore(nullptr)`, and its network delegate refuses to
-send or save any (`cronet_context.cc`, Chromium 145). A `Cookie` header the caller sets goes out unchanged, and every
-`Set-Cookie` comes back in the headers' list. Our own C ABI (option 2) keeps it that way: the cookie store stays the
-caller's.
+`lfnet` keeps **no cookies**, as Cronet kept none. Its context is built with `SetCookieStore(nullptr)` and every
+request disallows credentials. `URLRequestHttpJob` adds a `Cookie` header only from a cookie store
+(`ShouldAddCookieHeader()`, Chromium 159), so a `Cookie` header the caller sets goes out unchanged, and every
+`Set-Cookie` comes back in the headers' list. The cookie store stays the caller's.
 
 - **The bridge** sends and keeps no cookies today (its threat model), and that does not change.
 - **unbound-electron**: the session's jar (`cookies.cjs`) stays the only store. `respond` adds the `Cookie` header
@@ -411,8 +482,8 @@ caller's.
 
 ### Redirects
 
-Each call to the transport is one hop. A 3xx comes back as a head. The request is then cancelled, its connection
-returned to the pool when its body was read, closed otherwise. The caller decides:
+Each call to the transport is one hop. A 3xx comes back as a head: `lfnet.cc` defers the redirect in
+`OnReceivedRedirect`, publishes the head with the absolute `Location` and ends the request. The caller decides:
 
 - **the bridge** applies its policy (allowed origin, local network, mixed content) at each hop, as it does with
   WinHTTP;
@@ -431,21 +502,27 @@ already speaks those codes.
 
 - **Nothing turns validation off.** The bridge has no such option, and the package adds none.
 - **Electron's overrides** (`session.setCertificateVerifyProc`, `app.on('certificate-error')` with
-  `callback(true)`) cannot be served by Cronet's C API, which has no verifier hook. Our C ABI (option 2) adds one: a
-  callback with the chain and Chromium's verdict, whose answer is the app's, as in Electron. Until then these remain
-  "accepted, not applied", as they are with Node's fetch.
+  `callback(true)`) need a verifier hook, which Cronet's C API never had and `lfnet.h` version 1 does not have
+  either. Version 2 adds one: a callback with the chain and Chromium's verdict, whose answer is the app's, as in
+  Electron. Until then these remain "accepted, not applied", as they are with Node's fetch. `lfnet.cc` answers every
+  certificate error with `CancelWithSSLError`, so the request fails with Chromium's own `-2xx`.
 - **HSTS** comes with `//net`. Chromium's preloaded HSTS list is a build argument
   (`include_transport_security_state_preload_list`): our build keeps it, as Chrome's does.
 
 ### Proxies
 
-Cronet on desktop uses the system's proxy settings and PAC scripts: `net::ProxyConfigService::CreateSystemProxyConfigService`
-and the system proxy resolver (`cronet_global_state_stubs.cc`, 145). That is better than today's unbound-electron,
-where Node's fetch goes direct, and the same as the bridge's WinHTTP and NSURLSession.
+By default an engine uses the system's proxy settings and PAC scripts, as Cronet did on desktop:
+`net::ProxyConfigService::CreateSystemProxyConfigService` and the system proxy resolver. That is better than today's
+unbound-electron, where Node's fetch goes direct, and the same as the bridge's WinHTTP and NSURLSession.
 
-- Electron's `session.setProxy({ proxyRules, pacScript, mode })` and `--proxy-server` need a configuration set per
-  context. Cronet's C API has none (NaiveProxy patched one in). Our C ABI does: one context per `session` partition
-  given a proxy, or `ProxyConfigServiceFixed` on the shared one.
+- `lfnet_engine_options.proxy_mode` also takes `LFNET_PROXY_DIRECT`, `LFNET_PROXY_FIXED` (`proxy_rules` and
+  `proxy_bypass` in Chromium's syntax, which is Electron's `proxyRules`) and `LFNET_PROXY_PAC` (`pac_url`).
+  Electron's `session.setProxy({ proxyRules, pacScript, mode })` and `--proxy-server` become one engine per
+  `session` partition that has a proxy.
+- **A PAC script is refused on Linux** (`ERR_NOT_IMPLEMENTED`, with the reason). There Chromium evaluates PAC with
+  V8, which the library does not carry, and going direct instead would be a silent fallback. macOS and Windows use
+  the system's evaluator.
+- Through a proxy, the endpoint a request reports is the proxy's, and `via` says so (`LFNET_VIA_PROXY`).
 - Proxy authentication prompts (Electron's `login` event) come later, with the same callback mechanism as certificates.
 
 ### `webRequest` and protocol handlers
@@ -456,15 +533,15 @@ Unchanged. Both run in unbound-electron's main process before and after `send()`
 - `onBeforeRequest`, `onBeforeSendHeaders`, `onHeadersReceived` and `onCompleted` see the same request and response.
 
 Chromium's own details can now be filled where they were guessed: `fromCache` from `was_cached`, `ip` from the remote
-endpoint (option 2). Custom schemes (`fluxer-app://`) never reach the network.
+endpoint (`lfnet_head.remote`). Custom schemes (`fluxer-app://`) never reach the network.
 
 ### Headers Chromium's `//net` does not add
 
 Chromium's `//net` writes the request line, `Host`, `Connection`, `Accept-Encoding` and the body's headers. It does not
 write what Chrome's browser and network-service layers add above it:
 
-- `User-Agent` (Cronet's engine-wide default is empty here; whether `//net` then sends an empty header or none is
-  what the first real build checks);
+- `User-Agent`: none. `URLRequestHttpJob` does write an empty one when the context has no user agent (Chromium 159),
+  and `lfnet.cc` takes it back out ([The ABI](#the-abi-lfneth)). The contract checks what reaches the server;
 - `Accept-Language` (empty here too);
 - `Sec-Fetch-*` (Fetch Metadata);
 - `Sec-CH-UA*` (client hints);
@@ -476,8 +553,8 @@ So `lilyframe_cronet` does not fix headers. unbound-electron already writes a br
 naming a browser brand are never sent: a brand list may only name what LilyFrame honestly is. The `User-Agent` is the
 app's or the user's own (`UNBOUND_ELECTRON_USER_AGENT`, `LILYFRAME_USER_AGENT`), never a value the package supplies.
 
-One identification is Chromium's own: with QUIC on, Cronet sends a QUIC "user agent id" naming the application and
-Cronet's version (`EngineParams.enable_quic`'s documentation). That is honest, and kept.
+QUIC has a "user agent id" of its own. Cronet filled it with the application's name and Cronet's version.
+`lfnet.cc` sets none (`QuicParams::user_agent_id` stays empty), and the first build checks what goes out.
 
 ### The local network check (bridge audit E3)
 
@@ -485,16 +562,18 @@ The bridge refuses a page's request that reaches the user's machine or local net
 origin. It checks twice: the name's resolution before connecting (`check_resolved`), and the address the transport
 really connected to (`check_remote`), which defeats DNS rebinding.
 
-- Cronet's `UrlResponseInfo` has no remote address. With Cronet's C API, only the first check can run. On Windows,
-  `check_remote` refuses a transport that cannot say where it connected, so the bridge's Cronet transport is for
-  macOS and Linux until option 2.
-- Our C ABI gives `GetResponseRemoteEndpoint()` with every head. It is an absolute requirement of the product build,
-  not an option.
+- Cronet's `UrlResponseInfo` had no remote address, so with Cronet's C API only the first check could run.
+- `lfnet.h` gives the address **before anything is sent**: the bridge's Chromium transport starts every request with
+  `LFNET_REQUEST_PAUSE_ON_CONNECT` and runs `check_remote` on the endpoint in `OnConnected`. A refused address
+  ends the request with `ERR_BLOCKED_BY_CLIENT` before the request line is written. The head carries the endpoint
+  too. So both checks run on every platform, Windows included.
+- Through a proxy the address is the proxy's (`via` says so), which is what the bridge's other transports check as
+  well (`src/net/mod.rs`, "Known limits").
 
 ### WebSocket
 
-Cronet has no WebSocket API. Chromium's WebSockets live in `//net` (`net/websockets`), and Chrome's network service
-exposes them. Until option 2 exposes them too:
+Cronet has no WebSocket API, and `lfnet.h` version 1 has none either. Chromium's WebSockets live in `//net`
+(`net/websockets`), and Chrome's network service exposes them. Until `lfnet.h` version 2 exposes them too:
 
 - the bridge's `WebSocket` stays on the system's transport;
 - unbound-electron's pages' `WebSocket` stays on the bridge's network, as documented in `electron-compat.md`.
@@ -503,10 +582,10 @@ A WebSocket's TLS is then the system's while HTTP's is Chromium's. This is a kno
 
 ### HTTP cache, `net.fetch`, others
 
-- **The HTTP cache** stays off in the first version (Cronet's `http_cache_mode` is `DISABLED` by default). Electron
-  has one: a disk cache under `userData/Cache`, Cronet's `DISK` mode, comes with the shared network service.
-  Persisting HTTP server properties (`storage_path`) also lets HTTP/3 be used from the first request of a later run, as
-  in Chrome.
+- **The HTTP cache**: `lfnet_engine_options.cache_mode` is `NONE`, `MEMORY` or `DISK` (under `storage_path`). The
+  binding uses `NONE` for now. Electron's disk cache under `userData/Cache` comes with the shared network service.
+  Persisting HTTP server properties, so that HTTP/3 serves a later run's first request as in Chrome, is not in
+  version 1.
 - **The main process's own `net.fetch` and `net.request`** (unbound-electron) can go through the same service. Today
   they are Node's fetch.
 - **Timeouts** stay the caller's: the bridge's watchdog, and unbound-electron's 28 s.
@@ -522,7 +601,7 @@ The package is built like `unbound_electron`'s (`tools/make-package.cjs`), by `n
 ```
 froglet.fletproj          name lilyframe_cronet
                           version 0.<chromium major>.<build>.<patch>
-                          native cronet <rid> native/<rid>/<libcronet.dylib | libcronet.so | cronet.dll>
+                          native cronet <rid> native/<rid>/<liblfnet.dylib | liblfnet.so | lfnet.dll>
                           native lilyframe_cronet_service <rid> native/<rid>/lilyframe-cronet-service[.exe]
 README.md
 LICENSE                   Chromium's BSD-3 licence
@@ -642,8 +721,8 @@ so in the output):
 
 - a plain HTTP GET: status, headers in wire order, body;
 - what the server saw: no `User-Agent` unless the caller gave one, Chromium's `Accept-Encoding`, the caller's headers
-  unchanged, a `Cookie` sent exactly as given;
-- a `Set-Cookie` list returned whole, and no cookie sent on the next request (Cronet keeps none);
+  unchanged, a `Cookie` sent exactly as given (the contract in `tests/abi.rs` checks most of this already);
+- a `Set-Cookie` list returned whole, and no cookie sent on the next request (the library keeps none);
 - one hop: a 302 comes back as a head and is not followed, and its `Location` is given;
 - bodies: a POST with a body, a large response read in chunks, brotli and gzip decoded (Node's `zlib` on the server),
   zstd when the build has it;
@@ -690,15 +769,18 @@ comes with our own build ([The trusted build path](#the-trusted-build-path)).
 
 What exists on `lily/lilyframe-cronet` (2026-11-30):
 
-- **`native/lilyframe-cronet`**, the crate: the loader (`dlopen`, every function resolved before use, refusals with
-  their reason), one-hop requests with back-pressure and cancellation from any thread, the process's choice
-  (`select.rs`), the service's protocol (`service.rs`) and `lilyframe-cronet-service`. Its tests run over `testing.rs`,
-  a stand-in exporting the same C functions with plain HTTP/1.1 over local sockets, so the binding's every call is
-  exercised.
+- **`lfnet.h`**, the C ABI ([The ABI](#the-abi-lfneth)), with its contract, the export lists, and **`lfnet.cc` and
+  `BUILD.gn` as drafts never compiled**, written against Chromium 159's headers read on Gitiles.
+- **`native/lilyframe-cronet`**, the crate: the loader (`dlopen`, every `lfnet_*` function resolved before use, the
+  ABI version checked, refusals with their reason), one-hop requests with back-pressure, upload progress, the pause on
+  connect and cancellation from any thread, the process's choice (`select.rs`), the service's protocol
+  (`service.rs`, whose head message carries the endpoint and its `via`) and `lilyframe-cronet-service`. Its tests run
+  over `testing.rs`, a stand-in exporting the same C functions with plain HTTP/1.1 over local sockets, so the
+  binding's every call is exercised.
 - **The bridge's transport** (`src/net/cronet.rs`, feature `net-cronet`, on by default): chosen once per process;
-  `LILYFRAME_NETWORK=cronet` without a usable library refuses every request instead of falling back. The bridge's
-  `fetch` tests run through it over the stand-in (`fetch_through_chromiums_network_when_the_process_chose_it`).
-  `WebSocket` stays on the system's transport.
+  `LILYFRAME_NETWORK=cronet` without a usable library refuses every request instead of falling back. It checks the
+  connected address before anything is sent. The bridge's `fetch` tests run through it over the stand-in
+  (`fetch_through_chromiums_network_when_the_process_chose_it`). `WebSocket` stays on the system's transport.
 - **unbound-electron** (`lib/electron/cronet.cjs`, `network.cjs`): the app's `froglet.fletproj` and the package's
   manifest read with the path checks, the service started on first request and reused, its framing, timeouts,
   cancellation and death handled, Node's `fetch` kept when nothing chose Chromium. `test/cronet.test.cjs` runs it
@@ -706,20 +788,24 @@ What exists on `lily/lilyframe-cronet` (2026-11-30):
   (`cargo build --example stand-in-service`), against the real service over the crate's stand-in.
 
 What a real build adds, and the tests above then check through it: Chromium's TLS, HTTP/2 and QUIC, its error
-numbers from a real stack, and the live checks of the test plan.
+numbers from a real stack, the contract run against `lfnet.cc`, and the live checks of the test plan.
 
 ## Next steps
 
 1. **Disk:** at least 6.5 GiB free on this Mac before anything is fetched ([Disk and
    time](#disk-and-time)).
-2. **Downloads, each approved by the user from its exact list:** the sparse `chromium/src` fetch at 159.0.8154.34,
-   the `DEPS` repositories above at their pinned commits, Chromium's clang and Rust toolchains, gn and ninja from CIPD.
-3. `lfnet_*` (option 2): remote endpoint, WebSocket, verifier and proxy hooks, empty header values; then the crate's
-   `api.rs` moved onto it. Built from the current stable tag on this Mac, then CI.
-4. The package's build and publication (`make-package.cjs`, `PROVENANCE`, `THIRD_PARTY_NOTICES`, signing) for macOS
+2. **Downloads, each approved by the user from its exact list:** the sparse `chromium/src` fetch at 159.0.8154.34
+   (with `chrome/VERSION`), the `DEPS` repositories above at their pinned commits, Chromium's clang and Rust
+   toolchains, gn and ninja from CIPD.
+3. **`lfnet.cc` built** at that tag on this Mac (`native/lilyframe-cronet/lfnet/README.md`). Fix what the compiler
+   and gn say, starting with the `UNVERIFIED` marks. Check the exports (`nm -gU`), run the contract against the
+   library (`LILYFRAME_CRONET=… cargo test --test abi --test real --test service`), then the bridge's and
+   unbound-electron's tests with `LILYFRAME_NETWORK=cronet`. The high-water mark joins the contract then. CI after.
+4. `lfnet.h` version 2: WebSocket, the certificate verifier hook, proxy authentication, streamed uploads.
+5. The package's build and publication (`make-package.cjs`, `PROVENANCE`, `THIRD_PARTY_NOTICES`, signing) for macOS
    arm64 and x64, Windows x64 and arm64, Linux x64 and arm64. The daily check of Chrome stable.
-5. FrogLight: `CRONET` in `load_project`, the library given to the bridge.
-6. FrogEngine, on a branch from its `origin/lilyframe/main`: `ChromiumHttpHandler`, `ChromiumNetwork`, the C# host's
+6. FrogLight: `CRONET` in `load_project`, the library given to the bridge.
+7. FrogEngine, on a branch from its `origin/lilyframe/main`: `ChromiumHttpHandler`, `ChromiumNetwork`, the C# host's
    call naming the library to the bridge.
-7. The shared network service for an app's windows, with the HTTP cache.
-8. The live fingerprint check against Chrome of the same version, then Claude desktop.
+8. The shared network service for an app's windows, with the HTTP cache.
+9. The live fingerprint check against Chrome of the same version, then Claude desktop.
