@@ -3,7 +3,7 @@
 //! replace what the DOM calls). The host checks the same names again (FrogLight: lilyframe-host's `grants.rs`); a host
 //! that checks nothing (the C# host) is protected by this alone.
 //!
-//! - `fs.*` needs `fs`, `pty.*` needs `pty`.
+//! - `fs.*` needs `fs`, `pty.*` needs `pty`, `node.*` needs `node`.
 //! - `clipboard.read` needs the user's own paste in progress (the host's Ctrl+V, Shift+Insert given to the page), or
 //!   `clipboard-read` during the user's gesture; `clipboard.write` the user's own copy (Ctrl+C, Ctrl+X, Ctrl+Insert,
 //!   Shift+Delete), or `clipboard-write` during a gesture.
@@ -96,8 +96,11 @@ impl World {
 
 /// Whether an address leaves the app (the system's browser or mail client).
 fn external(url: &str) -> bool {
-    let scheme = url.trim_start().split(':').next().unwrap_or("").to_ascii_lowercase();
-    matches!(scheme.as_str(), "http" | "https" | "mailto")
+    matches!(scheme(url).as_str(), "http" | "https" | "mailto")
+}
+
+fn scheme(url: &str) -> String {
+    url.trim_start().split(':').next().unwrap_or("").to_ascii_lowercase()
 }
 
 /// The operations a worker's scope may ask besides the bridge's own (`lily.*`, `net.*`): its console, its scripts, its
@@ -120,6 +123,9 @@ pub fn check(world: &World, kind: i32, op: &str, arg: &[u8]) -> Result<bool, Str
     }
     if let Some(rest) = op.strip_prefix("pty.") {
         return needs("pty", &format!("lilyframe.pty.{rest}"));
+    }
+    if let Some(rest) = op.strip_prefix("node.") {
+        return needs("node", &format!("lilyframe.node.{rest}"));
     }
     if let Some(rest) = op.strip_prefix("plugin.") {
         return needs("plugin", &format!("lilyframe.plugins ({rest})"));
@@ -171,7 +177,10 @@ pub fn check(world: &World, kind: i32, op: &str, arg: &[u8]) -> Result<bool, Str
         }
         "navigate" => {
             let url = Json::parse(&String::from_utf8_lossy(arg)).ok().and_then(|j| j.get("url").and_then(Json::str).map(str::to_owned)).unwrap_or_default();
-            if external(&url) && !(main && (world.activation_fresh() || caps.granted("open-external"))) {
+            // (A page from the web in an Electron app's window going to another page of the web does not leave the
+            // app: its main process loads or refuses it, as Electron's will-navigate, on no gesture.)
+            let in_app = main && world.network_page.get() && matches!(scheme(&url).as_str(), "http" | "https");
+            if external(&url) && !in_app && !(main && (world.activation_fresh() || caps.granted("open-external"))) {
                 return Err(refusal("open-external", "Leaving the app for a web or mail address without the user's gesture"));
             }
             if !main && kind == REALM_WORKER {
@@ -216,13 +225,15 @@ mod tests {
         }
     }
 
-    const ALL: &str = "capability fs\ncapability pty\ncapability clipboard-read\ncapability clipboard-write\ncapability open-external";
-    const GRANTED_OPS: [(&str, &str); 9] = [
+    const ALL: &str = "capability fs\ncapability pty\ncapability node\ncapability clipboard-read\ncapability clipboard-write\ncapability open-external";
+    const GRANTED_OPS: [(&str, &str); 11] = [
         ("fs.read", "C:/x"),
         ("fs.write", "[\"C:/x\",\"\",true,true]"),
         ("fs.home", ""),
         ("pty.spawn", "{\"file\":\"cmd.exe\"}"),
         ("pty.env", ""),
+        ("node.start", "{\"main\":\"/tmp/x.js\"}"),
+        ("node.send", "1 {}"),
         ("clipboard.read", ""),
         ("clipboard.write", "x"),
         ("open", "{\"url\":\"https://attacker.example/\"}"),
@@ -241,6 +252,21 @@ mod tests {
             }
         }
         w.end_gesture(before);
+    }
+
+    /// `node`: a page without it starts no Node program, whatever it asks, and the refusal names the capability; with
+    /// it, every `node.*` operation goes on (the host checks again, lilyframe-host's node.rs).
+    #[test]
+    fn the_native_check_gives_node_programs_only_to_a_page_granted_node() {
+        let none = Declared::new("capability pty\ncapability fs");
+        for op in ["node.available", "node.start", "node.write", "node.send", "node.kill"] {
+            let refused = check(&none, REALM_MAIN, op, b"{\"main\":\"/tmp/x.js\"}").expect_err(op);
+            assert!(refused.contains("node") && refused.contains("NotAllowedError"), "{op}: {refused}");
+        }
+        let granted = Declared::new("capability node");
+        for op in ["node.available", "node.start", "node.write", "node.end", "node.send", "node.disconnect", "node.kill"] {
+            assert_eq!(check(&granted, REALM_MAIN, op, b"1 {}"), Ok(true), "{op}");
+        }
     }
 
     /// M2: a worker's realm asks the host only what a worker has a use for (its scripts, fetch, its console); the rest is
@@ -299,6 +325,25 @@ mod tests {
         let granted = Declared::new("capability open-external");
         assert_eq!(check(&granted, REALM_MAIN, "navigate", b"{\"url\":\"https://example.com/\"}"), Ok(true), "open-external");
         assert_eq!(check(&granted, REALM_MAIN, "open", b"{\"url\":\"https://example.com/\"}"), Ok(true), "open-external");
+    }
+
+    /// A page from the web whose network is its app's main process (an Electron app's window): another page of the web
+    /// stays in the app, on no gesture; a mail address, a window, an iframe's or a worker's navigation are as before.
+    #[test]
+    fn the_native_check_keeps_a_page_from_the_webs_navigations_in_its_app() {
+        let web = Declared::new("");
+        web.network_page.set(true);
+        let next = b"{\"url\":\"https://net.test/next\"}";
+        assert_eq!(check(&web, REALM_MAIN, "navigate", next), Ok(true), "the page's own network");
+        assert!(check(&web, REALM_MAIN, "navigate", b"{\"url\":\"mailto:a@net.test\"}").is_err(), "mail leaves the app");
+        assert!(check(&web, REALM_MAIN, "open", next).is_err(), "a window is not a navigation");
+        assert!(check(&web, REALM_FRAME, "navigate", next).is_err(), "an iframe's realm");
+        assert_eq!(check(&web, REALM_WORKER, "navigate", b"{\"url\":\"page2.html\"}"), Ok(false), "a worker");
+        let page = Declared::new("");
+        assert!(check(&page, REALM_MAIN, "navigate", next).is_err(), "a page of the app's own");
+        assert!(crate::idb::load_network(r#"{"href":"https://net.test/","network":true,"html":"<p>{\"network\":false}"}"#));
+        assert!(!crate::idb::load_network(r#"{"href":"https://net.test/","network":true,"network":false}"#), "said twice");
+        assert!(!crate::idb::load_network(r#"{"href":"https://net.test/","html":"\"network\":true"}"#), "not its first level");
     }
 
     #[test]

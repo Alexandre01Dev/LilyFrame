@@ -26,6 +26,9 @@ pub struct DomChanges {
     /// id, an inline style, a `data-` or `aria-` attribute: `Cascade::invalidation`); without it (or with another
     /// attribute), its subtree and its next siblings' are restyled.
     pub previous: HashMap<ElementId, Vec<(String, Option<String>)>>,
+    /// For elements of `parents`: whether `:empty` matched it before the batch (None: not known, noted after a change).
+    /// One empty as before matches what it matched (`Compilation::restructure`), whatever `:empty` rule there is.
+    pub empty_before: HashMap<ElementId, Option<bool>>,
 }
 
 impl DomChanges {
@@ -40,11 +43,29 @@ impl DomChanges {
             list.push((name.to_ascii_lowercase(), value.map(str::to_string)));
         }
     }
+
+    /// Notes that an element's children change (one inserted, removed or moved, a text child's text), with whether it is
+    /// empty before they do (`selector::is_empty`; None once a change of them was made: the batch's first note stands).
+    pub fn note_children(&mut self, element: ElementId, empty_before: Option<bool>) {
+        self.parents.insert(element);
+        self.empty_before.entry(element).or_insert(empty_before);
+    }
+
+    /// Notes a textarea's value set by a script, which the compiler reads as the textarea's text (no attribute holds
+    /// it): what is restyled is what `:empty` can reach from it, as for an attribute.
+    pub fn note_textarea_value(&mut self, element: ElementId) {
+        self.attributes.insert(element);
+        self.note_previous(element, TEXTAREA_VALUE, None);
+    }
 }
 
+/// What a textarea's value set by a script is noted as (`DomChanges::previous`): the compiler reads that value as the
+/// textarea's text, which no attribute holds.
+pub const TEXTAREA_VALUE: &str = "\0value";
+
 /// What an element's attribute changes can be matched by in a selector (kind 1 an id, 2 a class, 3 an attribute's
-/// name), when they are all of the kinds the invalidation knows; None otherwise (a field's `checked`, a `lang`, a `dir`,
-/// an `href`: pseudo-classes read them).
+/// name, 4 a pseudo-class), when they are all of the kinds the invalidation knows; None otherwise (a `lang`, a `dir`,
+/// an `href`: pseudo-classes read them; a list item's `value`, which numbers the items after it).
 fn changed_features(element: &crate::html::Element, previous: &[(String, Option<String>)]) -> Option<Vec<(u8, String)>> {
     let mut features = Vec::new();
     for (name, before) in previous {
@@ -58,6 +79,19 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             "id" => features.extend(before.as_deref().into_iter().chain(now).map(|i| (1, i.to_string()))),
             "style" | "role" | "title" | "tabindex" | "draggable" => {}
             n if n.starts_with("data-") || n.starts_with("aria-") => {}
+            // A field's value and checkedness, which the compiler reads from its attributes (`selector::matches`:
+            // `:checked` is an input's `checked`, an option's `selected`; the other pseudo-classes of a form control's
+            // value, `:placeholder-shown`, `:valid`…, are not known whatever it is): the element and what the rules
+            // naming them reach. Monaco sets its textarea's value at each key, which built every element after it, the
+            // whole editor, again (691 elements, some 80 ms a key).
+            "value" if element.tag == "input" => {}
+            "checked" if element.tag == "input" => features.push((4, "checked".to_string())),
+            "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
+            // A textarea's value is its text: what `:empty` says of it.
+            TEXTAREA_VALUE if element.tag == "textarea" => {
+                features.push((4, "empty".to_string()));
+                continue;
+            }
             _ => return None,
         }
         features.push((3, name.clone()));
@@ -343,14 +377,34 @@ impl Compilation {
             }
         }
         let after_tops = region.len();
+        // The elements built again whose own rules may stay those they matched (`keeps_rules`, their cascade not
+        // forgotten: `Cascade::changes_own_rules`): one whose children alone changed, which no rule's subject naming
+        // `:empty` may be (`:has()` is asked again below); one whose attributes alone changed, none of them named in a
+        // rule's subject that may be it. Unless another change reaches it (`reached`): what is under or after an element
+        // whose rules may match otherwise now, what a positional rule or a `:has()` reaches. VS Code's suggestions,
+        // their rows' `aria-label`, `aria-posinset` and `data-index` and their labels' texts, were matched again from
+        // their 15,000 rules at each key.
+        let mut keeps_rules: HashSet<ElementId> = HashSet::new();
+        let mut reached: HashSet<ElementId> = region.clone();
+        let empty = [(4, "empty".to_string())];
         for p in parents {
             match self.reach_of_children(p) {
-                Some(reach) => region.extend(reach),
+                Some(reach) => {
+                    // (The element first, then what it reaches.)
+                    reached.extend(reach.iter().skip(1).copied());
+                    region.extend(reach);
+                    // (Empty as before, or not as before: no `:empty` rule matches it otherwise. VS Code's suggestion
+                    // labels, whose texts change at each key, are such a rule's possible subjects.)
+                    let empty_as_before = changes.empty_before.get(&p).copied().flatten() == Some(crate::selector::is_empty(&self.dom, p));
+                    if empty_as_before || !self.cascade.changes_own_rules(&empty, &self.dom[p]) {
+                        keeps_rules.insert(p);
+                    }
+                }
                 // (Its children reordered: everything under it, and its next siblings', as before.)
                 None => {
-                    region.extend(self.dom.descendants_and_self(p));
-                    for sibling in self.dom.next_elements(p) {
-                        region.extend(self.dom.descendants_and_self(sibling));
+                    for d in std::iter::once(p).chain(self.dom.next_elements(p)).flat_map(|x| self.dom.descendants_and_self(x)) {
+                        region.insert(d);
+                        reached.insert(d);
                     }
                 }
             }
@@ -360,47 +414,35 @@ impl Compilation {
         // restyles the `.part` and `.panel` under it, not the whole workbench), its next siblings' subtrees for a
         // sibling combinator. What inherits from a restyled element is restyled with it (`Compilation::kept`).
         let after_parents = region.len();
-        let mut non_style_reached: HashSet<ElementId> = region.clone();
-        let mut style_only: HashSet<ElementId> = HashSet::new();
         let mut widest: Option<(usize, ElementId, Vec<(u8, String)>)> = None;
         for (e, features) in narrow {
             let before_this = region.len();
             region.insert(e);
-            let only_style = features.len() == 1
-                && features[0].0 == 3
-                && features[0].1 == "style"
-                && !non_style_reached.contains(&e)
-                && !self.cascade.style_attr_may_match_subject(&self.dom[e]);
-            if only_style {
-                style_only.insert(e);
+            // (No features: an element a changed style sheet's rules may match, whose cascade is a new one anyway.)
+            if features.is_empty() || self.cascade.changes_own_rules(&features, &self.dom[e]) {
+                reached.insert(e);
             } else {
-                style_only.remove(&e);
-                non_style_reached.insert(e);
+                keeps_rules.insert(e);
             }
             let reach = self.cascade.invalidation(&features);
             if reach.siblings {
                 for sibling in self.dom.next_elements(e) {
                     for d in self.dom.descendants_and_self(sibling) {
                         region.insert(d);
-                        style_only.remove(&d);
-                        non_style_reached.insert(d);
+                        reached.insert(d);
                     }
                 }
             }
             if reach.all {
-                for d in self.dom.descendants_and_self(e) {
+                for d in self.dom.descendants_and_self(e).into_iter().skip(1) {
                     region.insert(d);
-                    if d != e || !only_style {
-                        style_only.remove(&d);
-                        non_style_reached.insert(d);
-                    }
+                    reached.insert(d);
                 }
             } else if !reach.is_empty() {
                 for d in self.dom.descendants_and_self(e).into_iter().skip(1) {
                     if reach.may_match(&self.dom[d]) {
                         region.insert(d);
-                        style_only.remove(&d);
-                        non_style_reached.insert(d);
+                        reached.insert(d);
                     }
                 }
             }
@@ -420,13 +462,20 @@ impl Compilation {
         self.has_reach(changes, &mut has_region);
         for d in has_region {
             region.insert(d);
-            style_only.remove(&d);
+            reached.insert(d);
+        }
+        // The page's states where the change left them (`states_moved`), and the elements they left or came to built
+        // again, their rules matched again: Monaco's `.lines-content:hover` stayed on the lines' container when the line
+        // under the pointer was replaced, until the pointer came back to it.
+        for d in self.states_moved() {
+            region.insert(d);
+            reached.insert(d);
         }
         self.elements_by_id = None;
         for &e in &region {
             self.state_rules.remove(&e);
             self.conditions_of.remove(&e);
-            if !style_only.contains(&e) {
+            if !keeps_rules.contains(&e) || reached.contains(&e) {
                 self.cascade.forget(e);
             }
         }
@@ -471,6 +520,47 @@ impl Compilation {
             self.verify_restyle(&restyled)?;
         }
         Ok(r)
+    }
+
+    /// The page's states after its DOM changed, and the drawn elements a rule naming a state may now apply to otherwise.
+    /// The pointer's element and the press's, taken out of the document, give their states to the nearest element that
+    /// was above them and still is in it, as Blink's (`Document::HoveredElementDetached`, `ActiveChainNodeDetached`):
+    /// what was hovered stays so until the host finds what is under the pointer again (Monaco replaces the line under
+    /// it at each key; the lines' container, hovered, stays); the focus taken out goes (`:focus-within` leaves what
+    /// was above it). Each state then on other elements than those it was on as the page was last built
+    /// (`state_chains`: one taken out, moved, or under an element moved), those it left or came to, and what a rule
+    /// naming the state reaches from them (`Cascade::state_reach`), are the elements some such rule may apply to
+    /// otherwise: those with a node and a state rule are returned. None when the states are where they were.
+    fn states_moved(&mut self) -> Vec<ElementId> {
+        let before = self.page_state;
+        let up = |c: &Compilation, slot: usize, e: Option<ElementId>| {
+            let e = e?;
+            if c.in_document(e) {
+                return Some(e);
+            }
+            c.state_chains[slot].above.iter().copied().find(|&x| c.in_document(x))
+        };
+        let focused = before.2.filter(|&e| self.in_document(e));
+        let next = (up(self, 0, before.0), up(self, 1, before.1), focused, focused.is_some() && before.3);
+        let mut changed = self.move_states(next);
+        changed.retain(|&e| self.in_document(e));
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        let mut around: HashSet<ElementId> = HashSet::new();
+        for &element in &changed {
+            around.insert(element);
+            let (subtree, siblings) = self.cascade.state_reach(&self.dom, element);
+            if subtree {
+                around.extend(self.dom.descendants_and_self(element));
+            }
+            if siblings {
+                for sibling in self.dom.next_elements(element) {
+                    around.extend(self.dom.descendants_and_self(sibling));
+                }
+            }
+        }
+        around.into_iter().filter(|&e| self.node_of.contains_key(&e) && !self.cascade.state_rules_for(&self.dom, e).is_empty()).collect()
     }
 
     /// The elements whose `:has()` looks at what changed, added to the region built again (the audit of 2026-11-25,
@@ -546,15 +636,19 @@ impl Compilation {
     fn reach_of_children(&mut self, p: ElementId) -> Option<Vec<ElementId>> {
         let node = *self.node_of.get(&p)?;
         // The element's children drawn as its children (the nearest element's node above each one's node is its own:
-        // not one drawn deeper under it before, moved up), in the order of their nodes.
+        // not one drawn deeper under it before, moved up), in the order of their nodes: the elements' own nodes under
+        // its node with none between (anonymous boxes passed, nothing under another element's node looked at: all of
+        // VS Code's editor lines were walked for each line changed).
         let mut drawn = Vec::new();
-        for n in self.tree.descendants_and_self(node) {
-            if let Some(&e) = self.element_of.get(&n)
-                && self.node_of.get(&e) == Some(&n)
-                && self.dom[e].parent == Some(p)
-                && self.drawn_parent(n) == Some(node)
-            {
-                drawn.push(e);
+        let mut walk: Vec<NodeId> = self.tree[node].children.iter().rev().copied().collect();
+        while let Some(n) = walk.pop() {
+            match self.element_of.get(&n) {
+                Some(&e) if self.node_of.get(&e) == Some(&n) => {
+                    if self.dom[e].parent == Some(p) {
+                        drawn.push(e);
+                    }
+                }
+                _ => walk.extend(self.tree[n].children.iter().rev()),
             }
         }
         let children: Vec<ElementId> = self.dom[p].children.iter().copied().filter(|&c| !self.dom[c].is_text()).collect();
@@ -626,18 +720,6 @@ impl Compilation {
             eprintln!("trace: children of <{} class={:?}> changed: {} staying, {new} new or moved in, {} restyled", self.dom[p].tag, self.dom[p].attr("class"), staying.len(), out.len());
         }
         Some(out)
-    }
-
-    /// The nearest node above `n` that is an element's own node (anonymous boxes between passed).
-    fn drawn_parent(&self, n: NodeId) -> Option<NodeId> {
-        let mut at = self.tree[n].parent;
-        while let Some(x) = at {
-            if self.element_of.get(&x).is_some_and(|e| self.node_of.get(e) == Some(&x)) {
-                return Some(x);
-            }
-            at = self.tree[x].parent;
-        }
-        None
     }
 
     /// LF_VERIFY_RESTYLE=1 (debugging, slow): after each change compiled in place, every element built again; what
@@ -832,8 +914,10 @@ impl Compilation {
         // What is taken out is no element's node any more; what is adopted is its elements' nodes. An element whose
         // node moved (e.g. a virtualized list row reordered earlier: its old node in `removed`, its fresh one in
         // `adopted`) keeps its computed values, cascade cache and state sets, just as `states.rs::rebased` does.
+        let mut removed_count = 0;
         for &o in &st.removed {
             for n in self.tree.descendants_and_self(o) {
+                removed_count += 1;
                 if let Some(e) = self.element_of.remove(&n)
                     && !adopted_elements.contains(&e)
                     && self.node_of.get(&e) == Some(&n)
@@ -883,7 +967,18 @@ impl Compilation {
         self.trim();
         let mut remap = None;
         let top = self.top_node();
-        let live = self.tree.descendants_and_self(top).len();
+        // How many nodes the top reaches: as many as before, with the subtrees adopted and without those taken out (no
+        // kept node is in either: `adopt` and `reconcile` refuse one), rather than walked (the whole tree, at each change).
+        let carried = self.live_nodes.and_then(|before| (before + adopted_count).checked_sub(removed_count));
+        let live = match carried {
+            Some(live) if !cfg!(debug_assertions) => live,
+            _ => {
+                let walked = self.tree.descendants_and_self(top).len();
+                debug_assert!(carried.is_none_or(|c| c == walked), "{carried:?} nodes carried, {walked} reached");
+                walked
+            }
+        };
+        self.live_nodes = Some(live);
         if self.tree.nodes.len() > live + live / 4 + 64 {
             let map = self.compact(top);
             patched = patched.into_iter().filter_map(|n| map[n]).collect();
@@ -990,6 +1085,9 @@ impl Compilation {
         }
         let before = self.tree[old].clone();
         content.parent = before.parent;
+        if before.children != children {
+            self.reparented.push(old);
+        }
         content.children = children.clone();
         self.tree[old] = content;
         for &c in &children {
@@ -1144,6 +1242,10 @@ impl CompiledPage {
             self.root = self.root.and_then(|n| map[n]);
             self.built = self.built.iter().filter_map(|(&e, &n)| map[n].map(|m| (e, m))).collect();
         }
+        // The nodes it reparented name nothing once the tree is compacted, or half changed.
+        if out.as_ref().map_or(true, |r| r.remap.is_some()) {
+            c.reparented.clear();
+        }
         out
     }
 
@@ -1194,6 +1296,18 @@ impl CompiledPage {
         }
         all.len()
     }
+
+    /// The element whose node `n` is now (None: no element's, or no compilation kept): `element_nodes` read backwards.
+    pub fn element_of_node(&self, n: NodeId) -> Option<ElementId> {
+        let c = self.compilation.as_ref()?;
+        c.element_of.get(&n).copied().filter(|e| c.node_of.get(e) == Some(&n))
+    }
+
+    /// The kept nodes whose child list a restructure or a restyle made another since the last call
+    /// (`Compilation::reparented`): what the host's places follow. Empty after a compaction, whose ids are others.
+    pub fn take_reparented(&mut self) -> Vec<NodeId> {
+        self.compilation.as_mut().map(|c| std::mem::take(&mut c.reparented)).unwrap_or_default()
+    }
 }
 
 impl Compilation {
@@ -1236,6 +1350,12 @@ impl Compilation {
         let keep = |s: Option<ElementId>| s.filter(|e| !gone.contains(e));
         let focused = keep(focused);
         self.page_state = (keep(hovered), keep(active), focused, visible && focused.is_some());
+        // Nor in the chains the states were on (`state_chains`): a reused id would otherwise be taken for an element
+        // that was above the hovered one, and given its state when that one goes (`states_moved`).
+        for chain in &mut self.state_chains {
+            chain.above.retain(|e| !gone.contains(e));
+            chain.controls.retain(|e| !gone.contains(e));
+        }
         if self.root_element.is_some_and(|r| gone.contains(&r)) {
             self.root_element = None;
         }

@@ -1,6 +1,8 @@
 'use strict';
 // The `electron` module of an app's main process, as `require('electron')` gives it (register.cjs resolves the name
-// here; index.mjs is the same for `import`). Each module is loaded when first used, as Electron's getters are.
+// here, and makes the module an `import` gets from its keys). Each module is loaded when first used, as Electron's
+// getters are. The names are those of Electron's main process (lib/browser/api/module-list.ts and the common list:
+// nativeImage, shell), MessagePortMain besides; test/register.test.cjs holds Electron's list.
 
 const modules = {
   app: () => require('./app.cjs').app,
@@ -9,6 +11,7 @@ const modules = {
   BrowserView: () => require('./windows.cjs').BrowserView || class BrowserView {},
   BrowserWindow: () => require('./windows.cjs').BrowserWindow,
   clipboard: () => require('./system.cjs').clipboard,
+  ClipboardItem: () => require('./system.cjs').ClipboardItem,
   contentTracing: () => require('./system.cjs').contentTracing,
   crashReporter: () => require('./system.cjs').crashReporter,
   desktopCapturer: () => require('./system.cjs').desktopCapturer,
@@ -32,7 +35,9 @@ const modules = {
   pushNotifications: () => require('./system.cjs').pushNotifications,
   safeStorage: () => require('./system.cjs').safeStorage,
   screen: () => require('./system.cjs').screen,
+  ServiceWorkerMain: () => require('./system.cjs').ServiceWorkerMain,
   session: () => require('./protocol.cjs').session,
+  sharedTexture: () => require('./system.cjs').sharedTexture,
   ShareMenu: () => require('./system.cjs').ShareMenu,
   shell: () => require('./system.cjs').shell,
   systemPreferences: () => require('./system.cjs').systemPreferences,
@@ -42,7 +47,7 @@ const modules = {
   View: () => require('./system.cjs').View,
   webContents: () => require('./windows.cjs').webContents,
   WebContentsView: () => require('./system.cjs').WebContentsView,
-  webFrameMain: () => ({ fromId: () => null, fromFrameToken: () => null }),
+  webFrameMain: () => require('./windows.cjs').webFrameMain,
 };
 
 const electron = {};

@@ -45,6 +45,10 @@ type CallFn = unsafe extern "C" fn(
 type PollFn = unsafe extern "C" fn(out_ptr: *mut *mut u8, out_len: *mut usize) -> i32;
 type FreeFn = unsafe extern "C" fn(ptr: *mut u8, len: usize);
 type ShutdownFn = unsafe extern "C" fn();
+/// `lf_plugin_node(start, stop)` (optional): the host lends the plugin the JS bridge's Node runtime, so that a Node
+/// program the plugin needs (an extension host, a language server) runs on an isolate of the host's process rather than
+/// in a `node` of its own. `start` answers 0 while no bridge with that runtime is loaded: the plugin runs its `node`.
+type NodeFn = unsafe extern "C" fn(start: crate::jsbridge::NodeStartFn, stop: crate::jsbridge::NodeStopFn);
 
 struct LoadedPlugin {
     name: String,
@@ -54,6 +58,28 @@ struct LoadedPlugin {
     poll: Option<PollFn>,
     free: FreeFn,
     shutdown: Option<ShutdownFn>,
+    node: Option<NodeFn>,
+}
+
+/// The bridge's `lfjs_node_start`, as lent to plugins: asked at the call (the bridge may be loaded after the plugin),
+/// 0 without one, and nothing unwinds into the plugin.
+unsafe extern "C" fn host_node_start(options: *const std::ffi::c_char, length: usize, on_exit: Option<crate::jsbridge::NodeExitFn>, user: *mut c_void) -> u32 {
+    std::panic::catch_unwind(|| match crate::jsbridge::node_runtime() {
+        // SAFETY: the plugin's options and callback, passed on as the bridge's ABI takes them.
+        Some((start, _)) => unsafe { start(options, length, on_exit, user) },
+        None => 0,
+    })
+    .unwrap_or(0)
+}
+
+/// The bridge's `lfjs_node_stop`, as lent to plugins.
+unsafe extern "C" fn host_node_stop(id: u32) {
+    let _ = std::panic::catch_unwind(|| {
+        if let Some((_, stop)) = crate::jsbridge::node_runtime() {
+            // SAFETY: an id of the bridge's (an unknown one is ignored).
+            unsafe { stop(id) };
+        }
+    });
 }
 
 static PLUGINS: OnceLock<Mutex<Vec<LoadedPlugin>>> = OnceLock::new();
@@ -66,6 +92,12 @@ pub trait BuiltinPlugin: Send + Sync {
     fn call(&self, op: &str, arg: &str) -> String;
     /// The plugin's news since the last poll, as one JSON value the page's listener is given; None for none.
     fn poll(&self) -> Option<String>;
+    /// Whether news waits that a poll has not taken: a plugin whose poll gives each page its own (Electron's, a
+    /// WebContentsView's page beside the window's) keeps the loop awake for the pages whose turn has not come, which
+    /// the process's one flag, cleared by the first page's poll, does not.
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 static BUILTINS: OnceLock<Mutex<Vec<(String, &'static dyn BuiltinPlugin)>>> = OnceLock::new();
@@ -155,9 +187,10 @@ pub fn load(name: &str, path: &Path) -> Result<(), String> {
     let init = os::symbol(handle, b"lf_plugin_init\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, InitFn>(p) });
     let poll = os::symbol(handle, b"lf_plugin_poll\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, PollFn>(p) });
     let shutdown = os::symbol(handle, b"lf_plugin_shutdown\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, ShutdownFn>(p) });
+    let node = os::symbol(handle, b"lf_plugin_node\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, NodeFn>(p) });
 
     eprintln!("plugins: loaded '{name}' from {}", canon.display());
-    list.push(LoadedPlugin { name: name.to_owned(), path: canon, init, call, poll, free, shutdown });
+    list.push(LoadedPlugin { name: name.to_owned(), path: canon, init, call, poll, free, shutdown, node });
     Ok(())
 }
 
@@ -199,6 +232,10 @@ pub fn init_world(site_root: Option<&str>, read_roots: &[PathBuf], write_roots: 
         if let Some(shutdown) = plugin.shutdown {
             // Reset any previous session if the page reloaded.
             unsafe { shutdown() };
+        }
+        if let Some(node) = plugin.node {
+            // SAFETY: two functions of the host's, alive for the process.
+            unsafe { node(host_node_start, host_node_stop) };
         }
         if let Some(init) = plugin.init {
             // SAFETY: all byte slices remain valid for the duration of `lf_plugin_init`.
@@ -291,7 +328,7 @@ pub fn operate(op: &str, arg: &str) -> Option<String> {
 }
 
 pub fn pending() -> bool {
-    NEWS.load(Ordering::Acquire)
+    NEWS.load(Ordering::Acquire) || BUILTINS.get().is_some_and(|b| b.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, p)| p.pending()))
 }
 
 /// Polls loaded plugins for asynchronous batches: `[["<pluginName>", <eventsJson>], ...]`.

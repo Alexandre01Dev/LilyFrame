@@ -158,7 +158,10 @@ pub use pointer::{
 /// Version 48: the core's lot of fields (`lily/core-text-align-last` 254c70d): text-align-last, overflow-y, collapsed
 /// table tracks, `safe` alignment, content baselines, `flex-line-count`, `initial-letter`, in free bits and values of
 /// existing words; no size changes.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 48;
+/// Version 49: no member changes; the style's `contain` word's bit 8 (`LF_UI_CONTAIN_COMPRESSIBLE`, no CSS value) is a
+/// form control whose inline size does not come from its content (`flex::Style::compressible`): with a percentage
+/// `width`, its min-content width is nothing and its min-content contribution its border and padding.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 49;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [
@@ -1949,6 +1952,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.writing_mode = tag(raw.writing_mode, &WRITING_MODES)?;
             layout.text_direction = tag(raw.text_direction, &[Direction::Ltr, Direction::Rtl])?;
             layout.contain = contain_bits(raw.contain)?;
+            layout.compressible = raw.contain & CONTAIN_COMPRESSIBLE != 0;
             layout.contain_intrinsic_width = intrinsic_size(&raw.contain_intrinsic_width)?;
             layout.contain_intrinsic_height = intrinsic_size(&raw.contain_intrinsic_height)?;
             layout.line_clamp = raw.line_clamp;
@@ -3186,7 +3190,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             layout.clear,
             &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
         ),
-        contain: u32::from(layout.contain),
+        contain: u32::from(layout.contain) | if layout.compressible { CONTAIN_COMPRESSIBLE } else { 0 },
         line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
@@ -3255,8 +3259,13 @@ fn paint_flags(raw: u32) -> Option<(bool, bool)> {
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.
 fn contain_bits(raw: u32) -> Option<u8> {
+    let raw = raw & !CONTAIN_COMPRESSIBLE;
     (raw & !u32::from(crate::flex::contain::SIZE) == 0).then_some(raw as u8)
 }
+
+/// The style's `contain` word's `LF_UI_CONTAIN_COMPRESSIBLE` (document ABI 49): no CSS value, beside it as intrinsic
+/// sizing too (`flex::Style::compressible`).
+pub(crate) const CONTAIN_COMPRESSIBLE: u32 = 1 << 8;
 
 /// A `contain-intrinsic-size`: a finite nonnegative length in points, or auto for none.
 fn intrinsic_size(raw: &RawLength) -> Option<Length> {

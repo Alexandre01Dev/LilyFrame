@@ -1,5 +1,6 @@
 'use strict';
-// The `electron` module of a utility process (utility-child.cjs): what Electron gives one.
+// The `electron` module of a utility process (utility-child.cjs): what Electron gives one. register.cjs makes the
+// module an `import` gets from its keys.
 
 const electron = {};
 const modules = {

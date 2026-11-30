@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>A view</title>
+<style>
+  html, body { margin: 0; height: 100%; font-family: -apple-system, system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; padding: 20px; box-sizing: border-box; gap: 12px; }
+  body.left { background: #dbeafe; color: #1e3a8a; }
+  body.right { background: #fef3c7; color: #78350f; }
+  h1 { margin: 0; font-size: 22px; }
+  .count { font-size: 56px; font-weight: 700; line-height: 1; }
+  .line { font-size: 13px; opacity: 0.8; }
+</style>
+</head>
+<body>
+  <h1 id="title">A view</h1>
+  <div class="count" id="count">0</div>
+  <div class="line" id="where">no press yet</div>
+  <div class="line" id="ack">the main process has said nothing</div>
+  <div class="line" id="preload"></div>
+<script>
+  const name = new URLSearchParams(location.search).get('side') || '?';
+  document.body.className = name;
+  document.getElementById('title').textContent = name === 'left' ? 'Left view' : 'Right view';
+  // (The preload's API: window.side, read-only as contextBridge makes it.)
+  const api = window.side;
+  document.getElementById('preload').textContent = api ? `preload: ${api.name}` : 'no preload';
+  let count = 0;
+  document.addEventListener('mousedown', (e) => {
+    count += 1;
+    document.getElementById('count').textContent = String(count);
+    document.getElementById('where').textContent = `pressed at ${e.clientX}, ${e.clientY}`;
+    if (api) api.pressed({ name, count, x: e.clientX, y: e.clientY, preload: api.name });
+  });
+  if (api) {
+    api.onAck((n) => (document.getElementById('ack').textContent = `the main process answered press ${n}`));
+    api.ready({ name, preload: api.name, width: innerWidth, height: innerHeight });
+  }
+</script>
+</body>
+</html>

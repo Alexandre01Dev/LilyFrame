@@ -16,6 +16,8 @@ const modulePath = process.argv[2];
 process.argv.splice(1, 2, modulePath);
 // (UNBOUND_ELECTRON_HEAP_STATS: this utility's heap, space by space, named by what VS Code says it runs or by its module.)
 require('./heap-stats.cjs').start(process.env.VSCODE_ESM_ENTRYPOINT || path.basename(modulePath || 'utility'));
+// (Its forks of this Node, as the extension host's language servers, with unbound-electron's V8 flags: js-flags.cjs.)
+require('./js-flags.cjs').installForkFlags();
 
 const endpoint = {
   portTargets: new Map(),

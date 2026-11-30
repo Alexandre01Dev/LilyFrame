@@ -123,15 +123,40 @@ unbound_electron/
 1. `UNBOUND_ELECTRON_FROGLIGHT`, `FROG_ENGINE` and `FROG_JSBRIDGE`;
 2. the package's own: the folder that the manifest's `native` lines name for this platform. A line whose path leaves
    the package is skipped;
-3. in a LillyFrame checkout, the development builds (as before).
+3. in a LilyFrame checkout, the development builds (as before).
 
 FrogLight finds its engine and bridge through the environment its main process gives it, so a window never reads a
 manifest. FrogLight no longer prints its "manifest beside the content is not read" notice for an Electron window,
 since the manifest it would find is the app's own.
 
+### The bridge's age
+
+The JS bridge is built apart from unbound-electron, so it can be older. Before the app's first window,
+`lib/bridge-check.cjs` checks it at two levels:
+
+- **The features refuse.** Each fix the windows need of the bridge is found by a line of its DOM sources, which the
+  bridge carries as text. A bridge without one of them would open the window and fail deep in the app, so
+  unbound-electron exits 1 and says what the bridge lacks, which LilyFrame commits brought it, and the command that
+  builds it again. make-package refuses to carry such a bridge.
+- **The build stamp warns.** Every bridge carries the last commit that touched `native/lilyframe-jsbridge` when it was
+  built, with `-dirty` when that folder had changes not committed
+  ([the bridge's README](../native/lilyframe-jsbridge/README.md#build-stamp)). From a git checkout, unbound-electron
+  asks git which of the checkout's commits touched the folder since then
+  (`git log <stamp>..HEAD -- native/lilyframe-jsbridge`, one call per start, about 20 ms). When there are some, or the
+  stamp is dirty, it prints a warning with how many there are and their subjects (five at most), then runs the app.
+  make-package warns the same way.
+  - A note of one line, and no warning, when the age cannot be known: the bridge has no stamp (it was built before
+    bridges had one), its stamp is `unknown` (built without git), there is no git, or the commit is not in this
+    checkout. `UNBOUND_ELECTRON_QUIET=1` leaves the note out.
+  - A package is not a checkout, so it compares nothing.
+
+Most of the bridge's commits are not something the windows need, and refusing a bridge for each would stop every run
+on a branch that touched the bridge. So the stamp only warns, and refusing stays the features' job.
+`UNBOUND_ELECTRON_BRIDGE_CHECK=0` skips both checks.
+
 ### Making and publishing it
 
-In a LillyFrame checkout, once FrogLight, the engine and the JS bridge (V8's) are built:
+In a LilyFrame checkout, once FrogLight, the engine and the JS bridge (V8's) are built:
 
 ```bash
 node native/unbound-electron/tools/make-package.cjs     # → native/unbound-electron/target/unbound_electron
@@ -408,8 +433,12 @@ API: `node::InitializeOncePerProcess`, `CommonEnvironmentSetup` with Node's `Mul
 
 `lib/register.cjs` is loaded before the app. It installs a module resolution hook (`module.registerHooks`, for
 `require` and `import` alike). The hook answers `electron`, `electron/main`, `electron/common` and `electron/utility`
-with unbound-electron's module (`lib/electron/index.cjs`, `index.mjs`), loading each member when first used, as
-Electron's getters do.
+with unbound-electron's module (`lib/electron/index.cjs`), loading each member when first used, as Electron's getters
+do. An `import` of `electron` gets Electron's own URL, `electron:electron`, and an ES module made from the CommonJS
+one: `default`, and one named export per key of `require('electron')`, as Electron's ESM loader makes it
+(`['default', ...Object.keys(module.exports)]`). So a name `require` gives is never missing from an `import`, and a
+name Electron does not have fails to link as it would there. Electron 44's main-process names are all there
+(`ClipboardItem`, `ServiceWorkerMain` and `sharedTexture` among them, `test/electron-names.test.cjs`).
 
 It also answers Electron's `original-fs` with Node's `fs`. Electron's `fs` reads asar archives and `original-fs` does
 not; Node has no asar, so they are the same. An app's own hook can map `fs` to `node:original-fs`, as VS Code's
@@ -424,6 +453,43 @@ It adds the `process` members Electron adds:
 The launcher sets `process.argv` as Electron's, loads the main script (CommonJS or ES module), and emits `ready`
 once that module has run, its top-level awaits included. An ES module that awaits `app.whenReady()` at its top level
 gets it at once, since it would otherwise wait for itself.
+
+### macOS: an app bundle, and the system's libraries
+
+An Electron app on macOS counts on two things Electron's binary gives it and a bare Node does not.
+
+**An app bundle.** Electron's main process is always the executable of an app bundle (Electron.app's, or the
+packaged app's own), so `[NSBundle mainBundle]` is that bundle, and the system frameworks that need one work.
+`UNUserNotificationCenter` aborts a process that has none. Claude desktop's Swift addon asks for it as it loads, and
+took the main process down: "bundleProxyForCurrentProcess is nil: mainBundle.bundleURL file:///…/bin/". So the
+launcher (`bin/unbound-electron.js`, `lib/app-bundle.cjs`) makes a bundle for the app and starts the main process
+again from it, once and in place (`process.execve`, the same restart the V8 flags use).
+- The bundle is `$TMPDIR/unbound-electron/bundles/<identifier>.app`. Its `Contents/MacOS/<name>` is a symbolic link to
+  the Node, and its `Info.plist` names the app: `productName` or `name`, and `version`. Nothing is copied.
+- The system takes the main bundle from the path the process was started by, which is the link's. Node, its
+  libraries and `process.execPath` stay the link's target, so the app's forks of `process.execPath` run Node as before.
+- The identifier is `unbound-electron.<name>`, not the app's own. The app's own would share the real app's
+  preferences, notification settings and keychain items, which the system keys by identifier, whatever `HOME` is.
+  `UNBOUND_ELECTRON_BUNDLE_ID` sets another (a port that is the app).
+- It is an agent (`LSUIElement`): the main process has no Dock icon and no menu bar of its own; its windows' FrogLights
+  have them.
+- `UNBOUND_ELECTRON_APP_BUNDLE=0` runs the main process from its Node as it is. So does a Node already in a bundle (an
+  Electron's own, under `ELECTRON_RUN_AS_NODE`). If the bundle cannot be written, the launcher warns and runs the app
+  from its Node.
+- Utility processes (`utilityProcess.fork`) and the app's forks of its Node (`child_process.fork` with no `execPath`
+  of its own) start from the bundle's executable too (`lib/app-bundle.cjs`'s `startedFrom`), as Electron's start from
+  the app's: they have the same main bundle, and an addon that needs one works there as well. A utility process run as
+  a thread shares the main process's.
+
+**The system's libraries.** Electron's framework links about sixty system libraries and frameworks (AppKit,
+AuthenticationServices, Security, LocalAuthentication…). An addon built with `-undefined dynamic_lookup` can leave
+their symbols to the flat namespace and find them in Electron. In a bare Node, dyld refuses it: Bitwarden's
+`desktop-napi` failed with "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'".
+`lib/macos-libraries.cjs` wraps `process.dlopen`:
+- an addon is first loaded with every symbol bound at once (`RTLD_NOW`);
+- when that fails for a flat-namespace symbol, it loads every library Electron's framework links, once, then loads the
+  addon again as asked. The list (67) is the union of what Electron 39.2.6, 44.10.0 and 45.3.3 link;
+- any other error stands, so an addon is never started twice.
 
 ### The link between the main process and a window
 
@@ -453,12 +519,185 @@ runtime holds it: the runtime takes the page's `lilyframe` object before the pag
 - What happens to the window comes back as an `EVENT`: the user's close (`close` can be prevented), resize, move,
   focus, blur, `did-finish-load`, a menu click.
 
-A page is loaded from a `file:` URL, or from a URL of a custom scheme whose handler gives a file (see
+A page is loaded from a `file:` URL, or from a URL of a custom scheme whose handler gives a file or bytes (see
 [Custom schemes](#custom-schemes)).
 - The window serves a folder: `UNBOUND_ELECTRON_SITE`, else the app's folder when the page is in it, else the page's
   folder.
 - The title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`) make the window
   FrogLight's app window: see [the title bar](#the-title-bar).
+
+**Views** (`View`, `WebContentsView`, `ImageView`, a window's `contentView`). The tree is kept as Electron keeps it:
+- `addChildView` (a view already in a tree moves), `removeChildView` and `children`;
+- bounds (rounded, with `bounds-changed`) and visibility;
+- a window's `contentView` is a `WebContentsView` of the window's own webContents (`setContentView`,
+  `getContentView`).
+
+A `WebContentsView` has its WebContents from the start, as in Electron. Claude desktop keys a WeakMap on it and
+stopped there ("Invalid value used as weak map key") while it had none. `BrowserWindow.fromWebContents` gives the
+window the view is in.
+
+**A view's page is drawn in its window, at its view's bounds, and gets its input there**, as Electron draws it:
+- **One process a window, one page a view.** The window's FrogLight holds its views' pages beside its own
+  (`lilyframe-host`'s `view_pages.rs`). Each has its own document and layout, its own JS world (its iframes' worlds
+  with it), its own preload and its own images. Each also has its own link to the main process, made with the
+  window's endpoint and token and the view's webContents id (`electron::connect_page`). So its IPC, `sendSync`,
+  requests, load events and commands are its own, as Electron keeps one renderer per webContents.
+- **The window's commands.**
+  - `viewPage {id, site, page, width, height}` opens a view's page; `viewPageDrop` drops it.
+  - `viewLayout {views: [{id, x, y, width, height, clip, visible, background}]}` places the pages bottom to top, in
+    the order the view tree paints (a view's children over it, later siblings over earlier ones). Each entry gives
+    the view's bounds in the window, the part of it its parents leave (`clip`), whether it and its parents are
+    visible, and its background.
+  - unbound-electron sends `viewLayout` again, once a turn, whenever the tree changes (`addChildView`,
+    `removeChildView`, `setBounds`, `setVisible`, `setBackgroundColor`) and whenever the window is resized.
+  - The window's `contentView` fills the window. The other views keep the bounds the app gives them, as in Electron
+    (Claude sets them on the window's `resize`).
+  - A window that shows only views (no page of its own) is started on a blank page.
+- **Drawing.** Each frame, each page's scripts take their turn as that page's. Then the window's page is drawn, and
+  each visible view's page over it, at its bounds, within its clip, on its background. The background is white unless
+  `setBackgroundColor` gives another (Electron's `#AARRGGBB`).
+- **Input.**
+  - The pointer goes to the topmost visible view's page under it, or to the page a press began on until the buttons
+    are up. That page's scripts hear it in their own client area (`clientX` counts from the view's corner).
+  - A press focuses the page under it, as `webContents.focus()` does, and each page is told `focus` and `blur`.
+    Pressing the window's own page gives the keys back to it.
+  - Keys and characters go to the focused page. A key that page cancels types nothing.
+  - The wheel and a trackpad's scroll go to the page under the pointer. When the pointer leaves the window, the page
+    it was over is told.
+  - The cursor is the one of the page under the pointer, and the theme reaches every page.
+  - FrogLight's scripted steps (`--click`, `--key`, `--type-text`) are routed the same way.
+- **The loop** wakes for a page's timers, animations and pending messages, and sleeps otherwise.
+
+**A view whose page loads before it is in a window** (the decision taken):
+- Its page loads and runs in a hidden FrogLight of its own, a page host. Its preload, IPC and load events work, as
+  Electron loads a view's page whether it is shown or not.
+- Page hosts are not in `getAllWindows()`, are not announced by `browser-window-created`, and do not count for
+  `window-all-closed`.
+- When the view is put in a window, its page moves there: the page host ends and the window's FrogLight opens the page
+  again. This is a reload: its scripts start again and its state is lost.
+- A view taken out of its window leaves its page in that window's process, hidden and running. Put back in the same
+  window, it shows at once, without a reload. Put in another window, its page is opened again there.
+- A page whose view is not shown (hidden, out of the window, of no size) is laid out unseen until it has loaded. Its
+  scripts start after its first frame, and an app often shows a view only once its page has loaded.
+- Once loaded and out of sight, a page is not laid out and asks for no frame (Chromium stops painting a hidden page
+  too). Its timers and messages still run.
+
+**What is left** (the differences are also in [Not as in Electron](#not-as-in-electron)):
+- A view's page starts again when it moves to a window (from its page host or from another window). It also starts
+  again when the window's own page navigates, since the window gets a new FrogLight and its views' pages go with it.
+- All of a window's pages share its thread. A busy view page (a long parse, a synchronous request) holds up the window
+  and its other pages; Chromium gives each page its own renderer.
+- Not given to a view's page yet:
+  - zoom (`setZoomLevel` on a view's contents warns once);
+  - drag regions (`-webkit-app-region` in a view's page does not move the window);
+  - a trackpad's pinch (ignored over a view);
+  - a sideways wheel.
+- A plain `View`'s background colour is not drawn; only a `WebContentsView`'s is, under its page.
+- A trackpad scroll goes to the page under the pointer at each of its events. A gesture that crosses a view's edge is
+  therefore split between two pages; Chromium keeps a gesture on the page where it began.
+- The image decoder's worker threads ask the window's link, not the view page's, for files of the app's scheme. This
+  matters only for a view of another session whose handlers differ.
+- `did-frame-navigate` is not emitted. Claude desktop waits for a subframe's `did-frame-navigate` to show its view
+  again ([Other Electron apps](#other-electron-apps-claude-bitwarden-fluxer)). Emitting it for a subframe needs the
+  window to tell the main process which of its requests is for an iframe's document.
+
+`UNBOUND_ELECTRON_TRACE_VIEWS=1` prints a window's views each time their layout changes: each one's page, whether it is
+shown or hidden (by itself or by a parent), its box and its clip.
+
+**Pages from the web.** `loadURL('https://…')` (a window's `loadURL`, `webContents.loadURL`, a `WebContentsView`'s)
+loads the page as Electron does, and it runs in LilyFrame's engine, so the app's preload and its IPC run in it. The
+main process is the page's network, as Chromium's network service is a renderer's (`lib/electron/network.cjs`,
+`lib/electron/cookies.cjs`, `protocol.cjs`'s `respond` and `loadPage`):
+- **The page** is fetched through the window's session: its user agent, a browser's headers (`Accept`,
+  `Accept-Language`, `Referer` by `strict-origin-when-cross-origin`), its `webRequest` listeners (a redirect they ask for
+  included), a `protocol.handle('https')` (or `'http'`) of that session in place of the network, and its cookies.
+  Redirects are followed (at most 20, then `-310`; a 303, and a `POST`'s 301 or 302, become a `GET`; `Authorization`
+  dropped across origins), with `will-redirect` (preventable) and `did-redirect-navigation`. Then `did-navigate` (any
+  status: a 403 is a page too) and `did-finish-load`. A failure is `did-fail-load` with Chromium's code (`-105` name not
+  resolved, `-102` refused, `-101` reset, `-118` timed out, `-200` to `-202` certificates, `-3` aborted), and the
+  promise rejects as Electron's: `ERR_NAME_NOT_RESOLVED (-105) loading '…'`. `loadURL`'s `httpReferrer`,
+  `extraHeaders`, `postData` and `userAgent` are honoured.
+- **Its address is kept.** The body is spooled where the spool mirrors its address (`<scheme>/<host>/<path>`, a port
+  written `host!port`), and FrogLight started on it: `location` is the address it ended at, its origin that address's,
+  a secure context by the usual rule (https, loopback). Relative, root-relative (`/a.js`) and scheme-relative
+  (`//cdn/x.js`) names resolve against it.
+- **Its files and fetches** are asked of the main process by address, through the same session: classic scripts,
+  modules (their imports read against the module's own address), style sheets (another origin's sheet has its `url()`s
+  made absolute), images, fonts (another origin's not tested), iframes' documents, `fetch` and `XMLHttpRequest`. A page's fetch gives its credentials
+  and mode: another origin's answer is CORS's to let through (refused without `Access-Control-Allow-Origin`, a preflight
+  `OPTIONS` for a non-simple request, only the exposed headers kept, `no-cors` opaque), and `Response.url`,
+  `redirected` and `type` are the network's.
+- **Cookies are one store**: the session's (`session.cookies`: `get`, `set`, `remove`, `flushStore`, the `changed`
+  event; those with an expiry kept in `unbound-cookies.json` under `userData` for the default session and a `persist:`
+  partition, everything in memory for the others). The servers' `Set-Cookie` goes there, `document.cookie` reads and
+  writes it (HttpOnly ones neither read nor replaced), and the page's requests carry it.
+- **Its navigations are the main process's**: the page going to another address of the web (`location.href`, a link,
+  `location.reload()`) needs no gesture there, emits `will-navigate` (preventable) and loads the new page as
+  `loadURL` does, the window's FrogLight started again on it.
+
+The live test (`remote-page`) loads such a page from a server on 127.0.0.1, in a window and in a `WebContentsView`.
+
+What is not done, and what differs from Chromium:
+- **A page's requests are synchronous on its thread.** The page waits while the main process fetches (30 s at most for
+  a request, 28 s for the network), and a body comes whole: no streaming of a response into the page.
+- **Not through the session**: WebSocket (the bridge's own network, when the page is granted `net`, without the
+  session's cookies). There is no `EventSource`. A worker's requests take the page's route but are not tested. The main
+  process's own `net.fetch` and `net.request` are Node's fetch: they neither send nor keep the session's cookies
+  (`useSessionCookies`, `credentials` ignored) and pass no `webRequest` listener.
+- **Missing from the network**: an HTTP cache (each address is fetched once per page: the spool), the preflight cache,
+  `SameSite` (cookies are sent cross-site), the public suffix list (a `Domain` cookie is refused only for a bare
+  top-level name), authentication prompts (`login`), client certificates, proxies.
+- **Another origin's iframe** (a CAPTCHA's frame, a sign-in provider's) is fetched through the session but shown
+  without its scripts: the realms of one world are not isolated from one another, so the bridge runs no other origin's
+  scripts in them. A request made from inside an iframe names the top page as its initiator.
+- **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
+  charset>` is read). The spool keeps one file per path: two addresses differing by their query share it.
+- **A module script of another origin is not CORS-checked.**
+
+**The system's web view is something else.** FrogLight shows an iframe at a web address through the platform's web
+view in one case (`froglight/src/webview.rs`, the `lilyframe_webview` module, `native/lilyframe-webview`). That module
+exists for Windows only (WebView2; macOS's WKWebView side never ran), and a system web view runs no preload and no IPC,
+and does not share the session's cookies. Pages from the web above do not use it.
+
+### Window animations
+
+A FrogLight window comes, changes and goes as a macOS window does (`native/froglight/src/window_motion.rs`, AppKit
+reached through the Objective-C runtime on the `NSWindow` behind GLFW's; no engine change). AppKit animates all of it;
+FrogLight lets it, and gives it the right frame first.
+- **Opening.** Every window is made hidden and shown once its first frame is presented: AppKit's opening animation (the
+  window grows into place in about 0.2 s) shows the page, never an empty window. It is where it was asked to be before
+  it appears. Before, it opened at GLFW's default place (centred: 784,276 here) and jumped to its own at the end of the
+  animation: the engine moves a window outside AppKit's run loop, and the move reaches the window server only when the
+  loop turns. FrogLight now orders the window in right after the poll, Core Animation's transaction flushed first
+  (`[CATransaction flush]`), and wakes the loop for it (it slept up to half a second). `show` makes the window key (GLFW's
+  show and focus, as Electron's `activate` and `makeKeyAndOrderFront:`); `showInactive` is `orderFrontRegardless`, as
+  in Electron, with no `focus` event.
+- **`animate`.** `setBounds(bounds, true)`, `setSize(w, h, true)`, `setPosition(x, y, true)`, `setContentBounds` and
+  `setContentSize` with it glide: AppKit's `setFrame:display:animate:`, as Electron calls it (0.2 to 0.35 s). The page
+  is laid out and drawn at each step from the resize callback, as during a live resize: frames captured mid-glide show
+  it at the in-between size, never stretched. The size is kept within the window's limits first (Electron checks them,
+  `setFrame` does not). Nothing happens in full screen, as with Electron's `SetBounds`. A hidden or minimized window takes
+  its frame at once.
+- **Full screen** is AppKit's `toggleFullScreen:` (its own space and transition, the menu bar and the notch as any
+  app's), followed through AppKit's notifications, the green button's included. `enter-full-screen` comes at
+  did-enter and `leave-full-screen` at did-exit, as in Electron. Before, it was the engine's change of display mode (the
+  screen switched to 1920x1200 and took about 4 s to come back). A `setFullScreen` asked during a transition is done
+  once it ends, its end told first. No `maximize` or `unmaximize` comes meanwhile: the window fills the screen, and
+  Electron sends none.
+- **Closing.** The window is ordered out first, and destroyed once the window server no longer shows it (AppKit's fade
+  and shrink, about 0.25 s; 0.5 s at most); the start-up snapshot is taken meanwhile. Before, the process ended under
+  the animation and cut it. An app that quits at `window-all-closed` exits at once: FrogLight's closing lines are written
+  without panicking on a pipe nobody reads any more, which also ended the process under the animation.
+- **Hiding, minimizing, zooming** were AppKit's already (`orderOut:` fades the window, `miniaturize:` is the genie).
+
+On Windows and Linux the window managers animate showing, minimizing and maximizing themselves. An Electron window is
+shown at its first frame there too (`showInactive` with GLFW's focus-on-show off), `animate` sets the frame at once,
+and `setFullScreen` is still the engine's change of video mode. None of it is tested there.
+
+How it is checked: a window-server sampler (`CGWindowListCopyWindowInfo` every 2 ms: bounds, alpha, on screen; it needs
+no screen-recording permission) read beside FrogLight's `FROGLIGHT_TRACE_WINDOW=1` lines (each with the time since the
+epoch in milliseconds), and `FROGLIGHT_CAPTURE_EACH` frames (those drawn during a glide or a live resize are numbered
+from 1000000).
 
 ### The renderer: preload and IPC
 
@@ -514,6 +753,42 @@ once per address, and loads that file:
 
 A scheme counts as the app's when it is not a web scheme (`http`, `https`, `file`, `data`, `blob`, `about`, `lily`…)
 and is longer than one letter, since `C:` is a Windows drive.
+
+**Handlers that answer with a body.** A `protocol.handle` handler may answer with bytes, a string or a stream (a
+`Response` built from a body), and the buffer, string and stream protocols always do. Fluxer (Electron 44) serves its
+whole app that way: `fluxer-app://app/channels/@me` is an `index.html` written for each request (with a CSP nonce),
+its assets are streams, and an API proxy answers `POST`s. unbound-electron serves them as Electron does:
+- **The spool.** What a window loads as a file (its page, scripts, style sheets, fonts, images) is written to a
+  private folder that mirrors the scheme's addresses: `$TMPDIR/unbound-electron-schemes-XXXXXX/<scheme>/<host>/<path>`
+  (a page whose path ends in `/` is its `index.html`). The folder is removed when the main process exits.
+- **The page keeps its address.** The window's INIT names the folder and the address it stands for (`schemeSite`),
+  and `lilyframe-compiler`'s `site::set_scheme_site` maps one to the other. So the page's `location` is
+  `fluxer-app://app/channels/@me`, not a file path, and a relative address (`assets/a.js`) goes back to the handler.
+- **Scripts added at run time and modules** (`<script src="/assets/x.js">`, `import('/assets/m.js')`) are asked of the
+  handler by their address, read against the document's base URL.
+- **Whether a file exists** (an image's or a style sheet's `load` or `error`) is the handler's answer too: the host's
+  `resource.exists` asks the main process for the address.
+- **A page's `fetch` and XHR** of the app's scheme reach the handler whole: `REQUEST {t:'protocol-fetch', url, method,
+  headers, body}` → `{status, statusText, headers, body64}`. A `Response` keeps its status and headers, and a request
+  its method and body (`request.text()`, `uploadData`).
+- **`webRequest` on scheme requests.** `onBeforeRequest` (cancel, `redirectURL`), `onBeforeSendHeaders`,
+  `onHeadersReceived` (headers added or removed), `onCompleted` and `onErrorOccurred` run for them, with Chromium's
+  match patterns and Electron's details (`id`, `resourceType`, `webContents`, `frame`, `uploadData`).
+  `webFrameMain.fromId`, `webFrameMain.fromFrameToken` and `webContents.fromFrame` find a window's main frame: Fluxer
+  checks the frame before it adds the secret its handler requires.
+- `UNBOUND_ELECTRON_TRACE_SCHEMES=1` prints each scheme request and its outcome (`GET fluxer-app://app/assets/x.js
+  (script) → 200 18728 bytes`).
+
+**Privileged schemes.** `protocol.registerSchemesAsPrivileged` is honoured in the page as Chromium honours it. The
+window's INIT carries the schemes registered `standard` and `secure`; the host passes them to the page's first
+`__lily_load`.
+- An address of a **standard** scheme with a host has an origin of its own (`fluxer-app://app`, as `https://` has),
+  not an opaque one. `location.origin`, `URL.prototype.origin` and the history API's same-origin check follow it:
+  Fluxer's router replaces `/channels/@me` by `/login` with `history.replaceState`, which threw a `SecurityError`
+  while every custom scheme had an opaque origin. Another host of the same scheme is another origin.
+- A page of a **secure** scheme is a secure context (`isSecureContext`, `crypto.subtle`).
+- The other privileges (`supportFetchAPI`, `corsEnabled`, `stream`, `codeCache`, `bypassCSP`) are not read: a page's
+  fetch of its app's scheme reaches the handler whatever they say.
 
 ### Menus, dialogs, zoom, the title bar
 
@@ -572,6 +847,9 @@ The process stays alive until `app.quit()` or `app.exit()`, even with no window,
 - `app.quit()` emits `before-quit` (cancelable), closes each window (each `close` cancelable), emits `will-quit`
   (cancelable) and `quit`, then exits.
 - `window-all-closed` is emitted when the last window closes. With no listener, the app quits, as in Electron.
+- The first `SIGTERM`, `SIGINT` or `SIGHUP` quits the app as `app.quit()` does (`before-quit` can still cancel it), as
+  Electron's shutdown detector does on POSIX; the same signal again ends the process. So a stop from scalpel or from
+  the terminal runs the app's cleanup and removes the scheme spool, which a bare Node left behind.
 - `app.requestSingleInstanceLock()` answers `true`: there is no lock between processes yet, and `second-instance`,
   `open-file` and `open-url` are never emitted. VS Code does not need them: it keeps a single instance with its own
   socket in the user data folder.
@@ -594,13 +872,67 @@ structured clone (`serialization: 'advanced'`).
 - **On an Electron's own Node.** When unbound-electron itself runs as `ELECTRON_RUN_AS_NODE=1` on an Electron
   binary, a utility process keeps `ELECTRON_RUN_AS_NODE`, whatever `env` the app gives it. Without it, the fork would
   start that Electron's own app.
-- **As threads.** `UNBOUND_ELECTRON_UTILITY_THREADS` runs them as threads of the main process (`worker_threads`), with
-  the same `parentPort`, ports and exit codes. What a thread gives up:
-  - its own process id (`pid` is the main process's);
-  - its own working folder;
-  - process-wide flags. The young and old generations' sizes become the thread's `resourceLimits`, and the other flags
-    are left out, with a note on stderr;
-  - its isolation: a native crash in it ends the main process.
+- **As threads**, on demand: [below](#utility-processes-as-threads).
+
+### Utility processes as threads
+
+`UNBOUND_ELECTRON_UTILITY_THREADS` runs utility processes as threads of the main process (`worker_threads`): all of
+them (`1`), or by service name (`extensionHost,shared-process`; a name also stands for its numbered forms,
+`extensionHost-2`). Without the variable nothing changes. The name `UNBOUND_ELECTRON_UTILITY` was already taken: every
+utility process gets it in its environment, holding its service name.
+
+The thread runs the same `lib/utility-child.cjs`: `process.parentPort` over the worker's own port, the same `electron`
+module, the same ports. A thread spares the memory of a Node process of its own: on VS Code desktop, 29 MB idle, 58 MB
+in use and 72 MB with the agent host ([Series 2](#series-2-utility-processes-as-threads)).
+
+**What a utility process uses, and what a thread does with it.** Checked one by one (`test/utility.test.cjs`, the
+probes below, VS Code's sources):
+
+| A utility process's | As a thread |
+| --- | --- |
+| `pid` | `undefined`, as Electron's before the spawn and after the exit. Never the main process's: VS Code's extension host starter kills a pid still alive one second after its extension host exits, so "Restart Extension Host" ended the main process (reproduced in VS Code, fixed in 60edd171). The extension host's debugger on demand (`enableInspectPort`, which signals that pid) is refused: VS Code checks for a number |
+| `kill()` | `worker.terminate()`: the thread ends at its next JS instruction. One stuck in a native call ends when the call returns |
+| Exit code | Its own `process.exit(code)`, as a process. Killed: 1, as a process killed by a signal here |
+| `process.exit` | Ends the thread only. `process.abort()` ends the whole process |
+| `cwd` | The main process's. A utility process asked for in another folder runs as a process, with a note on stderr: `process.chdir` throws in a thread. VS Code passes none |
+| `env` | Its own `process.env`, also passed to what it spawns. Native code reading the C environment (`getenv`) sees the main process's: `os.homedir()` follows the main process's `HOME`, `os.tmpdir()` the thread's |
+| `execArgv` | The young and old generations' sizes become the thread's `resourceLimits`; the Node options a thread accepts are kept; the rest is left out, with a note on stderr. A debugger at the start (`--inspect`, `--inspect-brk`, `--inspect-wait`) makes it a process. The extension host's `--experimental-network-inspection --inspect-port=0` are left out |
+| stdout, stderr | Pipes, as a process's (`stdio: 'pipe'`); `'inherit'` writes to the main process's. A raw `fs.writeSync(1, …)` goes to the main process's stdout, not to the pipe. No stdin, as in Electron |
+| `process.parentPort`, MessagePorts | The same API. Ports cross by id through the main process, as for a process: a port between two threads, or between a thread and a window's page, takes the same relay |
+| Native modules | Every one of VS Code's that loads at all also loads in a thread (table below) |
+| `process.pid` inside it | The main process's, shared by every thread. The agent host names a few temporary files after it (its SDK cache, its configuration writes): two threads writing the same one at once would collide. None was seen |
+| `process.title`, `process.umask(mask)` | The title is the process's, shared by all; `umask(mask)` throws in a thread. VS Code sets neither in a utility process |
+| `inspector.open` | Works in a thread (Node 26): the agent host's own inspector |
+| A JS heap out of memory | With `resourceLimits` (from `--max-old-space-size`), only the thread ends (`ERR_WORKER_OUT_OF_MEMORY`, exit 1) |
+| A native crash | **Ends the main process, every thread and every window's link.** That is what the isolation of a process was for: a crash in node-pty or sqlite3, or a fatal V8 error without `resourceLimits` |
+
+**Native modules in a worker thread.** Each was loaded on the main thread first (as VS Code's main process does),
+then in a thread, then used there; on Homebrew's Node 26.5 and on the Electron 44.10's Node:
+
+| Module | In a thread |
+| --- | --- |
+| `@vscode/spdlog`, `@vscode/sqlite3`, `node-pty`, `@parcel/watcher` | Load and work, in two threads at once |
+| `@vscode/policy-watcher`, `@vscode/native-watchdog`, `@vscode/fs-copyfile`, `@vscode/os-proxy-resolver`, `native-keymap`, `native-is-elevated`, `bufferutil`, `utf-8-validate` | Load |
+| `kerberos` | Fails everywhere, on the main thread too (`libgssapi_krb5.so.2`) |
+
+Three busy threads terminated did not bring the main thread down. A terminal's shell ends when its pty host's thread
+is terminated or calls `process.exit`, as when its process ends. No service has to stay a process because of a native
+module.
+
+**What stays a process.** One asked for in another working folder, or with a debugger at the start: the thread cannot
+honour either. Its note on stderr says why. Any other service can be left out by naming only the ones wanted as
+threads.
+
+**VS Code desktop as threads** (`UNBOUND_ELECTRON_UTILITY_THREADS=1`, the bundled build, AI features on, 2026-11-30).
+Through `tools/vscode-desktop.sh`, with FrogLight's scripted steps:
+- the extension host activates the extensions (TypeScript, JSON, Git, GitHub, npm…: 24 activations);
+- a terminal runs a shell (`echo … | tee` wrote its file);
+- the agent host starts ("Agent Host process started successfully", its Copilot client too);
+- "Developer: Restart Extension Host", then "Developer: Reload Window": the main process stays alive, the terminal is
+  revived after the reload, TypeScript answers again.
+
+The same steps as processes give the same logs. Both log "[UtilityProcessWorker]: terminated unexpectedly with code 1"
+at the reload: the window's file watcher killed, as in open item 14, not a thread's doing.
 
 ## API coverage
 
@@ -609,25 +941,27 @@ structured clone (`serialization: 'advanced'`).
 
 | Module | State |
 | --- | --- |
-| `app` | Real: lifecycle, quit sequence, paths (`getPath`, `setPath`), name, version, locale, command-line switches, `whenReady`, `focus`, `relaunch` (a new main process). Accepted: the single-instance lock (always granted), badge, Dock menu, jump lists, login items |
-| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)). Not yet: navigation, child windows (see below) |
-| `webContents` | Real: `send`, `postMessage`, `ipc`, `loadURL`, `loadFile`, `executeJavaScript`, `insertCSS`, zoom, `getURL`, `getTitle`, `isLoading`, the load events. Accepted: devtools, printing, `capturePage` (an empty image) |
+| `app` | Real: lifecycle, quit sequence, paths (`getPath`, `setPath`), name, version, locale, command-line switches, `whenReady`, `focus`, `relaunch` (a new main process), `userAgentFallback`, `configureWebAuthn` (macOS: its options checked and kept, as Electron's; no platform authenticator behind them). Accepted: the single-instance lock (always granted), badge, Dock menu, jump lists, login items |
+| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)), `contentView` and `setContentView`, the bounds setters' `animate` (macOS glides, [Window animations](#window-animations)). Not yet: navigation, child windows (see below) |
+| `View`, `WebContentsView`, `ImageView` | Partial: the tree, bounds and visibility as Electron keeps them; a `WebContentsView`'s page drawn in its window at its view's bounds, with its input; no zoom, drag regions or pinch in a view's page, and no `did-frame-navigate` ([Windows](#windows)) |
+| `webContents` | Real: `send`, `postMessage`, `ipc`, `loadURL`, `loadFile`, `executeJavaScript`, `insertCSS`, zoom, `getURL`, `getTitle`, `isLoading`, the load events, `userAgent` (its session's until it is set). Accepted: devtools, printing, `capturePage` (an empty image) |
 | `ipcMain` / `ipcRenderer` | Real: `send`, `on`, `once`, `invoke`, `handle`, `sendSync`, `postMessage` with ports, `sendTo` |
 | `contextBridge` | Partial: `exposeInMainWorld` defines the API on the page's window (no isolated world; see below) |
 | `MessageChannelMain`, `MessagePortMain` | Real, across the main process, windows and utility processes |
-| `utilityProcess` | Real |
+| `utilityProcess` | Real. A utility process's `electron` has `MessageChannelMain`, `MessagePortMain`, `net` and `systemPreferences`; not Electron 44's `LanguageModelUtility` and `localAIHandler` (an `import` of them fails to link) |
 | `protocol` | Real for handlers that answer with a file (`registerFileProtocol`, `protocol.handle` with `net.fetch('file:…')`), and for `registerSchemesAsPrivileged`. Not yet: handlers answering with bytes, a string or a stream |
-| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent (`app.userAgentFallback` until it is set; by default `Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/… Electron/… Safari/537.36`, or the user's own, `UNBOUND_ELECTRON_USER_AGENT`). Accepted: cookies, cache, proxy (empty answers) |
+| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent (`app.userAgentFallback` until it is set; by default `Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/… Electron/… Safari/537.36`, or the user's own, `UNBOUND_ELECTRON_USER_AGENT`). Real: `cookies` (one store with a page from the web's `document.cookie` and its requests, kept on disk for a persistent session). Accepted: cache, proxy (empty answers) |
 | `Menu`, `MenuItem` | Real for the application menu and its roles. `Menu.popup` shows nothing (only its events) |
 | `dialog` | Real: `showOpenDialog`, `showSaveDialog` (and the sync forms), `showMessageBox`, `showErrorBox`. Partial: no `filters`, at most three message-box buttons |
 | `screen` | Real on macOS (`system_profiler`): displays, scale factor, work area. `UNBOUND_ELECTRON_SCREEN` overrides it |
 | `shell` | Real: `openExternal`, `openPath`, `showItemInFolder`, `trashItem` (the system's commands) |
 | `nativeTheme`, `systemPreferences` | Real: dark mode read from the system (`UNBOUND_ELECTRON_DARK` overrides it), accent colour, user defaults on macOS |
-| `clipboard` | Real for text (`pbcopy`/`pbpaste`, PowerShell, `wl-copy`/`xclip`). Other formats are kept in the process |
+| `clipboard` | Real for text (`pbcopy`/`pbpaste`, PowerShell, `wl-copy`/`xclip`). Other formats are kept in the process. Electron 44's `clipboard.read()` / `clipboard.write(items)` with `ClipboardItem` (promises, payloads by MIME type), beside the older `read(format)` / `write(data)` |
 | `nativeImage` | Images from files and buffers (a PNG's size read), `toPNG` / `toJPEG` of the bytes given, data URLs, empty images; no resizing or conversion |
-| `net` | `net.fetch` (`file:` and the network through Node's fetch); `isOnline` is always `true` |
+| `net` | `net.fetch` (`file:` and the network through Node's fetch); `net.request`, whose response is an `IncomingMessage`, a Readable as Electron's (`setEncoding`, `pipe`, `for await`, `set-cookie` as an array, `abort` and `aborted`); `isOnline` is always `true` |
 | `safeStorage` | Accepted: `isEncryptionAvailable()` is `false` (VS Code then stores secrets in plain text, as on a Linux desktop without a keyring) |
 | `powerMonitor`, `powerSaveBlocker`, `crashReporter`, `contentTracing`, `Notification`, `globalShortcut`, `Tray`, `TouchBar`, `autoUpdater`, `inAppPurchase`, `pushNotifications`, `desktopCapturer`, `ShareMenu` | Accepted |
+| `ServiceWorkerMain`, `sharedTexture` | The names only: `ServiceWorkerMain` cannot be constructed, as in Electron, and no session ever gives one (no service workers run); `sharedTexture`'s calls fail (FrogLight shares no GPU textures) |
 
 ## Not as in Electron
 
@@ -636,15 +970,31 @@ structured clone (`serialization: 'advanced'`).
   is. A page that does not trust its own scripts gets no protection from it. `nodeIntegration` in a page is not
   supported.
 - **A navigation restarts the window's FrogLight.** A second `loadURL` or a `reload` starts a new process for the
-  same window. In-page navigation and `window.open` are not routed to the main process yet: no
-  `will-navigate`, and `setWindowOpenHandler` decides nothing because nothing asks it.
+  same window. In-page navigation is routed to the main process (`will-navigate`) only for a page from the web going to
+  another address of the web; `window.open` is not, and `setWindowOpenHandler` decides nothing because nothing asks it.
 - **Each window is its own process**, so on macOS each has its own Dock icon and its own menu bar copy.
+- **Window animations** ([Window animations](#window-animations)): a glide sends one `resize` and one `move`, at its
+  end (Electron's come at each step); of several `setFullScreen` calls during a transition the last one wins (Electron
+  queues each); a `show: true` window appears at its first frame, not at once with its background colour.
 - **The IPC codec** copies shared references, throws on a cycle, and leaves out functions and symbols inside objects
   (the structured clone throws on them).
-- **Custom-scheme handlers** must answer with a file.
+- **Custom-scheme handlers** must answer with a file ([Custom schemes](#custom-schemes): what a body would take).
+- **A page from the web** (`loadURL('https://…')`) is loaded through the main process's network: no HTTP cache, no
+  `SameSite`, its requests synchronous, another origin's iframe without its scripts ([Windows](#windows)).
+- **macOS: only the main process runs from an app bundle**, not the utility processes
+  ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)).
 - **Dialogs** ignore `filters` and `securityScopedBookmarks`; a message box shows at most three buttons.
-- **No Chromium surface**: no devtools, no printing, no `webview` tag, no `BrowserView` / `WebContentsView`
-  contents, no `desktopCapturer`, no WebRTC beyond what LilyFrame has.
+- **A `WebContentsView`'s page** ([Windows](#windows)):
+  - it starts again when its view moves into a window (from its hidden page host or from another window), and when
+    the window's own page navigates;
+  - it shares its window's thread with the window's page and the other views' pages, so a busy page (a long parse, a
+    synchronous request) holds up the whole window;
+  - it is not zoomed, has no drag regions, and gets no pinch and no sideways wheel;
+  - a trackpad gesture crossing a view's edge is split between the two pages;
+  - a plain `View`'s background colour is not drawn;
+  - `did-frame-navigate` is not emitted.
+- **No Chromium surface**: no devtools, no printing, no `webview` tag, no `BrowserView`, no service workers, no shared
+  textures, no `desktopCapturer`, no WebRTC beyond what LilyFrame has.
 
 ## Environment
 
@@ -652,15 +1002,21 @@ structured clone (`serialization: 'advanced'`).
 | --- | --- |
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
-| `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`). Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
-| `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). Off by default ([Memory](#memory)) |
-| `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LillyFrame checkout's |
+| `UNBOUND_ELECTRON_TRACE_VIEWS=1` | Each window's views, each time their layout changes, on stderr: each view's page, whether it is shown or hidden (by itself or by a parent), its box and its clip in the window ([Windows](#windows)) |
+| `UNBOUND_ELECTRON_TRACE_SCHEMES=1` | Each request of the app's scheme, and of the web for a page from the web, and its outcome, on stderr: method, address, kind, status, size, each redirect's hop ([Custom schemes](#custom-schemes)) |
+| `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
+| `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). One asked for in another working folder or with a debugger at the start stays a process. Off by default ([Utility processes as threads](#utility-processes-as-threads)) |
+| `UNBOUND_ELECTRON_APP_BUNDLE=0` | macOS: the main process runs from its Node as it is, not from an app bundle made for the app ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)) |
+| `UNBOUND_ELECTRON_BUNDLE_ID` | macOS: that bundle's identifier. Default: `unbound-electron.<the app's name>`, so the real app's preferences, notification settings and keychain items are not shared |
+| `UNBOUND_ELECTRON_CLIPBOARD=process` | The clipboard's text kept in the process, the system's clipboard left alone (tests) |
+| `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LilyFrame checkout's |
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
 | `UNBOUND_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
-| `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output |
-| `UNBOUND_ELECTRON_HEAP_STATS` | A folder: each isolate (the main process's, each utility process's or thread's) writes its V8 heap there, space by space, every two seconds (`lib/heap-stats.cjs`), for `tools/scalpel.cjs`, which sets it ([Memory](#memory)). Not set: nothing runs |
-| `FROGLIGHT_STATS` | FrogLight: a folder where each window writes `<pid>-window.json` every two seconds (its frames, their stages, its GPU textures, the JS bridge's heaps). `tools/scalpel.cjs` sets it to `UNBOUND_ELECTRON_HEAP_STATS`'s folder for its cases and its unbound run, and reads it for its Frames screen. unbound-electron passes its environment to its windows, so setting it for the app is enough; FrogLight builds without `window_stats.rs` write nothing |
+| `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output, and no note on the JS bridge's age (its warnings stay) |
+| `UNBOUND_ELECTRON_BRIDGE_CHECK=0` | The JS bridge is not checked before the app starts: neither its features (a bridge without one is refused) nor its build stamp (a bridge that lacks commits of this checkout is a warning) ([The bridge's age](#the-bridges-age)) |
+| `UNBOUND_ELECTRON_HEAP_STATS` | A folder: each isolate (the main process's, each utility process's or thread's) writes its V8 heap there, space by space, every two seconds (`lib/heap-stats.cjs`), and each window its frames, drops, GPU and JS heaps, its workers' included (`<pid>-window.json`: FrogLight's `FROGLIGHT_STATS`, [froglight.md](froglight.md)), for `tools/scalpel.cjs`, which sets it ([Memory](#memory)). Not set: nothing runs |
+| `FROGLIGHT_STATS` | FrogLight: a folder where each window writes `<pid>-window.json` every two seconds (its frames, their stages, its GPU textures, the JS bridge's heaps). Default for unbound-electron's windows: `UNBOUND_ELECTRON_HEAP_STATS`'s folder, when that is set (`lib/froglight.cjs`). `tools/scalpel.cjs` sets both to one folder for its cases and its unbound run, and reads it for its Frames screen. unbound-electron passes its environment to its windows, so setting it for the app is enough; FrogLight builds without `window_stats.rs` write nothing |
 | `UNBOUND_ELECTRON_SITE` | The folder the windows serve |
 | `UNBOUND_ELECTRON_MAIN` | The main script of an app folder, instead of its `package.json`'s |
 | `UNBOUND_ELECTRON_PACKAGED=1` | Runs the app as a packaged app: the app out of `process.argv`, `app.isPackaged` true, no `process.defaultApp` (`vscode-desktop.sh run --min` sets it) |
@@ -678,25 +1034,79 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 221 tests (`node --test test/*.test.cjs`; on 2026-11-30, 218 passed, 1 was
-skipped, the `frog` loop, and 2 failed: `page-fetch`'s fetch, the main checkout's FrogLight and JS bridge then built
-without the page's `net` capability granted, nothing of this folder's, and `scalpel-hardware`'s live CPU reading, which
-measures this process busy for 400 ms and read 7 % while every file ran at once, passing alone; the live
-`scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk has less):
+`cd native/unbound-electron && npm test` runs 301 tests (`node --test test/*.test.cjs`; on 2026-11-30, 299 passed and 2
+were skipped, the `frog` loop and the bridge's stamp, no JS bridge built in this checkout since bridges have one; the
+live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk has less):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
 - `ports`: channels in one process, a port given to another, relayed between two, closed when its process goes;
 - `menu`: templates, roles, the quit role, checkbox and radio clicks;
 - `register`: resolution of `electron` for `require` and `import`, `node:original-fs` behind an app's own hook;
+- `electron-names`: every name of Electron 44's main-process module links from an `import`, whose keys are the
+  CommonJS module's; a name Electron lacks still fails to link; `ClipboardItem` and both forms of the clipboard's
+  `read` and `write`; `ServiceWorkerMain` and `sharedTexture` refusing as they should (Fluxer);
+- `web-contents-view`: a `WebContentsView` with a WebContents of its own, its page host none of the app's windows
+  (`getAllWindows`, `browser-window-created`, `window-all-closed`), `contentView`, views moving between parents
+  (Claude). With a FrogLight stand-in (`test/fixtures/fake-froglight.cjs`, which speaks the window's end of the link
+  and logs what it is told):
+  - two views' pages opened in their window's FrogLight (`viewPage`), each connecting on a link of its own with its
+    own preload and IPC, and laid out (`viewLayout`);
+  - the layout as the tree paints: nested bounds, clips, hidden parents, removed views; a view loaded before it is in
+    a window moving there;
+  - a resized window laying its views out again, its root view filling it;
+  - two windows loading in the same turn both connecting;
+- `two-views`: live, two `WebContentsView`s side by side in a real FrogLight window (`test/fixtures/two-views`). Each
+  page loads with its own preload and IPC at its view's size. The right view is moved and made smaller once both have
+  loaded. A scripted press on each is heard by that page alone, at its own client point, and answered over its own
+  IPC. The window's picture is read back: each page's colour where its view is, the window's page around them and
+  where the right view no longer is;
+- `window-animate`: the bounds setters carry `animate` only when it is asked for (`setBounds`, `setSize`,
+  `setPosition`, `setContentBounds`, `setContentSize`);
+- `configure-webauthn`: `app.configureWebAuthn` on macOS only, its options kept and a wrong one refused (Claude);
+- `app-bundle`: the bundle's link and `Info.plist`, its identifier, when there is none; and, on macOS, the main process
+  started again from it, its arguments and `process.execPath` unchanged (Claude); what a process started from it forks
+  (a utility process, a fork of its Node) starts from it too, and nothing else does, units and a live app;
+- `macos-libraries`: an addon failing for a flat-namespace symbol loaded again once the libraries are, any other error
+  left as it is and no addon started twice; on macOS, every library of the list the system's, and a real addon built
+  with `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden);
 - `user-agent`: `webContents.userAgent`, the session's and `app.userAgentFallback`, each following the one above it
   (Bitwarden);
 - `user-agent-override`: the user's own user agent (`UNBOUND_ELECTRON_USER_AGENT`, or `--user-agent=`) in place of the
   default, the fallback, a session's and a webContents' following it and an app's addition kept; none by default;
+- `net-request`: `net.request`'s response a Readable, against a local server: `setEncoding`, Electron's headers,
+  `pipe`, `for await`, a `POST`'s body, an abort under way (Bitwarden);
 - `utility`: a utility process, its parent port, a port given to it, its exit; the same as a thread
-  (`UNBOUND_ELECTRON_UTILITY_THREADS`: which service names, its execArgv as resourceLimits, its pid, its exit code);
+  (`UNBOUND_ELECTRON_UTILITY_THREADS`): which service names, its execArgv as resourceLimits, its exit code, and
+  (`test/fixtures/thread-probe.mjs`):
+  - no pid of its own, never the main process's (`process.kill` refuses it), while `process.pid` inside is the main's;
+  - a process after all when its working folder is elsewhere, or a debugger starts with it (`processOnly`);
+  - its own env, its stdout and stderr as pipes, its exit code;
+  - two threads joined by a `MessageChannelMain`, each given one end;
+  - a thread whose heap runs out ends alone (exit 1), the main process and another thread still answering;
 - `js-flags`: Electron's `--js-flags` split into V8's flags, unbound-electron's own before the app's, a utility process
-  started with them (its young generation's size checked), the main process started again in place with them;
+  started with them (its young generation's size checked), the main process started again in place with them, the
+  app's forks of this Node given the ones they lack (every call shape of `fork`, an ES module's import included);
+- `quit-on-signal`: SIGTERM quits the app as `app.quit()` does (its quit events, then its exit); a quit the app
+  prevents goes on living, and the same signal again ends it at once (`test/fixtures/quit-on-signal`);
+- `scheme-bodies`: `protocol.handle`'s `Response` (status, headers, bytes, a stream's, a request's method and body),
+  the buffer, string and stream protocols, a window's page spooled and fetched whole; and, live, a page of
+  `app-z://` answered with bytes (`test/fixtures/scheme-bodies`): its scripts streamed and added, a module it
+  imports, a sheet that loads and one that fails, its `POST` the handler's, its location, its origin
+  `app-z://site`, a secure context, the history API within its origin and refused outside it (Fluxer);
+- `web-request`: Chromium's match patterns, a scheme request through the session's `webRequest` (headers added and
+  filtered, cancelled, redirected, answered), a window's request naming its main frame, found again by
+  `webFrameMain.fromId`, `fromFrameToken` and `webContents.fromFrame` (Fluxer);
+- `remote-page`: a page from the web (Claude): the cookie store's rules (RFC 6265's domains, paths, `Secure`,
+  `HttpOnly`, expiry) and `session.cookies` (its `changed` event, a persistent session's file); a request through the
+  session against a local server (a browser's headers, the cookies sent and stored, `webRequest` seeing it), redirects
+  (303 to `GET`, `Authorization` dropped, 20 at most), Chromium's error codes, `protocol.handle('http')` in place of
+  the network, CORS (refused, preflighted, headers filtered, `no-cors` opaque), a failed `loadURL`'s events and
+  rejection, the spooled page and its window's cookie and navigation requests; and, live, an app whose window, then
+  whose `WebContentsView`, loads a page from 127.0.0.1 behind a redirect that sets cookies
+  (`test/fixtures/remote-page`): its classic script, module and the module it imports, style sheet, image, fetch, its
+  `location` and origin, `document.cookie` and the session's cookies, the preload and IPC in it, the load events, and
+  its own navigation to the next page (`will-navigate`, the preload there again);
 - `hello`: the example app end to end in a real FrogLight window (`UNBOUND_ELECTRON_TEST_DIALOG`). It checks 12 things
   in the page, a menu click and a clean exit.
 - `package`:
@@ -724,7 +1134,8 @@ measures this process busy for 400 ms and read 7 % while every file ran at once,
   - `make-package --build-node`.
 - `unprompted-port`: a utility process posting to a window's page on a timer of its own (VS Code's pty host and a
   shell's output), with nothing on the page's side to wake it: each message reaches the preload's port and the page's
-  promptly, as objects and as bytes (`test/fixtures/unprompted-port`).
+  promptly, as objects and as bytes (`test/fixtures/unprompted-port`). Then the utility exits when asked, with its code.
+  All of it as a process and as a thread (its pid's type checked: a thread has none).
 - `page-fetch`: a window's page fetching from its main process's HTTP server, as VS Code's workbench fetches its
   gallery: an Electron renderer's network, the local network included; FrogLight's `--net off` still takes it away
   (`test/fixtures/page-fetch`).
@@ -742,7 +1153,8 @@ measures this process busy for 400 ms and read 7 % while every file ran at once,
   trees listed, named and listed again on their own, scalpel's own among them and cut out of the one around it, a tree opened down to its V8 spaces, the mark and its differences,
   two trees compared, then split into two trees side by side (each side its own lines, Tab, a click, the pivot and the
   measure shared, both sampled), a tree asked for in a pane of its own and adopted there, auto,
-  the JSON saved, back and quit, the terminal given back; the hardware's parsers (`proc_pid_rusage` read through
+  the JSON saved, back and quit, the terminal given back; an unbound run's home under `/tmp`, short enough for a
+  socket an app makes in its caches (Bitwarden); the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
   FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app,
   its settings chosen by key, click and typing, passed to its windows' FrogLight and its main process (the app saying
@@ -770,13 +1182,34 @@ measures this process busy for 400 ms and read 7 % while every file ran at once,
 
 On the Rust side:
 - `lilyframe-host`'s `electron` tests: frames, endpoints, the app's schemes, and a window and its main process over
-  a socket pair (IPC, `sendSync`, scheme requests asked once);
-- `lilyframe-compiler`'s `site` tests: resolution through an installed scheme authority;
-- `lilyframe-jsbridge`'s tests:
+  a socket pair (IPC, `sendSync`, scheme requests asked once, a `protocol-fetch` round trip);
+  `a_scheme_page_keeps_the_address_it_was_loaded_by`, `a_page_is_told_the_privileged_schemes`;
+  `each_view_page_has_a_link_of_its_own` (two pages, two INITs, IPC and commands each on its own socket);
+- `lilyframe-host`'s view pages:
+  - `view_pages`'s own tests: colours read as Electron writes them, a layout's views bottom to top with their clips,
+    a page speaking on its own link, the pointer hitting the topmost visible view within its clip;
+  - `tests/view_pages.rs`: two real pages drawn at their bounds and nowhere else, each hearing its own input (focus,
+    keys, capture across views, a view moved over another), a page clipped by the views around it, a page not shown
+    yet loading unseen, a hidden page's animation asking for no frame;
+  - `tests/client_area.rs`: a page drawn away from the window's corner hears the pointer in its own client area;
+  - `tests/overlay_bars.rs`: macOS's overlay scroll bar held at rest wakes its view when it fades instead of
+    animating, and a page with nothing to scroll draws no bar;
+- `lilyframe-compiler`'s `site` tests: resolution through an installed scheme authority,
+  `a_folder_that_stands_for_a_scheme_asks_its_authority`;
+- `lilyframe-jsbridge`'s tests (V8: `cargo test --release --lib --features v8 --target-dir target/v8`):
   - `window_post_message_hands_over_the_ports_it_transfers`;
-  - `an_import_map_a_script_inserts_maps_the_imports_after_it`.
-- FrogLight's: `an_electron_page_has_the_network_of_a_renderer`, the scripted steps (`a_last_wait_ends_the_steps_when_it_is_over`,
-  `a_chord_names_its_modifiers_and_one_key`), and `tests/shots.rs` (a `--shot` mid-run, read back by pixel).
+  - `an_import_map_a_script_inserts_maps_the_imports_after_it`;
+  - `rel_lists_say_the_keywords_they_support_and_other_token_lists_throw` (Claude);
+  - `a_style_sheet_link_fires_load_or_error`, `an_http_page_asks_for_its_own_origin_images_by_their_path`,
+    `a_standard_scheme_has_an_origin_of_its_own` (Fluxer);
+  - `a_long_text_is_parsed_in_linear_time` (a Cloudflare challenge frame's 665 KB inline script held Claude's window
+    for about 35 s).
+- FrogLight's: `an_electron_page_has_the_network_of_a_renderer`, `the_views_commands_are_the_view_pages`, the scripted steps (`a_last_wait_ends_the_steps_when_it_is_over`,
+  `a_chord_names_its_modifiers_and_one_key`), and `tests/shots.rs` (a `--shot` mid-run, read back by pixel); the window
+  animations (`window_motion`: a frame asked completed and kept within the limits, frames asked one after the other
+  merged, top-left bounds flipped into Cocoa's, full screen followed through its transition, a request during one
+  waiting for its end, the green button's, a transition never ended, full screen being no maximize, a closing window
+  waiting for its animation and no longer, a line said to nobody; `electron`: `a_bounds_command_says_its_sides_and_whether_it_animates`).
 
 ## M2: VS Code desktop
 
@@ -893,7 +1326,9 @@ These are precise; each says whose it is.
     the copies can go once the web bundle is rebuilt from it.
 14. **A utility process exits with 1 when the window is killed** (runtime, to check on a normal quit). VS Code's main
     process logs "[UtilityProcessWorker]: terminated unexpectedly with code 1" when the harness kills the window's
-    FrogLight. Electron's main process ends its utility processes first on a normal close.
+    FrogLight. Electron's main process ends its utility processes first on a normal close. The same line comes at
+    "Developer: Reload Window", when VS Code kills the window's file watcher itself: as a process and as a thread alike,
+    since a killed utility reports 1 in both modes (Electron reports the code `waitpid` gives).
 15. **A FrogLight restyle bug, found while building M1** (FrogLight, not this layer). Removing a class whose rule set
     `font-family` (for example `p.x { font-family: inherit }` over `p { font-family: monospace }`) renders the
     initial serif instead of the restored family. A reproduction is in the session notes
@@ -903,7 +1338,7 @@ These are precise; each says whose it is.
 ### Parity with the web edition
 
 `node tools/vscode-parity.cjs [--only web|desktop] [--out <folder>] [--keep]` runs one scenario on VsCompiled's web
-edition (LillyFrame: `lilyframe/workbench.html` in FrogLight, with `launch.sh`'s arguments) and on its desktop edition
+edition (LilyFrame: `lilyframe/workbench.html` in FrogLight, with `launch.sh`'s arguments) and on its desktop edition
 (the bundled build on unbound-electron), and prints one table. The keys are FrogLight's scripted steps (`--chord`,
 `--type-text`, `--key`), as a person would type them; nothing is injected into either edition. Each check reads a
 shot (`--shot`) or a file the editions write:
@@ -1032,9 +1467,20 @@ By role (median footprint, MB; "pc" is pointer compression):
   - on the Electron's Node, about the same time (1.32 → 1.33 s, within the noise), and 36% smaller (246 → 158 MB).
 
   It stays on by default. `UNBOUND_ELECTRON_JS_FLAGS=` turns it off.
-- **The language servers do not get it.** Extensions fork them with an `execArgv` of their own, so only `NODE_OPTIONS`
-  would reach them. `NODE_OPTIONS` would also reach every Node run from the terminal and every program debugged, so
-  it is not set. Electron does not pass its V8 flags to those processes either.
+- **The language servers get it now, and nothing else does.** Extensions fork them with an `execArgv` of their own,
+  so the main process's flags never reached them. `NODE_OPTIONS` would, but it would also reach every Node run from
+  the terminal and every program debugged. Instead, unbound-electron's `child_process.fork` (`lib/js-flags.cjs`'s
+  `forkOptions`, installed in the main process and in each utility process or thread) gives a fork of its own Node
+  (`process.execPath`, which Electron runs as Node) the runtime's flags it is not given already, before its own: a
+  flag in its execArgv or its NODE_OPTIONS stays the child's. A fork of another executable and every spawn are left
+  alone, so the terminal's and the debugger's Node, the user's own, never get it. A server that forks in turn, as
+  tsserver forks its typings installer, does so from its own Node, without this module: that one is left as it is.
+
+  VsCompiled desktop, two runs at 50 s on 2026-11-30 (load 4-8), against five without (ptrcomp bridge):
+  - the two TypeScript servers 85 + 83 → 65 + 67 MB (about −36 MB);
+  - the JSON language server 58-61 → 33-34 MB (about −27 MB);
+  - the typings installer, forked by tsserver, unchanged (33-35 MB);
+  - the same errors in the log; the TypeScript check took the same time on the Electron's Node (above).
 
 #### Series 2: utility processes as threads
 
@@ -1046,6 +1492,34 @@ With pointer compression and the flag, and utility processes run as processes or
 The main process grows from 37 to 126 MB. The extension host (72 MB), the shared process (32 MB) and the file watcher
 (20 MB) are no longer processes of their own. That saves 40 MB, as estimated. It stays opt-in: a native crash in one
 thread ends them all.
+
+**Measured again, idle and in use, on 2026-11-30 from 04:13** (`lily/utility-threads`). The bundled build on the
+Electron's Node (pointer compression), the ptrcomp bridge, a fresh profile for each run, and processes and threads
+taking turns (`measure-tree`, 3 samples 5 s apart). Swap stayed at 2647–2671 MB used of 4096 throughout. The load was
+13–37, because another session was compiling Rust: the turns share that drift.
+- **Idle:** the folder and its three files open, sampled from 50 s; 3 runs each.
+- **In use:** from 22 s, a terminal running `ls`, Quick Open, two lines typed into `hello.ts`, a search across the
+  files and the symbol picker; sampled from 75 s; 3 runs each.
+- **In use, AI features on:** the same steps, and the agent host starts; 2 runs each.
+
+| | As processes | As threads | Saved |
+| --- | --- | --- | --- |
+| Idle: the tree (median, range) | 686 MB (647–1201), 9 processes | 621 MB (608–628), 6 processes | 65 MB |
+| Idle: all but the window | 377 MB | 348 MB | **29 MB** |
+| Idle: main, extension host, shared process, file watcher | 39 + 75 + 40 + 21 = 175 MB | main 145 MB | 30 MB |
+| In use: the tree | 692 MB (688–701), 10 processes | 634 MB (629–636), 6 processes | **58 MB** (8%) |
+| In use: the main process and its utilities (also the pty host, 24 MB) | 200 MB | main 145 MB | 55 MB |
+| AI on, in use: the tree | 799 MB (795–806), 12 processes | 727 MB (724–728), 7 processes | **72 MB** (9%) |
+| AI on, in use: the main process and its utilities (also the agent host, 62 MB) | 265 MB | main 196 MB | 69 MB |
+
+- **The idle tree's 65 MB is partly the window's.** One run's window, as processes, rose to 564 MB for a sample,
+  which is FrogLight's doing, not the utilities'. Leaving the window out gives 29 MB.
+- **A process of its own costs a utility some 10 to 15 MB**, Node's runtime beyond its isolate: three to five
+  processes fewer save 30 to 72 MB. What its heap holds moves into the main process. The pty host is 24 MB as a
+  process and adds nothing measurable to the main process as a thread. The agent host is 62 MB as a process and adds
+  51 MB.
+- **What stays a process:** the language servers and the typings installer (the extension host's forks), and the
+  agent host's `copilot-runtime` (42 MB, a program of its own). Terminal shells stay processes too.
 
 #### Series 3: the window
 
@@ -1266,12 +1740,48 @@ unbound's isolates' heaps (physical, live in parentheses), in its main process:
 | The shared process (thread 3) | 11.7 MB (10.8) | old 7.7 |
 
 What is left, biggest first:
-- **The JS heap** is more than half of either tree. TypeScript's servers alone hold 126 MB of V8 pages on unbound.
-- **The main process's V8 pages** come to 109 MB, while its four heaps hold 72 MB: about 37 MB of V8's pages are
-  beyond the heaps (pages V8 has reserved or not yet given back). Not studied further yet.
+- **The JS heap** is more than half of either tree. TypeScript's servers alone held 126 MB of V8 pages on unbound,
+  before they got the runtime's young generation flag (their footprint 168 → 132 MB: series 1, "The language servers
+  get it now").
+- **The main process's V8 pages** come to 109 MB, while its four heaps hold 72 MB. Of the 37 MB beyond the heaps:
+  - **About 30 MB are pages V8 has given back, never dropped.** V8 frees a page of its cage by making it inaccessible
+    first, then asking the system to drop it (`MADV_FREE_REUSABLE`). macOS refuses that for a page that is no longer
+    writable, and V8's fallback (`MADV_DONTNEED`) drops nothing on macOS. So the page stays dirty: out of the footprint
+    while it is resident, back in it once the system compresses it, for the process's life. Chromium's V8 frees through
+    PartitionAlloc, which drops a page before protecting it.
+  - **About 7 MB are ArrayBuffers** alive in the heaps, whose bytes are outside them.
+
+  The bridge now drops those pages in the window and its workers (lilyframe-jsbridge's README, "The pages V8 gives
+  back (macOS)"; a test: 41 MB kept → 0). The main process and the language servers run on Electron's Node, whose V8
+  this repository does not build. The same remedy there needs the package's own Node: V8's `platform-posix.cc` dropping
+  before protecting, or the bridge's `madvise` linked in.
 - **The window's Malloc Small, 91 MB**, against the 105 MB of the renderer's PartitionAlloc.
-- **The window's V8, 112 MB.** The bridge's isolate is not one of unbound-electron's, so `scalpel` does not read its
-  spaces: `LFJS_TRACE_HEAP=1` prints them.
+- **The window's V8, 112 MB.** The window now gives its heaps too (`<pid>-window.json`, FrogLight's
+  `FROGLIGHT_STATS`, from the bridge's `lfjs_heap_stats`): the page's world and each worker's, space by space. Reading
+  them showed the bridge measured here was not the one this branch means: built with `RUSTY_V8_ARCHIVE` pointed at a
+  full-pointer `librusty_v8.a`, as this branch's notes said, it ran without pointer compression (no cage). Built with
+  the ptrcomp library and its binding (lilyframe-jsbridge's README, "Pointer compression"), one run at 50 s on
+  2026-11-30 (load 9-19): window footprint 276 → 269 MB, V8's pages (Tag 16) about 110 → 101 MB, page tables 3 → 1.2 MB.
+  Of those 101 MB the heaps hold 80: the page 57 MB (old space 38.5, code 7.5, trusted 10), `editorWorkerService`
+  10.5 MB and `TextMateWorker` 11.8 MB. All 101 MB are accounted for (vmmap's regions grouped by reservation):
+  - the cage, 73.4 MB: the heaps but their code;
+  - the code range, 8.0 MB;
+  - two WebAssembly memories, 18.8 MB (16 MB committed and 2 GB reserved each, mostly compressed at 50 s): VS Code's
+    oniguruma, the TextMate grammars' regular expressions, in the page and in its TextMate worker. VS Code's own JS;
+  - about 1.5 MB of smaller regions.
+
+  V8's memory pool is not involved (`--no-memory-pool`: 102 MB either way). The pages given back and kept were 0.9 MB
+  at 50 s, and 0 since the bridge drops them: the saving grows with a session's garbage collections.
+
+  Each worker kept its script's text for its life (6.6 and 6.9 MB of large objects, plus the bridge's copy), and wrote
+  it to the code cache's folder again at each start. Now its scope reads it once and compiles it from its mapped file
+  (lilyframe-jsbridge's README, "Sources in V8's memory"). One run at 50 s on 2026-11-30, warm cache (load 6-9):
+  - window footprint 269 → 250 MB, V8's pages 102 → 89 MB;
+  - the workers' heaps 10.4 and 11.7 → 4.5 and 5.8 MB, their large objects 0.0 and 0.3 MB;
+  - Malloc Large 3.5 MB → none (the bridge's copies);
+  - no file added to the code cache's folder by a second launch (5 → 5).
+
+  The TextMate worker still colours the code (a capture).
 - **The window's graphics, 88 MB.** Given back at rest already: 19 MB of the IOSurface (56 → 37 MB, with and without
   FrogLight's `--trim`, the same night). Then most of the unmapped graphics memory: VS Code's editor part rounds the
   same box twice (7 then 8 pixels), which FrogLight masked at each caret blink, six layers of nearly the editor's size
@@ -1283,22 +1793,43 @@ What is left, biggest first:
 
 #### What 60% would take
 
-60% less than VS Code's 976 MB is 391 MB. The language servers (211 MB) and the window (360 MB) already make 571 MB
-before the main process is counted.
+**Measured again on 2026-11-30 at 03:10**, the two trees taking turns (`measure-tree`, 2 runs × 3 samples from 45 s,
+load 6-8). unbound ran with this branch's bridge (pointer compression, V8's freed pages dropped, the workers' scripts
+read once), the language servers' flag, and the utility processes as threads:
+
+| Role | VS Code 1.148 | unbound |
+| --- | --- | --- |
+| The page | renderer 310, GPU process 120, network 8: 438 MB | window 248 MB |
+| TypeScript's servers (2) | 180 MB | 134 MB |
+| JSON language server | 71 MB | 35 MB |
+| Typings installer | 35 MB | 34 MB |
+| Main, extension host, shared process, file watcher | 92 + 141 + 83 + 30 = 346 MB | 149 MB (one process, three threads) |
+| **Total** | **1069 MB** (1063–1076), 11 processes | **600 MB** (597–603), 6 processes |
+
+**unbound takes 44% less than VS Code** (it was 29% less in the series above).
+
+60% less than VS Code's 1069 MB is 428 MB: 172 MB below today's 600. The earlier budget, 60% of the series' 976 MB,
+was 391 MB, when the language servers (211 MB) and the window (360 MB) already made 571 MB before the main process.
 
 | Lever | Saving | What it needs |
 | --- | --- | --- |
 | Merge `lily/vscompiled-web-memory` (layer targets, the bridge's pointer compression, its sources) | Measured: 358 MB (1076 → 718) | The user's go-ahead: it is another session's branch. It merges without a conflict |
 | A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
-| Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
-| The young generation's flag in the language servers | About a third of each: 36% for the TypeScript check | Only `NODE_OPTIONS` reaches them, and it would reach the terminal's and debugged programs' Node too. Not done |
-| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest). Left: Malloc Small's 91 MB, textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
+| Utility processes as threads | Measured: 29 MB idle, 58 MB in use, 72 MB with the agent host ([Series 2](#series-2-utility-processes-as-threads)) | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes ([what a thread loses](#utility-processes-as-threads)) |
+| The young generation's flag in the language servers | Measured: about 63 MB (TypeScript's servers 168 → 132 MB, JSON's 60 → 33 MB) | Done: unbound-electron's `child_process.fork` gives a fork of its Node the runtime's flags it lacks; the terminal's and the debugger's Node are not touched |
+| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest); the workers' scripts read once (269 → 250 MB with the ptrcomp bridge). The window's malloc broken down: VS Code's style sheets, held once, their indexes made compact (Malloc Small 83 → 78 MB; [The window's malloc](#the-windows-malloc)). Left: textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
-**60% is out of reach in this scenario.** The best measured is 29% less than VS Code:
-- **The language servers alone** take more than half the budget, at Electron's density.
-- **The window** would have to fall to about a third of what Chromium's renderer and GPU process take together.
-- **What 391 MB would need.** Either VS Code's JS would have to live at well under half of V8's compressed density, or
-  fewer processes would run. How many processes run is VS Code's choice, not the runtime's.
+**60% is still out of reach in this scenario, by about 170 MB.** The best measured is 44% less than VS Code:
+- **The language servers** take 203 MB of the 428 MB budget, nearly all of it VS Code's JS (TypeScript's compiler
+  and its program) at V8's compressed density.
+- **The window, 248 MB**, would have to lose most of what is left: V8's pages 89 MB (the page's heap and two
+  WebAssembly memories of VS Code's), malloc about 80 MB (most of it VS Code's style sheets: [The window's malloc](#the-windows-malloc)),
+  graphics about 53 MB.
+- **The main process, 149 MB**, holds four isolates: the main, the extension host, the shared process and the file
+  watcher. About 30 MB of it are V8's freed pages that macOS keeps. Only a Node of the package's own can drop them
+  (the bridge's remedy, linked into it).
+- **What 428 MB would need.** Those three remedies would come to some tens of MB, not 170. The rest is VS Code's JS
+  in more processes than one: how many processes run is VS Code's choice, not the runtime's.
 
 These figures replace an earlier measurement of the same scenario (VS Code 1033 MB, unbound 1655 MB on Homebrew's Node
 with the bridge and FrogLight of this branch).
@@ -1307,21 +1838,129 @@ The development (transpiled) build was not measured again. In the earlier run it
 bundled one: one module per source file, `--nolazy`, and `--inspect` on two of its processes. Measure the bundled
 build.
 
+#### The window's malloc
+
+**Recorded on 2026-11-30 at 03:21.** A wrapper started FrogLight alone with `MallocStackLogging=lite` (FrogLight's
+environment is the main process's). At 50 s, `heap` and `malloc_history -callTree -ignoreThreads` read the window's
+live blocks: 570,625 blocks and 96 MB, in 95 MB of Malloc Small. So it is live data, not fragmentation. By owner:
+
+| Owner | MB | What |
+| --- | --- | --- |
+| The cascade's rules | 24 | VS Code's 15,109 rules, 19,739 entries (one a selector): selectors 8.6, declarations 5.3, the entries 3.6, each rule's text 2.5, the ancestor filter's keys 1.8 |
+| Their indexes | 9.3 | The rule indexes 4.5 (28,601 small lists), the invalidation indexes 3.5 (25,803), the positional one 1.0 |
+| V8's ArrayBuffers | 8.4 | Mostly VS Code's minimap (`ImageData`) |
+| AppKit and the system | 9 | |
+| The compiler's caches per element | 6 | |
+| V8's own | 5 | Its pages' metadata 2.6, the isolate 1, ICU 1.5 |
+| The UI tree | 4.7 | |
+| The style sheets' texts | 3.7 | `workbench.desktop.main.css` is 1.75 MB of it (10,475 rules) |
+| The canvases' pixels | 2.8 | Kept to upload a texture again once the GPU's copy is evicted |
+
+No owner is big and avoidable: it is VS Code's CSS, held once. The indexes are held five times. The page keeps four
+cascades besides its own (`KEPT_CASCADES`), with their indexes: when a submenu's style sheet is added or taken out
+again, the page takes one back instead of indexing 15,000 rules again (about 20 ms). Their caches per element are
+small (165 KB for the four, measured), and they are emptied when the cascade is taken again.
+
+Two cuts, both in `lilyframe-compiler/src/cascade.rs`:
+- **The indexes keep every name's list in one array** (`Lists`). Before, each name had a `Vec` in a block of its own,
+  most of them holding one to three rules.
+- **A rule keeps only its selectors' text.** Its sheet's name, a long address, is shared, where it used to be written
+  again in every rule's text. Diagnostics still name a rule `<sheet>: <selectors>`.
+
+Measured with a counting allocator, on the workbench sheet alone (13,431 entries):
+
+| | Before | After |
+| --- | --- | --- |
+| The rules | 13.76 MB | 12.41 MB |
+| The rule index | 652 KB, 4,274 blocks | 371 KB, 43 blocks |
+| The state and condition indexes | 88 KB | 52 KB |
+| The invalidation index | 689 KB | 445 KB |
+
+The window, before and after in turns (03:43–03:49, load 4 to 12; three runs each, the third with `heap`):
+
+| | Before | After |
+| --- | --- | --- |
+| Malloc blocks (`heap`) | 539,878 | 488,756 (−51,122) |
+| Blocks under 16 KB | 41.2 MB | 38.6 MB |
+| Malloc Small, dirty | 82, 83, 84 MB | 74, 80, 81 MB |
+| Footprint | 243, 244 MB (and 261 MB with 56 MB of IOSurface) | 233, 239, 241 MB |
+
+The blocks over 16 KB vary from run to run by a few MB: they are V8's ArrayBuffers mostly. So the block count is the
+steady measure. The tests `the_rule_indexes_keep_their_lists_in_one_array` and
+`a_rule_does_not_keep_its_style_sheets_name_again` count the blocks and bytes held, and fail on the code before
+(3,002 blocks for 3,000 rules' index, 4,005 for the invalidation index, 184 KB for a long sheet name over 1,000 rules).
+
+## Other Electron apps: Claude, Bitwarden, Fluxer
+
+Three installed apps, run on unbound-electron through scalpel's experimental run (`tools/scalpel-unbound.cjs`: a
+scratch home and profile, the apps' own data never read), with no sign-in, on 2026-11-30. Each fix is what Electron
+itself does; none is for one app.
+
+| App | Electron | What stopped it | Fixed by | Where it gets to |
+| --- | --- | --- | --- | --- |
+| Fluxer 2026.1124 | 44.10.0 | "The requested module 'electron' does not provide an export named 'ClipboardItem'" | The ES module of `electron` made from the CommonJS one's keys; Electron 44's names (`ClipboardItem` and the clipboard's promises, `ServiceWorkerMain`, `sharedTexture`) | — |
+| | | Then `ERR_UNKNOWN_URL_SCHEME`, retried, no window shown: its page `fluxer-app://app/…` is a body its handler writes for each request | Handlers that answer with bytes: the spool, the page's scheme address kept, its fetches the handler's, `webRequest` on scheme requests, `webFrameMain.fromId` ([Custom schemes](#custom-schemes)) | — |
+| | | Then its runtime chunks failed ("Failed to load the script /assets/…": 7 of its 82 scripts reached the handler) | A scheme page's added scripts and imported modules are asked of the handler by address | — |
+| | | Then its React app never mounted: rspack waits for a style sheet link's `load` or `error`, which never fired | A style sheet link fires `load` or `error`, as Chromium's; whether a scheme address exists is the handler's answer | — |
+| | | Then "SecurityError" from `history.replaceState` (its router, `/channels/@me` to `/login`): every custom scheme had an opaque origin | A `standard` scheme's address has an origin of its own, a `secure` scheme's page is a secure context ([Custom schemes](#custom-schemes)) | Its first screen, drawn: "Choisir vos paramètres par défaut" (language and theme); nothing chosen |
+| Claude 6.28899 | 45.3.3 | "Invalid value used as weak map key", after the warning that a WebContentsView shows nothing | A `WebContentsView` has its WebContents from the start, its page in a hidden page host; the view tree ([Windows](#windows)) | — |
+| | | Then the process aborted: "bundleProxyForCurrentProcess is nil" (its Swift addon's notifications) | The main process runs from an app bundle ([macOS](#macos-an-app-bundle-and-the-systems-libraries)) | — |
+| | | Then "app.configureWebAuthn is not a function" | `app.configureWebAuthn` on macOS, as Electron 45 has it | — |
+| | | Then its page logged "'rel' has no supported tokens" (`link.relList.supports(…)` threw) | A link's `relList` supports Chromium's keywords (`preload`, `modulepreload`, `stylesheet`…) | Its window opens and stays up, blank: its pages are WebContentsViews, run but not drawn (until the row below); it quits cleanly (code 0) |
+| | | Then its main view, `https://claude.ai`, failed with `ERR_UNKNOWN_URL_SCHEME`; once loaded, the view's page host was refused when it connected ("the main process closed the connection before INIT") | Pages from the web, the main process their network ([Windows](#windows)); a page host's FrogLight is let in | Its view loads `https://claude.ai` in its hidden page host and runs it: Cloudflare answers 403 with its challenge page, whose scripts run and fetch through the session, but the challenge's frame (`challenges.cloudflare.com`) is another origin's, shown without its scripts, so the challenge never completes; Claude loads the page again after about 20 s. Nothing was signed in to |
+| | | Then its window stayed blank: a `WebContentsView`'s page ran in a hidden page host and was not drawn | Each view's page drawn in its window's FrogLight at its view's bounds, with its input ([Windows](#windows)); the parser adds a long text in linear time (the challenge frame's 665 KB inline script held the window about 35 s); an overlay scroll bar at rest and a hidden page's animations no longer keep the window drawing (a core spun) | Its window draws its own page: Claude's "Couldn't connect to Claude" card, retrying, with its Reload button (drawn without its styles). Its `https://claude.ai` view loads in the window's process, its page laid out unseen, and stops at the challenge. Claude keeps that view hidden: it hides it on the load error (Cloudflare's 403) and shows it again only on a subframe's `did-frame-navigate` once a Turnstile frame is there, an event unbound-electron does not emit. At rest its window's FrogLight uses under 1% of a core (it spun one before). Nothing was signed in to, and the challenge was not interacted with |
+| Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
+| | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
+| | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |
+| | | Then "path must be shorter than SUN_LEN" for its IPC socket: scalpel's scratch home was under the system's long temporary folder (113 bytes, past `sun_path`'s 104) | scalpel gives an unbound run a short home, `/tmp/scalpel-home-XXXXXX` (scalpel's, not the emulation's) | Its login page, drawn ("Se connecter à Bitwarden"); nothing typed into it |
+
+What is left:
+- **Claude's main view stays hidden by Claude**: its window draws, but Claude shows its `https://claude.ai` view
+  again only on a subframe's `did-frame-navigate`, which unbound-electron does not emit. Emitting it needs the window
+  to tell the main process which request is an iframe's document ([Windows](#windows)). Shown, that view would show
+  Cloudflare's challenge, where it stops: its frame (`challenges.cloudflare.com`) is another origin's, run without its
+  scripts. Nothing would go past its sign-in page here anyway.
+- **Claude's window's own page**: its error card draws without its styles (a serif font, a plain button; not looked
+  into). It also logs "getInitialLocale failed": Claude's IPC refuses the call because the window's `file:` page
+  has the origin `null` ("did not pass origin validation"; not looked into further).
+- **Fluxer's first screen**: its language list draws open and empty, and its flag shows as a missing glyph
+  (LilyFrame's rendering: the bridge has `popover`, so the cause is elsewhere, not looked into). When it is stopped
+  it logs "The account engine exited unexpectedly" (code 1), at stop only.
+- **Bitwarden** logs "No handler registered for 'sshagent.clearkeys'". That is Bitwarden's own behaviour, and
+  Electron answers the same: its `MainSshAgentService` registers `sshagent.init` and `sshagent.isloaded` when it is
+  made, and `setkeys`, `signrequestresponse`, `lock` and `clearkeys` only in `init()`, which runs on
+  `sshagent.init`; a renderer asking `clearkeys` before that gets this error in Electron too.
+- **Bitwarden's page**: its checkbox draws as a plain white box, and a dark band shows along the window's bottom
+  (LilyFrame's rendering, not looked into).
+- None of the three was used past its first page: no sign-in, no vault, no messages.
+
 ## Next steps
 
 1. Done: the built-in extensions, the editor's colours, the terminal, the Extensions view and an install, Save As and
    Open Recent ([Parity with the web edition](#parity-with-the-web-edition)). Next: the SCM view, a debug launch
    (debugpy activates), and an install from the gallery (a download: it needs the user's go-ahead).
-2. Memory ([What 60% would take](#what-60-would-take)), about 29% less than VS Code once both are done: merge
-   `lily/vscompiled-web-memory` (the window: 703 → 363 MB), then build a Node with pointer compression and bundle it
+2. Memory ([What 60% would take](#what-60-would-take)): 44% less than VS Code measured (600 against 1069 MB, 2026-11-30).
+   The window's malloc is broken down ([The window's malloc](#the-windows-malloc)): VS Code's CSS, held once.
+   Next: the package's own Node with V8's freed pages dropped. Merged already:
+   `lily/vscompiled-web-memory` (the window: 703 → 363 MB). Still to do: build a Node with pointer compression and bundle it
    (`build-node.sh --pointer-compression`, about 8 GB of free disk; Node 26.5's source is already downloaded, in
    `native/unbound-electron/target/node-ptrcomp/download/`).
-3. Route page navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
+3. Done for a page from the web going to another address of the web (`will-navigate`). Next: route the other pages'
+   navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
    `did-create-window`).
 4. The buttons' x (open item 3): an x in the engine's `window_install_system_buttons`, then
    `trafficLightPosition` and `setWindowButtonPosition` honoured whole.
 5. Startup time against VS Code's desktop and VsCompiled's web build.
-6. Handlers answering with bytes (`protocol.handle` returning a `Response` with a body), for apps that serve generated
-   content.
-7. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
+6. Done: handlers answering with bytes, standard and secure schemes ([Custom schemes](#custom-schemes)); Fluxer shows
+   its first screen. Next: its language list and flag glyph (LilyFrame's rendering).
+7. Done: pages from the web (`loadURL('https://…')`, a window's or a view's), the main process their network: its
+   session's cookies, `webRequest`, interception, redirects and Chromium's error codes ([Windows](#windows)). Done: a
+   `WebContentsView`'s page drawn in its window at its view's bounds, its input routed to it ([Windows](#windows)).
+   Next:
+   - `did-frame-navigate` (a subframe's needs the window to say which request is an iframe's document), which Claude
+     waits for to show its view;
+   - a view's page kept running when it moves into a window instead of reloaded;
+   - zoom, drag regions and the pinch in a view's page;
+   - for the web, an HTTP cache, `SameSite`, streamed responses, and another origin's iframe run in a world of its own.
+8. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
    system commands), but only macOS has been run, and the application menu has no menu bar there yet.

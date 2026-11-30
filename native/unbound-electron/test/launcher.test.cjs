@@ -182,3 +182,24 @@ test('UNBOUND_ELECTRON_FROGLIGHT_ARGS: split on spaces, or a JSON array for argu
   assert.throws(() => extraArgs('[--hidden'), /not a JSON array of strings/);
   assert.throws(() => extraArgs('["--wait", 5]'), /not a JSON array of strings/);
 });
+
+test("a window's FrogLight: the main process's link, the engine and bridge, unbounded scripts, V8 flags, and its stats beside the heaps", () => {
+  const { windowEnv } = require('../lib/froglight.cjs');
+  const env = windowEnv({ PATH: '/bin', LFJS_V8_FLAGS: '--a' }, { token: 't', engine: '/e.dylib', bridge: '/b.dylib', jsFlags: '--b' });
+  assert.equal(env.UNBOUND_ELECTRON_TOKEN, 't');
+  assert.equal(env.FROG_ENGINE, '/e.dylib');
+  assert.equal(env.FROG_JSBRIDGE, '/b.dylib');
+  assert.equal(env.PATH, '/bin');
+  assert.equal(env.LFJS_MEMORY_MB, '0');
+  assert.equal(env.LFJS_BUDGET_MS, '0');
+  assert.equal(env.LFJS_V8_FLAGS, '--a --b');
+  assert.equal(env.FROGLIGHT_STATS, undefined, 'no stats unless asked');
+  // UNBOUND_ELECTRON_HEAP_STATS (scalpel sets it): the window's stats go to the same folder; one given outright stays.
+  assert.equal(windowEnv({ UNBOUND_ELECTRON_HEAP_STATS: '/stats' }, { token: 't' }).FROGLIGHT_STATS, '/stats');
+  assert.equal(windowEnv({ UNBOUND_ELECTRON_HEAP_STATS: '/stats', FROGLIGHT_STATS: '/mine' }, { token: 't' }).FROGLIGHT_STATS, '/mine');
+  const given = windowEnv({ LFJS_MEMORY_MB: '512', LFJS_BUDGET_MS: '50' }, { token: 't' });
+  assert.equal(given.LFJS_MEMORY_MB, '512');
+  assert.equal(given.LFJS_BUDGET_MS, '50');
+  assert.equal(given.FROG_ENGINE, undefined);
+  assert.equal(given.LFJS_V8_FLAGS, undefined);
+});

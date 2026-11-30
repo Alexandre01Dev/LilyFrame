@@ -1382,8 +1382,65 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
 /* (A worker is a world of its own on a thread of its own, made by the bridge: workers.rs. No realm of this world is
    ever a worker's scope.) */
 
+/* __lily_time_zone(): the system's time zone, its IANA name (the Intl of 015-intl.js names the zone and finds its rules
+   by it; its offsets are the C library's local time, which Date already has): TZ's when it names one (":Europe/Brussels",
+   or a path into a zoneinfo directory), else /etc/localtime's link into one (macOS, most Linux), else /etc/timezone's
+   (Debian's). '' when none says it (Windows names its zones its own way): the Intl then names the offset. */
+static size_t zone_from_path(const char *path, char *out, size_t size)
+{
+    const char *at = strstr(path, "zoneinfo/");
+    if (at == NULL)
+        return 0;
+    at += strlen("zoneinfo/");
+    if (strncmp(at, "posix/", 6) == 0 || strncmp(at, "right/", 6) == 0)
+        at += 6;
+    size_t n = strlen(at);
+    if (n == 0 || n >= size)
+        return 0;
+    memcpy(out, at, n + 1);
+    return n;
+}
+
+static JSValue time_zone_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    char name[256];
+    size_t n = 0;
+    const char *tz = getenv("TZ");
+    if (tz != NULL && *tz != '\0') {
+        if (*tz == ':')
+            tz++;
+        if (*tz == '/')
+            n = zone_from_path(tz, name, sizeof name);
+        else if (strlen(tz) < sizeof name)
+            n = strlen(strcpy(name, tz));
+        return JS_NewStringLen(ctx, name, n);
+    }
+#if !defined(_WIN32)
+    char link[1024];
+    ssize_t got = readlink("/etc/localtime", link, sizeof link - 1);
+    if (got > 0) {
+        link[got] = '\0';
+        n = zone_from_path(link, name, sizeof name);
+    }
+    if (n == 0) {
+        FILE *f = fopen("/etc/timezone", "r");
+        if (f != NULL) {
+            if (fgets(name, sizeof name, f) != NULL) {
+                n = strcspn(name, " \t\r\n");
+                name[n] = '\0';
+            }
+            fclose(f);
+        }
+    }
+#endif
+    return JS_NewStringLen(ctx, name, n);
+}
+
 /* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, its host entries, new realms
-   (a worker's: nested workers only). */
+   (a worker's: nested workers only), bytes and base64, the time zone. */
 static void install_globals(lilyjs *js, JSContext *ctx, int kind)
 {
     (void)js;
@@ -1397,6 +1454,7 @@ static void install_globals(lilyjs *js, JSContext *ctx, int kind)
     JS_SetPropertyStr(ctx, global, "__lily_bytes", JS_NewCFunction(ctx, bytes_call, "__lily_bytes", 1));
     JS_SetPropertyStr(ctx, global, "__lily_binary", JS_NewCFunction(ctx, binary_call, "__lily_binary", 1));
     JS_SetPropertyStr(ctx, global, "__lily_base64", JS_NewCFunction(ctx, base64_call, "__lily_base64", 1));
+    JS_SetPropertyStr(ctx, global, "__lily_time_zone", JS_NewCFunction(ctx, time_zone_call, "__lily_time_zone", 0));
     JS_FreeValue(ctx, global);
 }
 

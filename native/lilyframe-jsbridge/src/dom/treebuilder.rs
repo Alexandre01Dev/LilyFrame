@@ -629,9 +629,7 @@ impl<'a> Builder<'a> {
                     s.log.extend_from_slice(&[3, prev, old]);
                 }
             }
-            let mut text = self.dom.data(prev).to_string();
-            text.push(c);
-            self.dom.set_data(prev, &text);
+            self.dom.push_data(prev, c);
         } else {
             let t = self.dom.create_text_like(self.doc, TEXT, &c.to_string());
             self.put(parent, t, before);
@@ -2263,4 +2261,27 @@ fn quirks_of(d: &Doctype) -> u8 {
         return QUIRKS;
     }
     NO_QUIRKS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A document with one long text (a page's inline script of 600 KB, a Cloudflare challenge frame's) parsed in
+    /// linear time: each character was added by copying the text node's whole data anew, so 400 KB took about ten
+    /// seconds and 640 KB thirty, the window's thread held all along.
+    #[test]
+    fn a_long_text_is_parsed_in_linear_time() {
+        let body = "x".repeat(400_000);
+        let html = format!("<!doctype html><html><head><script>var s = '{body}';</script></head><body><p>{body}</p></body></html>");
+        let mut dom = Dom::new();
+        let doc = dom.create_document();
+        let started = std::time::Instant::now();
+        parse_document(&mut dom, doc, &html, true);
+        let took = started.elapsed();
+        let texts: Vec<usize> = dom.descendants(doc).filter(|&d| dom.kind(d) == TEXT).map(|d| dom.data(d).len()).collect();
+        assert!(texts.contains(&(body.len() + 11)), "the script's text whole: {texts:?}");
+        assert!(texts.contains(&body.len()), "the paragraph's text whole: {texts:?}");
+        assert!(took.as_secs_f64() < 2.0, "800 KB of text parsed in {took:?}");
+    }
 }

@@ -236,7 +236,7 @@ fn a_pages_scripts_are_read_from_its_site_only() {
 fn an_iframes_page_is_read_from_the_site_only() {
     let sites = Sites::new("frames", "<!doctype html><html><body><p>p</p><iframe src=\"frame.html\" style=\"width:200px;height:60px\"></iframe></body></html>");
     let root = sites.root();
-    let open = |file: &str| LiveSite::open_frame(&root, &root, None, Some(file), false, 200.0, 60.0, None).map(|live| live.is_some());
+    let open = |file: &str| LiveSite::open_frame(&root, &root, None, Some(file), "", false, 200.0, 60.0, None).map(|live| live.is_some());
     assert_eq!(open(&sites.site.join("frame.html").to_string_lossy()), Ok(true), "the site's own page");
     // The message names the file (`{file}: why`): why is the same for all.
     let error_of = |file: &str| open(file).expect_err(file).rsplit(": ").next().unwrap().to_string();

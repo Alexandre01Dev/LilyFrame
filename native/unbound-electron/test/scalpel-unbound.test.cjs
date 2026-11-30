@@ -279,6 +279,49 @@ test("x on VS Code: offered like any Electron app, the confirmation says how it 
   assert.equal(asked.find((e) => e.kind === 'unbound').vscode, undefined);
 });
 
+test("a run's home: under /tmp on macOS and Linux, short enough for a socket an app makes in its caches; <scratch>/home links to it", () => {
+  assert.equal(unbound.homeBase('win32'), null);
+  assert.equal(unbound.homeBase('darwin'), '/tmp');
+  assert.equal(unbound.homeBase('linux'), '/tmp');
+  const dir = tmp('unbound-home');
+  let made = null;
+  try {
+    made = unbound.makeHome(dir, '/tmp');
+    assert.equal(made.own, true);
+    assert.equal(fs.realpathSync(path.join(dir, 'home')), fs.realpathSync(made.home));
+    assert.equal(fs.statSync(made.home).mode & 0o777, 0o700, 'only its owner reads it');
+    // (Bitwarden's IPC socket: sun_path holds 104 bytes on macOS, 108 on Linux. From the system's temporary folder,
+    // /var/folders/xx/…/T/scalpel-unbound-XXXXXX/home/…, it was 113 and the app could not listen.)
+    for (const where of [made.home, fs.realpathSync(made.home)]) {
+      const socket = path.join(where, 'Library', 'Caches', 'com.bitwarden.desktop', 's.af');
+      assert.ok(Buffer.byteLength(socket) < 104, `${socket} is ${Buffer.byteLength(socket)} bytes`);
+    }
+    // (No base, or one that cannot be written: <scratch>/home itself, nothing left behind.)
+    const inside = tmp('unbound-home');
+    try {
+      assert.deepEqual(unbound.makeHome(inside, null), { home: path.join(inside, 'home'), own: false });
+      assert.ok(fs.statSync(path.join(inside, 'home')).isDirectory());
+    } finally {
+      fs.rmSync(inside, { recursive: true, force: true });
+    }
+    const unwritable = tmp('unbound-home');
+    try {
+      assert.deepEqual(unbound.makeHome(unwritable, path.join(unwritable, 'nowhere')), { home: path.join(unwritable, 'home'), own: false });
+      fs.rmSync(path.join(unwritable, 'home'), { recursive: true });
+      // (A folder made, then its link refused: the folder goes too.)
+      fs.writeFileSync(path.join(unwritable, 'home'), '');
+      const before = new Set(fs.readdirSync('/tmp'));
+      assert.throws(() => unbound.makeHome(unwritable, '/tmp'), /EEXIST/);
+      assert.deepEqual(fs.readdirSync('/tmp').filter((n) => n.startsWith('scalpel-home-') && !before.has(n)), []);
+    } finally {
+      fs.rmSync(unwritable, { recursive: true, force: true });
+    }
+  } finally {
+    if (made?.own) fs.rmSync(made.home, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the option offered: Electron apps only, each other kind told why; the confirmation says it is not the best way', () => {
   let { state, asked } = run(ui.initial({ trees: TREES, now: AT }), 'x');
   assert.match(state.message, /unbound-electron 100 already runs on FrogLight/);
@@ -745,12 +788,13 @@ test("a run of VS Code: its main process given the portable folder and the three
     const root = path.join(started.dir, 'vscode');
     assert.equal(seen.portable, path.join(root, 'portable'));
     assert.deepEqual(seen.argv.slice(-6), ['--user-data-dir', path.join(root, 'user-data'), '--extensions-dir', path.join(root, 'extensions'), '--shared-data-dir', path.join(root, 'shared')]);
-    assert.equal(seen.home, path.join(started.dir, 'home'), 'its home the scratch one too');
+    // (Its home the run's own, as any app's: under /tmp on macOS and Linux, <scratch>/home a link to it.)
+    assert.equal(seen.home, started.home, 'its home the scratch one too');
     assert.deepEqual(seen.settings, unbound.VSCODE_SETTINGS);
     assert.deepEqual(seen.folders, [true, true, true]);
     const log = events.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).join('\n');
     assert.match(log, /VS Code isolated: portable, its own user data, extensions and shared data, in .*vscode; no updates, no telemetry/);
-    assert.ok(await until(() => !fs.existsSync(started.dir), 5000), 'its scratch folder deleted, its VS Code folders with it');
+    assert.ok(await until(() => !fs.existsSync(started.dir) && !fs.existsSync(started.home), 5000), 'its scratch folder deleted, its VS Code folders and its home with it');
   } finally {
     unbound.stopAll();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -786,11 +830,15 @@ test('live: a fake Electron app started on unbound-electron, its window on the J
     // (What it writes in its home lands in the scratch one: FrogLight's caches, the app's profile when it has one.)
     const home = path.join(started.dir, 'home');
     assert.ok(await until(() => fs.readdirSync(home).length > 0, 10000), 'its files in the scratch home');
+    // (A short one, of its own: what the app is told is HOME, gone with the run.)
+    assert.ok(started.home && Buffer.byteLength(path.join(started.home, 'Library', 'Caches', 'com.bitwarden.desktop', 's.af')) < 104, started.home);
+    assert.equal(fs.realpathSync(home), fs.realpathSync(started.home));
     assert.deepEqual(unbound.running().map((r) => r.pid), [pid]);
     assert.equal(unbound.stop(1), true);
     assert.ok(await until(() => events.find((e) => e.type === 'unbound-exit'), 10000), 'it ended');
     assert.ok(await until(() => !alive(pid) && windows.every((w) => !alive(w)), 5000), 'its main process and its windows gone');
     assert.equal(fs.existsSync(started.dir), false, 'its scratch folder deleted');
+    assert.equal(fs.existsSync(started.home), false, 'its home deleted');
     assert.deepEqual(unbound.running(), []);
   } finally {
     unbound.stopAll();

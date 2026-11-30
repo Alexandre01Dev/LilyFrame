@@ -289,6 +289,7 @@ pub const LFH_GRANT_CLIPBOARD_READ: u32 = 4;
 pub const LFH_GRANT_CLIPBOARD_WRITE: u32 = 8;
 pub const LFH_GRANT_TRUSTED_BYTECODE: u32 = 16;
 pub const LFH_GRANT_OPEN_EXTERNAL: u32 = 32;
+pub const LFH_GRANT_NODE: u32 = 64;
 
 /// ABI 3: what a view is (`lfh_info`, 24 bytes; `lfh_view_info` is the function that writes it).
 #[repr(C)]
@@ -1403,11 +1404,14 @@ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOpt
             let world: Option<Box<dyn crate::scripts::JsWorld>> = match (&jsbridge, has_scripts) {
                 (Some(path), true) => match crate::jsbridge::load(path) {
                     Ok(api) => {
-                        // The page's iframes: each in a world of the same bridge, granted nothing (C3).
+                        let world = crate::jsbridge::World::open(api, &bridge_text, Some(clipboard_op));
+                        // The page's iframes: each in a world of the same bridge, granted nothing (C3), sharing the
+                        // page's ports (MessagePorts pass between them in their messages).
+                        let hub = world.as_ref().and_then(|w| w.port_hub());
                         view.worlds = Some(std::rc::Rc::new(move || {
-                            crate::jsbridge::World::open(api, "", Some(clipboard_op)).map(|w| Box::new(w) as Box<dyn crate::scripts::JsWorld>)
+                            crate::jsbridge::World::open_in(api, "", Some(clipboard_op), hub).map(|w| Box::new(w) as Box<dyn crate::scripts::JsWorld>)
                         }));
-                        crate::jsbridge::World::open(api, &bridge_text, Some(clipboard_op)).map(|w| {
+                        world.map(|w| {
                             refused = w.capabilities_refused;
                             Box::new(w) as Box<dyn crate::scripts::JsWorld>
                         })
@@ -1496,6 +1500,7 @@ pub unsafe extern "C" fn lfh_view_info(view: *const LfhView, out: *mut LfhViewIn
                     (g.clipboard_write, LFH_GRANT_CLIPBOARD_WRITE),
                     (g.trusted_bytecode, LFH_GRANT_TRUSTED_BYTECODE),
                     (g.open_external, LFH_GRANT_OPEN_EXTERNAL),
+                    (g.node, LFH_GRANT_NODE),
                 ] {
                     if on {
                         granted |= bit;

@@ -364,18 +364,28 @@ impl Compilation {
     /// Drops the counters whose scope ended before `at` (the element their creator is in is not around it). The elements
     /// around it are found once, not again for each counter: under nested lists each element walked up to each list's
     /// counter, 256 lists for 512 levels (the audit's counter-check of 2026-11-25, N5: 10,000 nested lists in 9.5 s).
+    /// They are marked in `around` with this call's number rather than put in a set: hashing each of them into a new set
+    /// took half of those lists' compilation.
     pub(crate) fn prune_counters(&mut self, at: ElementId) {
         if self.counters.is_empty() {
             return;
         }
-        let dom = &self.dom;
-        let mut around = HashSet::new();
+        if self.around.len() < self.dom.nodes.len() {
+            self.around.resize(self.dom.nodes.len(), 0);
+        }
+        self.around_mark = self.around_mark.wrapping_add(1);
+        if self.around_mark == 0 {
+            // (Wrapped: the marks of four billion calls ago would read as this one's.)
+            self.around.fill(0);
+            self.around_mark = 1;
+        }
+        let (dom, around, mark) = (&self.dom, &mut self.around, self.around_mark);
         let mut e = Some(at);
         while let Some(x) = e {
-            around.insert(x);
+            around[x] = mark;
             e = dom[x].parent;
         }
-        self.counters.retain(|counter| around.contains(&counter.scope_end));
+        self.counters.retain(|counter| around.get(counter.scope_end) == Some(&mark));
     }
 
     /// An element's (or pseudo-element's) counter-reset, then counter-increment, then counter-set.

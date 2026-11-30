@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
 use lilyframe_compiler::html::{self, Dom, Element, ElementId, DOCUMENT};
-use lilyframe_compiler::node::NodeId;
+use lilyframe_compiler::node::{NodeId, Tree};
 use lilyframe_compiler::record::{node_section, read_nodes, record};
 use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
 
@@ -20,11 +20,14 @@ use crate::json::{self, Json};
 pub struct LiveStates {
     page: CompiledPage,
     /// Each node of the page by its place, and back.
-    nodes: Vec<NodeId>,
-    index: HashMap<NodeId, i32>,
-    scratch_index: HashMap<NodeId, i32>,
+    at: Placement,
     /// The compilation of the site's DOM the page's copy of it (`page.dom`) follows (`Touched::epoch`).
     epoch: u64,
+    /// Whether the places are walked again whole at every change (`LF_LIVE_WHOLE`, or a test's `walk_whole`) rather
+    /// than followed from the nodes whose children changed (`spliced`).
+    whole: bool,
+    /// How the last change's places were found (`LF_TRACE_LIVE`).
+    how: &'static str,
 }
 
 /// The elements of a site's DOM its scripts' records changed since the page's states last took them
@@ -38,7 +41,7 @@ pub struct Touched {
 
 impl std::fmt::Debug for LiveStates {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "LiveStates({} nodes)", self.nodes.len())
+        write!(f, "LiveStates({} nodes)", self.at.nodes.len())
     }
 }
 
@@ -61,12 +64,41 @@ pub enum DomRestructured {
     Tree(TreeChange),
 }
 
+/// Why a page whose tree changed cannot be shown in place, which compiling it again says better.
+const FLATTENED: &str = "the page nests deeper than the core lays out under an element whose effect flattening would lose";
+const MOVED: &str = "a node kept under another parent, or before a sibling it was after";
+
+/// Whether `LF_LIVE_WHOLE` is set: a live page's places walked again whole at each change (what they were before they
+/// followed the changed nodes alone), to compare.
+fn whole_by_default() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LF_LIVE_WHOLE").is_some())
+}
+
+/// Whether `LF_VERIFY_SPLICE` is set: each change's places followed from its changed nodes checked against the same
+/// places walked whole (and the walked ones taken, and said, when they differ).
+fn verify_splice() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LF_VERIFY_SPLICE").is_some())
+}
+
 impl LiveStates {
     /// The states of a page compiled in the process, its nodes by their place (`order`, pre-order from the viewport's
     /// node): restyles restructure its tree.
-    pub fn new(mut page: CompiledPage, order: Vec<NodeId>, index: HashMap<NodeId, i32>, epoch: u64) -> LiveStates {
+    pub fn new(page: CompiledPage, order: Vec<NodeId>, epoch: u64) -> LiveStates {
+        let (at, _) = Placement::of(&page.tree, order);
+        LiveStates::placed(page, at, epoch)
+    }
+
+    fn placed(mut page: CompiledPage, at: Placement, epoch: u64) -> LiveStates {
         page.set_restructures(true);
-        LiveStates { page, nodes: order, index, scratch_index: HashMap::new(), epoch }
+        LiveStates { page, at, epoch, whole: whole_by_default(), how: "" }
+    }
+
+    /// The places walked again whole at every change from now on (`LF_LIVE_WHOLE`): what a test compares the places
+    /// followed from the changed nodes with.
+    pub fn walk_whole(&mut self, whole: bool) {
+        self.whole = whole;
     }
 
     /// What a restyle did (`restructured`: the compilation's count of restructurings before it): the records of the
@@ -78,6 +110,7 @@ impl LiveStates {
             return Restyled::Refused(why);
         }
         if self.page.restructured() == restructured {
+            self.page.take_reparented();
             return Restyled::Records(self.records(patched));
         }
         match self.retree(None, &patched) {
@@ -89,7 +122,7 @@ impl LiveStates {
     /// The records of the nodes a change patched, by their place.
     fn records(&self, patched: HashSet<NodeId>) -> Vec<(usize, Vec<u8>)> {
         let mut out: Vec<(usize, Vec<u8>)> =
-            patched.iter().filter_map(|n| self.index.get(n).map(|&i| (i as usize, record(&self.page.tree, *n, &self.index)))).collect();
+            patched.iter().filter_map(|&n| self.at.place(n).map(|i| (i, record(&self.page.tree, n, &self.at.places)))).collect();
         out.sort_unstable_by_key(|e| e.0);
         out
     }
@@ -97,7 +130,7 @@ impl LiveStates {
     /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
     /// focused one and whether the keyboard focused it); the records of the nodes that changed.
     pub fn apply(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>) -> Restyled {
-        let node = |i: Option<usize>| i.and_then(|i| self.nodes.get(i).copied());
+        let node = |i: Option<usize>| i.and_then(|i| self.at.nodes.get(i).copied());
         let (hovered, pressed, focused) = (node(hover), node(active), node(focus.map(|f| f.0)));
         let before = self.page.restructured();
         let (_, patched) = self.page.apply_states(hovered, pressed, focused, focus.is_some_and(|f| f.1));
@@ -140,16 +173,7 @@ impl LiveStates {
         let r = self.page.restructure(changes)?;
         let t2 = std::time::Instant::now();
         let out = self.retree(r.remap.as_deref(), &r.patched);
-        if std::env::var_os("LF_TRACE_LIVE").is_some() {
-            let copied = copied.map_or("whole".to_string(), |n| format!("{n} elements"));
-            eprintln!(
-                "trace: live: DOM ({} elements) brought up to date in {:.2} ms ({copied}), restructured in {:.2} ms, places in {:.2} ms",
-                dom.nodes.len(),
-                (t1 - t0).as_secs_f64() * 1000.0,
-                (t2 - t1).as_secs_f64() * 1000.0,
-                t2.elapsed().as_secs_f64() * 1000.0
-            );
-        }
+        self.trace(dom, copied, t0, t1, t2);
         out
     }
 
@@ -168,26 +192,30 @@ impl LiveStates {
                 x.iframe.is_some() || x.media.is_some() || x.date_input.is_some()
             });
         let out = if can_in_place {
+            self.page.take_reparented();
+            self.how = "in place";
             let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, &r.patched);
-            if refused.is_some() {
-                Err("the page nests deeper than the core lays out under an element whose effect flattening would lose")
-            } else {
-                Ok(DomRestructured::InPlace(self.records(patched)))
-            }
+            if refused.is_some() { Err(FLATTENED) } else { Ok(DomRestructured::InPlace(self.records(patched))) }
         } else {
             self.retree(r.remap.as_deref(), &r.patched).map(DomRestructured::Tree)
         };
-        if std::env::var_os("LF_TRACE_LIVE").is_some() {
+        self.trace(dom, copied, t0, t1, t2);
+        out
+    }
+
+    /// `LF_TRACE_LIVE`: how long bringing the DOM up to date, compiling the change and placing its nodes took.
+    fn trace(&self, dom: &Dom, copied: Option<usize>, t0: std::time::Instant, t1: std::time::Instant, t2: std::time::Instant) {
+        if crate::trace::live() {
             let copied = copied.map_or("whole".to_string(), |n| format!("{n} elements"));
             eprintln!(
-                "trace: live: DOM ({} elements) brought up to date in {:.2} ms ({copied}), restructured in {:.2} ms, places in {:.2} ms",
+                "trace: live: DOM ({} elements) brought up to date in {:.2} ms ({copied}), restructured in {:.2} ms, places in {:.2} ms ({})",
                 dom.nodes.len(),
                 (t1 - t0).as_secs_f64() * 1000.0,
                 (t2 - t1).as_secs_f64() * 1000.0,
-                t2.elapsed().as_secs_f64() * 1000.0
+                t2.elapsed().as_secs_f64() * 1000.0,
+                self.how
             );
         }
-        out
     }
 
     /// The page's copy of the site's DOM made `dom`: the elements the records touched copied again and the new ones
@@ -221,75 +249,483 @@ impl LiveStates {
     }
 
     /// The page's places after its tree changed (`remap`: the nodes' new ids when the tree was compacted; `patched`:
-    /// the kept nodes whose content changed): each place's old one and parent, the records it needs, the elements' places.
+    /// the kept nodes whose content changed): which ranges of places went and which new nodes came in their place, the
+    /// records the places need, the new elements' places. Followed from the nodes whose children changed alone
+    /// (`spliced`), or walked again whole (`rebuilt`) when the tree was compacted or they cannot be followed so.
     fn retree(&mut self, remap: Option<&[Option<NodeId>]>, patched: &HashSet<NodeId>) -> Result<TreeChange, &'static str> {
-        std::mem::swap(&mut self.index, &mut self.scratch_index);
-        self.index.clear();
-        let top = match remap {
-            None => self.nodes[0],
-            Some(map) => {
-                let mut remapped = HashMap::with_capacity(self.scratch_index.len());
-                for (n, p) in self.scratch_index.drain() {
-                    if let Some(m) = map.get(n).copied().flatten() {
-                        remapped.insert(m, p);
-                    }
-                }
-                self.scratch_index = remapped;
-                map.get(self.nodes[0]).copied().flatten().ok_or("the viewport's node taken out")?
-            }
-        };
-        let order = self.page.tree.descendants_and_self(top);
+        let reparented = self.page.take_reparented();
         // With what flattening puts beside a patched node past the core's depth (a script's class hiding it hides them).
         let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, patched);
         if refused.is_some() {
-            std::mem::swap(&mut self.index, &mut self.scratch_index);
-            return Err("the page nests deeper than the core lays out under an element whose effect flattening would lose");
+            return Err(FLATTENED);
         }
-        let patched = &patched;
-        self.index.extend(order.iter().enumerate().map(|(i, &n)| (n, i as i32)));
-        let was: Vec<Option<usize>> = order.iter().map(|n| self.scratch_index.get(n).map(|&p| p as usize)).collect();
-        // No deeper than the core lays out: the places the bundle's NODE section gives (record::core_parents), not the
-        // compiled tree's, past the core's depth (audit of 2026-11-25, D2 and N4: a script's subtree 723 deep was refused).
-        let (parents, refused) = lilyframe_compiler::record::core_tree(&self.page.tree, &order, &self.index);
-        // One it could not (N6): compiled again, which says why.
-        if refused.is_some() {
-            return Err("the page nests deeper than the core lays out under an element whose effect flattening would lose");
-        }
-        let parents: Vec<Option<usize>> = parents
-            .into_iter()
-            .map(|p| usize::try_from(p).ok())
-            .collect();
-        // The records of the new nodes, of the kept ones whose content changed, and of those naming other nodes by their
-        // place (a field's text leaf, a counter's label), which may have moved.
-        let mut records = HashMap::new();
-        for (i, &n) in order.iter().enumerate() {
-            let node = &self.page.tree[n];
-            if was[i].is_none() || patched.contains(&n) || node.field.is_some() || node.counter.is_some() {
-                records.insert(i, record(&self.page.tree, n, &self.index));
+        let page = &self.page;
+        let element_of = |n: NodeId| page.element_of_node(n);
+        if remap.is_none() && !self.whole {
+            let reference = verify_splice().then(|| rebuilt(&page.tree, &self.at, None, &patched, &element_of));
+            if let Some(change) = spliced(&page.tree, &mut self.at, &reparented, &patched, &element_of) {
+                self.how = "spliced";
+                if let Some(reference) = reference {
+                    return Ok(self.checked(change, reference));
+                }
+                return Ok(change);
             }
         }
-        let element_places = self
-            .page
+        self.how = if remap.is_some() { "walked whole: compacted" } else { "walked whole" };
+        let (change, next) = rebuilt(&self.page.tree, &self.at, remap, &patched, &element_of)?;
+        self.at = next;
+        Ok(change)
+    }
+
+    /// `LF_VERIFY_SPLICE`: a change's places followed from its changed nodes (`spliced`, already taken) against the
+    /// same change's walked whole: the walked one taken, and said, when they differ.
+    fn checked(&mut self, change: TreeChange, reference: Result<(TreeChange, Placement), &'static str>) -> TreeChange {
+        match reference {
+            Ok((walked, next)) if walked == change && next == self.at => change,
+            Ok((walked, next)) => {
+                eprintln!(
+                    "verify: a change's places followed from its changed nodes differ from those walked whole ({}): the walked ones taken",
+                    differences(&change, &self.at, &walked, &next)
+                );
+                self.at = next;
+                walked
+            }
+            Err(why) => {
+                eprintln!("verify: a change followed from its changed nodes could not be walked whole ({why})");
+                change
+            }
+        }
+    }
+
+    /// Every element's place now (elements by their ids in the DOM): what the scripts' elements are found by when
+    /// several changes went by before they looked (`View::pending_element_places`).
+    pub fn element_places(&self) -> Vec<(ElementId, usize)> {
+        self.page
             .element_nodes()
-            .map(|m| m.iter().filter_map(|(&e, &n)| self.index.get(&n).map(|&p| (e, p as usize))).collect())
-            .unwrap_or_default();
-        self.nodes = order;
-        Ok(TreeChange { was, parents, records, element_places })
+            .map(|m| m.iter().filter_map(|(&e, &n)| self.at.place(n).map(|p| (e, p))).collect())
+            .unwrap_or_default()
     }
 }
 
+/// A live page's nodes in their places (pre-order from the viewport's node), kept as its tree changes
+/// (`LiveStates::retree`).
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Placement {
+    /// Each place's node.
+    nodes: Vec<NodeId>,
+    /// Each node's place by its id (-1: not in the page): `nodes` read backwards, a vector rather than a map, as a
+    /// node's id is its index in the tree's arena (and ids are not given again until the tree is compacted).
+    places: Vec<i32>,
+    /// Each place's parent's place in the tree the core is handed (`record::core_tree`; -1 for the top).
+    parents: Vec<i32>,
+    /// The nodes whose records name others by their place (a field's text leaf, a counter's label), which places
+    /// moving changes: recorded at each change of the tree. In the order of their places.
+    naming: Vec<NodeId>,
+    /// Whether the page nests as deep as the core may flatten it (`SHALLOW`): its places are walked whole then.
+    deep: bool,
+}
+
+/// How deep a page's nodes may be for its places to be followed from its changed nodes (`spliced`): two levels short of
+/// the core's deepest, so that nothing is flattened (`record::core_tree`) and its parents are the tree's.
+const SHALLOW: usize = lilyframe_compiler::record::CORE_MAX_DEPTH - 2;
+
+impl Placement {
+    /// The places of `nodes` (a pre-order from the top), and why the core cannot be handed them (`record::core_tree`).
+    fn of(tree: &Tree, nodes: Vec<NodeId>) -> (Placement, Option<String>) {
+        let mut places = vec![-1; tree.nodes.len()];
+        for (i, &n) in nodes.iter().enumerate() {
+            places[n] = i as i32;
+        }
+        let (parents, refused) = lilyframe_compiler::record::core_tree(tree, &nodes, &places);
+        let naming = nodes.iter().copied().filter(|&n| names_places(&tree[n])).collect();
+        let deep = deepest(&parents) > SHALLOW;
+        (Placement { nodes, places, parents, naming, deep }, refused)
+    }
+
+    fn place(&self, n: NodeId) -> Option<usize> {
+        self.places.get(n).and_then(|&p| usize::try_from(p).ok())
+    }
+}
+
+/// Whether a node's record names other nodes by their place: a field's text leaf, a counter's label.
+fn names_places(node: &lilyframe_compiler::node::Node) -> bool {
+    node.field.is_some() || node.counter.is_some()
+}
+
+/// The depth of the deepest of these places (their parents in pre-order; the top at 1).
+fn deepest(parents: &[i32]) -> usize {
+    let mut depths: Vec<u32> = Vec::with_capacity(parents.len());
+    let mut most = 0;
+    for &p in parents {
+        let d = usize::try_from(p).map_or(1, |p| depths[p] + 1);
+        depths.push(d);
+        most = most.max(d);
+    }
+    most as usize
+}
+
+/// One run of children a change made another under a kept node (`spliced`): from old place `at`, `removed` places taken
+/// out and `inserted` put there, in pre-order; `depth`, the kept node's (the deeper of two runs at one place comes
+/// first: it ends that node's children, the other's come after).
+struct Cut {
+    at: usize,
+    removed: usize,
+    depth: usize,
+    inserted: Vec<NodeId>,
+}
+
+/// The page's places after a change that kept every node's id, followed from the kept nodes whose child list it may have
+/// made another (`reparented`) alone: each one's children now against those it had (the places its subtree held), each
+/// run between two kept ones a splice. None, with nothing changed, when they cannot be followed so (the page as deep as
+/// the core may flatten it, a kept child under another parent or before a sibling it was after, a new subtree holding a
+/// kept node or going that deep): `rebuilt` walks them whole then, and says why when it cannot either.
+fn spliced(
+    tree: &Tree,
+    at: &mut Placement,
+    reparented: &[NodeId],
+    patched: &HashSet<NodeId>,
+    element_of: &dyn Fn(NodeId) -> Option<ElementId>,
+) -> Option<TreeChange> {
+    if at.deep {
+        return None;
+    }
+    let old_count = at.nodes.len();
+    let mut tops: Vec<usize> = reparented.iter().filter_map(|&n| at.place(n)).collect();
+    tops.sort_unstable();
+    tops.dedup();
+    let mut cuts: Vec<Cut> = Vec::new();
+    let mut removed_roots: Vec<usize> = Vec::new();
+    let mut old_children: Vec<usize> = Vec::new();
+    let mut stack: Vec<(NodeId, usize)> = Vec::new();
+    for &p0 in &tops {
+        // Taken out with an earlier top's child (nothing of it to follow then); its depth.
+        if cuts.iter().any(|c| (c.at..c.at + c.removed).contains(&p0)) {
+            continue;
+        }
+        let (mut depth, mut up) = (1, at.parents[p0]);
+        while up >= 0 {
+            depth += 1;
+            up = at.parents[up as usize];
+        }
+        // The children it had (the places whose parent it was) and where its subtree ended.
+        old_children.clear();
+        let mut end = p0 + 1;
+        while end < old_count && at.parents[end] >= p0 as i32 {
+            if at.parents[end] == p0 as i32 {
+                old_children.push(end);
+            }
+            end += 1;
+        }
+        let (mut next, mut gap) = (0, p0 + 1);
+        let mut run: Vec<NodeId> = Vec::new();
+        for &c in &tree[at.nodes[p0]].children {
+            match at.place(c) {
+                Some(o) => {
+                    // A kept child: one of its own, after the one kept before it; those between taken out.
+                    let j = next + old_children[next..].binary_search(&o).ok()?;
+                    removed_roots.extend_from_slice(&old_children[next..j]);
+                    if o > gap || !run.is_empty() {
+                        cuts.push(Cut { at: gap, removed: o - gap, depth, inserted: std::mem::take(&mut run) });
+                    }
+                    next = j + 1;
+                    gap = old_children.get(next).copied().unwrap_or(end);
+                }
+                None => {
+                    // A new one: its subtree in pre-order, none of it kept, none of it as deep as the core flattens.
+                    stack.push((c, depth + 1));
+                    while let Some((n, d)) = stack.pop() {
+                        if at.place(n).is_some() || d > SHALLOW {
+                            return None;
+                        }
+                        run.push(n);
+                        stack.extend(tree[n].children.iter().rev().map(|&k| (k, d + 1)));
+                    }
+                }
+            }
+        }
+        removed_roots.extend_from_slice(&old_children[next..]);
+        if end > gap || !run.is_empty() {
+            cuts.push(Cut { at: gap, removed: end - gap, depth, inserted: run });
+        }
+    }
+    // In the order of their places, the runs at one place merged (and those touching).
+    cuts.sort_by_key(|c| (c.at, std::cmp::Reverse(c.depth)));
+    removed_roots.sort_unstable();
+    let mut splices: Vec<Splice> = Vec::new();
+    let mut inserted: Vec<NodeId> = Vec::new();
+    let mut shift: isize = 0;
+    for cut in cuts {
+        let to = (cut.at as isize + shift) as usize;
+        match splices.last_mut() {
+            Some(s) if s.at + s.removed == cut.at => {
+                s.removed += cut.removed;
+                s.inserted += cut.inserted.len();
+            }
+            _ => splices.push(Splice { at: cut.at, removed: cut.removed, inserted: cut.inserted.len(), to }),
+        }
+        shift += cut.inserted.len() as isize - cut.removed as isize;
+        inserted.extend(cut.inserted);
+    }
+    let count = (old_count as isize + shift) as usize;
+    // Applied: the places taken out have no node; the nodes and their parents spliced (from the last splice back, so
+    // that the earlier ones' places still hold); every place from the first splice on numbered again.
+    for s in &splices {
+        for &n in &at.nodes[s.at..s.at + s.removed] {
+            at.places[n] = -1;
+        }
+    }
+    at.places.resize(tree.nodes.len(), -1);
+    let mut k = inserted.len();
+    for s in splices.iter().rev() {
+        let from = k - s.inserted;
+        at.nodes.splice(s.at..s.at + s.removed, inserted[from..k].iter().copied());
+        at.parents.splice(s.at..s.at + s.removed, std::iter::repeat_n(-1, s.inserted));
+        k = from;
+    }
+    let first = splices.first().map_or(count, |s| s.to);
+    for p in first..count {
+        at.places[at.nodes[p]] = p as i32;
+    }
+    // The kept places' parents, by where they went (the same shift as theirs when in their run).
+    let new_of = |o: i32, change: &[Splice]| -> i32 { TreeChange::place_in(change, o as usize).map_or(-1, |p| p as i32) };
+    for (i, s) in splices.iter().enumerate() {
+        let (from, upto) = (s.to + s.inserted, splices.get(i + 1).map_or(count, |t| t.to));
+        let (run_start, shift) = (s.at + s.removed, (s.to + s.inserted) as i32 - (s.at + s.removed) as i32);
+        for p in from..upto {
+            let q = at.parents[p];
+            if q >= run_start as i32 {
+                at.parents[p] = q + shift;
+            } else if q >= splices[0].at as i32 {
+                at.parents[p] = new_of(q, &splices);
+            }
+        }
+    }
+    // The new nodes' parents: their tree's (nothing is flattened, `SHALLOW`), placed now.
+    let mut inserted_parents = Vec::with_capacity(inserted.len());
+    for s in &splices {
+        for p in s.to..s.to + s.inserted {
+            let parent = tree[at.nodes[p]].parent.and_then(|q| at.place(q)).expect("a new node's parent is placed");
+            at.parents[p] = parent as i32;
+            inserted_parents.push(parent);
+        }
+    }
+    // The nodes naming others: those still there (a patched one as it is now), and the new ones.
+    let places = &at.places;
+    at.naming.retain(|&n| places[n] >= 0 && (!patched.contains(&n) || names_places(&tree[n])));
+    at.naming.extend(patched.iter().copied().filter(|&n| places.get(n).is_some_and(|&p| p >= 0) && names_places(&tree[n])));
+    at.naming.extend(inserted.iter().copied().filter(|&n| names_places(&tree[n])));
+    at.naming.sort_unstable_by_key(|&n| places[n]);
+    at.naming.dedup();
+    // The records of the new nodes, of the patched ones and of those naming others.
+    let mut recorded: Vec<usize> = splices.iter().flat_map(|s| s.to..s.to + s.inserted).collect();
+    recorded.extend(patched.iter().filter_map(|&n| at.place(n)));
+    recorded.extend(at.naming.iter().map(|&n| at.places[n] as usize));
+    recorded.sort_unstable();
+    recorded.dedup();
+    let records = recorded.into_iter().map(|p| (p, record(tree, at.nodes[p], &at.places))).collect();
+    let elements_added = splices
+        .iter()
+        .flat_map(|s| s.to..s.to + s.inserted)
+        .filter_map(|p| element_of(at.nodes[p]).map(|e| (e, p)))
+        .collect();
+    Some(TreeChange { old_count, count, splices, removed_roots, inserted_parents, records, elements_added })
+}
+
+/// The page's places after its tree changed, walked again whole from its top (`remap`: each old id's new one when the
+/// tree was compacted): each kept node's old place against its new one, the runs between kept ones the splices. Err
+/// when a kept node is under another parent than it was or before a sibling it was after (which the core's document,
+/// changed in place, cannot follow), or when the core cannot be handed the tree (`record::core_tree`): the page is
+/// compiled again then. Changes nothing: the places it returns are taken when it succeeds.
+fn rebuilt(
+    tree: &Tree,
+    at: &Placement,
+    remap: Option<&[Option<NodeId>]>,
+    patched: &HashSet<NodeId>,
+    element_of: &dyn Fn(NodeId) -> Option<ElementId>,
+) -> Result<(TreeChange, Placement), &'static str> {
+    let old_count = at.nodes.len();
+    let top = match remap {
+        None => at.nodes[0],
+        Some(map) => map.get(at.nodes[0]).copied().flatten().ok_or("the viewport's node taken out")?,
+    };
+    let (next, refused) = Placement::of(tree, tree.descendants_and_self(top));
+    // One it could not (N6): compiled again, which says why.
+    if refused.is_some() {
+        return Err(FLATTENED);
+    }
+    // Each node's old place, by its id now.
+    let renamed: Option<Vec<i32>> = remap.map(|map| {
+        let mut by_new = vec![-1; tree.nodes.len()];
+        for (o, &n) in at.nodes.iter().enumerate() {
+            if let Some(m) = map.get(n).copied().flatten() {
+                by_new[m] = o as i32;
+            }
+        }
+        by_new
+    });
+    let olds: &[i32] = renamed.as_deref().unwrap_or(&at.places);
+    let was = |p: usize| olds.get(next.nodes[p]).and_then(|&o| usize::try_from(o).ok());
+    let count = next.nodes.len();
+    let (mut splices, mut gap, mut run, mut last) = (Vec::new(), 0, 0, None);
+    for p in 0..count {
+        let Some(o) = was(p) else { continue };
+        let parent_kept = match usize::try_from(next.parents[p]) {
+            Ok(q) => was(q).map(|w| w as i32) == Some(at.parents[o]),
+            Err(_) => at.parents[o] < 0,
+        };
+        if !parent_kept || last.is_some_and(|l| o <= l) {
+            return Err(MOVED);
+        }
+        if o > gap || p > run {
+            splices.push(Splice { at: gap, removed: o - gap, inserted: p - run, to: run });
+        }
+        (gap, run, last) = (o + 1, p + 1, Some(o));
+    }
+    if old_count > gap || count > run {
+        splices.push(Splice { at: gap, removed: old_count - gap, inserted: count - run, to: run });
+    }
+    let mut removed_roots = Vec::new();
+    for s in &splices {
+        removed_roots.extend((s.at..s.at + s.removed).filter(|&o| at.parents[o] < s.at as i32));
+    }
+    let inserted_parents = splices.iter().flat_map(|s| s.to..s.to + s.inserted).map(|p| next.parents[p] as usize).collect();
+    // The records of the new nodes, of the kept ones whose content changed, and of those naming other nodes by their
+    // place (a field's text leaf, a counter's label), which may have moved.
+    let records = (0..count)
+        .filter(|&p| {
+            let n = next.nodes[p];
+            was(p).is_none() || patched.contains(&n) || names_places(&tree[n])
+        })
+        .map(|p| (p, record(tree, next.nodes[p], &next.places)))
+        .collect();
+    let elements_added = (0..count).filter(|&p| was(p).is_none()).filter_map(|p| element_of(next.nodes[p]).map(|e| (e, p))).collect();
+    Ok((TreeChange { old_count, count, splices, removed_roots, inserted_parents, records, elements_added }, next))
+}
+
+/// Where two changes' places differ (`LF_VERIFY_SPLICE`).
+fn differences(a: &TreeChange, a_at: &Placement, b: &TreeChange, b_at: &Placement) -> String {
+    let mut out = Vec::new();
+    if a.count != b.count {
+        out.push(format!("{} places against {}", a.count, b.count));
+    }
+    if a.splices != b.splices {
+        out.push(format!("splices {:?} against {:?}", a.splices, b.splices));
+    }
+    if a.removed_roots != b.removed_roots {
+        out.push("the subtrees taken out".into());
+    }
+    if a.inserted_parents != b.inserted_parents {
+        out.push("the new nodes' parents".into());
+    }
+    if a.records.iter().map(|r| r.0).ne(b.records.iter().map(|r| r.0)) {
+        out.push("the places recorded".into());
+    } else if a.records != b.records {
+        out.push("the records".into());
+    }
+    if a.elements_added != b.elements_added {
+        out.push("the new elements' places".into());
+    }
+    if a_at.nodes != b_at.nodes || a_at.parents != b_at.parents {
+        out.push("the nodes' places or parents".into());
+    }
+    if a_at.places.iter().zip(&b_at.places).any(|(x, y)| x != y) {
+        out.push("the places by node".into());
+    }
+    if a_at.naming != b_at.naming {
+        out.push("the nodes naming others".into());
+    }
+    out.join(", ")
+}
+
+/// A run of old places a change took out and the new places it put there (`TreeChange::splices`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Splice {
+    /// The first old place taken out (or the one the new ones go before).
+    pub at: usize,
+    pub removed: usize,
+    pub inserted: usize,
+    /// The new place of the first new node.
+    pub to: usize,
+}
+
 /// What compiling scripts' changes into a page's tree, or a restyle that restructured it, did in the page's places
-/// (pre-order from the viewport's node).
-#[derive(Debug, Default)]
+/// (pre-order from the viewport's node): the runs of old places taken out and of new ones put there, the kept places
+/// moving by what came and went before them, each keeping its node.
+#[derive(Debug, Default, PartialEq)]
 pub struct TreeChange {
-    /// Each place now: the place its node had before; None for a new node.
-    pub was: Vec<Option<usize>>,
-    /// Each place's parent now.
-    pub parents: Vec<Option<usize>>,
-    /// The records of the new nodes and of the kept ones whose content changed, by their place now.
-    pub records: HashMap<usize, Vec<u8>>,
-    /// Each element's place now (elements by their ids in the DOM).
-    pub element_places: Vec<(ElementId, usize)>,
+    /// How many places the page had, and has now.
+    pub old_count: usize,
+    pub count: usize,
+    /// The runs of places taken out and put in, in order (none touching another).
+    pub splices: Vec<Splice>,
+    /// The old places of the topmost nodes taken out (what the core's document removes with what is under them), in
+    /// order.
+    pub removed_roots: Vec<usize>,
+    /// Each new node's parent's place now: the splices' new nodes after one another.
+    pub inserted_parents: Vec<usize>,
+    /// The records of the new nodes, of the kept ones whose content changed and of those naming others by their place,
+    /// by their place now, in order.
+    pub records: Vec<(usize, Vec<u8>)>,
+    /// The elements whose node is new, with its place now (elements by their ids in the DOM); the others' places are
+    /// their nodes' (`place`).
+    pub elements_added: Vec<(ElementId, usize)>,
+}
+
+impl TreeChange {
+    /// An old place's new one; None for a node taken out.
+    pub fn place(&self, old: usize) -> Option<usize> {
+        TreeChange::place_in(&self.splices, old)
+    }
+
+    /// `place` by these splices alone (what a change's elements follow, `View::pending_element_places`).
+    pub(crate) fn place_in(splices: &[Splice], old: usize) -> Option<usize> {
+        let i = splices.partition_point(|s| s.at <= old);
+        let Some(s) = i.checked_sub(1).map(|i| &splices[i]) else { return Some(old) };
+        (old >= s.at + s.removed).then(|| old - (s.at + s.removed) + s.to + s.inserted)
+    }
+
+    /// A new place's old one; None for a new node.
+    pub fn was(&self, new: usize) -> Option<usize> {
+        let i = self.splices.partition_point(|s| s.to <= new);
+        let Some(s) = i.checked_sub(1).map(|i| &self.splices[i]) else { return Some(new) };
+        (new >= s.to + s.inserted).then(|| new - (s.to + s.inserted) + s.at + s.removed)
+    }
+
+    /// Whether the node at this new place is new.
+    pub fn is_new(&self, new: usize) -> bool {
+        self.was(new).is_none()
+    }
+
+    /// How many nodes are new.
+    pub fn added(&self) -> usize {
+        self.inserted_parents.len()
+    }
+
+    /// The record of the node at this new place, when it has one.
+    pub fn record(&self, new: usize) -> Option<&[u8]> {
+        self.records.binary_search_by_key(&new, |r| r.0).ok().map(|i| self.records[i].1.as_slice())
+    }
+
+    /// The new places, the splices' after one another (each new node's, in pre-order).
+    pub fn inserted(&self) -> impl Iterator<Item = usize> + '_ {
+        self.splices.iter().flat_map(|s| s.to..s.to + s.inserted)
+    }
+}
+
+/// A NODE section's nodes as a bundle carries them (`Bundle::nodes`): each one's parent's place and its record.
+fn section_nodes(section: &[u8]) -> Vec<(i32, Vec<u8>)> {
+    read_nodes(section)
+        .into_iter()
+        .map(|(parent, props)| {
+            let mut record = (props.len() as u16).to_le_bytes().to_vec();
+            for (tag, bytes) in props {
+                record.extend_from_slice(&tag.to_le_bytes());
+                record.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
+                record.extend_from_slice(&bytes);
+            }
+            (parent, record)
+        })
+        .collect()
 }
 
 /// The page compiled again for the window as it is now and shown in place of the old one, the element with the focus
@@ -420,6 +856,17 @@ pub fn file_href(file: &str) -> String {
     format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" })
 }
 
+/// A top page's address (its scripts' `location`, what their relative addresses are read against): its file's, query
+/// and fragment kept; but a file that stands for an address of an Electron app's own scheme (an answer of its handler the
+/// main process kept, `site::set_scheme_site`) is that address, the one the window was asked to load when it is that
+/// page: the page's `fetch("/api/…")` then goes to the app's handler, as in Electron.
+pub fn page_href(file: &str, rest: &str) -> String {
+    match lilyframe_compiler::site::scheme_site_address(file) {
+        Some(address) => crate::electron::initial_address_for(&address).unwrap_or_else(|| format!("{address}{rest}")),
+        None => format!("{}{rest}", file_href(file)),
+    }
+}
+
 /// A file the content names (a page, an iframe's page, a `<script src>`) read from the site in `root`: only when it is
 /// inside it by `site::within_root`, the one rule of confinement (by component, links and junctions resolved, no
 /// alternate stream nor trimmed name). Any failure, outside the site or missing or unreadable, is the same error: what
@@ -446,18 +893,22 @@ impl LiveSite {
         // (The page a page navigated to among them: of the site only.)
         let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let href = format!("{}{rest}", file_href(&file));
+        let href = page_href(&file, rest);
         Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
     }
 
     /// The page an iframe shows, for a frame of `width` by `height` (`LilyIframePages.Compile`): its `srcdoc`, in
     /// standards mode, its addresses starting in its parent page's folder `directory`; else the site's file `file`
-    /// names (absolute); None for neither (an empty frame, as `about:blank`). `root` is the site's folder.
+    /// names (absolute); None for neither (an empty frame, as `about:blank`). `root` is the site's folder. `rest` is
+    /// the query and the fragment its `src` gives the file (`?id=1#top`, `""` for none): they stay in its address, as a
+    /// top page's (`open`), for its scripts' `location`.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_frame(
         root: &str,
         directory: &str,
         srcdoc: Option<&str>,
         file: Option<&str>,
+        rest: &str,
         no_scrolling: bool,
         width: f64,
         height: f64,
@@ -479,7 +930,7 @@ impl LiveSite {
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
         let options = CompileOptions { xhtml, math_budget, ..page_options(&root, &directory, base) };
-        let href = file_href(&file);
+        let href = format!("{}{rest}", file_href(&file));
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
     }
 
@@ -677,25 +1128,13 @@ impl LiveSite {
         if let Some(why) = lilyframe_compiler::record::core_refusal(&page.tree, root) {
             return Err(why);
         }
-        let section = node_section(&page.tree, root);
-        let nodes = read_nodes(&section);
-        let order = page.tree.descendants_and_self(root);
-        let index: HashMap<usize, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-        let mut bundle = Bundle::default();
-        for (parent, props) in nodes {
-            let mut record = (props.len() as u16).to_le_bytes().to_vec();
-            for (tag, bytes) in props {
-                record.extend_from_slice(&tag.to_le_bytes());
-                record.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
-                record.extend_from_slice(&bytes);
-            }
-            bundle.nodes.push((parent, record));
-        }
+        let (at, _) = Placement::of(&page.tree, page.tree.descendants_and_self(root));
+        let mut bundle = Bundle { nodes: section_nodes(&node_section(&page.tree, root)), ..Bundle::default() };
         // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
         let faces = platform_faces();
         bundle.faces.push((String::new(), faces.get("times new roman").cloned().unwrap_or_default()));
         let mut used: Vec<String> = Vec::new();
-        for &n in &order {
+        for &n in &at.nodes {
             let node = &page.tree[n];
             for face in [node.text.as_ref().and(node.text_style.face.as_ref()), node.strut.as_ref().and_then(|s| s.face.as_ref())].into_iter().flatten() {
                 if !used.contains(face) {
@@ -715,8 +1154,8 @@ impl LiveSite {
         // The DOM for the scripts: the tree, each element's node, the scripts' files.
         let mut map = Vec::new();
         for (&element, &node) in &page.built {
-            if let (Some(&id), Some(&at)) = (self.ids.get(&element), index.get(&node)) {
-                map.push((id, at));
+            if let (Some(&id), Some(place)) = (self.ids.get(&element), at.place(node)) {
+                map.push((id, place as i32));
             }
         }
         map.sort_unstable();
@@ -746,7 +1185,7 @@ impl LiveSite {
             (page.elements, page.unsupported, page.warnings, page.not_drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             page.built = HashMap::new();
             page.dom = dom.clone();
-            bundle.live = Some(LiveStates::new(page, order, index, self.epoch));
+            bundle.live = Some(LiveStates::placed(page, at, self.epoch));
         }
         Ok(bundle)
     }
@@ -789,6 +1228,12 @@ impl LiveSite {
         out.push_str("]}");
     }
 
+    /// Notes that an element's children are about to change, with whether `:empty` matches it before they do.
+    fn note_children(&mut self, element: ElementId) {
+        let empty = lilyframe_compiler::selector::is_empty(&self.dom, element);
+        self.changes.note_children(element, Some(empty));
+    }
+
     /// Applies one of the DOM's change records (`__lily_mutations`) to the compiler's DOM; whether it may change what
     /// is drawn (and so needs the page compiled again).
     pub fn apply(&mut self, m: &Json) -> bool {
@@ -824,9 +1269,19 @@ impl LiveSite {
             "prop" => {
                 let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
                 self.changes.attributes.insert(e);
-                // (A property the invalidation does not know: its subtree and next siblings are restyled.)
-                self.changes.note_previous(e, "\0prop", None);
                 let value = m.get("v");
+                // Noted as the attribute the compiler reads it from, with its value before (a textarea's value, its
+                // text): what a rule naming it can reach is restyled, no more (`[value]`, `:checked`, `:empty`). Monaco
+                // sets its textarea's value at each key.
+                match name {
+                    "value" | "checked" | "selected" if self.dom[e].tag != "textarea" => {
+                        let before = self.dom[e].attr(name).map(str::to_string);
+                        self.changes.note_previous(e, name, before.as_deref());
+                    }
+                    "value" => self.changes.note_textarea_value(e),
+                    // (A property the invalidation does not know: its subtree and next siblings are restyled.)
+                    _ => self.changes.note_previous(e, "\0prop", None),
+                }
                 match name {
                     "value" => {
                         let v = value.and_then(Json::str).unwrap_or("").to_string();
@@ -856,7 +1311,7 @@ impl LiveSite {
             }
             "text" => {
                 let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
-                self.changes.parents.insert(e);
+                self.note_children(e);
                 self.changes.sheets |= self.is_sheet(e);
                 let children = std::mem::take(&mut self.dom.el(e).children);
                 for c in children {
@@ -875,7 +1330,7 @@ impl LiveSite {
                 // A text node's data: its element's children changed; a style element's or a script's own text.
                 match self.dom[e].parent {
                     Some(p) if self.dom[e].is_text() => {
-                        self.changes.parents.insert(p);
+                        self.note_children(p);
                         self.changes.sheets |= self.is_sheet(p);
                     }
                     _ => self.changes.sheets |= self.is_sheet(e),
@@ -890,20 +1345,21 @@ impl LiveSite {
                 let node = self.materialize(n);
                 // A node moved here leaves its parent.
                 if let Some(from) = self.dom[node].parent {
-                    self.changes.parents.insert(from);
+                    self.note_children(from);
                 }
+                self.note_children(parent);
                 // No deeper than the parser nests: past it, beside the deepest (audit of 2026-11-25, N4).
                 self.dom.insert_capped(parent, node, before);
-                self.changes.parents.insert(parent);
                 if let Some(placed) = self.dom[node].parent {
-                    self.changes.parents.insert(placed);
+                    // (Where it went, noted once it is there: empty before or not, not known.)
+                    self.changes.note_children(placed, None);
                 }
                 self.changes.sheets |= self.holds_sheet(node);
                 true
             }
             "remove" => {
                 let (Some(p), Some(e)) = (get(self, "p"), get(self, "i")) else { return false };
-                self.changes.parents.insert(p);
+                self.note_children(p);
                 self.changes.sheets |= self.holds_sheet(e);
                 self.dom.detach(e);
                 self.detached.push(e);
@@ -986,7 +1442,7 @@ impl LiveSite {
             let child = self.materialize(c);
             // A node the page had, moved into the new one: it leaves its parent.
             if let Some(from) = self.dom[child].parent {
-                self.changes.parents.insert(from);
+                self.note_children(from);
             }
             self.dom.insert_before(node, child, None);
         }
@@ -1001,11 +1457,11 @@ impl LiveSite {
         if n.get("t").and_then(Json::str).is_none() {
             let text = n.get("x").and_then(Json::str).unwrap_or("");
             if self.dom[node].text.as_deref() != Some(text) {
-                self.dom.el(node).text = Some(text.to_string());
                 if let Some(p) = self.dom[node].parent {
-                    self.changes.parents.insert(p);
+                    self.note_children(p);
                     self.changes.sheets |= self.is_sheet(p);
                 }
+                self.dom.el(node).text = Some(text.to_string());
             }
             return;
         }
@@ -1034,7 +1490,8 @@ impl LiveSite {
         }
         let kids: Vec<ElementId> = n.get("c").map(Json::array).unwrap_or(&[]).iter().map(|c| self.materialize(c)).collect();
         if self.dom[node].children != kids {
-            self.changes.parents.insert(node);
+            // (Its kids are made already, but not yet put in it: it is as it was.)
+            self.note_children(node);
             for old in std::mem::take(&mut self.dom.el(node).children) {
                 if self.dom[old].parent == Some(node) {
                     self.dom.el(old).parent = None;
@@ -1045,7 +1502,7 @@ impl LiveSite {
             for k in kids {
                 // A node moved in from elsewhere leaves its parent.
                 if let Some(from) = self.dom[k].parent {
-                    self.changes.parents.insert(from);
+                    self.note_children(from);
                 }
                 self.dom.insert_before(node, k, None);
             }
@@ -1422,6 +1879,283 @@ mod tests {
         assert_eq!(first_difference(&states.page.dom, live.dom()), None);
         let fresh = live.compile().unwrap().live.expect("states");
         assert_eq!(records_of(&states.page), records_of(&fresh.page));
+    }
+
+    /// A field's value or checkedness set by a script is noted as the attribute the compiler reads it from, with its
+    /// value before (a textarea's as its value: its text), so that the change restyles what a rule naming it reaches
+    /// and not the field's next siblings (Monaco sets its textarea's value at each key); a property the invalidation
+    /// does not know is noted as any attribute.
+    #[test]
+    fn a_fields_value_and_checkedness_are_noted_as_what_the_compiler_reads() {
+        let html = "<!doctype html><style>p:hover{color:red}</style><body><textarea id=t>old</textarea><input id=i value=a>\
+                    <input type=checkbox id=c><select><option id=o>x</option></select></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let id = |live: &LiveSite, name: &str| live.js_id(live.dom().find_by_id(DOCUMENT, name).unwrap()).unwrap();
+        let (t, i, c, o) = (id(&live, "t"), id(&live, "i"), id(&live, "c"), id(&live, "o"));
+        let records = [
+            format!(r#"{{"o":"prop","i":{t},"n":"value","v":"typed"}}"#),
+            format!(r#"{{"o":"prop","i":{i},"n":"value","v":"b"}}"#),
+            format!(r#"{{"o":"prop","i":{c},"n":"checked","v":true}}"#),
+            format!(r#"{{"o":"prop","i":{o},"n":"selected","v":true}}"#),
+            format!(r#"{{"o":"prop","i":{t},"n":"checked","v":true}}"#),
+        ];
+        for r in &records {
+            live.apply(&record_of(r));
+        }
+        let changes = live.take_changes();
+        let noted = |js: i32| changes.previous[&live.element(js).unwrap()].clone();
+        let textarea = vec![("\0value".to_string(), None), ("\0prop".to_string(), None)];
+        assert_eq!(noted(t), textarea, "a textarea's value, and a property no rule reads");
+        assert_eq!(noted(i), vec![("value".to_string(), Some("a".to_string()))]);
+        assert_eq!(noted(c), vec![("checked".to_string(), None)]);
+        assert_eq!(noted(o), vec![("selected".to_string(), None)]);
+        let dom = live.dom();
+        assert_eq!(dom[live.element(i).unwrap()].attr("value"), Some("b"));
+        assert!(dom[live.element(c).unwrap()].has_attr("checked"));
+        let text = dom[live.element(t).unwrap()].children[0];
+        assert_eq!(dom[text].text.as_deref(), Some("typed"));
+    }
+
+    /// The records that change an element's children note whether it was empty before the batch's first of them
+    /// (what `:empty` said of it then): a text set, a text node's data, a child inserted, removed or moved out.
+    #[test]
+    fn a_change_of_children_notes_whether_the_element_was_empty_before() {
+        let html = "<!doctype html><style>p:hover{color:red}</style><body><p id=a>one</p><p id=b></p><p id=c><i id=i>i</i></p>\
+                    <p id=d></p><p id=f>x</p></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let id = |live: &LiveSite, name: &str| live.js_id(live.dom().find_by_id(DOCUMENT, name).unwrap()).unwrap();
+        let (a, b, c, i, d, f) = (id(&live, "a"), id(&live, "b"), id(&live, "c"), id(&live, "i"), id(&live, "d"), id(&live, "f"));
+        let f_text = live.js_id(live.dom()[live.element(f).unwrap()].children[0]).unwrap();
+        let records = [
+            // A text set on one not empty, then on one empty; a text node's data emptied.
+            format!(r#"{{"o":"text","i":{a},"x":"uno","t":9001}}"#),
+            format!(r#"{{"o":"text","i":{b},"x":"now","t":9002}}"#),
+            format!(r#"{{"o":"data","i":{f_text},"x":""}}"#),
+            // A child moved from one to an empty one, then the first's text set again (its first note stands).
+            format!(r#"{{"o":"insert","p":{d},"b":null,"n":{{"i":{i},"t":"i","a":{{"id":"i"}},"c":[]}}}}"#),
+            format!(r#"{{"o":"text","i":{c},"x":"after","t":9003}}"#),
+        ];
+        for r in &records {
+            live.apply(&record_of(r));
+        }
+        let changes = live.take_changes();
+        let before = |js: i32| changes.empty_before.get(&live.element(js).unwrap()).copied();
+        assert_eq!(before(a), Some(Some(false)));
+        assert_eq!(before(b), Some(Some(true)));
+        assert_eq!(before(f), Some(Some(false)), "its text node had a character before");
+        assert_eq!(before(c), Some(Some(false)), "it had its <i> before the batch");
+        assert_eq!(before(d), Some(Some(true)));
+        assert!(lilyframe_compiler::selector::is_empty(live.dom(), live.element(f).unwrap()), "empty now");
+    }
+
+    /// The page made again from a tree as a compilation makes it (`node_section`): what a page rebased change after
+    /// change must be.
+    fn page_of(tree: &Tree, root: NodeId) -> crate::page::Page {
+        crate::page::Page::from_bundle(&Bundle { nodes: section_nodes(&node_section(tree, root)), ..Bundle::default() }).unwrap()
+    }
+
+    /// Two states of one DOM compiled twice, one following its changes' places from the nodes whose children changed
+    /// (`spliced`), the other walking them whole (`rebuilt`), and the page the first one shows.
+    struct Twins {
+        live: LiveSite,
+        spliced: LiveStates,
+        walked: LiveStates,
+        page: crate::page::Page,
+        /// The scripts' elements by their places, followed from each change as `Scripts::sync_view_rebase` follows them.
+        elements: HashMap<ElementId, usize>,
+    }
+
+    impl Twins {
+        fn new(html: &str) -> Twins {
+            let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+            let mut walked = live.compile().unwrap().live.expect("a page with :hover has states");
+            walked.walk_whole(true);
+            let bundle = live.compile().unwrap();
+            let page = crate::page::Page::from_bundle(&bundle).unwrap();
+            let mut spliced = bundle.live.expect("a page with :hover has states");
+            spliced.walk_whole(false);
+            assert_eq!(spliced.at, walked.at, "one DOM compiled twice placed alike");
+            let elements = spliced.element_places().into_iter().collect();
+            Twins { live, spliced, walked, page, elements }
+        }
+
+        fn id(&self, name: &str) -> i32 {
+            self.live.js_id(self.live.dom().find_by_id(DOCUMENT, name).unwrap()).unwrap()
+        }
+
+        /// A batch of records applied and compiled into both states, which must agree; how the first found its places, and
+        /// how many runs of places the change took out or put in.
+        fn change(&mut self, what: &str, batch: &[String]) -> (&'static str, usize) {
+            for r in batch {
+                self.live.apply(&record_of(r));
+            }
+            let (touched, changes) = (self.live.take_touched(), self.live.take_changes());
+            let change = self.spliced.restructure(self.live.dom(), &touched, &changes);
+            let reference = self.walked.restructure(self.live.dom(), &touched, &changes);
+            assert_eq!(change, reference, "{what}: the change");
+            assert_eq!(self.spliced.at, self.walked.at, "{what}: the places");
+            let change = change.unwrap_or_else(|why| panic!("{what}: {why}"));
+            self.check(what, &change);
+            (self.spliced.how, change.splices.len())
+        }
+
+        /// The page the change rebases is the page made again from its tree, and the scripts' elements follow it.
+        fn check(&mut self, what: &str, change: &TreeChange) {
+            self.page.rebase(change).unwrap_or_else(|why| panic!("{what}: {why}"));
+            let again = page_of(&self.spliced.page.tree, self.spliced.at.nodes[0]);
+            assert_eq!(self.page.nodes.len(), again.nodes.len(), "{what}: the page's nodes");
+            if let Some(p) = (0..again.nodes.len()).find(|&p| self.page.nodes[p] != again.nodes[p]) {
+                panic!("{what}: node {p} rebased is not the node made again:\n{:?}\n{:?}", self.page.nodes[p], again.nodes[p]);
+            }
+            // The scripts' elements followed from the change are the elements' places now.
+            self.elements.retain(|_, p| change.place(*p).map(|m| *p = m).is_some());
+            self.elements.extend(change.elements_added.iter().copied());
+            let mut followed: Vec<(ElementId, usize)> = self.elements.iter().map(|(&e, &p)| (e, p)).collect();
+            let mut now = self.spliced.element_places();
+            (followed.sort_unstable(), now.sort_unstable());
+            assert_eq!(followed, now, "{what}: the elements' places");
+        }
+
+        /// An element's node's place.
+        fn place(&self, name: &str) -> usize {
+            let e = self.live.element(self.id(name)).unwrap();
+            self.spliced.element_places().into_iter().find(|&(x, _)| x == e).unwrap().1
+        }
+
+        /// The depth of an element's node (the viewport's node at 1).
+        fn depth(&self, name: &str) -> usize {
+            let (mut depth, mut up) = (1, self.spliced.at.parents[self.place(name)]);
+            while up >= 0 {
+                depth += 1;
+                up = self.spliced.at.parents[up as usize];
+            }
+            depth
+        }
+    }
+
+    /// A page's places after its scripts changed its tree, followed from the nodes whose children changed alone
+    /// (`spliced`), are the places walked again whole (`rebuilt`): the same change (splices, subtrees taken out, records,
+    /// new elements), the same nodes, parents and nodes naming others; the page the change rebases is the page made again
+    /// from the tree, and the scripts' elements follow it. For children put first, between and last, three runs ending
+    /// at one place, a subtree taken out with a change inside it, an element given no boxes and given them back, a node
+    /// moved, a change of an attribute alone, and several parts of the page changed at once.
+    #[test]
+    fn a_change_followed_from_the_nodes_it_changed_is_the_change_walked_whole() {
+        let mut twins = Twins::new(
+            "<!doctype html><style>p:hover{color:red} .gone{display:none}</style><body>\
+             <div id=a><p id=p1>one</p><p id=p2>two <b id=b1>bold</b></p></div>\
+             <ul id=o><li id=l1>first</li><li id=l2>second</li></ul><input id=f value=typed>\
+             <section id=s><div id=d1><span id=s1>x</span></div></section><p id=z>end</p></body>",
+        );
+        let [a, p1, p2, b1, o, l1, l2, s, d1, z] = ["a", "p1", "p2", "b1", "o", "l1", "l2", "s", "d1", "z"].map(|n| twins.id(n));
+        let body = twins.live.js_id(twins.live.dom()[twins.live.element(a).unwrap()].parent.unwrap()).unwrap();
+        let li = |i: u32, text: &str| format!(r#"{{"i":{i},"t":"li","a":{{}},"c":[{{"i":{},"x":"{text}"}}]}}"#, i + 1);
+        let batches: Vec<(&str, Vec<String>)> = vec![
+            // (The input after the list: its record names its text leaf by its place, which moved.)
+            ("an item put first", vec![format!(r#"{{"o":"insert","p":{o},"b":{l1},"n":{}}}"#, li(9100, "zero"))]),
+            (
+                "children put last in the last node and after it",
+                vec![
+                    format!(r#"{{"o":"insert","p":{z},"b":null,"n":{{"i":9102,"t":"span","a":{{}},"c":[{{"i":9103,"x":" more"}}]}}}}"#),
+                    format!(r#"{{"o":"insert","p":{body},"b":null,"n":{{"i":9104,"t":"p","a":{{}},"c":[{{"i":9105,"x":"after"}}]}}}}"#),
+                ],
+            ),
+            (
+                "three runs ending at one place",
+                vec![
+                    format!(r#"{{"o":"insert","p":{b1},"b":null,"n":{{"i":9106,"t":"i","a":{{}},"c":[{{"i":9107,"x":"!"}}]}}}}"#),
+                    format!(r#"{{"o":"insert","p":{p2},"b":null,"n":{{"i":9108,"t":"em","a":{{}},"c":[{{"i":9109,"x":"em"}}]}}}}"#),
+                    format!(r#"{{"o":"insert","p":{a},"b":null,"n":{{"i":9110,"t":"p","a":{{"id":"p3"}},"c":[{{"i":9111,"x":"three"}}]}}}}"#),
+                ],
+            ),
+            (
+                "a subtree taken out with a change inside it",
+                vec![
+                    format!(r#"{{"o":"insert","p":{d1},"b":null,"n":{{"i":9112,"t":"span","a":{{}},"c":[{{"i":9113,"x":"y"}}]}}}}"#),
+                    format!(r#"{{"o":"remove","p":{body},"i":{s}}}"#),
+                ],
+            ),
+            (
+                "an element given no boxes, another's text",
+                vec![format!(r#"{{"o":"attr","i":{l2},"n":"class","v":"gone"}}"#), format!(r#"{{"o":"text","i":{p1},"x":"uno","t":9114}}"#)],
+            ),
+            ("a node moved", vec![format!(r#"{{"o":"insert","p":{o},"b":null,"n":{{"i":{p1},"t":"p","a":{{"id":"p1"}},"c":[{{"i":9114,"x":"uno"}}]}}}}"#)]),
+            ("an element given its boxes back", vec![format!(r#"{{"o":"attr","i":{l2},"n":"class","v":null}}"#)]),
+            ("an attribute alone", vec![format!(r#"{{"o":"attr","i":{a},"n":"title","v":"t"}}"#)]),
+            (
+                "several parts at once",
+                vec![
+                    format!(
+                        r#"{{"o":"insert","p":{a},"b":{p2},"n":{{"i":9120,"t":"div","a":{{}},"c":[{{"i":9121,"t":"div","a":{{}},"c":[{{"i":9122,"t":"span","a":{{}},"c":[{{"i":9123,"x":"deep"}}]}}]}},{{"i":9124,"x":"tail"}}]}}}}"#
+                    ),
+                    format!(r#"{{"o":"remove","p":{o},"i":{l1}}}"#),
+                    format!(r#"{{"o":"insert","p":{body},"b":{z},"n":{{"i":9130,"t":"ul","a":{{}},"c":[{},{},{}]}}}}"#, li(9131, "a"), li(9133, "b"), li(9135, "c")),
+                    format!(r#"{{"o":"text","i":{z},"x":"the end","t":9137}}"#),
+                ],
+            ),
+        ];
+        for (what, batch) in &batches {
+            let (how, splices) = twins.change(what, batch);
+            assert_eq!(how, "spliced", "{what}: followed from its changed nodes");
+            assert_eq!(splices == 0, *what == "an attribute alone", "{what}: {splices} runs of places");
+        }
+    }
+
+    /// A restyle that gives elements other boxes (a hover showing a list, hiding a hint, adding an ::after) follows its
+    /// places from the nodes it rearranged (`states::rearrange`), as a change of the scripts does: the same change and
+    /// places as walked whole, the page rebased the page made again.
+    #[test]
+    fn a_restyle_that_gives_elements_other_boxes_is_followed_as_it_is_walked_whole() {
+        let mut twins = Twins::new(
+            "<!doctype html><style>#m .menu{display:none} #m:hover .menu{display:block} #m:hover .hint{display:none} \
+             #m:hover::after{content:'open'} p:hover{color:red}</style><body><p>before</p><div id=m><span class=hint>hint</span>\
+             <ul class=menu><li>one</li><li>two</li></ul></div><p id=z>after</p></body>",
+        );
+        let m = twins.place("m");
+        for (what, hover) in [("hovered", Some(m)), ("left", None), ("hovered again", Some(m))] {
+            match (twins.spliced.apply(hover, None, None), twins.walked.apply(hover, None, None)) {
+                (Restyled::Tree(change), Restyled::Tree(reference)) => {
+                    assert_eq!(change, reference, "{what}: the change");
+                    assert_eq!(twins.spliced.at, twins.walked.at, "{what}: the places");
+                    assert_eq!(twins.spliced.how, "spliced", "{what}");
+                    assert!(!change.splices.is_empty(), "{what}: no boxes added or taken out");
+                    twins.check(what, &change);
+                }
+                (change, reference) => panic!("{what}: {change:?} against {reference:?}"),
+            }
+        }
+    }
+
+    /// A page nesting as deep as the core may flatten it is walked whole at each change, as is a change that would put
+    /// a node that deep (what the core flattens is placed as `record::core_tree` places it); once the page nests less
+    /// deep again its changes are followed from their nodes again.
+    #[test]
+    fn a_change_as_deep_as_the_core_flattens_is_walked_whole() {
+        let mut html = String::from("<!doctype html><style>p:hover{color:red}</style><body><p id=top>top</p>");
+        html.push_str(&"<div>".repeat(SHALLOW - 12));
+        html.push_str("<div id=in>in</div>");
+        html.push_str(&"</div>".repeat(SHALLOW - 12));
+        let mut twins = Twins::new(&html);
+        let (top, inner) = (twins.id("top"), twins.id("in"));
+        let depth = twins.depth("in");
+        assert!(depth + 4 < SHALLOW, "the page nests {depth} deep");
+        let small = |i: u32| format!(r#"{{"o":"insert","p":{top},"b":null,"n":{{"i":{i},"t":"b","a":{{}},"c":[{{"i":{},"x":"b"}}]}}}}"#, i + 1);
+        assert_eq!(twins.change("a node put in", &[small(9200)]).0, "spliced");
+        // A chain of divs under #in going past SHALLOW.
+        let mut chain = String::from(r#"{"i":9300,"t":"div","a":{"id":"chain"},"c":["#);
+        let levels = SHALLOW - depth + 2;
+        for k in 1..levels {
+            chain.push_str(&format!(r#"{{"i":{},"t":"div","a":{{}},"c":["#, 9300 + k));
+        }
+        chain.push_str(r#"{"i":9999,"x":"deepest"}"#);
+        chain.push_str(&"]}".repeat(levels));
+        assert_eq!(twins.change("a subtree past SHALLOW", &[format!(r#"{{"o":"insert","p":{inner},"b":null,"n":{chain}}}"#)]).0, "walked whole");
+        assert!(twins.spliced.at.deep);
+        assert_eq!(twins.change("a node put in a deep page", &[small(9202)]).0, "walked whole");
+        let chain = twins.id("chain");
+        assert_eq!(twins.change("the deep subtree taken out", &[format!(r#"{{"o":"remove","p":{inner},"i":{chain}}}"#)]).0, "walked whole");
+        assert!(!twins.spliced.at.deep);
+        assert_eq!(twins.change("a node put in once the page is shallow again", &[small(9204)]).0, "spliced");
     }
 
     #[test]

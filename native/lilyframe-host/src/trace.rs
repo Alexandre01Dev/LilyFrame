@@ -9,6 +9,13 @@ pub fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("FROG_TRACE_COMPILES").is_some())
 }
 
+/// Whether `LF_TRACE_LIVE` is set: what each change of a live page's DOM cost on its way to the view (its places, the
+/// view's rebase, the element places synced), on stderr. Read once: the per-change paths ask it at every batch.
+pub fn live() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LF_TRACE_LIVE").is_some())
+}
+
 /// The process's private bytes (committed), in MB; 0 where not reported.
 pub fn private_mb() -> f64 {
     #[cfg(windows)]

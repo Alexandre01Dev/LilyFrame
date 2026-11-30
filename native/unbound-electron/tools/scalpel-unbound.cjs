@@ -10,7 +10,10 @@
 //     builds from process.resourcesPath still hold; the bundle's other resources are linked beside it, app.asar.unpacked
 //     too. An app shipped as a Contents/Resources/app folder runs from there, as it is;
 //   - it gets a scratch home folder (HOME: unbound-electron's app.getPath follows os.homedir(), and takes no
-//     --user-data-dir), so it starts signed out, with a profile of its own, and the app's own stays as it was;
+//     --user-data-dir), so it starts signed out, with a profile of its own, and the app's own stays as it was. On macOS
+//     and Linux that folder is under /tmp, not the system's temporary folder (macOS's /var/folders/…/T/ is 49 bytes
+//     long): a Unix socket an app makes in its caches must fit in 104 bytes (sun_path), as Bitwarden's
+//     <home>/Library/Caches/com.bitwarden.desktop/s.af does from a real home. <scratch>/home is a link to it;
 //   - it runs as a packaged app runs (UNBOUND_ELECTRON_PACKAGED=1: app.isPackaged, no dev server looked for), its V8
 //     heaps written to <scratch>/heaps for scalpel;
 //   - it is a process group of its own: stopping it ends the main process, its FrogLight windows and anything they
@@ -230,9 +233,38 @@ function killGroup(pid, signal) {
 function cleanup(run) {
   clearTimeout(run.timer);
   runs.delete(run.id);
-  try {
-    fs.rmSync(run.dir, { recursive: true, force: true });
-  } catch {}
+  // (The home first when it is a folder of its own: <scratch>/home is only a link to it.)
+  for (const dir of [run.home, run.dir]) {
+    if (!dir) continue;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+/** Where a run's home folders go: /tmp on macOS and Linux (short: see the top), the run's own folder on Windows. */
+function homeBase(platform = process.platform) {
+  return platform === 'win32' ? null : '/tmp';
+}
+
+/**
+ * A run's home folder: a new one under `base` (0700, as mkdtemp makes it) with `<dir>/home` a link to it, or
+ * `<dir>/home` itself when there is no base or it cannot be written. Its path, and whether it is a folder of its own.
+ */
+function makeHome(dir, base = homeBase()) {
+  const link = path.join(dir, 'home');
+  if (base) {
+    let home = null;
+    try {
+      home = fs.mkdtempSync(path.join(base, 'scalpel-home-'));
+      fs.symlinkSync(home, link);
+      return { home, own: true };
+    } catch {
+      if (home) fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+  fs.mkdirSync(link);
+  return { home: link, own: false };
 }
 
 /**
@@ -281,7 +313,7 @@ function lines(stream, give) {
  */
 async function start({ id, bundle, settings = null, vscode = false }, dispatch, { env = process.env } = {}) {
   const say = (...text) => dispatch({ type: 'unbound-log', id, lines: text });
-  const run = { id, dir: null, child: null, pid: null, stopped: false, timer: null };
+  const run = { id, dir: null, home: null, child: null, pid: null, stopped: false, timer: null };
   runs.set(id, run);
   if (!exitHooked) {
     exitHooked = true;
@@ -312,9 +344,10 @@ async function start({ id, bundle, settings = null, vscode = false }, dispatch, 
       say(`its code is the folder ${shortPath(source.path)}: it runs from there, as it is`);
     }
     if (run.stopped) return cleanup(run);
-    const home = path.join(run.dir, 'home');
+    const made = makeHome(run.dir);
+    const home = made.home;
+    if (made.own) run.home = home;
     const heaps = path.join(run.dir, 'heaps');
-    fs.mkdirSync(home);
     fs.mkdirSync(heaps);
     const isolated = vscode ? vscodeIsolation(run.dir) : { env: {}, args: [] };
     const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1', ...isolated.env }, settings);
@@ -337,7 +370,7 @@ async function start({ id, bundle, settings = null, vscode = false }, dispatch, 
     });
     if (child.pid) {
       say(`started on unbound-electron: pid ${child.pid}, home ${shortPath(home)}`);
-      dispatch({ type: 'unbound-started', id, pid: child.pid, dir: run.dir });
+      dispatch({ type: 'unbound-started', id, pid: child.pid, dir: run.dir, home });
     }
   } catch (error) {
     cleanup(run);
@@ -375,4 +408,4 @@ function running() {
   return [...runs.values()].map(({ id, pid, dir }) => ({ id, pid, dir }));
 }
 
-module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, vscodeIsolation, VSCODE_SETTINGS, start, stop, stopAll, running };
+module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, vscodeIsolation, VSCODE_SETTINGS, homeBase, makeHome, start, stop, stopAll, running };

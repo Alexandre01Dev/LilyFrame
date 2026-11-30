@@ -68,12 +68,12 @@ its main script (`main`, else `index.js`).
 - `UNBOUND_ELECTRON_FROGLIGHT_ARGS` adds FrogLight arguments for every window (`--hidden`, `--stats`).
 - `UNBOUND_ELECTRON_QUIET=1` keeps only the windows' errors in the output.
 
-`docs/electron-compat.md` in the LillyFrame repository lists every variable, what Electron's API covers today, and what
+`docs/electron-compat.md` in the LilyFrame repository lists every variable, what Electron's API covers today, and what
 differs from Electron.
 
 ## Making the package
 
-In a LillyFrame checkout, once FrogLight, the engine and the JS bridge are built:
+In a LilyFrame checkout, once FrogLight, the engine and the JS bridge are built:
 
 ```bash
 node native/unbound-electron/tools/make-package.cjs     # → native/unbound-electron/target/unbound_electron

@@ -108,14 +108,30 @@ impl View {
         self.page.nodes[n].iframe.as_deref().is_some_and(is_native)
     }
 
-    /// A message for the page of iframe `n` (its scripts' `message` event, at the frame's next turn).
-    pub(crate) fn post_to_frame(&mut self, n: usize, message: String) {
+    /// A message for the page of iframe `n` (its scripts' `message` event, at the frame's next turn): false when it is
+    /// dropped (too many wait: a frame that never starts keeps no unbounded queue).
+    pub(crate) fn post_to_frame(&mut self, n: usize, message: String) -> bool {
         const MAX_WAITING: usize = 1024;
         let waiting = self.frame_posts.entry(n).or_default();
-        // A frame that never starts (no scripts) keeps no unbounded queue.
-        if waiting.len() < MAX_WAITING {
-            waiting.push(message);
+        if waiting.len() >= MAX_WAITING {
+            return false;
         }
+        waiting.push(message);
+        true
+    }
+
+    /// The origin of iframe `n`'s page (`View::origin`): its page's once it started; else what it will be, an opaque
+    /// one for a sandbox without allow-same-origin (or a record that does not say), this page's for the others (a
+    /// srcdoc's, a file of this page's site).
+    pub(crate) fn frame_origin(&self, n: usize) -> String {
+        if let Some(v) = self.iframes.get(&n).and_then(|f| f.view.as_ref()) {
+            return v.origin.clone();
+        }
+        let opaque = match self.iframes.get(&n) {
+            Some(f) => f.opaque,
+            None => self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).and_then(|i| i.opaque),
+        };
+        if opaque == Some(false) { self.origin.clone() } else { String::new() }
     }
 
     /// What this page's iframes posted to it since the last time, each with its iframe's node.
@@ -133,7 +149,12 @@ impl View {
                 s.scripts.post_message(s.world.as_mut(), view, &message);
             }
         }
-        for message in s.scripts.take_frame_outbox() {
+        let outbox = s.scripts.take_frame_outbox();
+        if !outbox.is_empty() {
+            // (This page's scripts take them at their next turn: due now.)
+            self.wake_now();
+        }
+        for message in outbox {
             self.frame_messages.push((n, message));
         }
     }
@@ -201,9 +222,13 @@ impl View {
             self.exchange_messages(n, &mut f);
             self.draw_frame(host, list, &mut f, scale);
             self.exchange_messages(n, &mut f);
-        } else if f.started && content.w > 0.0 && content.h > 0.0 {
+        } else if f.started || content.w <= 0.0 || content.h <= 0.0 {
             // Just out of the view (within the paint's margin, so not undrawn either): its scripts go on as an undrawn
-            // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them).
+            // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of no size
+            // (0 by 0: a frame that only does work), it loads and runs as an undrawn one does, nothing of it shown.
+            if !f.started {
+                self.start_frame(&mut f);
+            }
             self.exchange_messages(n, &mut f);
             f.pump();
             self.exchange_messages(n, &mut f);
@@ -287,11 +312,15 @@ impl View {
         // Its share of the page's MathML assembly glyphs, under the key it keeps.
         let budget = f.budget.get_or_insert_with(|| (self.math_budget.clone(), self.math_budget.key())).clone();
         let iframe = &f.iframe;
+        // The query and fragment its src gives its file, kept in its address: VS Code's extension host iframe reads its
+        // id and its parent's origin from its query (`location.search` was '').
+        let rest = iframe.source.as_deref().and_then(|s| s.find(['?', '#']).map(|i| &s[i..])).unwrap_or("");
         let live = crate::live::LiveSite::open_frame(
             &site.root,
             &site.directory,
             iframe.srcdoc.as_deref(),
             iframe.file.as_deref(),
+            rest,
             iframe.no_scrolling,
             w,
             h,
@@ -311,6 +340,15 @@ impl View {
             Ok(opened) => {
                 let mut view = opened.view;
                 view.nested = true;
+                // Its origin: an opaque one in a sandbox without allow-same-origin (or when its record does not say);
+                // this page's for a srcdoc (about:), as a browser's; else its own address's (a file's: "null").
+                let about = opened.dom.as_ref().is_none_or(|d| d.href.starts_with("about:"));
+                if f.opaque != Some(false) {
+                    view.origin = String::new();
+                } else if about {
+                    view.origin = self.origin.clone();
+                }
+                view.parent_origin = Some(self.origin.clone());
                 view.frame_place = f.place;
                 view.frame_withheld = self.withholds(f);
                 // Its shadows' textures are given back by this page's frame, never in the middle of one.
@@ -346,30 +384,29 @@ impl View {
             if self.iframes.get(&n).is_some_and(|f| f.painted_in == self.frames) {
                 continue;
             }
-            let Some(b) = self.doc.box_of(n) else { continue };
-            if b.width <= 0.0 || b.height <= 0.0 {
-                continue;
-            }
-            let border = Rect::new(
-                self.bounds.x + b.x as f32,
-                self.bounds.y + b.y as f32 + self.shift(Some(n)),
-                b.width as f32,
-                b.height as f32,
-            );
-            let content = snap(self.content_box(border, n), scale);
-            if content.w <= 0.0 || content.h <= 0.0 {
-                continue;
-            }
+            // One with no box (display: none, or under one) or of no size loads and runs all the same, undrawn, as a
+            // browser runs it: a frame that only does work (VS Code's extension host's, an OAuth silent refresh). Of no
+            // size, where its box is (at the page's corner without one).
+            let boxed = self.doc.box_of(n);
+            let content = match &boxed {
+                Some(b) => {
+                    let (w, h) = (b.width.max(0.0) as f32, b.height.max(0.0) as f32);
+                    let border = Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)), w, h);
+                    let c = snap(self.content_box(border, n), scale);
+                    Rect::new(c.x, c.y, c.w.max(0.0), c.h.max(0.0))
+                }
+                None => Rect::new(self.bounds.x, self.bounds.y, 0.0, 0.0),
+            };
             let mut f = match self.iframes.remove(&n) {
                 Some(f) => f,
                 None => {
                     let Some(iframe) = self.page.nodes[n].iframe.as_deref() else { continue };
-                    // A lazy one waits until it is near the view (above or below it, or beside it).
+                    // A lazy one waits until it is near the view (above or below it, or beside it): never, without a box.
                     let v = self.bounds;
                     let distance = (v.y - (content.y + content.h))
                         .max(content.y - (v.y + v.h))
                         .max((v.x - (content.x + content.w)).max(content.x - (v.x + v.w)));
-                    if iframe.lazy && distance > LAZY_DISTANCE {
+                    if iframe.lazy && (boxed.is_none() || distance > LAZY_DISTANCE) {
                         continue;
                     }
                     Frame::new(iframe.clone())
@@ -507,11 +544,13 @@ impl View {
         self.iframes.values().any(|f| f.view.as_ref().is_some_and(|v| v.animating()))
     }
 
-    /// The soonest an iframe's page wants a frame (a caret's blink).
+    /// The soonest an iframe's page wants a frame (a caret's blink), or a turn for its scripts: a timer due, news of
+    /// its workers or of its page's world through a port they share (`JsWorld::pending`: now).
     pub(crate) fn frames_wake_at(&self) -> Option<Instant> {
         let views = self.iframes.values().filter_map(|f| f.view.as_ref().and_then(|v| v.wake_at()));
         let timers = self.iframes.values().filter_map(|f| f.scripts.as_ref().and_then(|s| s.scripts.next_wake()));
-        views.chain(timers).min()
+        let news = self.iframes.values().any(|f| f.scripts.as_ref().is_some_and(|s| s.world.pending())).then(Instant::now);
+        views.chain(timers).chain(news).min()
     }
 
     /// Whether the scripts of an iframe's page (or of one inside it) have a timer due within `within` (a capture waits
@@ -615,6 +654,62 @@ fn inside(r: Rect, x: f32, y: f32) -> bool {
 /// `allow-same-origin`, the iframe record's flags 32 and 64), or its record does not say (None: an older bundle), or the
 /// page around it is itself told nothing (`around_withheld`). An opaque origin learns nothing of the page that embeds it.
 /// The C# host's `LilyFrameView.Withholds`.
+/// The origin of a page at `href`, serialized as the HTML standard does (`scheme://host[:port]`, the scheme's default
+/// port left out, a blob: address's its inner one's); "null" for an address of no origin of its own (a file's, about:,
+/// data:), as a browser serializes those.
+pub fn origin_of(href: &str) -> String {
+    const NONE: &str = "null";
+    let Some((scheme, rest)) = href.split_once(':') else { return NONE.into() };
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme == "blob" {
+        return origin_of(rest);
+    }
+    let default = match scheme.as_str() {
+        "http" | "ws" => 80,
+        "https" | "wss" => 443,
+        "ftp" => 21,
+        _ => return NONE.into(),
+    };
+    let Some(rest) = rest.strip_prefix("//") else { return NONE.into() };
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = match host_port.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((h, p)) => (format!("[{h}]"), p.strip_prefix(':')),
+            None => return NONE.into(),
+        },
+        None => match host_port.rsplit_once(':') {
+            Some((h, p)) => (h.to_owned(), Some(p)),
+            None => (host_port.to_owned(), None),
+        },
+    };
+    if host.is_empty() || host == "[]" {
+        return NONE.into();
+    }
+    let host = host.to_ascii_lowercase();
+    match port.filter(|p| !p.is_empty()).map(str::parse::<u16>) {
+        None => format!("{scheme}://{host}"),
+        Some(Ok(p)) if p == default => format!("{scheme}://{host}"),
+        Some(Ok(p)) => format!("{scheme}://{host}:{p}"),
+        Some(Err(_)) => NONE.into(),
+    }
+}
+
+/// Whether postMessage's target origin (as the bridge gives it: '*', '/' for the sender's own, an origin serialized)
+/// lets a message from a page of origin `from` reach one of origin `to` ("" for an opaque one, which only '*' reaches).
+pub fn target_matches(target: &str, from: &str, to: &str) -> bool {
+    match target {
+        "*" => true,
+        "/" => !from.is_empty() && from == to,
+        _ => !to.is_empty() && target == to,
+    }
+}
+
+/// An origin as a message event says it (`event.origin`): an opaque one's "null".
+pub fn serialized(origin: &str) -> &str {
+    if origin.is_empty() { "null" } else { origin }
+}
+
 pub(crate) fn withholds(around_withheld: bool, opaque: Option<bool>) -> bool {
     around_withheld || opaque != Some(false)
 }
@@ -627,5 +722,44 @@ mod withholds_tests {
         assert!(super::withholds(false, Some(true)));
         assert!(super::withholds(false, None), "an older record, which does not say: closed");
         assert!(super::withholds(true, Some(false)), "within a frame told nothing");
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::{origin_of, serialized, target_matches};
+
+    #[test]
+    fn an_address_has_the_origin_a_browser_serializes() {
+        for (href, origin) in [
+            ("https://Example.COM/a/b?c#d", "https://example.com"),
+            ("https://example.com:443/", "https://example.com"),
+            ("http://example.com:80", "http://example.com"),
+            ("http://example.com:8080/x", "http://example.com:8080"),
+            ("https://user:pw@example.com:8443/", "https://example.com:8443"),
+            ("http://[::1]:3000/", "http://[::1]:3000"),
+            ("blob:https://example.com/uuid", "https://example.com"),
+            ("file:///C:/site/index.html", "null"),
+            ("about:srcdoc", "null"),
+            ("data:text/html,hi", "null"),
+            ("https://example.com:notaport/", "null"),
+            ("https:///nohost", "null"),
+            ("not an address", "null"),
+        ] {
+            assert_eq!(origin_of(href), origin, "{href}");
+        }
+    }
+
+    #[test]
+    fn a_target_origin_lets_a_message_through_to_its_origin_only() {
+        assert!(target_matches("*", "", ""), "'*' reaches even an opaque page");
+        assert!(target_matches("/", "https://a.example", "https://a.example"));
+        assert!(!target_matches("/", "https://a.example", "https://b.example"));
+        assert!(!target_matches("/", "", ""), "an opaque origin is no page's but its own");
+        assert!(target_matches("https://a.example", "null", "https://a.example"));
+        assert!(!target_matches("https://a.example", "null", "https://a.example:8443"));
+        assert!(target_matches("null", "null", "null"), "file: pages, as LilyFrame's origins have them");
+        assert!(!target_matches("null", "null", ""), "an opaque page is not reached by name");
+        assert_eq!((serialized(""), serialized("https://a.example")), ("null", "https://a.example"));
     }
 }

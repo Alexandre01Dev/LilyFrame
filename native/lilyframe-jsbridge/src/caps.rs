@@ -14,6 +14,7 @@
 //! |---|---|---|
 //! | `fs` | `fs.*` (`lilyframe.fs`) | no `lilyframe.fs`; an operation throws NotAllowedError naming `fs` |
 //! | `pty` | `pty.*` (`lilyframe.pty`) | no `lilyframe.pty`; the same, naming `pty` |
+//! | `node` | `node.*` (`lilyframe.node`: Node programs on isolates of this process) | no `lilyframe.node`; the same, naming `node` |
 //! | `clipboard-read` | `clipboard.read` by a script, during the user's gesture | the user's own paste (Ctrl+V) only |
 //! | `clipboard-write` | `clipboard.write` by a script, during the user's gesture | the user's own copy (Ctrl+C) only |
 //! | `trusted-bytecode` | `lfjs_load_bytecode`, `lfjs_load_bytecode_file`: the content's bytecode (a bundle's, a site's) | refused (-1): the sources run. The bridge's own sealed code cache is not this |

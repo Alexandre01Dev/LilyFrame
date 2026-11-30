@@ -907,6 +907,18 @@ impl Dom {
         self.changed_data(id);
     }
 
+    /// `c` added at the end of a text-like node's data, in place: the parser's characters, one at a time (a text node
+    /// set anew for each was copied whole each time, quadratic in its length: a page's 600 KB inline script took 30 s).
+    pub fn push_data(&mut self, id: Id, c: char) {
+        let n = self.nodes[id as usize];
+        if !matches!(n.kind, TEXT | CDATA | COMMENT | PROCESSING_INSTRUCTION) {
+            return;
+        }
+        self.texts[n.data as usize].push(c);
+        self.version += 1;
+        self.changed_data(id);
+    }
+
     /// `textContent = text` on an element or fragment: its children replaced by one text node (none for "").
     pub fn set_text_content(&mut self, id: Id, text: &str) -> Id {
         match self.kind(id) {

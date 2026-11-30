@@ -173,8 +173,54 @@ fn starts_with_function(value: &str) -> bool {
     ["calc(", "min(", "max(", "clamp(", "fit-content(", "var(", "env(", "minmax(", "repeat("].iter().any(|f| value.starts_with(f))
 }
 
+/// The functions no layout of the engine resolves, whatever the property: a value calling one is dropped, as a browser
+/// without them drops it, so the declaration before it (its fallback) stays and `@supports` and `CSS.supports` answer
+/// false. CSS anchor positioning's (Chromium 125): `top: 10px; top: anchor(bottom)` kept `anchor(bottom)`, which
+/// meant nothing, over the 10px a browser without it keeps, and `@supports (top: anchor(top))` told a page it could
+/// count on it. Out of this list when the layout resolves them.
+const UNRESOLVED_FUNCTIONS: &[&str] = &["anchor", "anchor-size"];
+
+/// Whether a value calls one of `UNRESOLVED_FUNCTIONS`: a name followed by `(`, outside strings (an unquoted url
+/// holds no `(`).
+fn calls_unresolved(value: &str) -> bool {
+    let b = value.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != quote {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            c if ident(c) => {
+                let start = i;
+                while i < b.len() && ident(b[i]) {
+                    i += 1;
+                }
+                if b.get(i) != Some(&b'(') {
+                    continue;
+                }
+                let name = &value[start..i];
+                if UNRESOLVED_FUNCTIONS.iter().any(|f| name.eq_ignore_ascii_case(f)) {
+                    return true;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Whether the browser keeps `property: value`, the value lowercased as the cascade and `@supports` give it.
 pub fn is_valid(property: &str, value: &str) -> bool {
     if value.is_empty() {
+        return false;
+    }
+    // (Most values name no anchor: the scan only for those that may.)
+    if value.contains("anchor") && calls_unresolved(value) {
         return false;
     }
     // Edge 158 has neither fit-content() nor stretch() on a box's size: dropped, as it drops them.

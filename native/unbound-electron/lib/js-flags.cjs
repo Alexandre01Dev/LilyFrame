@@ -8,7 +8,8 @@
 // takes V8 flags as its own arguments, so each `--js-flags` is split into the flags it holds.
 //
 // unbound-electron also gives the Node processes it starts V8 flags of its own: UNBOUND_ELECTRON_JS_FLAGS, else
-// RUNTIME_DEFAULT. They come first, so an app's flags (its execArgv, its --js-flags) win over them.
+// RUNTIME_DEFAULT. They come first, so an app's flags (its execArgv, its --js-flags) win over them. The app's forks of
+// this Node (child_process.fork: a language server) get those it is not given already (forkOptions).
 
 /**
  * unbound-electron's own flags when UNBOUND_ELECTRON_JS_FLAGS is not set: a young generation of at most 1 MB a semi-space
@@ -63,4 +64,62 @@ function mainRestartArgs({ execPath, execArgv, script, args, env = process.env }
   return missing.length ? [execPath, ...missing, ...execArgv, script, ...args] : null;
 }
 
-module.exports = { RUNTIME_DEFAULT, splitFlags, nodeArgs, runtimeFlags, utilityExecArgv, mainRestartArgs };
+/** A V8 flag's name, `_` read as `-` as V8 does: `--max_semi_space_size=1` → `--max-semi-space-size`. */
+function flagName(flag) {
+  return String(flag).split('=')[0].replace(/_/g, '-');
+}
+
+/**
+ * The options of a fork of this Node by the app (`child_process.fork`), with unbound-electron's flags that the child is
+ * not given already, before its execArgv; null to fork as asked.
+ *
+ * Electron runs such a fork on its own Node (`process.execPath`, as Node). Here that Node is unbound-electron's, and
+ * the child takes its flags as the utility processes do: a language server an extension forks is one (it passes an
+ * execArgv of its own, so it would get none of the main process's). A flag the child is given already, in its execArgv
+ * (the parent's when the fork names none) or in its NODE_OPTIONS, is left to it. A fork of another executable
+ * (`options.execPath`) is left as it is, and so is every process the app spawns: a Node run from the terminal or
+ * debugged is the user's own.
+ *
+ * On macOS, a process started from an app bundle (`bundle`: lib/app-bundle.cjs's startedFrom) forks from it as well,
+ * as Electron's Node, the app's executable, does: the child has the same main bundle.
+ */
+function forkOptions(options, { execPath = process.execPath, execArgv = process.execArgv, env = process.env, bundle = require('./app-bundle.cjs').startedFrom() } = {}) {
+  const o = options || {};
+  if (o.execPath !== undefined && o.execPath !== execPath) return null;
+  const childArgv = o.execArgv === undefined ? execArgv : o.execArgv;
+  const childEnv = o.env || env;
+  const given = new Set([...nodeArgs(childArgv), ...splitFlags(childEnv.NODE_OPTIONS)].map(flagName));
+  const missing = runtimeFlags(env).filter((flag) => !given.has(flagName(flag)));
+  if (!missing.length && !bundle) return null;
+  return { ...o, ...(missing.length ? { execArgv: [...missing, ...childArgv] } : {}), ...(bundle ? { execPath: bundle } : {}) };
+}
+
+const WRAPPED = Symbol('unbound-electron fork');
+
+/**
+ * `child_process.fork` in this isolate, from now on with forkOptions (once; CommonJS and ES modules alike). Its
+ * arguments are Node's: (modulePath[, args][, options]); anything else is passed on, for Node to refuse as it would.
+ */
+function installForkFlags(env = process.env) {
+  const childProcess = require('node:child_process');
+  if (childProcess.fork[WRAPPED]) return;
+  const original = childProcess.fork;
+  const fork = function fork(modulePath, args, options) {
+    let list = args;
+    let opts = options;
+    if (list != null && typeof list === 'object' && !Array.isArray(list)) {
+      opts = list;
+      list = undefined;
+    } else if (list != null && !Array.isArray(list)) {
+      return original.apply(this, arguments);
+    }
+    if (opts != null && typeof opts !== 'object') return original.apply(this, arguments);
+    const changed = forkOptions(opts, { env });
+    return changed ? original.call(this, modulePath, list || [], changed) : original.apply(this, arguments);
+  };
+  fork[WRAPPED] = true;
+  childProcess.fork = fork;
+  require('node:module').syncBuiltinESMExports();
+}
+
+module.exports = { RUNTIME_DEFAULT, splitFlags, nodeArgs, runtimeFlags, utilityExecArgv, mainRestartArgs, forkOptions, installForkFlags };
