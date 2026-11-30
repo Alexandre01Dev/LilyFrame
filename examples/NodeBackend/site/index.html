@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Node back-end</title>
+<style>
+  :root {
+    --bg: #f4f3ef; --card: #ffffff; --ink: #1c1c1e; --muted: #6c6c70; --line: #e3e1db; --soft: #f7f6f3;
+    --accent: #2e7d5b; --accent-soft: #e3f1ea; --warn: #b4531a; --warn-soft: #fbeee4; --code: #24292f;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; font-size: 14px; line-height: 1.45; }
+  main { height: 100%; padding: 26px 30px; display: flex; flex-direction: column; gap: 16px; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  h1 { margin: 0; font-size: 21px; font-weight: 600; }
+  .sub { margin-top: 3px; color: var(--muted); }
+  .pill { display: flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; background: var(--soft); color: var(--muted); border: 1px solid var(--line); }
+  .pill .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--muted); }
+  .pill.running { background: var(--accent-soft); color: var(--accent); border-color: #c7e3d5; }
+  .pill.running .dot { background: var(--accent); }
+  .pill.ended { background: var(--warn-soft); color: var(--warn); border-color: #f1d3bf; }
+  .pill.ended .dot { background: var(--warn); }
+  .row { display: flex; gap: 16px; }
+  .card { flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  h2 { margin: 0 0 10px 0; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+  dl { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+  .fact { display: flex; justify-content: space-between; gap: 12px; }
+  .fact dt { color: var(--muted); }
+  .fact dd { margin: 0; font-weight: 500; text-align: right; }
+  .files { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  .files b { color: var(--ink); font-weight: 500; }
+  .ask { display: flex; gap: 8px; }
+  input { flex: 1; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 14px; font-family: inherit; background: var(--soft); color: var(--ink); }
+  button { padding: 8px 14px; border: 1px solid var(--line); border-radius: 7px; font-size: 14px; font-family: inherit; font-weight: 500; background: var(--card); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .answer { margin-top: 12px; min-height: 58px; padding: 10px 12px; border-radius: 7px; background: var(--soft); font-size: 13px; color: var(--muted); }
+  .digest { margin-top: 4px; font-family: Menlo, monospace; font-size: 12px; color: var(--ink); word-break: break-all; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; }
+  .console { flex: 1; background: var(--code); border-radius: 10px; padding: 12px 16px; min-height: 150px; overflow: hidden; font-family: Menlo, monospace; font-size: 12px; line-height: 1.6; color: #d8dee4; }
+  .console .head { display: flex; justify-content: space-between; color: #8c959f; margin-bottom: 6px; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+  .line.err { color: #ffa198; }
+  .line.note { color: #8c959f; }
+  .missing { padding: 16px 18px; border-radius: 10px; background: var(--warn-soft); color: var(--warn); border: 1px solid #f1d3bf; }
+  code { font-family: Menlo, monospace; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Node back-end</h1>
+      <div class="sub">A Node program on an isolate of this window's own process: no <code>node</code> installed, no process of its own.</div>
+    </div>
+    <div id="status" class="pill"><span class="dot"></span><span id="status-text">Starting…</span></div>
+  </header>
+
+  <div id="missing" class="missing" hidden>
+    This page needs the <code>node</code> capability: run it with <code>froglight --site examples/NodeBackend/site --app --grant node</code>.
+  </div>
+
+  <div class="row">
+    <section class="card">
+      <h2>Runtime</h2>
+      <dl>
+        <div class="fact"><dt>Node</dt><dd id="f-node">—</dd></div>
+        <div class="fact"><dt>Platform</dt><dd id="f-platform">—</dd></div>
+        <div class="fact"><dt>Processors</dt><dd id="f-cpus">—</dd></div>
+        <div class="fact"><dt>Memory</dt><dd id="f-memory">—</dd></div>
+      </dl>
+      <div class="files" id="files">Its folder: —</div>
+    </section>
+    <section class="card">
+      <h2>Ask the back-end</h2>
+      <div class="ask">
+        <input id="text" value="Hello from the page" aria-label="Text to hash">
+        <button id="hash" class="primary">SHA-256</button>
+      </div>
+      <div class="answer" id="answer">Its <code>crypto</code> answers by <code>process.send</code>.</div>
+      <div class="actions">
+        <button id="stdin">Write to stdin</button>
+        <button id="quit">Quit</button>
+        <button id="restart">Restart</button>
+      </div>
+    </section>
+  </div>
+
+  <section class="console">
+    <div class="head"><span>stdout · stderr</span><span id="exit"></span></div>
+    <div id="log"></div>
+  </section>
+</main>
+<script>
+  // (`lilyframe` is handed once, to the first script that reads it: read it once, keep what you need.)
+  const powers = globalThis.lilyframe;
+  const node = powers && powers.node;
+  const $ = (id) => document.getElementById(id);
+  let id = 0;
+
+  const status = (kind, text) => {
+    $('status').className = 'pill ' + kind;
+    $('status-text').textContent = text;
+    const running = kind === 'running';
+    for (const b of ['hash', 'stdin', 'quit']) $(b).disabled = !running;
+    $('restart').disabled = running;
+  };
+  const log = (text, kind) => {
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      const div = document.createElement('div');
+      div.className = 'line ' + kind;
+      div.textContent = line;
+      $('log').appendChild(div);
+    }
+    while ($('log').childNodes.length > 9) $('log').removeChild($('log').firstChild);
+  };
+
+  // Each line on the console too, for scripted runs (FrogLight's tests read them).
+  const trace = (stream, text) => { for (const line of text.split('\n')) if (line) console.log('BACKEND ' + stream + ' ' + line); };
+
+  const onMessage = (m) => {
+    if (m.type === 'hello') {
+      $('f-node').textContent = m.node;
+      $('f-platform').textContent = m.platform;
+      $('f-cpus').textContent = m.cpus;
+      $('f-memory').textContent = m.memory;
+      $('files').innerHTML = '';
+      $('files').append('Its folder: ', Object.assign(document.createElement('b'), { textContent: m.files.join(', ') }));
+      console.log('BACKEND hello ' + m.node + ' files=' + m.files.join(','));
+    } else if (m.type === 'hash') {
+      $('answer').innerHTML = '';
+      $('answer').append('“' + m.text + '” in ' + m.micros.toFixed(1) + ' µs',
+        Object.assign(document.createElement('div'), { className: 'digest', textContent: m.digest }));
+      console.log('BACKEND hash ' + m.digest);
+    }
+  };
+
+  const start = () => {
+    $('exit').textContent = '';
+    try {
+      id = node.start({ main: 'backend.js' }).id;
+    } catch (e) {
+      status('ended', 'Did not start');
+      log(String(e.message), 'err');
+      return;
+    }
+    node.listen(id, {
+      // (A chunk is what came since the last frame: many writes, part of a line; split it where you need lines.)
+      onStdout: (t) => { log(t, 'out'); trace('stdout', t); },
+      onStderr: (t) => { log(t, 'err'); trace('stderr', t); },
+      onMessage,
+      onDisconnect: () => log('the back-end closed its channel', 'note'),
+      onExit: (code) => {
+        status('ended', 'Ended · code ' + code);
+        $('exit').textContent = 'exit ' + code;
+        console.log('BACKEND exit ' + code);
+      },
+    });
+    status('running', 'Running · program ' + id);
+  };
+
+  if (!node) {
+    $('missing').hidden = false;
+    status('ended', 'No node capability');
+    $('restart').disabled = true;
+    console.log('BACKEND unavailable');
+  } else {
+    $('hash').addEventListener('click', () => node.send(id, { type: 'hash', text: $('text').value }));
+    $('text').addEventListener('keydown', (e) => { if (e.key === 'Enter') node.send(id, { type: 'hash', text: $('text').value }); });
+    $('stdin').addEventListener('click', () => node.write(id, $('text').value + '\n'));
+    $('quit').addEventListener('click', () => node.send(id, { type: 'quit' }));
+    $('restart').addEventListener('click', start);
+    start();
+    // A scripted run (FrogLight's tests, a capture): ?demo asks once loaded, as a click would.
+    if (location.search.includes('demo')) {
+      setTimeout(() => { node.send(id, { type: 'hash', text: $('text').value }); node.write(id, 'a line for stdin\n'); }, 150);
+    }
+  }
+</script>
+</body>
+</html>
