@@ -1,8 +1,8 @@
 //! Raster images a page compiled in the process names (`open_site`: PNG, JPEG, GIF, BMP, WebP, ICO), decoded by the
 //! system's codecs into straight RGBA, top row first, as a bundle carries them decoded by its writer (the C# host's
 //! StbImageSharp). Windows: the Windows Imaging Component (WIC), its COM by hand, on a thread of its own in the
-//! multithreaded apartment (the window's thread enters no apartment, as FrogLight's video keeps it). Elsewhere: none yet
-//! (a bundle's images are decoded already).
+//! multithreaded apartment (the window's thread enters no apartment, as FrogLight's video keeps it). macOS: ImageIO.
+//! Linux: none yet (a bundle's images are decoded already).
 
 /// The most pixels an image decoded may have (2^26: 256 MB of RGBA while it is decoded, an 8,192 px square): past it,
 /// not shown. (It was a canvas's 2^28: a file of 383 bytes then cost 1 GB, 2 GB with the codec's own copy: E1 of
@@ -98,8 +98,8 @@ pub fn size_of_head(head: &[u8], length: u64, read: &mut dyn FnMut(u64, usize) -
 /// anything is allocated: a decompression bomb's tiny file declaring 65,535 by 65,535; a header that says no size is
 /// refused too), what the system's decoder of that format cannot decode, or a decode past `MAX_TIME`. Only the first
 /// frame of an animated GIF, of an icon's images. On a thread of its own, waited for `MAX_TIME`: for a caller that
-/// may be in an apartment (the image store decodes on its workers with `decode_here`).
-#[allow(dead_code)]
+/// may be in an apartment (the image store decodes on its workers with `decode_here`; FrogLight's window icons with
+/// this).
 pub fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     size(bytes)?;
     platform::decode(bytes, format(bytes)?)
