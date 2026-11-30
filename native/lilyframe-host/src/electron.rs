@@ -51,6 +51,11 @@ pub struct Init {
     pub preload: Option<String>,
     /// The address the window was asked to load (`win.loadURL`), with its query and fragment.
     pub url: Option<String>,
+    /// The schemes the app registered as privileged and `standard` (`protocol.registerSchemesAsPrivileged`), lower-case:
+    /// their addresses have an origin of their own in the page (`app://host`), as Chromium gives them.
+    pub standard_schemes: Vec<String>,
+    /// The schemes registered as privileged and `secure`, lower-case: a page of one is a secure context.
+    pub secure_schemes: Vec<String>,
 }
 
 #[derive(Default)]
@@ -160,7 +165,11 @@ pub fn connect_streams(
                         lilyframe_compiler::site::set_scheme_site(root, base);
                     }
                 }
-                break Init { text, preload, url };
+                let schemes = |key: &str| -> Vec<String> {
+                    json.get(key).map_or(&[][..], |a| a.array()).iter().filter_map(|s| s.str()).map(str::to_ascii_lowercase).collect()
+                };
+                let (standard_schemes, secure_schemes) = (schemes("standardSchemes"), schemes("secureSchemes"));
+                break Init { text, preload, url, standard_schemes, secure_schemes };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -187,6 +196,28 @@ pub fn connect_streams(
 
 /// Schemes the page itself, the host or the network answers: never asked of the main process.
 const WEB_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "file", "data", "blob", "about", "javascript", "mailto", "lily"];
+
+/// What the page is told of the app's privileged schemes as it loads at `href` (part of `__lily_load`'s JSON, each
+/// member led by a comma; empty outside an Electron app): the standard schemes, whose addresses have an origin of their
+/// own there (`standardSchemes`), and `secureContext` for a page of a secure scheme, as Chromium makes one
+/// (Fluxer's `fluxer-app:` is both: its React router replaces `/channels/@me` by `/login`, and it uses crypto.subtle).
+pub fn page_schemes(href: &str) -> String {
+    let Some(init) = LINK.get().map(|l| &l.init) else { return String::new() };
+    page_schemes_of(init, href)
+}
+
+fn page_schemes_of(init: &Init, href: &str) -> String {
+    let mut out = String::new();
+    if !init.standard_schemes.is_empty() {
+        let list: Vec<String> = init.standard_schemes.iter().map(|s| crate::json::quote(s)).collect();
+        out.push_str(&format!(",\"standardSchemes\":[{}]", list.join(",")));
+    }
+    let scheme = href.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
+    if scheme.is_some_and(|s| own_scheme(href) && init.secure_schemes.contains(&s)) {
+        out.push_str(",\"secureContext\":true");
+    }
+    out
+}
 
 /// Whether `url` is of a scheme of the app's own (`vscode-file:`), which its main process's protocol handlers answer.
 pub fn own_scheme(url: &str) -> bool {
@@ -444,6 +475,19 @@ mod tests {
         assert_eq!(initial_address("app://h/a.html?x", "app://h/a.html").as_deref(), Some("app://h/a.html?x"));
         assert_eq!(initial_address("app://h/", "app://h/other.html"), None);
         assert_eq!(initial_address("app://h/a.html", "app://h/index.html"), None);
+    }
+
+    /// The page is told the app's standard schemes, and that it is a secure context when its address is of a secure one
+    /// (Fluxer's `fluxer-app:`, registered standard and secure, replaces its address's path through the history API and
+    /// uses crypto.subtle); nothing when the app registered none, and no secure context for a page of another scheme.
+    #[test]
+    fn a_page_is_told_the_privileged_schemes() {
+        let init = Init { standard_schemes: vec!["app-std".into()], secure_schemes: vec!["app-std".into(), "app-sec".into()], ..Init::default() };
+        assert_eq!(page_schemes_of(&init, "app-std://app/channels/me"), r#","standardSchemes":["app-std"],"secureContext":true"#);
+        assert_eq!(page_schemes_of(&init, "APP-SEC://x/"), r#","standardSchemes":["app-std"],"secureContext":true"#);
+        assert_eq!(page_schemes_of(&init, "app-other://x/"), r#","standardSchemes":["app-std"]"#);
+        assert_eq!(page_schemes_of(&init, "http://app-std/"), r#","standardSchemes":["app-std"]"#);
+        assert_eq!(page_schemes_of(&Init::default(), "app-std://app/"), "");
     }
 
     #[test]

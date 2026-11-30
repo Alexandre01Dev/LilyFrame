@@ -37,6 +37,15 @@ const lazy = {
 
 const privileged = new Map(); // scheme → privileges
 
+/**
+ * The schemes registered as privileged with this privilege (`standard`, `secure`), lower-cased, as Chromium keeps them.
+ * A window's page is told them (its INIT): a standard scheme's address has an origin of its own there
+ * (`app://host`, not an opaque one), and a page of a secure scheme is a secure context.
+ */
+function schemesWith(privilege) {
+  return [...privileged].filter(([, p]) => p && p[privilege] === true).map(([scheme]) => scheme.toLowerCase());
+}
+
 class Protocol {
   constructor() {
     this._handlers = new Map(); // scheme → { kind, fn }
@@ -644,6 +653,7 @@ module.exports = {
   Protocol,
   Session,
   privileged,
+  schemesWith,
   spoolSite,
   matchesPattern,
   respond,

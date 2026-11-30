@@ -1114,8 +1114,11 @@ impl Scripts {
         let dark = scripts.live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
         // The window (an app's display mode and Window Controls Overlay, the screen it is on), for the page's first scripts.
         let window = window_state(view, viewport.0 as f32).map(|w| format!(",\"window\":{w}")).unwrap_or_default();
+        // (An Electron app's privileged schemes: a standard one's addresses have an origin of their own, a secure one's page
+        // is a secure context.)
+        let schemes = crate::electron::page_schemes(&dom.href);
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\"{window}{},\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\"{window}{schemes}{},\"document\":{}}}",
             json::quote(&dom.href),
             json::quote(name),
             viewport.0,

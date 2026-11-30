@@ -768,6 +768,10 @@ class BrowserWindow extends EventEmitter {
       url: wc._url,
       // (A page of the app's scheme served from its spool: the folder, and the address it stands for.)
       schemeSite: (this._site && this._site.schemeSite) || null,
+      // (The schemes registered as privileged: a standard one's addresses have an origin of their own in the page, as
+      // http's do, and a page of a secure one is a secure context.)
+      standardSchemes: lazy.protocol.schemesWith('standard'),
+      secureSchemes: lazy.protocol.schemesWith('secure'),
     });
     if (this._fullscreen) this._command({ op: 'setFullScreen', flag: true });
     const queued = this._queue.splice(0);

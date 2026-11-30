@@ -1,6 +1,6 @@
 // A minimal Electron app (test/scheme-bodies.test.cjs) whose window's page is of the app's own scheme, answered by
 // protocol.handle with bytes rather than files, as Fluxer's is: the page a string, its script (a name with a space) a
-// stream, a script it adds and a module it imports, an API that echoes a POST's body. The page reports what it saw by fetching /report?seen=… of the same scheme;
+// stream, a script it adds and a module it imports, an API that echoes a POST's body, the scheme's origin and history. The page reports what it saw by fetching /report?seen=… of the same scheme;
 // the main process prints one `SCHEME {json}` line (what the page saw, what the handler was asked) and quits.
 const { app, BrowserWindow, protocol } = require('electron');
 
@@ -46,6 +46,22 @@ const SCRIPT = `(async () => {
     seen.module = (await import('/js/mod.js')).value;
   } catch (e) {
     seen.module = 'error: ' + e.message;
+  }
+  // A standard, secure scheme (registered so above): an origin of its own, a path changed within it through the history
+  // API (another host refused), a secure context.
+  seen.origin = location.origin;
+  seen.secure = [isSecureContext, typeof crypto.subtle];
+  try {
+    history.replaceState(null, '', '/moved?x=1');
+    seen.moved = location.href;
+  } catch (e) {
+    seen.moved = e.name + ': ' + e.message;
+  }
+  try {
+    history.replaceState(null, '', 'app-z://elsewhere/');
+    seen.elsewhere = location.href;
+  } catch (e) {
+    seen.elsewhere = e.name;
   }
   fetch('/report?seen=' + encodeURIComponent(JSON.stringify(seen)));
 })();`;

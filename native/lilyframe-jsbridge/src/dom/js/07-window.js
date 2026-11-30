@@ -470,6 +470,11 @@
   // ---- URL and URLSearchParams (the URL Standard's parser, for the schemes pages use). ----
 
   const SPECIAL = { 'ftp:': 21, 'file:': null, 'http:': 80, 'https:': 443, 'ws:': 80, 'wss:': 443 };
+  // The schemes the host's app registered as standard (an Electron app's `protocol.registerSchemesAsPrivileged`, given by
+  // the host's first __lily_load), each with its colon: an address of one with a host has a tuple origin (`app://host`),
+  // as Chromium gives a standard scheme's, rather than an opaque one. A page of one changes its path through the history
+  // API as an http page does (Fluxer's router replaces fluxer-app://app/channels/@me by /login).
+  const standardSchemes = new Set();
   const C0 = (c) => c <= 0x1f || c > 0x7e;
   const FRAGMENT_SET = (c) => C0(c) || c === 0x20 || c === 0x22 || c === 0x3c || c === 0x3e || c === 0x60;
   const QUERY_SET = (c) => C0(c) || c === 0x20 || c === 0x22 || c === 0x23 || c === 0x3c || c === 0x3e;
@@ -787,7 +792,9 @@
           return urlRecords.get(inner).scheme === 'blob:' ? 'null' : inner.origin;
         } catch { return 'null'; }
       }
-      if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme)) return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
+      if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme) || (standardSchemes.has(u.scheme) && u.host !== null && u.host !== '')) {
+        return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
+      }
       return 'null';
     }
     get protocol() { return urlRecords.get(this).scheme; }

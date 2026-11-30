@@ -134,7 +134,7 @@ test("a window's page answered with bytes: spooled where its scheme is mirrored,
 const missing = [!froglightPath() && 'FrogLight', process.platform === 'darwin' && !enginePath() && 'the engine', !bridgePath() && 'the JS bridge'].filter(Boolean);
 const skip = missing.length ? `${missing.join(', ')} not built` : false;
 
-test("a page of the app's scheme answered with bytes: its scripts streamed or added, its modules, its location the scheme's, its POST the handler's", { skip, timeout: 90000 }, async () => {
+test("a page of the app's scheme answered with bytes: its scripts streamed or added, its modules, its location the scheme's, its POST the handler's, its origin", { skip, timeout: 90000 }, async () => {
   const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(ROOT, 'test', 'fixtures', 'scheme-bodies')], {
     env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: JSON.stringify(['--hidden']) },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -155,6 +155,10 @@ test("a page of the app's scheme answered with bytes: its scripts streamed or ad
   assert.equal(seen.late, true, "a script a script adds is the handler's");
   assert.deepEqual(seen.sheets, ['load', 'error'], "a style sheet it adds loads when the handler has it, fails when not");
   assert.equal(seen.module, 42, "a module the page imports is the handler's");
+  assert.equal(seen.origin, 'app-z://site', 'a standard scheme has an origin of its own');
+  assert.deepEqual(seen.secure, [true, 'object'], "a secure scheme's page is a secure context");
+  assert.equal(seen.moved, 'app-z://site/moved?x=1', "its path changes through the history API, as Fluxer's router changes it");
+  assert.equal(seen.elsewhere, 'SecurityError', 'another host is another origin');
   assert.deepEqual(seen.asked, ['GET /?v=2', 'GET /js/main%20file.js', 'POST /api/echo', 'GET /js/late.js', 'GET /css/late.css', 'GET /css/missing.css', 'GET /js/mod.js']);
   assert.equal(code, 0, stderr);
 });

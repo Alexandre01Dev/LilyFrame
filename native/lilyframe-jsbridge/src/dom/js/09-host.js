@@ -1661,6 +1661,9 @@
       if (!hostLoaded) {
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
+        if (Array.isArray(m.standardSchemes)) {
+          for (const scheme of m.standardSchemes) if (typeof scheme === 'string' && /^[a-z][a-z0-9+.-]*$/.test(scheme)) standardSchemes.add(scheme + ':');
+        }
       }
       hostLoaded = true;
       readyState = 'loading';

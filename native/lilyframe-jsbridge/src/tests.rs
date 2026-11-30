@@ -3215,6 +3215,38 @@ fn an_http_page_asks_for_its_own_origin_images_by_their_path() {
     assert_eq!(r, r#"["load","error","error"]"#, "{:?}", w.host.console);
 }
 
+/// A scheme the host's app registered as standard (`standardSchemes` in the first __lily_load: an Electron app's
+/// `protocol.registerSchemesAsPrivileged`) gives its addresses a tuple origin, as Chromium does, so that a page of one
+/// changes its path through the history API within its origin (Fluxer's router replaces fluxer-app://app/channels/@me by
+/// /login) and not into another host. Another custom scheme keeps an opaque origin; a page of a secure scheme is a secure
+/// context when the host says so.
+#[test]
+fn a_standard_scheme_has_an_origin_of_its_own() {
+    let w = World::new();
+    w.call(
+        "__lily_load",
+        r##"{"href":"app-std://app/channels/me","standardSchemes":["app-std","Bad Scheme",7],"secureContext":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##,
+    );
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const out = [location.origin, new URL('app-std://app:8/x').origin, new URL('app-other://h/x').origin, new URL('app-std:no-host').origin];
+         history.replaceState({ a: 1 }, '', '/login?redirect=1');
+         out.push(location.href, JSON.stringify(history.state));
+         history.pushState(null, '', 'app-std://app/next');
+         out.push(location.href);
+         try { history.replaceState(null, '', 'app-std://other/'); out.push('allowed'); } catch (e) { out.push(e.name); }
+         out.push(isSecureContext, typeof crypto.subtle);
+         return out;",
+    );
+    assert_eq!(
+        r,
+        r#"["app-std://app","app-std://app:8","null","null","app-std://app/login?redirect=1","{\"a\":1}","app-std://app/next","SecurityError",true,"object"]"#,
+        "{:?}",
+        w.host.console
+    );
+}
+
 /// window.postMessage hands the page's listener the ports its transfer list names (`e.ports`), in either form
 /// (`(message, origin, transfer)`, `(message, { targetOrigin, transfer })`): an Electron preload gives its page the
 /// MessagePorts the main process sent so (VS Code's ipcMessagePort.acquire). Each port is itself, still entangled.
