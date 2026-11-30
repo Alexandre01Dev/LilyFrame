@@ -22,6 +22,10 @@
 //   - two trees side by side, or a tree and a pick, or two picks: memory by group, role and category, with the
 //     difference in MB and %, and every other measure; a sample again, or every few seconds; the JSON saved
 //     (--json's shape, with what each process took of the machine);
+//   - a FrogLight window's frames (FROGLIGHT_STATS: its `<pid>-window.json`): how many a second over its last
+//     interval, those that worked longer than a 60 Hz frame, the work and the gaps between presents at percentiles,
+//     where the work went stage by stage, its slowest frames with their stages, what it holds on the GPU, its JS
+//     heaps beside its footprint; a line a window on the tree, the whole on its own screen (f);
 //   - FrogLight said as what it runs (native, or unbound-electron's) and whether the JS bridge is in it; and, marked
 //     experimental, an Electron app started again on unbound-electron beside itself (tools/scalpel-unbound.cjs).
 
@@ -798,7 +802,10 @@ function pointOf(sample, at) {
   const byPid = {};
   for (const p of sample.processes) byPid[p.pid] = { role: p.role, values: Object.fromEntries(MEASURE_KEYS.map((key) => [key, valueOf(key, p)])) };
   const groups = Object.fromEntries(scalpel.GROUPS.map((g) => [g.key, sample.processes.reduce((sum, p) => sum + (p.groups[g.key] || 0), 0)]));
-  return { at, totals, byPid, groups };
+  const point = { at, totals, byPid, groups };
+  // (A FrogLight window's last interval, by pid: its frames a second and its slowest work.)
+  if (sample.windows) point.frames = Object.fromEntries(sample.windows.map((w) => [w.pid, intervalPoint(w)]));
+  return point;
 }
 
 const sumKnown = (values) => (values.some((v) => v !== null && v !== undefined) ? values.reduce((sum, v) => sum + (v || 0), 0) : null);
@@ -1101,6 +1108,8 @@ function treeKey(s, key) {
       return { ...s, tables: !s.tables };
     case 'h':
       return push(s, { name: 'heaps', sel: 0 });
+    case 'f':
+      return push(s, { name: 'frames', sel: 0 });
     case 'i': {
       const node = row.node.pid ? row.node : row.node.kind === 'role' && row.node.children.length === 1 ? row.node.children[0] : null;
       if (!node) return { ...s, message: 'i opens a process: select one, or a line below one' };
@@ -1138,13 +1147,14 @@ function rowCount(s) {
     return p ? p.categories.length : 0;
   }
   if (screen.name === 'heaps') return s.a.sample.heaps.reduce((n, h) => n + 1 + h.spaces.filter((sp) => sp.physical > 0).length, 0);
+  if (screen.name === 'frames') return frameRows(windowsOf(s.a));
   return 0;
 }
 
 function onKey(s, key) {
   if (key === 'ctrl-c') return quit(s);
   // (What each line and column of a process means: shown on asking, so that the numbers come first.)
-  if (key === '?' && here(s).name === 'process') return { ...s, explain: !s.explain };
+  if (key === '?' && (here(s).name === 'process' || here(s).name === 'frames')) return { ...s, explain: !s.explain };
   switch (here(s).name) {
     case 'trees':
       return treesKey(s, key);
@@ -1154,6 +1164,7 @@ function onKey(s, key) {
       return treeKey(s, key);
     case 'process':
     case 'heaps':
+    case 'frames':
       return scrollKey(s, key, rowCount(s));
     case 'compare':
       if (BACK.has(key) || key === 'left') return pop(s);
@@ -1286,6 +1297,7 @@ function crumbs(s) {
       const p = s.a && s.a.sample && s.a.sample.processes.find((x) => x.pid === screen.pid);
       out.push(p ? `${labelOf(p, frogLightAs(s.a))} ${p.pid}` : `pid ${screen.pid}`);
     } else if (screen.name === 'heaps') out.push('V8 heaps');
+    else if (screen.name === 'frames') out.push('Frames');
     else if (screen.name === 'compare') out.push(`with ${s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…'}`);
     else if (screen.name === 'unbound') out.push(`${screen.target.app} on unbound-electron`);
   }
@@ -1324,6 +1336,7 @@ function keysOf(s) {
         ['g', s.pivot === 'role' ? (s.measure === 'memory' ? 'by group' : 'by part') : 'by role'],
         ['i', 'process'],
         ['h', 'V8 heaps'],
+        ...(framesOffered(s.a) ? [['f', 'frames']] : []),
         ...(s.measure === 'memory' ? [['t', s.tables ? 'hide tables' : 'tables']] : []),
         ['c', 'compare'],
         ...(unboundOffered(s.a) && !s.a.gone ? [['x', 'unbound (experimental)']] : []),
@@ -1332,7 +1345,8 @@ function keysOf(s) {
       ];
     case 'process':
     case 'heaps':
-      return [['↑↓', 'scroll'], ...(screen.name === 'process' ? [['?', s.explain ? 'hide what they mean' : 'what each one means']] : []), ...sampling, ['q', 'back']];
+    case 'frames':
+      return [['↑↓', 'scroll'], ...(screen.name !== 'heaps' ? [['?', s.explain ? 'hide what they mean' : 'what each one means']] : []), ...sampling, ['q', 'back']];
     case 'compare':
       if (s.unbound) return [['r', 'sample both'], ['a', s.auto ? 'auto off' : 'auto'], ['s', 'save'], ['q', 'stop the run, back']];
       return [['r', 'sample both'], ['s', 'save'], ['q', 'back']];
@@ -1441,6 +1455,8 @@ function treeView(s) {
     table: roleTable(summary),
     caseLines: scalpel.renderCase(a.name, summary).split('\n'),
     heaps: a.sample.heaps.length,
+    windows: windowsOf(a).map(windowBrief),
+    framesOffered: framesOffered(a),
     picked: a.pids ? { asked: a.pids.length, read: a.sample.processes.length } : null,
     rows: rows.map((r, i) => ({
       id: r.node.id,
@@ -1650,6 +1666,181 @@ function heapsView(s) {
   return { isolates: heapIsolates(a.sample.heaps, roleOfPid), hint: a.sample.heaps.length ? null : HEAPS_HINT, lines: text ? text.split('\n') : [], sel: here(s).sel };
 }
 
+// ---- FrogLight's windows: how they draw (FROGLIGHT_STATS, native/froglight/src/window_stats.rs) ----
+
+/** A frame's stages, in the order FrogLight does them, and what each one is. */
+const STAGES = [
+  { key: 'input', about: "the window's input: its events given to the page's scripts and to the view" },
+  { key: 'steps', about: 'the scripted steps' },
+  { key: 'scripts', about: "the scripts' frame: their timers and tasks, and the page compiled again for what they changed" },
+  { key: 'view', about: "the view's frame: restyled, laid out, its draw list made" },
+  { key: 'draw', about: 'drawing it' },
+  { key: 'present', about: 'presenting it' },
+];
+const FRAME_ABOUT = [
+  ['drawn, not drawn', 'frames presented, and frames laid out but not drawn (the picture on screen had not changed, or the window was hidden)'],
+  ['work', "a frame's time from its input to its present: every stage, not the wait before it"],
+  ['gap', 'the time between two presents: what the eye sees (500 ms is two frames a second)'],
+  ['over 16.7 ms', 'frames that worked longer than a 60 Hz frame lasts: one missed at 60 Hz (over 33.3 ms, at 30 Hz too)'],
+  ['at s', 'when the frame was done, in seconds since the window started'],
+  ['events', 'the input events the frame handled'],
+];
+/** A window file older than this when sampled (three files missed): the window has stopped writing it. */
+const STALE = 6000;
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+/** Milliseconds said to the precision they deserve. */
+const msText = (v) => (!isNum(v) ? '–' : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+const FRAMES_HINT = 'No FrogLight window says how it draws: a FrogLight window writes <pid>-window.json every two seconds when it is started with FROGLIGHT_STATS=<folder> (unbound-electron gives it the folder of UNBOUND_ELECTRON_HEAP_STATS, which scalpel --case sets).';
+
+/** What a window's last interval adds to the history: its frames a second, its p99 work, the frames over 16.7 ms. */
+function intervalPoint(w) {
+  const i = w.interval;
+  if (!i || !(i.seconds > 0)) return { fps: null, p99: null, over: null };
+  return { fps: isNum(i.presented) ? i.presented / i.seconds : null, p99: i.work_ms && i.work_ms.count ? i.work_ms.p99 : null, over: isNum(i.over_16_7) ? i.over_16_7 : null };
+}
+
+/** A series as a small graph from 0 (sparkOf's shape), `floor` its least top, `say` its values with their unit. */
+function seriesSpark(series, floor, say) {
+  const known = series.filter(isNum);
+  if (known.length < 2) return null;
+  const top = Math.max(floor, ...known);
+  return { heights: series.map((v) => (isNum(v) ? clamp(v / top, 0, 1) : null)), low: say(0), high: say(top), last: say(known[known.length - 1]) };
+}
+
+/** A frame (of `slowest`) as a row: its number, when, its work, whether it missed a 60 or a 30 Hz frame, its stages. */
+function frameRow(f) {
+  const work = isNum(f.work) ? f.work : STAGES.reduce((sum, st) => sum + (isNum(f[st.key]) ? f[st.key] : 0), 0);
+  return {
+    frame: isNum(f.frame) ? f.frame : null,
+    at: isNum(f.at_s) ? f.at_s : null,
+    work,
+    events: isNum(f.events) ? f.events : null,
+    drawn: f.drawn !== false,
+    missed: work > 1000 / 30 ? 30 : work > 1000 / 60 ? 60 : 0,
+    stages: STAGES.filter((st) => isNum(f[st.key])).map((st) => ({ key: st.key, ms: f[st.key], share: work > 0 ? f[st.key] / work : 0 })),
+  };
+}
+
+const percentilesOf = (p) => (p && isNum(p.count) && p.count > 0 ? { count: p.count, p50: p.p50, p90: p.p90, p99: p.p99, max: p.max } : null);
+
+/**
+ * One FrogLight window as the Frames view shows it, from its file (`w`), its process in the sample (`p`, for its role
+ * and the footprint scalpel read), when the sample was taken and the slot's history. Every part of the file after
+ * `frames` may be missing (an older FrogLight, an older JS bridge): what is not there is null, or an empty list.
+ */
+function windowOf(w, p, sampledAt, history = [], froglight = null) {
+  const i = w.interval || null;
+  const stagesMs = i && i.stages_ms ? i.stages_ms : null;
+  const stageTotal = stagesMs ? STAGES.reduce((sum, st) => sum + (isNum(stagesMs[st.key]) ? stagesMs[st.key] : 0), 0) : 0;
+  const worlds = w.js && Array.isArray(w.js.worlds) ? w.js.worlds.filter((x) => x && x.heap) : [];
+  const used = worlds.reduce((sum, x) => sum + (x.heap.used || 0), 0);
+  const footprint = p ? p.footprint : w.process && isNum(w.process.footprint) ? w.process.footprint : null;
+  const age = isNum(w.at) && isNum(sampledAt) ? Math.max(0, sampledAt - w.at) : null;
+  const g = w.gpu || null;
+  const points = history.map((h) => (h.frames && h.frames[w.pid]) || null);
+  return {
+    pid: w.pid,
+    who: `${p ? p.role : 'window'} ${w.pid}`,
+    label: p ? labelOf(p, froglight) : 'froglight',
+    size: w.window && isNum(w.window.width) ? `${w.window.width} × ${w.window.height}${isNum(w.window.scale) && w.window.scale !== 1 ? ` @${w.window.scale}x` : ''}` : null,
+    up: isNum(w.at) && isNum(w.started) ? Math.max(0, (w.at - w.started) / 1000) : null,
+    age: age === null ? null : age / 1000,
+    stale: age !== null && age > STALE,
+    presented: isNum(w.frames.presented) ? w.frames.presented : null,
+    skipped: isNum(w.frames.skipped) ? w.frames.skipped : null,
+    interval: i
+      ? {
+          seconds: isNum(i.seconds) ? i.seconds : null,
+          presented: isNum(i.presented) ? i.presented : null,
+          skipped: isNum(i.skipped) ? i.skipped : null,
+          fps: i.seconds > 0 && isNum(i.presented) ? i.presented / i.seconds : null,
+          over60: isNum(i.over_16_7) ? i.over_16_7 : null,
+          over30: isNum(i.over_33) ? i.over_33 : null,
+          work: percentilesOf(i.work_ms),
+          gap: percentilesOf(i.gap_ms),
+          // (Each stage's share of the interval's work, and how much of the interval the window worked at all.)
+          stages: stagesMs ? STAGES.filter((st) => isNum(stagesMs[st.key])).map((st) => ({ key: st.key, about: st.about, ms: stagesMs[st.key], share: stageTotal > 0 ? stagesMs[st.key] / stageTotal : 0 })) : [],
+          worked: stagesMs && i.seconds > 0 ? stageTotal / (i.seconds * 1000) : null,
+          slowest: Array.isArray(i.slowest) ? i.slowest.map(frameRow) : [],
+        }
+      : null,
+    slowest: Array.isArray(w.slowest) ? w.slowest.map(frameRow) : [],
+    gpu: g
+      ? {
+          layerTargets: isNum(g.layer_targets) ? g.layer_targets : null,
+          layerMB: isNum(g.layer_target_bytes) ? MB(g.layer_target_bytes) : null,
+          images: isNum(g.images) ? g.images : null,
+          imageMB: isNum(g.image_bytes) ? MB(g.image_bytes) : null,
+          glyphFaces: isNum(g.glyph_faces) ? g.glyph_faces : null,
+          glyphs: isNum(g.glyphs) ? g.glyphs : null,
+        }
+      : null,
+    js: worlds.length
+      ? {
+          engine: (w.js && w.js.engine) || null,
+          used: MB(used),
+          total: MB(worlds.reduce((sum, x) => sum + (x.heap.total || 0), 0)),
+          worlds: worlds.map((x) => ({
+            name: x.label ? `${x.world} · ${x.label}` : String(x.world || 'world'),
+            used: MB(x.heap.used || 0),
+            total: MB(x.heap.total || 0),
+            external: isNum(x.heap.external) ? MB(x.heap.external) : null,
+            code: x.code ? MB((x.code.code || 0) + (x.code.bytecode || 0)) : null,
+            share: used > 0 ? (x.heap.used || 0) / used : 0,
+          })),
+        }
+      : null,
+    footprint: footprint === null ? null : MB(footprint),
+    resident: w.process && isNum(w.process.resident) ? MB(w.process.resident) : null,
+    // (What of its footprint is the JS heaps, and its layers and images on the GPU: beside each other.)
+    jsShare: footprint && used ? used / footprint : null,
+    trend: {
+      fps: seriesSpark(points.map((x) => (x ? x.fps : null)), 1, (v) => `${v.toFixed(1)} frames/s`),
+      p99: seriesSpark(points.map((x) => (x ? x.p99 : null)), 1000 / 60, (v) => `${msText(v)} ms`),
+      span: spanText(history),
+    },
+  };
+}
+
+/** The windows of a slot's sample, as windowOf gives them. */
+function windowsOf(slot) {
+  if (!slot || !slot.sample || !slot.sample.windows) return [];
+  return slot.sample.windows.map((w) => windowOf(w, slot.sample.processes.find((p) => p.pid === w.pid), slot.at, slot.history || [], frogLightAs(slot)));
+}
+
+/** The rows the Frames view's selection moves through: each window's slowest frames, the interval's then all of them. */
+const frameRows = (windows) => windows.reduce((n, w) => n + (w.interval ? w.interval.slowest.length : 0) + w.slowest.length, 0);
+
+/** Whether a tree has Frames to show: FrogLight windows that write them, or a FrogLight tree (that could). */
+const framesOffered = (slot) => Boolean(slot && slot.sample && (slot.sample.windows || slot.kind === 'froglight' || slot.kind === 'unbound-electron'));
+
+/** A window in a few numbers, for the tree's summary: how fast it drew over its last interval, its JS beside its footprint. */
+function windowBrief(w) {
+  const i = w.interval;
+  return {
+    pid: w.pid,
+    who: w.who,
+    label: w.label,
+    size: w.size,
+    stale: w.stale,
+    age: w.age,
+    fps: i ? i.fps : null,
+    over60: i ? i.over60 : null,
+    over30: i ? i.over30 : null,
+    p50: i && i.work ? i.work.p50 : null,
+    p99: i && i.work ? i.work.p99 : null,
+    worst: w.slowest.length ? w.slowest[0].work : null,
+    js: w.js ? w.js.used : null,
+    footprint: w.footprint,
+    spark: w.trend.fps,
+  };
+}
+
+function framesView(s) {
+  const windows = windowsOf(s.a);
+  return { windows, hint: windows.length ? null : FRAMES_HINT, sel: here(s).sel, explain: s.explain, about: FRAME_ABOUT.map(([key, about]) => ({ key, about })), stages: STAGES };
+}
+
 /** An unbound run as the comparison shows it: its state, the end of its output, the warning. */
 function unboundStatus(s) {
   const u = s.unbound;
@@ -1762,6 +1953,7 @@ function view(s) {
   else if (screen.name === 'tree') v.tree = treeView(s);
   else if (screen.name === 'process') v.process = processView(s);
   else if (screen.name === 'heaps') v.heaps = heapsView(s);
+  else if (screen.name === 'frames') v.frames = framesView(s);
   else if (screen.name === 'compare') v.compare = compareView(s);
   else if (screen.name === 'unbound') v.unbound = unboundView(s);
   return v;
@@ -1908,6 +2100,10 @@ function treeBody(t, cols) {
   if (t.about) body.push(...wrapWords(t.about, (cols || 120) - 4).map((l) => `  ${l}`));
   body.push('');
   body.push(...trendLine(t.trend, cols), '');
+  if (t.windows && t.windows.length) {
+    for (const w of t.windows) body.push(...wrapParts([...windowBriefParts(w), 'f for more'], (cols || 120) - 4));
+    body.push('');
+  }
   if (memory && t.tables) {
     body.push(...t.caseLines, '');
     body.push(...wrapKeys(t.groups.map((g) => [g.label, `${mb1(g.mb)} (${pct(g.share)})`]), (cols || 120) - 4), '');
@@ -2006,6 +2202,98 @@ function processBody(p, cols) {
   return { body, selected };
 }
 
+/** A window in a line, for the tree: who, how fast it drew, its slowest work, its JS beside its footprint. */
+function windowBriefParts(w) {
+  const parts = [`frames of ${w.label === 'froglight' ? w.who : `${w.who} ${w.label}`}`];
+  if (w.fps !== null) parts.push(`${w.fps.toFixed(1)} frames/s`);
+  if (w.over60 !== null) parts.push(`${w.over60} over 16.7 ms`);
+  if (w.p99 !== null) parts.push(`work p50 ${msText(w.p50)}, p99 ${msText(w.p99)} ms`);
+  if (w.worst !== null) parts.push(`slowest ${msText(w.worst)} ms`);
+  if (w.js !== null) parts.push(`JS ${mb1(w.js)} MB${w.footprint !== null ? ` of ${mb1(w.footprint)}` : ''}`);
+  if (w.stale) parts.push(`its file ${agoText(w.age)} old`);
+  return parts;
+}
+
+/** How long ago, said: '2.0 s', '1 min 4 s'. */
+function agoText(seconds) {
+  if (!isNum(seconds)) return '–';
+  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)} s`;
+  const m = Math.floor(seconds / 60);
+  return `${m} min${Math.round(seconds % 60) ? ` ${Math.round(seconds % 60)} s` : ''}`;
+}
+
+/** A window's headline: who, its size, how long it has run, how old its file was. */
+function windowHead(w) {
+  return [w.label === 'froglight' ? w.who : `${w.who} ${w.label}`, w.size, w.up !== null ? `up ${agoText(w.up)}` : null, w.stale ? `its file is ${agoText(w.age)} old: the window no longer writes it` : null].filter(Boolean).join(' · ');
+}
+
+/** The percentiles of a list of times in a line: 'p50 0.52  p90 1.78  p99 14.5  max 14.5'. */
+const percentilesText = (p) => ['p50', 'p90', 'p99', 'max'].map((k) => `${k} ${msText(p[k]).padStart(6)}`).join('  ');
+
+const STAGE_KEYS = STAGES.map((st) => st.key);
+/** A frame's row in the text: its number, when, its work, each stage, its events, what it missed. */
+function frameText(f) {
+  const ms = Object.fromEntries(f.stages.map((st) => [st.key, st.ms]));
+  const missed = !f.drawn ? 'not drawn' : f.missed ? `${f.missed} Hz` : '';
+  return `${String(f.frame ?? '–').padStart(7)} ${(f.at === null ? '–' : f.at.toFixed(2)).padStart(8)} ${msText(f.work).padStart(8)}${STAGE_KEYS.map((k) => msText(ms[k]).padStart(9)).join('')} ${String(f.events ?? '–').padStart(6)}  ${missed}`;
+}
+const FRAME_HEAD = `${'frame'.padStart(7)} ${'at s'.padStart(8)} ${'work ms'.padStart(8)}${STAGE_KEYS.map((k) => k.padStart(9)).join('')} ${'events'.padStart(6)}  missed`;
+
+function framesBody(f, cols) {
+  if (f.hint) return { body: [...wrapWords(f.hint, (cols || 120) - 4).map((l) => `  ${l}`)], selected: -1 };
+  const width = (cols || 120) - 4;
+  const body = [];
+  let selected = -1;
+  let n = 0;
+  if (f.explain) {
+    for (const a of f.about) body.push(...wrapWords(`${a.key}: ${a.about}`, width).map((l, i) => `  ${i ? '  ' : ''}${l}`));
+    for (const st of f.stages) body.push(...wrapWords(`${st.key}: ${st.about}`, width).map((l, i) => `  ${i ? '  ' : ''}${l}`));
+    body.push('');
+  }
+  for (const w of f.windows) {
+    body.push(windowHead(w));
+    if (w.presented !== null) body.push(`    since it started: ${w.presented} frames drawn, ${w.skipped ?? '–'} not (laid out, nothing new to draw)`);
+    const i = w.interval;
+    if (i) {
+      const over = i.over60 === null ? '' : ` · ${i.over60} over 16.7 ms${i.over30 ? `, ${i.over30} over 33.3` : ''}`;
+      const worked = i.worked === null ? '' : ` · working ${pct(i.worked)} of the time`;
+      body.push(`    the last ${i.seconds === null ? '–' : i.seconds.toFixed(1)} s: ${i.fps === null ? '–' : i.fps.toFixed(1)} frames/s · ${i.presented ?? '–'} drawn, ${i.skipped ?? '–'} not${over}${worked}`);
+      if (i.work) body.push(`    ${'work, ms'.padEnd(10)} ${percentilesText(i.work)}   (${i.work.count} frames)`);
+      if (i.gap) body.push(`    ${'gap, ms'.padEnd(10)} ${percentilesText(i.gap)}   (${i.gap.count} between presents)`);
+      if (i.stages.length) {
+        const shown = [...i.stages].sort((x, y) => y.ms - x.ms);
+        body.push(...wrapWords(shown.map((st) => `${st.key} ${msText(st.ms)} (${pct(st.share)})`).join(' · '), width - 15).map((l, k) => `    ${(k ? '' : 'stages, ms').padEnd(10)} ${l}`));
+      }
+    }
+    if (w.trend.fps) body.push(`    ${'frames/s'.padEnd(10)} ${sparkText(w.trend.fps, 24).trimStart()}  now ${w.trend.fps.last}, ${w.trend.span}`);
+    if (w.trend.p99) body.push(`    ${'p99 work'.padEnd(10)} ${sparkText(w.trend.p99, 24).trimStart()}  now ${w.trend.p99.last}`);
+    if (w.gpu) {
+      const g = w.gpu;
+      const parts = [g.layerTargets !== null ? `${g.layerTargets} layer target${g.layerTargets === 1 ? '' : 's'}${g.layerMB !== null ? ` ${mb1(g.layerMB)} MB` : ''}` : null, g.images !== null ? `${g.images} image${g.images === 1 ? '' : 's'}${g.imageMB !== null ? ` ${mb1(g.imageMB)} MB` : ''}` : null, g.glyphs !== null ? `${g.glyphs} glyphs${g.glyphFaces !== null ? ` in ${g.glyphFaces} faces` : ''}` : null].filter(Boolean);
+      body.push(`    ${'GPU'.padEnd(10)} ${parts.join(' · ')}`);
+    }
+    if (w.js) {
+      const beside = w.footprint !== null ? ` · ${pct(w.jsShare || 0)} of its ${mb1(w.footprint)} MB footprint` : '';
+      body.push(`    ${'JS heaps'.padEnd(10)} ${mb1(w.js.used)} MB live of ${mb1(w.js.total)} MB in ${w.js.worlds.length} world${w.js.worlds.length === 1 ? '' : 's'}${w.js.engine ? ` (${w.js.engine})` : ''}${beside}`);
+      body.push(...wrapWords(w.js.worlds.map((x) => `${x.name} ${mb1(x.used)}`).join(' · '), width - 15).map((l) => `    ${''.padEnd(10)} ${l}`));
+    } else if (w.footprint !== null) body.push(`    ${'footprint'.padEnd(10)} ${mb1(w.footprint)} MB${w.resident !== null ? `, ${mb1(w.resident)} MB resident` : ''}`);
+    const table = (title, rows) => {
+      if (!rows.length) return;
+      body.push('', `    ${title}`, `    ${FRAME_HEAD}`);
+      for (const r of rows) {
+        if (n === f.sel) selected = body.length;
+        body.push(`  ${mark(n === f.sel, frameText(r))}`);
+        n++;
+      }
+    };
+    if (i) table(`the slowest of the last ${i.seconds === null ? '' : `${i.seconds.toFixed(1)} s`}`, i.slowest);
+    table('the slowest since it started', w.slowest);
+    body.push('');
+  }
+  if (!f.explain) body.push('  ? says what each number means');
+  return { body, selected };
+}
+
 function heapsBody(h) {
   if (h.hint) return { body: [`  ${h.hint}`], selected: -1 };
   const body = [];
@@ -2037,6 +2325,7 @@ function renderText(v, { height = 0, cols = 0 } = {}) {
   else if (v.tree) part = treeBody(v.tree, cols);
   else if (v.process) part = processBody(v.process, cols);
   else if (v.heaps) part = heapsBody(v.heaps);
+  else if (v.frames) part = framesBody(v.frames, cols);
   else if (v.compare) part = { body: [...(v.compare.unbound ? runLines(v.compare.unbound, cols) : []), ...(v.compare.loading ? [`  ${v.compare.waiting}`] : v.compare.lines)], selected: -1 };
   else if (v.unbound) part = unboundBody(v.unbound, cols);
   const foot = ['', ...wrapKeys(v.keys, (cols || 120) - 4)];
@@ -2305,4 +2594,8 @@ module.exports = {
   windowMissing,
   iconArgs,
   withFrogLightArgs,
+  STAGES,
+  FRAME_ABOUT,
+  FRAMES_HINT,
+  windowOf,
 };

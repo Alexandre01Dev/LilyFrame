@@ -15,7 +15,9 @@
 //
 // With UNBOUND_ELECTRON_HEAP_STATS set for it (scalpel sets it for every case: Electron does not read it), each isolate of
 // unbound-electron's Node processes says what its V8 heap holds, space by space (lib/heap-stats.cjs): the JS heap cut
-// again, into old objects, code, large objects, the young generation, and how much of each is live.
+// again, into old objects, code, large objects, the young generation, and how much of each is live. In the same folder
+// (FROGLIGHT_STATS, which unbound-electron gives FrogLight), each FrogLight window says how it draws: its frames, their
+// work and gaps at percentiles, their stages, the slowest of them, its GPU textures and the JS bridge's heaps (readWindows).
 //
 //   node tools/scalpel.cjs [--window]                        the interface, in a LilyFrame window (tools/scalpel-ui.cjs)
 //   node tools/scalpel.cjs --menu [--pid <pid>] [--every 5] [--json out.json] [--top 4]   the same, in this terminal
@@ -110,6 +112,30 @@ function readHeaps(folder) {
   return out.sort((a, b) => a.pid - b.pid || a.thread - b.thread);
 }
 
+/**
+ * What the FrogLight windows of `folder` say they do (FROGLIGHT_STATS: `<pid>-window.json`, written every two seconds,
+ * native/froglight/src/window_stats.rs): frames presented and skipped, the last interval's work and gaps at percentiles,
+ * its stages, the slowest frames, what the window holds on the GPU, the JS bridge's heaps. Only FrogLight's
+ * (`what: "froglight"`), by pid; a file being replaced as it is read is left for the next sample.
+ */
+function readWindows(folder) {
+  if (!folder) return [];
+  let names = [];
+  try {
+    names = fs.readdirSync(folder).filter((n) => /^\d+-window\.json$/.test(n));
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const n of names) {
+    try {
+      const w = JSON.parse(fs.readFileSync(path.join(folder, n), 'utf8'));
+      if (w && w.what === 'froglight' && Number.isInteger(w.pid) && w.frames) out.push(w);
+    } catch {}
+  }
+  return out.sort((a, b) => a.pid - b.pid);
+}
+
 const PS_TREE = ['-axww', '-o', 'pid=,ppid=,command='];
 const PS_ENVIRONMENTS = ['-axwwE', '-o', 'pid=,ppid=,command='];
 
@@ -144,7 +170,7 @@ function collect(pid, heapFolder = null) {
   const table = run('/bin/ps', PS_TREE);
   const environments = run('/bin/ps', PS_ENVIRONMENTS);
   const list = tree(table, pid, environments);
-  return dissect(list, footprints(list.map((p) => p.pid)), readHeaps(heapFolder));
+  return dissect(list, footprints(list.map((p) => p.pid)), readHeaps(heapFolder), readWindows(heapFolder));
 }
 
 const runAsync = (file, args) =>
@@ -154,7 +180,8 @@ const runAsync = (file, args) =>
 
 /**
  * The folder UNBOUND_ELECTRON_HEAP_STATS names in the environment of one of these processes (a `ps -E` table's), or
- * null: where a running tree's isolates write their heaps, when it was started with it.
+ * null: where a running tree's isolates write their heaps, when it was started with it. FROGLIGHT_STATS's too: where a
+ * FrogLight window writes what it does (unbound-electron gives FrogLight the same folder).
  */
 function heapFolderOf(environments, pids) {
   return heapFoldersOf(environments, pids)[0] || null;
@@ -167,8 +194,9 @@ function heapFoldersOf(environments, pids) {
   for (const line of environments.split('\n')) {
     const m = line.match(/^\s*(\d+)\s+\d+\s/);
     if (!m || !wanted.has(Number(m[1]))) continue;
-    const folder = line.match(/(?:^|\s)UNBOUND_ELECTRON_HEAP_STATS=(\S+)/);
-    if (folder && !folders.includes(folder[1])) folders.push(folder[1]);
+    for (const folder of line.matchAll(/(?:^|\s)(?:UNBOUND_ELECTRON_HEAP_STATS|FROGLIGHT_STATS)=(\S+)/g)) {
+      if (!folders.includes(folder[1])) folders.push(folder[1]);
+    }
   }
   return folders;
 }
@@ -196,12 +224,16 @@ async function collectAsync(pid, heapFolder, options = 4) {
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
   const folders = heapFolder === undefined ? heapFoldersOf(environments, list.map((p) => p.pid)) : [heapFolder];
-  const sample = dissect(list, byPid, folders.flatMap((folder) => readHeaps(folder)));
+  const sample = dissect(list, byPid, folders.flatMap((folder) => readHeaps(folder)), folders.flatMap((folder) => readWindows(folder)));
   return hw ? hw.attach(sample, before) : sample;
 }
 
-/** The processes of a tree (role, label, pid) with their footprints (parseFootprint's, by pid) and heaps. */
-function dissect(list, byPid, heaps = []) {
+/**
+ * The processes of a tree (role, label, pid) with their footprints (parseFootprint's, by pid) and heaps; `windows`
+ * (readWindows') those of its FrogLight windows, when it has any: only of a process read now, so that a file left by
+ * a window gone is not shown (one still there but no longer written is: its `at` says how old it is).
+ */
+function dissect(list, byPid, heaps = [], windows = []) {
   const processes = list
     .filter((p) => byPid.has(p.pid))
     .map((p) => {
@@ -209,7 +241,11 @@ function dissect(list, byPid, heaps = []) {
       return { pid: p.pid, role: p.role, label: p.label, footprint: f.footprint, groups: groupBytes(f.categories), categories: f.categories };
     });
   const pids = new Set(processes.map((p) => p.pid));
-  return { processes, heaps: heaps.filter((h) => pids.has(h.pid)) };
+  const out = { processes, heaps: heaps.filter((h) => pids.has(h.pid)) };
+  const seen = new Set();
+  const mine = windows.filter((w) => pids.has(w.pid) && !seen.has(w.pid) && seen.add(w.pid));
+  if (mine.length) out.windows = mine;
+  return out;
 }
 
 const MB = (bytes) => bytes / 1048576;
@@ -346,9 +382,33 @@ function resultOf(samples, commands, { at = null, runs = 1, top = 4 } = {}) {
       command: commands[name],
       ...summarize(list, top),
       lastProcesses: last ? last.processes.map(({ pid, role, label, footprint, groups }) => ({ pid, role, label, footprint: MB(footprint), groups: Object.fromEntries(Object.entries(groups).map(([k, b]) => [k, MB(b)])) })) : [],
+      // (Its FrogLight windows' files, as they were at the last sample: what each drew, and how fast.)
+      ...(last && last.windows ? { windows: last.windows } : {}),
     };
   }
   return result;
+}
+
+const fixed = (v, digits) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '–');
+
+/**
+ * A FrogLight window's file (readWindows') in a line: its size, its last interval's frames a second, those that worked
+ * longer than a 60 Hz frame lasts, its work at p50 and p99, its JS heaps. Only what the file has.
+ */
+function windowLine(w) {
+  const out = [];
+  if (w.window && typeof w.window.width === 'number') out.push(`${w.window.width}×${w.window.height}${w.window.scale && w.window.scale !== 1 ? ` @${w.window.scale}x` : ''}`);
+  const i = w.interval;
+  if (i && i.seconds > 0) {
+    out.push(`${fixed(i.presented / i.seconds, 1)} frames/s (${i.presented} drawn, ${i.skipped} not, in ${fixed(i.seconds, 1)} s)`);
+    if (typeof i.over_16_7 === 'number') out.push(`${i.over_16_7} over 16.7 ms${i.over_33 ? `, ${i.over_33} over 33.3` : ''}`);
+    if (i.work_ms && i.work_ms.count) out.push(`work p50 ${fixed(i.work_ms.p50, 2)}, p99 ${fixed(i.work_ms.p99, 2)} ms`);
+  } else {
+    out.push(`${w.frames.presented} frames drawn, ${w.frames.skipped} not`);
+  }
+  const worlds = w.js && Array.isArray(w.js.worlds) ? w.js.worlds.filter((x) => x && x.heap) : [];
+  if (worlds.length) out.push(`JS ${fixed(MB(worlds.reduce((sum, x) => sum + (x.heap.used || 0), 0)), 1)} MB live in ${worlds.length} world${worlds.length === 1 ? '' : 's'}`);
+  return out.join(' · ');
 }
 
 /** What is printed for a result (the shape --json writes). */
@@ -360,6 +420,7 @@ function render(result) {
     const roleOfPid = new Map((r.lastProcesses || []).map((p) => [p.pid, p.role]));
     const heaps = renderHeaps(name, r, roleOfPid);
     if (heaps) parts.push(heaps);
+    if (r.windows && r.windows.length) parts.push([`${name}: its FrogLight windows`, ...r.windows.map((w) => `  ${roleOfPid.get(w.pid) || 'window'} ${w.pid}: ${windowLine(w)}`)].join('\n'));
   }
   const side = renderSideBySide(result.cases);
   if (side) parts.push(side);
@@ -440,7 +501,7 @@ async function main() {
 }
 
 // (Exported before main runs: the interface, tools/scalpel-ui.cjs, requires this module back.)
-module.exports = { GROUPS, groupOf, nameOf, parseFootprint, groupBytes, readHeaps, heapFolderOf, heapFoldersOf, collect, collectAsync, dissect, summarize, resultOf, render, renderCase, renderSideBySide, renderHeaps, parse };
+module.exports = { GROUPS, groupOf, nameOf, parseFootprint, groupBytes, readHeaps, readWindows, windowLine, heapFolderOf, heapFoldersOf, collect, collectAsync, dissect, summarize, resultOf, render, renderCase, renderSideBySide, renderHeaps, parse };
 
 if (require.main === module) {
   main().catch((error) => {

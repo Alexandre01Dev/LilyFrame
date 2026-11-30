@@ -316,6 +316,26 @@
   .tile .why { color: var(--faint); font-size: 11.5px; line-height: 1.4; border-top: 1px solid var(--line); padding-top: 7px; }
   .tile.idle .tv { color: var(--faint); font-weight: 500; }
   .tile.idle .spark { color: var(--faint); }
+  /* frames: what a FrogLight window says it draws (FROGLIGHT_STATS) */
+  .fbar { position: relative; height: 10px; border-radius: 3px; background: var(--track); }
+  .fbar .fstack { display: flex; height: 100%; border-radius: 3px; overflow: hidden; min-width: 2px; }
+  .fbar .fstack div { height: 100%; }
+  .fbar .fstack div + div { border-left: 1px solid var(--panel); }
+  .fbar .budget { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 1.5px dashed var(--up); opacity: 0.8; }
+  .miss { display: inline-block; font: 600 10.5px var(--mono); padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+  .miss.hard { background: var(--up); color: var(--panel); }
+  .miss.soft { color: var(--up); border: 1px solid var(--up); }
+  .miss.quiet { color: var(--faint); border: 1px solid var(--line); font-weight: 500; }
+  .stale { color: var(--warn); background: var(--warn-bg); border-radius: 5px; padding: 1px 7px; font-size: 12px; }
+  .brief { display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; }
+  .brief + .brief { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-2); }
+  .brief .who { font-weight: 600; }
+  .brief .spark { width: 140px; height: 18px; color: var(--accent); }
+  .frames-stages { margin: 12px 0 2px; }
+  .ftitle { display: flex; align-items: baseline; gap: 8px; font-weight: 600; padding: 16px 0 6px; }
+  .ftitle .sub { font-weight: 400; color: var(--muted); }
+  .frames-stages .head { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  td.frames-bar { width: 32%; min-width: 160px; }
   .notyours { margin: 0 0 10px; padding: 7px 11px; border-radius: 7px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; }
 
   /* the trees running */
@@ -539,6 +559,7 @@ function drawTools(v) {
       const sel = v.tree.rows.find((r) => r.selected);
       t.push(tool('i', 'Process', { disabled: !(sel && (sel.pid || sel.kind === 'role')) }));
       t.push(tool('h', 'V8 heaps', { disabled: !v.tree.heaps }));
+      if (v.tree.framesOffered) t.push(tool('f', 'Frames'));
       t.push(tool('c', 'Compare'));
       if (v.tree.kind === 'electron') t.push(unboundTool(!st.gone));
     }
@@ -675,6 +696,7 @@ function drawTree(t) {
   } else {
     parts.push(measureCard(t, what));
   }
+  parts.push(framesCard(t));
   const marked = t.rows.some((r) => r.deltaText !== null && r.deltaText !== undefined);
   const trends = t.rows.some((r) => r.spark);
   const PALETTE = new Map(t.rows.filter((r) => r.depth === 1).map((r, i) => [r.id, `var(--g-${PARTS[i % PARTS.length]})`]));
@@ -765,6 +787,92 @@ function drawHeaps(h) {
   return `<div class="card"><div class="title">The V8 heaps of unbound-electron's isolates<span class="sub">space by space, in memory and live</span></div><div class="body">${heapsTable(h.isolates, h.sel)}</div></div>`;
 }
 
+// ---- a FrogLight window's frames ----
+const STAGE_COLOR = { input: 'var(--g-files)', steps: 'var(--g-tables)', scripts: 'var(--g-js)', view: 'var(--g-dom)', draw: 'var(--g-graphics)', present: 'var(--g-native)' };
+const msText = (v) => (typeof v !== 'number' || !Number.isFinite(v) ? '–' : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+const agoText = (s) => (typeof s !== 'number' ? '–' : s < 60 ? `${s.toFixed(s < 10 ? 1 : 0)} s` : `${Math.floor(s / 60)} min${Math.round(s % 60) ? ` ${Math.round(s % 60)} s` : ''}`);
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const missBadge = (f) => (!f.drawn ? '<span class="miss quiet">not drawn</span>' : f.missed === 30 ? '<span class="miss hard">30 Hz missed</span>' : f.missed === 60 ? '<span class="miss soft">60 Hz missed</span>' : '');
+const BUDGET = 1000 / 60;
+
+// (A frame's stages as one bar, as long as its work against the table's longest; the dashed line is 16.7 ms.)
+function frameBar(f, scale) {
+  const segments = f.stages.filter((st) => st.ms > 0).map((st) => `<div style="width:${(st.share * 100).toFixed(2)}%;background:${STAGE_COLOR[st.key]}" title="${esc(`${st.key} ${msText(st.ms)} ms`)}"></div>`).join('');
+  const budget = BUDGET <= scale ? `<i class="budget" style="left:${((BUDGET / scale) * 100).toFixed(2)}%" title="16.7 ms: a 60 Hz frame"></i>` : '';
+  return `<div class="fbar"><div class="fstack" style="width:${Math.min(100, (f.work / scale) * 100).toFixed(2)}%">${segments}</div>${budget}</div>`;
+}
+
+function framesTable(title, sub, rows, start, sel) {
+  if (!rows.length) return '';
+  const scale = Math.max(BUDGET * 1.25, ...rows.map((r) => r.work));
+  const body = rows
+    .map((r, k) => {
+      const ms = Object.fromEntries(r.stages.map((st) => [st.key, st.ms]));
+      return `<tr class="${start + k === sel ? 'sel' : ''}"><td class="num muted">${r.frame ?? '–'}</td><td class="num muted">${r.at === null ? '–' : r.at.toFixed(2)}</td><td class="num"><b>${msText(r.work)}</b></td><td class="frames-bar">${frameBar(r, scale)}</td>${['scripts', 'view', 'draw', 'present', 'input', 'steps'].map((key) => `<td class="num${ms[key] ? '' : ' faint'}">${msText(ms[key])}</td>`).join('')}<td class="num muted">${r.events ?? '–'}</td><td>${missBadge(r)}</td></tr>`;
+    })
+    .join('');
+  return `<div class="ftitle">${esc(title)}<span class="sub">${esc(sub)}</span></div><table><tr><th>frame</th><th>at s</th><th>work ms</th><th class="l">its stages</th>${['scripts', 'view', 'draw', 'present', 'input', 'steps'].map((key) => `<th><span class="sw" style="background:${STAGE_COLOR[key]}"></span>${key}</th>`).join('')}<th>events</th><th></th></tr>${body}</table>`;
+}
+
+function windowCard(w, f, start) {
+  const i = w.interval;
+  const about = Object.fromEntries(f.about.map((a) => [a.key, a.about]));
+  const tiles = [];
+  if (i) {
+    tiles.push({ label: `Frames a second, the last ${i.seconds === null ? '' : `${i.seconds.toFixed(1)} s`}`, value: i.fps === null ? '–' : i.fps.toFixed(1), details: [`${i.presented ?? '–'} drawn, ${i.skipped ?? '–'} not`, i.worked === null ? '' : `working ${pct(i.worked)} of the time`, w.presented === null ? '' : `since it started: ${w.presented} drawn, ${w.skipped ?? '–'} not`].filter(Boolean), spark: w.trend.fps, about: about['drawn, not drawn'] });
+    tiles.push({ label: 'Over 16.7 ms', value: i.over60 === null ? '–' : String(i.over60), idle: !i.over60, details: [i.over30 === null ? '' : `${i.over30} over 33.3 ms`, 'frames that missed a 60 Hz frame', 'over the last interval'].filter(Boolean), spark: null, about: about['over 16.7 ms'] });
+    if (i.work) tiles.push({ label: 'Work, p99', value: `${msText(i.work.p99)} ms`, details: [`p50 ${msText(i.work.p50)} · p90 ${msText(i.work.p90)} ms`, `max ${msText(i.work.max)} ms`, plural(i.work.count, 'frame')], spark: w.trend.p99, about: about.work });
+    if (i.gap) tiles.push({ label: 'Gap between presents, p50', value: `${msText(i.gap.p50)} ms`, details: [`p90 ${msText(i.gap.p90)} · p99 ${msText(i.gap.p99)} ms`, `max ${msText(i.gap.max)} ms`, plural(i.gap.count, 'gap')], spark: null, about: about.gap });
+  }
+  if (w.gpu) {
+    const g = w.gpu;
+    const held = (g.layerMB || 0) + (g.imageMB || 0);
+    tiles.push({ label: 'On the GPU', value: `${mb1(held)} MB`, details: [g.layerTargets === null ? '' : `${plural(g.layerTargets, 'layer target')}${g.layerMB === null ? '' : ` · ${mb1(g.layerMB)} MB`}`, g.images === null ? '' : `${plural(g.images, 'image')}${g.imageMB === null ? '' : ` · ${mb1(g.imageMB)} MB`}`, g.glyphs === null ? '' : `${g.glyphs} glyphs${g.glyphFaces === null ? '' : ` in ${plural(g.glyphFaces, 'face')}`}`].filter(Boolean), spark: null, about: 'the textures its layers are drawn into, the images it made textures of, the glyphs it rasterized' });
+  }
+  if (w.js) tiles.push({ label: 'JS heaps', value: `${mb1(w.js.used)} MB`, gauge: w.jsShare === null ? null : { segments: [{ part: 'all', share: w.jsShare }], whole: `of its ${mb1(w.footprint)} MB footprint` }, details: [`live, of ${mb1(w.js.total)} MB in ${plural(w.js.worlds.length, 'world')}`, w.js.engine ? `engine: ${w.js.engine}` : ''].filter(Boolean), spark: null, about: "the JS bridge's heaps: the page's world and each worker's, beside the footprint scalpel read of the process" });
+  else if (w.footprint !== null) tiles.push({ label: 'Footprint', value: `${mb1(w.footprint)} MB`, details: [w.resident === null ? '' : `${mb1(w.resident)} MB resident`, 'no JS heaps in its file: an older JS bridge'].filter(Boolean), spark: null, about: '' });
+  const stages = i && i.stages.length
+    ? `<div class="frames-stages"><div class="head"><span>Where the last interval's work went</span><span class="num">${msText(i.stages.reduce((sum, st) => sum + st.ms, 0))} ms</span></div><div class="stack">${i.stages.filter((st) => st.ms > 0).map((st) => `<div style="width:${(st.share * 100).toFixed(3)}%;background:${STAGE_COLOR[st.key]}" title="${esc(st.about)}"></div>`).join('')}</div>
+      <div class="legend">${[...i.stages].filter((st) => st.ms > 0).sort((x, y) => y.ms - x.ms).map((st) => `<span title="${esc(st.about)}"><span class="sw" style="background:${STAGE_COLOR[st.key]}"></span>${esc(st.key)}<b>${msText(st.ms)}</b><i>${pct(st.share)}</i></span>`).join('')}</div></div>`
+    : '';
+  const worlds = w.js && w.js.worlds.length > 1
+    ? `<table style="margin-top:12px"><tr><th class="l">JS world</th><th>live MB</th><th>heap MB</th><th>external MB</th><th>code MB</th><th></th></tr>${w.js.worlds.map((x) => `<tr><td class="l">${esc(x.name)}</td><td class="num"><b>${mb1(x.used)}</b></td><td class="num muted">${mb1(x.total)}</td><td class="num muted">${x.external === null ? '–' : mb1(x.external)}</td><td class="num muted">${x.code === null ? '–' : mb1(x.code)}</td><td style="width:180px"><div class="track"><div class="fill" style="width:${(x.share * 100).toFixed(2)}%;background:var(--g-js)"></div></div></td></tr>`).join('')}</table>`
+    : '';
+  const recent = i ? framesTable(`The slowest of the last ${i.seconds === null ? 'interval' : `${i.seconds.toFixed(1)} s`}`, 'each with its stages, slowest first · the dashed line is 16.7 ms', i.slowest, start, f.sel) : '';
+  const all = framesTable('The slowest since it started', 'the worst frames it has had', w.slowest, start + (i ? i.slowest.length : 0), f.sel);
+  const sub = [w.size, w.up !== null ? `up ${agoText(w.up)}` : null].filter(Boolean).join(' · ');
+  return `<div class="card"><div class="title">${esc(w.who)} <span class="muted" style="font-weight:400">${esc(w.label === 'froglight' ? '' : w.label)}</span><span class="sub">${esc(sub)}</span>${w.stale ? `<span class="stale">its file is ${esc(agoText(w.age))} old: the window no longer writes it</span>` : ''}${explainButton(f.explain)}</div>
+    <div class="body"><div class="tiles">${tiles.map((h) => tile(h, f.explain)).join('')}</div>${stages}${worlds}${recent}${all}</div></div>`;
+}
+
+function drawFrames(f) {
+  if (f.hint) return `<div class="card"><div class="empty">${esc(f.hint)}</div></div>`;
+  let start = 0;
+  const cards = f.windows.map((w) => {
+    const card = windowCard(w, f, start);
+    start += (w.interval ? w.interval.slowest.length : 0) + w.slowest.length;
+    return card;
+  });
+  // (Asked what they mean: each tile says it in itself; the tables' columns and the stages, here.)
+  const columns = [...f.about.filter((a) => a.key === 'at s' || a.key === 'events'), ...f.stages];
+  const legend = f.explain ? `<div class="card"><div class="title">The tables' columns<span class="sub">a frame's stages, in the order FrogLight does them</span></div><div class="body"><dl class="columns" style="margin:0">${columns.map((a) => `<dt>${esc(a.key)}</dt><dd>${esc(a.about)}</dd>`).join('')}</dl></div></div>` : '';
+  return legend + cards.join('');
+}
+
+// (The tree's FrogLight windows, a line each: how fast they drew, their slowest, their JS beside their footprint.)
+function framesCard(t) {
+  if (!t.windows || !t.windows.length) return '';
+  const lines = t.windows
+    .map((w) => {
+      const chip = (label, value) => (value === null || value === undefined ? '' : `<span>${esc(label)}<b>${esc(value)}</b></span>`);
+      return `<div class="brief"><span class="who">${esc(w.who)}</span>${w.label === 'froglight' ? '' : `<span class="muted">${esc(w.label)}</span>`}${w.size ? `<span class="muted">${esc(w.size)}</span>` : ''}
+        <span class="legend" style="margin:0">${chip('frames/s', w.fps === null ? null : w.fps.toFixed(1))}${chip('over 16.7 ms', w.over60 === null ? null : String(w.over60))}${chip('work p99', w.p99 === null ? null : `${msText(w.p99)} ms`)}${chip('slowest', w.worst === null ? null : `${msText(w.worst)} ms`)}${chip('JS', w.js === null ? null : `${mb1(w.js)}${w.footprint === null ? '' : ` of ${mb1(w.footprint)}`} MB`)}</span>
+        ${w.spark ? spark(w.spark, '', 30) : ''}${w.stale ? `<span class="stale">file ${esc(agoText(w.age))} old</span>` : ''}</div>`;
+    })
+    .join('');
+  return `<div class="card"><div class="title">Frames<span class="sub">what its FrogLight ${t.windows.length === 1 ? 'window says it draws' : 'windows say they draw'}, over the last two seconds</span><button class="tool mini explain" data-key="f">Open<kbd>f</kbd></button></div><div class="body">${lines}</div></div>`;
+}
+
 function runCard(u) {
   if (!u) return '';
   const pill = { starting: 'live busy', running: 'live', ended: 'ended', failed: 'failed' }[u.phase];
@@ -838,6 +946,7 @@ function draw(v) {
   else if (v.tree) main.innerHTML = drawTree(v.tree);
   else if (v.process) main.innerHTML = drawProcess(v.process);
   else if (v.heaps) main.innerHTML = drawHeaps(v.heaps);
+  else if (v.frames) main.innerHTML = drawFrames(v.frames);
   else if (v.compare) main.innerHTML = drawCompare(v.compare);
   else if (v.unbound) main.innerHTML = drawUnbound(v.unbound);
   const log = main.querySelector('.log');
@@ -899,6 +1008,7 @@ function report(v) {
     gauges: [...document.querySelectorAll('.gauge-of')].map((g) => g.textContent),
     pick: v.pick ? { rows: document.querySelectorAll('.plist .prow').length, ticked: document.querySelectorAll('.plist .prow.on').length, groups: [...document.querySelectorAll('.plist .ghead')].map((g) => g.firstChild.nextSibling.textContent), filter: ($('filter') || {}).value, go: (document.querySelector('#tools .primary') || {}).textContent || null } : null,
     categoriesCompared: document.querySelectorAll('#bycategory tr').length,
+    frames: { cards: document.querySelectorAll('main .fbar').length, tiles: [...document.querySelectorAll('main .tile .tl')].map((d) => d.textContent), briefs: document.querySelectorAll('main .brief').length, stages: document.querySelectorAll('.frames-stages .legend span').length },
   });
 }
 
