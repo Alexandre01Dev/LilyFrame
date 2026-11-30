@@ -718,6 +718,21 @@ main process is the page's network, as Chromium's network service is a renderer'
     above, as Electron's `proxying_url_loader_factory.cc` passes them the network's), `protocol.handle('https')`,
     the 28 s timeout, certificate errors named by Chromium's codes. A request has no abort of its own, a body is sent
     and received whole, and `setCertificateVerifyProc` and proxies are not applied, as before.
+- **The main process's own requests go through a session too** (`system.cjs`'s `fetchWithSession` and
+  `sessionRequest`; Electron's `lib/browser/api/net-fetch.ts`, `lib/common/api/net-client-request.ts`,
+  `shell/common/api/electron_api_url_loader.cc`; test `net-fetch`). `net.fetch` is the default session's
+  `fetch`, `session.fetch` its own: the session's user agent, `webRequest` listeners and `protocol.handle('http')` /
+  `('https')` (skipped with `bypassCustomProtocolHandlers`, so a handler can hand the request on to the network).
+  A fetch Request's credentials (`same-origin` by default) become `include` without an `Origin` header, so the
+  session's cookies are sent and what the server sets is kept; `omit` does neither. `net.request` keeps the cookies out
+  unless `credentials` or `useSessionCookies` asks for them (`kURLLoadOptionBlockAllCookies`), and refuses
+  `credentials: 'same-origin'` without `origin`. The request carries Fetch Metadata with no initiator (`none`, the
+  mode `no-cors` unless an `Origin` is given, the destination `empty`), no `Accept` of the browser's, and the session's
+  `Accept-Language` and `Accept-Encoding`. Its body comes as the server sends it (a stream, decoded as it comes; no
+  timeout once the headers are in, 300 s before, as undici's). `redirect: 'error'` and `'manual'` reject with
+  Electron's messages, a signal aborts the request on the wire, a failure rejects with `net::ERR_…`, and the cache
+  modes `no-cache` and `reload` add `max-age=0` and `no-cache`, as their load flags do. The response's `Set-Cookie`
+  lines stay readable. Before, both were Node's fetch: no cookies, no `webRequest`, no protocol handler.
 - **Cookies are one store**: the session's (`session.cookies`: `get`, `set`, `remove`, `flushStore`, the `changed`
   event; those with an expiry kept in `unbound-cookies.json` under `userData` for the default session and a `persist:`
   partition, everything in memory for the others). The servers' `Set-Cookie` goes there, `document.cookie` reads and
@@ -771,9 +786,8 @@ What is not done, and what differs from Chromium:
 - **A page's requests are synchronous on its thread.** The page waits while the main process fetches (30 s at most for
   a request, 28 s for the network), and a body comes whole: no streaming of a response into the page.
 - **Not through the session**: WebSocket (the bridge's own network, when the page is granted `net`, without the
-  session's cookies). There is no `EventSource`. A worker's requests take the page's route but are not tested. The main
-  process's own `net.fetch` and `net.request` are Node's fetch: they neither send nor keep the session's cookies
-  (`useSessionCookies`, `credentials` ignored) and pass no `webRequest` listener.
+  session's cookies). There is no `EventSource`. A worker's requests take the page's route but are not tested. A
+  utility process's `net` is Node's fetch, without a session (as before).
 - **Missing from the network**: an HTTP cache (each address is fetched once per page: the spool), the preflight cache,
   `SameSite` (cookies are sent cross-site), the public suffix list (a `Domain` cookie is refused only for a bare
   top-level name), authentication prompts (`login`), client certificates, proxies.
@@ -1105,7 +1119,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `nativeTheme`, `systemPreferences` | Real: dark mode read from the system (`UNBOUND_ELECTRON_DARK` overrides it), accent colour, user defaults on macOS |
 | `clipboard` | Real for text (`pbcopy`/`pbpaste`, PowerShell, `wl-copy`/`xclip`). Other formats are kept in the process. Electron 44's `clipboard.read()` / `clipboard.write(items)` with `ClipboardItem` (promises, payloads by MIME type), beside the older `read(format)` / `write(data)` |
 | `nativeImage` | Images from files and buffers (a PNG's size read), `toPNG` / `toJPEG` of the bytes given, data URLs, empty images; no resizing or conversion |
-| `net` | `net.fetch` (`file:` and the network through Node's fetch); `net.request`, whose response is an `IncomingMessage`, a Readable as Electron's (`setEncoding`, `pipe`, `for await`, `set-cookie` as an array, `abort` and `aborted`); `isOnline` is always `true` |
+| `net` | `net.fetch` and `session.fetch` through the session, as Electron's ("The main process's own requests go through a session too", above); `file:`, `data:`, `blob:` and an app's scheme as before. `net.request`, whose response is an `IncomingMessage`, a Readable as Electron's (`setEncoding`, `pipe`, `for await`, `set-cookie` as an array, `abort` and `aborted`), through its `session` or `partition` too; with `redirect: 'manual'` it still answers the redirect itself (Electron emits `redirect` and waits for `followRedirect`). `isOnline` is always `true` |
 | `safeStorage` | Accepted: `isEncryptionAvailable()` is `false` (VS Code then stores secrets in plain text, as on a Linux desktop without a keyring) |
 | `powerMonitor`, `powerSaveBlocker`, `crashReporter`, `contentTracing`, `Notification`, `globalShortcut`, `Tray`, `TouchBar`, `autoUpdater`, `inAppPurchase`, `pushNotifications`, `desktopCapturer`, `ShareMenu` | Accepted |
 | `ServiceWorkerMain`, `sharedTexture` | The names only: `ServiceWorkerMain` cannot be constructed, as in Electron, and no session ever gives one (no service workers run); `sharedTexture`'s calls fail (FrogLight shares no GPU textures) |
@@ -1293,7 +1307,12 @@ free, and fails when the disk has less):
   `identity` for a `Range`), the reload's initiator and cache in `windows.cjs`; and `send` over TLS with a certificate
   made for the test: HTTP/2 picked by ALPN on one connection per origin, HTTP/1.1 kept alive, ALPN offering
   `h2,http/1.1`, no header added to the request's own, gzip, deflate (zlib or raw), br, zstd and two encodings
-  decoded, an unknown one left as it is, a broken body `-330`, a wrong name `-200`;
+  decoded, whole and streamed, an unknown one left as it is, a broken body `-330`, a wrong name `-200`;
+- `net-fetch`: the main process's `net.fetch`, `session.fetch` and `net.request` through a session against a local
+  server: the cookies sent and kept by `credentials` (`include` by default for a fetch, kept out by default for
+  `net.request`, `useSessionCookies`), a persistent partition's own cookies and `webRequest` listener, a
+  `protocol.handle('http')` answering or handing on with `bypassCustomProtocolHandlers`, Fetch Metadata, `redirect`
+  `'error'` and `'manual'`, an abort cutting the request, the cache modes, and a gzip body read as it comes;
 - `cross-origin-frame`: live, a page from 127.0.0.1 whose iframe is from `localhost` (`test/fixtures/cross-origin-frame`),
   in a window, in a `WebContentsView`, and in a view in the fallback. The iframe's document, script and cookies are its
   own origin's; it reaches its parent only as a cross-origin window (`SecurityError` for `parent.document` and

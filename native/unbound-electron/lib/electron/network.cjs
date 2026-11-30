@@ -25,6 +25,7 @@ const http2 = require('node:http2');
 const net = require('node:net');
 const tls = require('node:tls');
 const zlib = require('node:zlib');
+const { PassThrough, Transform } = require('node:stream');
 
 /**
  * The ports Chromium refuses to connect to, whatever the scheme (net/base/port_util.cc's kRestrictedPorts: Fetch's bad
@@ -361,6 +362,9 @@ function fetchMetadata(url, { chain = [], initiator = null, mode, destination, u
 
 /** How long a request may wait for the network before it fails (Chromium has none for a page; the window's link waits 30 s). */
 const REQUEST_TIMEOUT_MS = 28000;
+/** How long a streamed request (the main process's own) may wait for its headers: undici's headersTimeout, as before. Its
+ * body has no timeout, as Chromium's. */
+const STREAM_HEADERS_TIMEOUT_MS = 300000;
 /** How long an HTTP/2 connection is kept with no request on it. */
 const H2_IDLE_MS = 120000;
 
@@ -516,6 +520,106 @@ async function answerOf(status, statusText, pairs, chunks, upper) {
   return { status, statusText: statusText || '', headers, setCookies, bytes };
 }
 
+/** The names of a Content-Encoding to undo, the outermost last (identity left out). */
+function encodingsOf(encoding) {
+  return String(encoding || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s && s !== 'identity');
+}
+
+/** A Transform inflating deflate with its zlib wrapper or without it, told by its first two bytes (as decodeBody). */
+function inflateEither() {
+  let inner = null;
+  let head = Buffer.alloc(0);
+  const start = (bytes, callback) => {
+    const wrapped = bytes.length >= 2 && (bytes[0] & 0x0f) === 8 && ((bytes[0] << 8) | bytes[1]) % 31 === 0;
+    const sync = { finishFlush: zlib.constants.Z_SYNC_FLUSH };
+    inner = wrapped ? zlib.createInflate(sync) : zlib.createInflateRaw(sync);
+    inner.on('data', (d) => out.push(d));
+    inner.on('error', (e) => out.destroy(e));
+    inner.write(bytes, () => callback());
+  };
+  const out = new Transform({
+    transform(chunk, _encoding, callback) {
+      if (inner) return inner.write(chunk, () => callback());
+      head = Buffer.concat([head, chunk]);
+      if (head.length < 2) return callback();
+      start(head, callback);
+    },
+    flush(callback) {
+      const end = () => {
+        inner.once('end', () => callback());
+        inner.end();
+      };
+      if (inner) end();
+      else if (head.length) start(head, end);
+      else callback();
+    },
+  });
+  return out;
+}
+
+/**
+ * A response's body as it comes, decoded from its Content-Encoding as decodeBody decodes it whole: { stream, decoded }.
+ * A decoder's failure fails the stream with ERR_CONTENT_DECODING_FAILED; the stream destroyed early (a cancelled body)
+ * cuts the connection's response.
+ */
+function decodeStream(source, encoding) {
+  const list = encodingsOf(encoding);
+  if (!list.length) return { stream: source, decoded: true };
+  const stages = [];
+  for (const name of list.slice().reverse()) {
+    if (name === 'gzip' || name === 'x-gzip') stages.push(zlib.createGunzip({ finishFlush: zlib.constants.Z_SYNC_FLUSH }));
+    else if (name === 'deflate') stages.push(inflateEither());
+    else if (name === 'br') stages.push(zlib.createBrotliDecompress({ finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH }));
+    else if (name === 'zstd') stages.push(zlib.createZstdDecompress());
+    else return { stream: source, decoded: false };
+  }
+  const out = new PassThrough();
+  const all = [source, ...stages];
+  const fail = (e, decoding) => {
+    for (const x of all) x.destroy();
+    out.destroy(decoding ? Object.assign(new Error(`the body could not be decoded (${list.join(', ')}): ${e.message}`), { code: 'ERR_CONTENT_DECODING_FAILED', cause: e }) : e);
+  };
+  source.on('error', (e) => fail(e, false));
+  for (const stage of stages) stage.on('error', (e) => fail(e, true));
+  out.on('close', () => {
+    if (!out.readableEnded) for (const x of all) x.destroy();
+  });
+  let at = source;
+  for (const stage of stages) at = at.pipe(stage);
+  at.pipe(out);
+  return { stream: out, decoded: true };
+}
+
+/** answerOf's answer with its body as it comes: `stream` (a Readable, decoded; null for HEAD, 204 and 304) for `bytes`. */
+function streamAnswerOf(status, statusText, pairs, source, upper) {
+  const headers = {};
+  const setCookies = [];
+  for (const [k, v] of pairs) {
+    const name = k.toLowerCase();
+    if (name.startsWith(':')) continue;
+    if (name === 'set-cookie') {
+      setCookies.push(...(Array.isArray(v) ? v : [v]).map(String));
+      continue;
+    }
+    const value = Array.isArray(v) ? v.join(', ') : String(v);
+    headers[name] = name in headers ? `${headers[name]}, ${value}` : value;
+  }
+  if (upper === 'HEAD' || status === 204 || status === 304) {
+    source.resume();
+    delete headers['content-length'];
+    return { status, statusText: statusText || '', headers, setCookies, stream: null };
+  }
+  const { stream, decoded } = decodeStream(source, headers['content-encoding']);
+  if (decoded) {
+    delete headers['content-encoding'];
+    delete headers['content-length'];
+  }
+  return { status, statusText: statusText || '', headers, setCookies, stream };
+}
+
 /** A failure a request on a connection kept alive or shared may meet when the server closed it meanwhile: sent again. */
 function staleConnection(e) {
   const code = String((e && e.code) || '');
@@ -523,9 +627,22 @@ function staleConnection(e) {
 }
 
 const timedOut = () => Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+/** The error of a request its signal aborted (netError: ABORTED, -3). */
+const abortedError = () => Object.assign(new Error('The operation was aborted.'), { name: 'AbortError', code: 'ABORT_ERR' });
+/** `abort()` called when `signal` aborts, until `done()`; nothing without a signal. */
+function onAbort(signal, abort) {
+  if (!signal) return () => {};
+  signal.addEventListener('abort', abort, { once: true });
+  return () => signal.removeEventListener('abort', abort);
+}
 
 /** One request over HTTP/1.1 (http, or https whose server picked it), on a connection kept alive. */
-function sendHttp1(u, upper, list, payload) {
+/**
+ * One request over HTTP/1.1 (a connection kept alive by the agent; over TLS, ALPN's first, AlpnAgent). `opts`:
+ * { signal, stream }. Its answer once its body is whole (answerOf), or, with `stream`, as soon as its headers come, its
+ * body a Readable (streamAnswerOf).
+ */
+function sendHttp1(u, upper, list, payload, opts = {}) {
   return new Promise((resolve, reject) => {
     const secure = u.protocol === 'https:';
     const hostname = u.hostname.replace(/^\[|\]$/g, '');
@@ -540,24 +657,35 @@ function sendHttp1(u, upper, list, payload) {
       servername: net.isIP(hostname) ? '' : hostname,
       unboundOrigin: u.origin,
     });
-    const timer = setTimeout(() => req.destroy(timedOut()), REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => req.destroy(timedOut()), opts.stream ? STREAM_HEADERS_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+    const done = onAbort(opts.signal, () => req.destroy(abortedError()));
     req.on('error', (e) => {
       clearTimeout(timer);
+      if (answered && opts.stream) return;
+      done();
       if (!answered && req.reusedSocket && staleConnection(e)) e.unboundStale = true;
       reject(e);
     });
     req.on('response', (res) => {
       answered = true;
+      const pairs = [];
+      for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) pairs.push([res.rawHeaders[i], res.rawHeaders[i + 1]]);
+      if (opts.stream) {
+        clearTimeout(timer);
+        res.on('close', done);
+        resolve(streamAnswerOf(res.statusCode, res.statusMessage, pairs, res, upper));
+        return;
+      }
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('error', (e) => {
         clearTimeout(timer);
+        done();
         reject(e);
       });
       res.on('end', () => {
         clearTimeout(timer);
-        const pairs = [];
-        for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) pairs.push([res.rawHeaders[i], res.rawHeaders[i + 1]]);
+        done();
         answerOf(res.statusCode, res.statusMessage, pairs, chunks, upper).then(resolve, reject);
       });
     });
@@ -565,8 +693,8 @@ function sendHttp1(u, upper, list, payload) {
   });
 }
 
-/** One request on an origin's HTTP/2 connection. */
-function sendHttp2(session, u, upper, list, payload) {
+/** One request on an origin's HTTP/2 connection (`opts` as sendHttp1's). */
+function sendHttp2(session, u, upper, list, payload, opts = {}) {
   return new Promise((resolve, reject) => {
     const headers = { ':method': upper, ':authority': u.host, ':scheme': 'https', ':path': u.pathname + u.search };
     for (const [k, v] of list) if (!NOT_H2.has(k.toLowerCase())) headers[k.toLowerCase()] = v;
@@ -589,20 +717,26 @@ function sendHttp2(session, u, upper, list, payload) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (!opts.stream || e) done();
       if (e) reject(e);
       else resolve(value);
     };
     const timer = setTimeout(() => {
       stream.close(http2.constants.NGHTTP2_CANCEL);
       finish(timedOut());
-    }, REQUEST_TIMEOUT_MS);
+    }, opts.stream ? STREAM_HEADERS_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+    const done = onAbort(opts.signal, () => {
+      stream.destroy(abortedError());
+      finish(abortedError());
+    });
     stream.on('response', (h) => {
       status = Number(h[':status']);
       pairs = Object.entries(h);
+      if (opts.stream) finish(null, streamAnswerOf(status, '', pairs, stream, upper));
     });
-    stream.on('data', (c) => chunks.push(c));
+    if (!opts.stream) stream.on('data', (c) => chunks.push(c));
     stream.on('end', () => {
-      if (!status) return;
+      if (!status || opts.stream) return;
       answerOf(status, '', pairs, chunks, upper).then((a) => finish(null, a), (e) => finish(e));
     });
     stream.on('error', (e) => {
@@ -612,6 +746,7 @@ function sendHttp2(session, u, upper, list, payload) {
     stream.on('close', () => {
       session.unboundActive--;
       if (!session.unboundActive) session.unref();
+      if (opts.stream) done();
       if (!settled && !status) {
         const refused = stream.rstCode === http2.constants.NGHTTP2_REFUSED_STREAM;
         finish(Object.assign(new Error(`the HTTP/2 stream was reset (${stream.rstCode})`), { code: refused ? 'UNBOUND_REFUSED_STREAM' : 'ECONNRESET', unboundStale: refused }));
@@ -628,37 +763,41 @@ function sendHttp2(session, u, upper, list, payload) {
  * redirects not followed (respond follows them, through the session). A request on a connection the server had closed
  * meanwhile is sent again once, as HttpNetworkTransaction resends it. Answers { status, statusText, headers,
  * setCookies, bytes }, its body decoded (decodeBody: its Content-Encoding and Content-Length go). Throws what the
- * connection throws (ECONNREFUSED, ENOTFOUND, a certificate's error, ETIMEDOUT after REQUEST_TIMEOUT_MS); netError
- * names it.
+ * connection throws (ECONNREFUSED, ENOTFOUND, a certificate's error, ETIMEDOUT after REQUEST_TIMEOUT_MS, an AbortError
+ * when `signal` aborts, its connection's request cut); netError names it. With `stream` (the main process's own
+ * requests: net.fetch, net.request), it answers as soon as the headers come, its body a Readable `stream` for `bytes`
+ * (streamAnswerOf), as Electron's net streams a response.
  */
-async function send(url, { method = 'GET', headers = {}, body = null, cache = null } = {}, again = false) {
+async function send(url, { method = 'GET', headers = {}, body = null, cache = null, signal = null, stream = false } = {}, again = false) {
   const u = new URL(url);
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw Object.assign(new Error(`not an address of the web: ${url}`), { code: 'ERR_UNKNOWN_URL_SCHEME' });
   if (u.port !== '' && RESTRICTED_PORTS.has(Number(u.port))) throw Object.assign(new Error(`bad port: ${url}`), { code: 'ERR_UNSAFE_PORT' });
+  if (signal && signal.aborted) throw abortedError();
   const upper = String(method || 'GET').toUpperCase();
   const hasBody = body != null && upper !== 'GET' && upper !== 'HEAD';
   const payload = !hasBody ? null : Buffer.isBuffer(body) ? body : ArrayBuffer.isView(body) ? Buffer.from(body.buffer, body.byteOffset, body.byteLength) : body instanceof ArrayBuffer ? Buffer.from(body) : Buffer.from(String(body));
   const list = wireHeaders(u, upper, headers, payload ? payload.length : null, cache);
+  const opts = { signal, stream };
   try {
-    if (u.protocol === 'http:') return await sendHttp1(u, upper, list, payload);
+    if (u.protocol === 'http:') return await sendHttp1(u, upper, list, payload, opts);
     const origin = u.origin;
     if (!liveSession(origin) && probing.has(origin)) await probing.get(origin).catch(() => {});
     const session = liveSession(origin);
-    if (session) return await sendHttp2(session, u, upper, list, payload);
+    if (session) return await sendHttp2(session, u, upper, list, payload, opts);
     const first = !probing.has(origin);
-    const sent = sendHttp1(u, upper, list, payload);
+    const sent = sendHttp1(u, upper, list, payload, opts);
     if (first) probing.set(origin, sent);
     try {
       return await sent;
     } catch (e) {
       const h2 = e && e.code === 'UNBOUND_H2' && liveSession(origin);
-      if (h2) return await sendHttp2(h2, u, upper, list, payload);
+      if (h2) return await sendHttp2(h2, u, upper, list, payload, opts);
       throw e;
     } finally {
       if (probing.get(origin) === sent) probing.delete(origin);
     }
   } catch (e) {
-    if (!again && e && e.unboundStale) return send(url, { method, headers, body, cache }, true);
+    if (!again && e && e.unboundStale && !(signal && signal.aborted)) return send(url, { method, headers, body, cache, signal, stream }, true);
     throw e;
   }
 }

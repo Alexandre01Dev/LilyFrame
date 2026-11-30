@@ -39,9 +39,6 @@ const lazy = {
   get app() {
     return require('./app.cjs').app;
   },
-  get net() {
-    return require('./system.cjs').net;
-  },
 };
 
 const privileged = new Map(); // scheme → privileges
@@ -535,8 +532,9 @@ class Session extends EventEmitter {
   getSharedDictionaryUsageInfo() {
     return Promise.resolve([]);
   }
+  /** Electron's session.fetch: a fetch through this session (system.cjs's fetchWithSession, net-fetch.ts's). */
   fetch(input, init) {
-    return lazy.net.fetch(input, init);
+    return require('./system.cjs').fetchWithSession(input, init, this);
   }
   loadExtension() {
     return Promise.reject(new Error('unbound-electron: no extensions'));
@@ -640,11 +638,15 @@ async function respondOnce(url, init = {}, redirects = 0) {
   }
   const scheme = parsed.protocol.slice(0, -1).toLowerCase();
   const wc = (context && context.webContents) || null;
-  const ses = (wc && wc.session) || session.defaultSession;
+  const ses = (wc && wc.session) || (context && context.session) || session.defaultSession;
   const web = ses.webRequest;
   const isWeb = WEB.has(scheme);
+  // (The main process's own request (net.fetch, net.request: `context.browser`), as Electron's SimpleURLLoaderWrapper
+  // makes it: no Accept or Referer of the browser's, and the session's handlers skipped when it asks
+  // (`bypassCustomProtocolHandlers`, electron_api_url_loader.cc).)
+  const browser = !!(context && context.browser);
   // (http and https: the requester's session's own interception, else the network; an app's scheme: any session's.)
-  const handlers = isWeb ? (ses.protocol._handlers.has(scheme) ? [ses.protocol] : []) : protocolsFor(scheme);
+  const handlers = init.bypassCustomProtocolHandlers ? [] : isWeb ? (ses.protocol._handlers.has(scheme) ? [ses.protocol] : []) : protocolsFor(scheme);
   if (!handlers.length && !isWeb) return null;
   const upper = String(method || 'GET').toUpperCase();
   const resourceType = (context && context.resourceType) || 'other';
@@ -679,7 +681,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   let referrer = '';
   if (isWeb) {
     // (What a browser adds: what it accepts, its languages, where the request comes from, the session's cookies.)
-    if (!has('accept')) requestHeaders['Accept'] = network.ACCEPT[resourceType] || '*/*';
+    if (!has('accept') && !browser) requestHeaders['Accept'] = network.ACCEPT[resourceType] || '*/*';
     if (!has('accept-language')) {
       let locale = 'en-US';
       try {
@@ -695,7 +697,11 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (mode === 'navigate' && upper !== 'GET' && upper !== 'HEAD' && !has('origin')) requestHeaders['Origin'] = pageOrigin || 'null';
     if (withCookies) {
       const cookie = ses.cookies.header(url);
-      if (cookie) requestHeaders['Cookie'] = cookie;
+      // (The store's cookies in place of a Cookie header the request was given, as URLRequestHttpJob sets it.)
+      if (cookie) {
+        requestHeaders = withoutHeader(requestHeaders, 'cookie');
+        requestHeaders['Cookie'] = cookie;
+      }
     }
     // (What the network service adds before the session's listeners see the request (sec_header_helpers.cc,
     // url_request_http_job.cc): Fetch Metadata, for a request whose destination is known, and Accept-Encoding. A
@@ -703,6 +709,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
     const chain = Array.isArray(init.urlChain) ? init.urlChain : [];
     const meta = destination ? network.fetchMetadata(url, { chain, initiator: initiator || null, mode, destination, userActivation: !!init.userActivation }) : null;
     if (meta) {
+      // (Sec-Fetch-User only for a request with the user's activation: a request's own is removed, as
+      // SetSecFetchUserHeader does.)
+      if (!meta['Sec-Fetch-User']) requestHeaders = withoutHeader(requestHeaders, 'sec-fetch-user');
       for (const [k, v] of Object.entries(meta)) {
         if (k === 'Sec-Fetch-Mode' && has('sec-fetch-mode')) continue;
         requestHeaders = withoutHeader(requestHeaders, k.toLowerCase());
@@ -788,7 +797,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
   if (!answer) {
     try {
       // (`cache`: a reload's, its Cache-Control the network's to add (http_network_transaction.cc).)
-      answer = await network.send(url, { method: upper, headers: requestHeaders, body, cache: init.cache || null });
+      // (`stream`: the main process's own request, its body given as it comes (network.send).)
+      answer = await network.send(url, { method: upper, headers: requestHeaders, body, cache: init.cache || null, signal: init.signal || null, stream: !!init.stream });
     } catch (e) {
       return failNetwork(network.netError(e));
     }
@@ -816,6 +826,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
   }
   delete answer.setCookies;
+  // (The main process's own request reads its Set-Cookie lines, as a trusted loader's response head has them.)
+  if (browser && setCookies.length) answer.setCookies = setCookies.slice();
   // (The session keeps what the server set, for every request that carries cookies, as Chromium's store does.)
   if (isWeb && withCookies) for (const line of setCookies) ses.cookies.setFromHeader(url, line);
   const done = { ...details, statusCode, fromCache: false, ip: '', responseHeaders: headerValues(answer.headers || {}, true) };
@@ -835,6 +847,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (toGet) nextHeaders = withoutHeader(withoutHeader(withoutHeader(headers, 'content-type'), 'content-language'), 'content-encoding');
     // (Credentials meant for one origin do not follow the request to another.)
     if (to.origin !== parsed.origin) nextHeaders = withoutHeader(nextHeaders, 'authorization');
+    // (A streamed redirect's body is read to its end and dropped, its connection kept.)
+    if (answer.stream) answer.stream.resume();
     return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders });
   }
   if (cors) {

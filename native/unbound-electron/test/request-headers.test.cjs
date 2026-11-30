@@ -173,7 +173,7 @@ test("location.reload() and webContents.reload() are the navigation again, its c
   ]);
 });
 
-test('send() speaks HTTP/2 when the server picks it by ALPN, HTTP/1.1 kept alive otherwise, adds no header of its own, and decodes gzip, deflate, br and zstd', () => {
+test('send() speaks HTTP/2 when the server picks it by ALPN, HTTP/1.1 kept alive otherwise, adds no header of its own, and decodes gzip, deflate, br and zstd, whole or streamed', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-request-tls-'));
   try {
     const key = path.join(dir, 'key.pem');
@@ -237,8 +237,17 @@ test('send() speaks HTTP/2 when the server picks it by ALPN, HTTP/1.1 kept alive
       // Another name than the certificate's: the certificate's error, named as Chromium names it.
       let wrongName = null;
       try { await network.send('https://localhost:' + h2Port + '/x'); } catch (e) { wrongName = network.netError(e); }
+      // Streamed (the main process's own requests): the same decodings as the body comes, over h2 and HTTP/1.1.
+      const readAll = async (a) => { const parts = []; for await (const c of a.stream) parts.push(c); return Buffer.concat(parts).toString(); };
+      const streamed = {};
+      for (const enc of ['gzip', 'raw', 'deflate', 'br', 'zstd', 'both']) streamed[enc] = await readAll(await network.send(h2Base + '/e?enc=' + enc, { stream: true }));
+      streamed.h1 = await readAll(await network.send(h1Base + '/e?enc=raw', { stream: true }));
+      let brokenStream = null;
+      try { await readAll(await network.send(h2Base + '/e?enc=broken', { stream: true })); } catch (e) { brokenStream = network.netError(e); }
       const names = (raw) => raw.filter((_, i) => i % 2 === 0).map((n) => n.toLowerCase());
       return {
+        streamed,
+        brokenStream,
         burst: burst.map((a) => [a.status, a.bytes.toString()]),
         later: later.map((a) => a.status),
         versions: seen.filter((s) => s.version === '2.0').length,
@@ -273,6 +282,8 @@ test('send() speaks HTTP/2 when the server picks it by ALPN, HTTP/1.1 kept alive
       unknown: ['hello unknown', 'compress'],
     });
     assert.deepEqual(out.broken, { errno: -330, code: 'ERR_CONTENT_DECODING_FAILED' });
+    assert.deepEqual(out.streamed, { gzip: 'hello gzip', raw: 'hello raw', deflate: 'hello deflate', br: 'hello br', zstd: 'hello zstd', both: 'hello both', h1: 'hello raw' });
+    assert.deepEqual(out.brokenStream, { errno: -330, code: 'ERR_CONTENT_DECODING_FAILED' });
     assert.deepEqual(out.h1, [200, 'hello plain', 'OK', 'hello plain', 'hello zstd']);
     assert.deepEqual(out.h1Raw, ['Host', 'HOST', 'Connection', 'keep-alive', 'X-One', '1'], 'HTTP/1.1: Host and Connection first, then the request’s own, nothing else');
     assert.deepEqual(out.h1Post, ['3']);
