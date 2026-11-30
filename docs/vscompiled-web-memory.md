@@ -59,6 +59,7 @@ same before and after.
 | Sources of 256 KB or more read from a mapped file, not from a heap copy | `native/lilyframe-jsbridge/src/code_cache.rs` (18c53e8e) | about 30 to 40 MB |
 | V8's pages mapped inside one 4 GB range (ARM64 macOS), so their page tables are shared | `native/lilyframe-jsbridge/src/v8_pages.rs` (26927e22) | page tables 14 to 15 MB at rest, 18 to 24 MB after use; replaced by the next row |
 | V8 with pointer compression (ARM64 macOS): 32-bit tagged fields, every heap in one 4 GB cage | `native/lilyframe-jsbridge/Cargo.toml`, `src/v8world.rs` (1f340c24) | about 40 MB at rest, 45 to 50 MB after use, against the row above |
+| No mask for a box rounded twice (VS Code's editor part, 7 then 8 pixels); mask layers' targets cut to their picture; targets taken largest first and shared within a frame | `native/lilyframe-host/src/draw.rs`, `native/froglight/src/renderer.rs` (2026-11-30) | VS Code desktop's window at rest: 327 → 276 MB (layer targets kept 26.8 → 0.2 MB, owned unmapped graphics 33 → 6 MB; one run) |
 
 How each works is in the commits, in [froglight.md](froglight.md) ("Memory") for the targets and in the bridge's
 [README](../native/lilyframe-jsbridge/README.md) ("Sources in V8's memory", "Pointer compression") for the
@@ -255,7 +256,7 @@ items, largest first (froglight after use, 95 s; measured before pointer compres
 | V8 | ~205 before pointer compression; 155 to 167 with it | Heaps ~140 before pointer compression, two WebAssembly memories of VS Code's tokenizer ~70 to 88 (below) |
 | Malloc Small | 36 to 100 | Counted at 36 or at 100 MB for the same allocations (below) |
 | IOSurface | 49 to 66 | Three or four drawables of 17 MB; one at rest would give 32 to 49 MB back (`drawableCount()` in the engine). lily-electron's (FrogLight's GPU memory) |
-| Graphics (owned unmapped + IOAccelerator) | ~50 | Glyph atlases, images, the remaining layer targets. lily-electron's (FrogLight's GPU memory) |
+| Graphics (owned unmapped + IOAccelerator) | ~50; 16 on VS Code desktop's window at rest since 2026-11-30 | The layer targets were most of it: VS Code's editor masked at each caret blink (cut, "What was cut"). Left: glyph atlases (1.25 MB), images, the engine's own buffers |
 | Page tables | ~1 | Done (pointer compression's cage) |
 | node | 50 to 78 | VS Code's extension host itself |
 

@@ -194,13 +194,50 @@ things keep that copy small (measured on VsCompiled web, whose workbench bundle 
   used. Files are only ever replaced whole (renamed over) and count in the folder's quota. The workbench bundle
   (28.8 MB) and the DOM's 1 MB in every world and realm are read so. `LFJS_MAP_SOURCES=0` turns it off; without a cache
   folder, or on Windows, the text is copied into the heap.
+- **A worker's script, read once** (`workers.rs`'s `without_source`, `v8world.rs`'s `big_source`). A worker's options
+  reach its thread without its script's text. Its scope takes the text from the bridge once (`lily.worker.source`), and
+  a big one is compiled from its mapped file, as the page's sources are. Before, the options carried the text, and so:
+  - its scope kept it in its heap for the worker's life (the parsed options), in the large object space;
+  - the bridge kept the options' line for the thread's life (a `malloc`ed copy);
+  - that line, unique to each start (its port, its clock), was written to the code cache's folder as a source of its
+    own at each start. The shared folder held 24 such files, 40 MB of its 248 MB, pushing real caches out of the quota.
+
+  VsCompiled's two workers (1.7 MB scripts each), at 50 s: their large object spaces 6.6 and 6.9 → 0.0 and 0.3 MB.
 
 A module's code cache file is keyed by the text V8 compiles (escaped or not), so bridges that escape and bridges that
 do not, sharing one folder, keep files of their own. Otherwise V8 refuses the other's file, which is then written
 again: a cache refused every other launch.
 
+## The pages V8 gives back (macOS)
+
+V8 frees a page of its cage by making it inaccessible and then asking the system to drop it: `mprotect(PROT_NONE)`,
+then `madvise(MADV_FREE_REUSABLE)`. macOS refuses that `madvise` for a page that is no longer writable, and V8's
+fallback (`MADV_DONTNEED`) drops nothing there. So the page stays in memory, dirty: out of the footprint while it is
+resident, back in it once the system compresses it, for as long as the process lives. Chromium's V8 is not affected:
+PartitionAlloc drops a page before it protects it.
+
+The bridge links V8 in, so V8's `madvise` is the bridge's (`src/page_discard.rs`). It passes every call on. For that
+refusal only, on pages that are all V8's (by their tag) and all inaccessible, it drops them as V8 asked:
+- it makes them writable;
+- it reads each page still held once (`mincore`), because the protection change took it out of the page tables, where
+  the system's discard looks;
+- it calls `MADV_FREE_REUSABLE`, then makes the pages inaccessible again.
+
+The mapping is kept (the code range's is MAP_JIT). A world that let go of 40 MB of arrays kept 41 MB of dirty
+inaccessible pages before, and 0 now (`the_pages_v8_gives_back_are_dropped`). `LFJS_PAGE_DISCARD=0` turns it off. The
+same defect is in Electron's Node, which the bridge does not reach (unbound-electron's docs/electron-compat.md,
+"Memory").
+
 For measuring: `LFJS_TRACE_HEAP=1` prints each world's heap at each trim (physical size before and after, each space);
 `LFJS_V8_FLAGS` passes V8's own flags; `LFJS_TRACE_CODE_CACHE=1` also says which sources were mapped or written.
+`lfjs_heap_stats(js, &length)` (optional; FrogLight's `FROGLIGHT_STATS` asks for it every two seconds, for
+unbound-electron's scalpel) gives one JSON object: `{"engine", "at", "worlds": [...]}`, the world's own first
+(`"world": "page"`), then each of its workers' and their own workers' (`"world": "worker"`, `"label"`: its name, else
+its script's file, a blob's or a data URL's scheme), never another world's. Each has `heap` (`total`, `used`,
+`physical`, `malloced`, `external`, `limit`, `contexts`, `detached`, in bytes, the keys of unbound-electron's
+`lib/heap-stats.cjs`), `code` (`code`, `bytecode`, `sources`) and each of `spaces` (`name`, `size`, `used`,
+`physical`); QuickJS gives `heap.used` only. A worker gives its heap from its thread at each rest, and every two
+seconds while it runs once the stats were asked for; the text is the calling thread's until its next call.
 
 ## Pointer compression
 
@@ -210,6 +247,11 @@ the crate's build downloads as it does the other one, or which `RUSTY_V8_ARCHIVE
 on disk). V8's tagged fields are then 32 bits instead of 64, and every heap is in one cage of 4 GB. On VsCompiled web
 (froglight and node, the same machine, two rounds each): 329 to 337 MB at rest at 120 s went to 293 MB, and 505 to
 537 MB after use to 462 to 484 MB.
+
+Name both files, or neither. `RUSTY_V8_ARCHIVE` alone, pointed at a full-pointer `librusty_v8.a` (a checkout's
+`target/release/gn_out/obj`, which notes once gave), links a bridge that runs but has no cage:
+`v8_keeps_its_heaps_in_one_pointer_compression_cage` fails on it. unbound-electron's advice to build a bridge again
+(`lib/bridge-check.cjs`) names the ptrcomp pair on this target, when it is on disk.
 
 The other targets keep full pointers. rusty_v8 152.2.0 publishes no ptrcomp prebuilt for Windows (x64 or ARM64) or for
 Linux on ARM64; macOS on x86_64 and Linux on x86_64 have one, not measured yet.

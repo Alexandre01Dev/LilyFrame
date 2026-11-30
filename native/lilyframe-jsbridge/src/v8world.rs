@@ -780,12 +780,30 @@ fn base64_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     }
 }
 
+/// A big script's text given as a string (a worker's, `importScripts`'): compiled as the page's own sources are
+/// (source_text: one byte a character, from its mapped file), so that V8 keeps no copy of it in the heap for as long as
+/// the script lives, and the caller's string can go. VS Code's editor and TextMate workers held their sources as 6.6 and
+/// 6.9 MB of large objects. As it is when it is smaller than code_cache::MIN_MAPPED, external already, or holds a lone
+/// surrogate (which UTF-8, source_text's input, cannot carry).
+fn big_source<'s>(scope: &v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>) -> v8::Local<'s, v8::String> {
+    if code.length() < crate::code_cache::MIN_MAPPED || code.is_external() {
+        return code;
+    }
+    let mut units = vec![0u16; code.length()];
+    code.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
+    match String::from_utf16(&units) {
+        Ok(text) => source_text(scope, text.as_bytes()).0,
+        Err(_) => code,
+    }
+}
+
 fn eval_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     if args.length() < 1 {
         throw_error(scope, "__lily_eval(code, filename, module): no code");
         return;
     }
     let Some(code) = args.get(0).to_string(scope) else { return };
+    let code = big_source(scope, code);
     let name = if args.length() > 1 && !args.get(1).is_undefined() { args.get(1).to_rust_string_lossy(scope) } else { "<script>".into() };
     let module = args.length() > 2 && args.get(2).boolean_value(scope);
     if let Some(value) = evaluate(scope, code, &name, module) {
@@ -2437,6 +2455,57 @@ fn heap_report(isolate: &mut v8::Isolate, id: usize, before: usize) -> String {
         }
     }
     line
+}
+
+/// A world's heap as one JSON object, for `lfjs_heap_stats`: `world` (what it is: "page", "worker") and `label` (a
+/// worker's name or script), then the keys unbound-electron's heap stats give a Node isolate (lib/heap-stats.cjs:
+/// `heap` totals, each of `spaces`, in bytes), and `code` (compiled code, bytecode, script sources outside the heap).
+pub unsafe fn lilyjs_heap_json(js: *mut Lfjs, world: &str, label: &str) -> String {
+    let w = unsafe { &mut *(js as *mut World) };
+    let outer = w.depth == 0;
+    let isolate = isolate_of(w);
+    let s = isolate.get_heap_statistics();
+    let mut json = format!(
+        "{{\"world\":{},\"label\":{},\"heap\":{{\"total\":{},\"used\":{},\"physical\":{},\"malloced\":{},\"external\":{},\"limit\":{},\"contexts\":{},\"detached\":{}}}",
+        crate::json::quote(world),
+        crate::json::quote(label),
+        s.total_heap_size(),
+        s.used_heap_size(),
+        s.total_physical_size(),
+        s.malloced_memory(),
+        s.external_memory(),
+        s.heap_size_limit(),
+        s.number_of_native_contexts(),
+        s.number_of_detached_contexts()
+    );
+    if let Some(c) = isolate.get_heap_code_and_metadata_statistics() {
+        json += &format!(
+            ",\"code\":{{\"code\":{},\"bytecode\":{},\"sources\":{}}}",
+            c.code_and_metadata_size(),
+            c.bytecode_and_metadata_size(),
+            c.external_script_source_size()
+        );
+    }
+    json += ",\"spaces\":[";
+    for i in 0..isolate.number_of_heap_spaces() {
+        if let Some(space) = isolate.get_heap_space_statistics(i) {
+            if i > 0 {
+                json.push(',');
+            }
+            json += &format!(
+                "{{\"name\":{},\"size\":{},\"used\":{},\"physical\":{}}}",
+                crate::json::quote(&space.space_name().to_string_lossy()),
+                space.space_size(),
+                space.space_used_size(),
+                space.physical_space_size()
+            );
+        }
+    }
+    json += "]}";
+    if outer {
+        w.locker = None;
+    }
+    json
 }
 
 /// Runs `f` in the world's main context under a TryCatch, as an entry point from the host.

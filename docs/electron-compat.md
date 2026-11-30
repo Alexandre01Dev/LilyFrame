@@ -652,14 +652,14 @@ structured clone (`serialization: 'advanced'`).
 | --- | --- |
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
-| `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`). Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
+| `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
 | `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). Off by default ([Memory](#memory)) |
 | `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LillyFrame checkout's |
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
 | `UNBOUND_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
 | `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output |
-| `UNBOUND_ELECTRON_HEAP_STATS` | A folder: each isolate (the main process's, each utility process's or thread's) writes its V8 heap there, space by space, every two seconds (`lib/heap-stats.cjs`), for `tools/scalpel.cjs`, which sets it ([Memory](#memory)). Not set: nothing runs |
+| `UNBOUND_ELECTRON_HEAP_STATS` | A folder: each isolate (the main process's, each utility process's or thread's) writes its V8 heap there, space by space, every two seconds (`lib/heap-stats.cjs`), and each window its frames, drops, GPU and JS heaps, its workers' included (`<pid>-window.json`: FrogLight's `FROGLIGHT_STATS`, [froglight.md](froglight.md)), for `tools/scalpel.cjs`, which sets it ([Memory](#memory)). Not set: nothing runs |
 | `UNBOUND_ELECTRON_SITE` | The folder the windows serve |
 | `UNBOUND_ELECTRON_MAIN` | The main script of an app folder, instead of its `package.json`'s |
 | `UNBOUND_ELECTRON_PACKAGED=1` | Runs the app as a packaged app: the app out of `process.argv`, `app.isPackaged` true, no `process.defaultApp` (`vscode-desktop.sh run --min` sets it) |
@@ -687,7 +687,8 @@ structured clone (`serialization: 'advanced'`).
 - `utility`: a utility process, its parent port, a port given to it, its exit; the same as a thread
   (`UNBOUND_ELECTRON_UTILITY_THREADS`: which service names, its execArgv as resourceLimits, its pid, its exit code);
 - `js-flags`: Electron's `--js-flags` split into V8's flags, unbound-electron's own before the app's, a utility process
-  started with them (its young generation's size checked), the main process started again in place with them;
+  started with them (its young generation's size checked), the main process started again in place with them, the
+  app's forks of this Node given the ones they lack (every call shape of `fork`, an ES module's import included);
 - `hello`: the example app end to end in a real FrogLight window (`UNBOUND_ELECTRON_TEST_DIALOG`). It checks 12 things
   in the page, a menu click and a clean exit.
 - `package`:
@@ -996,9 +997,20 @@ By role (median footprint, MB; "pc" is pointer compression):
   - on the Electron's Node, about the same time (1.32 → 1.33 s, within the noise), and 36% smaller (246 → 158 MB).
 
   It stays on by default. `UNBOUND_ELECTRON_JS_FLAGS=` turns it off.
-- **The language servers do not get it.** Extensions fork them with an `execArgv` of their own, so only `NODE_OPTIONS`
-  would reach them. `NODE_OPTIONS` would also reach every Node run from the terminal and every program debugged, so
-  it is not set. Electron does not pass its V8 flags to those processes either.
+- **The language servers get it now, and nothing else does.** Extensions fork them with an `execArgv` of their own,
+  so the main process's flags never reached them. `NODE_OPTIONS` would, but it would also reach every Node run from
+  the terminal and every program debugged. Instead, unbound-electron's `child_process.fork` (`lib/js-flags.cjs`'s
+  `forkOptions`, installed in the main process and in each utility process or thread) gives a fork of its own Node
+  (`process.execPath`, which Electron runs as Node) the runtime's flags it is not given already, before its own: a
+  flag in its execArgv or its NODE_OPTIONS stays the child's. A fork of another executable and every spawn are left
+  alone, so the terminal's and the debugger's Node, the user's own, never get it. A server that forks in turn, as
+  tsserver forks its typings installer, does so from its own Node, without this module: that one is left as it is.
+
+  VsCompiled desktop, two runs at 50 s on 2026-11-30 (load 4-8), against five without (ptrcomp bridge):
+  - the two TypeScript servers 85 + 83 → 65 + 67 MB (about −36 MB);
+  - the JSON language server 58-61 → 33-34 MB (about −27 MB);
+  - the typings installer, forked by tsserver, unchanged (33-35 MB);
+  - the same errors in the log; the TypeScript check took the same time on the Electron's Node (above).
 
 #### Series 2: utility processes as threads
 
@@ -1116,34 +1128,95 @@ unbound's isolates' heaps (physical, live in parentheses), in its main process:
 | The shared process (thread 3) | 11.7 MB (10.8) | old 7.7 |
 
 What is left, biggest first:
-- **The JS heap** is more than half of either tree. TypeScript's servers alone hold 126 MB of V8 pages on unbound.
-- **The main process's V8 pages** come to 109 MB, while its four heaps hold 72 MB: about 37 MB of V8's pages are
-  beyond the heaps (pages V8 has reserved or not yet given back). Not studied further yet.
+- **The JS heap** is more than half of either tree. TypeScript's servers alone held 126 MB of V8 pages on unbound,
+  before they got the runtime's young generation flag (their footprint 168 → 132 MB: series 1, "The language servers
+  get it now").
+- **The main process's V8 pages** come to 109 MB, while its four heaps hold 72 MB. Of the 37 MB beyond the heaps:
+  - **About 30 MB are pages V8 has given back, never dropped.** V8 frees a page of its cage by making it inaccessible
+    first, then asking the system to drop it (`MADV_FREE_REUSABLE`). macOS refuses that for a page that is no longer
+    writable, and V8's fallback (`MADV_DONTNEED`) drops nothing on macOS. So the page stays dirty: out of the footprint
+    while it is resident, back in it once the system compresses it, for the process's life. Chromium's V8 frees through
+    PartitionAlloc, which drops a page before protecting it.
+  - **About 7 MB are ArrayBuffers** alive in the heaps, whose bytes are outside them.
+
+  The bridge now drops those pages in the window and its workers (lilyframe-jsbridge's README, "The pages V8 gives
+  back (macOS)"; a test: 41 MB kept → 0). The main process and the language servers run on Electron's Node, whose V8
+  this repository does not build. The same remedy there needs the package's own Node: V8's `platform-posix.cc` dropping
+  before protecting, or the bridge's `madvise` linked in.
 - **The window's Malloc Small, 91 MB**, against the 105 MB of the renderer's PartitionAlloc.
-- **The window's V8, 112 MB.** The bridge's isolate is not one of unbound-electron's, so `scalpel` does not read its
-  spaces: `LFJS_TRACE_HEAP=1` prints them.
+- **The window's V8, 112 MB.** The window now gives its heaps too (`<pid>-window.json`, FrogLight's
+  `FROGLIGHT_STATS`, from the bridge's `lfjs_heap_stats`): the page's world and each worker's, space by space. Reading
+  them showed the bridge measured here was not the one this branch means: built with `RUSTY_V8_ARCHIVE` pointed at a
+  full-pointer `librusty_v8.a`, as this branch's notes said, it ran without pointer compression (no cage). Built with
+  the ptrcomp library and its binding (lilyframe-jsbridge's README, "Pointer compression"), one run at 50 s on
+  2026-11-30 (load 9-19): window footprint 276 → 269 MB, V8's pages (Tag 16) about 110 → 101 MB, page tables 3 → 1.2 MB.
+  Of those 101 MB the heaps hold 80: the page 57 MB (old space 38.5, code 7.5, trusted 10), `editorWorkerService`
+  10.5 MB and `TextMateWorker` 11.8 MB. All 101 MB are accounted for (vmmap's regions grouped by reservation):
+  - the cage, 73.4 MB: the heaps but their code;
+  - the code range, 8.0 MB;
+  - two WebAssembly memories, 18.8 MB (16 MB committed and 2 GB reserved each, mostly compressed at 50 s): VS Code's
+    oniguruma, the TextMate grammars' regular expressions, in the page and in its TextMate worker. VS Code's own JS;
+  - about 1.5 MB of smaller regions.
+
+  V8's memory pool is not involved (`--no-memory-pool`: 102 MB either way). The pages given back and kept were 0.9 MB
+  at 50 s, and 0 since the bridge drops them: the saving grows with a session's garbage collections.
+
+  Each worker kept its script's text for its life (6.6 and 6.9 MB of large objects, plus the bridge's copy), and wrote
+  it to the code cache's folder again at each start. Now its scope reads it once and compiles it from its mapped file
+  (lilyframe-jsbridge's README, "Sources in V8's memory"). One run at 50 s on 2026-11-30, warm cache (load 6-9):
+  - window footprint 269 → 250 MB, V8's pages 102 → 89 MB;
+  - the workers' heaps 10.4 and 11.7 → 4.5 and 5.8 MB, their large objects 0.0 and 0.3 MB;
+  - Malloc Large 3.5 MB → none (the bridge's copies);
+  - no file added to the code cache's folder by a second launch (5 → 5).
+
+  The TextMate worker still colours the code (a capture).
 - **The window's graphics, 88 MB.** Given back at rest already: 19 MB of the IOSurface (56 → 37 MB, with and without
-  FrogLight's `--trim`, the same night). The 18 MB of "Owned physical footprint (unmapped)", 146 regions with no
-  graphics tag, stayed the same either way: they are not yet identified.
+  FrogLight's `--trim`, the same night). Then most of the unmapped graphics memory: VS Code's editor part rounds the
+  same box twice (7 then 8 pixels), which FrogLight masked at each caret blink, six layers of nearly the editor's size
+  in four targets kept for good (26.8 MB). Now one shape the shader cuts, and the targets taken largest first and
+  shared ([froglight.md](froglight.md), "Layer targets at rest"). The window at rest, one run on 2026-11-30: footprint
+  327 → 276 MB, owned unmapped graphics 33 → 6 MB, IOAccelerator 15 → 10 MB, and the "Owned physical footprint
+  (unmapped)" without a graphics tag 18 → 5 MB. The window's graphics are now 37 + 6 + 10 = 53 MB, against the GPU
+  process's 141.
 
 #### What 60% would take
 
-60% less than VS Code's 976 MB is 391 MB. The language servers (211 MB) and the window (360 MB) already make 571 MB
-before the main process is counted.
+**Measured again on 2026-11-30 at 03:10**, the two trees taking turns (`measure-tree`, 2 runs × 3 samples from 45 s,
+load 6-8). unbound ran with this branch's bridge (pointer compression, V8's freed pages dropped, the workers' scripts
+read once), the language servers' flag, and the utility processes as threads:
+
+| Role | VS Code 1.148 | unbound |
+| --- | --- | --- |
+| The page | renderer 310, GPU process 120, network 8: 438 MB | window 248 MB |
+| TypeScript's servers (2) | 180 MB | 134 MB |
+| JSON language server | 71 MB | 35 MB |
+| Typings installer | 35 MB | 34 MB |
+| Main, extension host, shared process, file watcher | 92 + 141 + 83 + 30 = 346 MB | 149 MB (one process, three threads) |
+| **Total** | **1069 MB** (1063–1076), 11 processes | **600 MB** (597–603), 6 processes |
+
+**unbound takes 44% less than VS Code** (it was 29% less in the series above).
+
+60% less than VS Code's 1069 MB is 428 MB: 172 MB below today's 600. The earlier budget, 60% of the series' 976 MB,
+was 391 MB, when the language servers (211 MB) and the window (360 MB) already made 571 MB before the main process.
 
 | Lever | Saving | What it needs |
 | --- | --- | --- |
 | Merge `lily/vscompiled-web-memory` (layer targets, the bridge's pointer compression, its sources) | Measured: 358 MB (1076 → 718) | The user's go-ahead: it is another session's branch. It merges without a conflict |
 | A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
 | Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
-| The young generation's flag in the language servers | About a third of each: 36% for the TypeScript check | Only `NODE_OPTIONS` reaches them, and it would reach the terminal's and debugged programs' Node too. Not done |
-| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB). Left: Malloc Small's 91 MB, textures released at rest, the 18 MB of unmapped memory not yet identified ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
+| The young generation's flag in the language servers | Measured: about 63 MB (TypeScript's servers 168 → 132 MB, JSON's 60 → 33 MB) | Done: unbound-electron's `child_process.fork` gives a fork of its Node the runtime's flags it lacks; the terminal's and the debugger's Node are not touched |
+| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest); the workers' scripts read once (269 → 250 MB with the ptrcomp bridge). Left: Malloc Small's 91 MB, textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
-**60% is out of reach in this scenario.** The best measured is 29% less than VS Code:
-- **The language servers alone** take more than half the budget, at Electron's density.
-- **The window** would have to fall to about a third of what Chromium's renderer and GPU process take together.
-- **What 391 MB would need.** Either VS Code's JS would have to live at well under half of V8's compressed density, or
-  fewer processes would run. How many processes run is VS Code's choice, not the runtime's.
+**60% is still out of reach in this scenario, by about 170 MB.** The best measured is 44% less than VS Code:
+- **The language servers** take 203 MB of the 428 MB budget, nearly all of it VS Code's JS (TypeScript's compiler
+  and its program) at V8's compressed density.
+- **The window, 248 MB**, would have to lose most of what is left: V8's pages 89 MB (the page's heap and two
+  WebAssembly memories of VS Code's), malloc 85-92 MB (not broken down yet), graphics about 53 MB.
+- **The main process, 149 MB**, holds four isolates: the main, the extension host, the shared process and the file
+  watcher. About 30 MB of it are V8's freed pages that macOS keeps. Only a Node of the package's own can drop them
+  (the bridge's remedy, linked into it).
+- **What 428 MB would need.** Those three remedies would come to some tens of MB, not 170. The rest is VS Code's JS
+  in more processes than one: how many processes run is VS Code's choice, not the runtime's.
 
 These figures replace an earlier measurement of the same scenario (VS Code 1033 MB, unbound 1655 MB on Homebrew's Node
 with the bridge and FrogLight of this branch).
@@ -1157,8 +1230,9 @@ build.
 1. Done: the built-in extensions, the editor's colours, the terminal, the Extensions view and an install, Save As and
    Open Recent ([Parity with the web edition](#parity-with-the-web-edition)). Next: the SCM view, a debug launch
    (debugpy activates), and an install from the gallery (a download: it needs the user's go-ahead).
-2. Memory ([What 60% would take](#what-60-would-take)), about 29% less than VS Code once both are done: merge
-   `lily/vscompiled-web-memory` (the window: 703 → 363 MB), then build a Node with pointer compression and bundle it
+2. Memory ([What 60% would take](#what-60-would-take)): 44% less than VS Code measured (600 against 1069 MB, 2026-11-30).
+   Next: the window's malloc broken down, and the package's own Node with V8's freed pages dropped. Merged already:
+   `lily/vscompiled-web-memory` (the window: 703 → 363 MB). Still to do: build a Node with pointer compression and bundle it
    (`build-node.sh --pointer-compression`, about 8 GB of free disk; Node 26.5's source is already downloaded, in
    `native/unbound-electron/target/node-ptrcomp/download/`).
 3. Route page navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,

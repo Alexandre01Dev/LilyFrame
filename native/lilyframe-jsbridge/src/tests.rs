@@ -630,46 +630,66 @@ fn v8_keeps_its_heaps_in_one_pointer_compression_cage() {
     assert!(crate::v8world::POINTER_COMPRESSION);
     let w = World::new();
     assert_eq!(w.eval("var keep = []; for (let i = 0; i < 400; i++) keep.push(new Array(12500).fill(i + 0.5)); keep.length"), "400");
-    #[repr(C)]
-    #[derive(Default)]
-    struct Extended {
-        protection: i32,
-        user_tag: u32,
-        pages_resident: u32,
-        pages_shared_now_private: u32,
-        pages_swapped_out: u32,
-        pages_dirtied: u32,
-        ref_count: u32,
-        shadow_depth: u16,
-        external_pager: u8,
-        share_mode: u8,
-        pages_reusable: u32,
-    }
-    unsafe extern "C" {
-        static mach_task_self_: u32;
-        fn mach_vm_region(task: u32, address: *mut u64, size: *mut u64, flavor: i32, info: *mut Extended, count: *mut u32, object: *mut u32) -> i32;
-    }
-    // (VM_MAKE_TAG(255), V8's tag for its memory on Darwin; the extended flavor of mach_vm_region's information.)
-    const V8_TAG: u32 = 255;
-    const VM_REGION_EXTENDED_INFO: i32 = 13;
     // V8's written bytes in each 4 GB span.
     let mut spans = std::collections::HashMap::<u64, usize>::new();
     let mut address = 0u64;
-    loop {
-        let (mut size, mut info, mut object) = (0u64, Extended::default(), 0u32);
-        let mut count = (std::mem::size_of::<Extended>() / 4) as u32;
-        let status = unsafe { mach_vm_region(mach_task_self_, &mut address, &mut size, VM_REGION_EXTENDED_INFO, &mut info, &mut count, &mut object) };
-        if status != 0 {
-            break;
+    while let Some((start, size, info)) = crate::page_discard::region_from(address) {
+        if info.user_tag == crate::page_discard::V8_TAG && info.pages_dirtied > 0 {
+            *spans.entry(start >> 32).or_default() += info.pages_dirtied as usize * 16384;
         }
-        if info.user_tag == V8_TAG && info.pages_dirtied > 0 {
-            *spans.entry(address >> 32).or_default() += info.pages_dirtied as usize * 16384;
-        }
-        address += size;
+        address = start + size;
     }
     let (span, written) = spans.iter().max_by_key(|e| *e.1).map(|(s, n)| (*s, *n)).expect("no page of V8's");
     assert!(written >= 40 << 20, "{} MB of V8's written pages in its fullest 4 GB span ({span:#x}), over {} spans", written >> 20, spans.len());
     drop(w);
+}
+
+/// What V8's inaccessible pages hold, in bytes: the pages its heap gave back that the system would keep, dirty or
+/// compressed already (those dropped are neither: the system takes them back instead of compressing them).
+#[cfg(all(target_os = "macos", feature = "v8"))]
+fn v8s_inaccessible_pages_hold() -> usize {
+    let (mut held, mut address) = (0, 0u64);
+    while let Some((start, size, info)) = crate::page_discard::region_from(address) {
+        if info.user_tag == crate::page_discard::V8_TAG && info.protection == libc::PROT_NONE && info.pages_resident + info.pages_swapped_out > 0 {
+            held += crate::page_discard::kept_bytes(start as usize, size as usize);
+        }
+        address = start + size;
+    }
+    held
+}
+
+/// The pages V8's heap gives back are dropped (page_discard.rs). A world makes some 40 MB of arrays, lets go of them and is
+/// trimmed: V8's inaccessible pages then hold hardly more than before (pages dirty or compressed: what the system keeps
+/// and counts once it compresses them). With LFJS_PAGE_DISCARD=0 they hold most of the 40 MB, as they did before
+/// page_discard.rs: macOS refuses V8's MADV_FREE_REUSABLE once it has made a page inaccessible. This test binary is run
+/// again for each, one test alone, so that no other world frees pages meanwhile.
+#[cfg(all(target_os = "macos", feature = "v8"))]
+#[test]
+fn the_pages_v8_gives_back_are_dropped() {
+    const CHILD: &str = "LFJS_TEST_PAGE_DISCARD_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let w = World::new();
+        assert_eq!(w.eval("var keep = []; for (let i = 0; i < 400; i++) keep.push(new Array(12500).fill(i + 0.5)); keep.length"), "400");
+        let before = v8s_inaccessible_pages_hold();
+        assert_eq!(w.eval("keep = null; 'let go'"), "let go");
+        unsafe { lfjs_trim(w.js) };
+        println!("given back, held {}", v8s_inaccessible_pages_hold().saturating_sub(before));
+        return;
+    }
+    let held = |discard: &str| {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::the_pages_v8_gives_back_are_dropped", "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env("LFJS_PAGE_DISCARD", discard)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        let held = text.split("given back, held ").nth(1).and_then(|t| t.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok());
+        held.unwrap_or_else(|| panic!("LFJS_PAGE_DISCARD={discard}: {text}"))
+    };
+    let (dropped, kept) = (held("1"), held("0"));
+    assert!(dropped < 4 << 20, "V8's inaccessible pages hold {} MB more after the world let go of 40 MB", dropped >> 20);
+    assert!(kept > 24 << 20, "with LFJS_PAGE_DISCARD=0 they hold only {} MB more: does macOS drop them by itself now?", kept >> 20);
 }
 
 /// The cache files of a source in the tests' cache folder (its FNV, length and kind in their names).
@@ -2524,6 +2544,177 @@ fn a_worker_is_named_only_by_the_realm_that_made_it() {
     assert_eq!(w.eval("got[1]"), secure, "another realm lowered the page's worker");
     crate::workers::op(world, 0, "lily.worker.terminate", &id.to_string()).unwrap();
     wait_for(5, "the worker ended, named by its own realm", || live_workers(&w) == 0);
+}
+
+/// What `lfjs_heap_stats` gives of a world, parsed.
+fn heap_stats(w: &World) -> crate::json::Json {
+    let mut length = 0usize;
+    let text = unsafe { lfjs_heap_stats(w.js, &mut length) };
+    let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), length) };
+    let text = std::str::from_utf8(bytes).expect("UTF-8");
+    crate::json::Json::parse(text).unwrap_or_else(|e| panic!("{e}: {text}"))
+}
+
+/// The labels of the workers a world's heap stats give, sorted.
+fn heap_labels(stats: &crate::json::Json) -> Vec<String> {
+    let worlds = stats.get("worlds").map_or(&[][..], |w| w.array());
+    let mut labels: Vec<String> = worlds
+        .iter()
+        .filter(|w| w.get("world").and_then(|x| x.str()) == Some("worker"))
+        .map(|w| w.get("label").and_then(|x| x.str()).unwrap_or("?").to_string())
+        .collect();
+    labels.sort();
+    labels
+}
+
+/// A window's heap stats (`lfjs_heap_stats`, what unbound-electron's scalpel reads of a FrogLight window): the page's
+/// world first, with its heap's totals and (V8) its spaces, then each of its running workers under its name or its
+/// script's scheme; never another world's workers; a worker terminated is no longer given.
+#[test]
+fn heap_stats_give_the_pages_world_then_its_own_running_workers() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let other = World::granted("");
+    other.call("__lily_load", PAGE);
+    other.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        globalThis.counter = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(1)'])), { name: 'counter' });
+        globalThis.plain = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(2)'])));
+        counter.onmessage = plain.onmessage = (e) => got.push(e.data);
+        counter.postMessage('?'); plain.postMessage('?');"#,
+    );
+    other.eval("globalThis.k = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(3)'])), { name: 'another page' }); k.onmessage = () => { globalThis.done = true }; k.postMessage('?');");
+    pump_until(&w, "got.length === 2");
+    pump_until(&other, "globalThis.done === true");
+
+    // The workers give their heaps at rest (and every two seconds once asked): both of this page's, only them.
+    wait_for(10, "both workers' heaps given", || heap_labels(&heap_stats(&w)) == ["blob:", "counter"]);
+    let stats = heap_stats(&w);
+    assert_eq!(stats.get("engine").and_then(|e| e.str()), Some(if cfg!(feature = "v8") { "v8" } else { "quickjs" }));
+    assert!(stats.get("at").and_then(|a| a.num()).is_some_and(|at| at > 1.7e12), "a time in ms since 1970");
+    let worlds = stats.get("worlds").unwrap().array();
+    let page = &worlds[0];
+    assert_eq!(page.get("world").and_then(|x| x.str()), Some("page"));
+    let used = |w: &crate::json::Json| w.get("heap").and_then(|h| h.get("used")).and_then(|u| u.num()).unwrap_or(0.0);
+    assert!(used(page) > 100_000.0, "the page's heap: {}", used(page));
+    for worker in &worlds[1..] {
+        assert!(used(worker) > 10_000.0, "a worker's heap: {}", used(worker));
+    }
+    if cfg!(feature = "v8") {
+        let heap = page.get("heap").unwrap();
+        let num = |k: &str| heap.get(k).and_then(|x| x.num()).unwrap_or_else(|| panic!("heap.{k}"));
+        assert!(num("total") >= num("used") && num("physical") > 0.0 && num("limit") > num("total"), "page heap totals");
+        assert!(num("contexts") >= 1.0);
+        let spaces = page.get("spaces").unwrap().array();
+        let names: Vec<&str> = spaces.iter().filter_map(|s| s.get("name").and_then(|n| n.str())).collect();
+        assert!(names.contains(&"old_space") && names.contains(&"new_space"), "V8's spaces: {names:?}");
+        let in_spaces: f64 = spaces.iter().filter_map(|s| s.get("used").and_then(|u| u.num())).sum();
+        assert!((in_spaces - num("used")).abs() <= num("used") * 0.05, "the spaces add up to the heap: {in_spaces} vs {}", num("used"));
+        assert!(page.get("code").and_then(|c| c.get("bytecode")).and_then(|b| b.num()).is_some_and(|b| b > 0.0), "bytecode");
+    }
+    // (Its worker gives its heap once it has answered: the page may hear the answer first.)
+    wait_for(10, "another world's stats give its own worker only", || heap_labels(&heap_stats(&other)) == ["another page"]);
+
+    // A worker ended is no longer given.
+    w.eval("counter.terminate()");
+    wait_for(10, "the terminated worker's heap no longer given", || heap_labels(&heap_stats(&w)) == ["blob:"]);
+    w.eval("plain.terminate()");
+    other.eval("k.terminate()");
+    wait_for(10, "the workers ended", || live_workers(&w) == 0 && live_workers(&other) == 0);
+    assert_eq!(heap_stats(&w).get("worlds").unwrap().array().len(), 1, "the page alone");
+}
+
+/// What a worker is called by in its window's heap stats: its name, else its script's file, a blob's or a data URL's
+/// scheme; at most 80 characters.
+#[test]
+fn a_workers_label_is_its_name_else_its_scripts_file() {
+    let label = |options: &str| crate::workers::worker_label(crate::json::Json::parse(options).ok().as_ref());
+    assert_eq!(label(r#"{"name":"tsserver","href":"https://a.test/w.js"}"#), "tsserver");
+    assert_eq!(label(r#"{"name":"","href":"https://a.test/out/vs/worker.js?v=2#x"}"#), "worker.js");
+    assert_eq!(label(r#"{"href":"https://a.test/out/vs/"}"#), "vs");
+    assert_eq!(label(r#"{"href":"blob:https://a.test/0d9c"}"#), "blob:");
+    assert_eq!(label(r#"{"href":"data:text/javascript,postMessage(1)"}"#), "data:");
+    assert_eq!(label("{}"), "");
+    assert_eq!(label("not json"), "");
+    assert_eq!(label(&format!(r#"{{"name":"{}"}}"#, "é".repeat(100))).chars().count(), 80);
+}
+
+/// A worker's options without its script's text (workers.rs's `without_source`): the text apart and the rest as it was;
+/// options with no text, a text that is not a string, or options that are not JSON, as they are.
+#[test]
+fn a_workers_script_is_kept_apart_from_its_options() {
+    let split = |options: &str| crate::workers::without_source(options, crate::json::Json::parse(options).ok().as_ref());
+    let (rest, source) = split(r#"{"href":"blob:x","source":"postMessage('é🐸')","type":"classic"}"#);
+    assert_eq!(source.as_deref(), Some("postMessage('é🐸')"));
+    let rest = crate::json::Json::parse(&rest).unwrap();
+    assert!(rest.get("source").is_none(), "no text in the options");
+    assert_eq!(rest.get("href").and_then(|h| h.str()), Some("blob:x"));
+    assert_eq!(rest.get("type").and_then(|t| t.str()), Some("classic"));
+    assert_eq!(split(r#"{"href":"a"}"#), (r#"{"href":"a"}"#.to_string(), None));
+    assert_eq!(split(r#"{"source":null}"#), (r#"{"source":null}"#.to_string(), None));
+    assert_eq!(split("not json"), ("not json".to_string(), None));
+}
+
+/// The `-t.bin` files of the test code cache's folder that hold `marker`: the big sources mapped from there.
+fn mapped_sources_holding(marker: &str) -> usize {
+    let Ok(entries) = std::fs::read_dir(test_code_cache()) else { return 0 };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with("-t.bin"))
+        .filter(|e| std::fs::read(e.path()).is_ok_and(|bytes| bytes.windows(marker.len()).any(|w| w == marker.as_bytes())))
+        .count()
+}
+
+/// A worker's big script (workers.rs's `without_source`, v8world.rs's `big_source`) runs as written, characters beyond
+/// Latin-1 included. Under V8 its scope compiles it from its mapped file and keeps no copy of it: two workers of the same
+/// script add one file to the code cache's folder between them (not one a start), give it as an external source, and
+/// their heaps' large objects stay well under its size once they are at rest (the script is mostly a comment: nothing of
+/// it is live but its text).
+#[test]
+fn a_workers_big_script_runs_with_no_copy_of_it_kept() {
+    let marker = format!("lily-big-script-{}", std::process::id());
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(&format!(
+        r#"globalThis.got = [];
+        const script = "/* " + 'x'.repeat(600000) + " */ const mark = '{marker}';"
+          + " onmessage = () => postMessage(mark + ' 🐸ā');";
+        for (const name of ['big one', 'big two']) {{
+          const wk = new Worker(URL.createObjectURL(new Blob([script])), {{ name }});
+          wk.onmessage = (e) => got.push(e.data);
+          wk.postMessage('?');
+          globalThis[name] = wk;
+        }}"#
+    ));
+    pump_until(&w, "got.length === 2");
+    let answer = format!("{marker} 🐸ā");
+    assert_eq!(w.eval("got[0]"), answer);
+    assert_eq!(w.eval("got[1]"), answer);
+    if cfg!(feature = "v8") {
+        assert_eq!(mapped_sources_holding(&marker), 1, "one mapped file for the two starts");
+        let num = |world: &crate::json::Json, path: &[&str]| {
+            let mut at = world;
+            for k in path {
+                at = at.get(k).unwrap_or_else(|| panic!("{path:?}"));
+            }
+            at.num().unwrap_or_else(|| panic!("{path:?}"))
+        };
+        let large = |world: &crate::json::Json| {
+            let spaces = world.get("spaces").unwrap().array();
+            let space = spaces.iter().find(|s| s.get("name").and_then(|n| n.str()) == Some("large_object_space")).expect("large objects");
+            space.get("physical").and_then(|p| p.num()).unwrap()
+        };
+        wait_for(15, "both workers at rest, their large objects well under the script", || {
+            let stats = heap_stats(&w);
+            let workers: Vec<_> = stats.get("worlds").unwrap().array().iter().filter(|x| x.get("world").and_then(|k| k.str()) == Some("worker")).cloned().collect();
+            workers.len() == 2 && workers.iter().all(|x| large(x) < 300_000.0 && num(x, &["code", "sources"]) >= 600_000.0)
+        });
+    }
+    w.eval("globalThis['big one'].terminate(); globalThis['big two'].terminate()");
+    wait_for(10, "the workers ended", || live_workers(&w) == 0);
 }
 
 /// X2: what the host answers a worker's request reaches the worker (kept for it while the world that made it serves the

@@ -6,8 +6,9 @@
 //!
 //! - **Made**: `lily.worker.new` (0865-workers.js; the realm that asks gives the worker's options: its address, name,
 //!   type, port, script, viewport, secure context and the page's clock). The thread makes the world (`new_world`,
-//!   `__lily_worker` set before the DOM's script runs), starts its scope (`__lily_worker_start`) and runs its event loop:
-//!   it pumps the world (`__lily_pump`), then sleeps until the next task is due or it is woken.
+//!   `__lily_worker` set before the DOM's script runs: the options without the script's text, which the scope takes
+//!   once to run it, `lily.worker.source`), starts its scope (`__lily_worker_start`) and runs its event loop: it pumps
+//!   the world (`__lily_pump`), then sleeps until the next task is due or it is woken.
 //! - **Messages**: the native ports (ports.rs), one table for a page's world and all its workers' worlds, locked; a
 //!   message to a world of another thread wakes that thread (a worker's: this module; a page's: the host, through the
 //!   waker it gave with `lfjs_set_wake`).
@@ -222,6 +223,9 @@ pub struct Link {
     engine: Mutex<usize>,
     done: Mutex<bool>,
     ended: Condvar,
+    /// Its script's text until its scope takes it to run it (`lily.worker.source`): never in the options its scope keeps
+    /// (`without_source`).
+    source: Mutex<Option<String>>,
 }
 
 impl Link {
@@ -236,6 +240,7 @@ impl Link {
             engine: Mutex::new(0),
             done: Mutex::new(false),
             ended: Condvar::new(),
+            source: Mutex::new(None),
         }
     }
 
@@ -300,6 +305,8 @@ pub fn op(world: &World, realm: i32, op: &str, arg: &str) -> Result<String, Stri
             }
             Ok(String::new())
         }
+        // Its script's text, given to its scope once, to run (0865-workers.js): kept by nothing of the bridge's after.
+        "lily.worker.source" => Ok(world.link.borrow().as_ref().and_then(|l| l.source.lock().unwrap_or_else(|e| e.into_inner()).take()).unwrap_or_default()),
         // The worker's own scope closed itself: its thread ends after this turn.
         "lily.worker.close" => {
             if let Some(link) = world.link.borrow().as_ref() {
@@ -366,23 +373,27 @@ fn spawn(world: &World, realm: i32, options: &str) -> Result<String, String> {
     }
     // The page's clock when the worker starts: its own goes on from there.
     let clock = parsed.as_ref().and_then(|o| o.get("clock").and_then(|c| c.num())).unwrap_or(0.0);
-    let Ok(prelude) = CString::new(format!("globalThis.__lily_worker = {};", js_string(options))) else {
+    let (options, source) = without_source(options, parsed.as_ref());
+    let Ok(prelude) = CString::new(format!("globalThis.__lily_worker = {};", js_string(&options))) else {
         hub.live_workers.fetch_sub(1, Ordering::SeqCst);
         return refused("DataCloneError: a NUL in the worker's options".to_string());
     };
     let (memory_limit, stack_size) = world.limits.get();
     let link = Arc::new(Link::new(workers.requests.clone()));
+    *link.source.lock().unwrap_or_else(|e| e.into_inner()) = source;
     let id = fresh_worker_id(&workers.children.borrow());
     let thread_link = link.clone();
     let thread_hub = hub.clone();
+    // What it is called by in the window's heap stats (`lfjs_heap_stats`): its name, else its script's file.
+    let label = worker_label(parsed.as_ref());
     let spawned = std::thread::Builder::new()
         .name("lily-worker".to_string())
         .stack_size(THREAD_STACK)
-        .spawn(move || run(thread_link, thread_hub, prelude, clock, memory_limit, stack_size, port));
+        .spawn(move || run(thread_link, thread_hub, prelude, clock, memory_limit, stack_size, port, label));
     match spawned {
         Ok(_) => {
             if tracing() {
-                let href = crate::json::Json::parse(options).ok().and_then(|o| o.get("href").and_then(|h| h.str()).map(str::to_string)).unwrap_or_default();
+                let href = parsed.as_ref().and_then(|o| o.get("href").and_then(|h| h.str()).map(str::to_string)).unwrap_or_default();
                 eprintln!("lfjs worker {id}: started on its thread ({} alive), {}", hub.live_workers.load(Ordering::SeqCst), href.chars().take(120).collect::<String>());
             }
             workers.children.borrow_mut().push(Child { id, link, realm });
@@ -393,6 +404,37 @@ fn spawn(world: &World, realm: i32, options: &str) -> Result<String, String> {
             refused(format!("NotSupportedError: the worker's thread could not start ({e})"))
         }
     }
+}
+
+/// A worker's options (`lily.worker.new`'s JSON) without its script's text, and that text apart. The options are its
+/// scope's prelude (`__lily_worker`), which its scope parses and keeps for its life; the text goes to the worker's link
+/// instead, for its scope to take once and run (`lily.worker.source`). In the options, the text was kept twice for the
+/// worker's life: the prelude here, the parsed options in its heap (VS Code's editor and TextMate workers: 6.6 and 6.9
+/// MB of large objects each). And the prelude, unique to each start (its port, its clock), was big enough to be written
+/// to the code cache's folder as a mapped source each time (code_cache::mapped_source). Options that are not an object
+/// holding a `source` string are given as they are.
+pub(crate) fn without_source(options: &str, parsed: Option<&crate::json::Json>) -> (String, Option<String>) {
+    use crate::json::Json;
+    let Some(Json::Obj(members)) = parsed else { return (options.to_string(), None) };
+    let Some(source) = members.iter().find(|(k, _)| k == "source").and_then(|(_, v)| v.str()) else {
+        return (options.to_string(), None);
+    };
+    let rest = Json::Obj(members.iter().filter(|(k, _)| k != "source").cloned().collect());
+    (rest.to_text(), Some(source.to_string()))
+}
+
+/// A worker's name in its options, else the last part of its script's address (a blob's or a data URL's: its scheme),
+/// at most 80 characters.
+pub(crate) fn worker_label(options: Option<&crate::json::Json>) -> String {
+    let get = |key: &str| options.and_then(|o| o.get(key).and_then(|v| v.str()).map(str::to_string)).filter(|v| !v.is_empty());
+    let label = get("name").unwrap_or_else(|| {
+        let href = get("href").unwrap_or_default();
+        match href.split_once(':') {
+            Some((scheme @ ("blob" | "data"), _)) => format!("{scheme}:"),
+            _ => href.split(['?', '#']).next().unwrap_or("").rsplit('/').find(|p| !p.is_empty()).unwrap_or("").to_string(),
+        }
+    });
+    label.chars().take(80).collect()
 }
 
 /// Calls an entry point of a world, its text back (None when it threw).
@@ -412,7 +454,8 @@ fn call(js: *mut Lfjs, name: &std::ffi::CStr, arg: &str) -> Option<String> {
 }
 
 /// The worker's thread: its world made, its scope started, its event loop run until it is stopped or closes itself.
-fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limit: usize, stack_size: usize, port: Option<u64>) {
+#[allow(clippy::too_many_arguments)]
+fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limit: usize, stack_size: usize, port: Option<u64>, label: String) {
     let user = Arc::into_raw(link.clone()) as *mut c_void;
     let waker: Waker = {
         let l = link.clone();
@@ -426,6 +469,8 @@ fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limi
     };
     // SAFETY: the host callback is this module's, its user the link, which lives until the world is freed below.
     let js = unsafe { crate::new_world(Some(worker_host), user, memory_limit, stack_size, crate::LFJS_DOM, &setup, Some(&prelude)) };
+    // (Run: not kept for the worker's life.)
+    drop(prelude);
     if !js.is_null() {
         let world_id = World::of(js).map_or(0, |w| w.id);
         *link.engine.lock().unwrap_or_else(|e| e.into_inner()) = js as usize;
@@ -438,6 +483,7 @@ fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limi
         }
         let mut lowered = false;
         let mut dirty_since_trim = true;
+        let mut heap_given = None;
         while !link.stopped() && !link.closing.load(Ordering::SeqCst) {
             if !lowered && link.lowered.load(Ordering::SeqCst) {
                 lowered = true;
@@ -450,15 +496,18 @@ fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limi
                 break;
             }
             let wait_ms = due.map(|d| (d - now()).clamp(0.0, 3_600_000.0));
-            if dirty_since_trim && wait_ms.is_none_or(|ms| ms >= 2000.0) {
+            let rests = dirty_since_trim && wait_ms.is_none_or(|ms| ms >= 2000.0);
+            if rests {
                 dirty_since_trim = false;
                 unsafe { crate::lfjs_trim(js) };
             }
+            crate::record_heap(js, crate::hub_key(&hub), &label, rests, &mut heap_given);
             // Asleep until its next task is due, or a message, a request of its own workers or a stop wakes it.
             link.sleep(wait_ms.map(|ms| Duration::from_secs_f64(ms / 1000.0)));
             dirty_since_trim = true;
         }
         *link.engine.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        crate::forget_heap(js);
         // SAFETY: made above on this thread, not used again (its own workers are stopped by it).
         unsafe { crate::lfjs_free(js) };
         hub.forget_world(world_id);

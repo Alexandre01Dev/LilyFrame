@@ -102,11 +102,15 @@ pub struct Api {
     set_wake: Option<WakeSetter>,
     /// `lfjs_trim`, optional idle memory compaction / GC hint.
     trim: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// `lfjs_heap_stats`, in bridges since a window's memory is read by scalpel (optional: an older bridge says
+    /// nothing of its heaps).
+    heap_stats: Option<HeapStatsFn>,
     /// `lfjs_eval` (every bridge has it; optional so that a host's script is the only thing it is needed for).
     eval: Option<EvalFn>,
 }
 
 type EvalFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_char, i32) -> i32;
+type HeapStatsFn = unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char;
 
 /// A wake the bridge calls from a worker's thread when it has news for the page (`lfjs_set_wake`).
 pub type WakeFn = unsafe extern "C" fn(*mut c_void);
@@ -236,6 +240,7 @@ fn open(path: &Path) -> Result<Api, String> {
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
         trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
+        heap_stats: sym(b"lfjs_heap_stats\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, HeapStatsFn>(p) }),
         eval: sym(b"lfjs_eval\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, EvalFn>(p) }),
     };
     if api.calling_realm.is_none() {
@@ -397,6 +402,25 @@ impl World {
             // SAFETY: a live world on its owning thread, outside any host callback.
             unsafe { trim(self.js) };
         }
+    }
+
+    /// What the world's JS engine holds, and its workers', as the bridge's JSON (`lfjs_heap_stats`: the page's world
+    /// first, then each worker's, each with its heap's totals and spaces in bytes). None when the bridge cannot say, or
+    /// the world is gone.
+    pub fn heap_stats(&mut self) -> Option<String> {
+        let stats = self.api.heap_stats?;
+        if self.js.is_null() {
+            return None;
+        }
+        let mut length = 0usize;
+        // SAFETY: a live world on its owning thread, outside any host callback; the text is the bridge's until its next
+        // call on this thread, copied at once.
+        let text = unsafe { stats(self.js, &mut length) };
+        if text.is_null() {
+            return None;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), length) };
+        Some(String::from_utf8_lossy(bytes).into_owned())
     }
 
     /// After an entry: a world that passed its memory limit runs nothing more, so it is freed now rather than when the

@@ -1,13 +1,14 @@
 'use strict';
 // lib/js-flags.cjs: Electron's --js-flags split into the V8 flags a Node takes, unbound-electron's own flags before the
-// app's, a utility process started with them, the main process started again with the ones it lacks.
+// app's, a utility process started with them, the main process started again with the ones it lacks, the app's forks
+// of this Node given the ones they lack.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { RUNTIME_DEFAULT, splitFlags, nodeArgs, runtimeFlags, utilityExecArgv, mainRestartArgs } = require('../lib/js-flags.cjs');
+const { RUNTIME_DEFAULT, splitFlags, nodeArgs, runtimeFlags, utilityExecArgv, mainRestartArgs, forkOptions } = require('../lib/js-flags.cjs');
 
 const once = (emitter, name) => new Promise((resolve) => emitter.once(name, resolve));
 
@@ -110,6 +111,76 @@ test('the main process: started again in place with its flags, and the app sees 
     assert.equal(seen.marked, false, 'the mark of the second start is not left to the app and its children');
     const none = run([], { UNBOUND_ELECTRON_JS_FLAGS: '' });
     assert.deepEqual(none.execArgv, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a fork of this Node by the app: given unbound-electron's flags it lacks, before its own, and nothing else", () => {
+  const env = { UNBOUND_ELECTRON_JS_FLAGS: '--max-semi-space-size=1 --expose-gc' };
+  const at = { execPath: '/n/node', execArgv: [], env };
+  // A language server's fork: an execArgv of its own, the rest of its options kept.
+  assert.deepEqual(forkOptions({ execArgv: ['--max-old-space-size=3072'], cwd: '/w', silent: true }, at), {
+    execArgv: ['--max-semi-space-size=1', '--expose-gc', '--max-old-space-size=3072'],
+    cwd: '/w',
+    silent: true,
+  });
+  // No execArgv: the parent's, as Node forks it, with the flags it lacks.
+  assert.deepEqual(forkOptions(undefined, { ...at, execArgv: ['--expose-gc', '--inspect=0'] }), { execArgv: ['--max-semi-space-size=1', '--expose-gc', '--inspect=0'] });
+  // A flag the child is given already is its own: in its execArgv (V8's `_` spelling, inside a --js-flags), or in its
+  // NODE_OPTIONS (the fork's env, else this process's).
+  assert.deepEqual(forkOptions({ execArgv: ['--max_semi_space_size=16'] }, at), { execArgv: ['--expose-gc', '--max_semi_space_size=16'] });
+  assert.equal(forkOptions({ execArgv: ['--js-flags=--expose-gc --max-semi-space-size=4'] }, at), null);
+  assert.equal(forkOptions({ env: { NODE_OPTIONS: '--max-semi-space-size=8 --expose-gc' } }, at), null);
+  assert.equal(forkOptions({}, { ...at, env: { ...env, NODE_OPTIONS: '--expose-gc --max-semi-space-size=2' } }), null);
+  // Another executable, or no flags of unbound-electron's: as asked.
+  assert.equal(forkOptions({ execPath: '/usr/local/bin/node' }, at), null);
+  assert.deepEqual(forkOptions({ execPath: '/n/node' }, at), { execPath: '/n/node', execArgv: ['--max-semi-space-size=1', '--expose-gc'] });
+  assert.equal(forkOptions({}, { ...at, env: { UNBOUND_ELECTRON_JS_FLAGS: '' } }), null);
+});
+
+test("child_process.fork once installed: every call shape forks with the flags, an ES module's import included", () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-fork-flags-')));
+  try {
+    const child = path.join(dir, 'child.cjs');
+    fs.writeFileSync(child, 'process.send({ execArgv: process.execArgv, argv: process.argv.slice(2) }, () => process.exit(0));\n');
+    const parent = path.join(dir, 'parent.cjs');
+    fs.writeFileSync(
+      parent,
+      `const flags = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'js-flags.cjs'))});
+const refusal = (fork) => { try { fork(${JSON.stringify(child)}, 'not a list'); } catch (e) { return e.code; } return null; };
+const before = refusal(require('node:child_process').fork);
+flags.installForkFlags();
+flags.installForkFlags();
+const cp = require('node:child_process');
+const ask = (child) => new Promise((resolve, reject) => { child.once('message', resolve); child.once('error', reject); });
+(async () => {
+  const esm = await import('node:child_process');
+  const child = ${JSON.stringify(child)};
+  const seen = {
+    same: esm.fork === cp.fork && esm.default.fork === cp.fork,
+    bare: await ask(cp.fork(child)),
+    args: await ask(cp.fork(child, ['a', 'b'])),
+    options: await ask(cp.fork(child, { execArgv: ['--stack-size=900'] })),
+    both: await ask(esm.fork(child, ['c'], { execArgv: ['--max-semi-space-size=4'] })),
+    nullArgs: await ask(cp.fork(child, null, { execArgv: [] })),
+  };
+  seen.refused = [before, refusal(cp.fork)];
+  process.stdout.write(JSON.stringify(seen));
+})();
+`,
+    );
+    const r = spawnSync(process.execPath, [parent], { encoding: 'utf8', env: { ...process.env, UNBOUND_ELECTRON_JS_FLAGS: '--max-semi-space-size=1', NODE_OPTIONS: '' } });
+    assert.equal(r.status, 0, r.stderr);
+    const seen = JSON.parse(r.stdout);
+    assert.equal(seen.same, true, 'an ES module imports the wrapped fork');
+    assert.deepEqual(seen.bare, { execArgv: ['--max-semi-space-size=1'], argv: [] });
+    assert.deepEqual(seen.args, { execArgv: ['--max-semi-space-size=1'], argv: ['a', 'b'] });
+    assert.deepEqual(seen.options, { execArgv: ['--max-semi-space-size=1', '--stack-size=900'], argv: [] });
+    assert.deepEqual(seen.both, { execArgv: ['--max-semi-space-size=4'], argv: ['c'] }, "the child's own flag wins: none added");
+    assert.deepEqual(seen.nullArgs, { execArgv: ['--max-semi-space-size=1'], argv: [] });
+    assert.ok(seen.refused[0], 'Node refuses a wrong call');
+    assert.equal(seen.refused[1], seen.refused[0], 'a wrong call refused by Node as it would be');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -148,17 +148,12 @@ function extraArgs(value = process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS || '') {
 }
 
 /**
- * A window's FrogLight: `site` its folder, `page` the page in it, `endpoint` and `token` the main process's link, `id`
- * the window's, `jsFlags` the app's V8 flags for its page (the bridge's LFJS_V8_FLAGS). Its output goes to the main
- * process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1: only its errors).
+ * The environment of a window's FrogLight, from the main process's (`base`): the main process's link (`token`), the
+ * engine and the bridge, the page's V8 flags, and where the window's stats go.
  */
-function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], jsFlags = '' }) {
-  const exe = froglightPath();
-  if (!exe) throw new Error(`unbound-electron: ${missing()}`);
-  const env = { ...process.env, UNBOUND_ELECTRON_TOKEN: token };
-  const engine = enginePath();
+function windowEnv(base, { token, engine, bridge, jsFlags = '' }) {
+  const env = { ...base, UNBOUND_ELECTRON_TOKEN: token };
   if (engine) env.FROG_ENGINE = engine;
-  const bridge = bridgePath();
   if (bridge) env.FROG_JSBRIDGE = bridge;
   // The page's scripts run unbounded (no memory budget, no slice limit), as an Electron renderer's.
   if (env.LFJS_MEMORY_MB === undefined) env.LFJS_MEMORY_MB = '0';
@@ -166,6 +161,21 @@ function spawnWindow({ site, page, endpoint, token, id, width, height, args = []
   // The app's V8 flags (Electron's --js-flags) for the page's V8, after any the environment already gives the bridge.
   const flags = [env.LFJS_V8_FLAGS, jsFlags].filter(Boolean).join(' ').trim();
   if (flags) env.LFJS_V8_FLAGS = flags;
+  // UNBOUND_ELECTRON_HEAP_STATS: the window writes its own beside the isolates' heaps (FrogLight's FROGLIGHT_STATS,
+  // `<pid>-window.json` every two seconds: frames and drops, GPU, the page's and its workers' JS heaps), for scalpel.
+  if (env.UNBOUND_ELECTRON_HEAP_STATS && env.FROGLIGHT_STATS === undefined) env.FROGLIGHT_STATS = env.UNBOUND_ELECTRON_HEAP_STATS;
+  return env;
+}
+
+/**
+ * A window's FrogLight: `site` its folder, `page` the page in it, `endpoint` and `token` the main process's link, `id`
+ * the window's, `jsFlags` the app's V8 flags for its page (the bridge's LFJS_V8_FLAGS). Its output goes to the main
+ * process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1: only its errors).
+ */
+function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], jsFlags = '' }) {
+  const exe = froglightPath();
+  if (!exe) throw new Error(`unbound-electron: ${missing()}`);
+  const env = windowEnv(process.env, { token, engine: enginePath(), bridge: bridgePath(), jsFlags });
   const argv = [
     '--site', site,
     '--page', page,
@@ -195,4 +205,4 @@ function spawnWindow({ site, page, endpoint, token, id, width, height, args = []
   return child;
 }
 
-module.exports = { froglightPath, enginePath, bridgePath, spawnWindow, extraArgs, platform, filesFor, packageNatives, missing, FILES, REPO, PACKAGE };
+module.exports = { froglightPath, enginePath, bridgePath, spawnWindow, windowEnv, extraArgs, platform, filesFor, packageNatives, missing, FILES, REPO, PACKAGE };
