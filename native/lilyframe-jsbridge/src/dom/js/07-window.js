@@ -234,6 +234,8 @@
     const time = frameDue;
     frameDue = null;
     runScrollSteps();
+    // HTML's "update animations and send events" (0867-animations.js).
+    updateAnimations(time + PAGE_TIME_OFFSET);
     const callbacks = [...frameCallbacks];
     frameCallbacks.clear();
     for (const [, cb] of callbacks) runTask(() => cb(time + PAGE_TIME_OFFSET));
@@ -241,6 +243,8 @@
       renderingWanted = false;
       runTask(() => updateLayoutObservers(time + PAGE_TIME_OFFSET));
     }
+    // The animations played or paused before it ready with its time, as Blink's PendingAnimations::Update.
+    commitPendingAnimations();
   }
   function requestAnimationFrame(callback) {
     if (typeof callback !== 'function') throw new TypeError("Failed to execute 'requestAnimationFrame': parameter 1 is not of type 'FrameRequestCallback'.");

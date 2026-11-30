@@ -1,0 +1,345 @@
+//! Web Animations (src/dom/js/0867-animations.js) as Chromium gives them: keyframes and timing read back, the
+//! Animation's state machine across the frames the host pumps (pending until the next frame, which starts it at its
+//! time), its promises and events, replacement, the timelines and the constructors; and the `anim` records the host
+//! draws them from. The page's time is the host's clock plus one (PAGE_TIME_OFFSET); a frame's is its due time plus one.
+
+use super::*;
+
+/// The page loaded and run, its first records taken, at the clock's 0; `el` is its paragraph (#label).
+fn page() -> World {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_mutations", "");
+    w.call("__lily_pump", "0");
+    w.eval("var el = document.getElementById('label'); var seen = [];");
+    w
+}
+
+/// The `anim` records of the next `__lily_mutations`.
+fn records(w: &World) -> Vec<String> {
+    let all = w.call("__lily_mutations", "");
+    let mut out = Vec::new();
+    let mut rest = all.as_str();
+    while let Some(at) = rest.find(r#"{"o":"anim""#) {
+        let tail = &rest[at..];
+        // (A record's end: its braces balanced; no string of these has one.)
+        let mut depth = 0;
+        let end = tail
+            .char_indices()
+            .find(|&(_, c)| {
+                depth += match c {
+                    '{' => 1,
+                    '}' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            })
+            .map(|(i, _)| i + 1)
+            .unwrap();
+        out.push(tail[..end].to_string());
+        rest = &tail[end..];
+    }
+    out
+}
+
+#[test]
+fn keyframes_in_both_forms_read_back_as_chromium_gives_them() {
+    let w = page();
+    // A list of keyframes: their own offsets kept (null when not given), the computed ones spaced; easing serialized.
+    assert_eq!(
+        w.eval("JSON.stringify(new KeyframeEffect(null, [{opacity: 0, easing: 'ease-in'}, {opacity: 0.5, offset: 0.3}, {opacity: 1, transform: 'translateX(10px)', composite: 'add'}]).getKeyframes())"),
+        r#"[{"offset":null,"easing":"ease-in","composite":"auto","opacity":"0","computedOffset":0},{"offset":0.3,"easing":"linear","composite":"auto","opacity":"0.5","computedOffset":0.3},{"offset":null,"easing":"linear","composite":"add","opacity":"1","transform":"translateX(10px)","computedOffset":1}]"#
+    );
+    // Property-indexed: each property's values spaced on its own, merged by offset, the properties in code point order;
+    // the offsets and easings given to the keyframes in order, the easings repeated.
+    assert_eq!(
+        w.eval("JSON.stringify(new KeyframeEffect(null, {opacity: [0, 0.4, 1], marginLeft: ['0px', '10px'], easing: ['ease', 'steps(2, end)'], offset: [0, 0.25]}).getKeyframes())"),
+        r#"[{"offset":0,"easing":"ease","composite":"auto","marginLeft":"0px","opacity":"0","computedOffset":0},{"offset":0.25,"easing":"steps(2)","composite":"auto","opacity":"0.4","computedOffset":0.25},{"offset":null,"easing":"ease","composite":"auto","marginLeft":"10px","opacity":"1","computedOffset":1}]"#
+    );
+    // A single value is the last keyframe; what is not animatable (animation-*, will-change, a prefixed name) is left
+    // out; float is cssFloat; a custom property is kept as written.
+    assert_eq!(
+        w.eval("JSON.stringify(new KeyframeEffect(null, {opacity: 1, animationName: ['a', 'b'], willChange: 'opacity', webkitTransform: 'none', cssFloat: ['left', 'right'], '--x': ['1', '2']}).getKeyframes())"),
+        r#"[{"offset":null,"easing":"linear","composite":"auto","--x":"1","cssFloat":"left","computedOffset":0},{"offset":null,"easing":"linear","composite":"auto","--x":"2","cssFloat":"right","opacity":"1","computedOffset":1}]"#
+    );
+    // The easings Chromium serializes its own way.
+    assert_eq!(
+        w.eval("['step-start', 'step-end', 'steps(3, jump-both)', 'cubic-bezier(0.1, 0.2, 0.3, 1.5)', 'linear(0, 0.5 25%, 1)', 'EASE-OUT'].map((easing) => new KeyframeEffect(null, [{easing}]).getKeyframes()[0].easing).join(' | ')"),
+        "steps(1, start) | steps(1) | steps(3, jump-both) | cubic-bezier(0.1, 0.2, 0.3, 1.5) | linear(0 0%, 0.5 25%, 1 100%) | ease-out"
+    );
+    // What throws, and with what (Blink's messages).
+    let thrown = |code: &str| w.eval(&format!("(() => {{ try {{ {code}; return 'no'; }} catch (e) {{ return e.name + ': ' + e.message; }} }})()"));
+    assert_eq!(thrown("new KeyframeEffect(null, [{offset: 0.6}, {offset: 0.2}])"), "TypeError: Failed to construct 'KeyframeEffect': Offsets must be monotonically non-decreasing.");
+    assert_eq!(thrown("new KeyframeEffect(null, [{offset: 0.6}, {offset: -1}])"), "TypeError: Failed to construct 'KeyframeEffect': Offsets must be null or in the range [0,1].");
+    assert_eq!(thrown("new KeyframeEffect(null, [{opacity: 0, easing: 'cubic-bezier(2, 0, 1, 1)'}])"), "TypeError: Failed to construct 'KeyframeEffect': 'cubic-bezier(2, 0, 1, 1)' is not a valid value for easing");
+    assert_eq!(thrown("new KeyframeEffect(null, {opacity: [0, 1], easing: ['linear', 'linear', 'nope']})"), "TypeError: Failed to construct 'KeyframeEffect': 'nope' is not a valid value for easing");
+    let not_object = thrown("new KeyframeEffect(null, [{opacity: 0}, 5])");
+    assert!(not_object.starts_with("TypeError: "), "{not_object}");
+    assert_eq!(thrown("el.animate()"), "TypeError: Failed to execute 'animate' on 'Element': 1 argument required, but only 0 present.");
+    assert_eq!(thrown("el.animate(5)"), "TypeError: Failed to execute 'animate' on 'Element': The provided value is not of type 'object'.");
+    assert_eq!(thrown("el.animate(null).cancel()"), "no");
+    assert_eq!(thrown("new KeyframeEffect(el, null, {pseudoElement: 'before'})"), "SyntaxError: Failed to construct 'KeyframeEffect': A valid pseudo-selector must be null or start with ::.");
+    // A legacy pseudo-element's single colon is made two; composite takes its enumeration's values only.
+    assert_eq!(
+        w.eval("var k = new KeyframeEffect(el, null, {pseudoElement: ':before', composite: 'accumulate'}); var was = k.composite; k.composite = 'bogus'; k.pseudoElement + ' ' + was + ' ' + k.composite"),
+        "::before accumulate accumulate"
+    );
+    // setKeyframes replaces them; the iterator protocol is followed (a generator).
+    assert_eq!(
+        w.eval("k.setKeyframes((function* () { yield {opacity: 0.25}; yield {opacity: 0.75}; })()); k.getKeyframes().map((f) => f.opacity + '@' + f.computedOffset).join(' ')"),
+        "0.25@0 0.75@1"
+    );
+}
+
+#[test]
+fn timing_defaults_and_computed_timing_are_chromiums() {
+    let w = page();
+    assert_eq!(
+        w.eval("var e = new KeyframeEffect(null, null); JSON.stringify(e.getTiming())"),
+        r#"{"delay":0,"direction":"normal","duration":"auto","easing":"linear","endDelay":0,"fill":"auto","iterationStart":0,"iterations":1}"#
+    );
+    assert_eq!(
+        w.eval("JSON.stringify(e.getComputedTiming())"),
+        r#"{"delay":0,"direction":"normal","duration":0,"easing":"linear","endDelay":0,"fill":"none","iterationStart":0,"iterations":1,"activeDuration":0,"currentIteration":null,"endTime":0,"localTime":null,"progress":null}"#
+    );
+    // A number for options is the duration; a string too, through ToNumber; NaN, a negative duration or iteration
+    // count, a bad easing throw TypeErrors, and nothing of the update is kept.
+    assert_eq!(w.eval("el.animate(null, '120').effect.getTiming().duration"), "120");
+    let thrown = |code: &str| w.eval(&format!("(() => {{ try {{ {code}; return 'no'; }} catch (e) {{ return e.name; }} }})()"));
+    for bad in ["el.animate(null, 'abc')", "e.updateTiming({duration: -1})", "e.updateTiming({iterations: -1})", "e.updateTiming({iterationStart: -0.5})",
+        "e.updateTiming({duration: 'forever'})", "e.updateTiming({delay: 10, easing: 'bounce'})", "e.updateTiming({fill: 'sideways'})", "e.updateTiming({delay: Infinity})"]
+    {
+        assert_eq!(thrown(bad), "TypeError", "{bad}");
+    }
+    assert_eq!(w.eval("e.getTiming().delay"), "0", "a failed update changes nothing");
+    // At times the frames give: started at the first frame (16 ms in: 17), then 175 ms into a 50 ms delay and two
+    // alternating iterations of 100 ms, the second running backwards.
+    w.eval("var a = el.animate({opacity: [0, 1]}, {duration: 100, delay: 50, iterations: 2, direction: 'alternate', fill: 'both'});");
+    w.call("__lily_pump", "16");
+    assert_eq!(w.eval("a.startTime"), "17");
+    w.call("__lily_pump", "191");
+    assert_eq!(
+        w.eval("var c = a.effect.getComputedTiming(); [c.localTime, c.activeDuration, c.endTime, c.currentIteration, c.progress, c.duration, c.fill].join()"),
+        "175,200,250,1,0.75,100,both"
+    );
+    // A step easing of the effect: in the before phase (filling backwards), at its start, the step is not taken yet.
+    w.eval("var b = el.animate({opacity: [0, 1]}, {duration: 100, delay: 50, fill: 'both', easing: 'steps(2, start)'});");
+    w.call("__lily_pump", "207");
+    assert_eq!(w.eval("[b.currentTime, b.effect.getComputedTiming().progress].join()"), "0,0");
+    w.call("__lily_pump", "283");
+    assert_eq!(w.eval("[b.currentTime, b.effect.getComputedTiming().progress].join()"), "76,0.5");
+    // Updated while it runs: its end moves (overallProgress follows).
+    w.eval("b.effect.updateTiming({duration: 1000, easing: 'step-end'})");
+    assert_eq!(w.eval("[b.effect.getTiming().easing, b.effect.getComputedTiming().endTime, b.overallProgress].join()"), "steps(1),1050,0.07238095238095238");
+}
+
+#[test]
+fn pending_ready_and_finished_follow_the_frames() {
+    let w = page();
+    w.eval(
+        "var a = el.animate({opacity: [0, 1]}, 100);
+         seen.push([a.pending, a.playState, a.startTime, a.currentTime, a.playbackRate].join());
+         a.ready.then((x) => seen.push('ready ' + (x === a) + ' ' + a.startTime + ' ' + a.pending));
+         a.finished.then((x) => seen.push('finished ' + (x === a) + ' ' + a.currentTime + ' ' + a.playState));
+         a.onfinish = (e) => seen.push('finish ' + e.currentTime + ' ' + e.timelineTime + ' ' + (e instanceof AnimationPlaybackEvent) + ' ' + e.isTrusted);
+         a.addEventListener('finish', () => seen.push('listener'));",
+    );
+    // Held at 0 until it is ready: the host draws its first keyframe.
+    let first = records(&w);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].starts_with(r#"{"o":"anim","k":"set","u":"s1","f":[{"o":0,"e":"linear","d":[["opacity","0"]]},{"o":1,"e":"linear","d":[["opacity","1"]]}],"t":{"d":100,"de":0,"ed":0,"n":1,"s":0,"di":"normal","fi":"none","e":"linear"},"s":{"st":null,"h":0,"r":1},"i":5"#), "{first:?}");
+    // Ready at the next frame (16 ms in), started at its time; then the frame of its end, 100 ms later.
+    assert_eq!(w.call("__lily_pump", "16"), "116.001");
+    assert_eq!(w.eval("seen.join(' | ')"), "true,running,,0,1 | ready true 17 false");
+    assert_eq!(records(&w), [r#"{"o":"anim","k":"state","u":"s1","s":{"st":17,"h":null,"r":1}}"#]);
+    w.call("__lily_pump", "60");
+    assert_eq!(w.eval("[a.currentTime, a.playState, a.effect.getComputedTiming().progress].join()"), "44,running,0.44");
+    assert!(records(&w).is_empty(), "nothing to tell the host while it runs");
+    // Finished at that frame: the promise first, then the event (the handler, then the listener), at its end.
+    assert_eq!(w.call("__lily_pump", "116.001"), "");
+    assert_eq!(
+        w.eval("seen.slice(2).join(' | ')"),
+        "finished true 100 finished | finish 100 117.001 true true | listener"
+    );
+    // Not filling: the host lets it go.
+    assert_eq!(records(&w), [r#"{"o":"anim","k":"cancel","u":"s1"}"#]);
+    assert_eq!(w.eval("el.getAnimations().length + ' ' + document.getAnimations().length"), "0 0");
+    // Played again: rewound, a new finished promise, pending again.
+    assert_eq!(w.eval("var old = a.finished; a.play(); [a.currentTime, a.pending, a.finished !== old, a.playState].join()"), "0,true,true,running");
+}
+
+#[test]
+fn pause_reverse_seek_rate_and_finish() {
+    let w = page();
+    w.eval("var a = el.animate({opacity: [0, 1]}, {duration: 1000, iterations: Infinity});");
+    w.call("__lily_pump", "16");
+    records(&w);
+    // An infinite one has no end to finish at.
+    assert_eq!(w.eval("try { a.finish(); 'no' } catch (e) { e.name + ': ' + e.message }"), "InvalidStateError: Failed to execute 'finish' on 'Animation': Cannot finish Animation with an infinite target effect end.");
+    w.call("__lily_pump", "116");
+    // Paused: pending until the next frame, which holds it at that frame's time.
+    assert_eq!(w.eval("a.pause(); [a.playState, a.pending, a.currentTime].join()"), "paused,true,100");
+    assert_eq!(w.call("__lily_pump", "132"), "");
+    assert_eq!(w.eval("[a.playState, a.pending, a.currentTime, a.startTime].join()"), "paused,false,116,");
+    assert_eq!(records(&w), [r#"{"o":"anim","k":"state","u":"s1","s":{"st":null,"h":116,"r":1}}"#]);
+    w.call("__lily_pump", "500");
+    assert_eq!(w.eval("a.currentTime"), "116", "held across pumps");
+    // Seeked, its rate changed (the current time kept), then reversed: the new rate pending until the next frame.
+    assert_eq!(w.eval("a.currentTime = 50; a.playbackRate = 2; a.reverse(); [a.currentTime, a.playbackRate, a.playState, a.pending].join()"), "50,2,running,true");
+    assert_eq!(records(&w), [r#"{"o":"anim","k":"state","u":"s1","s":{"st":null,"h":50,"r":2}}"#]);
+    assert_eq!(w.call("__lily_pump", "516"), "541.001");
+    assert_eq!(w.eval("[a.currentTime, a.playbackRate, a.startTime].join()"), "50,-2,542");
+    assert_eq!(records(&w), [r#"{"o":"anim","k":"state","u":"s1","s":{"st":542,"h":null,"r":-2}}"#]);
+    w.call("__lily_pump", "526");
+    assert_eq!(w.eval("a.currentTime"), "30");
+    // Back at 0: finished there (an infinite effect finishes running backwards), and let go (not filling).
+    assert_eq!(w.call("__lily_pump", "541.001"), "");
+    assert_eq!(w.eval("[a.currentTime, a.playState].join()"), "0,finished");
+    assert_eq!(records(&w), [r#"{"o":"anim","k":"cancel","u":"s1"}"#]);
+
+    // updatePlaybackRate on a running one: pending until the next frame, which keeps its time there.
+    let w = page();
+    w.eval("var b = el.animate({opacity: [0, 1]}, 1000);");
+    w.call("__lily_pump", "16");
+    w.call("__lily_pump", "116");
+    assert_eq!(w.eval("b.updatePlaybackRate(0.5); [b.playbackRate, b.pending, b.currentTime].join()"), "1,true,100");
+    records(&w);
+    w.call("__lily_pump", "132");
+    assert_eq!(w.eval("[b.playbackRate, b.pending, b.currentTime, b.startTime].join()"), "0.5,false,116,-99");
+    assert_eq!(records(&w), [r#"{"o":"anim","k":"state","u":"s1","s":{"st":-99,"h":null,"r":0.5}}"#]);
+    // finish() jumps to the end at once, the promise resolved synchronously (its reaction in the next microtask).
+    assert_eq!(
+        w.eval("var c = el.animate({opacity: [0, 1]}, {duration: 300}); var done = false; c.finished.then(() => done = true); c.finish(); [c.playState, c.currentTime, c.pending, c.startTime].join()"),
+        "finished,300,false,-167"
+    );
+    assert_eq!(w.eval("done"), "true");
+    // A rate of 0 cannot finish.
+    assert_eq!(w.eval("try { c.playbackRate = 0; c.finish(); 'no' } catch (e) { e.name }"), "InvalidStateError");
+}
+
+#[test]
+fn cancel_rejects_with_an_abort_error_and_fires_cancel() {
+    let w = page();
+    w.eval(
+        "var a = el.animate({opacity: [0, 1]}, 1000);
+         var ready = a.ready, finished = a.finished;
+         ready.then(() => seen.push('ready resolved'), (e) => seen.push('ready ' + e.name + ' ' + (e instanceof DOMException)));
+         finished.then(() => seen.push('finished resolved'), (e) => seen.push('finished ' + e.name));
+         a.oncancel = (e) => seen.push('cancel ' + e.currentTime + ' ' + e.timelineTime + ' ' + a.playState);",
+    );
+    assert_eq!(records(&w).len(), 1);
+    w.eval("a.cancel(); seen.push([a.playState, a.currentTime, a.startTime, a.pending, a.ready !== ready, a.finished !== finished].join()); a.ready.then((x) => seen.push('new ready ' + (x === a)));");
+    // The promises at once (their reactions run after the script); the event at the next frame.
+    assert_eq!(w.eval("seen.join(' | ')"), "idle,,,false,true,true | ready AbortError true | finished AbortError | new ready true");
+    assert_eq!(records(&w), [r#"{"o":"anim","k":"cancel","u":"s1"}"#]);
+    w.call("__lily_pump", "16");
+    // (Its timeline's time when it was cancelled.)
+    assert_eq!(w.eval("seen[4]"), "cancel null 1 idle");
+    // Cancelling an idle one does nothing more; the rejections were handled, so nothing was reported.
+    w.eval("a.cancel()");
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("seen.length"), "5");
+    assert!(!w.host.console.iter().any(|m| m.contains("AbortError") || m.contains("Uncaught")), "{:?}", w.host.console);
+}
+
+#[test]
+fn replaced_filling_animations_are_removed_unless_persisted_and_commit_styles() {
+    let w = page();
+    w.eval(
+        "var a = el.animate({opacity: [0, 0.5]}, {duration: 100, fill: 'forwards'});
+         var b = el.animate({opacity: [1, 0.2]}, {duration: 100, fill: 'forwards'});
+         var c = el.animate({opacity: [1, 0.3]}, {duration: 100, fill: 'forwards'});
+         var d = el.animate({transform: ['none', 'translateX(5px)']}, {duration: 100, fill: 'forwards'});
+         a.persist();
+         for (const x of [a, b, c, d]) x.onremove = (e) => seen.push('remove ' + x.effect.getKeyframes()[1].opacity + ' ' + e.currentTime + ' ' + e.timelineTime);",
+    );
+    assert_eq!(w.eval("el.getAnimations().map((x) => x.replaceState).join()"), "persisted,active,active,active");
+    w.call("__lily_pump", "16");
+    records(&w);
+    w.call("__lily_pump", "116.001");
+    // b is the only one whose every property a later finished one fills: removed, with its event; a persisted, d alone
+    // on its property.
+    assert_eq!(w.eval("seen.join(' | ')"), "remove 0.2 100 117.001");
+    assert_eq!(w.eval("[a, b, c, d].map((x) => x.replaceState).join()"), "persisted,removed,active,active");
+    assert_eq!(w.eval("el.getAnimations().map((x) => x === a ? 'a' : x === c ? 'c' : x === d ? 'd' : '?').join()"), "a,c,d");
+    // The finished ones held at their end; b let go.
+    assert_eq!(
+        records(&w),
+        [
+            r#"{"o":"anim","k":"state","u":"s1","s":{"st":null,"h":100,"r":1}}"#,
+            r#"{"o":"anim","k":"cancel","u":"s2"}"#,
+            r#"{"o":"anim","k":"state","u":"s3","s":{"st":null,"h":100,"r":1}}"#,
+            r#"{"o":"anim","k":"state","u":"s4","s":{"st":null,"h":100,"r":1}}"#,
+        ]
+    );
+    // Persisted again, it is the host's again.
+    w.eval("b.persist()");
+    assert!(records(&w)[0].starts_with(r#"{"o":"anim","k":"set","u":"s2","#));
+    // commitStyles: the values the host gives for this animation at its time, into the style attribute.
+    assert_eq!(w.eval("c.commitStyles(); el.style.opacity + ' ' + el.getAttribute('style')"), "0.3 opacity: 0.3;");
+    assert!(w.host.asked.iter().any(|(op, arg)| op == "anim.values" && arg == r#"{"u":"s3","t":100}"#), "{:?}", w.host.asked.iter().filter(|(op, _)| op.starts_with("anim")).collect::<Vec<_>>());
+    let thrown = |code: &str| w.eval(&format!("(() => {{ try {{ {code}; return 'no'; }} catch (e) {{ return e.name; }} }})()"));
+    assert_eq!(thrown("new Animation(new KeyframeEffect(el, {opacity: [0, 1]}, {pseudoElement: '::before'})).commitStyles()"), "NoModificationAllowedError");
+    assert_eq!(thrown("new Animation(new KeyframeEffect(document.createElement('div'), {opacity: [0, 1]})).commitStyles()"), "InvalidStateError");
+    assert_eq!(thrown("new Animation(new KeyframeEffect(null, {opacity: [0, 1]})).commitStyles()"), "no");
+}
+
+#[test]
+fn document_timeline_is_the_frames_time() {
+    let w = page();
+    assert_eq!(
+        w.eval("const t = document.timeline; [t instanceof DocumentTimeline, t instanceof AnimationTimeline, t === document.timeline, t.currentTime, t.duration, Object.prototype.toString.call(t)].join()"),
+        "true,true,true,1,,[object DocumentTimeline]"
+    );
+    assert_eq!(w.eval("try { new AnimationTimeline(); 'no' } catch (e) { e.name }"), "TypeError");
+    // Within a frame, the frame's time (the animation frame callbacks'); a document without a window has none.
+    w.eval("requestAnimationFrame((time) => seen.push(time + ' ' + document.timeline.currentTime));");
+    w.call("__lily_pump", "16");
+    assert_eq!(w.eval("seen.join()"), "17 17");
+    assert_eq!(w.eval("String(document.implementation.createHTMLDocument('').timeline.currentTime)"), "null");
+    // A timeline of its own origin: its times from there; the host is told the page's.
+    assert_eq!(w.eval("var o = new DocumentTimeline({originTime: 10}); o.currentTime"), "7");
+    w.eval("var a = new Animation(new KeyframeEffect(el, {opacity: [0, 1]}, 100), o); a.play();");
+    records(&w);
+    w.call("__lily_pump", "32");
+    assert_eq!(w.eval("[a.startTime, a.currentTime, o.currentTime].join()"), "23,0,23");
+    assert_eq!(records(&w), [r#"{"o":"anim","k":"state","u":"s1","s":{"st":33,"h":null,"r":1}}"#]);
+    // An animation on no timeline plays nothing: pending, its time held.
+    assert_eq!(w.eval("var n = new Animation(new KeyframeEffect(el, {opacity: [0, 1]}, 100), null); n.play(); [n.playState, n.pending, n.currentTime].join()"), "running,true,0");
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("[n.pending, n.currentTime].join()"), "true,0");
+}
+
+#[test]
+fn animation_and_keyframe_effect_constructors() {
+    let w = page();
+    assert_eq!(
+        w.eval("var e = new KeyframeEffect(el, {opacity: [0, 1]}, {duration: 100}); var a = new Animation(e); [a.playState, a.effect === e, a.timeline === document.timeline, a.currentTime, a.startTime, a.pending, e.target === el, a.id, a instanceof EventTarget, Object.prototype.toString.call(a)].join()"),
+        "idle,true,true,,,false,true,,true,[object Animation]"
+    );
+    w.eval("a.ready.then((x) => seen.push('ready ' + (x === a)));");
+    assert_eq!(w.eval("seen.join()"), "ready true", "an idle animation's ready promise is resolved");
+    assert_eq!(w.eval("el.getAnimations().length"), "0", "not listed until played");
+    assert!(records(&w).is_empty(), "nor drawn");
+    // A copy: its own keyframes and timing, the same target.
+    assert_eq!(
+        w.eval("var copy = new KeyframeEffect(e); [copy !== e, copy.target === el, JSON.stringify(copy.getKeyframes()) === JSON.stringify(e.getKeyframes()), copy.getTiming().duration].join()"),
+        "true,true,true,100"
+    );
+    // An effect given to another animation leaves the first.
+    assert_eq!(w.eval("var b = new Animation(e); [a.effect, b.effect === e].join()"), ",true");
+    assert_eq!(w.eval("b.play(); b.id = 'mine'; [b.playState, el.getAnimations()[0] === b, el.getAnimations()[0].id].join()"), "running,true,mine");
+    w.call("__lily_pump", "16");
+    assert_eq!(w.eval("b.startTime"), "17");
+    let thrown = |code: &str| w.eval(&format!("(() => {{ try {{ {code}; return 'no'; }} catch (e) {{ return e.name; }} }})()"));
+    assert_eq!(thrown("new AnimationEffect()"), "TypeError");
+    assert_eq!(thrown("new KeyframeEffect()"), "TypeError");
+    assert_eq!(thrown("new KeyframeEffect({})"), "TypeError");
+    assert_eq!(thrown("new Animation({})"), "TypeError");
+    assert_eq!(thrown("Animation.prototype.play.call({})"), "TypeError");
+    // An animation with no effect plays and finishes at once (its end is 0).
+    assert_eq!(w.eval("var n = new Animation(); n.play(); [n.playState, n.pending].join()"), "finished,true");
+    // getAnimations with {subtree}: the body's descendants'.
+    assert_eq!(w.eval("[document.body.getAnimations().length, document.body.getAnimations({subtree: true}).length, document.getAnimations().length].join()"), "0,1,1");
+}

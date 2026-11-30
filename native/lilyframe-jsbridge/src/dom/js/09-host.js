@@ -49,6 +49,7 @@
   forceLayout = () => {
     if (!reflows) return;
     flushNative();
+    flushAnimationRecords();
     if (hostRecords.length === 0) return;
     const out = '[' + hostRecords.join(',') + ']';
     const kept = hostRecords.splice(0);
@@ -73,6 +74,19 @@
     const h = N.hostId(id);
     if (h !== h) return;
     hostRecords.push(JSON.stringify({ o: 'img', i: h }));
+  };
+  // A script animation's record (0867-animations.js): `set` names its target element (false while that is not in the
+  // page: sent later), `state` and `cancel` do not.
+  hostAnimation = (id, record) => {
+    if (id) {
+      if (inDocument(id) !== mainDocument) return false;
+      const h = N.hostId(id);
+      if (h !== h) return false;
+      record.i = h;
+    }
+    flushNative();
+    hostRecords.push(JSON.stringify(record));
+    return true;
   };
 
   // An iframe's page in a world of the host's (`__lily_load`'s `frame`): its parent is the page around the iframe, in
@@ -192,6 +206,7 @@
     TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,
     WebKitMutationObserver: MutationObserver,
     Crypto, SubtleCrypto, CryptoKey,
+    AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, AnimationPlaybackEvent,
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
@@ -1873,6 +1888,7 @@
     },
     __lily_mutations() {
       flushNative();
+      flushAnimationRecords();
       flushCanvases();
       if (hostRecords.length) layoutChanged();
       const out = '[' + hostRecords.join(',') + ']';

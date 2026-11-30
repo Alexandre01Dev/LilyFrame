@@ -9,6 +9,9 @@ mod wtf8;
 /// Messages between a page and an iframe's page in a world of the host's.
 mod frame_messages;
 
+/// Web Animations (0867-animations.js).
+mod web_animations;
+
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;
@@ -120,6 +123,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
         "frame.post" | "frame.up" => Some("1".to_string()),
         "css.supports" => state.supports_answer.map(str::to_owned),
+        // An animation's values at its time (commitStyles), as lilyframe-host interpolates them.
+        "anim.values" => Some(r#"{"opacity":"0.3"}"#.to_string()),
         "cookie.get" => state.web_cookies.clone(),
         "cookie.set" => state.web_cookies.as_mut().map(|jar| {
             let pair = arg.split_once('\n').map_or("", |(_, line)| line).split(';').next().unwrap_or("").trim();

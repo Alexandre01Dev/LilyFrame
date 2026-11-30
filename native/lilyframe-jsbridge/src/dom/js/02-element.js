@@ -417,8 +417,12 @@
       if (Number(pointerId) === 1 && pointerCapture === this[ID]) { pointerCapture = 0; pointerCaptureChanged = true; }
     }
     hasPointerCapture(pointerId) { return Number(pointerId) === 1 && pointerCapture === this[ID]; }
-    animate() { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, finish() {}, addEventListener() {}, removeEventListener() {} }; }
-    getAnimations() { return []; }
+    // Web Animations (0867-animations.js).
+    animate(keyframes, options = undefined) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'animate' on 'Element': 1 argument required, but only 0 present.");
+      return animateElement(this, keyframes, options);
+    }
+    getAnimations(options = undefined) { return elementAnimations(this, options); }
     checkVisibility() { return isConnected(this[ID]) && !this.closest('[hidden]'); }
     computedStyleMap() { return new Map(); }
   }
@@ -794,6 +798,7 @@
     get clonable() { return shadowRoots.get(this[ID]).clonable; }
     get serializable() { return shadowRoots.get(this[ID]).serializable; }
     get host() { return wrap(shadowRoots.get(this[ID]).host); }
+    getAnimations() { return animationsOf(this[ID], false, true); }
     get innerHTML() { return serializeChildren(this[ID]); }
     set innerHTML(html) { replaceAll(parseHtmlFragment(shadowRoots.get(this[ID]).host, html === null ? '' : String(html)), this[ID]); }
     getHTML() { return serializeChildren(this[ID]); }
