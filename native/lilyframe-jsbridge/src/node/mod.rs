@@ -179,6 +179,7 @@ fn runtime_source() -> &'static [u8] {
         text.push_str(include_str!("js/02-util.js"));
         text.push_str(include_str!("js/03-fs.js"));
         text.push_str(include_str!("js/04-net.js"));
+        text.push_str(include_str!("js/042-http.js"));
         text.push_str(include_str!("js/05-child.js"));
         text.push_str(include_str!("js/06-misc.js"));
         text.push_str(include_str!("js/07-module.js"));

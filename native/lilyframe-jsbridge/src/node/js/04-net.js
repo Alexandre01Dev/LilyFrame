@@ -1,5 +1,5 @@
 
-  // ---- net: sockets (unix and TCP) and servers, on the host's threads (io.rs); dns; tls, http, https as stubs. ----
+  // ---- net: sockets (unix and TCP) and servers, on the host's threads (io.rs); dns. ----
 
   const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
   const isIPv4 = (s) => IPV4.test(String(s));
@@ -65,6 +65,7 @@
         return {
           onConnect: () => {
             this.connecting = false;
+            if (this._noDelay !== undefined) lf.setNoDelay(this._id, this._noDelay);
             this._touch();
             for (const q of this._queued.splice(0)) q();
             this.emit('connect');
@@ -103,7 +104,8 @@
         const id = newHandle(this._handler());
         this._id = id;
         this._loopRef(true);
-        if (o.path !== undefined) {
+        // A path that is there (http's Agent passes path: null for TCP).
+        if (o.path) {
           this._unix = true;
           lf.connect(id, String(o.path), '', 0);
         } else {
@@ -112,6 +114,7 @@
           lf.connect(id, null, o.host || 'localhost', port);
         }
         if (o.timeout) this.setTimeout(o.timeout);
+        if (o.noDelay) this.setNoDelay(true);
         return this;
       }
       _write(chunk, encoding, cb) {
@@ -172,7 +175,13 @@
         const a = this._id && !this._unix ? lf.address(this._id, false) : undefined;
         return a ? { address: a[0], port: a[1], family: a[2] === 6 ? 'IPv6' : 'IPv4' } : {};
       }
-      setNoDelay(on = true) { if (this._id && !this._unix) lf.setNoDelay(this._id, !!on); return this; }
+      // Before the connection is there, it is applied once it is (the host has no socket to set it on yet).
+      setNoDelay(on = true) {
+        if (this._unix) return this;
+        if (this.connecting || this._id === 0) this._noDelay = !!on;
+        else lf.setNoDelay(this._id, !!on);
+        return this;
+      }
       setKeepAlive() { return this; }
       setEncoding(e) { return super.setEncoding(e); }
       setTimeout(ms, cb) {
@@ -189,7 +198,12 @@
       ref() { this._ref = true; if (this._id && !this.destroyed) this._loopRef(true); return this; }
       unref() { this._ref = false; this._loopRef(false); return this; }
       resetAndDestroy() { return this.destroy(); }
-      destroySoon() { this.end(); }
+      // Node's: ends, and is destroyed once what was written is.
+      destroySoon() {
+        if (this.writable) this.end();
+        if (this.writableFinished) this.destroy();
+        else this.once('finish', () => this.destroy());
+      }
     }
 
     class Server extends EventEmitter {
@@ -218,6 +232,7 @@
           onAccept: (sid) => {
             const s = new Socket({ handle: sid, allowHalfOpen: !!this._o.allowHalfOpen });
             s.server = this;
+            if (this._o.noDelay) s.setNoDelay(true);
             this._connections.add(s);
             s.on('close', () => this._connections.delete(s));
             if (this._o.pauseOnConnect) s.pause();
@@ -337,8 +352,7 @@
   });
   defineBuiltin('dns/promises', () => builtin('dns').promises);
 
-  // ---- tls, http, https: not here yet (docs/node-isolate.md). Their classes exist, for the modules that extend them;
-  // a request fails as a refused connection would, asynchronously. ----
+  // ---- tls: a stub until 041-tls.js. ----
 
   const unsupportedRequest = (what) => nodeError(Error, 'ERR_LILYFRAME_UNSUPPORTED', `${what} is not supported by LillyFrame's node runtime yet`);
   defineBuiltin('tls', () => {
@@ -373,111 +387,3 @@
       DEFAULT_ECDH_CURVE: 'auto', DEFAULT_MIN_VERSION: 'TLSv1.2', DEFAULT_MAX_VERSION: 'TLSv1.3', DEFAULT_CIPHERS: '',
     };
   });
-  function httpModule(https) {
-    const net = builtin('net');
-    const STATUS_CODES = {
-      100: 'Continue', 101: 'Switching Protocols', 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content',
-      301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect',
-      400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 407: 'Proxy Authentication Required',
-      408: 'Request Timeout', 409: 'Conflict', 410: 'Gone', 413: 'Payload Too Large', 429: 'Too Many Requests', 500: 'Internal Server Error',
-      501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout',
-    };
-    class Agent extends EventEmitter {
-      constructor(o = {}) {
-        super();
-        this.options = { path: null, ...o };
-        this.keepAlive = !!o.keepAlive;
-        this.keepAliveMsecs = o.keepAliveMsecs || 1000;
-        this.maxSockets = o.maxSockets || Infinity;
-        this.maxFreeSockets = o.maxFreeSockets || 256;
-        this.maxTotalSockets = o.maxTotalSockets || Infinity;
-        this.totalSocketCount = 0;
-        this.defaultPort = https ? 443 : 80;
-        this.protocol = https ? 'https:' : 'http:';
-        this.requests = Object.create(null);
-        this.sockets = Object.create(null);
-        this.freeSockets = Object.create(null);
-      }
-      createConnection(o, cb) { return net.createConnection(o, cb); }
-      getName(o = {}) { return `${o.host || 'localhost'}:${o.port || ''}:${o.localAddress || ''}${o.family ? ':' + o.family : ''}`; }
-      addRequest(req) { process.nextTick(() => req.emit('error', unsupportedRequest(https ? 'https' : 'http'))); }
-      destroy() {}
-      keepSocketAlive() { return false; }
-      reuseSocket() {}
-    }
-    class OutgoingMessage extends EventEmitter {
-      constructor() { super(); this._headers = Object.create(null); this.headersSent = false; this.finished = false; this.writableEnded = false; this.destroyed = false; }
-      setHeader(k, v) { this._headers[String(k).toLowerCase()] = v; return this; }
-      getHeader(k) { return this._headers[String(k).toLowerCase()]; }
-      getHeaders() { return { ...this._headers }; }
-      getHeaderNames() { return Object.keys(this._headers); }
-      hasHeader(k) { return String(k).toLowerCase() in this._headers; }
-      removeHeader(k) { delete this._headers[String(k).toLowerCase()]; }
-      flushHeaders() {}
-      setTimeout(ms, cb) { if (cb) this.once('timeout', cb); return this; }
-      write(chunk, enc, cb) { if (typeof enc === 'function') cb = enc; if (cb) process.nextTick(cb); return true; }
-      end(chunk, enc, cb) { if (typeof chunk === 'function') cb = chunk; else if (typeof enc === 'function') cb = enc; this.finished = this.writableEnded = true; if (cb) process.nextTick(cb); return this; }
-      destroy(e) { this.destroyed = true; if (e) process.nextTick(() => this.emit('error', e)); process.nextTick(() => this.emit('close')); return this; }
-      cork() {} uncork() {}
-    }
-    class ClientRequest extends OutgoingMessage {
-      constructor(o, cb) {
-        super();
-        if (typeof o === 'string' || o instanceof URL) o = builtin('url').urlToHttpOptions(new URL(String(o)));
-        this.method = (o.method || 'GET').toUpperCase();
-        this.path = o.path || '/';
-        this.host = o.hostname || o.host || 'localhost';
-        this.protocol = o.protocol || (https ? 'https:' : 'http:');
-        this.agent = o.agent === undefined ? globalAgent : o.agent;
-        this.aborted = false;
-        this.reusedSocket = false;
-        if (o.headers) for (const [k, v] of Object.entries(o.headers)) this.setHeader(k, v);
-        if (cb) this.once('response', cb);
-        process.nextTick(() => this.emit('error', unsupportedRequest(`${https ? 'https' : 'http'} (${this.method} ${this.protocol}//${this.host}${this.path})`)));
-      }
-      abort() { this.aborted = true; this.destroy(); }
-      setNoDelay() {} setSocketKeepAlive() {}
-    }
-    class IncomingMessage extends EventEmitter {
-      constructor(socket) { super(); this.socket = socket; this.headers = {}; this.rawHeaders = []; this.statusCode = null; this.statusMessage = null; this.httpVersion = '1.1'; this.complete = false; }
-      setTimeout() { return this; }
-      destroy() { return this; }
-    }
-    class ServerResponse extends OutgoingMessage {
-      constructor(req) { super(); this.req = req; this.statusCode = 200; this.statusMessage = undefined; }
-      writeHead(code, msg, headers) { this.statusCode = code; if (typeof msg === 'object') headers = msg; if (headers) for (const [k, v] of Object.entries(headers)) this.setHeader(k, v); return this; }
-    }
-    class Server extends net.Server {
-      constructor(o, listener) {
-        if (typeof o === 'function') { listener = o; o = {}; }
-        super(o);
-        if (listener) this.on('request', listener);
-        this.on('connection', (s) => s.destroy(unsupportedRequest('an http server')));
-        this.timeout = 0; this.keepAliveTimeout = 5000; this.headersTimeout = 60000; this.requestTimeout = 300000;
-      }
-      setTimeout(ms, cb) { if (cb) this.on('timeout', cb); return this; }
-      closeAllConnections() {} closeIdleConnections() {}
-    }
-    const globalAgent = new Agent({ keepAlive: true });
-    const request = (url, o, cb) => {
-      if (typeof o === 'function') { cb = o; o = undefined; }
-      if (typeof url === 'string' || url instanceof URL) o = { ...builtin('url').urlToHttpOptions(new URL(String(url))), ...o };
-      else { cb = o; o = url; }
-      return new ClientRequest(o, cb);
-    };
-    return {
-      Agent, ClientRequest, IncomingMessage, OutgoingMessage, ServerResponse, Server, STATUS_CODES,
-      METHODS: ['ACL', 'BIND', 'CHECKOUT', 'CONNECT', 'COPY', 'DELETE', 'GET', 'HEAD', 'LINK', 'LOCK', 'M-SEARCH', 'MERGE', 'MKACTIVITY', 'MKCALENDAR', 'MKCOL', 'MOVE', 'NOTIFY', 'OPTIONS', 'PATCH', 'POST', 'PROPFIND', 'PROPPATCH', 'PURGE', 'PUT', 'QUERY', 'REBIND', 'REPORT', 'SEARCH', 'SOURCE', 'SUBSCRIBE', 'TRACE', 'UNBIND', 'UNLINK', 'UNLOCK', 'UNSUBSCRIBE'],
-      globalAgent,
-      maxHeaderSize: 16384,
-      request,
-      get: (url, o, cb) => { const r = request(url, o, cb); r.end(); return r; },
-      createServer: (o, l) => new Server(o, l),
-      validateHeaderName: (n) => { if (!/^[\^_`a-zA-Z\-0-9!#$%&'*+.|~]+$/.test(n)) throw nodeError(TypeError, 'ERR_INVALID_HTTP_TOKEN', `Header name must be a valid HTTP token ["${n}"]`); },
-      validateHeaderValue: (n, v) => { if (v === undefined) throw nodeError(TypeError, 'ERR_HTTP_INVALID_HEADER_VALUE', `Invalid value "${v}" for header "${n}"`); },
-      setMaxIdleHTTPParsers: () => {},
-    };
-  }
-  defineBuiltin('http', () => httpModule(false));
-  defineBuiltin('https', () => httpModule(true));
-  defineBuiltin('http2', () => ({ connect: () => { throw unsupportedRequest('http2'); }, createServer: () => { throw unsupportedRequest('http2'); }, constants: {} }));

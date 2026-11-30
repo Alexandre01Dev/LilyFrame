@@ -8,6 +8,8 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 crate=$(cd "$here/../.." && pwd)
 runner=${LFJS_NODE:-$crate/target/release/examples/node}
+# The cases run from cases/: a relative runner is taken from where this was started.
+case "$runner" in /*) ;; *) runner="$PWD/$runner" ;; esac
 node=${NODE:-$(command -v node)}
 [ -x "$runner" ] || { echo "no runner at $runner (cargo build --release --features v8 --example node)"; exit 2; }
 [ -x "$node" ] || { echo "no node (NODE=...)"; exit 2; }
