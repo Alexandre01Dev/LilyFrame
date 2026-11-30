@@ -433,9 +433,51 @@ pub fn scheme_file(address: &str) -> Option<String> {
     files(address).map(|p| full_path(&p))
 }
 
+/// The folders that stand for an application's scheme, each with the address it is (`<spool>\\fluxer-app\\app` for
+/// `fluxer-app://app`): an Electron app's protocol handler answered a page with bytes, which its main process wrote
+/// there at the page's place. A file of such a folder is the scheme's address it stands for (`scheme_site_address`),
+/// and the file the authority answers for that address (`resolve`): a page's relative addresses are its scheme's, each
+/// asked as it is needed, as Electron asks the handler. Set by the host of that app's window (its INIT's `schemeSite`).
+static SCHEME_SITES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Makes the folder `root` stand for the scheme address `base` (`fluxer-app://app`); the folder's earlier one replaced.
+pub fn set_scheme_site(root: &str, base: &str) {
+    let Some(root) = site_root(root) else { return };
+    let root = root.trim_end_matches('\\').to_string();
+    let base = base.trim().trim_end_matches('/').to_string();
+    let mut sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
+    sites.retain(|(r, _)| *r != root);
+    sites.push((root, base));
+}
+
+/// The scheme address the file `full` (as `full_path`) stands for, its names escaped (`<root>\\assets\\a b.js` is
+/// `fluxer-app://app/assets/a%20b.js`); None for a file of no folder set by `set_scheme_site`.
+pub fn scheme_site_address(full: &str) -> Option<String> {
+    let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
+    sites.iter().find_map(|(root, base)| {
+        let rest = if full == root { "" } else { full.strip_prefix(root.as_str())?.strip_prefix('\\')? };
+        let names: Vec<String> = rest.split('\\').map(escape_url_name).collect();
+        Some(format!("{base}/{}", names.join("/")))
+    })
+}
+
+/// A name of a path as a segment of a URL's path: what is not unreserved, a sub-delimiter, `:` or `@` percent-escaped.
+fn escape_url_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// The file `href` names in the site (a path from the site's root, or from the page's folder); None for an address
 /// on the web or outside the site (`within_root`: by component, links resolved), and for a root that is no site's
-/// folder (`site_root`: `.`, a drive's root; nothing is a file of such a site).
+/// folder (`site_root`: `.`, a drive's root; nothing is a file of such a site). In a folder that stands for an
+/// application's scheme (`set_scheme_site`), the file its authority answers for the scheme's address.
 pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     let root = &site_root(root)?;
     let path = href.trim().split(['?', '#']).next().unwrap_or("");
@@ -452,7 +494,17 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     } else {
         combine(directory, &path)
     });
-    within_root(root, &full).then_some(full)
+    if !within_root(root, &full) {
+        return None;
+    }
+    // (A page of an application's scheme, served from the folder that stands for it: the address, its query kept, is
+    // the scheme's, and the file the one its authority answers.)
+    if let Some(address) = scheme_site_address(&full) {
+        let before_fragment = href.trim().split('#').next().unwrap_or("");
+        let query = before_fragment.find('?').map_or("", |i| &before_fragment[i..]);
+        return scheme_file(&format!("{address}{query}"));
+    }
+    Some(full)
 }
 
 /// The path a `file:` URL names on this machine (`file:///C:/a/b%20c.woff`, VS Code's `file:///c:/…`): unescaped as
@@ -1482,13 +1534,19 @@ mod tests {
     /// An application's own scheme (`vscode-file://…`) names the file its authority says, once one is installed (the
     /// host of an Electron app's window does): outside the site too, its query cut by the authority. A web address
     /// and a path are still the site's rules'.
+    /// The authority the tests install (one a process: `set_scheme_files` keeps the first): `app-y://h/…` is
+    /// /srv/…, and `app-z://site/…` the address itself in /spooled/, its query kept.
+    fn test_authority(address: &str) -> Option<String> {
+        if let Some(rest) = address.strip_prefix("app-z://site/") {
+            return Some(format!("/spooled/{rest}"));
+        }
+        let rest = address.strip_prefix("app-y://h/")?;
+        Some(format!("/srv/{}", rest.split(['?', '#']).next().unwrap_or("")))
+    }
+
     #[test]
     fn an_apps_own_scheme_is_its_authoritys() {
-        fn files(address: &str) -> Option<String> {
-            let rest = address.strip_prefix("app-y://h/")?;
-            Some(format!("/srv/{}", rest.split(['?', '#']).next().unwrap_or("")))
-        }
-        set_scheme_files(files);
+        set_scheme_files(test_authority);
         let site = std::env::temp_dir().join(format!("lf-site-scheme-{}", std::process::id()));
         std::fs::create_dir_all(&site).unwrap();
         let root = full_path(&site.to_string_lossy());
@@ -1499,6 +1557,29 @@ mod tests {
         assert_eq!(scheme_file("/a/b.js"), None);
         assert_eq!(resolve(&root, &root, "c.css"), Some(format!("{root}\\c.css")));
         let _ = std::fs::remove_dir_all(&site);
+    }
+
+    /// A folder that stands for an application's scheme (`set_scheme_site`): every relative address of a page there,
+    /// from the root or from a folder, is the scheme's address and the file its authority answers, its query kept and
+    /// its names escaped; outside the site nothing changes, and another site is still read from its folder.
+    #[test]
+    fn a_folder_that_stands_for_a_scheme_asks_its_authority() {
+        set_scheme_files(test_authority);
+        let dir = std::env::temp_dir().join(format!("lf-site-scheme-site-{}", std::process::id()));
+        let spool = dir.join("app-z").join("site");
+        std::fs::create_dir_all(spool.join("channels")).unwrap();
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        let root = full_path(&spool.to_string_lossy());
+        set_scheme_site(&root, "app-z://site/");
+        assert_eq!(scheme_site_address(&format!("{root}\\assets\\a b.js")).as_deref(), Some("app-z://site/assets/a%20b.js"));
+        assert_eq!(scheme_site_address(&root).as_deref(), Some("app-z://site/"));
+        assert_eq!(resolve(&root, &format!("{root}\\channels"), "/assets/index.js?v=3#x"), Some(full_path("/spooled/assets/index.js?v=3")));
+        assert_eq!(resolve(&root, &format!("{root}\\channels"), "../assets/a%20b.css"), Some(full_path("/spooled/assets/a%20b.css")));
+        assert_eq!(resolve(&root, &format!("{root}\\channels"), "./x.png"), Some(full_path("/spooled/channels/x.png")));
+        assert_eq!(resolve(&root, &root, "../../outside.js"), None, "out of the site: not the scheme's either");
+        let plain = full_path(&dir.join("plain").to_string_lossy());
+        assert_eq!(resolve(&plain, &plain, "a.js"), Some(format!("{plain}\\a.js")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A site's folder reaches `site_root` in this module's own form (`full_path`: `\` separators), and below `/` that
