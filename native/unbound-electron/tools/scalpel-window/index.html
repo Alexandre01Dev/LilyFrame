@@ -484,29 +484,30 @@
   .run .settings-used code { font: 11.5px/1.45 var(--mono); color: var(--text); word-break: break-all; }
   /* the run's settings: two columns, a row a setting, its options a segmented control, what it passes in mono */
   .settings .title .tool { margin-left: auto; }
-  .sgrid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 0 22px; padding: 0 14px 4px; }
+  .sgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; padding: 0 14px 4px; }
   .sgroup h3 { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 10px 0 2px; }
   .sgroup .gabout { margin: 0 0 6px; color: var(--faint); font-size: 11.5px; }
   .srow { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 3px 8px; margin: 0 -8px; border-radius: 7px; cursor: default; }
   .srow.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-  .srow .slabel { flex: 0 0 136px; font-weight: 500; }
-  .srow.changed .slabel::after { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 6px; vertical-align: 1px; }
+  .srow .slabel { flex: 0 0 150px; display: flex; align-items: center; gap: 6px; font-weight: 500; }
+  /* (a changed one's dot beside its label, never wrapped under it: the label's text wraps, the dot keeps its place) */
+  .srow.changed .slabel::after { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
   .srow .seg { flex: 0 1 auto; flex-wrap: wrap; height: auto; min-height: 24px; }
   .srow .seg button { font-size: 12px; padding: 3px 9px; color: var(--muted); white-space: nowrap; }
   .srow .seg button.on { color: var(--accent); }
   .srow .seg button[data-value="default"] { font-style: italic; }
   .srow .seg button[data-value="default"].on { font-style: normal; }
   .srow .seg button:hover:not(.on) { background: var(--panel-2); color: var(--text); }
-  .srow .sflag { margin-left: auto; font: 11px var(--mono); color: var(--accent); white-space: nowrap; }
-  .srow.extra { margin-top: 10px; align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
-  .srow.extra .slabel { padding-top: 4px; }
-  #fargs { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: 12px var(--mono); }
+  .srow.extra { margin-top: 10px; flex-direction: column; align-items: stretch; gap: 5px; padding-top: 6px; padding-bottom: 7px; }
+  .srow.extra .slabel { flex: none; }
+  #fargs { width: 100%; box-sizing: border-box; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font: 12px var(--mono); }
   #fargs:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  .srow .sproblem { color: var(--up); font-size: 11.5px; margin-top: 3px; }
+  #fargs.bad, #fargs.bad:focus { border-color: var(--up); }
   .passes { margin: 10px 0 4px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); }
   .passes .plabel { display: block; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 3px; }
-  .passes code { font: 11.5px/1.5 var(--mono); color: var(--text); word-break: break-all; }
+  .passes code { font: 11.5px/1.5 var(--mono); color: var(--text); overflow-wrap: anywhere; }
   .passes .none { color: var(--faint); }
+  .passes .sproblem { color: var(--up); }
   .sabout { margin: 2px 14px 0; padding: 9px 0 0; border-top: 1px solid var(--line-2); color: var(--muted); min-height: 34px; }
   .sabout code { font: 11.5px var(--mono); color: var(--accent); margin-right: 6px; }
   .pill.ended { background: var(--line-2); color: var(--text); }
@@ -1054,15 +1055,16 @@ function drawSettings(st) {
   const row = (r) => `<div class="srow${r.selected ? ' sel' : ''}${r.changed ? ' changed' : ''}" data-setting="${esc(r.id)}" title="${esc(r.about)}">
       <span class="slabel">${esc(r.label)}</span>
       <span class="seg">${r.options.map((o) => `<button class="${o.on ? 'on' : ''}" data-setting="${esc(r.id)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</span>
-      ${r.changed ? `<code class="sflag">${esc(r.flag || r.variable)}</code>` : ''}
     </div>`;
   const group = (g) => `<div class="sgroup"><h3>${esc(g.title)}</h3><p class="gabout">${esc(g.about)}</p>${g.rows.map(row).join('')}</div>`;
   const x = st.extra;
   const extra = `<div class="srow extra${x.selected ? ' sel' : ''}${x.text.trim() ? ' changed' : ''}" data-setting="extra" title="${esc(x.about)}">
       <span class="slabel">${esc(x.label)}</span>
-      <span style="flex:1;min-width:0;display:flex;flex-direction:column"><input id="fargs" autocomplete="off" spellcheck="false" placeholder="--states off --trim off" value="${esc(x.text)}">${x.problem ? `<span class="sproblem">${esc(x.problem)}</span>` : ''}</span>
+      <input id="fargs" class="${x.problem ? 'bad' : ''}" autocomplete="off" spellcheck="false" placeholder="--states off --trim off" value="${esc(x.text)}">
     </div>`;
-  const passes = `<div class="passes"><span class="plabel">${tr('passes')}</span>${st.passes ? `<code>${esc(st.passes)}</code>` : `<span class="none">${tr('nothing: as unbound-electron and FrogLight have them')}</span>`}</div>`;
+  // (What the run will pass, flags then variables; while the more arguments do not read, why, since it cannot start.)
+  const said = x.problem ? `<span class="sproblem">${esc(x.problem)}</span>` : st.passes ? `<code>${esc(st.passes)}</code>` : `<span class="none">${tr('nothing: as unbound-electron and FrogLight have them')}</span>`;
+  const passes = `<div class="passes"><span class="plabel">${tr('passes')}</span>${said}</div>`;
   const [windows, main] = st.groups;
   const selected = [...windows.rows, ...main.rows].find((r) => r.selected);
   const which = selected ? selected.flag || selected.variable : x.variable;

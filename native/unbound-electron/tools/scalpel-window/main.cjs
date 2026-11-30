@@ -27,6 +27,9 @@ const i18n = require('../scalpel-i18n.cjs');
 const ICON = path.join(__dirname, 'icons', 'scalpel-512.png');
 
 const TEST = process.env.SCALPEL_WINDOW_TEST ? JSON.parse(process.env.SCALPEL_WINDOW_TEST) : null;
+// (A test's windows take no start-up snapshot: FrogLight would show the screen a test ended on, hidden, at the next
+// start of this window for real. They get this process's environment when they open.)
+if (TEST) process.env.FROGLIGHT_STARTUP_SNAPSHOT = '0';
 // (SCALPEL_TRACE=1: each input the page sends and each view sent back, with the time since the epoch, on stderr: how
 // soon the window hears of a key, and answers.)
 const trace = process.env.SCALPEL_TRACE ? (what) => process.stderr.write(`scalpel: ${(Date.now() / 1000).toFixed(3)} ${what}\n`) : () => {};
