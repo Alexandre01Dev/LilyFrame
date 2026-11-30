@@ -195,8 +195,8 @@ Response, Messages for a socket). Two sources feed it:
 
 DevTools' Application panel, for what the page keeps: **Local storage**, **Session storage**, **Cookies** and
 **IndexedDB**. A tree on the left (with an overview of each area's count and size, `storage.usage`), a table of keys
-and values on the right, edited in place (double-click a key or a value; Enter keeps it, Escape puts it back; a new
-row at the end adds one), the selected value shown under the table (as a JSON tree when it is JSON), and buttons to
+and values on the right, edited in place (double-click a key or a value, or Enter on the selected row; Enter keeps
+it, Escape puts it back; the + button adds an entry, Delete removes the selected one), the selected value shown under the table (as a JSON tree when it is JSON), and buttons to
 delete a row or clear an area. IndexedDB lists each database's version and stores (key path, auto-increment,
 indexes) and a store's entries, a page at a time, each value previewed as a JSON tree (Map, Set, Date and binary
 values shown as such, six levels at most); an entry can be deleted, a store cleared, a database deleted.
@@ -207,8 +207,8 @@ until it is done.
 
 ### Sources
 
-The site's files as a tree (folders first; hidden folders, `node_modules`, `target`, `bin` and `obj` left out; 2000
-files at most), and the page's inline `<script>` and `<style>` elements. A file opens in a tab, its lines numbered and
+The site's files as a tree (folders first; hidden folders, `node_modules`, `target`, `bin` and `obj` left out; 3000
+files and twelve folders deep at most), and the page's inline `<script>` and `<style>` elements. A file opens in a tab, its lines numbered and
 coloured by its language (HTML with its `<style>` and `<script>` bodies coloured as CSS and JavaScript, CSS,
 JavaScript, JSON); an image is shown, any other file named with its size. The page's own file opens first. The site
 is found from what the page was compiled from (its real path, so a site opened through `..` or a link is found too).

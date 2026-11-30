@@ -1,13 +1,24 @@
 # Inspector: a page to inspect
 
 A small dashboard, "Pond analytics", to try the inspector on (see [docs/inspector.md](../../docs/inspector.md)). It has
-cards, a list, CSS variables and a script: the Refresh button adds a visitor and writes to the console. `static/` is
-the same page without its script, which shows the inspector on a page that runs no scripts: then the page is compiled
-again after each change, and the console is not offered.
+cards, a list, CSS variables and a script. `static/` is the same page without its script, which shows the inspector
+on a page that runs no scripts: then the page is compiled again after each change, and the console, the storage and
+the scripts' requests are not offered.
+
+`site/` is made of:
+
+- `index.html`, with `pond.css` and `img/lily.svg` (the logo and the icon): what the Network panel lists as the
+  document's files, `(compiled)`, since the host reads them from the folder as it compiles the page;
+- `app.js`: at start, it fetches `data/stats.json`, asks `data/events.json` through an XMLHttpRequest and
+  `data/missing.json`, which is not there (a 404, so the Network pill shows a red badge); it fills local and session
+  storage and two cookies, and an IndexedDB database `pond` with the stores `frogs` (key path `id`, an index on `pad`)
+  and `jumps` (auto-increment). The Refresh button fetches the stats again, adds a visitor, writes to local storage and
+  to the console.
 
 ## Run
 
-Build FrogLight once (`cd native/froglight && cargo build --release`), then, from the repository's root:
+Build FrogLight once (`cd native/froglight && cargo build --release`), then, from the repository's root (`--inspect`
+opens the inspector with the page, so the requests `app.js` makes at start are listed too):
 
 ```bash
 native/froglight/target/release/froglight --site examples/Inspector/site --size 1280x760 --inspect
@@ -33,8 +44,17 @@ Things to try:
   lists everything changed, and Undo takes it back.
 - **Console**: `$0` is the selected element, as in DevTools (`$0.textContent`, `$0.style.color = 'red'`).
 - **Paint**: what was drawn under a point, each draw item with the element that drew it.
-- **Dock**: the dock button moves the inspector to the bottom (`LILY_INSPECT_DOCK=bottom` starts it there); drag its
-  edge to resize it.
+- **Dock**: the dock button moves the inspector to the bottom (`LILY_INSPECT_DOCK=bottom` starts it there) or into a
+  window of its own; drag its edge to resize it.
+- **Network**: the document's four files, then `stats.json` (fetch) and `events.json` (xhr), their initiator
+  `app.js:9` and `app.js:21` (a click opens the line in Sources), and `missing.json` in red. Click a request for its
+  headers, its preview (a JSON tree) and its response; press Refresh to see a new one arrive.
+- **Application**: Local storage (`theme`, `lastVisit`, `dashboard` shown as a JSON tree under the table), Session
+  storage, Cookies, and IndexedDB → `pond` → `frogs` with its four frogs. Double-click a value to edit it, and see the
+  page's scripts read the new one.
+- **Sources**: the site's files and the page's inline code; `index.html` opens first.
+- **Performance**: frame rate, frame time, nodes, draws, layers, memory and requests over the last minute.
+- **Device**: Cmd+Shift+M, or the phone button beside the pick button: the page at a phone's or a tablet's size.
 
 The inspector without scripts:
 
@@ -50,4 +70,5 @@ a tab to the side pane through `inspector.addPanel`. The built-in Contrast tab i
 
 ## Without motion
 
-The overlay glides from one element to the next and fades in. `LILY_INSPECT_MOTION=0` draws it in place at once.
+The overlay springs from one element to the next, glows as it arrives and fades in where it appears, and a pick sends
+a ripple out from the chosen element. `LILY_INSPECT_MOTION=0` draws it in place at once.
