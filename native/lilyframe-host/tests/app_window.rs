@@ -309,3 +309,31 @@ fn the_theme_colour_a_script_changes_is_the_ground_under_the_buttons() {
     assert!(ground(&draw(view), 0xFFFF_FFFF), "the manifest's colour once the page's is gone");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// An app whose page and manifest give no theme colour: its frame is the system theme's, and follows the theme as it
+/// changes (as Edge's), not a white frame beside a dark page. A theme colour the page gives later is over it.
+#[test]
+fn an_apps_frame_without_a_theme_colour_follows_the_systems_scheme() {
+    use lilyframe_host::app_window::{DARK_FRAME, LIGHT_FRAME};
+    let (dir, folder) = site(r#"{"display_override":["window-controls-overlay"]}"#);
+    std::fs::write(dir.join("index.html"), PAGE.replace(r##"<meta name="theme-color" content="#1f1f1f">"##, "")).unwrap();
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
+    let view = &mut opened.view;
+    let dark = lilyframe_compiler_dark();
+    let frame = |view: &View| view.app_window.as_ref().expect("an app window").frame_rgba();
+    assert_eq!(view.app_window.as_ref().unwrap().theme_color, None);
+    assert_eq!(frame(view), if dark { DARK_FRAME } else { LIGHT_FRAME }, "the machine's scheme at first");
+    view.set_color_scheme(!dark);
+    assert_eq!(frame(view), if dark { LIGHT_FRAME } else { DARK_FRAME });
+    // Drawn so where the host draws the buttons (Windows): the overlay's ground in the scheme's frame.
+    let list = draw(view);
+    let app = view.app_window.clone().unwrap();
+    if let Some(c) = app.controls.filter(|c| c.drawn) {
+        assert!(list.items.iter().any(|i| i.rgba == app.frame_rgba() && i.rect.x == 800.0 - c.right), "no overlay ground");
+    }
+    view.set_color_scheme(dark);
+    assert_eq!(frame(view), if dark { DARK_FRAME } else { LIGHT_FRAME });
+    view.app_window.as_mut().unwrap().theme_color = Some(0x3366_99FF);
+    assert_eq!(frame(view), 0x3366_99FF);
+    std::fs::remove_dir_all(&dir).ok();
+}

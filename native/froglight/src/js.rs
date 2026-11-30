@@ -220,7 +220,13 @@ impl JsBridge {
 
     /// A world declared these capabilities (an iframe's: none).
     pub fn with_capabilities(text: &str) -> Option<JsBridge> {
-        let world = World::open(api()?, text, Some(clipboard_op))?;
+        Self::in_port_hub(text, None)
+    }
+
+    /// `with_capabilities`, the world sharing the ports of the world whose hub is `hub` (`port_hub`: an iframe's page's
+    /// world in its page's): MessagePorts pass between them in their messages.
+    pub fn in_port_hub(text: &str, hub: Option<u64>) -> Option<JsBridge> {
+        let world = World::open_in(api()?, text, Some(clipboard_op), hub)?;
         // Its workers, on threads of their own, wake the loop with their news (this is the loop's thread).
         #[cfg(windows)]
         // SAFETY: a plain call.
@@ -240,6 +246,11 @@ impl JsBridge {
     /// The bridge's heaps (`lfjs_heap_stats`): the page's world and its workers', as JSON. None from an older bridge.
     pub fn heap_stats(&mut self) -> Option<String> {
         self.0.heap_stats()
+    }
+
+    /// The id of the world's ports' hub, for its iframes' pages' worlds (`in_port_hub`).
+    pub fn port_hub(&self) -> Option<u64> {
+        self.0.port_hub()
     }
 }
 
@@ -270,5 +281,9 @@ impl JsWorld for JsBridge {
 
     fn eval(&mut self, code: &str, filename: &str) -> Result<(), String> {
         self.0.eval(code, filename)
+    }
+
+    fn pending(&self) -> bool {
+        self.0.pending()
     }
 }

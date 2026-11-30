@@ -64,13 +64,13 @@ fn nothing_is_read_under_a_root_that_is_no_sites_folder() {
     for root in [".", "", "\\", "/", "C:", "C:\\", &plain(&site)[..2], &format!("{}\\", &plain(&site)[..2])] {
         for file in [out.clone(), without_drive(&outside.join("frame.html")), inside.clone(), without_drive(&site.join("frame.html"))] {
             assert!(read_site_file(root, &file).is_err(), "root {root:?}, file {file:?}");
-            let frame = LiveSite::open_frame(root, root, None, Some(&file), false, 300.0, 200.0, None);
+            let frame = LiveSite::open_frame(root, root, None, Some(&file), "", false, 300.0, 200.0, None);
             assert!(!matches!(frame, Ok(Some(_))), "root {root:?}: an iframe's page read from {file:?}");
             assert!(LiveSite::open(root, &file, 300.0, 200.0).is_err(), "root {root:?}: a page opened from {file:?}");
         }
     }
     // A frame of the site still opens.
-    assert!(matches!(LiveSite::open_frame(&plain(&site), &plain(&site), None, Some(&inside), false, 300.0, 200.0, None), Ok(Some(_))));
+    assert!(matches!(LiveSite::open_frame(&plain(&site), &plain(&site), None, Some(&inside), "", false, 300.0, 200.0, None), Ok(Some(_))));
     let _ = std::fs::remove_dir_all(&base);
 }
 

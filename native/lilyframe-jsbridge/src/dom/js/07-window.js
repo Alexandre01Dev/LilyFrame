@@ -2420,8 +2420,16 @@
       }
       return out;
     },
+    // The host's answer (css.supports): the compiler's, which answers the page's `@supports`, so a script and a style
+    // sheet asking the same hear the same; a condition, or one value of one property (CSS.supports(property, value),
+    // with two arguments whatever the second is). The bridge alone knew property names, not values: `top: anchor(top)`
+    // was true, and a page then counted on the anchor positioning the engine has not. A host that does not answer:
+    // the property's name alone, as before.
     supports(property, value) {
-      if (value === undefined) {
+      const pair = arguments.length >= 2;
+      const asked = hostJson('css.supports', pair ? hostStringify({ property: hostText(property), value: hostText(value) }) : hostStringify(hostText(property)));
+      if (typeof asked === 'boolean') return asked;
+      if (!pair) {
         const m = /^\(?\s*([a-z-]+)\s*:\s*(.+?)\s*\)?$/i.exec(String(property));
         return !!m && (CSS_KNOWN.has(m[1].toLowerCase()) || m[1].startsWith('--'));
       }

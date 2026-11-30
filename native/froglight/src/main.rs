@@ -1485,9 +1485,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     view.motion_virtual_clock = capture.is_some();
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own), with
     // nothing granted: an iframe inherits no capability from its page (C3, audit 2026-11-25).
+    // They share the page's ports (MessagePorts pass between the page and them in their messages).
     if args.scripts {
-        view.worlds = Some(std::rc::Rc::new(|| {
-            js::JsBridge::with_capabilities("").map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
+        let hub = world.as_ref().and_then(|w| w.port_hub());
+        view.worlds = Some(std::rc::Rc::new(move || {
+            js::JsBridge::in_port_hub("", hub).map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
         }));
     }
     // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame

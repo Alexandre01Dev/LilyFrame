@@ -42,35 +42,45 @@ pub const LFJS_NO_FUNCTION: c_int = 3;
 pub const LFJS_DOM: u32 = 1;
 
 /// The emulated DOM, run first in a world created with `LFJS_DOM`: its JavaScript surface (src/dom/js, one scope) over
-/// the native DOM (src/dom, reached through `__dom`).
-pub static DOM_SOURCE: &str = concat!(
-    include_str!("dom/js/01-core.js"),
-    include_str!("dom/js/02-element.js"),
-    include_str!("dom/js/03-html.js"),
-    include_str!("dom/js/04-document.js"),
-    include_str!("dom/js/05-events.js"),
-    include_str!("dom/js/06-observers.js"),
-    // The machine the bridge was built for, as navigator says it (a page's scripts pick their keys and fonts by it).
-    "  const lilyMacintosh = ",
-    cfg!(target_os = "macos"),
-    ";\n",
-    include_str!("dom/js/07-window.js"),
-    include_str!("dom/js/075-streams.js"),
-    include_str!("dom/js/076-crypto.js"),
-    include_str!("dom/js/076-net.js"),
-    include_str!("dom/js/08-range.js"),
-    include_str!("dom/js/085-insertion.js"),
-    include_str!("dom/js/086-frames.js"),
-    include_str!("dom/js/0864-canvas.js"),
-    include_str!("dom/js/0865-workers.js"),
-    include_str!("dom/js/0866-indexeddb.js"),
-    include_str!("dom/js/087-observable.js"),
-    include_str!("dom/js/088-xpath.js"),
-    include_str!("dom/js/089-opaque-range.js"),
-    include_str!("dom/js/09-host.js"),
-    include_str!("dom/js/99-end.js"),
-    "\0"
-);
+/// the native DOM (src/dom, reached through `__dom`). QuickJS's has the Intl of 015-intl.js (QuickJS has none; V8 has
+/// ICU's).
+macro_rules! dom_source {
+    ($($intl:tt)*) => {
+        concat!(
+            include_str!("dom/js/01-core.js"),
+            $($intl)*
+            include_str!("dom/js/02-element.js"),
+            include_str!("dom/js/03-html.js"),
+            include_str!("dom/js/04-document.js"),
+            include_str!("dom/js/05-events.js"),
+            include_str!("dom/js/06-observers.js"),
+            // The machine the bridge was built for, as navigator says it (a page's scripts pick their keys and fonts by it).
+            "  const lilyMacintosh = ",
+            cfg!(target_os = "macos"),
+            ";\n",
+            include_str!("dom/js/07-window.js"),
+            include_str!("dom/js/075-streams.js"),
+            include_str!("dom/js/076-crypto.js"),
+            include_str!("dom/js/076-net.js"),
+            include_str!("dom/js/08-range.js"),
+            include_str!("dom/js/085-insertion.js"),
+            include_str!("dom/js/086-frames.js"),
+            include_str!("dom/js/0864-canvas.js"),
+            include_str!("dom/js/0865-workers.js"),
+            include_str!("dom/js/0866-indexeddb.js"),
+            include_str!("dom/js/087-observable.js"),
+            include_str!("dom/js/088-xpath.js"),
+            include_str!("dom/js/089-opaque-range.js"),
+            include_str!("dom/js/09-host.js"),
+            include_str!("dom/js/99-end.js"),
+            "\0"
+        )
+    };
+}
+#[cfg(not(feature = "v8"))]
+pub static DOM_SOURCE: &str = dom_source!(include_str!("dom/js/015-intl.js"),);
+#[cfg(feature = "v8")]
+pub static DOM_SOURCE: &str = dom_source!();
 
 // The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.
 #[cfg(feature = "v8")]
@@ -294,6 +304,12 @@ pub(crate) unsafe fn new_world(
         setup(&*world);
         let js = lilyjs_new(Some(world::shim), world.cast(), memory_limit, stack_size);
         if js.is_null() {
+            // (A world made in its page's hub leaves it: lfjs_new_in_port_hub.)
+            if !(*world).is_worker()
+                && let Some(ports) = (*world).slot_if_made::<ports::Ports>()
+            {
+                ports.hub.leave_page();
+            }
             world::World::discard(world);
             return js;
         }
@@ -378,18 +394,19 @@ pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
         if let Some(ports) = w.slot_if_made::<ports::Ports>() {
             ports.hub.forget_world(w.id);
         }
-        // Its Web Crypto keys wiped, its jobs dropped; a page's keys in transit to its workers too.
+        // Its Web Crypto keys wiped, its jobs dropped; a page's keys in transit to its workers too, once the last of
+        // the page's worlds sharing the hub goes (its iframes' pages' are made in it: lfjs_new_in_port_hub).
         crypto::release_world(w.id as usize);
-        let page_hub = (!w.is_worker()).then(|| w.slot_if_made::<ports::Ports>().map(|p| p.hub.id)).flatten();
-        if let Some(hub) = page_hub {
-            crypto::release_world(hub as usize);
+        let last_page = !w.is_worker() && w.slot_if_made::<ports::Ports>().is_some_and(|p| p.hub.leave_page());
+        if last_page && let Some(ports) = w.slot_if_made::<ports::Ports>() {
+            crypto::release_world(ports.hub.id as usize);
         }
         // (V8: a page's Modules in transit between its worlds, and what was owed to this world for those it parked. A
         // worker's own ports were closed just above: the Modules of the messages dropped with them are forgotten at
         // the next entry of a world of its page, v8world.rs's forget_parked.)
         #[cfg(feature = "v8")]
         if let Some(hub) = w.slot_if_made::<ports::Ports>().map(|p| p.hub.id) {
-            v8world::release_wasm_transit(hub, w.id, !w.is_worker());
+            v8world::release_wasm_transit(hub, w.id, last_page);
         }
     }
     unsafe { lilyjs_free(js) };
@@ -582,6 +599,43 @@ pub unsafe extern "C" fn lfjs_set_wake(js: *mut Lfjs, wake: Option<unsafe extern
     });
     w.slot::<ports::Ports>().hub.set_waker(w.id, waker.clone());
     w.slot::<workers::Workers>().requests.set_waker(waker);
+}
+
+/// The id of the world's ports' hub, for the worlds of its iframes' pages to be made in it (`lfjs_new_in_port_hub`): a port
+/// posted between a page and its frames goes from one world to the other as between a page and its workers. 0 for no
+/// world.
+///
+/// # Safety
+/// `js` is a live world.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_port_hub(js: *mut Lfjs) -> u64 {
+    let Some(w) = world::World::of(js) else { return 0 };
+    let ports = w.slot::<ports::Ports>();
+    ports::register(&ports.hub);
+    ports.hub.id
+}
+
+/// A new world (`lfjs_new`'s) sharing the ports of the world whose hub is `hub` (`lfjs_port_hub`: its page's), it and
+/// its workers: an iframe's page's, which passes MessagePorts to and from its page in its messages. Null when either
+/// fails, or no such hub lives.
+///
+/// # Safety
+/// As `lfjs_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_new_in_port_hub(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize, flags: u32, hub: u64) -> *mut Lfjs {
+    let memory_limit = env_number("LFJS_MEMORY_MB").map_or(memory_limit, |mb| mb << 20);
+    if too_little_stack() {
+        return std::ptr::null_mut();
+    }
+    let Some(hub) = ports::find(hub) else { return std::ptr::null_mut() };
+    // (Its ports given before anything runs in it: the DOM's start asks for them already, Web Crypto's keys in transit
+    // between the page's worlds being kept under the hub. It counts among the page's worlds from then on: lfjs_free.)
+    let setup = |w: &world::World| {
+        hub.join_page();
+        w.put_slot(ports::Ports::shared(hub.clone()));
+    };
+    // SAFETY: as the caller promises.
+    unsafe { new_world(host, user, memory_limit, stack_size, flags, &setup, None) }
 }
 
 /// Whether the world has news from its workers: messages for its realms, or requests of the host (served at its next

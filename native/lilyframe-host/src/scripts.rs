@@ -98,6 +98,12 @@ pub trait JsWorld {
     fn eval(&mut self, _code: &str, _filename: &str) -> Result<(), String> {
         Err("this JS world cannot run a host's script".into())
     }
+    /// `lfjs_pending`: whether the world has news for a script of its own (a message of a worker's or of another
+    /// world's through a port it shares with it, a worker's request): an iframe's world asks for a turn
+    /// (`frames_wake_at`). A world that cannot say has none.
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 /// The page's DOM as the bundle carries it (`DOMS`).
@@ -290,9 +296,26 @@ fn asked_by_page() -> bool {
     CALLER.with(|c| c.get()) == REALM_PAGE
 }
 
+/// `CSS.supports` (the bridge's `css.supports`), answered by the compiler that answers the page's `@supports`, so that
+/// a script and a style sheet asking the same hear the same: a condition (a JSON string) as a condition, else in
+/// parentheses (CSS Conditional 3, §8.1: `CSS.supports('display: grid')`); `{"property", "value"}` as one value of one
+/// property (`cascade::supports_declaration`). The bridge alone said yes to any value of a property it knew (`top:
+/// anchor(top)`, `display: blocky`). None: not a question.
+pub fn css_supports(arg: &str) -> Option<bool> {
+    use lilyframe_compiler::cascade::{supports, supports_declaration};
+    match json::parse(arg)? {
+        Json::String(condition) => Some(supports(&condition) || supports(&format!("({condition})"))),
+        asked => Some(supports_declaration(asked.get("property")?.str()?, asked.get("value")?.str()?)),
+    }
+}
+
 /// A host operation the DOM asked for (`__lily_host(op, arg)`), answered from the view being run; `None`: no answer.
 /// A host's `lfjs_host` callback calls this.
 pub fn host_op(op: &str, arg: &str) -> Option<String> {
+    if op == "css.supports" {
+        // (Asks nothing of the page: any realm, any view, or none.)
+        return css_supports(arg).map(|yes| yes.to_string());
+    }
     let (data, view, scripts) = HOST.with(|h| h.borrow().clone())?;
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
     // view, which uses the view and itself for nothing else meanwhile.
@@ -509,23 +532,36 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             crate::plugins::operate(op, arg)
         }
         // A message for an iframe's page (`iframe.contentWindow.postMessage`, the page's realm): kept for that frame's
-        // world, given at its next turn (the frame need not have started yet). The iframe element's id, then the message
-        // as JSON.
+        // world, given at its next turn (the frame need not have started yet). The iframe element's id, the target
+        // origin, then the message (the bridge's text, its ports handed over: carried as it is). Given only to a page of
+        // the target origin (HTML's postMessage), with the origin of the page that sent it, the host's word: '1' taken,
+        // '0' dropped (the sending bridge closes what it transferred).
         "frame.post" => {
             if !page {
                 return None;
             }
-            let (id, message) = arg.split_once('\n')?;
+            let (id, rest) = arg.split_once('\n')?;
+            let (target, message) = rest.split_once('\n')?;
             let node = *data.element_node.get(&id.trim().parse::<i32>().ok()?)?;
-            view.post_to_frame(node, message.to_owned());
-            Some("1".into())
+            if !crate::frames::target_matches(target, &view.origin, &view.frame_origin(node)) {
+                return Some("0".into());
+            }
+            let queued = view.post_to_frame(node, format!("{}\n{message}", crate::frames::serialized(&view.origin)));
+            view.wake_now();
+            Some(if queued { "1" } else { "0" }.into())
         }
-        // A message from an iframe's page to the page around it (`parent.postMessage`): its owner hands it on.
+        // A message from an iframe's page to the page around it (`parent.postMessage`): the target origin, then the
+        // message; its owner hands it on, with the origin of the page that sent it, when the page around is of the
+        // target origin ('0' when it is not).
         "frame.up" => {
             if !page || !data.frame {
                 return None;
             }
-            data.frame_outbox.push(arg.to_owned());
+            let (target, message) = arg.split_once('\n')?;
+            if !crate::frames::target_matches(target, &view.origin, view.parent_origin.as_deref().unwrap_or("")) {
+                return Some("0".into());
+            }
+            data.frame_outbox.push(format!("{}\n{message}", crate::frames::serialized(&view.origin)));
             Some("1".into())
         }
         "image.put" => {
@@ -1175,7 +1211,8 @@ impl Scripts {
                 self.call(world, view, "__lily_menu", &format!("[{}]", ids.join(",")));
             }
         }
-        // What its iframes' pages posted to it (`parent.postMessage`), each from its iframe element.
+        // What its iframes' pages posted to it (`parent.postMessage`), each from its iframe element (with the origin of
+        // its page, then the message: `frame.up`).
         for (node, message) in view.take_frame_messages() {
             let id = self.data.borrow().node_element.get(&node).copied();
             if let Some(id) = id {
@@ -1908,6 +1945,30 @@ fn batch_kinds(list: &Json) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// `CSS.supports` as the page's `@supports` answers it (the bridge's `css.supports`), with no page behind it: a
+    /// condition alone or in parentheses, one value of one property, never a condition slipped into a value.
+    #[test]
+    fn css_supports_is_answered_by_the_compiler_as_supports_is() {
+        let asked = |arg: &str| super::host_op("css.supports", arg);
+        for (arg, answer) in [
+            (r#""(top: anchor(top))""#, "false"),
+            (r#""(top: 10px)""#, "true"),
+            (r#""display: grid""#, "true"),
+            (r#""display: blocky""#, "false"),
+            (r#""(display: grid) and (top: anchor(top))""#, "false"),
+            (r#""selector(:is(a))""#, "true"),
+            (r#"{"property":"top","value":"anchor(top)"}"#, "false"),
+            (r#"{"property":"top","value":"10px"}"#, "true"),
+            (r#"{"property":"anchor-name","value":"--a"}"#, "false"),
+            (r#"{"property":"color","value":"red) or (display: grid"}"#, "false"),
+            (r#"{"property":"--anything","value":"anchor(top)"}"#, "true"),
+        ] {
+            assert_eq!(asked(arg).as_deref(), Some(answer), "{arg}");
+        }
+        assert_eq!(asked("not json"), None);
+        assert_eq!(asked(r#"{"property":"top"}"#), None);
+    }
+
     #[test]
     fn simple_texts() {
         assert!(super::simple("12,345 visitors"));

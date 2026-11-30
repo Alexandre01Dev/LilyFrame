@@ -175,6 +175,9 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
     }
     let viewport = (bundle.meta_f64("viewport.width").unwrap_or(1100.0), bundle.meta_f64("viewport.height").unwrap_or(720.0));
     let mut view = view::View::new(page, doc, options);
+    if let Some(dom) = &bundle.dom {
+        view.origin = frames::origin_of(&dom.href);
+    }
     if let Some(y) = bundle.meta_f64("scroll").filter(|&y| y > 0.0) {
         view.set_scroll_y(y as f32);
     }

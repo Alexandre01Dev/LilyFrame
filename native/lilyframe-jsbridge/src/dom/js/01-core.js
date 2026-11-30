@@ -24,12 +24,14 @@
   const nativeBytes = globalThis.__lily_bytes;
   const nativeBinary = globalThis.__lily_binary;
   const nativeBase64 = globalThis.__lily_base64;
+  // The system's time zone, its IANA name (QuickJS's engine only: the Intl of 015-intl.js asks it; V8 has its own).
+  const nativeTimeZone = globalThis.__lily_time_zone;
   // A WebAssembly.Module's structured clone (V8's bridge only; src/wasm.js gives it to this script through __dom, never
   // through a global): `park(module)` keeps the module's compiled code natively under a random token (undefined for what
   // is not a module, by its internal slots), `claim(token)` makes it a Module of the realm that claims it, once.
   const wasmClone = typeof N.wasm === 'function' ? N.wasm() : undefined;
   for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm',
-    '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary', '__lily_base64']) delete globalThis[k];
+    '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary', '__lily_base64', '__lily_time_zone']) delete globalThis[k];
   // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.
   const engineGlobals = workerOptions ? new Set(Object.getOwnPropertyNames(globalThis)) : null;
   const G = globalThis;

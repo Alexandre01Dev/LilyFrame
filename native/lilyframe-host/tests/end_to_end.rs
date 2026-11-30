@@ -856,7 +856,7 @@ fn frames_share_their_page_s_mathml_assembly_glyphs() {
     let mut taken = Vec::new();
     for _ in 0..3 {
         let key = budget.key();
-        let mut live = lilyframe_host::live::LiveSite::open_frame(&root, &root, Some(&srcdoc), None, false, 400.0, 300.0, Some((budget.clone(), key)))
+        let mut live = lilyframe_host::live::LiveSite::open_frame(&root, &root, Some(&srcdoc), None, "", false, 400.0, 300.0, Some((budget.clone(), key)))
             .expect("a frame")
             .expect("its page");
         live.compile().expect("compiled");

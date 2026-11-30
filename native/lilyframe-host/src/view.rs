@@ -424,10 +424,16 @@ pub struct View {
     /// within such a one. An opaque origin learns nothing of the page that embeds it.
     pub frame_withheld: bool,
     /// Messages for its iframes' pages (`contentWindow.postMessage`), by iframe node: given to each frame's world at its
-    /// next turn (`frames.rs`), kept until it has one.
+    /// next turn (`frames.rs`), kept until it has one. Each the origin of this page, a newline, the bridge's message.
     pub(crate) frame_posts: HashMap<usize, Vec<String>>,
     /// Messages its iframes' pages posted to it (`parent.postMessage`), with their iframe nodes: its scripts' next turn.
     pub(crate) frame_messages: Vec<(usize, String)>,
+    /// The origin of its page, serialized (`frames::origin_of`: "null" for a file's, as a browser's file: pages have;
+    /// "" for an opaque one, a sandbox's without allow-same-origin): what a message's target origin is checked against,
+    /// and the origin its messages come from. An iframe's page's is set as it starts (a srcdoc's is its page's).
+    pub(crate) origin: String,
+    /// An iframe's page's: the origin of the page around it (its `parent.postMessage`'s target is checked against it).
+    pub(crate) parent_origin: Option<String>,
     /// `bounds` on screen, where the draw list puts them as this frame starts (through the transformations around this
     /// view, not its elements' own): what its iframes' places are measured in.
     pub(crate) screen_bounds: Rect,
@@ -854,6 +860,8 @@ impl View {
             frame_withheld: false,
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),
+            origin: "null".to_owned(),
+            parent_origin: None,
             screen_bounds: Rect::default(),
             pixel_ratio: 1.0,
             frames: 0,
@@ -1985,6 +1993,10 @@ impl View {
     /// The system's theme changed (`site::platform_dark_now`): a page compiled in the process restyled for its
     /// `prefers-color-scheme` queries, as Edge restyles a page then.
     pub fn set_color_scheme(&mut self, dark: bool) {
+        // An app's window frame without a theme colour follows it too (`AppWindow::frame_rgba`).
+        if let Some(app) = self.app_window.as_mut() {
+            app.dark = dark;
+        }
         if self.page.is_live() {
             let changes = self.page.set_dark(dark);
             self.restyled(changes);
