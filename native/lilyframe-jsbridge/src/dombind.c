@@ -65,7 +65,12 @@ uint32_t lfdom_by_host_id(DomWorld *w, double host);
 void lfdom_set_recording(DomWorld *w, uint32_t on);
 const char *lfdom_take_records(DomWorld *w, size_t *length);
 double lfdom_version(DomWorld *w);
-void lfdom_hold(DomWorld *w, uint32_t id);
+uint32_t lfdom_hold(DomWorld *w, uint32_t id);
+void lfdom_unhold(DomWorld *w, uint32_t id);
+uint32_t lfdom_promote(DomWorld *w, uint32_t id);
+const uint32_t *lfdom_promoted(DomWorld *w, size_t *length);
+const uint32_t *lfdom_held(DomWorld *w, size_t *length);
+void lfdom_weak_wrappers(DomWorld *w, uint32_t on);
 void lfdom_keep(DomWorld *w, uint32_t id);
 const uint32_t *lfdom_reclaim(DomWorld *w, size_t *length);
 const uint32_t *lfdom_query(DomWorld *w, uint32_t root, const char *sel, size_t n, uint32_t all, uint32_t *error, size_t *length);
@@ -440,9 +445,24 @@ FN(take_records)
 
 FN(version) { (void)this_val; (void)argc; (void)argv; return JS_NewFloat64(ctx, lfdom_version(W)); }
 
-FN(hold) { (void)this_val; lfdom_hold(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+/* A wrapper was made for the node: the root of its WEAK subtree, or 0 (src/dom/mod.rs, Dom::hold). */
+FN(hold) { (void)this_val; return JS_NewUint32(ctx, lfdom_hold(W, u(ctx, argc, argv, 0))); }
+/* The node's wrapper was collected (Dom::unhold). */
+FN(unhold) { (void)this_val; lfdom_unhold(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+/* The node's WEAK subtree made strong again: its root, or 0 (Dom::promote). */
+FN(promote) { (void)this_val; return JS_NewUint32(ctx, lfdom_promote(W, u(ctx, argc, argv, 0))); }
+/* Wrappers of subtrees out of every document held weakly from now on (Dom::weak_wrappers). */
+FN(weak_wrappers) { (void)this_val; lfdom_weak_wrappers(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
 /* A node kept by raw id for now: the next reclaim keeps its subtree, that time only. */
 FN(keep) { (void)this_val; lfdom_keep(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+
+static JSValue id_array(JSContext *ctx, const uint32_t *ids, size_t n)
+{
+    JSValue array = JS_NewArray(ctx);
+    for (size_t i = 0; i < n; i++)
+        JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, ids[i]));
+    return array;
+}
 
 /* The nodes nothing reaches any more, freed: their ids (src/dom/mod.rs, Dom::reclaim). */
 FN(reclaim)
@@ -452,10 +472,29 @@ FN(reclaim)
     (void)argv;
     size_t n = 0;
     const uint32_t *ids = lfdom_reclaim(W, &n);
-    JSValue array = JS_NewArray(ctx);
-    for (size_t i = 0; i < n; i++)
-        JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, ids[i]));
-    return array;
+    return id_array(ctx, ids, n);
+}
+
+/* What the last reclaim found of the subtrees kept by their held nodes: [root, how, count, ids...]* (Dom::held_report). */
+FN(held)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const uint32_t *ids = lfdom_held(W, &n);
+    return id_array(ctx, ids, n);
+}
+
+/* The roots of the WEAK subtrees made strong again since the last call (Dom::take_promoted). */
+FN(promoted)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const uint32_t *ids = lfdom_promoted(W, &n);
+    return id_array(ctx, ids, n);
 }
 
 FN(elements)
@@ -826,6 +865,11 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("byHostId", 1, js_by_host_id),
     JS_CFUNC_DEF("setRecording", 1, js_set_recording),
     JS_CFUNC_DEF("hold", 1, js_hold),
+    JS_CFUNC_DEF("unhold", 1, js_unhold),
+    JS_CFUNC_DEF("promote", 1, js_promote),
+    JS_CFUNC_DEF("promoted", 0, js_promoted),
+    JS_CFUNC_DEF("held", 0, js_held),
+    JS_CFUNC_DEF("weakWrappers", 1, js_weak_wrappers),
     JS_CFUNC_DEF("keep", 1, js_keep),
     JS_CFUNC_DEF("reclaim", 0, js_reclaim),
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),

@@ -2001,9 +2001,41 @@ fn version(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v
     rv.set_double(unsafe { dom::lfdom_version(dom_of(scope)) });
 }
 
-fn hold(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+fn hold(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let id = u(scope, &args, 0);
-    unsafe { dom::lfdom_hold(dom_of(scope), id) };
+    rv.set_uint32(unsafe { dom::lfdom_hold(dom_of(scope), id) });
+}
+
+/// The node's wrapper was collected (src/dom/mod.rs, Dom::unhold).
+fn unhold(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    unsafe { dom::lfdom_unhold(dom_of(scope), id) };
+}
+
+/// The node's WEAK subtree made strong again: its root, or 0 (Dom::promote).
+fn promote(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    rv.set_uint32(unsafe { dom::lfdom_promote(dom_of(scope), id) });
+}
+
+/// The roots of the WEAK subtrees made strong again since the last call (Dom::take_promoted).
+fn promoted(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let ids = unsafe { dom::lfdom_promoted(dom_of(scope), &mut n) };
+    rv.set(array_of(scope, ids, n).into());
+}
+
+/// What the last reclaim found of the subtrees kept by their held nodes (Dom::held_report).
+fn held(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let ids = unsafe { dom::lfdom_held(dom_of(scope), &mut n) };
+    rv.set(array_of(scope, ids, n).into());
+}
+
+/// Wrappers of subtrees out of every document held weakly from now on (Dom::weak_wrappers).
+fn weak_wrappers(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let on = u(scope, &args, 0);
+    unsafe { dom::lfdom_weak_wrappers(dom_of(scope), on) };
 }
 
 /// A node kept by raw id for now: the next reclaim keeps its subtree, that time only.
@@ -2221,7 +2253,8 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "hold" => hold, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
+        "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
+        "weakWrappers" => weak_wrappers, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());

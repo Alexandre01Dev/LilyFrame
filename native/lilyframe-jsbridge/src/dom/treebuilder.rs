@@ -2127,6 +2127,7 @@ impl Builder<'_> {
         let owner = self.dom.node(host).owner;
         let root = self.dom.create_fragment(owner);
         self.dom.shadows.insert(host, root);
+        self.dom.outer.insert(root, host);
         self.dom.templates.insert(template, root);
         self.open.push(template);
         if let Some(s) = self.stream.as_mut() {
