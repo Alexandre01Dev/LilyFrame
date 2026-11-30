@@ -134,6 +134,11 @@ const KINDS: std::ops::RangeInclusive<u8> = 0..=(length::WIDTH + length::COUNT a
 /// transition moves as Blink's `CSSVisibilityInterpolationType` does (`visibility_at`): not a field of its style (the
 /// compiler folds it into its colours), drawn by its page's compilation (`Transitions::visibility_wanted`).
 const VISIBILITY: u8 = 254;
+/// A box's box-shadow (its node's `shadows`, which the host paints), which a transition moves as Blink's
+/// `ShadowListInterpolationType` does (`lilyframe_compiler::motion::mix_shadows`): its lists on its `Running::shadows`.
+const SHADOW: u8 = 253;
+
+type Shadows = Vec<lilyframe_compiler::node::Shadow>;
 
 /// A visibility between `from` and `to` at an eased progress, as Blink's `CSSVisibilityNonInterpolableValue::Visibility`
 /// gives it: its start at 0 and before, its end at 1 and after, visible between (one of them is: no other pair is
@@ -299,6 +304,9 @@ fn properties_of(kind: u8, property: &str) -> Vec<String> {
     if kind == VISIBILITY {
         return vec!["visibility".into()];
     }
+    if kind == SHADOW {
+        return vec!["box-shadow".into()];
+    }
     if is_length(kind) {
         return vec![length_property(kind).to_string()];
     }
@@ -383,6 +391,8 @@ struct Running {
     // A transformation's functions at its ends, interpolated as Blink does (`TransformSource::blend`); None where one
     // is not known (its matrices are then blended).
     sources: Option<Box<(TransformSource, TransformSource)>>,
+    // A box-shadow's lists: from, to, and where it started from (§3.1, as `reversing_start`).
+    shadows: Option<Box<[Shadows; 3]>>,
 }
 
 impl Running {
@@ -401,6 +411,17 @@ impl Running {
             Some(s) => Value { transform: canonical(raw(&s.0.interpolate(&s.1, p).map(|m| m.to_ui()).unwrap_or_default())), ..NONE },
             None => interpolate(self.kind, self.from, self.to, p),
         }
+    }
+
+    /// Its box-shadow now (at its end once over; its start while delayed: transitions fill backwards).
+    fn shadows_at(&self, now: f64) -> Option<Shadows> {
+        let lists = self.shadows.as_deref()?;
+        let progress = self.progress(now);
+        if progress >= 1.0 {
+            return Some(lists[1].clone());
+        }
+        let p = self.easing.at(progress);
+        Some(lilyframe_compiler::motion::mix_shadows(&lists[0], &lists[1], p).unwrap_or_else(|| lists[(p >= 0.5) as usize].clone()))
     }
 
     /// Its transformation's functions now (what a transition replacing it starts from), when it has them.
@@ -550,7 +571,7 @@ impl Transitions {
     ) -> Values {
         let mut shown = *target;
         let Some(specs) = specs.filter(|s| !s.is_empty()) else {
-            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds && r.kind != VISIBILITY);
+            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds && !matches!(r.kind, VISIBILITY | SHADOW));
             return shown;
         };
         for kind in KINDS {
@@ -665,6 +686,7 @@ impl Transitions {
             properties: properties_of(kind, &spec.property),
             started: false,
             sources: None,
+            shadows: None,
         };
         Self::emit(&mut self.events, &started, "transitionrun", now);
         self.running.push(started);
@@ -705,6 +727,48 @@ impl Transitions {
             // (None runs: drawn as it computes.)
             _ => self.visibility_wanted.push((node, None)),
         }
+    }
+
+    /// A box's box-shadow changed from `before` (as drawn) to `after` (CSS Transitions 1 §3): the shadows to draw it with
+    /// now when a transition of it runs, where its element's transitions name `box-shadow` (or all) for longer than 0
+    /// with their delay and the lists interpolate (`mix_shadows`: a pair of shadows one inset and one not do not, and the
+    /// value changes at once, as in Blink); None to draw `after`. One running to `after` already goes on; one going
+    /// back to where it started is shortened (§3.1).
+    pub fn intercept_shadows(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, before: &[lilyframe_compiler::node::Shadow], after: &[lilyframe_compiler::node::Shadow]) -> Option<Shadows> {
+        let old = self.find(node, SHADOW);
+        if let Some(i) = old
+            && self.running[i].shadows.as_ref().is_some_and(|l| l[1] == after)
+        {
+            return self.running[i].shadows_at(now);
+        }
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| s.covers("box-shadow"));
+        let interpolable = before != after && lilyframe_compiler::motion::mix_shadows(before, after, 0.5).is_some();
+        let (Some(spec), true) = (spec, interpolable) else {
+            self.remove(now, node, SHADOW);
+            return None;
+        };
+        // Going back to where the running one started: shortened by how far that one got (§3.1).
+        let (mut duration, mut delay, mut shortening, mut reversing_start) = (spec.duration, spec.delay, 1.0, before.to_vec());
+        if let Some(r) = old.map(|i| &self.running[i])
+            && let Some(lists) = r.shadows.as_deref()
+            && lists[2] == after
+        {
+            let output = r.easing.at(r.progress(now));
+            shortening = (output * r.shortening + (1.0 - r.shortening)).abs().clamp(0.0, 1.0);
+            duration *= shortening;
+            if delay < 0.0 {
+                delay *= shortening;
+            }
+            reversing_start = lists[1].clone();
+        }
+        self.remove(now, node, SHADOW);
+        if duration + delay <= 0.0 {
+            return None;
+        }
+        self.begin(now, node, SHADOW, NONE, NONE, (duration, delay, shortening, NONE), spec, node);
+        let r = self.running.last_mut()?;
+        r.shadows = Some(Box::new([before.to_vec(), after.to_vec(), reversing_start]));
+        r.shadows_at(now)
     }
 
     /// A box's group opacity going from `current` to `target` (None: none, 1): the opacity to give it now, where its
@@ -752,7 +816,12 @@ impl Transitions {
             let value = if progress >= 1.0 { r.to } else { r.at(now) };
             let (node, kind) = (r.node, r.kind);
             if node < page.nodes.len() {
-                if kind == VISIBILITY {
+                if kind == SHADOW {
+                    // Its box-shadow of this moment, which the host paints (nothing for the core).
+                    if let Some(list) = r.shadows_at(now) {
+                        page.nodes[node].shadows = (!list.is_empty()).then(|| Box::new(list));
+                    }
+                } else if kind == VISIBILITY {
                     // Its visibility of this moment, or the one it computes once over: drawn by its page's compilation
                     // when it is not drawn so (`visibility_wanted`).
                     let [drawn, computed] = page.nodes[node].visibility;
@@ -1458,6 +1527,42 @@ mod tests {
         t.intercept(0.0, 0, specs, &at_rest, &turned_once, (Some(&still), Some(&round)));
         t.advance(100.0, &mut page);
         assert!(close(drawn(&page), matrix(&source("rotate(90deg)"))), "{:?}", drawn(&page));
+    }
+
+    #[test]
+    fn a_box_shadow_transitions_as_blink_draws_it() {
+        use lilyframe_compiler::node::Shadow;
+        let shadow = |y: f64, blur: f64, rgba: u32, inset: bool| Shadow { x: 0.0, y, blur, spread: 0.0, rgba: Some(rgba), inset };
+        let spec = TransitionSpec { property: "box-shadow".into(), duration: 1000.0, delay: 0.0, easing: Easing::linear() };
+        let mut page = page(None);
+        let lifted = vec![shadow(8.0, 16.0, 0x0000_00FF, false)];
+        let mut t = Transitions::default();
+        // From none: drawn from none at its start, half way at its middle (the colour fading in), as it is at its end.
+        let shown = t.intercept_shadows(0.0, 0, Some(std::slice::from_ref(&spec)), &[], &lifted);
+        assert_eq!(shown, Some(vec![shadow(0.0, 0.0, 0, false)]));
+        page.nodes[0].shadows = shown.map(Box::new);
+        t.advance(500.0, &mut page);
+        assert_eq!(page.nodes[0].shadows.as_deref(), Some(&vec![shadow(4.0, 8.0, 0x0000_0080, false)]));
+        let mut events = Vec::new();
+        t.advance(1000.0, &mut page);
+        events.extend(t.events.take().into_iter().map(|e| (e.kind, e.name)));
+        assert_eq!(page.nodes[0].shadows.as_deref(), Some(&lifted));
+        assert!(!t.active());
+        assert!(events.contains(&("transitionend", "box-shadow".to_string())));
+        // Back to none half way through: shortened to the time it ran (§3.1), padded to the largest list.
+        t.intercept_shadows(2000.0, 0, Some(std::slice::from_ref(&spec)), &[], &lifted);
+        t.advance(2250.0, &mut page);
+        let drawn = page.nodes[0].shadows.as_deref().cloned().unwrap_or_default();
+        t.intercept_shadows(2250.0, 0, Some(std::slice::from_ref(&spec)), &drawn, &[]);
+        t.advance(2500.0, &mut page);
+        assert_eq!(page.nodes[0].shadows, None, "back where it started after 250 ms, not 1 s");
+        // One inset and one not: not interpolable, the value at once.
+        let inset = vec![shadow(8.0, 16.0, 0x0000_00FF, true)];
+        assert_eq!(t.intercept_shadows(3000.0, 0, Some(std::slice::from_ref(&spec)), &lifted, &inset), None);
+        // Not named by the transitions: at once.
+        let opacity = TransitionSpec { property: "opacity".into(), ..spec.clone() };
+        assert_eq!(t.intercept_shadows(3000.0, 0, Some(std::slice::from_ref(&opacity)), &[], &lifted), None);
+        assert!(!t.active());
     }
 
     #[test]

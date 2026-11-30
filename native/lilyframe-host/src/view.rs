@@ -743,6 +743,20 @@ impl View {
         }
     }
 
+    // A box's box-shadow after a change (`before`: as it was drawn), over its transition (`Transitions::intercept_shadows`):
+    // the shadows of this moment drawn while one runs.
+    fn intercept_shadows(&mut self, now: f64, n: usize, before: Option<&[lilyframe_compiler::node::Shadow]>) {
+        let node = &self.page.nodes[n];
+        if node.text.is_some() {
+            return;
+        }
+        let after = node.shadows.as_deref().cloned().unwrap_or_default();
+        let specs = node.motion.as_ref().and_then(|m| m.transitions.clone());
+        if let Some(list) = self.transitions.intercept_shadows(now, n, specs.as_deref(), before.unwrap_or(&[]), &after) {
+            self.page.nodes[n].shadows = (!list.is_empty()).then(|| Box::new(list));
+        }
+    }
+
     // An element's group opacity going from `current` to what it has now, over its opacity transition; the paint order
     // planned again when it gains or loses one.
     fn intercept_opacity(&mut self, now: f64, n: usize, current: Option<f64>) {
@@ -1058,6 +1072,7 @@ impl View {
             let n = c.node;
             let mut before = c.before;
             self.intercept_visibility(now, n, &mut before, c.before_visibility);
+            self.intercept_shadows(now, n, c.before_shadows.as_deref().map(Vec::as_slice));
             let c = &crate::page::Changed { before, ..c.clone() };
             // Its group opacity (a state fading it) over its opacity transition.
             if let Some(was) = c.opacity {

@@ -1418,6 +1418,8 @@ pub struct Changed {
     pub before_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
     /// Its visibility before the change, as drawn and as computed (`Node::visibility`).
     pub before_visibility: [u8; 2],
+    /// Its box-shadow before the change (as drawn: a transition's of that moment): what a transition of it starts from.
+    pub before_shadows: Option<Box<Vec<lilyframe_compiler::node::Shadow>>>,
     /// Its animations changed (a state gave it some, took them away or changed them): started or stopped.
     pub animations: bool,
     /// Its group opacity changed (a state fading it): what it was (None: none).
@@ -1865,6 +1867,7 @@ impl Page {
             before.font = crate::motion::font_of(&current.text_style);
             let before_source = current.transform_source.clone();
             let before_visibility = current.visibility;
+            let before_shadows = current.shadows.clone();
             let animations = !lilyframe_compiler::motion::same_animations(
                 current.motion.as_ref().and_then(|m| m.animations.as_deref()),
                 value.motion.as_ref().and_then(|m| m.animations.as_deref()),
@@ -1928,6 +1931,7 @@ impl Page {
                 before,
                 before_source,
                 before_visibility,
+                before_shadows,
                 animations,
                 opacity,
                 filter_layer,

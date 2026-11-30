@@ -693,6 +693,36 @@ pub fn mix_visibility(from: u8, to: u8, p: f64) -> u8 {
     }
 }
 
+/// Two box-shadow lists at an eased progress, as Blink's `ShadowListInterpolationType` interpolates them
+/// (core/animation/css_shadow_list_interpolation_type.cc, with `ListInterpolationFunctions::kPadToLargest` and
+/// core/animation/shadow_interpolation_functions.cc): the shorter list padded with neutral shadows (no offset, blur or
+/// spread, transparent, inset as the other's), each pair's offsets, blur (not below 0) and spread by number and colours
+/// as colours (premultiplied, `mix`). None where a pair's inset differs (`ShadowInterpolationFunctions::
+/// ShadowsAreCompatible`): not interpolable, so not transitioned (CSS Transitions 1 §3) and discrete in an animation.
+pub fn mix_shadows(from: &[crate::node::Shadow], to: &[crate::node::Shadow], p: f64) -> Option<Vec<crate::node::Shadow>> {
+    use crate::node::Shadow;
+    let neutral = |inset: bool| Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, rgba: Some(0), inset };
+    let lerp = |a: f64, b: f64| a + (b - a) * p;
+    (0..from.len().max(to.len()))
+        .map(|i| {
+            let (a, b) = match (from.get(i), to.get(i)) {
+                (Some(a), Some(b)) => (a.clone(), b.clone()),
+                (Some(a), None) => (a.clone(), neutral(a.inset)),
+                (None, Some(b)) => (neutral(b.inset), b.clone()),
+                (None, None) => unreachable!(),
+            };
+            (a.inset == b.inset).then(|| Shadow {
+                x: lerp(a.x, b.x),
+                y: lerp(a.y, b.y),
+                blur: lerp(a.blur, b.blur).max(0.0),
+                spread: lerp(a.spread, b.spread),
+                rgba: Some(mix(a.rgba.unwrap_or(0), b.rgba.unwrap_or(0), p)),
+                inset: a.inset,
+            })
+        })
+        .collect()
+}
+
 /// One animation of an element: its keyframes as the element's values, its timing, the fields its keyframes name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Animation {
