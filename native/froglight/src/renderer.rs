@@ -115,14 +115,44 @@ struct LayerTarget {
 /// own (VsCompiled's workbench: ten of 1888 x 1506 a frame, 114 MB of GPU memory, where three are ever in use at once).
 type Span = (usize, usize);
 
+/// A target a planned layer wants (`Renderer::take_targets`): for which layer and which of its targets, its size, and
+/// the items it is in use for.
+struct Want {
+    layer: usize,
+    slot: Slot,
+    w: i32,
+    h: i32,
+    span: Span,
+}
+
+impl Want {
+    /// In the order they are taken: the largest first (the order of equal ones kept).
+    fn largest_first(wants: &mut [Want]) {
+        wants.sort_by_key(|w| std::cmp::Reverse(w.w as i64 * w.h as i64));
+    }
+}
+
+/// Which of a layer's targets: its picture's, a blur's second and third (its steps), a blend's (its picture and what
+/// is under it side by side).
+#[derive(Clone, Copy)]
+enum Slot {
+    First,
+    Second,
+    Third,
+    Side,
+}
+
 impl LayerTarget {
     /// Whether it can be taken for `span` in `frame`: not used in that frame yet, or only for spans that do not meet it.
     fn free_for(&self, frame: u64, span: Span) -> bool {
         self.frame != frame || self.busy.iter().all(|&(begin, end)| end < span.0 || span.1 < begin)
     }
 
-    /// The smallest of `targets` that fits `tw` x `th` (and is not more than four times as large: clearing it costs its
-    /// whole area) and is free for `span` in `frame`.
+    /// Of `targets` that fit `tw` x `th` (and are not more than four times as large: clearing one costs its whole area)
+    /// and are free for `span` in `frame`: one `frame` took already if any, else the smallest. One taken already is shared
+    /// rather than another kept busy: a target no frame takes is let go (`release_unused_targets`, `evict_stale_targets`),
+    /// while the smallest that fits kept every size a frame ever asked for (VS Code's editor: three pairs of layers of
+    /// nearly its size, 2112, 2240 and 2240 x 1664 pixels, held six targets, 77 MB, where two would do).
     fn pick(targets: &[LayerTarget], frame: u64, tw: i32, th: i32, span: Span) -> Option<usize> {
         let max_area = ((tw as i64 * th as i64) * 4).max(256 * 256);
         (0..targets.len())
@@ -130,7 +160,19 @@ impl LayerTarget {
                 let t = &targets[k];
                 t.free_for(frame, span) && t.w >= tw && t.h >= th && (t.w as i64 * t.h as i64) <= max_area
             })
-            .min_by_key(|&k| targets[k].w as i64 * targets[k].h as i64)
+            .min_by_key(|&k| (targets[k].frame != frame, targets[k].w as i64 * targets[k].h as i64))
+    }
+
+    /// Its GPU memory: four bytes a pixel.
+    fn bytes(&self) -> usize {
+        self.w.max(0) as usize * self.h.max(0) as usize * 4
+    }
+
+    /// Takes out of `targets` those `frame` did not use, and gives them.
+    fn unused_in(targets: &mut Vec<LayerTarget>, frame: u64) -> Vec<LayerTarget> {
+        let (kept, unused) = std::mem::take(targets).into_iter().partition(|t| t.frame == frame);
+        *targets = kept;
+        unused
     }
 
     /// Marks it in use for `span` in `frame`.
@@ -327,6 +369,22 @@ impl Renderer {
         }
     }
 
+    /// Lets go of the layer targets the last frame drawn did not use, once frames are rare (main.rs: SlowPresents). The
+    /// stale ones go only 120 frames after their last use, and the whole pool only after two seconds without a frame,
+    /// which VS Code's caret, blinking twice a second, never leaves: a menu, a hover or a dialog closed long ago kept
+    /// its targets of up to the window's size. Those the last frame used stay: the next blink draws the same layers.
+    /// Gives how many went and their bytes, then how many stay and theirs.
+    pub fn release_unused_targets(&mut self, e: &Engine) -> ((usize, usize), (usize, usize)) {
+        let unused = LayerTarget::unused_in(&mut self.targets, self.frame);
+        let gone = (unused.len(), unused.iter().map(LayerTarget::bytes).sum());
+        if let Some(destroy) = e.optional.engine_destroy_render_target_ex {
+            for t in unused {
+                unsafe { destroy(t.fbo, t.color, t.depth) };
+            }
+        }
+        (gone, (self.targets.len(), self.targets.iter().map(LayerTarget::bytes).sum()))
+    }
+
     /// The layers of the list: paired, bounded on the surface, each given how it is drawn; and each item's layer (at a
     /// mark: its index, -1 for an unpaired one).
     fn plan_layers(&mut self, e: &Engine, list: &DrawList, count: usize, scale: f32, fb_w: i32, fb_h: i32) -> (Vec<Layer>, Vec<i32>, Option<usize>) {
@@ -403,6 +461,8 @@ impl Renderer {
                 _ => bounds[i] = on_surface(list, item, scale),
             }
         }
+        // The targets the layers drawn into one want, taken once all are planned (`take_targets`).
+        let mut wants: Vec<Want> = Vec::new();
         // Inner layers first (a layer's own mode is decided once those inside it are).
         for l in (0..layers.len()).rev() {
             if layers[l].is_backdrop {
@@ -415,7 +475,17 @@ impl Renderer {
             }
             let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
             let (mut nested, mut drawn, mut textured) = (false, 0usize, false);
-            for i in layers[l].begin + 1..end {
+            let mut next = layers[l].begin + 1;
+            while next < end {
+                let i = next;
+                next += 1;
+                // A layer inside that draws nothing (planned already: inner layers first): nothing it holds counts. Its
+                // items made the layer around it draw something: VS Code's editor, at rest, opened a clip-path's layer the
+                // size of the editor for a glyph inside a layer of alpha 0.
+                if let Some(end) = skipped_layer_end(items, &layers, &layer_at, i) {
+                    next = end + 1;
+                    continue;
+                }
                 // An image's pixels cannot take a colour matrix through their tint.
                 if items[i].kind == ItemKind::Image {
                     textured = true;
@@ -451,24 +521,33 @@ impl Renderer {
                 }
             }
             // An isolated layer in a mask layer's masked part (a clip-path's content): its picture is multiplied into the
-            // mask, and must clear it wherever the content shows nothing, so it covers the mask's own items as well. Its
-            // items' bounds alone left the rest of the shape showing the mask (white): a box drawing only some of its
-            // borders (VsCompiled's connected editor tab, its right border only: a picture 5 px wide on a tab's mask).
+            // mask, and must clear it wherever the content shows nothing, so it covers all of the mask layer's picture
+            // (`masked_box`: where the mask and what it shows meet). Its items' bounds alone left the rest of the shape
+            // showing the mask (white): a box drawing only some of its borders (VsCompiled's connected editor tab, its
+            // right border only: a picture 5 px wide on a tab's mask). When the layer is all the masked part shows, as
+            // a clip-path's and a rounded clip's are, that box lies within its own.
             if layers[l].isolated && drawn > 0 {
                 let begin = layers[l].begin;
                 let owner = (0..layers.len())
                     .filter(|&k| k != l && layers[k].begin < begin && layers[k].end.is_some_and(|end| end > begin))
                     .filter(|&k| layers[k].mask_at.is_some_and(|at| at < begin))
                     .max_by_key(|&k| layers[k].begin);
-                if let Some(owner) = owner {
-                    let (from, to) = (layers[owner].begin + 1, layers[owner].mask_at.unwrap_or(0));
-                    for i in from..to {
-                        let r = bounds[i];
-                        if !items[i].kind.is_layer_mark() && r.w > 0.0 && r.h > 0.0 {
-                            (x0, y0, x1, y1) = (x0.min(r.x), y0.min(r.y), x1.max(r.right()), y1.max(r.bottom()));
-                        }
-                    }
+                if let Some(owner) = owner
+                    && let (Some(at), Some(owner_end)) = (layers[owner].mask_at, layers[owner].end)
+                    && let Some(r) = masked_box(items, &bounds, &layers, &layer_at, (layers[owner].begin, at, owner_end))
+                {
+                    (x0, y0, x1, y1) = (x0.min(r.x), y0.min(r.y), x1.max(r.right()), y1.max(r.bottom()));
                 }
+            }
+            // A mask layer's picture is its mask times what follows it: only where the two meet, not all of its mask.
+            // The rounded clip of VS Code's editor opened its mask, the editor's size, for the minimap and an image of 197
+            // x 68 at its corners: two targets of 2176 x 1600, 27 MB of GPU memory, held at rest, and cleared each frame.
+            if let Some(at) = layers[l].mask_at {
+                let Some(r) = masked_box(items, &bounds, &layers, &layer_at, (layers[l].begin, at, end)) else {
+                    layers[l].mode = LayerMode::Skip;
+                    continue;
+                };
+                (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
             }
             // A mask layer whose masked part draws nothing (what it holds skipped or out of the surface): nothing at all, its
             // mask included. Its mask's coverage, never multiplied, would be drawn as white over what lies under it (a
@@ -491,19 +570,17 @@ impl Renderer {
                 let ew = (x1 + reach).min(fb_w as f32 + reach).ceil() as i32 - ex;
                 let eh = (y1 + reach).min(fb_h as f32 + reach).ceil() as i32 - ey;
                 let span = (layers[l].begin, end);
-                let first = if ew > 0 && eh > 0 { self.acquire_target(e, ew, eh, span) } else { None };
-                let second = first.and_then(|_| self.acquire_target(e, ew, eh, span));
-                let third = second.and_then(|_| self.acquire_target(e, ew, eh, span));
-                let (Some(first), Some(second), Some(third)) = (first, second, third) else {
+                if ew <= 0 || eh <= 0 || !self.may_take_targets(e) {
                     // No room (or no targets): its colours only, folded.
                     let layer = &mut layers[l];
                     (layer.effects, layer.mode, layer.filter) = (None, LayerMode::Fold, list.filters[index].color_matrix());
                     continue;
-                };
+                }
                 let layer = &mut layers[l];
                 (layer.mode, layer.x, layer.y, layer.w, layer.h) = (LayerMode::Target, ex, ey, ew, eh);
-                (layer.fbo, layer.color, layer.target_w, layer.target_h) = first;
-                (layer.second, layer.third) = (second, third);
+                for slot in [Slot::First, Slot::Second, Slot::Third] {
+                    wants.push(Want { layer: l, slot, w: ew, h: eh, span });
+                }
                 continue;
             }
             // A filtered layer holding images or an inner layer drawn into a target: a target of its own, composed through
@@ -556,21 +633,19 @@ impl Renderer {
                 continue;
             }
             let span = (layers[l].begin, end);
-            let Some((fbo, color, tw, th)) = self.acquire_target(e, bw, bh, span) else {
+            if !self.may_take_targets(e) {
                 layers[l].mode = LayerMode::Fold;
                 continue;
-            };
+            }
             let layer = &mut layers[l];
             (layer.mode, layer.x, layer.y, layer.w, layer.h) = (LayerMode::Target, bx, by, bw, bh);
-            (layer.target_w, layer.target_h, layer.fbo, layer.color) = (tw, th, fbo, color);
+            wants.push(Want { layer: l, slot: Slot::First, w: bw, h: bh, span });
             // A blend mode: room for its picture and what is under it side by side (else laid over as usual).
             if layers[l].blend != 0 {
-                match self.acquire_target(e, 2 * bw, bh, span) {
-                    Some(side) => layers[l].second = side,
-                    None => layers[l].blend = 0,
-                }
+                wants.push(Want { layer: l, slot: Slot::Side, w: 2 * bw, h: bh, span });
             }
         }
+        self.take_targets(e, list, &mut layers, wants);
         // Backdrops and blends read what was drawn under them: the page goes into a target of the whole surface, laid down
         // at the end (without one, the backdrops are not drawn and the blends lay over as usual).
         let mut root = None;
@@ -720,6 +795,37 @@ impl Renderer {
 
     /// A target of at least this size not in use for `span`'s items this frame (sizes rounded up to 64 pixels, a few
     /// kept); None without render targets (the layer's alpha is folded instead).
+    /// Whether a layer can be given a target: the engine makes them, and has not failed to.
+    fn may_take_targets(&self, e: &Engine) -> bool {
+        !self.without_targets && e.optional.engine_create_render_target_ex.is_some()
+    }
+
+    /// The targets the planned layers want, taken largest first: a smaller layer then shares a target a larger one took
+    /// (`LayerTarget::pick`, within four times its area) instead of the larger finding none its size and taking one more.
+    /// Planned innermost first, the layers asked for theirs smallest first: VS Code's editor took a target for each of
+    /// its three sizes of layer, and kept all three. A layer whose target is not had (the engine could make none): folded,
+    /// a blur's colours only, a blend laid over as usual.
+    fn take_targets(&mut self, e: &Engine, list: &DrawList, layers: &mut [Layer], mut wants: Vec<Want>) {
+        Want::largest_first(&mut wants);
+        for want in wants {
+            if layers[want.layer].mode != LayerMode::Target {
+                continue; // folded already: another of its targets was not had
+            }
+            let target = self.acquire_target(e, want.w, want.h, want.span);
+            let layer = &mut layers[want.layer];
+            match (target, want.slot) {
+                (Some(t), Slot::First) => (layer.fbo, layer.color, layer.target_w, layer.target_h) = t,
+                (Some(t), Slot::Second | Slot::Side) => layer.second = t,
+                (Some(t), Slot::Third) => layer.third = t,
+                (None, Slot::Side) => layer.blend = 0,
+                (None, _) => match layer.effects {
+                    Some(index) => (layer.effects, layer.mode, layer.filter) = (None, LayerMode::Fold, list.filters[index].color_matrix()),
+                    None => layer.mode = LayerMode::Fold,
+                },
+            }
+        }
+    }
+
     fn acquire_target(&mut self, e: &Engine, w: i32, h: i32, span: Span) -> Option<(u32, u32, i32, i32)> {
         if self.without_targets {
             return None;
@@ -1164,9 +1270,10 @@ impl Renderer {
                         // A run drawn through a matrix (DrawList::push_matrix): the shader places its corners through the
                         // projection, so the projection carries the matrix (in physical pixels, scale⁻¹ · m · scale), and
                         // the quads keep their own space (their shape, texture and antialiasing turn with them).
-                        // The rounded corners of its clip, cut by the shader (DrawList::clip_rounds): on screen, so not for a
-                        // run a matrix places (the list masks those).
-                        let round = if matrix == 0 && clip >= 0 { list.clip_rounds.get(clip as usize).copied().filter(ClipRound::is_round) } else { None };
+                        // The rounded corners of its clip, cut by the shader (DrawList::clip_rounds): on screen, in the
+                        // space the quads are written in, so taken back by the translation of a matrix that only moves its
+                        // run (`run_round`); the list masks a run a matrix turns.
+                        let round = run_round(list, clip, matrix);
                         if matrix != active_matrix || round != active_round {
                             (active_matrix, active_round) = (matrix, round);
                             let mut frame = frame_block(&surface);
@@ -1264,6 +1371,19 @@ fn frame_block(s: &Surface) -> [f32; 40] {
 
 /// A Frame block's rounded clip: `round`'s rectangle as its centre and half size, then its radii, in the physical pixels
 /// a quad's coordinates are written in (the page's: the projection takes the surface's origin off). Radii of zero: none.
+/// The rounded clip the shader cuts off a run drawn through `clip` and `matrix` (0 none, else its index + 1), in the space
+/// the run's quads are written in: the clip's corners (on screen), moved back by the matrix's translation when it only
+/// moves the run (DrawList::round_clips); none for a run a matrix turns, scales or flips (the list masks it), nor for a
+/// clip without corners.
+fn run_round(list: &DrawList, clip: i32, matrix: u32) -> Option<ClipRound> {
+    let mut round = list.clip_rounds.get(usize::try_from(clip).ok()?).copied().filter(ClipRound::is_round)?;
+    if matrix > 0 {
+        let (tx, ty) = lilyframe_host::draw::translation_of(list.matrices.get(matrix as usize - 1)?)?;
+        (round.rect.x, round.rect.y) = (round.rect.x - tx, round.rect.y - ty);
+    }
+    Some(round)
+}
+
 fn cut(block: &mut [f32; 40], round: &ClipRound, scale: f32) {
     if !round.is_round() {
         return;
@@ -1363,6 +1483,51 @@ fn masked_part_draws(items: &[Item], bounds: &[Rect], layers: &[Layer], layer_at
         i += 1;
     }
     false
+}
+
+/// The last item of the layer `i` opens when it is one that draws nothing (planned already as skipped): what it holds
+/// is no part of the layers around it.
+fn skipped_layer_end(items: &[Item], layers: &[Layer], layer_at: &[i32], i: usize) -> Option<usize> {
+    if items[i].kind != ItemKind::LayerBegin {
+        return None;
+    }
+    let layer = usize::try_from(layer_at[i]).ok().and_then(|l| layers.get(l))?;
+    (layer.mode == LayerMode::Skip && !layer.is_backdrop).then_some(layer.end?)
+}
+
+/// The box on the surface of what items `from..to` draw: their bounds, a filtered layer's picture inside (it reaches
+/// past its items), none of a layer inside that draws nothing. None when they draw nothing.
+fn drawn_box(items: &[Item], bounds: &[Rect], layers: &[Layer], layer_at: &[i32], from: usize, to: usize) -> Option<Rect> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut next = from;
+    while next < to {
+        let i = next;
+        next += 1;
+        if let Some(end) = skipped_layer_end(items, layers, layer_at, i) {
+            next = end + 1;
+            continue;
+        }
+        let r = match items[i].kind {
+            ItemKind::LayerBegin => match usize::try_from(layer_at[i]).ok().and_then(|l| layers.get(l)) {
+                Some(n) if n.mode == LayerMode::Target && n.effects.is_some() => Rect::new(n.x as f32, n.y as f32, n.w as f32, n.h as f32),
+                _ => continue,
+            },
+            ItemKind::LayerEnd | ItemKind::LayerMask => continue,
+            _ => bounds[i],
+        };
+        if r.w > 0.0 && r.h > 0.0 {
+            (x0, y0, x1, y1) = (x0.min(r.x), y0.min(r.y), x1.max(r.right()), y1.max(r.bottom()));
+        }
+    }
+    (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
+/// A mask layer's picture on the surface (`begin`, `mask_at`, `end`: its items): what its masked part draws where its
+/// mask covers, the one being multiplied by the other. None when they do not meet: it shows nothing.
+fn masked_box(items: &[Item], bounds: &[Rect], layers: &[Layer], layer_at: &[i32], (begin, mask_at, end): (usize, usize, usize)) -> Option<Rect> {
+    let mask = drawn_box(items, bounds, layers, layer_at, begin + 1, mask_at)?;
+    let shown = drawn_box(items, bounds, layers, layer_at, mask_at + 1, end)?;
+    Some(mask.intersect(&shown)).filter(|r| !r.is_empty())
 }
 
 /// A layer's picture as one textured quad at its bounds: its target's top-left part (the target is written bottom-up, so
@@ -1983,6 +2148,82 @@ mod tests {
         fbo
     }
 
+    /// Once frames are rare, the targets the last frame did not use go and those it used stay, in their order.
+    #[test]
+    fn the_targets_the_last_frame_did_not_use_go() {
+        let mut pool = Vec::new();
+        let a = take(&mut pool, 1, 1888, 1506, (10, 20));
+        let b = take(&mut pool, 1, 1888, 1506, (12, 18));
+        let c = take(&mut pool, 2, 300, 200, (5, 9));
+        let d = take(&mut pool, 3, 100, 100, (7, 8));
+        // Frame 3 used `d` and, with a layer as large, `a`.
+        assert_eq!(take(&mut pool, 3, 1888, 1506, (30, 40)), a);
+        let gone = LayerTarget::unused_in(&mut pool, 3);
+        assert_eq!(gone.iter().map(|t| t.fbo).collect::<Vec<_>>(), vec![b, c]);
+        assert_eq!(pool.iter().map(|t| t.fbo).collect::<Vec<_>>(), vec![a, d]);
+        // 1920 x 1536 after rounding to 64 pixels, four bytes a pixel.
+        assert_eq!(gone[0].bytes(), 1920 * 1536 * 4);
+        assert_eq!(gone[1].bytes(), 320 * 256 * 4);
+        // Nothing used since: none of them goes twice, and a pool the frame used whole keeps everything.
+        assert!(LayerTarget::unused_in(&mut pool, 3).is_empty());
+        assert_eq!(LayerTarget::unused_in(&mut pool, 4).len(), 2);
+        assert!(pool.is_empty());
+    }
+
+    /// VS Code's editor at rest: three pairs of layers (a rounded clip's mask and what it masks) of nearly its size, side
+    /// by side, planned innermost first, the smallest first. The wants of one frame, as `plan_layers` makes them.
+    fn editor_wants() -> Vec<Want> {
+        let want = |layer, w, h, span| Want { layer, slot: Slot::First, w, h, span };
+        vec![
+            want(8, 2078, 1511, (169, 175)),
+            want(7, 2078, 1511, (166, 176)),
+            want(3, 2214, 1511, (150, 155)),
+            want(2, 2214, 1511, (147, 156)),
+            want(1, 2214, 1623, (124, 128)),
+            want(0, 2214, 1623, (121, 129)),
+        ]
+    }
+
+    /// Taken largest first, the editor's six layers share two targets; taken as they were planned, the smallest first,
+    /// each size found none it fits and took two more.
+    #[test]
+    fn the_largest_layers_take_their_targets_first() {
+        let mut planned = Vec::new();
+        for w in editor_wants() {
+            take(&mut planned, 1, w.w, w.h, w.span);
+        }
+        assert_eq!(planned.len(), 6);
+        let mut wants = editor_wants();
+        Want::largest_first(&mut wants);
+        assert_eq!(wants.iter().map(|w| w.layer).collect::<Vec<_>>(), vec![1, 0, 3, 2, 8, 7]);
+        let mut pool = Vec::new();
+        let fbos: Vec<u32> = wants.iter().map(|w| take(&mut pool, 1, w.w, w.h, w.span)).collect();
+        assert_eq!(pool.len(), 2, "{fbos:?}");
+        assert_ne!(fbos[0], fbos[1], "a layer inside another has a target of its own");
+    }
+
+    /// A frame shares the targets it took already rather than keep busy those of the sizes it asked for once: the others
+    /// go unused, and are let go (the editor's six of three sizes, from frames planned the old way, down to two).
+    #[test]
+    fn a_frame_shares_the_targets_it_took_already() {
+        let mut pool = Vec::new();
+        for w in editor_wants() {
+            take(&mut pool, 1, w.w, w.h, w.span);
+        }
+        let mut wants = editor_wants();
+        Want::largest_first(&mut wants);
+        let fbos: Vec<u32> = wants.iter().map(|w| take(&mut pool, 2, w.w, w.h, w.span)).collect();
+        let mut used = fbos.clone();
+        used.sort();
+        used.dedup();
+        assert_eq!(used.len(), 2, "{fbos:?}");
+        let gone = LayerTarget::unused_in(&mut pool, 2);
+        assert_eq!(gone.len(), 4);
+        assert!(pool.iter().all(|t| t.w == 2240 && t.h == 1664), "{:?}", pool.iter().map(|t| (t.w, t.h)).collect::<Vec<_>>());
+        // Still never one four times as large as the layer: a small layer takes a target of its own.
+        assert_eq!(LayerTarget::pick(&pool, 2, 448, 320, (200, 210)), None);
+    }
+
     /// Layers side by side share a target, a layer inside another takes one of its own: as many targets as layers are
     /// open at once (VsCompiled's workbench: ten editor-sized layers a frame, at most two open at once, now two targets).
     #[test]
@@ -2032,6 +2273,36 @@ mod tests {
         assert_eq!(LayerTarget::pick(&pool, 1, 64, 64, (0, 1)), None);
         assert_eq!(LayerTarget::pick(&pool, 1, 1920, 1536, (0, 1)), Some(0));
         assert_eq!(LayerTarget::pick(&pool, 1, 1984, 64, (0, 1)), None);
+    }
+
+    /// A run a matrix only moves keeps its clip's corners, taken back into the space its quads are written in (VS Code's
+    /// editor under its rounded editor group: no mask layer, and the corners cut where they are on screen); a run a
+    /// matrix turns has none (the list masks it).
+    #[test]
+    fn a_run_a_matrix_only_moves_keeps_its_clips_corners() {
+        let card = Rect::new(10.0, 20.0, 200.0, 120.0);
+        let mut list = DrawList::new();
+        list.round_clips = true;
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.rect(card, 0xFF, 0.0, None);
+        list.push_matrix([1.0, 0.0, 0.0, 1.0, -4.5, 30.0]);
+        list.rect(card, 0xFF, 0.0, None);
+        list.pop_matrix();
+        list.push_matrix([0.8, 0.6, -0.6, 0.8, 0.0, 0.0]);
+        list.rect(card, 0xFF, 0.0, None);
+        list.pop_matrix();
+        let runs: Vec<_> = list.items.iter().filter(|i| !i.kind.is_layer_mark()).map(|i| run_round(&list, i.clip, i.matrix)).collect();
+        assert_eq!(runs[0], Some(ClipRound { rect: card, radii: [12.0; 4] }));
+        // On screen at (10, 20): in the moved run's own space, 4.5 to the right and 30 up.
+        assert_eq!(runs[1], Some(ClipRound { rect: Rect::new(14.5, -10.0, 200.0, 120.0), radii: [12.0; 4] }));
+        assert_eq!(*runs.last().unwrap(), None, "a turned run: {runs:?}");
+        // A clip without corners: nothing to cut.
+        let mut plain = DrawList::new();
+        plain.round_clips = true;
+        plain.push_clip(card);
+        plain.rect(card, 0xFF, 0.0, None);
+        assert_eq!(run_round(&plain, plain.items[0].clip, plain.items[0].matrix), None);
+        assert_eq!(run_round(&plain, -1, 0), None);
     }
 
     #[test]

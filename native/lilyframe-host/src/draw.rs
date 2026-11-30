@@ -222,9 +222,12 @@ pub struct DrawList {
     pub cut_shapes: bool,
     /// Whether the renderer cuts a clip's rounded corners off every run drawn through it (`clip_rounds`; the engine's
     /// engine_ui_shader_rounded_clip): `overflow: hidden` on a box with rounded corners then needs no mask layer, whatever
-    /// it holds, and a rounded clip inside another costs nothing when one of the two holds the other. What is drawn
-    /// through a matrix still goes through a mask (the renderer cuts on screen, and a matrix's run is placed through its
-    /// projection). Kept when the list is cleared, as `round_shapes`.
+    /// it holds, and a rounded clip inside another costs nothing when one of the two holds the other. What a matrix only
+    /// moves (`translation_of`) is cut too: the renderer takes the clip back into the run's own space by that translation
+    /// (VS Code's editor, `translate3d(0, 0, 0)` under a rounded editor group: two layers of the editor's size a frame,
+    /// 27 MB of targets, at each blink of the caret). What a matrix turns, scales or flips still goes through a mask (the
+    /// renderer cuts in the run's own space, and a matrix's run is placed through its projection). Kept when the list is
+    /// cleared, as `round_shapes`.
     pub round_clips: bool,
     /// Device pixels a pixel of the list's (the view's frame gives it; 1 otherwise): a dashed or dotted shape's centre
     /// line is found on whole device pixels (`rounded::centre_line_corners`). Kept when the list is cleared.
@@ -250,7 +253,7 @@ struct Rounded {
     clip: i32,
     matrix: i32,
     open: bool,
-    /// Its corners cut by the renderer (`DrawList::round_clips`): masked only for what is drawn through a matrix.
+    /// Its corners cut by the renderer (`DrawList::round_clips`): masked only for what a matrix turns, scales or flips.
     shader: bool,
 }
 
@@ -583,11 +586,7 @@ impl DrawList {
 
     /// Whether the pushed matrix actually rotates, skews, scales or flips (rather than being an identity / pure translation).
     pub fn is_turned(&self) -> bool {
-        if self.current_matrix < 0 {
-            return false;
-        }
-        let m = &self.matrices[self.current_matrix as usize];
-        (m[0] - 1.0).abs() > 1e-4 || m[1].abs() > 1e-4 || m[2].abs() > 1e-4 || (m[3] - 1.0).abs() > 1e-4
+        self.current_matrix >= 0 && translation_of(&self.matrices[self.current_matrix as usize]).is_none()
     }
 
     /// The translation `(tx, ty)` of the pushed matrix when `has_matrix()` is true, else `(0, 0)`.
@@ -874,12 +873,12 @@ impl DrawList {
         let b = r.map(|v| if v > 0.0 { (v * s).ceil() / s + 1.0 / s } else { 0.0 });
         let squares = corner_squares(rect, b).map(|(square, _)| self.on_screen(square));
         let (clip, matrix) = (self.current, self.current_matrix);
-        // Where the renderer cuts rounded clips and nothing turns this one: its corners go with its clip, unless the clip
-        // it is pushed in has corners of its own and neither of the two holds the other (one clip carries one shape:
-        // that one is then masked, as before).
+        // Where the renderer cuts rounded clips and nothing turns this one (no matrix, or one that only moves it: its
+        // rectangle on screen then): its corners go with its clip, unless the clip it is pushed in has corners of its own
+        // and neither of the two holds the other (one clip carries one shape: that one is then masked, as before).
         let mut shader = false;
-        if self.round_clips && matrix < 0 {
-            let at = clip as usize;
+        if self.round_clips && !self.is_turned() {
+            let (at, rect) = (clip as usize, self.on_screen(rect));
             let (outer, inner) = (self.clip_rounds[at], ClipRound { rect, radii: r });
             if !outer.is_round() || outer.holds(&rect, s) {
                 // None around it, or what it lets through lies inside the curves of the one around it: its own corners
@@ -890,7 +889,24 @@ impl DrawList {
                 // The one around it cuts all this one would (the same box, as panels nested in panels are): nothing
                 // more to do, and nothing to close.
                 return false;
+            } else if same_box(&outer.rect, &rect, s) {
+                // The same box rounded twice, by other radii (VS Code's editor part: 7 pixels, then 8 inside): what both
+                // let through is that box with the larger radius at each corner (each corner's curve cuts on its own),
+                // one shape the renderer cuts. Masked, it was two layers of the editor's size at each blink of the caret.
+                let most = std::array::from_fn(|c| outer.radii[c].max(r[c]));
+                self.clip_rounds[at] = ClipRound { rect, radii: fit_corners(most, rect.w, rect.h) };
+                shader = true;
             }
+        }
+        if trace_masks() && !shader {
+            let why = if !self.round_clips {
+                "the renderer cuts no rounded clip"
+            } else if self.is_turned() {
+                "a matrix turns it"
+            } else {
+                "the clip around it has corners of its own, and neither holds the other"
+            };
+            eprintln!("[mask] rounded clip {rect:?} radii {r:?}, around {:?}: masked where something reaches its corners ({why})", self.clip_rounds[clip.max(0) as usize]);
         }
         self.next_rounded += 1;
         self.rounded.push(Rounded { id: self.next_rounded, rect, radii, radii_y: None, scale, squares, clip, matrix, open: false, shader });
@@ -919,6 +935,9 @@ impl DrawList {
         ]
         .map(|zone| self.on_screen(zone));
         let (clip, matrix) = (self.current, self.current_matrix);
+        if trace_masks() {
+            eprintln!("[mask] rounded clip {rect:?} radii {rx:?} by {ry:?}: masked where something reaches its corners (elliptical)");
+        }
         self.next_rounded += 1;
         self.rounded.push(Rounded { id: self.next_rounded, rect, radii: rx, radii_y: Some(ry), scale, squares, clip, matrix, open: false, shader: false });
         true
@@ -980,8 +999,10 @@ impl DrawList {
             return;
         }
         let straight = self.current_matrix < 0;
+        // (A matrix that only moves what is drawn leaves it to the renderer's cut: `round_clips`.)
+        let unturned = !self.is_turned();
         let needs = |l: &Rounded| {
-            !(l.shader && straight)
+            !(l.shader && unturned)
                 && bounds.is_none_or(|b| l.squares.iter().any(|s| s.w > 0.0 && s.h > 0.0 && overlaps(s, &b)) && !(straight && l.matrix < 0 && l.holds(&b)))
         };
         while let Some(&Some(id)) = self.open.last() {
@@ -992,6 +1013,16 @@ impl DrawList {
         }
         for level in 0..self.rounded.len() {
             if !self.rounded[level].open && needs(&self.rounded[level]) {
+                if trace_masks() {
+                    let l = &self.rounded[level];
+                    eprintln!(
+                        "[mask] rounded clip {:?} radii {:?}{} opened for {bounds:?}: {}",
+                        l.rect,
+                        l.radii,
+                        if l.radii_y.is_some() { " (elliptical)" } else { "" },
+                        if !l.shader { "its corners are not the renderer's to cut" } else { "a matrix turns what is drawn" }
+                    );
+                }
                 self.open_mask(level);
             }
         }
@@ -1048,6 +1079,26 @@ impl DrawList {
             item.uv = uv;
         }
     }
+}
+
+/// Whether LILY_TRACE_MASKS asks for each rounded clip the renderer cannot cut, and each mask opened, on the error output:
+/// which clip, and why (a mask is a layer's target, and its clear, at each frame drawing it).
+fn trace_masks() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LILY_TRACE_MASKS").is_some())
+}
+
+/// The translation of a matrix (`[m11, m12, m21, m22, m31, m32]`) that only moves what it draws: none when it turns,
+/// scales or flips it (within a ten-thousandth, what `is_turned` allows).
+pub fn translation_of(m: &[f32; 6]) -> Option<(f32, f32)> {
+    let moves_only = (m[0] - 1.0).abs() <= 1e-4 && m[1].abs() <= 1e-4 && m[2].abs() <= 1e-4 && (m[3] - 1.0).abs() <= 1e-4;
+    moves_only.then_some((m[4], m[5]))
+}
+
+/// Whether two rectangles are the same box, within half a device pixel at `scale` on each side.
+fn same_box(a: &Rect, b: &Rect, scale: f32) -> bool {
+    let near = |p: f32, q: f32| (p - q).abs() <= 0.5 / scale;
+    near(a.x, b.x) && near(a.y, b.y) && near(a.right(), b.right()) && near(a.bottom(), b.bottom())
 }
 
 /// Whether two rectangles share some area.
@@ -1414,6 +1465,17 @@ mod tests {
         assert!(!list.push_rounded_clip(Rect::new(0.0, 0.0, 400.0, 400.0), [12.0; 4], 1.0));
         list.rect(inner, 0xFF, 0.0, None);
         assert_eq!((marks(&list).as_str(), round(&list, 0).rect), ("d", inner));
+        // The same box rounded twice by other radii (VS Code's editor part, 7 then 8): one shape, the larger radius at
+        // each corner, cut by the renderer; no mask.
+        let mut list = cutting();
+        list.push_rounded_clip(card, [7.0, 7.0, 7.0, 3.0], 1.0);
+        assert!(list.push_rounded_clip(card, [8.0, 8.0, 2.0, 8.0], 1.0));
+        list.rect(card, 0xFF, 0.0, None);
+        list.pop_rounded_clip(true);
+        list.rect(card, 0xFF, 0.0, None);
+        assert_eq!(marks(&list), "dd");
+        assert_eq!(round(&list, 0), ClipRound { rect: card, radii: [8.0, 8.0, 7.0, 8.0] });
+        assert_eq!(round(&list, 1), ClipRound { rect: card, radii: [7.0, 7.0, 7.0, 3.0] }, "the outer one's again once popped");
         // Two that cross (the inner one's corner on the outer's curve): the outer is cut, the inner masked as before.
         let mut list = cutting();
         list.push_rounded_clip(card, [40.0; 4], 1.0);
@@ -1427,7 +1489,7 @@ mod tests {
         list.push_rounded_clip_xy(Rect::new(0.0, 0.0, 130.0, 80.0), [65.0; 4], [40.0; 4], 1.0);
         list.rect(Rect::new(0.0, 0.0, 130.0, 20.0), 0xFF, 0.0, None);
         assert!(marks(&list).contains('B'));
-        // What a matrix turns inside it is masked (the renderer cuts on screen); what follows it is not.
+        // What a matrix turns inside it is masked (the renderer cuts in the run's own space); what follows it is not.
         let mut list = cutting();
         list.push_rounded_clip(card, [12.0; 4], 1.0);
         list.push_matrix([0.8, 0.6, -0.6, 0.8, 0.0, 0.0]);
@@ -1435,9 +1497,34 @@ mod tests {
         list.pop_matrix();
         list.rect(Rect::new(10.0, 20.0, 30.0, 30.0), 0xFF, 0.0, None);
         assert_eq!(marks(&list), "BdMIdEEd");
-        // A clip pushed under a matrix keeps its mask, and its corners go to no clip.
+        // What a matrix only moves is not (VS Code's editor, translate3d(0, 0, 0) under its rounded editor group): the
+        // renderer takes the clip back by the translation. Scaled, it is masked again.
+        let mut list = cutting();
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.push_matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        list.rect(card, 0xFF, 0.0, None);
+        list.pop_matrix();
+        list.push_matrix([1.0, 0.0, 0.0, 1.0, -4.5, 30.0]);
+        list.rect(card, 0xFF, 0.0, None);
+        list.pop_matrix();
+        assert_eq!(marks(&list), "dd");
+        assert_eq!(round(&list, 0), ClipRound { rect: card, radii: [12.0; 4] });
+        assert_eq!(round(&list, 1), round(&list, 0));
+        let mut list = cutting();
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.push_matrix([1.5, 0.0, 0.0, 1.5, 0.0, 0.0]);
+        list.rect(card, 0xFF, 0.0, None);
+        assert!(marks(&list).contains('B'), "{}", marks(&list));
+        // A clip pushed under a matrix that only moves it: cut by the renderer, its rectangle on screen.
         let mut list = cutting();
         list.push_matrix([1.0, 0.0, 0.0, 1.0, 20.0, 20.0]);
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.rect(card, 0xFF, 0.0, None);
+        assert_eq!(marks(&list), "d");
+        assert_eq!(round(&list, 0), ClipRound { rect: Rect::new(30.0, 40.0, 200.0, 120.0), radii: [12.0; 4] });
+        // One pushed under a matrix that turns it keeps its mask, and its corners go to no clip.
+        let mut list = cutting();
+        list.push_matrix([0.8, 0.6, -0.6, 0.8, 0.0, 0.0]);
         list.push_rounded_clip(card, [12.0; 4], 1.0);
         list.rect(card, 0xFF, 0.0, None);
         assert!(marks(&list).contains('B'));
