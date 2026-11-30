@@ -1,0 +1,149 @@
+//! A script's animation (Web Animations: `Element.animate`) as the host draws it: the bridge's `anim` records
+//! (0867-animations.js) give its keyframes, timing and time; the host compiles the keyframes for the element's node as
+//! the page's `@keyframes` are compiled and runs them with the page's animations, at the time the scripts keep. A world
+//! here gives the records a bridge would; `LFH_JSBRIDGE` runs the real bridge.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use lilyframe_host::draw::{DrawList, Rect};
+use lilyframe_host::scripts::{JsWorld, Scripts};
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::view::{Glyph, Host, ImageTexture, View, ViewOptions};
+
+struct FakeHost;
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// A world whose page gives the records queued (each batch once), pumped at every frame.
+struct Records(Rc<RefCell<Vec<String>>>);
+
+impl JsWorld for Records {
+    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+        Ok(match name {
+            "__lily_next" | "__lily_pump" => "0".into(),
+            "__lily_mutations" => {
+                let queued: Vec<String> = self.0.borrow_mut().drain(..).collect();
+                format!("[{}]", queued.join(","))
+            }
+            _ => String::new(),
+        })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        false
+    }
+}
+
+fn site(name: &str, page: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-script-animations-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    dir
+}
+
+fn draw(view: &mut View) {
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+}
+
+const PAGE: &str = "<!doctype html><html><body style=\"margin:0\"><div style=\"width:50px;height:40px;background:red\"></div>\
+    <script>1</script></body></html>";
+
+/// The box's node and its element's id (the bridge's host id), 50 px wide.
+fn the_box(view: &View, dom: &lilyframe_host::scripts::Dom) -> (usize, i32) {
+    let fifty = lilyframe_compiler::ui::UiLength::Points(50.0);
+    dom.map
+        .iter()
+        .map(|&(e, n)| (n as usize, e))
+        .find(|&(n, _)| view.page.nodes.get(n).is_some_and(|node| node.style.length_of(lilyframe_compiler::motion::length::WIDTH) == fifty))
+        .expect("the box")
+}
+
+/// Its horizontal translation as drawn.
+fn translation(view: &View, node: usize) -> f64 {
+    view.page.nodes[node].style.transform()[4]
+}
+
+#[test]
+fn a_script_animation_moves_its_element_holds_when_held_and_ends_at_its_own_values() {
+    let dir = site("records", PAGE);
+    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    // A capture's clock: a 60th of a second a frame, the scripts' clock the same (no lead).
+    opened.view.motion_virtual_clock = true;
+    let dom = opened.dom.take().unwrap();
+    let (node, element) = the_box(&opened.view, &dom);
+    let queue = Rc::new(RefCell::new(Vec::new()));
+    // `el.animate({transform: ['translateX(0px)', 'translateX(100px)']}, 1000)`, started at the timeline's time 1 (the
+    // clock's 0).
+    queue.borrow_mut().push(format!(
+        r#"{{"o":"anim","k":"set","u":"s1","i":{element},"f":[{{"o":0,"e":"linear","d":[["transform","translateX(0px)"]]}},{{"o":1,"e":"linear","d":[["transform","translateX(100px)"]]}}],"t":{{"d":1000,"de":0,"ed":0,"n":1,"s":0,"di":"normal","fi":"none","e":"linear"}},"s":{{"st":1,"h":null,"r":1}}}}"#
+    ));
+    let mut world = Records(queue.clone());
+    let mut scripts = Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        scripts.frame(&mut world, &mut opened.view);
+        draw(&mut opened.view);
+        seen.push(translation(&opened.view, node));
+    }
+    assert!(seen[6] > seen[2] && seen[2] > 0.0, "it moves: {seen:?}");
+    // At each frame where the clock says it is (frame k at k x 1000/60 ms, 1 px every 10 ms: 100/60 px a frame).
+    assert!(seen.iter().zip(seen.iter().skip(1)).all(|(a, b)| (b - a - 100.0 / 60.0).abs() < 1e-6), "100/60 px a frame: {seen:?}");
+    // Paused at 200 ms: still.
+    queue.borrow_mut().push(r#"{"o":"anim","k":"state","u":"s1","s":{"st":null,"h":200,"r":1}}"#.into());
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        scripts.frame(&mut world, &mut opened.view);
+        draw(&mut opened.view);
+        held.push(translation(&opened.view, node));
+    }
+    assert_eq!(held, vec![20.0; 3], "held at 200 ms");
+    // Finished (held at its end) with no fill: its own transformation, none.
+    queue.borrow_mut().push(r#"{"o":"anim","k":"state","u":"s1","s":{"st":1,"h":1000,"r":1}}"#.into());
+    scripts.frame(&mut world, &mut opened.view);
+    draw(&mut opened.view);
+    assert_eq!(translation(&opened.view, node), 0.0, "after its end, not filling: the element's own");
+    // Set again filling forwards, then cancelled: its end, then the element's own again.
+    queue.borrow_mut().push(format!(
+        r#"{{"o":"anim","k":"set","u":"s1","i":{element},"f":[{{"o":1,"e":"linear","d":[["transform","translateX(30px)"]]}}],"t":{{"d":100,"de":0,"ed":0,"n":1,"s":0,"di":"normal","fi":"forwards","e":"linear"}},"s":{{"st":1,"h":100,"r":1}}}}"#
+    ));
+    scripts.frame(&mut world, &mut opened.view);
+    draw(&mut opened.view);
+    assert_eq!(translation(&opened.view, node), 30.0, "its implicit first keyframe is the element's own: it ends at 30 px");
+    queue.borrow_mut().push(r#"{"o":"anim","k":"cancel","u":"s1"}"#.into());
+    scripts.frame(&mut world, &mut opened.view);
+    draw(&mut opened.view);
+    assert_eq!(translation(&opened.view, node), 0.0, "cancelled");
+    let _ = std::fs::remove_dir_all(&dir);
+}

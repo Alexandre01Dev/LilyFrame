@@ -1754,6 +1754,7 @@ impl Scripts {
                     self.bind(&dom);
                 }
                 self.remap_canvases(view);
+                self.rebind_animations(view);
             }
             // Not shown as the image before it (the audit's counter-check of 2026-11-25, M-1): shown no more, and why.
             Err(e) => {
@@ -1874,6 +1875,13 @@ impl Scripts {
         node_element.extend(element_node.iter().map(|(&e, &n)| (n, e)));
         drop(data);
         self.remap_canvases(view);
+        self.rebind_animations(view);
+    }
+
+    /// The scripts' animations' elements found at their nodes again (the page's tree changed, or it was compiled again).
+    fn rebind_animations(&self, view: &mut View) {
+        let data = self.data.borrow();
+        view.rebind_script_animations(&|e| data.element_node.get(&e).copied());
     }
 
     /// The canvases' nodes after the page's tree changed (their elements' ids stay).
@@ -1926,9 +1934,11 @@ impl Scripts {
             return;
         };
         let mut fields: Vec<(i32, Option<String>, Option<(usize, usize)>)> = Vec::new();
+        let mut animations: Vec<&Json> = Vec::new();
         for m in list.array() {
             let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
             match m.get("o").and_then(Json::str) {
+                Some("anim") => animations.push(m),
                 Some("prop") if m.get("n").and_then(Json::str) == Some("value") => {
                     if let (Some(e), Some(v)) = (id("i"), m.get("v").and_then(Json::str)) {
                         fields.push((e, Some(v.to_string()), None));
@@ -1943,11 +1953,86 @@ impl Scripts {
             }
         }
         self.apply_records(view, records);
+        // The page's animations (Web Animations), once the batch's changes are in its tree (an element animated as it is
+        // inserted has its node), on the motion clock: `lead` is its lead over the scripts' clock (0 in a capture).
+        if !animations.is_empty() {
+            self.sync_view_rebase(view);
+            let lead = view.motion_now() - self.clock(view);
+            for m in animations {
+                self.animation_record(view, m, lead);
+            }
+        }
         for (element, value, selection) in fields {
             let node = self.data.borrow().element_node.get(&element).copied();
             if let Some(n) = node {
                 view.script_field(n, value.as_deref(), selection);
             }
+        }
+    }
+
+    /// A script animation's record (`o: 'anim'`, from the bridge's 0867-animations.js): `set` its effect (its target's
+    /// host id `i`, its keyframes `f`, its timing `t`, its time `s`), `state` its time, `cancel` it. Its times are the
+    /// page's timeline's (the scripts' clock plus `PAGE_TIME_OFFSET`, 1 ms), moved to the motion clock by `lead`.
+    fn animation_record(&mut self, view: &mut View, m: &Json, lead: f64) {
+        use lilyframe_compiler::motion::{Direction, Easing, Fill, ScriptKeyframe, ScriptTiming};
+        const PAGE_TIME_OFFSET: f64 = 1.0;
+        let Some(uid) = m.get("u").and_then(Json::str) else { return };
+        let clock = |s: Option<&Json>| {
+            let num = |k: &str| s.and_then(|s| s.get(k)).and_then(Json::num);
+            crate::motion::ScriptClock { start: num("st").map(|st| st - PAGE_TIME_OFFSET + lead), hold: num("h"), rate: num("r").unwrap_or(1.0) }
+        };
+        match m.get("k").and_then(Json::str) {
+            Some("set") => {
+                let element = m.get("i").and_then(Json::int).map(|v| v as i32).unwrap_or(-1);
+                let node = self.data.borrow().element_node.get(&element).copied();
+                let easing = |v: Option<&Json>| v.and_then(Json::str).and_then(Easing::parse).unwrap_or_else(Easing::linear);
+                let keyframes = m
+                    .get("f")
+                    .map(Json::array)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|k| ScriptKeyframe {
+                        offset: k.get("o").and_then(Json::num).unwrap_or(0.0),
+                        easing: easing(k.get("e")),
+                        declarations: k
+                            .get("d")
+                            .map(Json::array)
+                            .unwrap_or(&[])
+                            .iter()
+                            .filter_map(|d| Some((d.array().first()?.str()?.to_string(), d.array().get(1)?.str()?.to_string())))
+                            .collect(),
+                    })
+                    .collect();
+                let t = m.get("t");
+                let num = |k: &str| t.and_then(|t| t.get(k)).and_then(Json::num);
+                let word = |k: &str| t.and_then(|t| t.get(k)).and_then(Json::str).unwrap_or("");
+                // (JSON has no infinity: a duration or an iteration count of null is infinite.)
+                let infinite = |k: &str| t.and_then(|t| t.get(k)).is_some_and(Json::is_null);
+                let timing = ScriptTiming {
+                    duration: if infinite("d") { f64::INFINITY } else { num("d").unwrap_or(0.0) },
+                    delay: num("de").unwrap_or(0.0),
+                    end_delay: num("ed").unwrap_or(0.0),
+                    iterations: if infinite("n") { f64::INFINITY } else { num("n").unwrap_or(1.0) },
+                    iteration_start: num("s").unwrap_or(0.0),
+                    direction: match word("di") {
+                        "reverse" => Direction::Reverse,
+                        "alternate" => Direction::Alternate,
+                        "alternate-reverse" => Direction::AlternateReverse,
+                        _ => Direction::Normal,
+                    },
+                    fill: match word("fi") {
+                        "forwards" => Fill::Forwards,
+                        "backwards" => Fill::Backwards,
+                        "both" => Fill::Both,
+                        _ => Fill::None,
+                    },
+                    easing: easing(t.and_then(|t| t.get("e"))),
+                };
+                view.set_script_animation(uid, element, node, keyframes, timing, clock(m.get("s")));
+            }
+            Some("state") => view.script_animation_clock(uid, clock(m.get("s"))),
+            Some("cancel") => view.cancel_script_animation(uid),
+            _ => {}
         }
     }
 

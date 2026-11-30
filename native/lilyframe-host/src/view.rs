@@ -609,11 +609,10 @@ impl View {
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
             (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
-        self.previous = Some(Box::new(Previous {
-            nodes: std::mem::take(&mut old.page.nodes),
-            transitions: std::mem::take(&mut old.transitions),
-            animations: std::mem::take(&mut old.animations),
-        }));
+        // (The scripts' animations go on in this page's runner at once: their scripts find their elements again.)
+        let mut animations = std::mem::take(&mut old.animations);
+        self.animations.carry_scripts(&mut animations);
+        self.previous = Some(Box::new(Previous { nodes: std::mem::take(&mut old.page.nodes), transitions: std::mem::take(&mut old.transitions), animations }));
         drop(old);
         self.bounds = bounds;
         self.scroll_y = scroll;
@@ -965,6 +964,43 @@ impl View {
         }
     }
 
+    /// A script's animation set (Web Animations: `Element.animate`; its effect's keyframes, timing or target changed):
+    /// its keyframes compiled for its element's node (`Page::script_effect`, as the page's `@keyframes` are), run with
+    /// the page's animations, over them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_script_animation(
+        &mut self,
+        uid: &str,
+        element: i32,
+        node: Option<usize>,
+        keyframes: Vec<lilyframe_compiler::motion::ScriptKeyframe>,
+        timing: lilyframe_compiler::motion::ScriptTiming,
+        clock: crate::motion::ScriptClock,
+    ) {
+        let effect = node.filter(|&n| n < self.page.nodes.len()).map(|n| {
+            self.page.script_effect(n, &keyframes, &timing).unwrap_or_else(|why| {
+                eprintln!("console.warn: a script's animation draws nothing: {why}");
+                Default::default()
+            })
+        });
+        self.animations.set_script(uid, element, node, keyframes, timing, effect, clock);
+    }
+
+    /// A script animation's time changed (played, paused, sought, reversed, finished, its rate updated).
+    pub fn script_animation_clock(&mut self, uid: &str, clock: crate::motion::ScriptClock) {
+        self.animations.script_clock(uid, clock);
+    }
+
+    /// A script animation cancelled, or removed (replaced): its values taken away.
+    pub fn cancel_script_animation(&mut self, uid: &str) {
+        self.animations.cancel_script(uid);
+    }
+
+    /// The scripts' animations' elements found again by the scripts (their page's tree changed, or it was compiled again).
+    pub fn rebind_script_animations(&mut self, node_of: &dyn Fn(i32) -> Option<usize>) {
+        self.animations.rebind_scripts(node_of);
+    }
+
     /// The transitions' and animations' clock, in milliseconds.
     pub(crate) fn motion_now(&self) -> f64 {
         if let Some(parent) = self.motion_clock {
@@ -989,12 +1025,31 @@ impl View {
                 self.animations.start(now, &self.page);
             }
         }
+        // The scripts' animations whose keyframes are to be compiled for their nodes (set, moved, restyled).
+        if self.animations.scripts_stale() {
+            let page = &mut self.page;
+            self.animations.compile_scripts(&mut |node, keyframes, timing| {
+                page.script_effect(node, keyframes, timing).unwrap_or_else(|why| {
+                    eprintln!("console.warn: a script's animation draws nothing: {why}");
+                    Default::default()
+                })
+            });
+        }
         let mut moved = Vec::new();
         if self.animations.active() {
             moved.extend(self.animations.advance(now, &mut self.page));
         }
+        // What the animations drive, no transition draws (CSS Transitions 1 §3).
+        if self.transitions.masked != self.animations.driven {
+            self.transitions.masked.clone_from(&self.animations.driven);
+        }
         if self.transitions.active() {
             moved.extend(self.transitions.advance(now, &mut self.page));
+        }
+        // A transition an animation drives ended under it: its end is the animations' own value, written over again.
+        if std::mem::take(&mut self.transitions.ended_under_animation) {
+            self.animations.rewrite();
+            moved.extend(self.animations.advance(now, &mut self.page));
         }
         // An element drawn with another visibility is compiled again: the animations' values of this moment written
         // over what that restyled (its own values, under them), not drawn for a frame without them.
@@ -2327,6 +2382,10 @@ impl View {
                 let list = self.page.nodes[c.node].motion.as_ref().and_then(|m| m.animations.clone());
                 self.animations.restyle(now, c.node, list.as_deref());
             }
+        }
+        // A script animation's neutral keyframes are its element's own values: compiled again over the restyle.
+        for c in changes.iter().filter(|c| c.fields != 0 || c.animations) {
+            self.animations.restyled_script_node(c.node);
         }
         self.intercept_transitions(&changes);
         const COLOURS: u32 = crate::style::field::RGBA | crate::style::field::TEXT_RGBA | crate::style::field::BORDER_RGBA;

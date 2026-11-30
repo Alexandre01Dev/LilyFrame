@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
-    mix_length, Animation, Easing, Fill, Keyframe, TransitionSpec,
+    mix_length, Animation, Discrete, Easing, Fill, Keyframe, ScriptEffect, ScriptKeyframe, ScriptTiming, TransitionSpec,
 };
 use lilyframe_compiler::compiler::transform::TransformSource;
 use lilyframe_compiler::ui::{UiLength, UiLengthUnit, UiTransform};
@@ -141,6 +141,17 @@ const SHADOW: u8 = 253;
 /// transition moves as Blink's `CSSColorInterpolationType` does (`mix`, premultiplied): its outline's other values (its
 /// width, offset and style, not interpolated here) are its target's at once.
 const OUTLINE: u8 = 252;
+
+/// A kind's bit in a node's mask of what its animations drive (`Animations::driven`, `Transitions::masked`).
+fn mask_bit(kind: u8) -> u64 {
+    match kind {
+        VISIBILITY => 1 << 63,
+        SHADOW => 1 << 62,
+        OUTLINE => 1 << 61,
+        k if k < 61 => 1 << k,
+        _ => 0,
+    }
+}
 
 type Shadows = Vec<lilyframe_compiler::node::Shadow>;
 
@@ -460,6 +471,15 @@ pub struct Transitions {
     /// and `intercept_visibility`: the visibility to draw them with (None: as they compute it, the transition over),
     /// which their page's compilation gives them (`Page::animate_visibility`, by the view).
     pub visibility_wanted: Vec<(usize, Option<u8>)>,
+    /// What the animations drive (`Animations::driven`, given by the view each frame): a transition of it is not drawn
+    /// and none starts (CSS Transitions 1 §3 "Application of transitions": the animation's value overrides the
+    /// transition's; Blink's `CalculateTransitionActiveInterpolations` drops the transition's interpolation of a property
+    /// an animation affects, and `CanCalculateTransitionUpdateForProperty` starts none). It keeps running, its events
+    /// with it.
+    pub masked: HashMap<usize, u64>,
+    /// A transition an animation drives ended: its end value was written (what the element computes, under the
+    /// animation), which the view writes the animations over again in the same frame (their own values taken from it).
+    pub ended_under_animation: bool,
 }
 
 impl Transitions {
@@ -484,6 +504,11 @@ impl Transitions {
     /// Whether one moves this node.
     pub fn moves(&self, node: usize) -> bool {
         self.running.iter().any(|r| r.node == node)
+    }
+
+    // Whether an animation drives this kind of this node (`masked`).
+    fn is_masked(&self, node: usize, kind: u8) -> bool {
+        self.masked.get(&node).is_some_and(|m| m & mask_bit(kind) != 0)
     }
 
     fn find(&self, node: usize, kind: u8) -> Option<usize> {
@@ -585,6 +610,10 @@ impl Transitions {
             // A text leaf's colour and font are its text style's (intercept_text); a box's style carries none of these,
             // nor its group opacity (intercept_opacity).
             if is_text(kind) != leaf_kinds || kind == OPACITY {
+                continue;
+            }
+            // Driven by an animation: no transition starts, a running one is left as it is (`masked`).
+            if self.is_masked(node, kind) {
                 continue;
             }
             let old = self.find(node, kind);
@@ -715,6 +744,9 @@ impl Transitions {
     /// elsewhere is replaced by one from what is drawn (shortened when it goes back, §3.1), or cancelled when the
     /// element is drawn as it computes.
     pub fn intercept_visibility(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, visibility: [u8; 2]) {
+        if self.is_masked(node, VISIBILITY) {
+            return;
+        }
         let [drawn, computed] = visibility;
         let to = points(computed as f64);
         let old = self.find(node, VISIBILITY);
@@ -742,6 +774,9 @@ impl Transitions {
     /// value changes at once, as in Blink); None to draw `after`. One running to `after` already goes on; one going
     /// back to where it started is shortened (§3.1).
     pub fn intercept_shadows(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, before: &[lilyframe_compiler::node::Shadow], after: &[lilyframe_compiler::node::Shadow]) -> Option<Shadows> {
+        if self.is_masked(node, SHADOW) {
+            return None;
+        }
         let old = self.find(node, SHADOW);
         if let Some(i) = old
             && self.running[i].shadows.as_ref().is_some_and(|l| l[1] == after)
@@ -809,6 +844,9 @@ impl Transitions {
     /// opacity transition is at this moment when its element's transitions name `opacity`; the target otherwise. The node
     /// keeps a group opacity while one moves (the C# `InterceptOpacity`).
     pub fn intercept_opacity(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, current: Option<f64>, target: Option<f64>) -> Option<f64> {
+        if self.is_masked(node, OPACITY) {
+            return target;
+        }
         let old = self.find(node, OPACITY);
         let from = match old {
             Some(i) => self.running[i].at(now),
@@ -849,7 +887,11 @@ impl Transitions {
             let progress = r.progress(now);
             let value = if progress >= 1.0 { r.to } else { r.at(now) };
             let (node, kind) = (r.node, r.kind);
-            if node < page.nodes.len() {
+            // One an animation drives runs on, not drawn (`masked`); at its end its value is the element's, under the
+            // animation (written, and the animations written over it again: `ended_under_animation`).
+            let masked = self.is_masked(node, kind);
+            self.ended_under_animation |= masked && progress >= 1.0;
+            if node < page.nodes.len() && (!masked || progress >= 1.0) {
                 if kind == SHADOW {
                     // Its box-shadow of this moment, which the host paints (nothing for the core).
                     if let Some(list) = r.shadows_at(now) {
@@ -1005,6 +1047,7 @@ struct Frame {
     order: Vec<usize>,
     opacities: Vec<(usize, f64)>,
     visibilities: Vec<(usize, Option<u8>)>,
+    driven: HashMap<usize, u64>,
 }
 
 /// A page's animations while they run (CSS Animations 1).
@@ -1028,6 +1071,54 @@ pub struct Animations {
     /// The elements whose visibility an animation gives otherwise than it is drawn, or gives no more (None): drawn so
     /// by their page's compilation (`Page::animate_visibility`, as an animation's), which folds visibility into colours.
     pub visibility_wanted: Vec<(usize, Option<u8>)>,
+    /// The scripts' animations (`Element.animate`), in the order they were made: over the CSS ones (Web Animations 1
+    /// §5.4.2, the composite order: a CSS animation sorts before a script's), a later one over an earlier one.
+    scripted: Vec<Scripted>,
+    /// What the animations wrote with an effect at their last advance, by node (bits of `mask_bit`): what transitions
+    /// leave alone (`Transitions::masked`).
+    pub driven: HashMap<usize, u64>,
+}
+
+/// No node: a script animation's element has none (out of the tree, or not found again yet).
+const NO_NODE: usize = usize::MAX;
+
+/// A script animation's time on the motion clock, as its scripts keep it (Web Animations 1 §4.4): the clock's time at its
+/// local time 0 while it plays, or its local time held (paused, pending, finished), and its playback rate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScriptClock {
+    pub start: Option<f64>,
+    pub hold: Option<f64>,
+    pub rate: f64,
+}
+
+impl ScriptClock {
+    /// Its local time now (Web Animations 1 §4.4.4, its current time): held, or from its start at its rate; None while
+    /// it has neither (idle: no effect).
+    pub fn local(&self, now: f64) -> Option<f64> {
+        self.hold.or_else(|| self.start.map(|s| (now - s) * self.rate))
+    }
+
+    fn moving(&self) -> bool {
+        self.hold.is_none() && self.start.is_some() && self.rate != 0.0
+    }
+}
+
+/// A script's animation (Web Animations 1: an `Animation` playing a `KeyframeEffect`): its element (the scripts' id) and
+/// node, its keyframes and timing (compiled again for its node when its element is restyled or moves), what they
+/// compiled to (`ScriptEffect`'s parts, each run as a CSS animation's keyframes are), its time.
+#[derive(Clone)]
+struct Scripted {
+    uid: String,
+    element: i32,
+    node: usize,
+    keyframes: Rc<Vec<ScriptKeyframe>>,
+    timing: ScriptTiming,
+    parts: Vec<Playing>,
+    discrete: Vec<Discrete>,
+    clock: ScriptClock,
+    // Its keyframes to compile again for its node (it moved, its element was restyled); its values to write again.
+    stale: bool,
+    dirty: bool,
 }
 
 /// The node's held values, from its own at the first write of the frame.
@@ -1084,6 +1175,31 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
 /// An animation's values at a keyframe written to its node's held values (None: none, its node's own).
 fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: &Playing, at: Option<&Keyframe>) {
     let a = &p.animation;
+    // What it drives while it has an effect (`Animations::driven`): no transition of it is drawn.
+    if at.is_some() {
+        let mut bits = 0;
+        for (f, k) in [(afield::RGBA, RGBA), (afield::BORDER_RGBA, BORDER), (afield::TRANSFORM, TRANSFORM), (afield::OPACITY, OPACITY), (afield::VISIBILITY, VISIBILITY), (afield::SHADOW, SHADOW)] {
+            if a.fields & f != 0 {
+                bits |= mask_bit(k);
+            }
+        }
+        for &k in a.lengths.iter().flatten() {
+            bits |= mask_bit(k);
+        }
+        *frame.driven.entry(p.node).or_default() |= bits;
+        let mut leaf = 0;
+        if a.fields & afield::TEXT_RGBA != 0 {
+            leaf |= mask_bit(TEXT);
+        }
+        if a.fields & afield::TEXT != 0 {
+            leaf |= mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT);
+        }
+        if leaf != 0 {
+            for &c in page.nodes[p.node].children.iter().filter(|&&c| page.nodes[c].text.is_some()) {
+                *frame.driven.entry(c).or_default() |= leaf;
+            }
+        }
+    }
     // An animation of visibility: its colours are a visible element's, faded out where it is not visible (as its
     // compilation draws the element, `Frame::visibilities`).
     let names_visibility = a.fields & afield::VISIBILITY != 0;
@@ -1174,7 +1290,119 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
 impl Animations {
     /// Whether an animation still changes something, or has values to write: the window must be drawn again.
     pub fn active(&self) -> bool {
-        !self.removed.is_empty() || self.playing.iter().any(|p| p.frozen.is_none() || p.dirty) || self.filled.iter().any(|p| p.dirty)
+        !self.removed.is_empty()
+            || self.playing.iter().any(|p| p.frozen.is_none() || p.dirty)
+            || self.filled.iter().any(|p| p.dirty)
+            || self.scripted.iter().any(|s| s.dirty || s.stale || s.clock.moving())
+    }
+
+    /// A script's animation set (`Element.animate`, its effect's keyframes, timing or target changed): `effect` its
+    /// keyframes compiled for `node` (None: compiled when it has a node, `compile_scripts`). One of the same uid is
+    /// replaced in its place (the composite order is the order the scripts made them), its values taken away first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_script(&mut self, uid: &str, element: i32, node: Option<usize>, keyframes: Vec<ScriptKeyframe>, timing: ScriptTiming, effect: Option<ScriptEffect>, clock: ScriptClock) {
+        let mut s = Scripted {
+            uid: uid.to_string(),
+            element,
+            node: node.unwrap_or(NO_NODE),
+            keyframes: Rc::new(keyframes),
+            timing,
+            parts: Vec::new(),
+            discrete: Vec::new(),
+            clock,
+            stale: true,
+            dirty: true,
+        };
+        if let Some(effect) = effect {
+            self.give_effect(&mut s, effect);
+        }
+        match self.scripted.iter().position(|x| x.uid == uid) {
+            Some(i) => {
+                let old = std::mem::replace(&mut self.scripted[i], s);
+                self.removed.extend(old.parts);
+            }
+            None => self.scripted.push(s),
+        }
+    }
+
+    fn give_effect(&mut self, s: &mut Scripted, effect: ScriptEffect) {
+        s.parts = effect
+            .parts
+            .into_iter()
+            .map(|a| {
+                self.next_id += 1;
+                // (No CSS events: its scripts give its own, phase 2 says nothing more is to be reported.)
+                Playing { id: self.next_id, node: s.node, animation: Rc::new(a), start: 0.0, frozen: None, phase: 2, iteration: 0.0, dirty: true }
+            })
+            .collect();
+        s.discrete = effect.discrete;
+        (s.stale, s.dirty) = (false, true);
+    }
+
+    /// A script animation's time changed (played, paused, sought, reversed, finished, its rate updated).
+    pub fn script_clock(&mut self, uid: &str, clock: ScriptClock) {
+        if let Some(s) = self.scripted.iter_mut().find(|s| s.uid == uid) {
+            (s.clock, s.dirty) = (clock, true);
+        }
+    }
+
+    /// A script animation cancelled (or removed, replaced by another): its values taken away.
+    pub fn cancel_script(&mut self, uid: &str) {
+        if let Some(i) = self.scripted.iter().position(|s| s.uid == uid) {
+            let s = self.scripted.remove(i);
+            self.removed.extend(s.parts);
+        }
+    }
+
+    /// Whether a script animation's keyframes are to be compiled (`compile_scripts`).
+    pub fn scripts_stale(&self) -> bool {
+        self.scripted.iter().any(|s| s.stale && s.node != NO_NODE)
+    }
+
+    /// The script animations whose keyframes are to be compiled again for their nodes (`compile`: a node's effect, its
+    /// page's `Page::script_effect`), their values taken away first.
+    pub fn compile_scripts(&mut self, compile: &mut dyn FnMut(usize, &[ScriptKeyframe], &ScriptTiming) -> ScriptEffect) {
+        let mut scripted = std::mem::take(&mut self.scripted);
+        for s in scripted.iter_mut().filter(|s| s.stale && s.node != NO_NODE) {
+            self.removed.extend(std::mem::take(&mut s.parts));
+            let effect = compile(s.node, &s.keyframes, &s.timing);
+            self.give_effect(s, effect);
+        }
+        self.scripted = scripted;
+    }
+
+    /// The script animations' elements found again (`node_of`: an element's node now; the scripts' places after their
+    /// page's tree changed or it was compiled again): one whose node changed is compiled again for its new one; one whose
+    /// element has none keeps its time with no effect (Blink runs it on, drawing nothing).
+    pub fn rebind_scripts(&mut self, node_of: &dyn Fn(i32) -> Option<usize>) {
+        for s in self.scripted.iter_mut() {
+            let node = node_of(s.element).unwrap_or(NO_NODE);
+            if node != s.node {
+                (s.node, s.stale, s.dirty) = (node, true, true);
+                // (Its parts' values were on another node, which another page's or the renumbering's own values hold.)
+                s.parts.clear();
+            }
+        }
+    }
+
+    /// A node restyled (its own values written again): its script animations compiled again (their neutral keyframes
+    /// are its own values) and written again.
+    pub fn restyled_script_node(&mut self, node: usize) {
+        for s in self.scripted.iter_mut().filter(|s| s.node == node) {
+            (s.stale, s.dirty) = (true, true);
+        }
+    }
+
+    /// The script animations of a page compiled again, carried to its new runner (their nodes found again by
+    /// `rebind_scripts`).
+    pub fn carry_scripts(&mut self, from: &mut Animations) {
+        let mut carried = std::mem::take(&mut from.scripted);
+        for s in carried.iter_mut() {
+            (s.node, s.stale, s.dirty) = (NO_NODE, true, true);
+            s.parts.clear();
+        }
+        carried.append(&mut self.scripted);
+        self.scripted = carried;
     }
 
     /// Whether an animation gives an element's visibility (its node `n`): no transition of it runs then (CSS
@@ -1187,6 +1415,9 @@ impl Animations {
     pub fn rewrite(&mut self) {
         for p in self.playing.iter_mut().chain(self.filled.iter_mut()) {
             p.dirty = true;
+        }
+        for s in self.scripted.iter_mut() {
+            s.dirty = true;
         }
     }
 
@@ -1208,6 +1439,25 @@ impl Animations {
                 }
                 None => false,
             });
+        }
+        // A script animation follows its node, compiled again where the node is new or styled again; one whose node was
+        // taken out has none (until `rebind_scripts` finds its element again).
+        for s in self.scripted.iter_mut().filter(|s| s.node != NO_NODE) {
+            match place(s.node) {
+                Some(n) => {
+                    s.node = n;
+                    for p in s.parts.iter_mut() {
+                        p.node = n;
+                    }
+                    if fresh.contains(&n) {
+                        (s.stale, s.dirty) = (true, true);
+                    }
+                }
+                None => {
+                    (s.node, s.stale) = (NO_NODE, true);
+                    s.parts.clear();
+                }
+            }
         }
         self.held = std::mem::take(&mut self.held).into_iter().filter_map(|(n, h)| place(n).filter(|m| !fresh.contains(m)).map(|m| (m, h))).collect();
         self.visibility = std::mem::take(&mut self.visibility).into_iter().filter_map(|(n, v)| place(n).map(|m| (m, v))).collect();
@@ -1394,6 +1644,19 @@ impl Animations {
                 finished.push(p.id);
             }
         }
+        // The scripts' animations, over the CSS ones, at their local time (before or after their active interval as their
+        // rate goes: Web Animations 1 §4.6.2's animation direction).
+        for s in self.scripted.iter_mut() {
+            s.dirty = false;
+            if s.node == NO_NODE || s.node >= page.nodes.len() {
+                continue;
+            }
+            let Some(local) = s.clock.local(now) else { continue };
+            for part in &s.parts {
+                let at = part.animation.sample(local, s.clock.rate >= 0.0).progress.map(|d| part.animation.at(d));
+                write_at(&mut self.held, &mut frame, page, part, at.as_ref());
+            }
+        }
         for id in finished {
             if let Some(i) = self.playing.iter().position(|p| p.id == id) {
                 let p = self.playing.remove(i);
@@ -1469,10 +1732,12 @@ impl Animations {
                 changed.push((n, f, toggled));
             }
         }
-        // What no animation writes to any more keeps the values written above: what was held of it is forgotten.
-        if self.playing.is_empty() {
+        // What no animation writes to any more keeps the values written above: what was held of it is forgotten (a script
+        // animation's own values are kept while it lasts: cancelled, it gives them back).
+        if self.playing.is_empty() && self.scripted.is_empty() {
             self.held.clear();
         }
+        self.driven = frame.driven;
         changed
     }
 }
@@ -1866,5 +2131,147 @@ mod tests {
         a.restyle(5000.0, 0, Some(&[Animation { paused: false, ..paused }]));
         a.advance(5250.0, &mut page);
         assert_eq!(width(&page), UiLength::Points(250.0));
+    }
+
+    /// A frame as the view runs it: the animations, then the transitions (what the animations drive masked), and the
+    /// animations written again over a transition that ended under them.
+    fn frame(now: f64, a: &mut Animations, t: &mut Transitions, page: &mut Page) {
+        a.advance(now, page);
+        t.masked.clone_from(&a.driven);
+        t.advance(now, page);
+        if std::mem::take(&mut t.ended_under_animation) {
+            a.rewrite();
+            a.advance(now, page);
+        }
+    }
+
+    fn px(page: &Page) -> f64 {
+        width(page).value
+    }
+
+    /// A script's effect on the box's width, from `from` to `to` px over `duration` ms (the effect `Element.animate`
+    /// compiles to, `CompiledPage::script_effect`).
+    fn script_widening(from: f64, to: f64, duration: f64, fill: Fill) -> ScriptEffect {
+        let mut a = Animation { name: String::new(), duration, fill, ..widening() };
+        a.frames[0].lengths.as_mut().unwrap()[0] = UiLength::Points(from);
+        a.frames[1].lengths.as_mut().unwrap()[0] = UiLength::Points(to);
+        ScriptEffect { parts: vec![a], ..ScriptEffect::default() }
+    }
+
+    fn playing_from(start: f64, rate: f64) -> ScriptClock {
+        ScriptClock { start: Some(start), hold: None, rate }
+    }
+
+    fn set(a: &mut Animations, uid: &str, effect: ScriptEffect, clock: ScriptClock) {
+        a.set_script(uid, 1, Some(0), Vec::new(), ScriptTiming::default(), Some(effect), clock);
+    }
+
+    #[test]
+    fn an_animation_hides_a_running_transition_of_its_property_and_a_script_one_goes_over_a_css_one() {
+        // A width transition from 100 to 2100 px over 2 s (1 px a ms), a CSS animation of it (100 to 300 over 3 s), and a
+        // script's (1000 to 2000 over 1 s): three writers of one field.
+        let spec = TransitionSpec { property: "width".into(), duration: 2000.0, delay: 0.0, easing: Easing::linear() };
+        let mut page = page(None);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(2100.0);
+        let mut t = Transitions::default();
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        write(&mut page.nodes[0].style, &shown);
+        let mut a = Animations::default();
+        a.restyle(0.0, 0, Some(&[Animation { duration: 3000.0, ..widening() }]));
+        set(&mut a, "s1", script_widening(1000.0, 2000.0, 1000.0, Fill::None), playing_from(0.0, 1.0));
+        frame(250.0, &mut a, &mut t, &mut page);
+        assert_eq!(px(&page), 1250.0, "the script's animation over the CSS one, over the transition");
+        a.cancel_script("s1");
+        frame(600.0, &mut a, &mut t, &mut page);
+        assert!((px(&page) - 140.0).abs() < 1e-9, "the CSS animation's: {}", px(&page));
+        // The transition runs on under it: its events at its own time, its end the box's own width under the animation.
+        frame(2000.0, &mut a, &mut t, &mut page);
+        assert!((px(&page) - (100.0 + 200.0 * 2.0 / 3.0)).abs() < 1e-9, "{}", px(&page));
+        let ended: Vec<_> = t.events.take().into_iter().map(|e| e.kind).collect();
+        assert_eq!(ended, vec!["transitionrun", "transitionstart", "transitionend"]);
+        a.restyle(2500.0, 0, None);
+        frame(2500.0, &mut a, &mut t, &mut page);
+        assert_eq!(px(&page), 2100.0, "the animation taken away: the width the transition ended at");
+    }
+
+    #[test]
+    fn no_transition_starts_on_a_property_an_animation_drives() {
+        let spec = TransitionSpec { property: "width".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() };
+        let mut page = page(None);
+        let mut a = Animations::default();
+        let mut t = Transitions::default();
+        a.restyle(0.0, 0, Some(&[widening()]));
+        frame(100.0, &mut a, &mut t, &mut page);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(600.0);
+        let shown = t.intercept(100.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        assert!(!t.moves(0), "no transition of a width an animation gives");
+        assert_eq!(shown.lengths[0], UiLength::Points(600.0), "the new width at once, under the animation");
+        // Once no animation gives it, a change of it transitions again.
+        a.restyle(200.0, 0, None);
+        frame(200.0, &mut a, &mut t, &mut page);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(900.0);
+        t.intercept(200.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        assert!(t.moves(0));
+    }
+
+    #[test]
+    fn a_held_script_animation_stays_still_and_a_negative_rate_runs_back() {
+        let mut page = page(None);
+        let mut a = Animations::default();
+        set(&mut a, "s1", script_widening(100.0, 300.0, 1000.0, Fill::None), playing_from(0.0, 1.0));
+        a.advance(500.0, &mut page);
+        assert_eq!(px(&page), 200.0);
+        // Paused at 250 ms: still, and nothing to draw again once written.
+        a.script_clock("s1", ScriptClock { start: None, hold: Some(250.0), rate: 1.0 });
+        a.advance(600.0, &mut page);
+        assert_eq!(px(&page), 150.0);
+        assert!(!a.active());
+        a.advance(900.0, &mut page);
+        assert_eq!(px(&page), 150.0);
+        // Reversed from 1000 ms at 1000 (its start time then 2000: its current time is (now - 2000) x -1).
+        a.script_clock("s1", playing_from(2000.0, -1.0));
+        assert!(a.active());
+        a.advance(1250.0, &mut page);
+        assert_eq!(px(&page), 250.0);
+        a.advance(1750.0, &mut page);
+        assert_eq!(px(&page), 150.0);
+        // Back at its start, played backwards: in its before phase, no fill: the box's own width.
+        a.advance(2000.0, &mut page);
+        assert_eq!(px(&page), 100.0);
+        // Twice as fast.
+        a.script_clock("s1", playing_from(2000.0, 2.0));
+        a.advance(2100.0, &mut page);
+        assert_eq!(px(&page), 140.0);
+    }
+
+    #[test]
+    fn a_cancelled_filling_script_animation_gives_the_own_value_back() {
+        let mut page = page(None);
+        let mut a = Animations::default();
+        set(&mut a, "s1", script_widening(100.0, 300.0, 1000.0, Fill::Forwards), playing_from(0.0, 1.0));
+        a.advance(500.0, &mut page);
+        a.advance(1200.0, &mut page);
+        assert_eq!(px(&page), 300.0, "filling forwards");
+        // Finished: its scripts hold it at its end.
+        a.script_clock("s1", ScriptClock { start: Some(0.0), hold: Some(1000.0), rate: 1.0 });
+        a.advance(1300.0, &mut page);
+        assert_eq!(px(&page), 300.0);
+        a.cancel_script("s1");
+        assert!(a.active());
+        a.advance(1400.0, &mut page);
+        assert_eq!(px(&page), 100.0, "the box's own width again");
+        // Set again, then replaced by keyframes of another width: the first's values go before the second's are written.
+        set(&mut a, "s2", script_widening(500.0, 500.0, 1000.0, Fill::Forwards), playing_from(1400.0, 1.0));
+        a.advance(1500.0, &mut page);
+        assert_eq!(px(&page), 500.0);
+        set(&mut a, "s2", ScriptEffect::default(), playing_from(1400.0, 1.0));
+        a.advance(1600.0, &mut page);
+        assert_eq!(px(&page), 100.0, "its new keyframes give no width");
     }
 }

@@ -166,6 +166,18 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
+    /// A script's keyframes compiled for an element (`node`, its node's place) as its `@keyframes` would be
+    /// (`CompiledPage::script_effect`).
+    pub fn script_effect(
+        &mut self,
+        node: usize,
+        keyframes: &[lilyframe_compiler::motion::ScriptKeyframe],
+        timing: &lilyframe_compiler::motion::ScriptTiming,
+    ) -> Result<lilyframe_compiler::motion::ScriptEffect, String> {
+        let Some(&id) = self.at.nodes.get(node) else { return Err("no element there".into()) };
+        self.page.script_effect(id, keyframes, timing)
+    }
+
     /// The page for a window of this size; the records of the nodes that changed.
     pub fn resize(&mut self, width: f64, height: f64) -> Restyled {
         let before = self.page.restructured();

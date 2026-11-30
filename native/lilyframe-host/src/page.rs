@@ -1620,6 +1620,18 @@ impl Page {
         self.take_restyled(restyled)
     }
 
+    /// A page compiled in the process: a script's keyframes (`Element.animate`) compiled for an element (`node`, its
+    /// node) as its `@keyframes` would be (`CompiledPage::script_effect`). A bundle's page has no compilation: Err.
+    pub fn script_effect(
+        &mut self,
+        node: usize,
+        keyframes: &[lilyframe_compiler::motion::ScriptKeyframe],
+        timing: &lilyframe_compiler::motion::ScriptTiming,
+    ) -> Result<lilyframe_compiler::motion::ScriptEffect, String> {
+        let Some(live) = self.live.as_mut() else { return Err("the page is not compiled in the process".into()) };
+        live.script_effect(node, keyframes, timing)
+    }
+
     /// A live restyle's records assigned, or its new tree kept for the view (`take_tree_change`).
     fn take_restyled(&mut self, restyled: crate::live::Restyled) -> Vec<Changed> {
         match restyled {
