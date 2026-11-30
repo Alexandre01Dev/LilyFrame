@@ -19,6 +19,7 @@ mod cpuprof;
 mod diff;
 mod electron;
 mod engine;
+mod frame_shots;
 #[cfg(windows)]
 mod heapprof;
 mod host;
@@ -1658,6 +1659,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // FROGLIGHT_STATS=<folder>: the window's frames, drops, GPU and JS heaps, written there every two seconds for
     // unbound-electron's scalpel (window_stats.rs).
     let mut window_stats = window_stats::WindowStats::from_env(started);
+    // FROGLIGHT_CAPTURE_EACH: every frame captured once the steps reach FROGLIGHT_CAPTURE_FROM (frame_shots.rs).
+    let mut frame_shots = frame_shots::FrameShots::from_env();
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
@@ -2700,6 +2703,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let Some(shot) = pending_shot.take() {
             let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
             println!("shot: {}", if ok { shot.as_str() } else { "not captured" });
+        }
+        if let Some(shots) = frame_shots.as_mut()
+            && steps_done >= shots.from
+        {
+            shots.take(e, fb_w, fb_h, view.frames);
         }
         // A capture at each step a scenario logs (TODO-STEP <name>), once its changes are laid out and drawn.
         if let (Some(prefix), Some(s)) = (&args.capture_steps, scripts.as_ref()) {
