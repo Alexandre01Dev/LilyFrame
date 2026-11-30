@@ -903,15 +903,15 @@
     if (asURL) return asURL;
     throw new TypeError(`Failed to resolve module specifier "${specifier}". Relative references must start with either "/", "./", or "../".`);
   }
-  // A URL of the page's site as the host knows it: its path when it is a file of the page's origin, the URL otherwise
-  // (a page of an Electron app's own scheme, `app://host/…`: the host asks the app for the address, never a path of
-  // this disk).
+  // A URL of the page's site as the host knows it: its path when it is a file of the page's origin (http, https, file),
+  // the URL otherwise (a page of an Electron app's own scheme, `app://host/…`: the host asks the app for the address,
+  // never a path of this disk).
   function sitePath(url) {
     try {
       const u = new URL(url);
       const page = new URL(currentURL());
       // (Its path as the disk has it: VS Code's file URIs encode the drive's colon, file:///c%3A/...)
-      if (u.protocol === 'file:' && page.protocol === 'file:' && u.host === page.host) return decodeURIComponent(u.pathname) + u.search;
+      if (u.protocol === page.protocol && u.host === page.host && /^(https?|file):$/.test(page.protocol)) return (u.protocol === 'file:' ? decodeURIComponent(u.pathname) : u.pathname) + u.search;
     } catch { /* not a URL */ }
     return url;
   }
@@ -949,7 +949,8 @@
       } else {
         code = hostCall('script.load', src);
         const address = code === undefined || code === null ? scriptAddress(src) : null;
-        if (address !== null) code = hostCall('script.load', address.startsWith('file:') ? sitePath(address) : address);
+        const again = address === null ? null : sitePath(address);
+        if (again !== null && again !== src) code = hostCall('script.load', again);
       }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
@@ -1009,6 +1010,49 @@
       handlerAttributeChanged(e, local, ns, value);
       if (ns === null && local === 'src' && isHtml(e, 'script') && old === null && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
       if (ns === null && local === 'value' && isHtml(e, 'input')) hostProperty(e, 'value', inputValue(e));
+    };
+  }
+  // A style sheet link fires `load` once its sheet is fetched and `error` when it cannot be, as Chromium's does: when it
+  // is connected to the page's document with an href and `stylesheet` among its rel, and again when its href or rel
+  // changes while it is. Scripts wait for it: rspack's and webpack's CSS chunk loading settles a chunk's promise in its
+  // link's onload (Fluxer's app never mounted, its chunks' promises pending), and Vite's preload helper. The host lays the
+  // sheet out itself; the bridge only asks it whether it has the file (`resource.exists`), as for an image.
+  {
+    const sheetRequests = new Map();
+    const sheetLink = (id) => isHtml(id, 'link') && /(^|\s)stylesheet(\s|$)/i.test(N.getAttr(id, 'rel') || '') && inDocument(id) === mainDocument;
+    const sheetExists = (href) => {
+      let url, page;
+      try {
+        url = new URL(href, documentBaseURL(mainDocument));
+        page = new URL(currentURL());
+      } catch { return false; }
+      if (url.protocol === 'data:') return true;
+      if (url.protocol === 'blob:') return blobURLs.has(url.href);
+      // (Another origin's sheet is the host's to fetch: the bridge cannot tell, and says it loaded.)
+      if (url.protocol !== page.protocol || url.host !== page.host) return true;
+      const answer = hostCall('resource.exists', sitePath(url.href));
+      return answer !== '0' && answer !== 0 && answer !== false;
+    };
+    const loadSheet = (id) => {
+      const href = N.getAttr(id, 'href');
+      if (href === null || href.trim() === '' || !sheetLink(id)) return;
+      const n = (sheetRequests.get(id) || 0) + 1;
+      sheetRequests.set(id, n);
+      queueTask(() => {
+        if (sheetRequests.get(id) !== n) return;
+        sheetRequests.delete(id);
+        if (sheetLink(id)) fireEvent(wrap(id), new Event(sheetExists(href) ? 'load' : 'error'));
+      });
+    };
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      loadSheet(id);
+    };
+    const previousAttribute = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previousAttribute(e, local, ns, old, value);
+      if (ns === null && (local === 'href' || local === 'rel') && old !== value && isConnected(e)) loadSheet(e);
     };
   }
 

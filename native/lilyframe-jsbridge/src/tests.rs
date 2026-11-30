@@ -200,6 +200,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.scrolled.insert(v[0].to_string(), (x, y));
             Some(format!("[{x},{y}]"))
         }
+        // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones.
+        "resource.exists" if arg.starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
         "script.load" => match arg {
             // (By its whole address: as a worker made from a blob names a script of its page's site.)
             "lib.js" | "file:///site/lib.js" => Some("var fromFile = 'loaded';".to_string()),
@@ -3152,6 +3154,65 @@ fn an_import_map_a_script_inserts_maps_the_imports_after_it() {
     assert_eq!(w.call("__lily_resolve_pair", r#"["./b.css","/lib/x.js"]"#), "/lib/b.css");
     assert_eq!(w.call("__lily_module_source", &blob), "globalThis.cssLoaded = 'yes';");
     assert_eq!(settle(&w, "await import(blobURL); return globalThis.cssLoaded;"), r#""yes""#);
+}
+
+/// A style sheet link fires load once the host has its file and error when it has none, as Chromium's does: when it is
+/// connected with an href, and again when its href changes. rspack's CSS chunk loading waits for it (Fluxer's app never
+/// mounted: its chunks' promises stayed pending). A link of another rel, or one with no href, fires nothing.
+#[test]
+fn a_style_sheet_link_fires_load_or_error() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"http://site.test/m.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const add = (href, rel) => new Promise((resolve) => {
+           const l = document.createElement('link');
+           l.rel = rel || 'stylesheet';
+           if (href !== null) l.href = href;
+           l.onload = () => resolve('load');
+           l.onerror = () => resolve('error');
+           document.body.append(l);
+           setTimeout(() => resolve('none'), 50);
+         });
+         const out = [await add('/sheets/a.css'), await add('sheets/missing.css'), await add('/sheets/a.css', 'icon'), await add(null)];
+         const events = [];
+         await new Promise((resolve) => {
+           const l = document.createElement('link');
+           l.rel = 'stylesheet';
+           l.href = '/sheets/missing.css';
+           l.onerror = () => { events.push('error'); l.href = '/sheets/b.css'; };
+           l.onload = () => { events.push('load'); resolve(); };
+           document.body.append(l);
+         });
+         out.push(events.join(' '));
+         return out;",
+    );
+    assert_eq!(r, r#"["load","error","none","none","error load"]"#, "{:?}", w.host.console);
+}
+
+/// An http page's image of its own origin is asked of the host by its path in the site (/img/a.png), as the page's
+/// other files: the host serves the site's files by path, and says it has none for one it lacks (the image's error).
+/// (Asking by the whole address is for the pages of an Electron app's own scheme only; an http page's images were asked
+/// so for a while, the host knew none of them, and a missing one loaded.)
+#[test]
+fn an_http_page_asks_for_its_own_origin_images_by_their_path() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"http://site.test/m.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const add = (src) => new Promise((resolve) => {
+           const img = document.createElement('img');
+           img.onload = () => resolve('load');
+           img.onerror = () => resolve('error');
+           img.src = src;
+           document.body.append(img);
+           setTimeout(() => resolve('none'), 50);
+         });
+         return [await add('/img/a.png'), await add('img/missing.png'), await add('http://site.test/img/missing.png')];",
+    );
+    assert_eq!(r, r#"["load","error","error"]"#, "{:?}", w.host.console);
 }
 
 /// window.postMessage hands the page's listener the ports its transfer list names (`e.ports`), in either form
