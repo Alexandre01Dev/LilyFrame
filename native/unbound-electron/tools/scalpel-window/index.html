@@ -363,6 +363,9 @@
   .tag { flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
   .tag.native { border-color: var(--k-froglight); color: var(--k-froglight); }
   .tag.bridge { border-color: var(--g-js); color: var(--g-js); }
+  /* (Scalpel's own tree, in the list beside the others: said in the accent, filled, so it is found at a glance.) */
+  .tag.self { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .item.self .name { color: var(--muted); }
   .tag.exp { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); text-transform: uppercase; letter-spacing: 0.04em; font-size: 9.5px; }
   .list .name { font-weight: 600; min-width: 150px; }
   .list .go { flex: none; width: 124px; display: flex; justify-content: flex-end; }
@@ -556,7 +559,8 @@ function drawHeader(v) {
   const onToolbar = new Set([...document.querySelectorAll('#tools [data-key]')].map((b) => b.dataset.key));
   // (L, the language, is the picker's, on top.)
   const keys = v.keys.filter(([k]) => k !== 'L' && !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one === '⏎' ? 'enter' : one)));
-  put('keys', [...keys, ['d', tr('theme')]].map(drawHint).join(''));
+  // (The theme's key, d, is said on its own control in the header, not here: one hint fewer, the foot on one line.)
+  put('keys', keys.map(drawHint).join(''));
 }
 
 // (The footer's hints are buttons, a click the key they say. A hint with one key is one button; one with several, ↑↓
@@ -627,7 +631,7 @@ function drawTools(v) {
 function drawTrees(t) {
   const items = t.items
     .map(
-      (it) => `<div class="item${it.selected ? ' sel' : ''}" data-pick="${it.index}">
+      (it) => `<div class="item${it.selected ? ' sel' : ''}${it.self ? ' self' : ''}" data-pick="${it.index}">
         <span class="n">${it.n <= 9 ? it.n : ''}</span>
         <span class="kind"><span class="badge" style="background:${kindColor(it.kind === 'froglight' && !it.native ? 'unbound-electron' : it.kind)}">${esc(it.kindLabel)}</span>${tags(it.tags)}</span>
         <span class="name">${esc(it.name)}</span>
@@ -680,8 +684,8 @@ function drawPick(p) {
   </div>`;
 }
 
-// (A FrogLight tree's tags: native, and whether its windows run on the JS bridge.)
-const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : /bridge/.test(t) ? 'bridge' : ''}">${esc(tr(t))}</span>`).join('');
+// (A FrogLight tree's tags: scalpel's own (self), native, and whether its windows run on the JS bridge.)
+const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : t === 'self' ? 'self' : /bridge/.test(t) ? 'bridge' : ''}">${esc(tr(t))}</span>`).join('');
 
 function summaryCard(title, totalMB, what, groups, trend = null, trendLabel = '') {
   const stack = groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('');
@@ -736,7 +740,7 @@ function drawTree(t) {
   if (t.loading) return `<div class="card"><div class="empty">${tr('Sampling {name}: one footprint call per process…', { name: esc(t.name) })}</div></div>`;
   const parts = [];
   const memory = t.measure === 'memory';
-  const kind = t.tags && t.tags.length ? `<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap"><span class="badge" style="background:${kindColor(t.kind === 'froglight' && !t.tags.includes('native') ? 'unbound-electron' : t.kind)}">${esc(t.kindLabel)}</span>${tags(t.tags)}</div>` : '';
+  const kind = t.tags && t.tags.length ? `<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap"><span class="badge" style="background:${kindColor(t.kind === 'froglight' && !t.tags.includes('native') && !t.tags.includes('self') ? 'unbound-electron' : t.kind)}">${esc(t.kindLabel)}</span>${tags(t.tags)}</div>` : '';
   const procs = trn(t.processes, '{n} process', '{n} processes');
   const what = `${memory ? tr('footprint of {procs}', { procs }) : procs}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
   parts.push(measuresBar(t));

@@ -677,8 +677,8 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 193 tests (`node --test test/*.test.cjs`; on 2026-11-30, with a JS bridge
-newer than the main checkout's in `FROG_JSBRIDGE`, 192 passed and 1 was skipped, the `frog` loop; the live
+`cd native/unbound-electron && npm test` runs 194 tests (`node --test test/*.test.cjs`; on 2026-11-30, with a JS bridge
+newer than the main checkout's in `FROG_JSBRIDGE`, 193 passed and 1 was skipped, the `frog` loop; the live
 `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk has less):
 
 - `codec`: every type the codec carries, and its refusals;
@@ -732,7 +732,7 @@ newer than the main checkout's in `FROG_JSBRIDGE`, 192 passed and 1 was skipped,
   from its process's); and, on macOS, a live Node dissected, its groups making its footprint and its heap read beside it.
 - `scalpel-ui`, `scalpel-hardware`, `scalpel-pick`, `scalpel-frames`, `scalpel-identity`, `scalpel-unbound`,
   `scalpel-i18n`: scalpel's interface, its model driven on fixtures (`ps` and `footprint` outputs, trees, samples): the
-  trees listed, named and listed again on their own, a tree opened down to its V8 spaces, the mark and its differences,
+  trees listed, named and listed again on their own, scalpel's own among them and cut out of the one around it, a tree opened down to its V8 spaces, the mark and its differences,
   two trees compared, auto,
   the JSON saved, back and quit, the terminal given back; the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
@@ -1094,7 +1094,10 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   whether the JS bridge is in them), Electron apps (VS Code one of them, named after its bundle like the others) and
   Chromium apps, each with its processes and RSS. ↑↓ and ⏎ or `1`–`9` open one, `p` takes a pid (the tree is then named after its program), `s` picks processes
   by hand. The list lists itself again at the trees' interval (5 s, 2 s at least; not while a pid is being typed), the
-  selection staying on its tree, which may have moved.
+  selection staying on its tree, which may have moved. Scalpel itself comes last, a FrogLight tree tagged *self*: from
+  `node tools/scalpel.cjs` (its `launcher`) down to its window, without the `ps`, `lsof` and `footprint` it runs to read
+  the others. Started from a terminal inside another app's tree (Claude's, VS Code's), it is cut out of that tree, in
+  the list and in that tree's samples; an app it started on unbound-electron (`x`) is listed on its own in turn.
 - **A tree**, as spark opens a profile: its footprint, then by role, process, group, category and, in unbound's
   isolates, V8 space, each line with its MB, its share of the tree and a bar. ⏎ or → opens a line, ← closes it, `e`
   opens all; `g` puts the groups first (who holds the JS heap); `t` shows the role table and the groups' bar.
@@ -1118,7 +1121,7 @@ change the interval), `r` samples at once, `m` marks a sample and
 every line then shows its difference against it (`u` unmarks), `s` saves the JSON (`--json`'s shape, with what each
 process took of the machine; `scalpel-<tree>-<time>.json` without `--json`), and `q` goes back (it quits from the list).
 The window draws its own title bar, with its title and icon and macOS's buttons, and follows the system's theme or keeps
-a light or a dark one. The keys along its foot are buttons: a click on one is that key (↑ and ↓ apart). Its page keeps
+a light or a dark one (`d` goes to the next). The keys along its foot are buttons: a click on one is that key (↑ and ↓ apart). Its page keeps
 the focus through its redraws: LilyFrame leaves the focus on an element taken out of the page, where the keys then go,
 never reaching the page's own listener (a browser gives the focus back to the body, the HTML "focus fixup"), so the page
 writes a region again only when what it shows changed and focuses the same control again, or blurs it, after each view.

@@ -212,12 +212,13 @@ function heapFoldersOf(environments, pids) {
  * those processes, wherever they are (a hand-picked set; measure-tree's `picked`). `heapFolder` left out:
  * the one the tree's environment names, if any. `options` (or the concurrency alone): `hardware` true for what each
  * process takes of the machine beyond memory (tools/scalpel-hardware.cjs: CPU, GPU, energy, disk, network, threads),
- * read before and after the footprint calls, a second apart at least.
+ * read before and after the footprint calls, a second apart at least; `except` the pids below the tree whose own trees
+ * it leaves out (another tree listed apart from it: scalpel's own, run from a terminal inside it).
  */
 async function collectAsync(pid, heapFolder, options = 4) {
-  const { concurrency = 4, hardware = false } = typeof options === 'number' ? { concurrency: options } : options || {};
+  const { concurrency = 4, hardware = false, except = [] } = typeof options === 'number' ? { concurrency: options } : options || {};
   const [table, environments] = await Promise.all([runAsync('/bin/ps', PS_TREE), runAsync('/bin/ps', PS_ENVIRONMENTS)]);
-  const list = Array.isArray(pid) ? picked(table, pid, environments) : tree(table, pid, environments);
+  const list = Array.isArray(pid) ? picked(table, pid, environments) : tree(table, pid, environments, except || []);
   const hw = hardware ? require('./scalpel-hardware.cjs') : null;
   const before = hw ? await hw.read(list.map((p) => p.pid)) : null;
   const byPid = new Map();

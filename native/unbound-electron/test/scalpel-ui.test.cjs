@@ -65,7 +65,7 @@ function opened(options = {}) {
 const rowsOf = (state) => ui.view(state).tree.rows;
 const selected = (state) => rowsOf(state).find((r) => r.selected);
 
-test('the running trees in a ps table: unbound, FrogLight, Electron apps (VS Code one of them), Chromium apps; nothing inside another, no launchd, not itself', () => {
+test('the running trees in a ps table: unbound, FrogLight, Electron apps (VS Code one of them), Chromium apps; nothing inside another, no launchd, itself last, as Scalpel', () => {
   const table = [
     '    1     0  1000 /sbin/launchd',
     '  200     1  5000 /opt/node /x/bin/unbound-electron.js /apps/foo/myapp --flag',
@@ -95,6 +95,7 @@ test('the running trees in a ps table: unbound, FrogLight, Electron apps (VS Cod
       ['electron', 'Visual Studio Code 400', 'data s/u', 2, 14000],
       ['electron', 'Slack 500', '', 2, 9000],
       ['chromium', 'Brave Browser 600', '', 2, 10000],
+      ['froglight', 'Scalpel 900', 'tools/scalpel-window', 2, 8000],
     ],
   );
   // (VS Code an Electron app like Slack, though no bundle test said so: the one told apart, for x alone.)
@@ -102,6 +103,65 @@ test('the running trees in a ps table: unbound, FrogLight, Electron apps (VS Cod
   assert.equal(trees[2].bundle, '/Applications/Visual Studio Code.app');
   assert.equal(ui.bundleOf('/Applications/Visual Studio Code.app/Contents/MacOS/Electron --inspect'), '/Applications/Visual Studio Code.app');
   assert.equal(ui.bundleOf('/opt/bin/thing --x'), '/opt/bin');
+});
+
+test("scalpel's own tree: from its launcher down to its window, listed last as FrogLight (self), cut out of the app whose terminal started it; an app it started on unbound-electron listed apart", () => {
+  const CLAUDE = '/Applications/Claude.app/Contents';
+  const table = [
+    '    1     0  1000 /sbin/launchd',
+    `  710     1 90000 ${CLAUDE}/MacOS/Claude`,
+    `  711   710 40000 ${CLAUDE}/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer) --type=renderer`,
+    '  720   710   500 /bin/zsh -il',
+    '  730   720 34000 /opt/node tools/scalpel.cjs --lang fr',
+    '  740   730 17000 /opt/node --max-semi-space-size=1 /y/bin/unbound-electron.js /y/tools/scalpel-window --lang fr',
+    '  741   740 105000 /x/froglight --site /y/tools/scalpel-window --electron 740',
+    '  750   740 30000 /opt/node /y/bin/unbound-electron.js /tmp/scalpel-unbound-x/Slack.app/Contents/Resources/app',
+    '  751   750 20000 /x/froglight --site /tmp/s --electron 750',
+    '  760   740  1200 /bin/ps -axww -o pid=,ppid=,rss=,command=',
+    '  761   740  1500 /usr/sbin/lsof -a -p 741 -d txt -Fpn',
+    '  762   740   700 (ps)',
+  ].join('\n');
+  const trees = ui.findTrees(table, 740, () => true);
+  assert.deepEqual(
+    trees.map((t) => [t.kind, t.name, t.label, t.processes, t.rss / 1024, t.pids, t.except ?? null, t.self ?? false]),
+    [
+      ['unbound-electron', 'unbound-electron 750', 'Resources/app', 2, 50000, [750, 751], null, false],
+      ['electron', 'Claude 710', '', 2, 130000, [710, 711], [730], false],
+      ['froglight', 'Scalpel 730', 'tools/scalpel-window', 3, 156000, [730, 740, 741], [750], true],
+    ],
+  );
+  // (Started by a shell's command line, which names scalpel.cjs too: still the launcher, not the shell.)
+  const fromShell = table.replace('  720   710   500 /bin/zsh -il', "  720   710   500 /bin/zsh -c 'cd /y && node tools/scalpel.cjs --lang fr'");
+  assert.equal(ui.findTrees(fromShell, 740, () => true)[2].name, 'Scalpel 730');
+  // (Without its launcher, its main process is its root; with no main process given, it is a tree like the others.)
+  const alone = table.replace('  740   730', '  740     1');
+  assert.deepEqual(ui.findTrees(alone, 740, () => true).map((t) => [t.name, t.processes, t.self ?? false]), [
+    ['unbound-electron 750', 2, false],
+    ['Claude 710', 3, false],
+    ['Scalpel 740', 2, true],
+  ]);
+  assert.equal(ui.findTrees(alone, 0, () => true).find((t) => t.pid === 740).name, 'unbound-electron 740');
+  // (Said as FrogLight, self and its bridge; the badge FrogLight's, not unbound's.)
+  const state = ui.initial({ trees: ui.withBridges(trees, new Set([741])), now: AT });
+  const item = ui.view(state).trees.items[2];
+  assert.deepEqual([item.kindLabel, item.tags, item.native, item.self], ['FrogLight', ['self', 'JS bridge'], true, true]);
+  assert.equal(ui.view(state).trees.items[1].self, false);
+  assert.match(ui.renderText(ui.view(state), { width: 120, height: 30 }).join('\n'), /3 FrogLight +730 +3 +152\.3 +\[self, JS bridge\] Scalpel · tools\/scalpel-window\n/);
+  assert.equal(ui.frogLightAs(ui.withBridges(trees, new Set([741]))[2]), 'FrogLight · self · JS bridge');
+  // (Opened, each tree's sample leaves out the trees counted apart below it.)
+  assert.deepEqual(run(state, '2').asked, [{ kind: 'sample', slot: 'a', pid: 710, except: [730] }]);
+  assert.deepEqual(run(state, '3').asked, [{ kind: 'sample', slot: 'a', pid: 730, except: [750] }]);
+  assert.deepEqual(run(state, '1').asked, [{ kind: 'sample', slot: 'a', pid: 750 }]);
+  assert.equal(run(state, '3').state.a.self, true);
+  const { tree } = require('../tools/measure-tree.cjs');
+  const plain = table.split('\n').map((l) => l.replace(/^(\s*\d+\s+\d+)\s+\d+/, '$1')).join('\n');
+  assert.deepEqual(tree(plain, 710, '', [730]).map((p) => p.pid), [710, 711]);
+  // (Its reads still in the table a sample takes are gone before footprint reads them, and a process unread is dropped.)
+  assert.deepEqual(tree(plain, 730, '', [750]).map((p) => p.pid).sort(), [730, 740, 741, 760, 761, 762]);
+  assert.deepEqual(tree(plain, 710).map((p) => p.pid).sort(), [710, 711, 730, 740, 741, 750, 751, 760, 761, 762], 'nothing left out unless asked');
+  // (Picked by hand, its processes are Scalpel's.)
+  const rows = ui.processRows(table, trees);
+  assert.deepEqual(rows.filter((r) => r.tree === 'Scalpel 730').map((r) => r.pid), [730, 741, 740]);
 });
 
 test("a sample as spark's tree, by role: roles, processes, groups, categories, and the V8 pages' isolates and spaces", () => {

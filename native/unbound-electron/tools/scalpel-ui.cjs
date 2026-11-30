@@ -53,6 +53,9 @@ const GROUP_LABEL = Object.fromEntries(scalpel.GROUPS.map((g) => [g.key, g.label
 const V8_TAG = 'App-Specific Tag 16';
 const WRAPPER = /^(\S*\/)?(sh|bash|zsh|env)(\s|$)/;
 const VSCODE = /Visual Studio Code|VSCodium|Code - OSS|Code - Insiders|\/MacOS\/Code(\s|$)/;
+// (What scalpel runs to read the machine: ps, lsof, footprint, and the hardware's (tools/scalpel-hardware.cjs); `(ps)`
+// once one has ended and not yet been reaped.)
+const SCALPEL_READS = /^(\S*\/)?\(?(ps|lsof|footprint|ioreg|nettop|osascript|sysctl)(\)|\s|$)/;
 
 const MB = (bytes) => bytes / MIB;
 const MEASURE_KEYS = hw.MEASURES.map((m) => m.key);
@@ -93,24 +96,25 @@ function treeName(kind, command, pid, native = true) {
 /** A FrogLight window is native unless unbound-electron started it (it then links to its main process: --electron). */
 const nativeFrogLight = (command) => !/\s--electron[= ]/.test(command);
 
-/** A tree's kind, said: FrogLight's as what it runs. */
+/** A tree's kind, said: FrogLight's as what it runs (scalpel's own, FrogLight). */
 function kindLabel(t) {
-  return t.kind === 'froglight' && t.native === false ? ON_FROGLIGHT : KIND_LABELS[t.kind] || t.kind;
+  return t.kind === 'froglight' && t.native === false && !t.self ? ON_FROGLIGHT : KIND_LABELS[t.kind] || t.kind;
 }
 
 /** Whether a tree's FrogLight windows run on the JS bridge (liblilyframe_jsbridge mapped), said; null when unknown. */
 const bridgeText = (t) => (t && t.jsBridge === true ? 'JS bridge' : t && t.jsBridge === false ? 'no JS bridge' : null);
 
-/** What a tree is beside its kind: a FrogLight's native, and whether it is on the JS bridge. */
+/** What a tree is beside its kind: scalpel's own (self), a FrogLight's native, and whether it is on the JS bridge. */
 function tagsOf(t) {
   if (!t || (t.kind !== 'froglight' && t.kind !== 'unbound-electron')) return [];
+  if (t.self) return ['self', bridgeText(t)].filter(Boolean);
   return [t.kind === 'froglight' && t.native !== false && 'native', bridgeText(t)].filter(Boolean);
 }
 
 /** What a tree's FrogLight processes are called in it: an unbound-electron app's windows, or native ones. */
 function frogLightAs(t) {
   if (!t || (t.kind !== 'froglight' && t.kind !== 'unbound-electron')) return null;
-  const base = t.kind === 'unbound-electron' || t.native === false ? ON_FROGLIGHT : 'FrogLight';
+  const base = t.kind === 'unbound-electron' || (t.native === false && !t.self) ? ON_FROGLIGHT : 'FrogLight';
   return [base, ...tagsOf(t).map((x) => tr(x))].join(' · ');
 }
 
@@ -148,7 +152,11 @@ function treeLabel(kind, command) {
  * are no part of one of those. Each with its kind, name, label, processes (shells and `env`s left out) and RSS in bytes;
  * unbound's first, then FrogLight's, Electron's, Chromium's, the biggest first. VS Code is an Electron app like the
  * others, said as one; `vscode` on its tree only keeps x from starting it (whyNotUnbound).
- * `self` (the window's own main process) is left out; `isElectron(bundle)` tells Electron's bundles from Chromium's.
+ * `self` (the window's own main process) is scalpel's own tree, listed last as a FrogLight one with `self` true and
+ * named Scalpel: from `node tools/scalpel.cjs` that started it, when it did, down to its window, wherever it was started
+ * from (a terminal inside another app's tree: it is then cut out of that tree, which says so in `except`, the roots its
+ * sample leaves out; so is an app scalpel started on unbound-electron, x, out of scalpel's). `isElectron(bundle)` tells
+ * Electron's bundles from Chromium's.
  * A FrogLight tree says whether it is `native`; an app's tree carries its `bundle` (the experimental unbound option);
  * each its FrogLight processes' pids (`froglights`), and `jsBridge` null until withBridges says whether they run on it.
  */
@@ -183,38 +191,78 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     const kind = kindOf(r);
     if (kind) kinds.set(r.pid, kind);
   }
+  // (Scalpel's own tree: from the launcher that started its main process, if one did.)
+  const selfRoot = byPid.has(self) ? selfRootOf(byPid, self) : 0;
+  if (selfRoot) {
+    kinds.delete(self);
+    kinds.set(selfRoot, 'froglight');
+  }
+  // (Inside another tree, a tree is part of it; but scalpel's own is listed wherever it runs, and so is an app it
+  // started on unbound-electron, though it runs below scalpel.)
   const insideAnother = (pid) => {
+    if (pid === selfRoot) return false;
     const seen = new Set([pid]);
     for (let p = byPid.get(pid).ppid; p > 1 && byPid.has(p) && !seen.has(p); p = byPid.get(p).ppid) {
+      if (p === selfRoot && kinds.get(pid) === 'unbound-electron') return false;
       if (kinds.has(p)) return true;
       seen.add(p);
     }
     return false;
   };
+  const roots = new Set([...kinds.keys()].filter((pid) => !insideAnother(pid)));
+  // (A tree's processes stop at another tree listed: the roots met are the ones its sample leaves out.)
   const below = (pid) => {
     const out = [];
+    const cut = [];
     const seen = new Set();
     for (const stack = [pid]; stack.length; ) {
       const p = stack.pop();
       if (seen.has(p)) continue;
       seen.add(p);
+      if (p !== pid && roots.has(p)) {
+        cut.push(p);
+        continue;
+      }
       if (byPid.has(p)) out.push(byPid.get(p));
       for (const c of children.get(p) || []) stack.push(c.pid);
     }
-    return out.filter((r) => !WRAPPER.test(r.command));
+    return { list: out.filter((r) => !WRAPPER.test(r.command)), cut };
   };
   const trees = [];
   for (const [pid, kind] of kinds) {
-    if (pid === self || insideAnother(pid)) continue;
+    if (!roots.has(pid)) continue;
     const { command } = byPid.get(pid);
-    const list = below(pid);
-    const native = kind === 'froglight' ? nativeFrogLight(command) : null;
+    const mine = pid === selfRoot;
+    // (Scalpel's own reads, ps, lsof, footprint and the hardware's, are no part of what it runs: they come and go.)
+    const { list: all, cut } = below(pid);
+    const list = mine ? all.filter((r) => !(r.ppid === self && SCALPEL_READS.test(r.command))) : all;
+    const native = kind === 'froglight' && !mine ? nativeFrogLight(command) : null;
     const bundle = kind === 'electron' || kind === 'chromium' ? bundleOf(command) : null;
     const vscode = kind === 'electron' && VSCODE.test(command);
     const froglights = list.filter((r) => /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
-    trees.push({ pid, kind, name: treeName(kind, command, pid, native !== false), label: treeLabel(kind, command), processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, vscode, froglights, jsBridge: null, pids: list.map((r) => r.pid), cpu: null });
+    const name = mine ? `Scalpel ${pid}` : treeName(kind, command, pid, native !== false);
+    const label = mine ? treeLabel('unbound-electron', byPid.get(self).command) : treeLabel(kind, command);
+    trees.push({ pid, kind, name, label, processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, vscode, froglights, jsBridge: null, pids: list.map((r) => r.pid), cpu: null, ...(mine ? { self: true } : {}), ...(cut.length ? { except: cut.sort((a, b) => a - b) } : {}) });
   }
-  return trees.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
+  return trees.sort((a, b) => Boolean(a.self) - Boolean(b.self) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
+}
+
+/**
+ * Where scalpel's own tree starts, its main process `self` given (a row of `byPid`, pid → { ppid, command }): the
+ * `node tools/scalpel.cjs` that started it, shells between them skipped, else `self` itself.
+ */
+function selfRootOf(byPid, self) {
+  let root = self;
+  const seen = new Set([self]);
+  for (let p = byPid.get(self).ppid; p > 1 && byPid.has(p) && !seen.has(p); p = byPid.get(p).ppid) {
+    seen.add(p);
+    const { command } = byPid.get(p);
+    // (A shell first: `zsh -c 'node tools/scalpel.cjs'` names it too, but is no part of it.)
+    if (WRAPPER.test(command)) continue;
+    if (/(^|[\s/])scalpel\.cjs(\s|$)/.test(command)) root = p;
+    else break;
+  }
+  return root;
 }
 
 // ---- every process, to pick some by hand ----
@@ -238,24 +286,19 @@ function programOf(command) {
 /**
  * Every process of a `ps -axww -o pid=,ppid=,rss=,command=` table, to pick from: each with its program, its role (as
  * in its tree, measure-tree's), its RSS in bytes and the tree it is part of (`trees`, findTrees's: its name, app and
- * kind), launchd, shells, `env`s and `self`'s own tree left out. The trees' processes first, in the trees' order, each tree's
- * main process first and the others biggest first; then the others, biggest first.
+ * kind), launchd, shells and `env`s left out; scalpel's own as Scalpel's (findTrees). The trees' processes first, in the
+ * trees' order, each tree's main process first and the others biggest first; then the others, biggest first.
  */
-function processRows(table, trees, self = 0) {
+function processRows(table, trees) {
   const rows = [];
   for (const line of table.split('\n')) {
     const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
     if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]) * 1024, command: m[4] });
   }
-  const mine = new Set(self ? [self] : []);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const r of rows) if (mine.has(r.ppid) && !mine.has(r.pid)) mine.add(r.pid), (grew = true);
-  }
   const treeOf = new Map();
   trees.forEach((t, order) => (t.pids || [t.pid]).forEach((pid) => treeOf.set(pid, { t, order })));
   return rows
-    .filter((r) => r.pid > 1 && !mine.has(r.pid) && !WRAPPER.test(r.command))
+    .filter((r) => r.pid > 1 && !WRAPPER.test(r.command))
     .map((r) => {
       const at = treeOf.get(r.pid);
       const top = Boolean(at && at.t.pid === r.pid);
@@ -672,7 +715,8 @@ function stamp(at) {
   return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
 }
 
-const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, vscode: Boolean(t.vscode), sample: null, at: null, gone: false, history: [] });
+// (`except`: the trees listed apart from it, below it, that its sample leaves out: findTrees's. `self`: scalpel's own.)
+const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, vscode: Boolean(t.vscode), ...(t.self ? { self: true } : {}), ...(t.except ? { except: t.except } : {}), sample: null, at: null, gone: false, history: [] });
 /** A tree opened by its pid, named once sampled: its program's name and its pid ('busy-target.cjs 23120'). */
 function programName(sample, pid) {
   const root = sample.processes.find((p) => p.pid === pid) || sample.processes[0];
@@ -683,7 +727,7 @@ const choices = (s) => (here(s).forCompare && s.a ? s.trees.filter((t) => t.pid 
 
 function sample(s, slot) {
   const x = s[slot];
-  return { ...ask(s, { kind: 'sample', slot, pid: x.pid, ...(x.pids ? { pids: x.pids } : {}) }), busy: s.busy + 1 };
+  return { ...ask(s, { kind: 'sample', slot, pid: x.pid, ...(x.pids ? { pids: x.pids } : {}), ...(x.except ? { except: x.except } : {}) }), busy: s.busy + 1 };
 }
 
 // ---- processes picked by hand ----
@@ -1418,6 +1462,7 @@ function treesView(s) {
       kindLabel: kindText(t),
       tags: tagsOf(t),
       native: t.kind === 'froglight' && t.native !== false,
+      self: Boolean(t.self),
       jsBridge: t.jsBridge ?? null,
       unbound: unboundOffered(t) && !screen.forCompare,
       pid: t.pid,
@@ -2109,9 +2154,9 @@ function treesBody(t) {
   for (const item of t.items) {
     if (item.selected) selected = body.length;
     const tags = item.tags.length ? `[${item.tags.map((x) => tr(x)).join(', ')}]` : '';
-    // (An app's name says what it is; unbound-electron's or FrogLight's would only say the kind again.)
+    // (An app's name says what it is, and Scalpel's; unbound-electron's or FrogLight's would only say the kind again.)
     const name = item.name.replace(new RegExp(` ${item.pid}$`), '');
-    const what = [tags, [item.kind === 'electron' || item.kind === 'chromium' ? name : '', item.label].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
+    const what = [tags, [item.kind === 'electron' || item.kind === 'chromium' || item.self ? name : '', item.label].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
     body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? `   (${tr('x: unbound')})` : ''}`));
   }
   if (!t.items.length) body.push(`   ${t.listed ? tr('nothing running worth dissecting (unbound-electron, VS Code, FrogLight, Electron, Chromium): type a pid') : tr('listing…')}`);
@@ -2450,10 +2495,10 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
       listTrees(self).then((trees) => dispatch({ type: 'trees', trees }), failed('list'));
       break;
     case 'sample':
-      scalpel.collectAsync(effect.pids || effect.pid, undefined, { hardware: true }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
+      scalpel.collectAsync(effect.pids || effect.pid, undefined, { hardware: true, except: effect.except }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
       break;
     case 'processes':
-      runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']).then((table) => dispatch({ type: 'processes', rows: processRows(table, findTrees(table, self), self) }), failed('processes'));
+      runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']).then((table) => dispatch({ type: 'processes', rows: processRows(table, findTrees(table, self)) }), failed('processes'));
       break;
     case 'save': {
       const text = `${JSON.stringify(effect.result, null, 2)}\n`;

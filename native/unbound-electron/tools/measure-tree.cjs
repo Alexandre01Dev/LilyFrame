@@ -53,6 +53,9 @@ const VSCODE_UTILITIES = {
  */
 function roleOf(command, isTop, environment = '') {
   if (/(^|\/)froglight(\s|$)/.test(command)) return 'window';
+  // (scalpel's launcher, above its window's main process, unbound-electron's: that one is the main, wherever it is.)
+  if (/(^|[\s/])scalpel\.cjs(\s|$)/.test(command)) return 'launcher';
+  if (/(^|\/)unbound-electron\.js(\s|$)/.test(command) && !/utility-child\.cjs/.test(command)) return 'main';
   if (/--type=renderer\b/.test(command)) return 'renderer';
   if (/--type=gpu-process\b/.test(command)) return 'gpu';
   if (/--utility-sub-type=network\.mojom\.NetworkService\b/.test(command)) return 'network';
@@ -93,14 +96,16 @@ const run = (file, args) => {
 
 /**
  * The processes of a `ps -axww -o pid=,ppid=,command=` table below `pid` (and `pid` itself), shells and `env` left
- * out; `environments` the same table with `-E` (each command followed by its environment), or ''.
+ * out; `environments` the same table with `-E` (each command followed by its environment), or ''; `except` pids whose
+ * own trees are left out (a tree running below this one but counted apart).
  */
-function tree(table, pid, environments = '') {
+function tree(table, pid, environments = '', except = []) {
   const rows = rowsOf(table);
   const inside = new Set([pid]);
+  const out = new Set(except.filter((p) => p !== pid));
   for (let grew = true; grew; ) {
     grew = false;
-    for (const r of rows) if (inside.has(r.ppid) && !inside.has(r.pid)) inside.add(r.pid), (grew = true);
+    for (const r of rows) if (inside.has(r.ppid) && !inside.has(r.pid) && !out.has(r.pid)) inside.add(r.pid), (grew = true);
   }
   const wrapper = (c) => /^(\S*\/)?(sh|bash|zsh|env)(\s|$)/.test(c);
   return described(rows, rows.filter((r) => inside.has(r.pid) && !wrapper(r.command)), environments);
