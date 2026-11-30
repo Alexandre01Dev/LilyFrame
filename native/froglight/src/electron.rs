@@ -7,6 +7,7 @@
 //! close, which the main process decides, a resize, a move, focus, the page's title, a menu item chosen).
 
 use crate::engine::{Engine, c};
+use crate::window_motion::{self, Asked};
 use lilyframe_host::app_window::{AppManifest, AppWindow, Controls, TitleBarOptions, css_color};
 use lilyframe_host::electron;
 use lilyframe_host::json::{self, Json};
@@ -15,13 +16,15 @@ use std::ffi::c_void;
 type GlfwFn = unsafe extern "C" fn(*mut c_void);
 type GlfwCloseFn = unsafe extern "C" fn(*mut c_void, i32);
 type GlfwAttribFn = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+type GlfwSetAttribFn = unsafe extern "C" fn(*mut c_void, i32, i32);
 type GlfwLimitsFn = unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32);
 type PositionFn = unsafe extern "C" fn(i32, *mut i32, *mut i32);
 type SetPairFn = unsafe extern "C" fn(i32, i32, i32);
 type WindowFn = unsafe extern "C" fn(i32);
 
-/// GLFW_ICONIFIED, GLFW_DONT_CARE.
+/// GLFW_ICONIFIED, GLFW_FOCUS_ON_SHOW, GLFW_DONT_CARE.
 const GLFW_ICONIFIED: i32 = 0x0002_0002;
+const GLFW_FOCUS_ON_SHOW: i32 = 0x0002_000C;
 const GLFW_DONT_CARE: i32 = -1;
 
 /// The engine's and GLFW's window calls this mode uses beyond FrogLight's own (`engine::symbol`; any missing one
@@ -32,6 +35,7 @@ struct Calls {
     show: Option<GlfwFn>,
     set_should_close: Option<GlfwCloseFn>,
     attrib: Option<GlfwAttribFn>,
+    set_attrib: Option<GlfwSetAttribFn>,
     size_limits: Option<GlfwLimitsFn>,
     get_position: Option<PositionFn>,
     set_position: Option<SetPairFn>,
@@ -51,6 +55,7 @@ impl Calls {
                 show: f(b"glfwShowWindow\0").map(|p| std::mem::transmute::<*mut c_void, GlfwFn>(p)),
                 set_should_close: f(b"glfwSetWindowShouldClose\0").map(|p| std::mem::transmute::<*mut c_void, GlfwCloseFn>(p)),
                 attrib: f(b"glfwGetWindowAttrib\0").map(|p| std::mem::transmute::<*mut c_void, GlfwAttribFn>(p)),
+                set_attrib: f(b"glfwSetWindowAttrib\0").map(|p| std::mem::transmute::<*mut c_void, GlfwSetAttribFn>(p)),
                 size_limits: f(b"glfwSetWindowSizeLimits\0").map(|p| std::mem::transmute::<*mut c_void, GlfwLimitsFn>(p)),
                 get_position: f(b"window_get_position\0").map(|p| std::mem::transmute::<*mut c_void, PositionFn>(p)),
                 set_position: f(b"window_set_position\0").map(|p| std::mem::transmute::<*mut c_void, SetPairFn>(p)),
@@ -97,9 +102,23 @@ pub struct ElectronWindow {
     ready_sent: bool,
     /// A frame was drawn in the window (the engine's window shown before it shows an empty one).
     drawn: bool,
-    show_when_ready: bool,
+    /// Shown once a frame is drawn in it (Some(focus): `show` takes the focus, `showInactive` not). The window is made
+    /// hidden and a `show: true` one is shown so: AppKit's opening animation then shows the page, not an empty window.
+    show_when_ready: Option<bool>,
     /// A capture or a hidden run: the window is never shown, whatever the main process asks.
     never_show: bool,
+    /// Its minimum and maximum sizes (a size asked for is kept within them, as Electron keeps it).
+    limits: (Option<(i32, i32)>, Option<(i32, i32)>),
+    /// An animated setBounds to glide to (macOS), run from the main loop inside the poll's scope (`after_poll`).
+    glide: Option<Asked>,
+    /// macOS: to be ordered in after the next poll (Some(focus)).
+    #[cfg(target_os = "macos")]
+    order_in: Option<bool>,
+    /// macOS: the NSWindow behind the engine's (its animated frame, AppKit's full screen, showing it inactive).
+    #[cfg(target_os = "macos")]
+    ns: Option<window_motion::mac::Id>,
+    #[cfg(target_os = "macos")]
+    full: window_motion::FullScreen,
     warned: std::collections::HashSet<&'static str>,
 }
 
@@ -232,8 +251,17 @@ impl ElectronWindow {
             loaded_sent: false,
             ready_sent: false,
             drawn: false,
-            show_when_ready: false,
+            // (FROG_WINDOW_HIDDEN_ON_CREATE: a run whose windows stay hidden until the main process shows them.)
+            show_when_ready: (start.show && !never_show && !window_motion::hidden_by_env()).then_some(true),
             never_show,
+            limits: (start.min, start.max),
+            glide: None,
+            #[cfg(target_os = "macos")]
+            order_in: None,
+            #[cfg(target_os = "macos")]
+            ns: None,
+            #[cfg(target_os = "macos")]
+            full: window_motion::FullScreen::new(std::time::Instant::now()),
             warned: Default::default(),
         }
     }
@@ -256,9 +284,17 @@ impl ElectronWindow {
             unsafe { set(window, x, y) };
         }
         self.limits(e, window, start.min, start.max);
+        #[cfg(target_os = "macos")]
+        {
+            self.ns = window_motion::mac::ns_window(Self::glfw(e, window));
+            if let Some(ns) = self.ns {
+                window_motion::mac::watch_full_screen(ns);
+            }
+        }
     }
 
     fn limits(&mut self, e: &Engine, window: i32, min: Option<(i32, i32)>, max: Option<(i32, i32)>) {
+        self.limits = (min, max);
         let Some(set) = self.calls.size_limits else {
             if min.is_some() || max.is_some() {
                 self.missing("glfwSetWindowSizeLimits");
@@ -287,9 +323,163 @@ impl ElectronWindow {
     fn state(&self, e: &Engine, window: i32) -> Seen {
         // SAFETY: live windows.
         let focused = unsafe { (e.window_is_focused)(window) } != 0;
-        let maximized = e.optional.window_is_maximized.is_some_and(|f| unsafe { f(window) } != 0);
+        let maximized = window_motion::maximized(
+            self.full_screen_phase(),
+            || e.optional.window_is_maximized.is_some_and(|f| unsafe { f(window) } != 0),
+            self.seen.is_some_and(|s| s.maximized),
+        );
         let minimized = self.calls.attrib.is_some_and(|f| unsafe { f(Self::glfw(e, window), GLFW_ICONIFIED) } != 0);
-        Seen { bounds: self.bounds(e, window), focused, maximized, minimized, fullscreen: self.fullscreen, visible: self.visible }
+        Seen { bounds: self.bounds(e, window), focused, maximized, minimized, fullscreen: self.full_screen(), visible: self.visible }
+    }
+
+    /// Where the window is in AppKit's full screen (elsewhere, windowed: the engine's full screen is a video mode).
+    fn full_screen_phase(&self) -> window_motion::Phase {
+        #[cfg(target_os = "macos")]
+        if self.ns.is_some() {
+            return self.full.phase();
+        }
+        window_motion::Phase::Windowed
+    }
+
+    /// In full screen as `isFullScreen` and its events say: macOS, AppKit's (from the end of entering to the end of
+    /// leaving); elsewhere, the engine's as last asked.
+    fn full_screen(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.ns.is_some() {
+            return self.full.reported();
+        }
+        self.fullscreen
+    }
+
+    /// The window shown now: `show` brings it in front with the focus (GLFW's show, then its focus, as Electron's
+    /// activate and makeKeyAndOrderFront:), `showInactive` in front without it (macOS: orderFrontRegardless, as
+    /// Electron; elsewhere GLFW's show with its focus-on-show off).
+    fn show_now(&mut self, e: &Engine, window: i32, focus: bool) {
+        // macOS: ordered in right after the next poll (`after_poll`), once the engine applied the frame changes asked
+        // before it; the loop woken for it (it would otherwise sleep up to half a second first).
+        #[cfg(target_os = "macos")]
+        if self.ns.is_some() {
+            self.order_in = Some(focus);
+            wake(e);
+            return;
+        }
+        window_motion::trace(if focus { "show" } else { "show inactive" });
+        let gl = Self::glfw(e, window);
+        if !focus && let (Some(attrib), Some(show)) = (self.calls.set_attrib, self.calls.show) {
+            // SAFETY: a live GLFW window on its own thread.
+            unsafe {
+                attrib(gl, GLFW_FOCUS_ON_SHOW, 0);
+                show(gl);
+                attrib(gl, GLFW_FOCUS_ON_SHOW, 1);
+            }
+            return;
+        }
+        // SAFETY: a live window on its own thread.
+        unsafe { (e.window_show)(window) };
+        if focus && let Some(f) = self.calls.focus {
+            unsafe { f(gl) };
+        }
+        wake(e);
+    }
+
+    /// macOS: the window ordered in as `show_now` asked. The frame changes AppKit has not given the window server yet
+    /// are flushed first (a window ordered in before them opens where it was, then jumps: AppKit commits them when its
+    /// run loop turns, and the engine moved the window outside of it).
+    #[cfg(target_os = "macos")]
+    fn order_in(&mut self, e: &Engine, window: i32) {
+        let (Some(focus), Some(ns)) = (self.order_in.take(), self.ns) else { return };
+        window_motion::mac::flush();
+        window_motion::trace(&format!("{} at {:?}", if focus { "show" } else { "show inactive" }, self.bounds(e, window)));
+        if !focus {
+            window_motion::mac::order_front_regardless(ns);
+            return;
+        }
+        let gl = Self::glfw(e, window);
+        // SAFETY: a live GLFW window on its own thread.
+        match self.calls.show {
+            Some(show) => unsafe { show(gl) },
+            None => unsafe { (e.window_show)(window) },
+        }
+        if let Some(f) = self.calls.focus {
+            unsafe { f(gl) };
+        }
+    }
+
+    /// A frame asked for, set at once (the engine's calls, applied at the next poll).
+    fn set_bounds_now(&mut self, e: &Engine, window: i32, asked: Asked) {
+        let now = self.bounds(e, window);
+        let (x, y, w, h) = asked.resolve(now, self.limits.0, self.limits.1);
+        if (w, h) != (now.2, now.3) && w > 0 && h > 0 {
+            match self.calls.set_size {
+                // SAFETY: a live window.
+                Some(set) => unsafe { set(window, w, h) },
+                None => self.missing("window_set_size"),
+            }
+        }
+        if (x, y) != (now.0, now.1) {
+            match self.calls.set_position {
+                // SAFETY: a live window.
+                Some(set) => unsafe { set(window, x, y) },
+                None => self.missing("window_set_position"),
+            }
+        }
+    }
+
+    /// Whether an animated setBounds glides: macOS, the window on screen (a hidden or minimized one takes its frame at
+    /// once, as AppKit gives it).
+    fn can_glide(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(ns) = self.ns {
+            return self.drawn && !self.never_show && window_motion::mac::on_screen(ns);
+        }
+        false
+    }
+
+    /// Called by the main loop right after each poll (the engine's queued window calls applied, the resize callback
+    /// drawing): the window ordered in when it is to be shown (macOS), then the animated setBounds asked since.
+    pub fn after_poll(&mut self, e: &Engine, window: i32) {
+        #[cfg(target_os = "macos")]
+        self.order_in(e, window);
+        self.glide(e, window);
+    }
+
+    /// The animated setBounds asked since the last poll, run: macOS, AppKit's setFrame:display:animate:, which returns
+    /// when the window is there (some 0.2 s), the page drawn at each step by the resize callback. Otherwise the frame
+    /// is set at once.
+    fn glide(&mut self, e: &Engine, window: i32) {
+        let Some(asked) = self.glide.take() else { return };
+        #[cfg(target_os = "macos")]
+        if let Some(ns) = self.ns
+            && window_motion::mac::on_screen(ns)
+            && !window_motion::mac::in_full_screen(ns)
+        {
+            let (x, y, w, h) = asked.resolve(self.bounds(e, window), self.limits.0, self.limits.1);
+            window_motion::trace(&format!("glide to {x},{y} {w}x{h}"));
+            window_motion::mac::glide(ns, window_motion::to_cocoa((x, y, w, h), window_motion::mac::primary_height()));
+            window_motion::trace("glide done");
+            return;
+        }
+        self.set_bounds_now(e, window, asked);
+    }
+
+    /// macOS: AppKit's full screen moved on (its notifications), and a `setFullScreen` waiting done once the window
+    /// can (on screen, no transition under way).
+    #[cfg(target_os = "macos")]
+    fn full_screen_step(&mut self, e: &Engine) {
+        let Some(ns) = self.ns else { return };
+        let now = std::time::Instant::now();
+        let (news, phase) = window_motion::mac::full_screen_news();
+        let before = self.full.phase();
+        self.full.observe(news, phase, now);
+        // (A request waiting for the transition's end is done at the next frame, the end told first: woken for it.)
+        if self.full.phase() != before && self.full.pending() {
+            wake(e);
+        }
+        let can = !self.never_show && window_motion::mac::on_screen(ns);
+        if self.full.step(now, can, window_motion::mac::in_full_screen(ns)) {
+            window_motion::trace("full screen: toggled");
+            window_motion::mac::toggle_full_screen(ns);
+        }
     }
 
     /// The user closed the window (its close button, the menu's Close Window, Cmd+W from the system): it stays, and the
@@ -320,10 +510,8 @@ impl ElectronWindow {
             self.ready_sent = true;
             electron::send_event("{\"ev\":\"ready-to-show\"}");
         }
-        if self.show_when_ready {
-            self.show_when_ready = false;
-            // SAFETY: a live window.
-            unsafe { (e.window_show)(window) };
+        if let Some(focus) = self.show_when_ready.take() {
+            self.show_now(e, window, focus);
         }
     }
 
@@ -401,20 +589,18 @@ impl ElectronWindow {
                     }
                 }
                 "setBounds" | "setSize" | "setPosition" => {
-                    let (x0, y0, w0, h0) = self.bounds(e, window);
-                    let (w, h) = (int("width").unwrap_or(w0), int("height").unwrap_or(h0));
-                    if (w, h) != (w0, h0) && w > 0 && h > 0 {
-                        match self.calls.set_size {
-                            Some(set) => unsafe { set(window, w, h) },
-                            None => self.missing("window_set_size"),
-                        }
+                    let (asked, animate) = bounds_command(&cmd);
+                    // (Electron's: nothing while the window is in AppKit's full screen.)
+                    #[cfg(target_os = "macos")]
+                    if self.ns.is_some_and(window_motion::mac::in_full_screen) {
+                        continue;
                     }
-                    let (x, y) = (int("x").unwrap_or(x0), int("y").unwrap_or(y0));
-                    if (x, y) != (x0, y0) {
-                        match self.calls.set_position {
-                            Some(set) => unsafe { set(window, x, y) },
-                            None => self.missing("window_set_position"),
-                        }
+                    // A frame asked while another waits to glide: the two as one, the later's sides over the earlier's.
+                    let asked = self.glide.take().map_or(asked, |before| before.then(asked));
+                    if animate && self.can_glide() {
+                        self.glide = Some(asked);
+                    } else {
+                        self.set_bounds_now(e, window, asked);
                     }
                 }
                 "setMinimumSize" | "setMaximumSize" | "setSizeLimits" => {
@@ -427,20 +613,21 @@ impl ElectronWindow {
                 "show" | "showInactive" if self.never_show => {}
                 "show" | "showInactive" => {
                     self.visible = true;
-                    // (Not before a frame is drawn in it: an empty window would show.)
+                    // (Not before a frame is drawn in it: an empty window would show. Its focus with it: GLFW's focus
+                    // orders the window in.)
                     if self.drawn {
-                        unsafe { (e.window_show)(window) };
+                        self.show_now(e, window, op == "show");
                     } else {
-                        self.show_when_ready = true;
-                    }
-                    if op == "show"
-                        && let Some(f) = self.calls.focus
-                    {
-                        unsafe { f(gl) };
+                        self.show_when_ready = Some(op == "show");
                     }
                 }
                 "hide" => {
                     self.visible = false;
+                    self.show_when_ready = None;
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.order_in = None;
+                    }
                     match self.calls.hide {
                         Some(f) => unsafe { f(gl) },
                         None => self.missing("glfwHideWindow"),
@@ -472,6 +659,12 @@ impl ElectronWindow {
                 },
                 "setFullScreen" => {
                     let on = flag("flag");
+                    // macOS: AppKit's full screen (its space and transition), not the engine's change of display mode.
+                    #[cfg(target_os = "macos")]
+                    if self.ns.is_some() {
+                        self.full.want(on);
+                        continue;
+                    }
                     if on != self.fullscreen {
                         match if on { self.calls.fullscreen } else { self.calls.windowed } {
                             Some(f) => {
@@ -527,6 +720,8 @@ impl ElectronWindow {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        self.full_screen_step(e);
         out
     }
 
@@ -572,14 +767,46 @@ impl ElectronWindow {
     }
 }
 
+/// The main loop woken from its sleep for what was just asked of the window (the engine's empty event).
+fn wake(e: &Engine) {
+    if let Some(post) = e.optional.window_post_empty_event {
+        // SAFETY: callable from any thread.
+        unsafe { post() };
+    }
+}
+
 fn dont_care(v: i32) -> i32 {
     if v > 0 { v } else { GLFW_DONT_CARE }
 }
 
+/// A `setBounds` command (unbound-electron's for setBounds, setSize, setPosition and their content twins): the sides
+/// given, and whether Electron's `animate` was asked.
+fn bounds_command(cmd: &Json) -> (Asked, bool) {
+    let int = |k: &str| cmd.get(k).and_then(Json::num).filter(|v| v.is_finite()).map(|v| v.round() as i32);
+    let asked = Asked { x: int("x"), y: int("y"), width: int("width"), height: int("height") };
+    (asked, cmd.get("animate").and_then(Json::boolean).unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Overlay, StartOptions, TitleBar};
+    use super::{Overlay, StartOptions, TitleBar, bounds_command};
+    use crate::window_motion::Asked;
     use lilyframe_host::app_window::{AppManifest, AppWindow, Controls};
+    use lilyframe_host::json;
+
+    /// unbound-electron's setBounds command: the sides given (rounded), Electron's animate only when true.
+    #[test]
+    fn a_bounds_command_says_its_sides_and_whether_it_animates() {
+        let read = |text: &str| bounds_command(&json::parse(text).unwrap());
+        let all = Asked { x: Some(200), y: Some(160), width: Some(900), height: Some(560) };
+        assert_eq!(read(r#"{"op":"setBounds","x":200,"y":160,"width":900,"height":560,"animate":true}"#), (all, true));
+        assert_eq!(read(r#"{"op":"setBounds","x":200,"y":160,"width":900,"height":560}"#), (all, false));
+        assert_eq!(read(r#"{"op":"setBounds","x":200,"y":160,"width":900,"height":560,"animate":false}"#), (all, false));
+        let size = Asked { width: Some(801), height: Some(500), ..Asked::default() };
+        assert_eq!(read(r#"{"op":"setBounds","width":800.6,"height":500,"animate":true}"#), (size, true));
+        // A side that is not a number is not given.
+        assert_eq!(read(r#"{"op":"setBounds","x":"10","y":null}"#).0, Asked::default());
+    }
 
     /// The INIT's title bar: none for the system's, else the buttons, their bar and the overlay as unbound-electron says.
     #[test]
