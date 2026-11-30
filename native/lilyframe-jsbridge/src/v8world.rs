@@ -1065,7 +1065,8 @@ fn wasm_now(_: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::
     rv.set_double(START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0);
 }
 
-/// room(): the bytes the world may still take (-1: no limit).
+/// room(): the bytes the world may still take (-1: no limit). Also __dom.imageRoom(), the room a canvas's cache of
+/// decoded images measures its budget by (src/dom/js/0864-canvas.js).
 fn wasm_room(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let w = world(scope);
     rv.set_double(room_of(scope, w).map_or(-1.0, |r| r as f64));
@@ -1419,6 +1420,80 @@ fn image_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut
         }
         Err(e) => rv.set(utf8(scope, e.as_bytes()).into()),
     }
+}
+
+/// An image file as __dom.imageInfo and __dom.imageDecode take it: a typed array's own bytes (read in place: its
+/// buffer neither shared nor detached), or a string of its base64 (`Text`, copied).
+enum ImageSource {
+    View(*const u8, usize),
+    Text(Vec<u8>),
+}
+
+impl ImageSource {
+    fn of(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<ImageSource> {
+        if v.is_string() {
+            return Some(ImageSource::Text(v.to_rust_string_lossy(scope).into_bytes()));
+        }
+        let view = v8::Local::<v8::ArrayBufferView>::try_from(v).ok()?;
+        let buffer = view.buffer(scope)?;
+        if buffer.was_detached() || buffer.get_backing_store().is_shared() {
+            return None;
+        }
+        let (p, n) = (view.data() as *const u8, view.byte_length());
+        (n == 0 || !p.is_null()).then_some(ImageSource::View(p, n))
+    }
+
+    /// The bytes, and whether they are base64.
+    fn bytes(&self) -> (&[u8], bool) {
+        match self {
+            // SAFETY: the view's own bytes, alive while it is (an argument of the call); nothing runs meanwhile.
+            ImageSource::View(p, n) => (if *n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(*p, *n) } }, false),
+            ImageSource::Text(t) => (t, true),
+        }
+    }
+}
+
+/// __dom.imageInfo(source), as dombind.c's: an image file's [width, height as it shows, orientation, format]
+/// (src/image: `info`), or null for what is no image file of a format the bridge decodes.
+fn image_info_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Some(source) = ImageSource::of(scope, args.get(0)) else { return rv.set_null() };
+    let (bytes, in_base64) = source.bytes();
+    match crate::image::info(bytes, in_base64) {
+        Some(found) => {
+            let items: Vec<v8::Local<v8::Value>> = found.iter().map(|&x| v8::Number::new(scope, f64::from(x)).into()).collect();
+            rv.set(v8::Array::new_with_elements(scope, &items).into());
+        }
+        None => rv.set_null(),
+    }
+}
+
+/// __dom.imageDecode(source, out), as dombind.c's: the image's pixels as they show into `out`, a Uint8ClampedArray the
+/// surface made of their size (src/image: `decode_into`); true, or false with `out` as it was (not decoded; `out`
+/// another kind of array, shared, detached or over the source's bytes).
+fn image_decode_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let target = args.get(1);
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(target) else { return rv.set_bool(false) };
+    if !target.is_uint8_clamped_array() && !target.is_uint8_array() {
+        return rv.set_bool(false);
+    }
+    let Some(buffer) = view.buffer(scope) else { return rv.set_bool(false) };
+    if buffer.was_detached() || buffer.get_backing_store().is_shared() {
+        return rv.set_bool(false);
+    }
+    let (p, n) = (view.data() as *mut u8, view.byte_length());
+    if n > 0 && p.is_null() {
+        return rv.set_bool(false);
+    }
+    let Some(source) = ImageSource::of(scope, args.get(0)) else { return rv.set_bool(false) };
+    let (bytes, in_base64) = source.bytes();
+    let (s0, o0) = (bytes.as_ptr() as usize, p as usize);
+    if n > 0 && !bytes.is_empty() && s0 < o0 + n && o0 < s0 + bytes.len() {
+        return rv.set_bool(false);
+    }
+    // SAFETY: the view's own bytes, alive while it is (an argument of this call), apart from the source's (checked
+    // above); nothing runs meanwhile.
+    let out: &mut [u8] = if n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(p, n) } };
+    rv.set_bool(crate::image::decode_into(bytes, in_base64, out));
 }
 
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).
@@ -2371,7 +2446,8 @@ fn install_dom(scope: &mut v8::PinScope) {
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
-        "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
+        "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
+        "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());
