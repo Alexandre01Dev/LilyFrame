@@ -52,16 +52,20 @@ user's approval of each download. Places to confirm with the compiler are marked
 ## Building it (once the downloads are approved)
 
 The sources are a sparse, shallow checkout of the tag plus the `DEPS` repositories `//net` needs, with Chromium's
-own clang, Rust, gn and ninja (docs/cronet.md, "Sources" and "Toolchain"). Add `chrome/VERSION` to the sparse
-patterns, because `BUILD.gn` reads the version from it.
+own clang, Rust, gn and ninja (docs/cronet.md, "Sources" and "Toolchain"). `fetch-sources.sh` downloads exactly that
+into a new directory outside any repository, and writes `PROVENANCE.txt` there (each commit checked out, each
+archive's size and SHA-256). It starts only with 6.5 GiB free and stops under 1.5 GiB; `--plan` prints the steps
+without downloading, and `tests/fetch_plan.rs` holds that plan to the approved list.
 
 ```sh
-cd src
+lfnet/fetch-sources.sh ~/RiderProjects/lfnet-159        # <root>: a new directory, outside any repository
+cd ~/RiderProjects/lfnet-159/src
 mkdir -p lilyframe && cp -R <LilyFrame>/native/lilyframe-cronet/lfnet lilyframe/net
-gn gen out/lfnet --root-target=//lilyframe/net --args='is_debug=false is_component_build=false
-  is_official_build=false symbol_level=0 use_platform_icu_alternatives=true disable_file_support=true
-  enable_websockets=true use_partition_alloc_as_malloc=false use_allocator_shim=false target_cpu="arm64"'
-ninja -C out/lfnet lilyframe/net:lfnet
+../gn/gn gen out/lfnet --root-target=//lilyframe/net --root-pattern=//lilyframe/net:lfnet \
+  --args='is_debug=false is_component_build=false is_official_build=false symbol_level=0
+  use_platform_icu_alternatives=true disable_file_support=true enable_websockets=true
+  use_partition_alloc_as_malloc=false use_allocator_shim=false target_cpu="arm64"'
+../ninja/ninja -C out/lfnet lilyframe/net:lfnet
 ```
 
 The library is loaded into someone else's process: FrogEngine, Electron's Node, the service. So Chromium's
@@ -69,9 +73,12 @@ allocator must stay inside it. With `use_partition_alloc_as_malloc` and `use_all
 library would replace `malloc` for the whole process (on macOS, the default malloc zone). Both names are to confirm
 with `gn args out/lfnet --list` (**UNVERIFIED**).
 
-`--root-target` makes gn load our `BUILD.gn` instead of Chromium's root one, which names directories a sparse
-checkout does not have. This is **UNVERIFIED**: if this gn does not have the flag, the fallback is our own dotfile
-passed with `--dotfile`: Chromium's `.gn` with `root = "//lilyframe/net:lfnet"`. Shipped builds add
+`--root-target` makes gn start from our `BUILD.gn` instead of Chromium's root one, which names directories a
+sparse checkout does not have. `--root-pattern` then defines only `lfnet` and what it depends on: without it, gn
+defines every target of every `BUILD.gn` it reads, tests included, and would ask for `//testing`, googletest and
+the rest of their dependencies. Both flags are in the pinned gn (`src/gn/switches.cc` at `4df39f48`). gn still reads
+each of those `BUILD.gn` files whole, so their `import`s must be in the checkout even where the targets that use
+them are not built (docs/cronet.md, "Sources"). Shipped builds add
 `is_official_build=true chrome_pgo_phase=0`.
 
 ## Checking it

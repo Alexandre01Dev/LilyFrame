@@ -245,7 +245,7 @@ data" counts directories named `test`, `data`, `fuzz`… and `*_unittest` files,
 | `third_party/llvm-libc/src` | `…/llvm/llvm-project/libc` @ `885e2a90` | 98.7 MB | 74.5 MB |
 | `third_party/libc++/src` | `…/llvm/llvm-project/libcxx` @ `def01bd0` | 62.5 MB | 45.2 MB |
 | `net/third_party/quiche/src` | `quiche.googlesource.com/quiche` @ `ac027f30` | 21.2 MB | 10.3 MB |
-| `third_party/zstd/src`, `libc++abi/src`, `dragonbox/src`, `libunwind/src`, `fast_float/src` | pinned in `DEPS` | 21.6 MB | 10.5 MB |
+| `third_party/zstd/src`, `libc++abi/src`, `dragonbox/src`, `libunwind/src`, `fast_float/src` | `…/facebook/zstd` @ `10da6ba6`, `…/llvm/llvm-project/libcxxabi` @ `de3f7328`, `…/jk-jeon/dragonbox` @ `beeeef91`, `…/llvm/llvm-project/libunwind` @ `9e44ea2f`, `…/fastfloat/fast_float` @ `dbeabeeb` | 21.6 MB | 10.5 MB |
 
 That is about **0.8 GB of files with whole directories, about 0.45 GB without tests and data**. NaiveProxy gets the
 same set to 257 MB by trimming file by file; we start with directory patterns and trim when `gn` says what is unused.
