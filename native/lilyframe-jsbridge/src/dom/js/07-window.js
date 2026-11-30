@@ -2675,10 +2675,16 @@
 
   // crypto (cryptoObject): 076-crypto.js.
 
+  // The user agent: the host's for this page when it gives one (`userAgent` in its first __lily_load: an Electron app's
+  // webContents' user agent, as Chromium's renderer takes its frame's at commit), else the bridge's own, as Chromium
+  // says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).
+  const defaultUserAgent = `Mozilla/5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36`;
+  let pageUserAgent = null;
   const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
-    // As Chromium says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).
-    userAgent: `Mozilla/5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36`,
-    appName: 'Netscape', appCodeName: 'Mozilla', appVersion: `5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'})`, product: 'Gecko', productSub: '20030107',
+    get userAgent() { return pageUserAgent || defaultUserAgent; },
+    // Everything in the user agent past its first "/", as Blink's NavigatorID::appVersion (navigator_id.cc).
+    get appVersion() { const agent = pageUserAgent || defaultUserAgent; return agent.slice(agent.indexOf('/') + 1); },
+    appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko', productSub: '20030107',
     vendor: '', vendorSub: '', platform: lilyMacintosh ? 'MacIntel' : 'Win32', language: 'fr-FR', languages: Object.freeze(['fr-FR', 'fr', 'en']), onLine: true,
     cookieEnabled: true, hardwareConcurrency: 4, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false,
     deviceMemory: 8,

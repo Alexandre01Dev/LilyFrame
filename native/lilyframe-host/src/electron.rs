@@ -67,6 +67,9 @@ pub struct Init {
     /// is a renderer's. Its other files, its fetches and its cookies are asked of it (`answers`, `cookie`), so that they go
     /// through the window's session: its webRequest listeners, its interception, its cookies.
     pub network: bool,
+    /// The page's user agent (its webContents' as the main process says it: the one set on it, its session's, or
+    /// `app.userAgentFallback`), navigator's in the page; none from an older main process.
+    pub user_agent: Option<String>,
 }
 
 #[derive(Default)]
@@ -301,7 +304,8 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 };
                 let (standard_schemes, secure_schemes) = (schemes("standardSchemes"), schemes("secureSchemes"));
                 let network = json.get("network").and_then(|n| n.boolean()).unwrap_or(false);
-                break Init { text, preload, url, standard_schemes, secure_schemes, network };
+                let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
+                break Init { text, preload, url, standard_schemes, secure_schemes, network, user_agent };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -356,6 +360,10 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
     // (A page from the web: its navigations and its document.cookie are the main process's, as its network.)
     if init.network && web_address(href) {
         out.push_str(",\"network\":true");
+    }
+    // (Its webContents' user agent, navigator's: a Chromium renderer takes its frame's at commit, an iframe's included.)
+    if let Some(agent) = &init.user_agent {
+        out.push_str(&format!(",\"userAgent\":{}", crate::json::quote(agent)));
     }
     out
 }
@@ -724,6 +732,24 @@ mod tests {
         assert_eq!(page_schemes_of(&init, "app-other://x/"), r#","standardSchemes":["app-std"]"#);
         assert_eq!(page_schemes_of(&init, "http://app-std/"), r#","standardSchemes":["app-std"]"#);
         assert_eq!(page_schemes_of(&Init::default(), "app-std://app/"), "");
+    }
+
+    /// The page is told its webContents' user agent (INIT's `userAgent`), navigator's, whatever its address (an iframe's
+    /// document too, as Chromium's renderer takes its frame's at commit); nothing from a main process that gives none or
+    /// an empty one.
+    #[test]
+    fn a_page_is_told_its_web_contents_user_agent() {
+        let read = |init: &str| {
+            let mut frames = Vec::new();
+            write_frame(&mut frames, INIT, init.as_bytes()).unwrap();
+            handshake(&mut std::io::Cursor::new(frames), Box::new(std::io::sink()), "t", 1, None).unwrap().init.clone()
+        };
+        let init = read(r#"{"preload":"","userAgent":"Example/2.0 (Test) \"q\""}"#);
+        assert_eq!(init.user_agent.as_deref(), Some(r#"Example/2.0 (Test) "q""#));
+        assert_eq!(page_schemes_of(&init, "https://claude.ai/"), r#","userAgent":"Example/2.0 (Test) \"q\"""#);
+        assert_eq!(page_schemes_of(&init, "about:blank"), r#","userAgent":"Example/2.0 (Test) \"q\"""#);
+        assert_eq!(read(r#"{"userAgent":"  "}"#).user_agent, None);
+        assert_eq!(page_schemes_of(&read("{}"), "https://claude.ai/"), "");
     }
 
     /// A page from the web is told so (its navigations and document.cookie are the main process's), for an address of

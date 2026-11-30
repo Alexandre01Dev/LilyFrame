@@ -936,6 +936,9 @@ class BrowserWindow extends EventEmitter {
       // http's do, and a page of a secure one is a secure context.)
       standardSchemes: lazy.protocol.schemesWith('standard'),
       secureSchemes: lazy.protocol.schemesWith('secure'),
+      // (Its user agent, navigator's in the page, as a Chromium renderer takes its frame's at commit: the one set on it,
+      // else its session's, else app.userAgentFallback.)
+      userAgent: wc.getUserAgent(),
     });
     if (this._fullscreen) this._command({ op: 'setFullScreen', flag: true });
     const queued = this._queue.splice(0);

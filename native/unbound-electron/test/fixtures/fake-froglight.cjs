@@ -62,7 +62,7 @@ let remotesTold = 0;
 function onWindowFrame(kind, text, send) {
   if (kind === TO_WINDOW.INIT) {
     const init = JSON.parse(text);
-    log({ kind: 'init', page: window, marks: marks(init.preload), visualZoom: init.visualZoom });
+    log({ kind: 'init', page: window, marks: marks(init.preload), visualZoom: init.visualZoom, userAgent: init.userAgent });
     pageLoaded(window, send);
     if (arg('--view-out') && process.env.FAKE_FROGLIGHT_VIEW_OUT_FAILS) send(FROM_WINDOW.EVENT, { ev: 'view-out-failed', why: 'the renderer is not OpenGL' });
     return;
@@ -76,7 +76,7 @@ function onWindowFrame(kind, text, send) {
     if (pages.has(id)) pages.get(id).destroy();
     const socket = connect(id, (k, t, s) => {
       if (k === TO_WINDOW.INIT) {
-        log({ kind: 'init', page: id, marks: marks(JSON.parse(t).preload) });
+        log({ kind: 'init', page: id, marks: marks(JSON.parse(t).preload), userAgent: JSON.parse(t).userAgent });
         pageLoaded(id, s);
       } else if (k === TO_WINDOW.COMMAND) {
         log({ kind: 'page-command', page: id, cmd: JSON.parse(t) });

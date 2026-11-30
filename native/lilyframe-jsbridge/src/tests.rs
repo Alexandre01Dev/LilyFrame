@@ -408,7 +408,26 @@ fn navigator_says_the_machine_the_bridge_runs_on() {
         assert!(agent.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"), "{agent}");
         assert_eq!(platform, "Win32");
     }
-    assert_eq!(w.eval("navigator.appVersion"), agent.trim_start_matches("Mozilla/").split(" AppleWebKit").next().unwrap());
+    // Everything past the first "/", as Blink's NavigatorID::appVersion (navigator_id.cc).
+    assert_eq!(w.eval("navigator.appVersion"), agent.trim_start_matches("Mozilla/"));
+}
+
+/// The user agent the host gives a page (`userAgent` in its first __lily_load: an Electron app's webContents' user agent,
+/// which Chromium's renderer takes at commit) is navigator's, appVersion's and its requests'; a later __lily_load, which a
+/// page can make itself, keeps it; a page without one keeps the bridge's own.
+#[test]
+fn navigator_says_the_user_agent_the_host_gives() {
+    let w = World::new();
+    let page = PAGE.replacen('{', r#"{"userAgent":"Example/2.0 (Test) Thing/3","#, 1);
+    w.call("__lily_load", &page);
+    assert_eq!(w.eval("navigator.userAgent"), "Example/2.0 (Test) Thing/3");
+    assert_eq!(w.eval("navigator.appVersion"), "2.0 (Test) Thing/3");
+    assert_eq!(w.eval("clientInformation.userAgent"), "Example/2.0 (Test) Thing/3");
+    w.call("__lily_load", &PAGE.replacen('{', r#"{"userAgent":"Other/1","#, 1));
+    assert_eq!(w.eval("navigator.userAgent"), "Example/2.0 (Test) Thing/3", "a later load keeps the host's");
+    let plain = World::new();
+    plain.call("__lily_load", PAGE);
+    assert!(plain.eval("navigator.userAgent").contains("LilyFrame/"), "a page without one keeps the bridge's own");
 }
 
 #[test]

@@ -331,6 +331,29 @@ test('two windows loading in the same turn both connect (the link’s server lis
   assert.deepEqual(out.inits, out.ids);
 });
 
+// A page's navigator.userAgent is its webContents' user agent in Electron (a Chromium renderer takes its frame's at
+// commit): the window is told it in INIT, for its own page and for each view's page, each its own (the one set on it,
+// else its session's).
+test('each page is told its own webContents’ user agent: the one set on it, else its session’s', async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const { session } = require('electron');
+    session.defaultSession.setUserAgent('Session/2.0 (shared)');
+    const win = new BrowserWindow({ width: 600, height: 400, show: false });
+    win.webContents.setUserAgent('Window/1.0 (own)');
+    const a = view('a');
+    win.contentView.addChildView(a);
+    a.setBounds({ x: 0, y: 0, width: 300, height: 400 });
+    await win.loadFile(path.join(dir, 'b.html'));
+    await a.webContents.loadFile(path.join(dir, 'a.html'));
+    const ha = a.webContents.id;
+    await until((l) => l.kind === 'init' && l.page === ha, 'a’s page link');
+    const inits = log().filter((l) => l.kind === 'init');
+    return { win: inits.find((l) => l.page === win.id).userAgent, view: inits.find((l) => l.page === ha).userAgent };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.equal(out.win, 'Window/1.0 (own)', 'the window’s page: the user agent set on its webContents');
+  assert.equal(out.view, 'Session/2.0 (shared)', 'a view’s page: its session’s, none set on it');
+});
+
 // ---- A view's page in a page host of its own, for its contents' whole life, its frames shown by its view's window
 // (macOS: FrogLight's view_out.rs and view_surface.rs) ----
 

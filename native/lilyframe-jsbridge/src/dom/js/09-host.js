@@ -1669,6 +1669,8 @@
         networkPage = !!m.network;
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
+        // (The user agent the host gives this page: navigator's, and its requests'.)
+        if (typeof m.userAgent === 'string' && m.userAgent.trim()) pageUserAgent = m.userAgent;
         if (Array.isArray(m.standardSchemes)) {
           for (const scheme of m.standardSchemes) if (typeof scheme === 'string' && /^[a-z][a-z0-9+.-]*$/.test(scheme)) standardSchemes.add(scheme + ':');
         }
