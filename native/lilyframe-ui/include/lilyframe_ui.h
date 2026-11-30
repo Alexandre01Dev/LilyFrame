@@ -1849,6 +1849,39 @@ uint32_t lf_ui_document_read_accessibility(lf_ui_document *document, lf_ui_acces
                                            uint32_t node_capacity, uint8_t *names, uint32_t name_capacity,
                                            lf_ui_access_info *out_info);
 
+/*
+ * The whole tree (additive, no document ABI change: absent from older libraries, resolve it explicitly): what an
+ * inspector shows. Unlike the accessibility tree nothing is left out: every live node in tree (pre)order, each
+ * naming its parent's entry, DISPLAY_NONE and DISPLAY_CONTENTS nodes among them (lf_ui_document_read_styles says
+ * what they are). A node gives its role, LF_UI_TREE_TEXT for a text leaf with its string, LF_UI_TREE_LABEL with its
+ * label, both as the host sent them (not collapsed), appended to one UTF-8 buffer. One call writes entries and bytes
+ * while the buffers have room and out_info always (except INVALID_ARGUMENT); BUFFER_TOO_SMALL: the counts needed,
+ * contents unspecified. Nothing is allocated. Re-read it when the document revision changes.
+ */
+#define LF_UI_TREE_TEXT (1u << 0)  /* a text leaf: text_start and text_length name its string */
+#define LF_UI_TREE_LABEL (1u << 1) /* label_start and label_length name its label */
+
+typedef struct lf_ui_tree_node {
+    lf_ui_node_id node;     /* offset 0 */
+    uint32_t parent;        /* offset 16: the parent's entry, UINT32_MAX for the root */
+    uint32_t depth;         /* offset 20: 0 for the root */
+    uint32_t role;          /* offset 24: LF_UI_ROLE_* */
+    uint32_t flags;         /* offset 28: LF_UI_TREE_*; other bits zero */
+    uint32_t text_start;    /* offset 32: UTF-8 bytes in the text buffer (0, 0 for none) */
+    uint32_t text_length;   /* offset 36 */
+    uint32_t label_start;   /* offset 40 */
+    uint32_t label_length;  /* offset 44 */
+} lf_ui_tree_node;          /* size 48 */
+
+typedef struct lf_ui_tree_info {
+    uint64_t document_revision; /* offset 0 */
+    uint32_t node_count;        /* offset 8: written, or required */
+    uint32_t text_bytes;        /* offset 12: written, or required */
+} lf_ui_tree_info;              /* size 16 */
+
+uint32_t lf_ui_document_read_tree(lf_ui_document *document, lf_ui_tree_node *nodes, uint32_t node_capacity,
+                                  uint8_t *text, uint32_t text_capacity, lf_ui_tree_info *out_info);
+
 /* ---- SVG images (src/ffi/svg.rs): LilyFrame's SVG engine, native/lilyframe-svg ----
  * The engine FrogLight links directly, exported for hosts that link only this core (the C# host), so that every host
  * draws a picture with one code. Stateless; safe to call from several threads at once. SVG ABI version 1.
