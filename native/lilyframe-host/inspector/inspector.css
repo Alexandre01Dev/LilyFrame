@@ -135,6 +135,7 @@ input {
 .tool:disabled:active { transform: none; }
 .tool.on { background: var(--accent-soft); color: var(--accent); }
 #undo:not(:disabled):hover svg { transform: rotate(-25deg); }
+#device-mode.popped svg { animation: pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1); }
 #close:hover { background: rgba(255, 123, 123, 0.13); color: var(--err); }
 #close:hover svg { transform: rotate(90deg); }
 

@@ -21,6 +21,10 @@ use lilyframe_compiler::html::{Dom, ElementId, DOCUMENT};
 use lilyframe_compiler::selector;
 use std::collections::{BTreeMap, HashMap};
 
+#[path = "inspect_device.rs"]
+pub mod device;
+use device::Device;
+
 /// A node as the protocol names it: `e<id>`, an element (or text) of the page's DOM by its index there, the same
 /// across the page's compilations; `n<index>`, a core node of a page without a DOM (a bundle), by its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,6 +127,12 @@ pub struct Inspector {
     /// Whether the page must be compiled again for the changes to show (a page without scripts, a rule's edit): the host
     /// compiles it at its next frame (`View::recompile_wanted` is set too).
     pub recompile: bool,
+    /// Device mode (`device.set`, inspect_device.rs): what the host lays the page out at. A host that has it sets
+    /// `offers_device`; elsewhere the UI shows no device button and `device.set` says why.
+    pub device: Device,
+    pub offers_device: bool,
+    /// The device bar's menu is open: the host gives the bar the room under it, over the page, until it closes.
+    pub device_menu: bool,
 }
 
 /// The overlay's box on its way from one node to the next (`Inspector::motion`).
@@ -540,6 +550,70 @@ impl Inspector {
         self.event("docked", vec![("side", s(side))]);
     }
 
+    /// Device mode changed (`device`): the UI, its device bar and the agents are told; what it is, remembered.
+    fn device_changed(&mut self) {
+        let fields = match self.device.to_json() {
+            Json::Object(m) => m.into_iter().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        self.event("device", fields.iter().map(|(k, v)| (k.as_str(), v.clone())).collect());
+        let pref = self.device.to_pref();
+        if self.prefs.get("device") != Some(&pref) {
+            self.prefs.insert("device".to_string(), pref);
+            self.prefs_changed = true;
+        }
+    }
+
+    /// Device mode changed by the host (Cmd+Shift+M, a handle dragged): `change` applied, the UI told when it changed
+    /// anything. Sizes are kept within `device::MIN_SIZE` and `MAX_SIZE`.
+    pub fn change_device(&mut self, change: impl FnOnce(&mut Device)) {
+        let before = self.device.clone();
+        change(&mut self.device);
+        let d = &mut self.device;
+        (d.width, d.height) = (d.width.round().clamp(device::MIN_SIZE, device::MAX_SIZE), d.height.round().clamp(device::MIN_SIZE, device::MAX_SIZE));
+        if self.device != before {
+            self.device_changed();
+        }
+    }
+
+    /// The scale the host drew the page at in device mode: the UI is told when it changed (its zoom shows it).
+    pub fn device_shown(&mut self, scale: f32) {
+        if (scale - self.device.scale).abs() > 0.0005 {
+            self.device.scale = scale;
+            let fields = match self.device.to_json() {
+                Json::Object(m) => m.into_iter().collect::<Vec<_>>(),
+                _ => Vec::new(),
+            };
+            self.event("device", fields.iter().map(|(k, v)| (k.as_str(), v.clone())).collect());
+        }
+    }
+
+    /// Device mode as it was left (the remembered settings): the host calls it when the inspector opens, and turns it
+    /// off when it closes (`change_device`), as DevTools does, without forgetting it.
+    pub fn device_from_prefs(&mut self) {
+        let Some(p) = self.prefs.get("device").cloned() else { return };
+        let mut d = Device::default();
+        let mut ask = vec![("on", p.get("on").cloned().unwrap_or(Json::Bool(false))), ("device", p.get("device").cloned().unwrap_or(s(device::RESPONSIVE)))];
+        if let Some(z) = p.get("zoom") {
+            ask.push(("zoom", z.clone()));
+        }
+        if p.get("device").and_then(Json::str).is_some_and(|name| device::preset_named(name).is_some()) {
+            if p.get("landscape").and_then(Json::boolean) == Some(true) {
+                ask.push(("rotate", Json::Bool(true)));
+            }
+        } else {
+            for k in ["width", "height"] {
+                if let Some(v) = p.get(k) {
+                    ask.push((k, v.clone()));
+                }
+            }
+        }
+        if d.apply(&obj(ask)).is_ok() {
+            d.scale = self.device.scale;
+            self.device = d;
+        }
+    }
+
     /// An agent connected to the inspector or left (`agent`): the UI shows it.
     pub fn agent(&mut self, connected: bool, name: &str) {
         self.event("agent", vec![("connected", Json::Bool(connected)), ("name", s(name))]);
@@ -676,6 +750,30 @@ impl Inspector {
                 Ok(ok())
             }
             "prefs.set" => self.set_pref(r),
+            "device.get" => {
+                let mut state = self.device.to_json();
+                if let Json::Object(m) = &mut state {
+                    m.insert("presets".to_string(), Device::presets_json());
+                }
+                Ok(state)
+            }
+            "device.set" => {
+                if !self.offers_device {
+                    return Err("this host has no device mode".into());
+                }
+                let before = self.device.clone();
+                self.device.apply(r)?;
+                if let Some(open) = r.get("menu").and_then(Json::boolean) {
+                    self.device_menu = open && self.device.on;
+                }
+                if !self.device.on {
+                    self.device_menu = false;
+                }
+                if self.device != before {
+                    self.device_changed();
+                }
+                Ok(self.device.to_json())
+            }
             _ => Err(format!("unknown request {op}")),
         }
     }
@@ -693,6 +791,9 @@ impl Inspector {
         if t.scripts.is_some() {
             features.push("console");
         }
+        if self.offers_device {
+            features.push("device");
+        }
         obj(vec![
             ("host", s(t.info.host.clone())),
             ("title", s(t.info.title.clone())),
@@ -702,6 +803,7 @@ impl Inspector {
             ("changes", Json::Array(self.change_labels().into_iter().map(s).collect())),
             ("selected", self.selected.map_or(Json::Null, |n| s(n.name()))),
             ("prefs", Json::Object(self.prefs.clone())),
+            ("device", self.device.to_json()),
         ])
     }
 
@@ -2001,6 +2103,9 @@ pub const UI_FILES: &[(&str, &str)] = &[
     ("index.html", include_str!("../inspector/index.html")),
     ("inspector.css", include_str!("../inspector/inspector.css")),
     ("inspector.js", include_str!("../inspector/inspector.js")),
+    ("device.html", include_str!("../inspector/device.html")),
+    ("device.css", include_str!("../inspector/device.css")),
+    ("device.js", include_str!("../inspector/device.js")),
 ];
 
 /// The panels that come with the UI (`inspector/plugins/`).

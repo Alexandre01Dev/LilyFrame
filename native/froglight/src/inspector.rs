@@ -13,6 +13,13 @@
 //! its environment). The inspector's state (the selection, the changes, the settings) stays here with the page, and the
 //! overlay and pick mode stay on this window. Closing that window closes the inspector; docking it again closes it.
 //!
+//! Device mode (Cmd+Shift+M, the device button beside pick, `device.set`) shows the page at a device's size, as
+//! DevTools' device toolbar: a bar of its own above the page (`device.html`, another LilyFrame page beside the UI's,
+//! which stays with the inspected window when the UI is in a window of its own), and under it a stage where the page,
+//! laid out at the device's CSS size, is drawn through a matrix at the scale that fits (or the zoom asked), centred.
+//! The pointer reaches the page through `page_point`; the room around the page is not the page's. In Responsive, the
+//! handles at its right, its bottom and its corner drag its size.
+//!
 //! A page without scripts keeps no site of its own (FrogLight compiles it again from its file when a resize needs it);
 //! the inspector opens one when it is first shown, which changes go to and the page is compiled again from.
 
@@ -24,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::grants::Grants;
+use lilyframe_host::inspect::device::Device;
 use lilyframe_host::inspect::{HostInfo, Inspector, Target};
 use lilyframe_host::inspect_agent::{AgentClient, AgentEvent, AgentServer};
 use lilyframe_host::live::LiveSite;
@@ -37,6 +45,7 @@ const PAGE: u64 = 1;
 /// GLFW's F12 and I.
 pub const KEY_F12: i32 = 301;
 const KEY_I: i32 = 73;
+const KEY_M: i32 = 77;
 /// The UI's background, under its page while it loads (RRGGBBAA, inspector.css's `--bg`).
 const BACKGROUND: u32 = 0x1517_1CFF;
 /// How near the panel's edge a press resizes it, in points.
@@ -53,6 +62,18 @@ const PUMPS: usize = 8;
 const POLL_EVERY: Duration = Duration::from_millis(25);
 /// How long the inspector's window may take to connect before it is given up (docked again).
 const WINDOW_START: Duration = Duration::from_secs(20);
+/// Device mode: the bar's page among its pages, its height, the room kept around the device on the stage, the room
+/// beside it for its handles (Responsive), and the stage's colour (RRGGBBAA).
+const BAR_PAGE: u64 = 2;
+const BAR_HEIGHT: f32 = 38.0;
+const STAGE_MARGIN: f32 = 22.0;
+const HANDLE_ROOM: f32 = 14.0;
+const STAGE: u32 = 0x1C1F_26FF;
+/// CSS cursors: ew-resize, ns-resize, nwse-resize.
+const CURSOR_EW_RESIZE: u8 = 30;
+const CURSOR_NS_RESIZE: u8 = 31;
+const CURSOR_NWSE_RESIZE: u8 = 33;
+const CURSOR_DEFAULT: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dock {
@@ -76,6 +97,56 @@ pub struct Route {
     pub taken: bool,
     /// The pointer left the window's page for the panel: the window's page hears it leave first.
     pub main_left: bool,
+}
+
+/// Device mode's layout in the window: the bar, the room under it, and where the page lands in it, at what scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stage {
+    pub bar: Rect,
+    pub room: Rect,
+    /// The page's place in the window (its CSS size times `scale`).
+    pub page: Rect,
+    pub scale: f32,
+    /// Its size is the user's to drag (Responsive): the handles show.
+    pub handles: bool,
+}
+
+/// A handle of the page in Responsive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    Right,
+    Bottom,
+    Corner,
+}
+
+/// Device mode's layout in `area` (the page's part of the window) for `device`: the bar at its top, the page under it
+/// centred (left-aligned when it is wider than the room), a margin above it, scaled to fit unless a zoom was asked.
+pub fn stage_in(area: Rect, device: &Device) -> Stage {
+    let bar = Rect::new(area.x, area.y, area.w, BAR_HEIGHT.min(area.h));
+    let room = Rect::new(area.x, area.y + bar.h, area.w, (area.h - bar.h).max(0.0));
+    let handles = device.preset.is_none();
+    let beside = if handles { HANDLE_ROOM } else { 0.0 };
+    let fit = ((room.w - 2.0 * (STAGE_MARGIN + beside)).max(1.0), (room.h - 2.0 * STAGE_MARGIN - beside).max(1.0));
+    let scale = device.scale_for(fit);
+    let (w, h) = (device.width * scale, device.height * scale);
+    let x = if w + 2.0 * (STAGE_MARGIN + beside) <= room.w { room.x + (room.w - w) / 2.0 } else { room.x + STAGE_MARGIN };
+    Stage { bar, room, page: Rect::new(x.round(), (room.y + STAGE_MARGIN).round(), w, h), scale, handles }
+}
+
+/// The handle at a point of the window, if any: the strips beside the page's right and bottom edges, and their corner.
+pub fn handle_at(stage: &Stage, x: f32, y: f32) -> Option<Handle> {
+    if !stage.handles {
+        return None;
+    }
+    let p = stage.page;
+    let right = x >= p.right() && x < p.right() + HANDLE_ROOM;
+    let below = y >= p.bottom() && y < p.bottom() + HANDLE_ROOM;
+    match (right, below) {
+        (true, true) => Some(Handle::Corner),
+        (true, false) if y >= p.y && y < p.bottom() => Some(Handle::Right),
+        (false, true) if x >= p.x && x < p.right() => Some(Handle::Bottom),
+        _ => None,
+    }
 }
 
 /// The page inspected, as the panel's frame needs it.
@@ -131,6 +202,16 @@ pub struct Panel {
     window_failed: bool,
     /// Requests that came over the endpoint between frames (connection, text), answered at the next one.
     asked: Vec<(u64, String)>,
+    /// Device mode: its bar's page (while it is on), its layout this frame, a handle dragged (which, where the drag
+    /// started, the size then) or under the pointer, a press on the page held (it hears the pointer anywhere until its
+    /// release), the pointer off the page (the page was told it left), and whether `begin_page` set the list up.
+    bar: Option<ViewPages>,
+    stage: Option<Stage>,
+    sizing: Option<(Handle, (f32, f32), (f32, f32))>,
+    over_handle: Option<Handle>,
+    page_held: bool,
+    off_page: bool,
+    page_pushed: bool,
 }
 
 /// The inspector in a window of its own: the process showing it, and its connection once its UI connected.
@@ -183,6 +264,7 @@ impl Panel {
                 // The overlay glides and fades (LILY_INSPECT_MOTION=0: it does not).
                 let mut i = Inspector::new();
                 i.motion = std::env::var("LILY_INSPECT_MOTION").map_or(true, |v| v != "0");
+                i.offers_device = true;
                 i
             },
             worlds,
@@ -207,6 +289,13 @@ impl Panel {
             window_ui: None,
             window_failed: false,
             asked: Vec::new(),
+            bar: None,
+            stage: None,
+            sizing: None,
+            over_handle: None,
+            page_held: false,
+            off_page: false,
+            page_pushed: false,
         }
     }
 
@@ -236,35 +325,117 @@ impl Panel {
             self.window_ui = None;
             self.asked.clear();
             self.server = None;
+            // Device mode ends with the inspector, as DevTools' does (it is remembered, and comes back when it opens).
+            self.inspector.device.on = false;
+            self.inspector.device_menu = false;
+            self.bar = None;
+            self.stage = None;
+            self.sizing = None;
+            self.over_handle = None;
+            self.page_held = false;
+            self.off_page = false;
         }
         self.settle = 3;
         println!("inspector: {}", if open { "open" } else { "closed" });
     }
 
     /// The window's bounds (`bounds`, the page's when the panel is closed) split: the page's part. The panel's is kept.
+    /// In device mode the page's bounds are the device's size at the origin: `begin_page` draws it at its place.
     pub fn split(&mut self, bounds: Rect) -> Rect {
         self.window = bounds;
-        if !self.open || self.window_ui.is_some() {
+        let area = if !self.open || self.window_ui.is_some() {
             self.place = Rect::new(0.0, 0.0, 0.0, 0.0);
-            return bounds;
-        }
-        match self.dock {
-            Dock::Right => {
-                let w = self.width.clamp(MIN_PANEL.min(bounds.w * 0.5), (bounds.w - MIN_PAGE).max(MIN_PANEL.min(bounds.w * 0.5)));
-                self.place = Rect::new(bounds.x + bounds.w - w, bounds.y, w, bounds.h);
-                Rect::new(bounds.x, bounds.y, bounds.w - w, bounds.h)
+            bounds
+        } else {
+            match self.dock {
+                Dock::Right => {
+                    let w = self.width.clamp(MIN_PANEL.min(bounds.w * 0.5), (bounds.w - MIN_PAGE).max(MIN_PANEL.min(bounds.w * 0.5)));
+                    self.place = Rect::new(bounds.x + bounds.w - w, bounds.y, w, bounds.h);
+                    Rect::new(bounds.x, bounds.y, bounds.w - w, bounds.h)
+                }
+                Dock::Bottom => {
+                    let h = self.height.clamp(MIN_PANEL.min(bounds.h * 0.5) * 0.6, (bounds.h - MIN_PAGE).max(MIN_PANEL.min(bounds.h * 0.5) * 0.6));
+                    self.place = Rect::new(bounds.x, bounds.y + bounds.h - h, bounds.w, h);
+                    Rect::new(bounds.x, bounds.y, bounds.w, bounds.h - h)
+                }
             }
-            Dock::Bottom => {
-                let h = self.height.clamp(MIN_PANEL.min(bounds.h * 0.5) * 0.6, (bounds.h - MIN_PAGE).max(MIN_PANEL.min(bounds.h * 0.5) * 0.6));
-                self.place = Rect::new(bounds.x, bounds.y + bounds.h - h, bounds.w, h);
-                Rect::new(bounds.x, bounds.y, bounds.w, bounds.h - h)
-            }
+        };
+        self.stage = (self.open && self.inspector.device.on).then(|| stage_in(area, &self.inspector.device));
+        match self.stage {
+            Some(_) => Rect::new(0.0, 0.0, self.inspector.device.width, self.inspector.device.height),
+            None => area,
         }
+    }
+
+    /// Device mode's layout this frame (None: the page has its part of the window as it is).
+    pub fn stage(&self) -> Option<Stage> {
+        self.stage
+    }
+
+    /// A point of the window as the page sees it: in device mode, within the device at its scale (the pointer handed
+    /// to the page goes through it); elsewhere, the same point.
+    pub fn page_point(&self, at: (f32, f32)) -> (f32, f32) {
+        match self.stage {
+            Some(st) => ((at.0 - st.page.x) / st.scale, (at.1 - st.page.y) / st.scale),
+            None => at,
+        }
+    }
+
+    /// Before the page's frame: in device mode, the stage drawn (its backdrop, the device's shadow and canvas) and the
+    /// list set to draw the page at its place and scale, within the room; returns that scale (1 outside device mode),
+    /// which the host also rasterizes the page's text at. `end_page` puts the list back.
+    pub fn begin_page(&mut self, list: &mut DrawList) -> f32 {
+        self.page_pushed = false;
+        let Some(st) = self.stage else { return 1.0 };
+        list.rect(st.room, STAGE, 0.0, None);
+        let p = st.page;
+        // A soft shadow under the device, then its canvas (white, as a browser's under a page that paints none).
+        for (grow, dy, alpha) in [(14.0, 8.0, 0x0C), (8.0, 5.0, 0x14), (3.0, 2.0, 0x22)] {
+            list.rect(Rect::new(p.x - grow, p.y - grow + dy, p.w + 2.0 * grow, p.h + 2.0 * grow), alpha, grow + 4.0, None);
+        }
+        list.rect(p, 0xFFFF_FFFF, 0.0, None);
+        list.push_clip(st.room);
+        list.push_matrix([st.scale, 0.0, 0.0, st.scale, p.x, p.y]);
+        self.page_pushed = true;
+        st.scale
+    }
+
+    /// After the page's frame: the list as it was, the device's edge and its handles drawn over it.
+    pub fn end_page(&mut self, list: &mut DrawList) {
+        if !std::mem::take(&mut self.page_pushed) {
+            return;
+        }
+        list.pop_matrix();
+        let Some(st) = self.stage else {
+            list.pop_clip();
+            return;
+        };
+        let p = st.page;
+        list.ring(Rect::new(p.x - 1.0, p.y - 1.0, p.w + 2.0, p.h + 2.0), 0xFFFF_FF1C, 1.0, 0.0);
+        if st.handles {
+            let lit = |h: Handle| if self.sizing.map(|s| s.0) == Some(h) || self.over_handle == Some(h) { 0x7C9C_FFFF } else { 0x5F66_73FF };
+            let (mx, my) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
+            list.rect(Rect::new(p.right() + 4.0, my - 18.0, 5.0, 36.0), lit(Handle::Right), 2.5, None);
+            list.rect(Rect::new(mx - 18.0, p.bottom() + 4.0, 36.0, 5.0), lit(Handle::Bottom), 2.5, None);
+            list.rect(Rect::new(p.right() + 3.0, p.bottom() + 3.0, 8.0, 8.0), lit(Handle::Corner), 2.5, None);
+        }
+        list.pop_clip();
+    }
+
+    /// The bar's place: its strip, or the whole stage while its menu is open (the menu opens over the page).
+    fn bar_place(&self) -> Option<Rect> {
+        let st = self.stage?;
+        Some(if self.inspector.device_menu { Rect::new(st.bar.x, st.bar.y, st.bar.w, st.bar.h + st.room.h) } else { st.bar })
     }
 
     /// Whether the point (window coordinates) is on the panel.
     pub fn hit(&self, x: f32, y: f32) -> bool {
-        self.open && !self.place.is_empty() && self.place.contains(x, y)
+        self.open && (!self.place.is_empty() && self.place.contains(x, y) || self.bar_place().is_some_and(|b| b.contains(x, y)))
+    }
+
+    /// Whether the point is on device mode's stage but not on the page: the page does not hear it (nor its wheel).
+    fn off_device(&self, x: f32, y: f32) -> bool {
+        self.stage.is_some_and(|st| st.room.contains(x, y) && !st.page.contains(x, y))
     }
 
     fn on_edge(&self, x: f32, y: f32) -> bool {
@@ -322,6 +493,17 @@ impl Panel {
             }
             return Some(true);
         }
+        // Cmd+Shift+M (Ctrl+Shift+M): device mode, as DevTools' device toolbar.
+        if key == KEY_M && command && mods & keys::MOD_SHIFT != 0 {
+            if press {
+                if !self.open {
+                    self.set_open(true);
+                }
+                self.inspector.change_device(|d| d.on = !d.on);
+                self.settle = 3;
+            }
+            return Some(true);
+        }
         if key == keys::ESCAPE && self.inspector.pick {
             if press {
                 self.inspector.set_pick(false);
@@ -332,6 +514,10 @@ impl Panel {
         if !self.open {
             return None;
         }
+        if let Some(taken) = self.bar.as_mut().and_then(|b| b.key(host, key, action, mods, typed)) {
+            self.settle = 3;
+            return Some(taken);
+        }
         let taken = self.pages.as_mut()?.key(host, key, action, mods, typed)?;
         self.settle = 3;
         Some(taken)
@@ -339,7 +525,7 @@ impl Panel {
 
     /// A character typed: the UI's when its page is focused.
     pub fn text(&mut self, host: &mut dyn Host, codepoint: u32) -> bool {
-        self.open && self.pages.as_mut().is_some_and(|p| p.text(host, codepoint))
+        self.open && (self.bar.as_mut().is_some_and(|b| b.text(host, codepoint)) || self.pages.as_mut().is_some_and(|p| p.text(host, codepoint)))
     }
 
     /// A pointer event (window coordinates): the panel's edge, its page, or the page in pick mode.
@@ -366,6 +552,27 @@ impl Panel {
             route.taken = true;
             return route;
         }
+        // A device handle dragged: the size follows the pointer (the page is centred: its width grows by twice what the
+        // pointer moved, so the handle stays under it).
+        if let Some((handle, start, size)) = self.sizing {
+            match p.kind {
+                PointerKind::Move => {
+                    let s = self.stage.map_or(1.0, |st| st.scale);
+                    let (dx, dy) = ((p.x - start.0) / s, (p.y - start.1) / s);
+                    let w = if handle == Handle::Bottom { size.0 } else { size.0 + 2.0 * dx };
+                    let h = if handle == Handle::Right { size.1 } else { size.1 + dy };
+                    self.inspector.change_device(|d| (d.width, d.height) = (w, h));
+                    self.settle = 3;
+                }
+                PointerKind::Up => {
+                    self.sizing = None;
+                    self.settle = 3;
+                }
+                _ => {}
+            }
+            route.taken = true;
+            return route;
+        }
         let edge = self.on_edge(p.x, p.y);
         if edge != self.over_edge {
             self.over_edge = edge;
@@ -382,6 +589,20 @@ impl Panel {
         if let Some(pages) = self.pages.as_mut() {
             let r = pages.pointer(host, p, mods);
             if r.taken {
+                // (The device bar's field loses the keys to the UI it was pressed in.)
+                if p.kind == PointerKind::Down
+                    && let Some(bar) = self.bar.as_mut()
+                {
+                    bar.focus(None);
+                }
+                self.settle = 3;
+                return Route { taken: true, main_left: r.main_left };
+            }
+        }
+        // Device mode's bar (and its menu, over the stage while it is open).
+        if let Some(bar) = self.bar.as_mut() {
+            let r = bar.pointer(host, p, mods);
+            if r.taken {
                 self.settle = 3;
                 return Route { taken: true, main_left: r.main_left };
             }
@@ -390,15 +611,53 @@ impl Panel {
             route.taken = true;
             return route;
         }
+        // Device mode's handles (Responsive): under the pointer lit, pressed dragged.
+        if let Some(st) = self.stage {
+            let handle = if self.page_held { None } else { handle_at(&st, p.x, p.y) };
+            if handle != self.over_handle {
+                self.over_handle = handle;
+                self.settle = 3;
+            }
+            if let Some(h) = handle {
+                if p.kind == PointerKind::Down && p.button == 0 {
+                    self.sizing = Some((h, (p.x, p.y), (self.inspector.device.width, self.inspector.device.height)));
+                    self.settle = 3;
+                }
+                route.taken = true;
+                route.main_left = !std::mem::replace(&mut self.off_page, true);
+                return route;
+            }
+        }
         // Pick mode, over the page: what is under the pointer highlighted, a press selecting it.
         if self.inspector.pick && !self.hit(p.x, p.y) && matches!(p.kind, PointerKind::Move | PointerKind::Down) {
             let press = p.kind == PointerKind::Down;
-            self.inspector.pick_pointer(view, p.x, p.y, press);
+            if !self.off_device(p.x, p.y) {
+                let (x, y) = self.page_point((p.x, p.y));
+                self.inspector.pick_pointer(view, x, y, press);
+            }
             if press {
                 self.swallow_release = true;
             }
             self.settle = 3;
             route.taken = true;
+            return route;
+        }
+        // Device mode: the stage around the page is not the page's (unless a press on the page is held).
+        if let Some(st) = self.stage {
+            let inside = st.page.contains(p.x, p.y);
+            if p.kind == PointerKind::Down && inside {
+                self.page_held = true;
+            }
+            let held = self.page_held;
+            if p.kind == PointerKind::Up {
+                self.page_held = false;
+            }
+            if !inside && !held {
+                route.taken = true;
+                route.main_left = !std::mem::replace(&mut self.off_page, true);
+            } else {
+                self.off_page = false;
+            }
         }
         route
     }
@@ -426,6 +685,25 @@ impl Panel {
         taken
     }
 
+    /// A scripted drag (a step) from `from` to `to`, in eight moves: the panel's when it took the press (its UI, its
+    /// edge, a device handle), and then all of it is; false (nothing sent) otherwise.
+    pub fn scripted_drag(&mut self, host: &mut dyn Host, view: &View, from: (f32, f32), to: (f32, f32)) -> bool {
+        let at = |kind, (x, y): (f32, f32)| Pointer { kind, x, y, button: 0, notches: 0.0, shift: false };
+        if !self.hit(from.0, from.1) && !self.on_edge(from.0, from.1) && self.stage.is_none_or(|st| handle_at(&st, from.0, from.1).is_none()) {
+            return false;
+        }
+        self.pointer(host, view, at(PointerKind::Move, from), 0);
+        if !self.pointer(host, view, at(PointerKind::Down, from), 0).taken {
+            return false;
+        }
+        for k in 1..=8 {
+            let t = k as f32 / 8.0;
+            self.pointer(host, view, at(PointerKind::Move, (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)), 0);
+        }
+        self.pointer(host, view, at(PointerKind::Up, to), 0);
+        true
+    }
+
     /// A scripted move (a step) to `at`: true when the panel took it.
     pub fn scripted_move(&mut self, host: &mut dyn Host, view: &View, at: (f32, f32)) -> bool {
         self.pointer(host, view, Pointer { kind: PointerKind::Move, x: at.0, y: at.1, button: 0, notches: 0.0, shift: false }, 0).taken
@@ -433,6 +711,9 @@ impl Panel {
 
     /// A trackpad's scroll at `at`: the UI's when it is over it.
     pub fn precise_scroll(&mut self, host: &mut dyn Host, at: (f32, f32), delta: (f64, f64), phase: u8, momentum: u8, mods: i32) -> bool {
+        if self.off_device(at.0, at.1) {
+            return true;
+        }
         if !self.hit(at.0, at.1) {
             return false;
         }
@@ -445,6 +726,9 @@ impl Panel {
 
     /// A wheel's notches at `at`: the UI's when it is over it.
     pub fn wheel(&mut self, host: &mut dyn Host, at: (f32, f32), notches: f32, mods: i32) -> bool {
+        if self.off_device(at.0, at.1) {
+            return true;
+        }
         if !self.hit(at.0, at.1) {
             return false;
         }
@@ -464,10 +748,10 @@ impl Panel {
             return false;
         }
         self.over_edge = false;
-        match self.pages.as_mut() {
-            Some(p) => !p.leave(at),
-            None => false,
-        }
+        self.over_handle = None;
+        let bar = self.bar.as_mut().is_some_and(|b| !b.leave(at));
+        let ui = self.pages.as_mut().is_some_and(|p| !p.leave(at));
+        bar || ui
     }
 
     /// The pointer's look over the panel (its edge, its page), None elsewhere.
@@ -477,6 +761,20 @@ impl Panel {
         }
         if self.resizing.is_some() || self.over_edge {
             return Some(CursorShape::Keyword(if self.dock == Dock::Right { CURSOR_COL_RESIZE } else { CURSOR_ROW_RESIZE }));
+        }
+        if let Some(h) = self.sizing.map(|s| s.0).or(self.over_handle) {
+            return Some(CursorShape::Keyword(match h {
+                Handle::Right => CURSOR_EW_RESIZE,
+                Handle::Bottom => CURSOR_NS_RESIZE,
+                Handle::Corner => CURSOR_NWSE_RESIZE,
+            }));
+        }
+        if let Some(c) = self.bar.as_ref().and_then(|b| b.cursor()) {
+            return Some(c);
+        }
+        // Off the device, on the stage: the arrow (not what the page last showed).
+        if self.stage.is_some() && self.off_page && !self.page_held {
+            return Some(CursorShape::Keyword(CURSOR_DEFAULT));
         }
         self.pages.as_ref().and_then(|p| p.cursor())
     }
@@ -491,12 +789,14 @@ impl Panel {
             || self.inspector.recompile
             || self.open && self.inspector.overlay_moving()
             || self.pages.as_ref().is_some_and(|p| p.wants_frame(now))
+            || self.bar.as_ref().is_some_and(|b| b.wants_frame(now))
+            || self.open && self.inspector.device.on && self.bar.is_none()
     }
 
     /// When the UI wants its next frame (its timers), for the loop's sleep.
     pub fn wake_at(&self) -> Option<Instant> {
         let poll = self.server.as_ref().map(|_| Instant::now() + POLL_EVERY);
-        [self.pages.as_ref().and_then(|p| p.wake_at()), poll].into_iter().flatten().min()
+        [self.pages.as_ref().and_then(|p| p.wake_at()), self.bar.as_ref().and_then(|b| b.wake_at()), poll].into_iter().flatten().min()
     }
 
     /// What came over the endpoint: the inspector's window connecting or leaving, requests (kept for the next frame).
@@ -601,6 +901,16 @@ impl Panel {
         }
         info.fps = self.frames.len() as f64;
         self.poll_endpoint();
+        // Device mode's bar: opened while it is on (in the inspected window, wherever the UI is), dropped when it is off.
+        if !self.inspector.device.on {
+            self.bar = None;
+        } else if self.bar.is_none() {
+            self.open_bar(host);
+        }
+        if let Some(st) = self.stage {
+            self.inspector.device_shown(st.scale);
+        }
+        let bar_place = self.bar_place();
         {
             let page_scripts = scripts.as_mut().map(|(s, w)| (&mut **s, &mut **w as &mut dyn JsWorld));
             let mut target = Target { view: &mut *view, scripts: page_scripts, live: self.site.as_mut(), list: Some(&*list), info };
@@ -621,6 +931,28 @@ impl Panel {
                         break;
                     }
                     pages.call_function(PAGE, "__lilyInspectorReceive", &format!("[{}]", out.join(",")));
+                    self.settle = 3;
+                }
+            }
+            // The device bar's, the same way; the events of its requests go to the UI too (and the UI's to it, below).
+            if let (Some(bar), Some(place)) = (self.bar.as_mut(), bar_place) {
+                bar.layout(&[Placement { id: BAR_PAGE, bounds: place, clip: place, visible: true, background: 0 }]);
+                bar.before_frame(host);
+                for _ in 0..PUMPS {
+                    let Some(asked) = bar.call_function(BAR_PAGE, "__lilyInspectorOutbox", "") else { break };
+                    let mut out = if asked.is_empty() { Vec::new() } else { self.inspector.handle_batch(&asked, &mut target) };
+                    let news = self.inspector.take_events();
+                    out.extend(news.iter().cloned());
+                    if !news.is_empty()
+                        && let Some(pages) = self.pages.as_mut()
+                    {
+                        pages.call_function(PAGE, "__lilyInspectorReceive", &format!("[{}]", news.join(",")));
+                    }
+                    events.extend(news);
+                    if out.is_empty() {
+                        break;
+                    }
+                    bar.call_function(BAR_PAGE, "__lilyInspectorReceive", &format!("[{}]", out.join(",")));
                     self.settle = 3;
                 }
             }
@@ -649,6 +981,14 @@ impl Panel {
                 if !events.is_empty() {
                     server.broadcast(&format!("[{}]", events.join(",")));
                 }
+            }
+            // What changed device mode (the UI's button, an agent, a handle) reaches the bar.
+            let device_news: Vec<&String> = events.iter().filter(|e| e.contains("\"event\":\"device\"")).collect();
+            if !device_news.is_empty()
+                && let Some(bar) = self.bar.as_mut()
+            {
+                let joined = device_news.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",");
+                bar.call_function(BAR_PAGE, "__lilyInspectorReceive", &format!("[{joined}]"));
             }
         }
         if let Some(prefs) = self.inspector.take_prefs() {
@@ -689,11 +1029,46 @@ impl Panel {
             Some((s, _)) => s.live.as_ref().map(|l| l.dom()),
             None => self.site.as_ref().map(|l| l.dom()),
         };
+        // (In device mode, through the page's matrix, within the stage.)
+        let stage = self.stage;
+        if let Some(st) = stage {
+            list.push_clip(st.room);
+            list.push_matrix([st.scale, 0.0, 0.0, st.scale, st.page.x, st.page.y]);
+        }
         list.push_clip(view.bounds);
         self.inspector.draw_overlay(view, host, list, dom);
         list.pop_clip();
+        if stage.is_some() {
+            list.pop_matrix();
+            list.pop_clip();
+        }
+        if let Some(bar) = self.bar.as_mut() {
+            bar.frame(host, list, scale);
+        }
         if let Some(pages) = self.pages.as_mut() {
             pages.frame(host, list, scale);
+        }
+    }
+
+    /// Opens device mode's bar (`device.html`, beside the UI's files): a page of its own, no grants, transparent under
+    /// its strip (its menu opens over the page).
+    fn open_bar(&mut self, host: &mut dyn Host) {
+        let (Some(folder), Some(place)) = (self.folder.clone(), self.bar_place()) else { return };
+        if self.worlds.is_none() || !crate::js::available() {
+            return;
+        }
+        let mut bar = ViewPages::new(self.worlds.clone(), Grants::none(), self.options.clone());
+        bar.virtual_clock = self.virtual_clock;
+        match bar.open_page(host, BAR_PAGE, &folder.to_string_lossy(), "device.html", (place.w.max(1.0) as f64, place.h.max(1.0) as f64), None, false) {
+            Ok(()) => {
+                bar.layout(&[Placement { id: BAR_PAGE, bounds: place, clip: place, visible: true, background: 0 }]);
+                self.bar = Some(bar);
+                self.settle = 3;
+            }
+            Err(e) => {
+                eprintln!("inspector: the device bar could not be opened: {e}");
+                self.inspector.change_device(|d| d.on = false);
+            }
         }
     }
 
@@ -704,6 +1079,10 @@ impl Panel {
             return;
         }
         let place = self.place;
+        if let (Some(bar), Some(at)) = (self.bar.as_mut(), self.stage.map(|s| s.bar)) {
+            bar.layout(&[Placement { id: BAR_PAGE, bounds: at, clip: at, visible: true, background: 0 }]);
+            bar.frame(host, list, scale);
+        }
         if let Some(pages) = self.pages.as_mut() {
             pages.layout(&[Placement { id: PAGE, bounds: place, clip: place, visible: true, background: BACKGROUND }]);
             pages.frame(host, list, scale);
@@ -737,6 +1116,10 @@ impl Panel {
         self.folder = Some(folder.clone());
         if !std::mem::replace(&mut self.prefs_loaded, true) {
             self.load_prefs();
+        }
+        // Device mode as it was left (it ended with the inspector).
+        if !self.inspector.device.on {
+            self.inspector.device_from_prefs();
         }
         self.open_site(view, has_scripts, site);
         // Left in a window of its own last time: opened there again (unless that failed this run).
@@ -1128,7 +1511,7 @@ mod tests {
         let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
         p.split(window);
         let host: &mut dyn Host = &mut host::FakeHost;
-        let mut opened = lilyframe_host::open_site(&page_dir(), "index.html", 740.0, 800.0, None).unwrap();
+        let mut opened = lilyframe_host::open_site(&page_dir("edge"), "index.html", 740.0, 800.0, None).unwrap();
         // Laid out and drawn once, so that what is under the pointer is known.
         opened.view.frame(host, &mut DrawList::new(), Rect::new(0.0, 0.0, 740.0, 800.0), 1.0).unwrap();
         let view = &opened.view;
@@ -1148,11 +1531,173 @@ mod tests {
         assert!(!p.pointer(host, view, at(PointerKind::Down, 50.0, 30.0), 0).taken, "the next press is the page's");
         let events = p.inspector.take_events();
         assert!(events.iter().any(|e| e.contains("\"picked\"")), "{events:?}");
-        let _ = std::fs::remove_dir_all(page_dir());
+        let _ = std::fs::remove_dir_all(page_dir("edge"));
     }
 
-    fn page_dir() -> String {
-        let dir = std::env::temp_dir().join(format!("froglight-inspector-{}", std::process::id()));
+    /// A device in Responsive at `w`×`h`, at 100 % (its handles show).
+    fn responsive(p: &mut Panel, w: f32, h: f32) {
+        p.inspector.change_device(|d| {
+            (d.on, d.preset, d.width, d.height, d.zoom) = (true, None, w, h, Some(1.0));
+        });
+    }
+
+    #[test]
+    fn a_device_is_placed_under_its_bar_fitted_zoomed_or_left_aligned() {
+        let area = Rect::new(0.0, 0.0, 740.0, 800.0);
+        let mut d = Device::default();
+        d.on = true;
+        // iPhone 14 Pro (393 × 852) fitted: the room's height minus its margins decides.
+        let st = stage_in(area, &d);
+        assert_eq!(st.bar, Rect::new(0.0, 0.0, 740.0, BAR_HEIGHT));
+        assert_eq!(st.room, Rect::new(0.0, BAR_HEIGHT, 740.0, 800.0 - BAR_HEIGHT));
+        let fit = (800.0 - BAR_HEIGHT - 2.0 * STAGE_MARGIN) / 852.0;
+        assert!((st.scale - fit).abs() < 1e-4, "{st:?}");
+        assert_eq!(st.page.y, BAR_HEIGHT + STAGE_MARGIN);
+        assert!((st.page.x - (740.0 - 393.0 * fit) / 2.0).abs() <= 0.5, "centred: {st:?}");
+        assert!(st.page.bottom() <= st.room.bottom() - STAGE_MARGIN + 0.01, "all of it shows");
+        assert!(!st.handles, "a device's size is its own");
+        // At 100 % it is its size, whatever the room (what does not fit is clipped by the room).
+        d.zoom = Some(1.0);
+        let st = stage_in(area, &d);
+        assert_eq!((st.scale, st.page.w, st.page.h), (1.0, 393.0, 852.0));
+        // Fitting never enlarges a small device.
+        let mut small = Device::default();
+        small.apply(&lilyframe_host::json::parse(r#"{"on":true,"width":200,"height":150}"#).unwrap()).unwrap();
+        assert_eq!(stage_in(area, &small).scale, 1.0);
+        // Wider than the room: left-aligned at the margin, as DevTools' (its left edge stays in sight).
+        let mut laptop = Device::default();
+        laptop.apply(&lilyframe_host::json::parse(r#"{"on":true,"device":"Laptop","zoom":1}"#).unwrap()).unwrap();
+        assert_eq!(stage_in(area, &laptop).page.x, STAGE_MARGIN);
+        // Responsive: the handles show, and leave room for themselves beside the page.
+        let mut free = Device::default();
+        free.apply(&lilyframe_host::json::parse(r#"{"on":true,"width":2000,"height":600}"#).unwrap()).unwrap();
+        let st = stage_in(area, &free);
+        assert!(st.handles);
+        assert!(st.page.right() + HANDLE_ROOM <= st.room.right() - STAGE_MARGIN + 0.6, "{st:?}");
+    }
+
+    #[test]
+    fn the_handles_are_beside_the_right_and_bottom_edges_and_at_their_corner() {
+        let mut d = Device::default();
+        d.apply(&lilyframe_host::json::parse(r#"{"on":true,"width":400,"height":300,"zoom":1}"#).unwrap()).unwrap();
+        let st = stage_in(Rect::new(0.0, 0.0, 740.0, 800.0), &d);
+        let p = st.page;
+        assert_eq!(p, Rect::new(170.0, BAR_HEIGHT + STAGE_MARGIN, 400.0, 300.0));
+        let (mx, my) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
+        assert_eq!(handle_at(&st, p.right() + 5.0, my), Some(Handle::Right));
+        assert_eq!(handle_at(&st, mx, p.bottom() + 5.0), Some(Handle::Bottom));
+        assert_eq!(handle_at(&st, p.right() + 5.0, p.bottom() + 5.0), Some(Handle::Corner));
+        assert_eq!(handle_at(&st, mx, my), None, "the page is the page's");
+        assert_eq!(handle_at(&st, p.right() + HANDLE_ROOM + 1.0, my), None);
+        assert_eq!(handle_at(&st, p.right() + 5.0, p.y - 5.0), None, "beside the edge, not above it");
+        // A device's size is not dragged.
+        let st = stage_in(Rect::new(0.0, 0.0, 740.0, 800.0), &Device { on: true, ..Device::default() });
+        assert_eq!(handle_at(&st, st.page.right() + 5.0, st.page.y + 10.0), None);
+    }
+
+    #[test]
+    fn in_device_mode_the_page_is_laid_out_at_its_size_and_hears_the_pointer_within_it() {
+        let mut p = panel(true);
+        let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        assert_eq!(p.split(window), Rect::new(0.0, 0.0, 740.0, 800.0));
+        assert_eq!(p.page_point((100.0, 100.0)), (100.0, 100.0), "outside device mode the same point");
+        p.inspector.change_device(|d| d.on = true);
+        assert_eq!(p.split(window), Rect::new(0.0, 0.0, 393.0, 852.0), "the device's size, drawn at its place");
+        let st = p.stage().unwrap();
+        let (x, y) = p.page_point((st.page.x + 39.3 * st.scale, st.page.y + 85.2 * st.scale));
+        assert!((x - 39.3).abs() < 0.01 && (y - 85.2).abs() < 0.01, "({x}, {y})");
+        // The bar is the panel's; while a menu is open, so is the stage under it (the menu opens over the page).
+        assert!(p.hit(370.0, 10.0) && !p.hit(370.0, 400.0));
+        p.inspector.device_menu = true;
+        assert!(p.hit(370.0, 400.0));
+        p.inspector.device_menu = false;
+        // Drawing: the page's list is set at the device's place and scale, and put back.
+        let mut list = DrawList::new();
+        assert_eq!(p.begin_page(&mut list), st.scale);
+        list.rect(Rect::new(0.0, 0.0, 10.0, 10.0), 0xFF, 0.0, None);
+        assert_eq!(list.items.last().unwrap().matrix, 1, "the page drawn through the device's matrix");
+        p.end_page(&mut list);
+        list.rect(Rect::new(0.0, 0.0, 10.0, 10.0), 0xFF, 0.0, None);
+        assert_eq!((list.items.last().unwrap().matrix, list.items.last().unwrap().clip), (0, -1), "matrix and clip popped");
+        // Closed, device mode ends (and comes back with the inspector, from what was remembered).
+        p.set_open(false);
+        assert_eq!(p.split(window), window);
+        assert!(p.stage().is_none());
+    }
+
+    #[test]
+    fn cmd_shift_m_turns_device_mode_on_and_off_opening_the_inspector() {
+        let mut p = panel(false);
+        let host: &mut dyn Host = &mut host::FakeHost;
+        assert_eq!(p.key(host, KEY_M, keys::PRESS, keys::MOD_SUPER | keys::MOD_SHIFT, None), Some(true));
+        assert!(p.is_open() && p.inspector.device.on);
+        let events = p.inspector.take_events();
+        assert!(events.iter().any(|e| e.contains("\"device\"") && e.contains("\"on\":true")), "{events:?}");
+        assert_eq!(p.key(host, KEY_M, keys::RELEASE, keys::MOD_SUPER | keys::MOD_SHIFT, None), Some(true));
+        assert!(p.inspector.device.on, "the release does not turn it off again");
+        p.key(host, KEY_M, keys::PRESS, keys::MOD_CONTROL | keys::MOD_SHIFT, None);
+        assert!(!p.inspector.device.on && p.is_open(), "off again; the inspector stays");
+        assert_eq!(p.key(host, KEY_M, keys::PRESS, 0, Some('m')), None, "a plain M is typed");
+    }
+
+    #[test]
+    fn a_handle_dragged_resizes_the_device_and_the_stage_around_the_page_is_not_the_pages() {
+        let mut p = panel(true);
+        let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        responsive(&mut p, 400.0, 300.0);
+        p.split(window);
+        let host: &mut dyn Host = &mut host::FakeHost;
+        let mut opened = lilyframe_host::open_site(&page_dir("device"), "index.html", 400.0, 300.0, None).unwrap();
+        opened.view.frame(host, &mut DrawList::new(), Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        let view = &opened.view;
+        let at = |kind, x, y| Pointer { kind, x, y, button: 0, notches: 0.0, shift: false };
+        let page = p.stage().unwrap().page;
+        let my = page.y + page.h / 2.0;
+        // On the page: the page's.
+        assert!(!p.pointer(host, view, at(PointerKind::Move, page.x + 10.0, my), 0).taken);
+        // Over the right handle: lit, a resize cursor, the page told the pointer left it (once).
+        let r = p.pointer(host, view, at(PointerKind::Move, page.right() + 5.0, my), 0);
+        assert!(r.taken && r.main_left);
+        assert_eq!(p.over_handle, Some(Handle::Right));
+        assert!(matches!(p.cursor(), Some(CursorShape::Keyword(CURSOR_EW_RESIZE))));
+        assert!(p.pointer(host, view, at(PointerKind::Down, page.right() + 5.0, my), 0).taken);
+        // The page is centred: the width grows by twice the move, so that the handle stays under the pointer.
+        assert!(p.pointer(host, view, at(PointerKind::Move, page.right() + 30.0, my), 0).taken);
+        assert_eq!((p.inspector.device.width, p.inspector.device.height), (450.0, 300.0));
+        assert!(p.pointer(host, view, at(PointerKind::Up, page.right() + 30.0, my), 0).taken);
+        assert!(p.sizing.is_none());
+        p.split(window);
+        let page = p.stage().unwrap().page;
+        assert_eq!(page.w, 450.0);
+        // The corner: both.
+        let corner = (page.right() + 5.0, page.bottom() + 5.0);
+        p.pointer(host, view, at(PointerKind::Down, corner.0, corner.1), 0);
+        p.pointer(host, view, at(PointerKind::Move, corner.0 - 10.0, corner.1 + 40.0), 0);
+        p.pointer(host, view, at(PointerKind::Up, corner.0 - 10.0, corner.1 + 40.0), 0);
+        assert_eq!((p.inspector.device.width, p.inspector.device.height), (430.0, 340.0));
+        let events = p.inspector.take_events();
+        assert!(events.iter().any(|e| e.contains("\"width\":430") && e.contains("\"height\":340")), "{events:?}");
+        p.split(window);
+        let page = p.stage().unwrap().page;
+        // The stage around the page is not the page's, nor its wheel...
+        let r = p.pointer(host, view, at(PointerKind::Move, page.x - 15.0, my), 0);
+        assert!(r.taken, "off the device");
+        assert!(p.precise_scroll(host, (page.x - 15.0, my), (0.0, 3.0), 0, 0, 0));
+        // ...unless a press on the page holds it (a drag that leaves the page still hears where it goes).
+        assert!(!p.pointer(host, view, at(PointerKind::Down, page.x + 10.0, my), 0).taken);
+        assert!(!p.pointer(host, view, at(PointerKind::Move, page.x - 15.0, my), 0).taken, "held");
+        assert!(!p.pointer(host, view, at(PointerKind::Up, page.x - 15.0, my), 0).taken, "its release too");
+        assert!(p.pointer(host, view, at(PointerKind::Move, page.x - 16.0, my), 0).taken, "released");
+        // Pick mode within the device: what is under the mapped point is highlighted.
+        p.inspector.set_pick(true);
+        assert!(p.pointer(host, view, at(PointerKind::Move, page.x + 20.0, page.y + 20.0), 0).taken);
+        assert!(p.inspector.highlight.is_some(), "the div at (20, 20) of the device");
+        let _ = std::fs::remove_dir_all(page_dir("device"));
+    }
+
+    /// A small page in a folder of the test's own (tests run side by side, and each removes its folder).
+    fn page_dir(test: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("froglight-inspector-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.html"), "<!doctype html><body style=\"margin:0\"><div id=a style=\"width:200px;height:100px\"></div></body>").unwrap();
         dir.to_string_lossy().into_owned()

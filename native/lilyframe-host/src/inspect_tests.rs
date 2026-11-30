@@ -603,3 +603,126 @@ fn the_ui_settings_are_kept_by_the_host_and_given_back() {
     assert!(prefs(&mut p).get("big").is_none());
     assert!(p.result(r#"{"id":9,"op":"hello"}"#).get("features").unwrap().array().iter().any(|f| f.str() == Some("prefs")));
 }
+
+/// The `device` events raised since the last call, as their JSON.
+fn device_events(o: &mut Opened) -> Vec<Json> {
+    o.inspector.take_events().iter().filter_map(|e| json::parse(e)).filter(|e| e.get("event").and_then(Json::str) == Some("device")).collect()
+}
+
+#[test]
+fn device_mode_is_asked_turned_and_zoomed_and_the_ui_is_told() {
+    let mut o = open("device");
+    let features = |o: &mut Opened| o.result(r#"{"id":1,"op":"hello"}"#).get("features").unwrap().array().iter().filter_map(|f| f.str().map(str::to_string)).collect::<Vec<_>>();
+    // A host without device mode: no button for it, and asking says why.
+    assert!(!features(&mut o).iter().any(|f| f == "device"));
+    let refused = o.ask(r#"{"id":2,"op":"device.set","on":true}"#);
+    assert_eq!(refused.get("error").and_then(Json::str), Some("this host has no device mode"));
+    o.inspector.offers_device = true;
+    assert!(features(&mut o).iter().any(|f| f == "device"));
+    // What it starts with: a phone, upright, fitted, off; the devices offered.
+    let got = o.result(r#"{"id":3,"op":"device.get"}"#);
+    assert_eq!(got.get("on").and_then(Json::boolean), Some(false));
+    assert_eq!(got.get("device").and_then(Json::str), Some("iPhone 14 Pro"));
+    assert_eq!((got.get("width").and_then(Json::num), got.get("height").and_then(Json::num)), (Some(393.0), Some(852.0)));
+    assert_eq!(got.get("zoom").and_then(Json::str), Some("fit"));
+    let presets = got.get("presets").unwrap().array().to_vec();
+    assert_eq!(presets.len(), device::PRESETS.len());
+    assert!(presets.iter().all(|p| p.get("name").is_some() && p.get("width").is_some() && p.get("kind").is_some()));
+    // On: the UI is told, and it is remembered.
+    let on = o.result(r#"{"id":4,"op":"device.set","on":true}"#);
+    assert_eq!(on.get("on").and_then(Json::boolean), Some(true));
+    let told = device_events(&mut o);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].get("on").and_then(Json::boolean), Some(true));
+    assert!(o.inspector.take_prefs().expect("remembered").contains(r#""device":{"#));
+    // A tablet, then turned: still that tablet, on its side.
+    let tablet = o.result(r#"{"id":5,"op":"device.set","device":"ipad mini"}"#);
+    assert_eq!((tablet.get("device").and_then(Json::str), tablet.get("kind").and_then(Json::str)), (Some("iPad Mini"), Some("tablet")));
+    let turned = o.result(r#"{"id":6,"op":"device.set","rotate":true}"#);
+    assert_eq!((turned.get("width").and_then(Json::num), turned.get("height").and_then(Json::num)), (Some(1024.0), Some(768.0)));
+    assert_eq!(turned.get("landscape").and_then(Json::boolean), Some(true));
+    assert_eq!(turned.get("device").and_then(Json::str), Some("iPad Mini"));
+    // A size of its own: Responsive. Within 50 and 4096.
+    let sized = o.result(r#"{"id":7,"op":"device.set","width":500}"#);
+    assert_eq!(sized.get("device").and_then(Json::str), Some("Responsive"));
+    assert_eq!((sized.get("width").and_then(Json::num), sized.get("height").and_then(Json::num)), (Some(500.0), Some(768.0)));
+    assert_eq!(sized.get("landscape").and_then(Json::boolean), Some(false));
+    let small = o.result(r#"{"id":8,"op":"device.set","width":10,"height":99999}"#);
+    assert_eq!((small.get("width").and_then(Json::num), small.get("height").and_then(Json::num)), (Some(50.0), Some(4096.0)));
+    // Zoomed, kept within 25 % and 200 %, fitted again.
+    assert_eq!(o.result(r#"{"id":9,"op":"device.set","zoom":0.5}"#).get("zoom").and_then(Json::num), Some(0.5));
+    assert_eq!(o.result(r#"{"id":10,"op":"device.set","zoom":9}"#).get("zoom").and_then(Json::num), Some(2.0));
+    assert_eq!(o.result(r#"{"id":11,"op":"device.set","zoom":"fit"}"#).get("zoom").and_then(Json::str), Some("fit"));
+    device_events(&mut o);
+    // What is wrong changes nothing and says what was wrong.
+    let before = o.inspector.device.clone();
+    for bad in [
+        r#"{"id":12,"op":"device.set","device":"Nokia 3310"}"#,
+        r#"{"id":13,"op":"device.set","width":"wide"}"#,
+        r#"{"id":14,"op":"device.set","zoom":-1}"#,
+        r#"{"id":15,"op":"device.set","on":"yes","width":300}"#,
+    ] {
+        assert!(o.ask(bad).get("error").is_some(), "{bad} refused");
+    }
+    assert_eq!(o.inspector.device, before);
+    assert!(device_events(&mut o).is_empty(), "nothing told");
+    // The same again tells nothing.
+    o.result(r#"{"id":16,"op":"device.set","on":true,"zoom":"fit"}"#);
+    assert!(device_events(&mut o).is_empty());
+    // The bar's menu: the room under it while it is open; off closes it.
+    o.result(r#"{"id":17,"op":"device.set","menu":true}"#);
+    assert!(o.inspector.device_menu);
+    o.result(r#"{"id":18,"op":"device.set","on":false}"#);
+    assert!(!o.inspector.device_menu, "closed with device mode");
+    assert_eq!(device_events(&mut o).len(), 1, "off told");
+    // The scale the host drew it at is told once, when it changes.
+    o.inspector.device_shown(0.79);
+    let shown = device_events(&mut o);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].get("scale").and_then(Json::num), Some(0.79));
+    o.inspector.device_shown(0.79);
+    assert!(device_events(&mut o).is_empty());
+    // The host's own changes (a handle dragged) are kept within the sizes too.
+    o.inspector.change_device(|d| (d.width, d.height) = (12.4, 640.6));
+    assert_eq!((o.inspector.device.width, o.inspector.device.height), (50.0, 641.0));
+    assert_eq!(device_events(&mut o).len(), 1);
+}
+
+#[test]
+fn device_mode_is_remembered_as_it_was_left() {
+    let mut o = open("device-prefs");
+    o.inspector.offers_device = true;
+    o.result(r#"{"id":1,"op":"device.set","on":true,"device":"iPad Air","rotate":true,"zoom":0.75}"#);
+    let saved = o.inspector.take_prefs().expect("remembered");
+    let mut p = open("device-prefs");
+    p.inspector.load_prefs(&saved);
+    p.inspector.device_from_prefs();
+    let d = &p.inspector.device;
+    assert!(d.on);
+    assert_eq!((d.name(), d.width, d.height, d.landscape, d.zoom), ("iPad Air", 1180.0, 820.0, true, Some(0.75)));
+    // Responsive, at its size.
+    o.result(r#"{"id":2,"op":"device.set","width":640,"height":480,"zoom":"fit"}"#);
+    let saved = o.inspector.take_prefs().expect("remembered");
+    let mut q = open("device-prefs");
+    q.inspector.load_prefs(&saved);
+    q.inspector.device_from_prefs();
+    let d = &q.inspector.device;
+    assert_eq!((d.name(), d.width, d.height, d.landscape, d.zoom), ("Responsive", 640.0, 480.0, false, None));
+    // Nothing remembered, or nonsense: as it starts.
+    let mut r = open("device-prefs");
+    r.inspector.load_prefs(r#"{"device":{"device":"Nokia 3310","on":true}}"#);
+    r.inspector.device_from_prefs();
+    assert_eq!(r.inspector.device, device::Device::default());
+}
+
+#[test]
+fn a_device_fits_the_room_never_above_its_size_unless_zoomed() {
+    let mut d = device::Device::default();
+    assert_eq!(d.scale_for((1000.0, 2000.0)), 1.0, "room to spare: its own size");
+    let fit = d.scale_for((800.0, 426.0));
+    assert!((fit - 0.5).abs() < 1e-6, "the height decides: {fit}");
+    d.zoom = Some(1.5);
+    assert_eq!(d.scale_for((100.0, 100.0)), 1.5, "the zoom asked, room or not");
+    d.zoom = None;
+    assert_eq!(d.scale_for((0.0, 0.0)), 1.0, "no room yet: as it is");
+}

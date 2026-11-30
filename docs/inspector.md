@@ -65,6 +65,8 @@ recompilations wherever the host can keep them so:
 | `paint.at {x, y}` | Every draw item covering the point, topmost first: `{index, kind, rgba, rect, clip, layer, node}`. |
 | `stats` | Frame times, nodes, draw items, layers and masks, textures, memory. |
 | `console.eval {code}` / `console.read {from}` | Runs JS in the inspected page, reads its console. |
+| `device.get` | Device mode's state (below), with `presets`, the devices offered: `[{name, width, height, kind}]`. |
+| `device.set {on, device, width, height, rotate, zoom, menu}` | Any of them, applied in that order; answers the state. Event `device` when it changed. |
 
 `node.describe` gives:
 
@@ -121,6 +123,30 @@ A dark, dense panel, docked on the right by default (Cmd+Alt+I or F12; `--inspec
   **Console**;
 - a footer with the frame time, the node and draw counts and the memory.
 
+### Device mode
+
+As DevTools' device toolbar (Cmd+Shift+M, or the phone-and-tablet button beside the pick button), the page is laid out
+at a phone's or a tablet's size, or at any size, and shown at that size in the page's part of the window:
+
+- **The state** is the host inspector's (`Inspector::device`), so the UI, the device bar and agents all drive it the
+  same way: `{on, device, kind, width, height, landscape, zoom, scale}`. `device` is a preset's name (iPhone SE,
+  iPhone 14 Pro, iPhone 15 Pro Max, Pixel 7, Galaxy S8+, iPad Mini, iPad Air, iPad Pro, Surface Pro 7, Laptop) or
+  `Responsive`; `zoom` is `"fit"` or a fraction (0.25 to 2); `scale` is what the host last drew it at. A size set by
+  hand makes it Responsive. `rotate` swaps the width and the height. Sizes are kept between 50 and 4096 CSS pixels.
+- **It is remembered** as it was left (the settings' `device`). It ends when the inspector closes and comes back when
+  it opens, as in DevTools.
+- **The device bar** is a page of its own (`inspector/device.html`), above the page, in the inspected window even when
+  the inspector is in a window of its own. It has the device menu, the size fields (Enter or leaving the field sets
+  them, Up and Down step them, by 10 with Shift, Escape puts them back), the zoom menu (fit, 50 % to 150 %), rotate
+  and close. While a menu is open, the bar's page covers the stage, veiled, so that the menu can open over the page.
+- **FrogLight** lays the page out at the device's size (`Panel::split` gives the view that size at the origin) and
+  draws it centred in the room under the bar, scaled through a matrix pushed on the draw list (`begin_page`,
+  `end_page`). The page's text is rasterized at the drawn size. Every pointer position bound for the page goes
+  through `Panel::page_point`, and the stage around the device is not the page's (a press held on the page keeps it).
+  Pick mode and the overlay work in the device's coordinates.
+- **Responsive** shows handles beside the device's right and bottom edges and at their corner. Dragging one resizes
+  the device. The page is centred, so the width grows by twice what the pointer moved and the handle stays under it.
+
 ## Plugins and agents
 
 The protocol is the extension surface. Anything that speaks it can inspect and change a page the way the UI does.
@@ -143,8 +169,8 @@ The protocol is the extension surface. Anything that speaks it can inspect and c
   - the changes made so far.
 - **The MCP bridge** (`tools/inspector-mcp.py`, standard library only) turns the WebSocket into an MCP server on
   standard input and output. It exposes these tools: `inspect_context`, `inspect_select`, `inspect_describe`,
-  `inspect_tree`, `inspect_set_style`, `inspect_toggle_style`, `inspect_hide`, `inspect_undo`, `inspect_paint_at` and
-  `inspect_eval`. Claude Code, or any MCP client, then sees what the user selected and can try a fix live. Every
+  `inspect_tree`, `inspect_set_style`, `inspect_toggle_style`, `inspect_hide`, `inspect_undo`, `inspect_paint_at`,
+  `inspect_eval` and `inspect_device`. Claude Code, or any MCP client, then sees what the user selected and can try a fix live. Every
   change goes on the same undo stack and shows in the UI's change list.
 
 ## Milestones

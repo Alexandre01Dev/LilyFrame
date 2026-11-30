@@ -1861,7 +1861,16 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 }
                 list.clear();
                 host.images.begin_frame();
-                if view.frame(&mut host, &mut list, bounds, scale).is_err() {
+                let s = inspector.begin_page(&mut list);
+                if s != 1.0 {
+                    host.set_scale(scale * s);
+                }
+                let page_drawn = view.frame(&mut host, &mut list, bounds, scale * s);
+                inspector.end_page(&mut list);
+                if s != 1.0 {
+                    host.set_scale(scale * view.pinch_raster_scale());
+                }
+                if page_drawn.is_err() {
                     return;
                 }
                 // (The inspector's UI drawn as it is, at its new place: it answers nothing until the next frame.)
@@ -2004,7 +2013,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             let ev = events[index];
             if moved && !matches!(ev, Event::Move(..)) {
                 moved = false;
-                script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods));
+                script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods));
             }
             match ev {
                 Event::Key(key, action, mods) => {
@@ -2048,12 +2057,12 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 }
                 Event::Button(button, action, mods) => {
                     if std::mem::take(&mut moved) {
-                        if script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods)) {
+                        if script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods)) {
                             view.cancel_selection_drag();
                         }
                         view.pointer(
                             &mut host,
-                            Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                            Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
                         );
                     }
                     held_mods = mods;
@@ -2110,7 +2119,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         let shift = mods & keys::MOD_SHIFT != 0;
                         let route = inspector.pointer(&mut host, &view, Pointer { kind, x: pointer.0, y: pointer.1, button: button as u32, notches: 0.0, shift }, mods);
                         if route.main_left {
-                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                             view.pointer_left();
                         }
                         if route.taken {
@@ -2124,7 +2133,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         let shift = mods & keys::MOD_SHIFT != 0;
                         let route = v.pointer(&mut host, Pointer { kind, x: pointer.0, y: pointer.1, button: button as u32, notches: 0.0, shift }, mods);
                         if route.main_left {
-                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                             view.pointer_left();
                         }
                         if route.taken {
@@ -2132,7 +2141,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                             continue;
                         }
                     }
-                    let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, pointer, button as u32, mods));
+                    let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, inspector.page_point(pointer), button as u32, mods));
                     // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
                     if cancelled && kind == PointerKind::Down {
                         view.cancel_selection_drag();
@@ -2141,8 +2150,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                             &mut host,
                             Pointer {
                                 kind,
-                                x: pointer.0,
-                                y: pointer.1,
+                                x: inspector.page_point(pointer).0,
+                                y: inspector.page_point(pointer).1,
                                 button: button as u32,
                                 notches: 0.0,
                                 shift: mods & keys::MOD_SHIFT != 0,
@@ -2156,7 +2165,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         let at = Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false };
                         let route = inspector.pointer(&mut host, &view, at, held_mods);
                         if route.main_left {
-                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                             view.pointer_left();
                         }
                         if route.taken {
@@ -2169,7 +2178,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         let at = Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false };
                         let route = v.pointer(&mut host, at, held_mods);
                         if route.main_left {
-                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                             view.pointer_left();
                         }
                         if route.taken {
@@ -2203,7 +2212,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     // A wheel the page cancelled (VS Code scrolls its lists and editors itself) does not scroll the
                     // view, sideways (a tilting wheel, Shift and the wheel on a Mac) or down.
                     let delta = (-dx * WHEEL_PIXELS, -dy * WHEEL_PIXELS);
-                    if delta != (0.0, 0.0) && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, delta, held_mods)) {
+                    if delta != (0.0, 0.0) && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(inspector.page_point(pointer), delta, held_mods)) {
                         index += 1;
                         continue;
                     }
@@ -2219,8 +2228,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                             &mut host,
                             Pointer {
                                 kind: PointerKind::Scroll,
-                                x: pointer.0,
-                                y: pointer.1,
+                                x: inspector.page_point(pointer).0,
+                                y: inspector.page_point(pointer).1,
                                 button: 0,
                                 notches: -dy as f32,
                                 shift: held_mods & keys::MOD_SHIFT != 0,
@@ -2247,7 +2256,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                                     moved = true;
                                     view.pointer(
                                         &mut host,
-                                        Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                                        Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
                                     );
                                     index += 1;
                                 }
@@ -2268,9 +2277,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         continue;
                     }
                     let cancelled = (dx != 0.0 || dy != 0.0)
-                        && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, (dx, dy), held_mods));
+                        && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(inspector.page_point(pointer), (dx, dy), held_mods));
                     let (right, down) = if cancelled { (0.0, 0.0) } else { (dx, dy) };
-                    view.precise_scroll(&mut host, pointer.0, pointer.1, right as f32, down as f32, phase, momentum);
+                    view.precise_scroll(&mut host, inspector.page_point(pointer).0, inspector.page_point(pointer).1, right as f32, down as f32, phase, momentum);
                 }
                 Event::Pinch(mut magnification, mut x, mut y, phase) => {
                     use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
@@ -2320,7 +2329,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     }
                     // The pointer is gone: the page hears of it (VS Code's hover waits on it, a :hover rule holds
                     // until it comes) and the view drops what it hovered.
-                    script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                    script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                     view.pointer_left();
                 }
                 Event::Resize => {}
@@ -2328,12 +2337,12 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             index += 1;
         }
         if moved {
-            if script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods)) {
+            if script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods)) {
                 view.cancel_selection_drag();
             }
             view.pointer(
                 &mut host,
-                Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
             );
         }
         let cursor_now = inspector.cursor().or_else(|| view_pages.as_ref().and_then(|v| v.cursor())).unwrap_or(view.cursor);
@@ -2591,6 +2600,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         println!("click: the page of view {}", view_pages.as_ref().and_then(|v| v.focused()).unwrap_or(0));
                     }
                     Step::Click(x, y) => {
+                        let (x, y) = inspector.page_point((x, y));
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                         println!(
                             "click: {}",
@@ -2598,11 +2608,14 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         );
                     }
                     Step::DoubleClick(x, y) => {
+                        let (x, y) = inspector.page_point((x, y));
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                     }
-                    Step::RightClick(x, y) => scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 1),
+                    Step::RightClick(x, y) => scripted_click(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point((x, y)), 1),
+                    Step::Drag(x0, y0, x1, y1) if inspector.scripted_drag(&mut host, &view, (x0, y0), (x1, y1)) => println!("drag: the inspector"),
                     Step::Drag(x0, y0, x1, y1) => {
+                        let ((x0, y0), (x1, y1)) = (inspector.page_point((x0, y0)), inspector.page_point((x1, y1)));
                         scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x0, y0));
                         if !script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Down, (x0, y0), 0, 0)) {
                             view.pointer(&mut host, Pointer { kind: PointerKind::Down, x: x0, y: y0, button: 0, notches: 0.0, shift: false });
@@ -2615,9 +2628,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         view.pointer(&mut host, Pointer { kind: PointerKind::Up, x: x1, y: y1, button: 0, notches: 0.0, shift: false });
                     }
                     Step::Move(x, y) if inspector.scripted_move(&mut host, &view, (x, y)) => {}
-                    Step::Move(x, y) => scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y)),
+                    Step::Move(x, y) => scripted_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point((x, y))),
                     Step::Wheel(x, y, n) if inspector.wheel(&mut host, (x, y), n, 0) => {}
                     Step::Wheel(x, y, n) => {
+                        let (x, y) = inspector.page_point((x, y));
                         scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y));
                         if !script_input(&mut world, &mut scripts, &mut view, Input::Wheel((x, y), (0.0, n as f64 * WHEEL_PIXELS), 0)) {
                             view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
@@ -2854,7 +2868,17 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         host.begin_frame();
         // (The inspector open: each item drawn says which element drew it.)
         list.track_owners = inspector.is_open();
-        if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
+        // Device mode: the stage under the page, the page at the device's place, its text rasterized at its scale.
+        let device_scale = inspector.begin_page(&mut list);
+        if device_scale != 1.0 {
+            host.set_scale(scale * device_scale);
+        }
+        let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
+        inspector.end_page(&mut list);
+        if device_scale != 1.0 {
+            host.set_scale(scale * view.pinch_raster_scale());
+        }
+        if let Err(err) = page_drawn {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
                 first_error = Some(err.0.clone());

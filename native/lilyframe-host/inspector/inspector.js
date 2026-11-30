@@ -705,6 +705,24 @@
     if (m.x !== undefined) await paintAt(m.x, m.y);
   });
 
+  // Device mode (the page at a device's size, its bar above the page): the button lit while it is on.
+  let deviceOn = false;
+  function showDevice(m) {
+    if (!m) return;
+    if (!!m.on !== deviceOn) {
+      deviceOn = !!m.on;
+      const b = $('#device-mode');
+      b.classList.toggle('on', deviceOn);
+      b.classList.remove('popped');
+      if (deviceOn) setTimeout(() => b.classList.add('popped'), 0);
+    }
+  }
+  function toggleDevice() {
+    if (!has('device')) return;
+    rpc('device.set', { on: !deviceOn }).then(showDevice).catch(fail);
+  }
+  on('device', showDevice);
+
   // Pick mode turned on or off by the host (Cmd+Shift+C or Escape over the page).
   on('pick', (m) => {
     picking = !!m.on;
@@ -943,6 +961,7 @@
   });
 
   $('#pick').addEventListener('click', () => pick(!picking));
+  $('#device-mode').addEventListener('click', toggleDevice);
   $('#undo').addEventListener('click', undo);
   $('#undo-all').addEventListener('click', async () => {
     for (let i = 0; i < 500; i++) {
@@ -1009,6 +1028,8 @@
     const typing = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.shiftKey && (e.key === 'c' || e.key === 'C')) { e.preventDefault(); pick(!picking); }
+    // As in DevTools: Cmd+Shift+M shows the page at a device's size, or as it was.
+    else if (mod && e.shiftKey && (e.key === 'm' || e.key === 'M')) { e.preventDefault(); toggleDevice(); }
     // As in DevTools: Cmd+Shift+D between a window of its own and the side it was docked at.
     else if (mod && e.shiftKey && (e.key === 'd' || e.key === 'D')) { e.preventDefault(); dockTo(state.dock === 'window' ? state.docked : 'window'); }
     // Cmd+] and Cmd+[ go from panel to panel.
@@ -1120,6 +1141,8 @@
     document.title = 'Inspector — ' + (hello.title || hello.url || hello.host);
     $('#page-kind').textContent = hello.kind === 'core' ? 'bundle · read-only' : has('edit') ? '' : 'read-only';
     if (!has('console')) $('#views button[data-view="console"]').style.display = 'none';
+    if (has('device')) $('#device-mode').style.display = '';
+    showDevice(hello.device);
     dockIcon();
     if (prefs.view && prefs.view !== state.view) showView(prefs.view);
     if (prefs.tab && prefs.tab !== state.tab) showTab(prefs.tab);
