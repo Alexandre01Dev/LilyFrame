@@ -1110,6 +1110,33 @@ impl Compilation {
         Some(face)
     }
 
+    /// A field's average character width and the room it keeps for one wide character, as Blink takes them on macOS
+    /// (`LayoutTextControl::GetAvgCharWidth`, `SimpleFontData::PlatformInit`): the advance of the face's `x`, rounded
+    /// when that rounds it up (`max(x, roundf(x))`, as measured), and its rounded ascent. A family Blink does not trust
+    /// (`INVALID_AVERAGE_WIDTH_FAMILIES`, or an internal one, named with a leading dot) has the width of its `0` and no
+    /// such room. None on another platform, or when the face cannot be measured.
+    ///
+    /// Measured in Brave 1.100 on macOS (Chromium 158): 43 families at 12, 13.333 and 16 px, sizes 1, 5 and 20, 10 and 20
+    /// columns, every width exact (`ceil(A × size + M − A)`, a text area `ceil(A × cols) + 16`). Not
+    /// `system-ui`: San Francisco's widths change with its size in a way the face's file does not tell.
+    fn mac_field_char_widths(&self, c: &Computed) -> Option<(f64, f64)> {
+        if !self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "macos")) {
+            return None;
+        }
+        let measure = self.options.text_width.as_ref()?;
+        let (face, size) = (self.face_of(c), c.font_size);
+        // The family the page names first, whether or not it is installed. Blink matches it case-sensitively (a page's
+        // `helvetica` is trusted); the computed value here is in lower case already, so in any case.
+        let first = c.font_family.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']).trim();
+        if first.starts_with('.') || INVALID_AVERAGE_WIDTH_FAMILIES.iter().any(|f| f.eq_ignore_ascii_case(first)) {
+            return Some((measure(&face, size, "0")?, 0.0));
+        }
+        let x = measure(&face, size, "x")?;
+        let ascent = self.options.font_ascent.as_ref().and_then(|f| f(&face, size))?;
+        // C's roundf: halves away from zero.
+        Some((x.max(x.round()), ascent.round()))
+    }
+
     /// An editable field (`<input>` of a text kind, `<textarea>`) as Chromium builds one (see the C# `FieldOf`).
     fn field_of(&mut self, element: ElementId, s: &mut UiStyle, c: &Computed, parent: &Computed) -> Option<Field> {
         let e = &self.dom[element];
@@ -1133,10 +1160,15 @@ impl Compilation {
         let font_size = c.font_size;
         let across = |st: &UiStyle| points(st.padding.left) + points(st.padding.right) + st.border.left + st.border.right;
         let down = |st: &UiStyle| points(st.padding.top) + points(st.padding.bottom) + st.border.top + st.border.bottom;
-        let content = if area {
-            (number("cols", 20) as f64 * font_size * 0.55).ceil() + self.options.scrollbar_width
-        } else {
-            (round(font_size * 0.525) * number("size", 20) as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525)
+        let content = match self.mac_field_char_widths(c) {
+            // Blink's: `cols` average characters and its scrollbar's room for a text area, `size` average characters and
+            // room for one wide character for a field, the whole rounded up (measured in Brave on macOS).
+            Some((average, _)) if area => (average * number("cols", 20) as f64).ceil() + MAC_TEXT_AREA_SCROLLBAR,
+            Some((average, widest)) if widest > 0.0 => (average * number("size", 20) as f64 + widest - average).ceil(),
+            Some((average, _)) => (average * number("size", 20) as f64).ceil(),
+            // Elsewhere (and a face that cannot be measured), the fixed proportions of a 13.333 px Arial field.
+            None if area => (number("cols", 20) as f64 * font_size * 0.55).ceil() + self.options.scrollbar_width,
+            None => (round(font_size * 0.525) * number("size", 20) as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525),
         };
         if s.width.unit == UiLengthUnit::Auto {
             s.width = UiLength::Points(content + if s.box_sizing == UiBoxSizing::BorderBox { across(s) } else { 0.0 });
@@ -2194,3 +2226,18 @@ pub(crate) fn text_indent_of(c: &Computed) -> Option<UiLength> {
         Some(value) => crate::values::length(value, false),
     }
 }
+
+/// The families whose average character width Blink does not trust (`kFontFamiliesWithInvalidCharWidth`,
+/// layout_text_control.cc): a field in one is `size` widths of its `0`, with no room for a wide character. Matched in
+/// any case against the first family a page lists (Blink: as written). All but the four `#` names measured in Brave on
+/// macOS, where those 30 are installed (and 19 families not listed are trusted).
+const INVALID_AVERAGE_WIDTH_FAMILIES: [&str; 34] = [
+    "American Typewriter", "Arial Hebrew", "Chalkboard", "Cochin", "Corsiva Hebrew", "Courier", "Euphemia UCAS", "Geneva",
+    "Gill Sans", "Hei", "Helvetica", "Hoefler Text", "InaiMathi", "Kai", "Lucida Grande", "Marker Felt", "Monaco",
+    "Mshtakan", "New Peninim MT", "Osaka", "Raanana", "STHeiti", "Symbol", "Times", "Apple Braille", "Apple LiGothic",
+    "Apple LiSung", "Apple Symbols", "AppleGothic", "AppleMyungjo", "#GungSeo", "#HeadLineA", "#PCMyungjo", "#PilGi",
+];
+
+/// The room a text area keeps for its scrollbar in its intrinsic width on macOS: 16, though overlay scrollbars take
+/// none (Brave, Chromium 158: a 20-column text area of 8 px characters is 176 wide, its client width as much).
+const MAC_TEXT_AREA_SCROLLBAR: f64 = 16.0;

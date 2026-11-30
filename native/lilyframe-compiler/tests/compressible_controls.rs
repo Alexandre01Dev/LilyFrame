@@ -164,3 +164,173 @@ fn a_restyled_field_keeps_its_intrinsic_width() {
     assert_eq!(s.width, UiLength::Percent(50.0), "hovered");
     assert_eq!((s.contain, s.contain_intrinsic_width), (CONTROL, UiLength::Points(FIELD_20)), "hovered and focused");
 }
+
+/// On macOS a field's intrinsic width is Blink's there, from its face's metrics (`mac_field_char_widths`): `size` times
+/// the advance of its `x` (rounded when that rounds it up) and room for one character as wide as its ascent, the whole
+/// rounded up; a family Blink does not trust takes the width of its `0` and no such room. Values measured in Brave on
+/// macOS (Chromium 158), from Arial at 13.333 px (an `x` of 6.665, an ascent of 12.07) and Georgia at 16 px (8.078,
+/// 14.67), injected here so that the rule holds on any machine.
+mod mac {
+    use super::*;
+    use lilyframe_compiler::compiler::Platform;
+
+    /// (face, size) → (advance of `x`, advance of `0`, ascent).
+    fn metrics(face: &str, size: f64) -> Option<(f64, f64, f64)> {
+        let em = |x: f64, zero: f64, ascent: f64| Some((x * size, zero * size, ascent * size));
+        match face {
+            "arial" | "helvetica" | "courier" | "courier new" => em(0.4999, 0.556, 0.9053),
+            "georgia" => em(0.50488, 0.6138, 0.9170),
+            // A face named with a leading dot: macOS's internal faces.
+            ".applesystemuifont" => em(0.5168, 0.6223, 0.9521),
+            _ => None,
+        }
+    }
+
+    fn platform(platforms: &str, css: &str, body: &str) -> CompiledPage {
+        let options = CompileOptions {
+            viewport_width: 800.0,
+            viewport_height: 600.0,
+            best_effort: true,
+            states: true,
+            platform: Some(Platform { platforms: platforms.into(), target: "native".into() }),
+            text_width: Some(Rc::new(|face: &str, size: f64, text: &str| {
+                let (x, zero, _) = metrics(face, size)?;
+                Some(match text {
+                    "x" => x,
+                    "0" => zero,
+                    _ => text.encode_utf16().count() as f64 * x,
+                })
+            })),
+            font_ascent: Some(Rc::new(|face: &str, size: f64| metrics(face, size).map(|m| m.2))),
+            ..CompileOptions::default()
+        };
+        compile(&format!("<!doctype html><html><head><style>{css}</style></head><body>{body}</body></html>"), options)
+    }
+
+    fn intrinsic(page: &CompiledPage, id: &str) -> f64 {
+        let s = &node(page, id).style;
+        assert_eq!(s.contain, CONTROL, "#{id}");
+        s.contain_intrinsic_width.value
+    }
+
+    #[test]
+    fn a_field_is_size_x_advances_and_an_ascent_wide() {
+        // Arial, 13.333 px: an `x` of 6.665 rounds up to 7; the ascent rounds to 12. Brave: 145, 40 and 12.
+        let p = platform(
+            "macos",
+            "input { font: 13.333px Arial }",
+            "<input id=twenty><input id=five size=5><input id=one size=1><input id=percent style=\"width: 100%\" size=5>",
+        );
+        assert_eq!(intrinsic(&p, "twenty"), 145.0, "7 × 20 + 12 − 7");
+        assert_eq!(intrinsic(&p, "five"), 40.0);
+        assert_eq!(intrinsic(&p, "one"), 12.0);
+        assert_eq!(intrinsic(&p, "percent"), 40.0);
+        assert_eq!(node(&p, "twenty").style.width, UiLength::Points(145.0), "an auto width is the same (content-box)");
+    }
+
+    #[test]
+    fn an_advance_that_rounds_down_is_kept_whole() {
+        // Georgia, 16 px: an `x` of 8.078 stays 8.078 (rounding would shrink it); the whole is rounded up. Brave: 169, 48
+        // and 15 (the ascent: nothing of the average is left over once).
+        let p = platform("macos", "input { font: 16px Georgia }", "<input id=twenty><input id=five size=5><input id=one size=1>");
+        assert_eq!(intrinsic(&p, "twenty"), 169.0, "ceil(8.078 × 20 + 15 − 8.078)");
+        assert_eq!(intrinsic(&p, "five"), 48.0);
+        assert_eq!(intrinsic(&p, "one"), 15.0);
+    }
+
+    #[test]
+    fn an_untrusted_family_takes_its_zeros_and_no_room() {
+        // Helvetica, 13.333 px: 20 zeros of 7.413. Brave: 149, 38 and 8. The first family only: `Arial, Helvetica` is
+        // trusted (Brave: 145), `Courier, Arial` is not. In any case: Brave trusts a lower-case `helvetica` (145), but the
+        // computed family here is in lower case already.
+        let p = platform(
+            "macos",
+            "input { font-size: 13.333px } #h, #h5 { font-family: Helvetica } #lower { font-family: helvetica }\
+             #second { font-family: Arial, Helvetica } #first { font-family: \"Courier\", Arial } #dot { font-family: .AppleSystemUIFont }",
+            "<input id=h><input id=h5 size=5><input id=lower><input id=second><input id=first><input id=dot>",
+        );
+        assert_eq!(intrinsic(&p, "h"), 149.0, "ceil(7.413 × 20)");
+        assert_eq!(intrinsic(&p, "h5"), 38.0);
+        assert_eq!(intrinsic(&p, "lower"), 149.0);
+        assert_eq!(intrinsic(&p, "second"), 145.0);
+        assert_eq!(intrinsic(&p, "first"), 149.0, "Courier's zeros (here Arial's metrics stand in for Courier's)");
+        assert_eq!(intrinsic(&p, "dot"), (0.6223 * 13.333 * 20.0_f64).ceil(), "an internal face: its zeros");
+    }
+
+    #[test]
+    fn a_text_area_is_cols_x_advances_and_a_scrollbar_wide() {
+        // Brave: 156 (Arial, 13.333 px: 7 × 20 + 16) and 97 (Georgia, 16 px: ceil(8.078 × 10) + 16), though its
+        // overlay scrollbar takes no room.
+        let p = platform(
+            "macos",
+            "textarea { font: 13.333px Arial } #georgia { font: 16px Georgia }",
+            "<textarea id=arial></textarea><textarea id=georgia cols=10></textarea>",
+        );
+        assert_eq!(intrinsic(&p, "arial"), 156.0);
+        assert_eq!(intrinsic(&p, "georgia"), 97.0);
+    }
+
+    #[test]
+    fn elsewhere_the_fixed_proportions_stay() {
+        // Not macOS (Windows and Linux take other metrics, not measured here): 7 × 20 + 36 − 7 at 13.333 px.
+        let p = platform("windows windows11", "input { font: 13.333px Arial }", "<input id=twenty>");
+        assert_eq!(intrinsic(&p, "twenty"), 169.0);
+        // An unknown face on macOS: the same.
+        let p = platform("macos", "input { font: 13.333px Nowhere }", "<input id=twenty>");
+        assert_eq!(intrinsic(&p, "twenty"), 169.0);
+    }
+
+    /// This Mac's own fonts, read from their files as the host reads them (`site::text_width`, `site::font_ascent`),
+    /// give Brave's widths on this platform (the gap VS Code's Problems filter showed: 177 wide for Brave's 153).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn this_mac_s_fonts_give_brave_s_widths() {
+        use lilyframe_compiler::site;
+        let options = CompileOptions {
+            text_width: Some(Rc::new(site::text_width)),
+            font_ascent: Some(Rc::new(site::font_ascent)),
+            font_metrics: Some(Rc::new(site::font_metrics)),
+            ..site::desktop_options(800.0, 600.0)
+        };
+        // (family, size, `size`, Brave's content width); a text area's `cols` in the second list.
+        let fields = [
+            ("Arial", 13.333, 20, 145.0),
+            ("Arial", 13.333, 5, 40.0),
+            ("Arial", 16.0, 20, 166.0),
+            ("Verdana", 16.0, 20, 196.0),
+            ("Verdana", 12.0, 5, 41.0),
+            ("Georgia", 16.0, 20, 169.0),
+            ("Courier New", 12.0, 20, 147.0),
+            ("Menlo", 13.333, 20, 165.0),
+            ("Helvetica", 13.333, 20, 149.0),
+            ("Times", 16.0, 5, 40.0),
+            ("Lucida Grande", 16.0, 20, 203.0),
+            ("Trebuchet MS", 16.0, 20, 168.0),
+        ];
+        let areas = [("monospace", 13.333, 20, 177.0), ("Arial", 13.333, 10, 86.0), ("Verdana", 16.0, 20, 206.0), ("Courier", 16.0, 20, 209.0)];
+        let mut body = String::new();
+        let mut css = String::new();
+        let installed = site::platform_families();
+        let known = |family: &str| family == "monospace" || installed.contains(&family.to_lowercase());
+        for (i, (family, size, n, _)) in fields.iter().enumerate().filter(|(_, f)| known(f.0)) {
+            body += &format!("<input id=f{i} size={n}>");
+            css += &format!("#f{i} {{ font: {size}px \"{family}\" }} ");
+        }
+        for (i, (family, size, n, _)) in areas.iter().enumerate().filter(|(_, a)| known(a.0)) {
+            body += &format!("<textarea id=a{i} cols={n}></textarea>");
+            let family = if *family == "monospace" { family.to_string() } else { format!("\"{family}\"") };
+            css += &format!("#a{i} {{ font: {size}px {family} }} ");
+        }
+        let p = compile(&format!("<!doctype html><html><head><style>{css}</style></head><body>{body}</body></html>"), options);
+        let mut checked = 0;
+        for (i, (family, size, n, brave)) in fields.iter().enumerate().filter(|(_, f)| known(f.0)) {
+            assert_eq!(intrinsic(&p, &format!("f{i}")), *brave, "{family} {size} px, size {n}");
+            checked += 1;
+        }
+        for (i, (family, size, n, brave)) in areas.iter().enumerate().filter(|(_, a)| known(a.0)) {
+            assert_eq!(intrinsic(&p, &format!("a{i}")), *brave, "{family} {size} px, {n} columns");
+            checked += 1;
+        }
+        assert!(checked >= 10, "this Mac has the usual fonts ({checked} checked)");
+    }
+}

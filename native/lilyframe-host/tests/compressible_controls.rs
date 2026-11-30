@@ -2,8 +2,9 @@
 //! core, its boxes read back. A text field, a text area and a menu list are sized by their `size`, `cols` or widest
 //! option, never by their value or placeholder, and with a percentage width their min-content contribution is their
 //! border and padding (Blink `LayoutTextControl::ComputeIntrinsicLogicalWidths`, `LayoutMenuList`; CSS Sizing 3
-//! §5.2.2). The expected widths are Chromium 158's on the same page, but for the intrinsic width of a field of 20
-//! characters: the compiler's 195 at 16 px (Chromium takes its font's average character width).
+//! §5.2.2). The expected widths are Chromium 158's on the same page. On macOS a field's intrinsic width is Blink's
+//! (Arial at 16 px: 166 for 20 characters, 46 for 5; a text area of 20 columns in Menlo, 216; measured in Brave
+//! 1.100); elsewhere the compiler's fixed proportions (195 and 75), which are not measured.
 //!
 //! VS Code's Problems filter ran under the panel's icons: its `<input style="width: 100%">`, in `flex: 1` boxes,
 //! kept its placeholder's width as their automatic minimum. Needs the system's fonts (skipped without them).
@@ -72,6 +73,11 @@ fn place(view: &View, id: &str) -> (f64, f64) {
 fn width(view: &View, id: &str) -> f64 {
     place(view, id).1
 }
+
+/// A field of 20 and of 5 characters, its border and padding (8) included: Chromium's on macOS, the compiler's own
+/// proportions elsewhere.
+const FIELD_20: f64 = if cfg!(target_os = "macos") { 174.0 } else { 203.0 };
+const FIELD_5: f64 = if cfg!(target_os = "macos") { 54.0 } else { 83.0 };
 
 const LONG: &str = "A placeholder far longer than the room and than the intrinsic width of any field of twenty characters";
 
@@ -169,19 +175,23 @@ fn a_field_s_intrinsic_width_is_its_size_s_whatever_its_text() {
     );
     let Some(view) = open(&page, "intrinsic", 800.0) else { return };
     // A float shrinks to its field's max-content contribution: its size's width and its border and padding.
-    assert_eq!((width(&view, "value-fit"), width(&view, "value")), (203.0, 211.0));
-    assert_eq!((width(&view, "five-fit"), width(&view, "five")), (83.0, 91.0));
-    assert_eq!((width(&view, "auto-fit"), width(&view, "auto")), (203.0, 203.0));
-    assert_eq!((width(&view, "short-fit"), width(&view, "short")), (203.0, 203.0));
-    assert_eq!(width(&view, "inline"), 203.0);
+    assert_eq!((width(&view, "value-fit"), width(&view, "value")), (FIELD_20, FIELD_20 + 8.0));
+    assert_eq!((width(&view, "five-fit"), width(&view, "five")), (FIELD_5, FIELD_5 + 8.0));
+    assert_eq!((width(&view, "auto-fit"), width(&view, "auto")), (FIELD_20, FIELD_20));
+    assert_eq!((width(&view, "short-fit"), width(&view, "short")), (FIELD_20, FIELD_20));
+    assert_eq!(width(&view, "inline"), FIELD_20);
     // A text area: its columns' width, not its placeholder's.
     let (area_fit, area) = (width(&view, "area-fit"), width(&view, "area"));
     assert!(area_fit < 250.0 && area == area_fit + 8.0, "{area_fit} {area}");
-    // A flex item: its automatic minimum is its size's width, not its text's, short or long (Chromium 158: 153, its
+    // Its font is the UA's monospace (Menlo, 16 px): 20 columns of 10 and its scrollbar's 16 (Brave: 216).
+    if cfg!(target_os = "macos") {
+        assert_eq!(area_fit, 216.0 + 8.0);
+    }
+    // A flex item: its automatic minimum is its size's width, not its text's, short or long (Chromium 158: its
     // intrinsic width there, for both a short placeholder and a long value).
-    assert_eq!(width(&view, "fixed"), 203.0);
-    assert_eq!(width(&view, "fixed-value"), 203.0);
-    assert_eq!(width(&view, "auto-item"), 203.0);
+    assert_eq!(width(&view, "fixed"), FIELD_20);
+    assert_eq!(width(&view, "fixed-value"), FIELD_20);
+    assert_eq!(width(&view, "auto-item"), FIELD_20);
 }
 
 #[test]

@@ -55,6 +55,15 @@ min-content width is nothing and its min-content contribution its border and pad
   option; unless the page contains that axis itself) and the flag. Their value, placeholder or option no longer size
   them: VS Code's Problems filter (`<input style="width: 100%">` in `flex: 1` boxes) kept its placeholder's width as
   its automatic minimum and ran under the panel's icons. Horizontal controls only; buttons and list boxes untouched.
+- On macOS (`build::mac_field_char_widths`, with a platform naming `macos` and the page's `text_width` and
+  `font_ascent`), that width is Blink's: `size` average characters (the `x` glyph's advance, rounded up if it rounds
+  up) plus the rounded ascent less one average (Blink's "maximum" character, which `SimpleFontData::PlatformInit` sets
+  from the ascent before the average is known), rounded up; a text area's is `cols` averages rounded up and 16 for its
+  scrollbar, overlay or not. A family Blink does not trust for its average (`INVALID_AVERAGE_WIDTH_FAMILIES`, or a
+  name starting with `.`), named first, takes its `0` glyph's width and no extra room. Measured in Brave 1.100
+  (Chromium 158): 43 families, 3 sizes, 330 widths, every one exact (`mod mac` in the compiler's test, and against
+  this Mac's fonts). Elsewhere, and for a face it cannot measure, the old fixed proportions of a 13.333 px Arial field
+  stay: Windows and Linux are not measured. `system-ui` (San Francisco's optical sizes) is not modelled.
 - Tests: `tests/compressible_controls.rs` (here and the host's, the latter laid out by the real core against Chromium
   158's widths), the core's `flex::tests::a_compressible_*` and `the_compressible_flag_round_trips_through_the_abi`.
 - Not ported to the C# compiler (FrogEngine-Csharp's `HtmlCssCompiler.FieldOf` and the menu list's sizing): a C# page
