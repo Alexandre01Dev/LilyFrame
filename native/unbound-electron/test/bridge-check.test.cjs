@@ -13,7 +13,7 @@ const ROOT = path.join(__dirname, '..');
 const DOM_JS = path.join(REPO, 'native', 'lilyframe-jsbridge', 'src', 'dom', 'js');
 const temp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-bridge-check-')));
 
-test("each feature's line is in the bridge's sources (a change to that line changes lib/bridge-check.cjs too)", { skip: !fs.existsSync(DOM_JS) && 'not in a LillyFrame checkout' }, () => {
+test("each feature's line is in the bridge's sources (a change to that line changes lib/bridge-check.cjs too)", { skip: !fs.existsSync(DOM_JS) && 'not in a LilyFrame checkout' }, () => {
   for (const f of BRIDGE_FEATURES) {
     const source = fs.readFileSync(path.join(DOM_JS, f.file), 'utf8');
     assert.ok(source.includes(f.text), `${f.file} no longer has the line of "${f.what}": ${f.text}`);
@@ -45,24 +45,24 @@ test('a bridge with every line, one without, one without some, and a line that s
     // What is said: the file, when it was built, what it lacks, since when, and what to do.
     const problem = bridgeProblem(none);
     assert.match(problem, new RegExp(`the JS bridge ${none.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(built \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC\\)`));
-    assert.match(problem, /lacks an import map a script inserts; MessagePorts transferred by window\.postMessage; blob: and data: modules \(LillyFrame c3bcea4e\)/);
+    assert.match(problem, /lacks an import map a script inserts; MessagePorts transferred by window\.postMessage; blob: and data: modules \(LilyFrame c3bcea4e\)/);
     assert.match(problem, /Make this unbound_electron package again/);
     assert.match(problem, /FROG_JSBRIDGE/);
 
     // A checkout's bridge: build it again there.
-    const checkout = path.join(dir, 'LillyFrame', 'native', 'lilyframe-jsbridge', 'target', 'release');
+    const checkout = path.join(dir, 'LilyFrame', 'native', 'lilyframe-jsbridge', 'target', 'release');
     fs.mkdirSync(checkout, { recursive: true });
     fs.copyFileSync(none, path.join(checkout, 'liblilyframe_jsbridge_v8.dylib'));
     assert.match(
       bridgeProblem(path.join(checkout, 'liblilyframe_jsbridge_v8.dylib')),
-      new RegExp(`Build it again from a current LillyFrame \\(cd ${path.join(dir, 'LillyFrame', 'native', 'lilyframe-jsbridge').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} && cargo build --release --lib --features v8 --target-dir target/v8`),
+      new RegExp(`Build it again from a current LilyFrame \\(cd ${path.join(dir, 'LilyFrame', 'native', 'lilyframe-jsbridge').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} && cargo build --release --lib --features v8 --target-dir target/v8`),
     );
     assert.equal(bridgeProblem(path.join(dir, 'nowhere.dylib')), null);
     assert.equal(bridgeProblem(null), null);
 
     // With a V8 library already there: the one this platform's build takes. On macOS on ARM64 the pointer-compression
     // library and its binding, never the full-pointer one rusty_v8 built in gn_out (a bridge without its cage).
-    const crate = path.join(dir, 'LillyFrame', 'native', 'lilyframe-jsbridge');
+    const crate = path.join(dir, 'LilyFrame', 'native', 'lilyframe-jsbridge');
     const bridge = path.join(checkout, 'liblilyframe_jsbridge_v8.dylib');
     const gn = path.join(crate, 'target', 'release', 'gn_out', 'obj');
     fs.mkdirSync(gn, { recursive: true });

@@ -291,7 +291,7 @@ function writeManifest(out, version, description) {
   const lines = nativeLines(out);
   const text = [
     `# froglet.fletproj: unbound-electron, LilyFrame's Electron-compatible runtime, as a Frog package (frog add ${NAME}).`,
-    '# Made by native/unbound-electron/tools/make-package.cjs in the LillyFrame repository.',
+    '# Made by native/unbound-electron/tools/make-package.cjs in the LilyFrame repository.',
     `name        ${NAME}`,
     `version     ${version}`,
     'froglet     0.1',
