@@ -21,6 +21,13 @@ fn main() {
     let mut build = cc::Build::new();
     fingerprint(&build, bellard, v8);
     if v8 {
+        // The node runtime's native addons bind their `napi_*` to the process's images (src/node/napi.rs): the
+        // examples' executables export them (and keep them, which -dead_strip would not).
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+            println!("cargo:rustc-link-arg-examples=-Wl,-export_dynamic");
+        } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+            println!("cargo:rustc-link-arg-examples=-rdynamic");
+        }
         return;
     }
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();

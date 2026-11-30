@@ -425,7 +425,12 @@ static INIT: Once = Once::new();
 /// The platform, for its foreground tasks to be run (a WebAssembly module compiled in the background resolves there).
 static PLATFORM: std::sync::OnceLock<v8::SharedRef<v8::Platform>> = std::sync::OnceLock::new();
 
-fn initialize() {
+/// The platform, once V8 is initialized (src/node runs its isolates' foreground tasks on it).
+pub(crate) fn platform() -> Option<&'static v8::SharedRef<v8::Platform>> {
+    PLATFORM.get()
+}
+
+pub(crate) fn initialize() {
     INIT.call_once(|| {
         // LFJS_V8_FLAGS: V8's own flags, for measuring (`--max-semi-space-size=4 --optimize-for-size`, ...).
         if let Some(flags) = std::env::var("LFJS_V8_FLAGS").ok().filter(|f| !f.trim().is_empty()) {
@@ -522,7 +527,7 @@ fn utf8<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> v8::Local<'s, v8::Stri
 /// A big one (code_cache::MIN_MAPPED), Latin-1 so or ASCII already, is not copied into the heap at all on Unix: V8 reads
 /// it from its file in the code cache's folder, mapped (code_cache::mapped_source), pages the system does not count in
 /// the process's footprint.
-fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
+pub(crate) fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
     static ESCAPE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let latin1 = if *ESCAPE.get_or_init(|| std::env::var("LFJS_ESCAPE_SOURCES").map_or(true, |v| v != "0")) {
         crate::latin1::escaped(text)
@@ -1386,7 +1391,7 @@ pub const POINTER_COMPRESSION: bool = cfg!(all(target_os = "macos", target_arch 
 /// This V8's name in the code cache's files (src/code_cache.rs). The ptrcomp build has a name of its own: V8 refuses the
 /// other build's cache (its read-only snapshot differs), and two builds sharing a folder would each throw the other's
 /// files away and write them again at every start.
-fn engine_tag() -> &'static str {
+pub(crate) fn engine_tag() -> &'static str {
     static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TAG.get_or_init(|| format!("v8-{}{}", v8::V8::get_version(), if POINTER_COMPRESSION { "-ptrcomp" } else { "" }))
 }

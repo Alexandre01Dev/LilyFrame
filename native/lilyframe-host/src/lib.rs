@@ -31,6 +31,7 @@ pub mod json;
 pub mod jsbridge;
 pub mod live;
 pub mod motion;
+pub mod node;
 pub mod page;
 pub mod paint;
 pub mod paint_order;

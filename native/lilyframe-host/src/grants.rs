@@ -21,6 +21,7 @@
 //! | `fs` | `lilyframe.fs` and `fetch` of `file:` addresses, in the folders granted only (links, junctions and short names resolved; never a share or a device path) |
 //! | `fs-read` | the same, to read only: folders the page reads and never changes (an application's own code: VsCompiled's site) |
 //! | `pty` | `lilyframe.pty`: programs started on pseudo-terminals (an application's integrated terminal), the process's environment |
+//! | `node` | `lilyframe.node`: Node programs (an application's back-end) on isolates of the JS bridge in this process (`node.rs`); they do what the user can, as `pty`'s programs |
 //! | `clipboard-read` | a script reads the clipboard (`navigator.clipboard.readText`, `execCommand('paste')`) during the user's gesture; the user's own paste (Ctrl+V) needs no capability |
 //! | `clipboard-write` | a script writes the clipboard during the user's gesture; the user's own copy (Ctrl+C) needs none |
 //! | `trusted-bytecode` | the content's precompiled QuickJS bytecode (a bundle's, the site's `.lily/bytecode`) is run; without it the sources are compiled (the bridge's own sealed code cache is another thing) |
@@ -43,7 +44,8 @@ pub const CLIPBOARD_WRITE: &str = "clipboard-write";
 pub const TRUSTED_BYTECODE: &str = "trusted-bytecode";
 pub const OPEN_EXTERNAL: &str = "open-external";
 pub const PLUGIN: &str = "plugin";
-pub const NAMES: [&str; 8] = [FS, FS_READ, PTY, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL, PLUGIN];
+pub const NODE: &str = "node";
+pub const NAMES: [&str; 9] = [FS, FS_READ, PTY, NODE, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL, PLUGIN];
 
 /// How much of the user's own folders a page's `fs` reaches (FrogLight's `--folder-access`), besides the folders granted
 /// by name (`--grant fs=…`) and those the user chooses in the system's dialogs (`desktop.rs`, always the page's):
@@ -95,6 +97,8 @@ pub struct Grants {
     /// `fs-read`: folders read and never changed (the bridge is told `fs`: the host refuses their changes).
     pub fs_read: Vec<PathBuf>,
     pub pty: bool,
+    /// `node`: Node programs on the bridge's isolates (`lilyframe.node`).
+    pub node: bool,
     pub clipboard_read: bool,
     pub clipboard_write: bool,
     pub trusted_bytecode: bool,
@@ -146,6 +150,7 @@ impl Grants {
                     }
                 }
                 PTY => g.pty = true,
+                NODE => g.node = true,
                 CLIPBOARD_READ => g.clipboard_read = true,
                 CLIPBOARD_WRITE => g.clipboard_write = true,
                 TRUSTED_BYTECODE => g.trusted_bytecode = true,
@@ -201,6 +206,7 @@ impl Grants {
                     }
                 }
                 PTY => g.pty = !off,
+                NODE => g.node = !off,
                 CLIPBOARD_READ => g.clipboard_read = !off,
                 CLIPBOARD_WRITE => g.clipboard_write = !off,
                 TRUSTED_BYTECODE => g.trusted_bytecode = !off,
@@ -247,6 +253,7 @@ impl Grants {
             }
         }
         self.pty |= other.pty;
+        self.node |= other.node;
         self.clipboard_read |= other.clipboard_read;
         self.clipboard_write |= other.clipboard_write;
         self.trusted_bytecode |= other.trusted_bytecode;
@@ -264,6 +271,7 @@ impl Grants {
         for (on, name) in [
             (self.fs.is_some() || !self.fs_read.is_empty(), FS),
             (self.pty, PTY),
+            (self.node, NODE),
             (self.clipboard_read, CLIPBOARD_READ),
             (self.clipboard_write, CLIPBOARD_WRITE),
             (self.trusted_bytecode, TRUSTED_BYTECODE),
@@ -307,6 +315,9 @@ impl Grants {
         }
         if self.pty {
             out.push("run programs on this computer (terminals), and read its environment".into());
+        }
+        if self.node {
+            out.push("run its own Node programs on this computer, which can do what you can (files, programs, the network)".into());
         }
         if self.clipboard_read {
             out.push("read the clipboard when you click or type in it".into());
@@ -395,6 +406,7 @@ pub fn declared(text: &str) -> Result<(Grants, String), String> {
                 g.fs = Some(roots);
             }
             PTY => g.pty = flag(&words[2..])?,
+            NODE => g.node = flag(&words[2..])?,
             CLIPBOARD_READ => g.clipboard_read = flag(&words[2..])?,
             CLIPBOARD_WRITE => g.clipboard_write = flag(&words[2..])?,
             TRUSTED_BYTECODE => g.trusted_bytecode = flag(&words[2..])?,
@@ -514,6 +526,25 @@ mod tests {
         assert!(!g.pty);
         assert_eq!(g.names(), vec![FS]);
         assert_eq!(g.bridge_lines(), "capability fs\ncapability net *\n");
+    }
+
+    /// `node` (`lilyframe.node`): granted by its name, asked by a manifest, declared by a host, merged, described.
+    #[test]
+    fn node_is_granted_by_its_name_and_told_to_the_user() {
+        let g = Grants::parse_option("node").unwrap();
+        assert!(g.node && !g.pty, "node is not pty");
+        assert_eq!(g.names(), vec![NODE]);
+        assert_eq!(g.bridge_lines(), "capability node\n");
+        assert!(g.describe().iter().any(|d| d.contains("Node programs")), "{:?}", g.describe());
+        let base = folder("node-manifest");
+        assert!(Grants::requested_by_manifest("capability node\n", &base).unwrap().node);
+        assert!(!Grants::requested_by_manifest("capability node\ncapability node off\n", &base).unwrap().node);
+        let (declared, bridge) = declared("capability node\n").unwrap();
+        assert!(declared.node);
+        assert_eq!(bridge, "capability node\n", "the bridge checks it again, natively");
+        let mut merged = Grants::parse_option("pty").unwrap();
+        merged.merge(&g);
+        assert_eq!(merged.names(), vec![PTY, NODE]);
     }
 
     /// The network audit's C1 (2026-11-25): a manifest asking for the local network gets the network it names, never the

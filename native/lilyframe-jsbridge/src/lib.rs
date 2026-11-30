@@ -90,6 +90,8 @@ mod jsprof;
 pub(crate) mod page_discard;
 #[cfg(feature = "v8")]
 mod v8world;
+#[cfg(all(feature = "v8", unix))]
+pub mod node;
 #[cfg(feature = "v8")]
 use v8world::*;
 
@@ -149,6 +151,74 @@ pub(crate) fn calling_realm(js: *mut Lfjs) -> (i32, i32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_calling_realm(js: *mut Lfjs) -> c_int {
     calling_realm(js).1
+}
+
+/// Starts a Node program on an isolate and a thread of its own (src/node): `options` is JSON (UTF-8, `length` bytes):
+/// `main` (the script's path), `args`, `execPath`, `execArgv`, `env` (an object), `cwd`, `stdio` ("inherit", the
+/// default, or "ignore"), `trimAfter` (ms at rest before its heap is given back; none by default), `name` (its
+/// thread's). Its id, 0 when it could not start; `on_exit(user, id, code)` is called on its thread once it has ended.
+///
+/// # Safety
+/// `options` points to `length` readable bytes; `on_exit`, when given, may be called from another thread.
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_node_start(options: *const std::ffi::c_char, length: usize, on_exit: node::LfjsNodeExit, user: *mut c_void) -> u32 {
+    // SAFETY: as this function's own contract.
+    unsafe { lfjs_node_start_piped(options, length, on_exit, None, user) }
+}
+
+/// `lfjs_node_start`, its program talking to the caller rather than to the process's stdout and stderr: `on_output(user,
+/// id, kind, bytes, length)` gets, on the program's thread, what it writes to its stdout (1) and stderr (2), the JSON of
+/// each `process.send` (3) and its `process.disconnect` (4). `lfjs_node_input` gives it its stdin and its messages. Two
+/// more options: `ipc` (true: `process.send`, `process.on('message')` and `process.connected`, as a child `fork` started
+/// with `serialization: 'json'`) and `stdio: "pipe"` (`process.stdin` reads what `lfjs_node_input` gives it).
+///
+/// # Safety
+/// As `lfjs_node_start`'s; `on_output`, when given, is called from another thread, its bytes valid for the call only.
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_node_start_piped(
+    options: *const std::ffi::c_char,
+    length: usize,
+    on_exit: node::LfjsNodeExit,
+    on_output: node::LfjsNodeOutput,
+    user: *mut c_void,
+) -> u32 {
+    if options.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(options.cast::<u8>(), length) };
+    let Ok(text) = std::str::from_utf8(bytes) else { return 0 };
+    node::start(text, on_exit, on_output, user)
+}
+
+/// Gives the program `id` what its host sends it: `kind` 0 bytes for its stdin, 1 its stdin's end, 3 a message (JSON,
+/// UTF-8: its `process.on('message')`), 4 the channel closed (its `disconnect` event). 1 when given, 0 when no such
+/// program runs (it ended), -1 for a kind there is not.
+///
+/// # Safety
+/// `bytes` points to `length` readable bytes (or is null with `length` 0).
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_node_input(id: u32, kind: i32, bytes: *const u8, length: usize) -> i32 {
+    if !matches!(kind, node::IN_STDIN | node::IN_STDIN_END | node::IN_MESSAGE | node::IN_DISCONNECT) {
+        return -1;
+    }
+    let data = if bytes.is_null() || length == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: the caller's bytes.
+        unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()
+    };
+    node::input(id, kind, data) as i32
+}
+
+/// Ends a program `lfjs_node_start` started (its `on_exit` follows, on its thread).
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub extern "C" fn lfjs_node_stop(id: u32) {
+    node::stop(id);
 }
 
 /// Hints the JS engine that the world is idle so it can compact its heap and release unused pages (`lfjs_trim`).
