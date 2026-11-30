@@ -35,7 +35,7 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
 ```
 
 - `net`: `fetch`, `XMLHttpRequest` and `WebSocket` to origins other than the page's site (below).
-- The trust model (security audit of 2026-11-25, `src/trust.rs`): `fs`, `pty`, `clipboard-read`, `clipboard-write`,
+- The trust model (security audit of 2026-11-25, `src/trust.rs`): `fs`, `pty`, `node`, `clipboard-read`, `clipboard-write`,
   `trusted-bytecode`, `open-external`, refused by default and checked natively for each host operation (the host checks
   them again: lilyframe-host's `grants.rs`). A host grants them on the user's decision only, never because of where the
   page came from. The user's gesture (HTML's transient activation) comes from the host's `__lily_event` calls alone.
@@ -419,7 +419,13 @@ Under V8 (unix), the bridge also runs programs written for Node on isolates of i
 in the host's process: `lfjs_node_start(options, length, on_exit, user)` / `lfjs_node_stop(id)` (`src/node/`). Node's
 API is JavaScript over the host's system calls, sockets and processes; native addons load through the part of N-API
 in `src/node/napi.rs`. VsCompiled's extension host runs on it (`VSCOMPILED_EXTHOST=inproc`), lent to its plugin by
-LilyFrame's host (`lf_plugin_node`). What it has of Node, what it lacks, and what it saves: docs/node-isolate.md.
+LilyFrame's host (`lf_plugin_node`).
+
+A host can talk to a program it started as a parent talks to a child process. `lfjs_node_start_piped(…, on_output,
+user)` gives back its stdout, stderr, `process.send` messages and disconnect. `lfjs_node_input(id, kind, bytes,
+length)` gives it stdin, stdin's end, messages and the host's disconnect. That is what a page granted `node` uses
+through `lilyframe.node`: an application's back-end in the window's process (examples/NodeBackend). What it has of
+Node, what it lacks, and what it saves: docs/node-isolate.md.
 
 ```sh
 cargo build --release --features v8 --example node   # the runner: target/release/examples/node <script> [args...]

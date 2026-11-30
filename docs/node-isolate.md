@@ -34,7 +34,16 @@ fields, so a smaller heap for the same objects), its code cache, its malloc. Wha
   (0: it could not); `on_exit(user, id, code)` is called on the program's thread once it has ended;
   `lfjs_node_stop(id)` ends one (its script stopped where it is, `terminate_execution`). The options are JSON: `main`,
   `args`, `env` (the program's whole environment), `cwd`, `execPath` (the real node its `fork`s run), `execArgv`,
-  `stdio` (`inherit` or `ignore`), `trimAfter`, `name`.
+  `stdio` (`inherit`, `ignore` or `pipe`), `ipc`, `trimAfter`, `name`.
+- **The channel to its host** (`lfjs_node_start_piped(options, length, on_exit, on_output, user)`,
+  `lfjs_node_input(id, kind, bytes, length)`): the host talks to the program as a parent to a child process.
+  `on_output(user, id, kind, bytes, length)`, on the program's thread, gives its stdout (1), its stderr (2), what it gave
+  `process.send` as JSON (3) and its disconnect (4). `lfjs_node_input` gives it stdin's bytes (0), stdin's end (1), a
+  message as JSON (3) and the host's disconnect (4), and answers 1 when taken, 0 for a program that is not running, and
+  -1 for a kind it does not know. With `ipc: true` the program has `process.send`, `process.connected`,
+  `process.channel` and `process.on('message' | 'disconnect')`. A message or disconnect listener keeps it alive as in
+  Node, and `process.channel.unref()` lets it end. With `stdio: "pipe"`, `process.stdin` is a Readable that keeps the
+  loop alive only while it is read (libuv's rule: not while paused or merely there).
 - **The host lends it to plugins** (`lilyframe-host/src/plugins.rs`). A plugin may export
   `lf_plugin_node(start, stop)`; before its `init`, the host passes it two trampolines over the bridge's
   `lfjs_node_start`/`lfjs_node_stop`, resolved when the bridge is loaded (`jsbridge::node_runtime()`). A bridge without
@@ -45,6 +54,39 @@ fields, so a smaller heap for the same objects), its code cache, its malloc. Wha
   `ELECTRON_RUN_AS_NODE`...) on the lent runtime instead of spawning `node`. Its pid is the host's. Ending the session
   stops the program; its exit is reported as a child's was. Its output is the host's when `LF_TRACE_EXTHOST` is set and
   nowhere otherwise. `VSCOMPILED_EXTHOST_TRIM` (ms, default 10000) is its `trimAfter`.
+
+## Pages' back-ends: `lilyframe.node`
+
+The same runtime serves applications made for LilyFrame, the pages that have the `lilyframe` global. Such an
+application's back-end, written for Node, runs on an isolate of the window's process. The user needs no `node`
+installed, and the back-end costs no process of its own. examples/NodeBackend is one, and native/froglight/tests/node.rs
+runs it.
+
+- **The page's API** (the DOM's `09-host.js`):
+  - `start({main, args, cwd, env, ipc})` answers `{id}`. `main` and `cwd` are relative to the site's folder, and
+    `cwd` defaults to the site's folder. `env` defaults to this process's environment, and `ipc` is true unless false.
+  - `write(id, text | bytes)` and `end(id)` give its stdin; `send(id, value)` gives any JSON value to its
+    `process.on('message')`.
+  - `disconnect(id)` closes the channel and `kill(id)` ends the program.
+  - `listen(id, {onStdout, onStderr, onMessage, onDisconnect, onExit})` gets what it gives. Its output is UTF-8 decoded
+    across chunks; a chunk is what came since the host's last frame, so it may hold several writes.
+  - `lilyframe` is handed once: a page reads it once and keeps what it needs.
+- **The host** (`lilyframe-host/src/node.rs`):
+  - It serves `node.available`, `node.start`, `node.write`, `node.end`, `node.send`, `node.disconnect` and
+    `node.kill` to a page granted `node`.
+  - It queues what the programs give, wakes its loop and hands the batch to the page at the next frame
+    (`__lily_node`). `LF_TRACE_NODE=1` prints each start and batch.
+- **The capability** `node`:
+  - It is granted by the host only: `--grant node`, `capability node` in an approved application's manifest, a host's
+    declaration (`LFH_GRANT_NODE`).
+  - It is checked twice: by the host, and natively by the bridge (`trust.rs`), as `pty`.
+  - It is as strong as `pty`: a Node program does whatever its user can (files, programs, the network). The approval
+    says so.
+- **Not yet:**
+  - A page's programs are not stopped when the page reloads or navigates (`pty`'s shells are not either);
+    `node::stop_all` exists for it.
+  - The program's `fs`, `net` and `child_process` are not confined to the page's granted folders. The runtime's system
+    calls are one place where that could be done.
 
 ## What the extension host takes from Node, and how the isolate gives it
 

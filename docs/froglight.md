@@ -75,7 +75,7 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   nothing in the time waited is let go, its texture given back. COM's multithreaded apartment is a thread of its own:
   the window's thread enters none.
 - **What the page may do beyond the DOM (the trust model, "Trust" below)**: nothing by default, whatever path the page
-  came by. `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
+  came by. `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,node,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
   what it names (`--allow-clipboard-read` is `--grant clipboard-read`); `--project <folder>` names an application's
   project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start.
   `--folder-access limited|user` chooses how far `fs` reaches, on every system: `limited` (the default) is the folders
@@ -932,6 +932,7 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
   | `fs` | `lilyframe.fs` and `fetch` of `file:` addresses, in the folders granted only: `..`, links, junctions and short names resolved, compared by component; never a share or a device path (no `stat` reaches the network) |
   | `fs-read` | the same, read only (`--grant fs-read=<folder>[;<folder>…]`): an application's own code (VsCompiled's site) |
   | `pty` | `lilyframe.pty`: programs on pseudo-terminals, the process's environment |
+  | `node` | `lilyframe.node`: Node programs (an application's back-end) on isolates of the JS bridge in this process, talked to by stdin, stdout, stderr and messages (docs/node-isolate.md); they do what the user can, as `pty`'s programs |
   | `clipboard-read` | a script reads the clipboard during the user's gesture (the user's own Ctrl+V needs nothing) |
   | `clipboard-write` | a script writes it during the user's gesture (the user's own Ctrl+C needs nothing) |
   | `trusted-bytecode` | the content's QuickJS bytecode (a bundle's, the site's `.lily/bytecode`) is run; without it the sources are compiled. The bridge's own sealed code cache is unaffected |
