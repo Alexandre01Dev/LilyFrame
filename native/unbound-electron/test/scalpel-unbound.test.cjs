@@ -1,0 +1,479 @@
+'use strict';
+// scalpel's FrogLight labels and its experimental unbound option (tools/scalpel-unbound.cjs, tools/scalpel-ui.cjs):
+// FrogLight said as what it runs (native, or unbound-electron's) and whether it is on the JS bridge; asar archives read
+// and unpacked in plain JS, refusing what would step out of their folder; a bundle probed; a run's environment; the
+// model's flow, from the confirmation to the comparison and the run stopped. Then, when FrogLight, the engine and the
+// JS bridge are built (macOS): a fake Electron app's code started for real on unbound-electron and stopped, and the
+// LilyFrame window driving the whole option on a fake Electron app that is running.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, execFileSync } = require('node:child_process');
+const scalpel = require('../tools/scalpel.cjs');
+const ui = require('../tools/scalpel-ui.cjs');
+const unbound = require('../tools/scalpel-unbound.cjs');
+
+const ROOT = path.join(__dirname, '..');
+const MB = 1048576;
+const AT = new Date(2026, 10, 30, 14, 5, 9).getTime();
+const tmp = (what) => fs.mkdtempSync(path.join(os.tmpdir(), `scalpel-${what}-`));
+
+/** An asar archive written as Electron's tooling writes one: `tree` names → text, { text, executable }, { link }, { unpacked } or a folder. */
+function writeAsar(file, tree) {
+  const chunks = [];
+  let offset = 0;
+  const walk = (node) => {
+    const files = {};
+    for (const [name, v] of Object.entries(node)) {
+      if (typeof v === 'string' || typeof v.text === 'string') {
+        const bytes = Buffer.from(typeof v === 'string' ? v : v.text);
+        files[name] = { size: bytes.length, offset: String(offset), ...(v.executable ? { executable: true } : {}) };
+        chunks.push(bytes);
+        offset += bytes.length;
+      } else if (typeof v.link === 'string') files[name] = { link: v.link };
+      else if (typeof v.unpacked === 'string') {
+        files[name] = { size: Buffer.byteLength(v.unpacked), unpacked: true };
+      } else files[name] = walk(v);
+    }
+    return { files };
+  };
+  const json = Buffer.from(JSON.stringify(walk(tree)));
+  const padded = Math.ceil(json.length / 4) * 4;
+  const header = Buffer.alloc(8 + padded);
+  header.writeUInt32LE(4 + padded, 0);
+  header.writeUInt32LE(json.length, 4);
+  json.copy(header, 8);
+  const size = Buffer.alloc(8);
+  size.writeUInt32LE(4, 0);
+  size.writeUInt32LE(header.length, 4);
+  fs.writeFileSync(file, Buffer.concat([size, header, ...chunks]));
+}
+
+/** A fake .app bundle: Electron's framework folder (empty), and its code as an archive or a folder. */
+function fakeBundle(dir, { name = 'Fake', asar = null, folder = null } = {}) {
+  const bundle = path.join(dir, `${name}.app`);
+  fs.mkdirSync(path.join(bundle, 'Contents', 'Frameworks', 'Electron Framework.framework'), { recursive: true });
+  const resources = path.join(bundle, 'Contents', 'Resources');
+  fs.mkdirSync(resources, { recursive: true });
+  fs.writeFileSync(path.join(resources, 'icon.icns'), 'an icon');
+  if (asar) writeAsar(path.join(resources, 'app.asar'), asar);
+  if (folder) fs.cpSync(folder, path.join(resources, 'app'), { recursive: true });
+  return bundle;
+}
+
+/** A tree's sample: one main process holding `mb` MB. */
+function sampleOf(pid, mb = 40) {
+  const main = { name: 'node', pid, footprint: mb * MB, categories: [{ category: 'App-Specific Tag 16', dirty: mb * MB, clean: 0, reclaimable: 0, regions: 1 }] };
+  return scalpel.dissect([{ pid, role: 'main', label: 'node' }], new Map([[pid, main]]), []);
+}
+
+function run(state, ...inputs) {
+  const asked = [];
+  for (const input of inputs) {
+    state = ui.update(state, input);
+    asked.push(...state.effects);
+    state = { ...state, effects: [] };
+  }
+  return { state, asked };
+}
+
+const SLACK = { pid: 500, kind: 'electron', name: 'Slack 500', label: '', processes: 3, rss: 400 * MB, native: null, bundle: '/Applications/Slack.app', froglights: [], jsBridge: null };
+const TREES = [
+  { pid: 100, kind: 'unbound-electron', name: 'unbound-electron 100', label: 'examples/hello', processes: 2, rss: 300 * MB, native: null, bundle: null, froglights: [101], jsBridge: true },
+  { pid: 300, kind: 'froglight', name: 'FrogLight 300', label: 's/web · app.html', processes: 1, rss: 80 * MB, native: true, bundle: null, froglights: [300], jsBridge: false },
+  SLACK,
+  { pid: 600, kind: 'chromium', name: 'Brave Browser 600', label: '', processes: 2, rss: 500 * MB, native: null, bundle: '/Applications/Brave Browser.app', froglights: [], jsBridge: null },
+];
+const PROBE = { kind: 'asar', path: '/Applications/Slack.app/Contents/Resources/app.asar', resources: '/Applications/Slack.app/Contents/Resources', files: 1234, bytes: 96 * MB, free: 4000 * MB, problem: null };
+const names = (state) => state.screens.map((s) => s.name);
+
+test('FrogLight said as what it runs: native, or unbound-electron (FrogLight); on the JS bridge or not; an app carries its bundle', () => {
+  const table = [
+    '  200     1  5000 /opt/node /x/bin/unbound-electron.js /apps/foo/myapp',
+    '  201   200  3000 /x/froglight --site /a/b/site --page index.html --electron /tmp/e.sock --electron-window 1',
+    '  300     1  8000 /x/froglight --site /s/web --page app.html',
+    '  310     1  8000 /x/froglight --site /s/orphan --page index.html --electron /tmp/gone.sock --electron-window 2',
+    '  500     1  7000 /Applications/Slack.app/Contents/MacOS/Slack',
+    '  501   500  2000 /Applications/Slack.app/Contents/Frameworks/Slack Helper.app/Contents/MacOS/Slack Helper --type=gpu-process',
+  ].join('\n');
+  const found = ui.findTrees(table, 0, () => true);
+  assert.deepEqual(
+    found.map((t) => [t.kind, t.name, t.native, t.bundle, t.froglights]),
+    [
+      ['unbound-electron', 'unbound-electron 200', null, null, [201]],
+      ['froglight', 'FrogLight 300', true, null, [300]],
+      ['froglight', 'unbound-electron (FrogLight) 310', false, null, [310]],
+      ['electron', 'Slack 500', null, '/Applications/Slack.app', []],
+    ],
+  );
+  // (lsof's mapped files: 201 and 310 have the bridge, 300 has not.)
+  const lsof = ['p201', 'ftxt', 'n/x/froglight', 'ftxt', 'n/x/bin/liblilyframe_jsbridge.dylib', 'p300', 'ftxt', 'n/x/froglight', 'n/usr/lib/dyld', 'p310', 'n/elsewhere/liblilyframe_jsbridge_v8.dylib', 'p320', 'n/x/not_lilyframe_jsbridge.dylib'].join('\n');
+  assert.deepEqual([...ui.bridgeMapped(lsof)], [201, 310]);
+  const trees = ui.withBridges(found, ui.bridgeMapped(lsof));
+  assert.deepEqual(trees.map((t) => t.jsBridge), [true, false, true, null]);
+  const items = ui.view(ui.initial({ trees })).trees.items;
+  assert.deepEqual(
+    items.map((i) => [i.kindLabel, i.tags, i.unbound]),
+    [
+      ['unbound-electron (FrogLight)', ['JS bridge'], false],
+      ['FrogLight', ['native', 'no JS bridge'], false],
+      ['unbound-electron (FrogLight)', ['JS bridge'], false],
+      ['Electron', [], true],
+    ],
+  );
+  assert.equal(ui.frogLightAs(trees[0]), 'unbound-electron (FrogLight) · JS bridge');
+  assert.equal(ui.frogLightAs(trees[1]), 'FrogLight · native · no JS bridge');
+  assert.equal(ui.frogLightAs(trees[3]), null);
+  // (The terminal: the kind, then the tags; an app that the option can start says so.)
+  const lines = ui.renderText(ui.view(ui.initial({ trees })), { cols: 140 });
+  assert.ok(lines.some((l) => /FrogLight\s+300\s+1\s+7\.8\s+\[native, no JS bridge\] s\/web · app\.html$/.test(l)), lines.join('\n'));
+  assert.ok(lines.some((l) => /Electron\s+500 .*Slack\s+\(x: unbound\)$/.test(l)), lines.join('\n'));
+  // (In a tree, its FrogLight processes are said so too.)
+  const sample = scalpel.dissect([{ pid: 201, role: 'window', label: 'froglight' }], new Map([[201, { name: 'froglight', pid: 201, footprint: MB, categories: [{ category: 'Malloc Small', dirty: MB, clean: 0, reclaimable: 0, regions: 1 }] }]]), []);
+  let { state } = run(ui.initial({ trees, now: AT }), 'enter', { type: 'sample', slot: 'a', pid: 200, sample, at: AT }, '1');
+  const view = ui.view(state).tree;
+  assert.ok(view.rows.some((r) => r.label === '201 unbound-electron (FrogLight) · JS bridge'), view.rows.map((r) => r.label).join('\n'));
+  assert.deepEqual([view.kindLabel, view.tags], ['unbound-electron (FrogLight)', ['JS bridge']]);
+  ({ state } = run(state, 'down', 'i'));
+  assert.equal(ui.view(state).process.label, 'unbound-electron (FrogLight) · JS bridge');
+});
+
+test('an asar archive unpacked: folders, files, the executable ones, links, the unpacked ones from beside it', () => {
+  const dir = tmp('asar');
+  try {
+    const file = path.join(dir, 'app.asar');
+    writeAsar(file, {
+      'package.json': '{"name":"fake","main":"main.js"}',
+      'main.js': 'console.log(1)',
+      lib: { 'a.js': 'module.exports = 2', bin: { 'run.sh': { text: '#!/bin/sh\necho hi\n', executable: true } }, 'same.js': { link: 'lib/a.js' } },
+      'native.node': { unpacked: 'not really a module' },
+      empty: {},
+    });
+    fs.mkdirSync(`${file}.unpacked`);
+    fs.writeFileSync(path.join(`${file}.unpacked`, 'native.node'), 'not really a module');
+    const { header } = unbound.readAsar(file);
+    assert.deepEqual(unbound.asarSize(header), { files: 5, bytes: 32 + 14 + 18 + 18 + 19 });
+    const dest = path.join(dir, 'out');
+    assert.deepEqual(unbound.extractAsar(file, dest), { files: 5, bytes: 101 });
+    assert.equal(fs.readFileSync(path.join(dest, 'main.js'), 'utf8'), 'console.log(1)');
+    assert.equal(fs.readFileSync(path.join(dest, 'lib', 'a.js'), 'utf8'), 'module.exports = 2');
+    assert.equal(fs.statSync(path.join(dest, 'lib', 'bin', 'run.sh')).mode & 0o111, 0o111);
+    assert.equal(fs.readlinkSync(path.join(dest, 'lib', 'same.js')), 'a.js');
+    assert.equal(fs.readFileSync(path.join(dest, 'lib', 'same.js'), 'utf8'), 'module.exports = 2');
+    assert.equal(fs.readFileSync(path.join(dest, 'native.node'), 'utf8'), 'not really a module');
+    assert.ok(fs.statSync(path.join(dest, 'empty')).isDirectory());
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an archive that would step out of its folder is refused; one cut short or not an archive says so', () => {
+  const dir = tmp('asar-bad');
+  try {
+    const cases = [
+      [{ '..': { 'x.js': '1' } }, /entry "\.\.": refused/],
+      [{ 'a/b': '1' }, /entry "a\/b": refused/],
+      [{ out: { link: '../../etc/passwd' } }, /points "\.\.\/\.\.\/etc\/passwd" out of its folder/],
+      [{ abs: { link: '/etc/passwd' } }, /points "\/etc\/passwd" out of its folder/],
+    ];
+    for (const [i, [tree, error]] of cases.entries()) {
+      const file = path.join(dir, `bad${i}.asar`);
+      writeAsar(file, tree);
+      assert.throws(() => unbound.extractAsar(file, path.join(dir, `out${i}`)), error);
+    }
+    assert.ok(!fs.existsSync(path.join(dir, 'etc')) && !fs.existsSync(path.join(os.tmpdir(), 'x.js')));
+    const file = path.join(dir, 'short.asar');
+    writeAsar(file, { 'big.js': 'x'.repeat(5000) });
+    fs.truncateSync(file, fs.statSync(file).size - 100);
+    assert.throws(() => unbound.extractAsar(file, path.join(dir, 'short')), /big\.js: the archive is cut short/);
+    fs.writeFileSync(path.join(dir, 'text.asar'), 'not an archive at all');
+    assert.throws(() => unbound.readAsar(path.join(dir, 'text.asar')), /is not an asar archive/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a bundle probed: its archive's size, or its folder; why it cannot start; a bundle without an app", () => {
+  const dir = tmp('probe');
+  try {
+    const asar = fakeBundle(dir, { name: 'Packed', asar: { 'package.json': '{"main":"m.js"}', 'm.js': 'x' } });
+    const p = unbound.probe(asar, { free: 4000 * MB });
+    assert.deepEqual([p.kind, p.files, p.bytes, p.problem], ['asar', 2, 16, null]);
+    assert.match(unbound.probe(asar, { free: 100 * MB }).problem, /unpacking it needs 0\.0 MB, and 100\.0 MB are free/);
+    const nopkg = fakeBundle(dir, { name: 'NoPackage', asar: { 'm.js': 'x' } });
+    assert.match(unbound.probe(nopkg).problem, /no package\.json at its top/);
+    const folder = fakeBundle(dir, { name: 'Folder', folder: path.join(ROOT, 'examples', 'hello') });
+    assert.deepEqual([unbound.probe(folder).kind, unbound.probe(folder).problem], ['folder', null]);
+    assert.throws(() => unbound.probe(fakeBundle(dir, { name: 'Empty' })), /no app\.asar and no app folder in Contents\/Resources/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a run's environment: what belongs to the one starting it left out, the window's default bridge check off, its own set", () => {
+  const base = { PATH: '/bin', HOME: '/Users/me', UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_MAIN: '/x.js', SCALPEL_WINDOW_TEST: '[]', UNBOUND_ELECTRON_HEAP_STATS: '/h', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', SCALPEL_BRIDGE_CHECK_DEFAULTED: '1' };
+  const env = unbound.runEnv(base, { HOME: '/scratch/home', UNBOUND_ELECTRON_PACKAGED: '1', FROG_ENGINE: null });
+  assert.deepEqual(env, { PATH: '/bin', HOME: '/scratch/home', UNBOUND_ELECTRON_PACKAGED: '1' });
+  // (A check turned off by the person stays off.)
+  assert.equal(unbound.runEnv({ UNBOUND_ELECTRON_BRIDGE_CHECK: '0' }, {}).UNBOUND_ELECTRON_BRIDGE_CHECK, '0');
+});
+
+test('the option offered: Electron apps only, each other kind told why; the confirmation says it is not the best way', () => {
+  let { state, asked } = run(ui.initial({ trees: TREES, now: AT }), 'x');
+  assert.match(state.message, /unbound-electron 100 already runs on FrogLight/);
+  assert.deepEqual(asked, []);
+  ({ state } = run(state, 'end', 'x'));
+  assert.match(state.message, /select one/, 'the pid line');
+  ({ state } = run(state, 'home', 'down', 'down', 'down', 'x'));
+  assert.match(state.message, /Brave Browser 600 is a Chromium app: its backend is native code, with no JavaScript main process/);
+  ({ state } = run(state, 'up'));
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === 'x' && /experimental/.test(what)));
+  ({ state, asked } = run(state, 'x'));
+  assert.deepEqual(names(state), ['trees', 'unbound']);
+  assert.deepEqual(asked, [{ kind: 'unbound-probe', pid: 500, bundle: '/Applications/Slack.app' }]);
+  let u = ui.view(state).unbound;
+  assert.match(u.title, /^Experimental: not the best way to optimize an application$/);
+  assert.match(u.warning, /JavaScript backend still runs/);
+  assert.match(u.warning, /only the interface is compiled/);
+  assert.match(u.warning, /develop the backend in Froglet/);
+  assert.equal(u.reading, true);
+  assert.deepEqual(ui.view(state).crumbs, ['running trees', 'Slack on unbound-electron']);
+  ({ state, asked } = run(state, 'enter'));
+  assert.match(state.message, /still reading Slack's bundle/);
+  assert.deepEqual(asked, []);
+  ({ state } = run(state, { type: 'unbound-probe', pid: 500, probe: PROBE }));
+  u = ui.view(state).unbound;
+  assert.equal(u.ready, true);
+  assert.match(u.steps[0], /app\.asar \(1234 files, 96\.0 MB\), is unpacked to a scratch folder/);
+  assert.match(u.steps[1], /scratch home folder: it starts signed out/);
+  assert.match(u.steps[3], /stops the run and deletes its scratch folder/);
+  // (The terminal's confirmation: the warning first, what it does, its limits, how to start.)
+  const lines = ui.renderText(ui.view(state), { cols: 100 });
+  assert.ok(lines.some((l) => /! Experimental: not the best way to optimize an application/.test(l)), lines.join('\n'));
+  assert.ok(lines.some((l) => /Froglet/.test(l)) && lines.some((l) => /⏎ starts it, q cancels/.test(l)), lines.join('\n'));
+  assert.ok(lines.every((l) => l.length <= 100));
+  ({ state, asked } = run(state, 'q'));
+  assert.deepEqual(names(state), ['trees']);
+  assert.deepEqual(asked, []);
+  // (A row's button, by index; a probe that failed, or a problem it found: no start.)
+  ({ state } = run(state, { type: 'unbound', index: 2 }, { type: 'unbound-probe', pid: 500, probe: null, problem: 'no app.asar and no app folder' }));
+  assert.equal(ui.view(state).unbound.problem, 'no app.asar and no app folder');
+  ({ state, asked } = run(state, 'enter'));
+  assert.match(state.message, /Slack cannot start: no app\.asar/);
+  assert.deepEqual(asked, []);
+  ({ state } = run(state, 'q', { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: { ...PROBE, problem: 'unpacking it needs 96.0 MB' } }, 'enter'));
+  assert.match(state.message, /cannot start: unpacking it needs/);
+  // (Not from the list of a comparison.)
+  ({ state } = run(ui.initial({ trees: TREES, now: AT }), '3', { type: 'sample', slot: 'a', pid: 500, sample: sampleOf(500), at: AT }, 'c', { type: 'trees', trees: TREES }));
+  ({ state, asked } = run(state, 'x', { type: 'unbound', index: 0 }));
+  assert.deepEqual([names(state), asked], [['trees', 'tree', 'trees'], []]);
+});
+
+test('a run: the app and its run side by side, its output, sampled as they go; it ends; leaving stops it, quitting too', () => {
+  let { state, asked } = run(ui.initial({ trees: TREES, now: AT }), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }, 'enter');
+  assert.deepEqual(names(state), ['trees', 'tree', 'compare']);
+  assert.deepEqual(asked.slice(1), [{ kind: 'unbound', id: 1, pid: 500, bundle: '/Applications/Slack.app' }, { kind: 'sample', slot: 'a', pid: 500 }]);
+  assert.equal(state.auto, true);
+  let c = ui.view(state).compare;
+  assert.deepEqual([c.loading, c.waiting, c.unbound.phase, c.unbound.state], [true, 'sampling Slack 500…', 'starting', 'starting…']);
+  ({ state } = run(state, { type: 'sample', slot: 'a', pid: 500, sample: sampleOf(500, 300), at: AT }, { type: 'unbound-log', id: 1, lines: ['unpacking Resources/app.asar: 1234 files'] }, { type: 'unbound-log', id: 7, lines: ['another run'] }));
+  c = ui.view(state).compare;
+  assert.equal(c.waiting, 'unpacking Slack and starting it on unbound-electron…');
+  assert.deepEqual(c.unbound.log, ['unpacking Resources/app.asar: 1234 files']);
+  assert.deepEqual(ui.view(state).crumbs, ['running trees', 'Slack 500', 'with Slack · unbound-electron']);
+  ({ state, asked } = run(state, { type: 'unbound-started', id: 1, pid: 900, dir: '/tmp/scalpel-unbound-x' }));
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'b', pid: 900 }]);
+  assert.deepEqual([state.b.kind, state.b.name], ['unbound-electron', 'Slack · unbound-electron 900']);
+  ({ state } = run(state, { type: 'sample', slot: 'b', pid: 900, sample: sampleOf(900, 120), at: AT }));
+  c = ui.view(state).compare;
+  assert.deepEqual([Boolean(c.loading), c.names, c.unbound.state, c.total.a, c.total.b], [false, ['Slack 500', 'Slack · unbound-electron 900'], 'running, pid 900', 300, 120]);
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === 'q' && /stop the run/.test(what)));
+  // (Auto refresh samples both.)
+  ({ asked } = run(state, { type: 'tick', now: AT + 5000 }));
+  assert.deepEqual(asked.map((e) => [e.slot, e.pid]), [['a', 500], ['b', 900]]);
+  // (The terminal: the run's lines above the comparison, the reminder in them.)
+  const lines = ui.renderText(ui.view(state), { cols: 120 });
+  assert.match(lines[2], /Slack on unbound-electron, experimental: running, pid 900/);
+  assert.ok(lines.some((l) => /only the interface is compiled/.test(l)) && lines.some((l) => /│ unpacking/.test(l)), lines.join('\n'));
+  // (It ends: its last sample kept, the app's own still sampled, alone.)
+  ({ state } = run(state, { type: 'unbound-exit', id: 1, code: 1, signal: null }));
+  assert.match(state.message, /Slack on unbound-electron ended, code 1: its log is below/);
+  assert.deepEqual([ui.view(state).compare.unbound.state, state.b.gone, state.auto], ['ended, code 1', true, true]);
+  ({ asked } = run(state, 'r'));
+  assert.deepEqual(asked.map((e) => e.slot), ['a']);
+  // (Leaving stops it, and says so; the app's tree below.)
+  ({ state, asked } = run(state, 'q'));
+  assert.deepEqual(asked, [{ kind: 'unbound-stop', id: 1 }]);
+  assert.deepEqual([names(state), state.unbound, state.b, state.auto], [['trees', 'tree'], null, null, false]);
+  assert.match(state.message, /Slack on unbound-electron stopped, its scratch folder deleted/);
+  // (From the app's tree: kept as it is, sampled already; quitting stops the run first.)
+  ({ state, asked } = run(state, 'x', { type: 'unbound-probe', pid: 500, probe: PROBE }, 'enter'));
+  assert.deepEqual([names(state), state.a.sample !== null, state.unbound.id], [['trees', 'tree', 'compare'], true, 2]);
+  assert.deepEqual(asked.slice(1), [{ kind: 'unbound', id: 2, pid: 500, bundle: '/Applications/Slack.app' }], 'its sample kept');
+  ({ asked } = run(state, 'ctrl-c'));
+  assert.deepEqual(asked, [{ kind: 'unbound-stop', id: 2 }, { kind: 'quit' }]);
+  // (A breadcrumb back stops it too.)
+  ({ asked } = run(state, { type: 'back', depth: 0 }));
+  assert.deepEqual(asked, [{ kind: 'unbound-stop', id: 2 }]);
+});
+
+test('a run that never got going: it failed, or went before its first sample; the comparison stays, with its log', () => {
+  const start = () => run(ui.initial({ trees: TREES, now: AT }), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }, 'enter', { type: 'sample', slot: 'a', pid: 500, sample: sampleOf(500), at: AT }).state;
+  let { state } = run(start(), { type: 'unbound-failed', id: 1, message: 'unbound-electron: the JS bridge is older than this unbound-electron' });
+  let c = ui.view(state).compare;
+  assert.deepEqual([c.unbound.phase, c.unbound.state], ['failed', 'did not start']);
+  assert.match(c.waiting, /did not start: its log says why/);
+  ({ state } = run(start(), { type: 'unbound-started', id: 1, pid: 901 }, { type: 'sample', slot: 'b', pid: 901, sample: { processes: [], heaps: [] }, at: AT }));
+  assert.deepEqual([names(state), state.b.gone], [['trees', 'tree', 'compare'], true]);
+  assert.match(state.message, /went before it was sampled/);
+  ({ state } = run(state, { type: 'unbound-exit', id: 1, code: 1 }));
+  assert.match(ui.view(state).compare.waiting, /ended before it was sampled/);
+});
+
+// ---- live, on FrogLight ----
+
+const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
+const missing = [process.platform !== 'darwin' && 'macOS (footprint)', !froglightPath() && 'FrogLight', process.platform === 'darwin' && !enginePath() && 'the engine', !bridgePath() && 'the JS bridge'].filter(Boolean);
+const LIVE = { skip: missing.length ? `${missing.join(', ')} not built` : false, timeout: 90000 };
+
+/** examples/hello packed as an Electron app ships its code, in a fake bundle. */
+function helloBundle(dir) {
+  const hello = path.join(ROOT, 'examples', 'hello');
+  const tree = Object.fromEntries(fs.readdirSync(hello).map((f) => [f, fs.readFileSync(path.join(hello, f), 'utf8')]));
+  return fakeBundle(dir, { name: 'Hello', asar: tree });
+}
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** A process group killed, if it is one of ours still there; never -0, which is this test's own group. */
+const killGroup = (pid) => {
+  if (!(pid > 1)) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {}
+};
+const until = async (what, ms = 20000) => {
+  for (const end = Date.now() + ms; Date.now() < end; ) {
+    const got = what();
+    if (got) return got;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return null;
+};
+/** The FrogLight processes below `pid` (ps). */
+const froglightsBelow = (pid) => {
+  const rows = execFileSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' })
+    .split('\n')
+    .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
+    .filter(Boolean)
+    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3] }));
+  const below = new Set([pid]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const r of rows) if (below.has(r.ppid) && !below.has(r.pid)) grew = below.add(r.pid);
+  }
+  return rows.filter((r) => below.has(r.pid) && /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
+};
+
+test('live: a fake Electron app started on unbound-electron, its window on the JS bridge, then stopped and its folder gone', LIVE, async () => {
+  const dir = tmp('unbound-live');
+  const events = [];
+  const env = { ...process.env, UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden', UNBOUND_ELECTRON_BRIDGE_CHECK: '0' };
+  let pid = 0;
+  try {
+    const bundle = helloBundle(dir);
+    await unbound.start({ id: 1, bundle }, (e) => events.push(e), { env });
+    const started = events.find((e) => e.type === 'unbound-started');
+    assert.ok(started, JSON.stringify(events));
+    pid = started.pid;
+    // (Its code unpacked into a folder named as the archive, the bundle's other resources linked beside it.)
+    const resources = path.join(started.dir, 'resources');
+    assert.ok(fs.existsSync(path.join(resources, 'app.asar', 'main.js')));
+    assert.equal(fs.readlinkSync(path.join(resources, 'icon.icns')), path.join(bundle, 'Contents', 'Resources', 'icon.icns'));
+    // (Its window, a FrogLight of its group, the JS bridge mapped into it: what the list's tag reads.)
+    const windows = await until(() => {
+      const w = froglightsBelow(pid);
+      return w.length ? w : null;
+    });
+    assert.ok(windows, `no FrogLight below ${pid}: ${events.map((e) => (e.lines || []).join('\n')).join('\n')}`);
+    const mapped = await until(() => {
+      const m = ui.bridgeMapped(execFileSync('/usr/sbin/lsof', ['-a', '-p', windows.join(','), '-d', 'txt', '-Fpn'], { encoding: 'utf8' }));
+      return m.size ? m : null;
+    }, 10000);
+    assert.ok(mapped && windows.some((w) => mapped.has(w)), 'the JS bridge mapped into its window');
+    // (What it writes in its home lands in the scratch one: FrogLight's caches, the app's profile when it has one.)
+    const home = path.join(started.dir, 'home');
+    assert.ok(await until(() => fs.readdirSync(home).length > 0, 10000), 'its files in the scratch home');
+    assert.deepEqual(unbound.running().map((r) => r.pid), [pid]);
+    assert.equal(unbound.stop(1), true);
+    assert.ok(await until(() => events.find((e) => e.type === 'unbound-exit'), 10000), 'it ended');
+    assert.ok(await until(() => !alive(pid) && windows.every((w) => !alive(w)), 5000), 'its main process and its windows gone');
+    assert.equal(fs.existsSync(started.dir), false, 'its scratch folder deleted');
+    assert.deepEqual(unbound.running(), []);
+  } finally {
+    unbound.stopAll();
+    killGroup(pid);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('live: the LilyFrame window offers the option on a running fake Electron app, starts it, compares both, stops it on quit', LIVE, async () => {
+  const dir = tmp('unbound-window');
+  const bundle = helloBundle(dir);
+  // (A fake Electron app running: its main process and a helper of its own bundle, as ps shows Electron's.)
+  const helper = path.join(bundle, 'Contents', 'Frameworks', 'Hello Helper.app', 'Contents', 'MacOS', 'Hello Helper');
+  const idle = path.join(dir, 'idle.js');
+  fs.writeFileSync(idle, 'setInterval(() => {}, 1000);\n');
+  const main = path.join(dir, 'main.js');
+  fs.writeFileSync(main, `require('node:child_process').spawn(process.execPath, [${JSON.stringify(idle)}, '--type=renderer'], { argv0: ${JSON.stringify(helper)}, stdio: 'ignore' }); setInterval(() => {}, 1000);\n`);
+  // (Started by a process that ends at once, as launchd's are: one this test starts sits inside the tree of what runs
+  // the tests, the terminal's, which the list does not split.)
+  const exe = path.join(bundle, 'Contents', 'MacOS', 'Hello');
+  const launch = `const c = require('node:child_process').spawn(process.execPath, [${JSON.stringify(main)}], { argv0: ${JSON.stringify(exe)}, detached: true, stdio: 'ignore' }); c.unref(); process.stdout.write(String(c.pid));`;
+  const appPid = Number(execFileSync(process.execPath, ['-e', launch], { encoding: 'utf8' }));
+  let runPid = 0;
+  let child = null;
+  try {
+    const listed = await until(() => ui.findTrees(execFileSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command='], { encoding: 'utf8' })).find((t) => t.pid === appPid && t.processes === 2), 10000);
+    assert.equal(listed && listed.kind, 'electron', 'the fake app listed as Electron, its helper in its tree');
+    const steps = [{ inputs: [{ type: 'unbound', pid: appPid }], wait: 800 }, { inputs: ['enter'], until: 'running' }];
+    child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(ROOT, 'tools', 'scalpel-window'), '--every', '1'], {
+      env: { ...process.env, SCALPEL_WINDOW_TEST: JSON.stringify(steps), UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    const code = await new Promise((resolve) => child.on('exit', resolve));
+    const line = stdout.split('\n').find((l) => l.startsWith('SCALPEL-WINDOW '));
+    assert.ok(line, `no report; stdout:\n${stdout}\nstderr:\n${stderr}`);
+    const [list, confirm, compared] = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
+    assert.ok(list.unboundButtons >= 1, JSON.stringify(list));
+    assert.equal(confirm.screen, 'unbound', JSON.stringify(confirm));
+    assert.match(confirm.caution, /not the best way to optimize an application/);
+    assert.match(confirm.caution, /Froglet/);
+    assert.equal(confirm.start, true, 'its bundle read: it can start');
+    assert.equal(compared.screen, 'compare', JSON.stringify(compared));
+    assert.equal(compared.run.phase, 'running', JSON.stringify(compared));
+    runPid = compared.run.pid;
+    assert.ok(compared.compared && compared.compared[1] >= 2, `the run's tree, its window in it: ${JSON.stringify(compared.compared)}`);
+    assert.equal(code, 0, stderr);
+    // (Quitting the window stopped the run: its processes and its folder gone.)
+    assert.ok(await until(() => !alive(runPid), 5000), `the run ${runPid} still alive`);
+    assert.equal(fs.existsSync(compared.run.dir), false, 'its scratch folder deleted');
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    killGroup(appPid);
+    killGroup(runPid);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

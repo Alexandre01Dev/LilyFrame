@@ -417,7 +417,7 @@ test("the terminal's lines: a title with the status, the selected line marked, c
   assert.ok(cut.every((l) => l.length < 72), cut.find((l) => l.length >= 72));
   assert.equal(cut.filter((l) => l.startsWith('› ')).length, 1, 'the selected line kept');
   const list = ui.renderText(ui.view(ui.initial({ trees: TREES })), { cols: 120 });
-  assert.match(list.find((l) => l.startsWith('› ')), /^›\s+1 unbound-electron\s+100\s+2\s+300\.0\s+examples\/hello$/);
+  assert.match(list.find((l) => l.startsWith('› ')), /^›\s+1 unbound-electron \(FrogLight\)\s+100\s+2\s+300\.0\s+examples\/hello$/);
   assert.ok(list.some((l) => /type a pid/.test(l)));
   const tree = ui.renderText(ui.view(state), { cols: 120 }).find((l) => /^\s+▾ 1 window/.test(l));
   assert.ok(tree, 'a role with its number');
