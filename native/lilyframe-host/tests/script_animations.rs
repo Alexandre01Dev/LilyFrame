@@ -223,3 +223,53 @@ fn the_bridges_element_animate_moves_the_box_and_resolves_finished_at_its_end() 
     assert!(said.iter().any(|m| m == "finished 300 finished"), "finished resolved at its end: {said:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The real bridge (`LFH_JSBRIDGE`, skipped without it): a CSS animation found by `document.getAnimations()` (the host's
+/// `anim.list`), a `CSSAnimation` named as its `@keyframes`; paused and sought by the page's script (`state` records of
+/// its uid), the box held where it was put while frames go on; cancelled, the box at its own value, not started again
+/// though its element still lists the animation.
+#[test]
+fn the_bridges_css_animation_is_paused_sought_and_cancelled_by_script() {
+    let Ok(bridge) = std::env::var("LFH_JSBRIDGE") else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    let page = "<!doctype html><html><head><style>@keyframes slide { from { transform: translateX(0px) } to { transform: translateX(100px) } }\
+        div { animation: slide 1000ms linear }</style></head><body style=\"margin:0\"><div style=\"width:50px;height:40px;background:red\"></div>\
+        <script>let n = 0, a = null;\
+        function tick() {\
+          n++;\
+          if (n === 5) {\
+            const list = document.getAnimations();\
+            a = list[0];\
+            console.log('listed ' + list.length + ' ' + a.constructor.name + ' ' + a.animationName + ' ' + a.playState + ' ' + (a.effect.target === document.querySelector('div')));\
+            a.pause();\
+            a.currentTime = 500;\
+          }\
+          if (n === 20) { a.cancel(); console.log('cancelled ' + a.playState + ' ' + document.getAnimations().length); }\
+          requestAnimationFrame(tick);\
+        }\
+        requestAnimationFrame(tick);</script></body></html>";
+    let dir = site("css-bridge", page);
+    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    opened.view.motion_virtual_clock = true;
+    let dom = opened.dom.take().unwrap();
+    let (node, _) = the_box(&opened.view, &dom);
+    let api = lilyframe_host::jsbridge::load(std::path::Path::new(&bridge)).expect("the bridge");
+    let mut world = lilyframe_host::jsbridge::World::open(api, "", None).expect("a world");
+    let mut scripts = Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        scripts.frame(&mut world, &mut opened.view);
+        draw(&mut opened.view);
+        seen.push(translation(&opened.view, node));
+    }
+    let said: Vec<String> = scripts.messages().into_iter().map(|(_, text)| text).collect();
+    assert!(said.iter().any(|m| m == "listed 1 CSSAnimation slide running true"), "{said:?}");
+    assert!(said.iter().any(|m| m == "cancelled idle 0"), "{said:?}");
+    // Held at 500 ms (50 px) from the frame after the script paused it, until it cancelled it.
+    let held = seen.iter().position(|&x| (x - 50.0).abs() < 1e-6).expect(&format!("held at 50 px: {seen:?}"));
+    assert!(seen[held..held + 8].iter().all(|&x| (x - 50.0).abs() < 1e-6), "held while frames go on: {seen:?}");
+    assert!(seen[30..].iter().all(|&x| x == 0.0), "cancelled: the box's own, not started again: {seen:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

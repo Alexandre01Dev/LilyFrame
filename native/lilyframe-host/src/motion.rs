@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
-    mix_length, Animation, Discrete, Easing, Fill, Keyframe, ScriptEffect, ScriptKeyframe, ScriptTiming, TransitionSpec,
+    mix_length, Animation, Direction, Discrete, Easing, Fill, Keyframe, ScriptEffect, ScriptKeyframe, ScriptTiming, TransitionSpec,
 };
 use lilyframe_compiler::compiler::transform::TransformSource;
 use lilyframe_compiler::ui::{UiLength, UiLengthUnit, UiTransform};
@@ -411,15 +411,42 @@ struct Running {
     sources: Option<Box<(TransformSource, TransformSource)>>,
     // A box-shadow's lists: from, to, and where it started from (§3.1, as `reversing_start`).
     shadows: Option<Box<[Shadows; 3]>>,
+    // As the page's scripts see it (CSS Transitions 2, a `CSSTransition`): its uid (`t<uid>`, shared by the runnings of
+    // one transition: an element's text leaves, the colours an opacity folds into), the time it began (its generation:
+    // the transitions of one style change share it), its time as a script set it (Web Animations: its rate, its time
+    // held), whether a script controls it, cancelled it (its end written at the next advance), or changed its time
+    // (written at the next advance though held).
+    uid: u32,
+    generation: f64,
+    rate: f64,
+    frozen: Option<f64>,
+    scripted: bool,
+    cancelled: bool,
+    dirty: bool,
 }
 
 impl Running {
+    /// Its current time (Web Animations 1 §4.4.4): from the time it began (its delay starts there), at its rate, or as
+    /// held.
+    fn current(&self, now: f64) -> f64 {
+        self.frozen.unwrap_or((now - (self.start - self.delay)) * self.rate)
+    }
+
+    /// How far into its duration it is (negative in its delay); as the clock gives it while no script changed its time.
+    fn active_time(&self, now: f64) -> f64 {
+        match self.frozen {
+            None if self.rate == 1.0 => now - self.start,
+            _ => self.current(now) - self.delay,
+        }
+    }
+
     fn progress(&self, now: f64) -> f64 {
+        let active = self.active_time(now);
         // One of no duration: at its start until its delay is over (transitions fill backwards), then at its end.
         if self.duration <= 0.0 {
-            if now >= self.start { 1.0 } else { 0.0 }
+            if active >= 0.0 { 1.0 } else { 0.0 }
         } else {
-            ((now - self.start) / self.duration).clamp(0.0, 1.0)
+            (active / self.duration).clamp(0.0, 1.0)
         }
     }
 
@@ -480,12 +507,14 @@ pub struct Transitions {
     /// A transition an animation drives ended: its end value was written (what the element computes, under the
     /// animation), which the view writes the animations over again in the same frame (their own values taken from it).
     pub ended_under_animation: bool,
+    /// The last uid given to a transition (`Running::uid`).
+    next_uid: u32,
 }
 
 impl Transitions {
     /// Whether a transition runs: the window must be drawn again.
     pub fn active(&self) -> bool {
-        !self.running.is_empty()
+        self.running.iter().any(|r| r.frozen.is_none() || r.dirty || r.cancelled)
     }
 
     /// The page's nodes numbered again (its scripts changed its tree): each transition follows its node, its events its
@@ -520,7 +549,7 @@ impl Transitions {
     fn emit(events: &mut Events, r: &Running, kind: &'static str, now: f64) {
         let elapsed = match kind {
             "transitionend" => r.duration,
-            "transitioncancel" => (now - r.start).clamp(0.0, r.duration),
+            "transitioncancel" => r.active_time(now).clamp(0.0, r.duration),
             _ => (-r.delay).max(0.0).min(r.duration),
         };
         for property in &r.properties {
@@ -537,7 +566,11 @@ impl Transitions {
                 continue;
             }
             let r = self.running.remove(i);
-            if now >= r.start + r.duration {
+            if r.cancelled {
+                // (Cancelled by a script: its transitioncancel was given then.)
+                continue;
+            }
+            if r.active_time(now) >= r.duration {
                 if !r.started {
                     Self::emit(&mut self.events, &r, "transitionstart", now);
                 }
@@ -707,6 +740,15 @@ impl Transitions {
     #[allow(clippy::too_many_arguments)]
     fn begin(&mut self, now: f64, node: usize, kind: u8, from: Value, to: Value, timing: (f64, f64, f64, Value), spec: &TransitionSpec, target: usize) {
         let (duration, delay, shortening, reversing_start) = timing;
+        let properties = properties_of(kind, &spec.property);
+        // One transition of the style change for the scripts: its element's runnings of the same properties begun now.
+        let uid = match self.running.iter().find(|r| r.target == target && r.generation == now && r.properties == properties) {
+            Some(r) => r.uid,
+            None => {
+                self.next_uid += 1;
+                self.next_uid
+            }
+        };
         let started = Running {
             node,
             kind,
@@ -719,10 +761,17 @@ impl Transitions {
             reversing_start,
             shortening,
             target,
-            properties: properties_of(kind, &spec.property),
+            properties,
             started: false,
             sources: None,
             shadows: None,
+            uid,
+            generation: now,
+            rate: 1.0,
+            frozen: None,
+            scripted: false,
+            cancelled: false,
+            dirty: false,
         };
         Self::emit(&mut self.events, &started, "transitionrun", now);
         self.running.push(started);
@@ -884,7 +933,8 @@ impl Transitions {
         while i > 0 {
             i -= 1;
             let r = &self.running[i];
-            let progress = r.progress(now);
+            // Cancelled by a script: its effect taken away, the element at what it computes (its end), as Blink does.
+            let progress = if r.cancelled { 1.0 } else { r.progress(now) };
             let value = if progress >= 1.0 { r.to } else { r.at(now) };
             let (node, kind) = (r.node, r.kind);
             // One an animation drives runs on, not drawn (`masked`); at its end its value is the element's, under the
@@ -944,7 +994,12 @@ impl Transitions {
             }
             // Out of its delay: started; at its end: ended (both in one frame for one shorter than a frame).
             let r = &mut self.running[i];
-            if !r.started && now >= r.start {
+            r.dirty = false;
+            if r.cancelled {
+                self.running.remove(i);
+                continue;
+            }
+            if !r.started && r.active_time(now) >= 0.0 {
                 r.started = true;
                 Self::emit(&mut self.events, r, "transitionstart", now);
             }
@@ -980,6 +1035,70 @@ impl Transitions {
         out
     }
 
+    /// A transition's time as a script set it (Web Animations 1 §4.4, a `CSSTransition` played, paused, sought, its rate
+    /// changed): its time 0 on the motion clock (its delay starts there) while it plays, its time held, its rate; neither
+    /// (idle) cancels it. Its runnings (its text leaves', the colours an opacity folds into) all follow. False: none.
+    pub fn control(&mut self, uid: u32, clock: ScriptClock, now: f64) -> bool {
+        if clock.start.is_none() && clock.hold.is_none() {
+            return self.cancel(uid, now);
+        }
+        let mut found = false;
+        for r in self.running.iter_mut().filter(|r| r.uid == uid && !r.cancelled) {
+            if let Some(start) = clock.start {
+                r.start = start + r.delay;
+            }
+            (r.frozen, r.rate, r.scripted, r.dirty) = (clock.hold, clock.rate, true, true);
+            found = true;
+        }
+        found
+    }
+
+    /// A transition cancelled by a script (`CSSTransition.cancel()`): transitioncancel now, at its active time; its effect
+    /// taken away at the next advance (its element at what it computes, the transition's end, as in Blink), with no
+    /// transitionend. False: none.
+    pub fn cancel(&mut self, uid: u32, now: f64) -> bool {
+        let mut found = false;
+        for r in self.running.iter_mut().filter(|r| r.uid == uid && !r.cancelled) {
+            Self::emit(&mut self.events, r, "transitioncancel", now);
+            (r.cancelled, r.dirty) = (true, true);
+            found = true;
+        }
+        found
+    }
+
+    /// The running transitions as the scripts are told of them (`CssListed`): one per transition, one per property of
+    /// one moving several (a border's colours: `t<uid>.<i>` after the first, their time shared), the cancelled ones
+    /// left out.
+    pub fn list(&self) -> Vec<CssListed> {
+        let mut out: Vec<CssListed> = Vec::new();
+        let mut seen: HashSet<u32> = HashSet::new();
+        for r in self.running.iter().filter(|r| !r.cancelled) {
+            if !seen.insert(r.uid) {
+                continue;
+            }
+            for (i, property) in r.properties.iter().enumerate() {
+                out.push(CssListed {
+                    uid: if i == 0 { format!("t{}", r.uid) } else { format!("t{}.{i}", r.uid) },
+                    animation: false,
+                    node: r.target,
+                    name: property.clone(),
+                    index: 0,
+                    generation: r.generation,
+                    duration: r.duration,
+                    delay: r.delay,
+                    iterations: 1.0,
+                    direction: "normal",
+                    fill: "backwards",
+                    start: r.frozen.is_none().then_some(r.start - r.delay),
+                    hold: r.frozen,
+                    rate: r.rate,
+                    scripted: r.scripted,
+                });
+            }
+        }
+        out
+    }
+
     /// The page compiled again (its scripts changed it): each transition goes on on its node's new node (`now`, an
     /// element's or the same text leaf of it), its events' target the new element; one whose node has none any more is
     /// dropped, its element gone.
@@ -1007,11 +1126,60 @@ struct Playing {
     iteration: f64,
     // Its values to write once more (begun, carried to a node compiled again, paused).
     dirty: bool,
+    // As the page's scripts see it (CSS Animations 2, a `CSSAnimation`): its uid (`a<uid>`, kept while its element lists
+    // its name), its playback rate, whether a script controls its time (its play-state then no longer does: Blink's
+    // `ignore_css_play_state_`), whether a script cancelled it (idle while its name is listed, until played again).
+    uid: u32,
+    rate: f64,
+    scripted: bool,
+    cancelled: bool,
 }
 
 impl Playing {
     fn time(&self, now: f64) -> f64 {
-        self.frozen.unwrap_or(now - self.start)
+        self.frozen.unwrap_or((now - self.start) * self.rate)
+    }
+}
+
+/// A CSS animation or transition as the page's scripts are told of it (the bridge's `anim.list`, their `CSSAnimation`s
+/// and `CSSTransition`s): its uid, its element's node, its animation's name or its property, its place in its element's
+/// `animation-name` (an animation's) and the time it began (a transition's generation), its timing (CSS's: a
+/// transition's fills backwards), its time on the motion clock (its start, None while held; its time held; its rate),
+/// and whether a script controls it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CssListed {
+    pub uid: String,
+    pub animation: bool,
+    pub node: usize,
+    pub name: String,
+    pub index: usize,
+    pub generation: f64,
+    pub duration: f64,
+    pub delay: f64,
+    pub iterations: f64,
+    pub direction: &'static str,
+    pub fill: &'static str,
+    pub start: Option<f64>,
+    pub hold: Option<f64>,
+    pub rate: f64,
+    pub scripted: bool,
+}
+
+fn direction_name(d: Direction) -> &'static str {
+    match d {
+        Direction::Normal => "normal",
+        Direction::Reverse => "reverse",
+        Direction::Alternate => "alternate",
+        Direction::AlternateReverse => "alternate-reverse",
+    }
+}
+
+fn fill_name(f: Fill) -> &'static str {
+    match f {
+        Fill::None => "none",
+        Fill::Forwards => "forwards",
+        Fill::Backwards => "backwards",
+        Fill::Both => "both",
     }
 }
 
@@ -1062,6 +1230,8 @@ pub struct Animations {
     removed: Vec<Playing>,
     held: HashMap<usize, Held>,
     next_id: u64,
+    /// The last uid given to a CSS animation (`Playing::uid`).
+    next_uid: u32,
     /// Their events (start, iteration, end, cancel) since they were last taken.
     pub events: Events,
     /// A node gained a group opacity or lost one since this was last cleared (the paint order's layers change).
@@ -1345,7 +1515,7 @@ impl Animations {
             .map(|a| {
                 self.next_id += 1;
                 // (No CSS events: its scripts give its own, phase 2 says nothing more is to be reported.)
-                Playing { id: self.next_id, node: s.node, animation: Rc::new(a), start: 0.0, frozen: None, phase: 2, iteration: 0.0, dirty: true }
+                Playing { id: self.next_id, node: s.node, animation: Rc::new(a), start: 0.0, frozen: None, phase: 2, iteration: 0.0, dirty: true, uid: 0, rate: 1.0, scripted: false, cancelled: false }
             })
             .collect();
         s.discrete = effect.discrete;
@@ -1497,8 +1667,9 @@ impl Animations {
 
     fn begin(&mut self, node: usize, animation: Rc<Animation>, now: f64) -> Playing {
         self.next_id += 1;
+        self.next_uid += 1;
         let frozen = animation.paused.then_some(0.0);
-        Playing { id: self.next_id, node, animation, start: now, frozen, phase: 0, iteration: 0.0, dirty: true }
+        Playing { id: self.next_id, node, animation, start: now, frozen, phase: 0, iteration: 0.0, dirty: true, uid: self.next_uid, rate: 1.0, scripted: false, cancelled: false }
     }
 
     /// The page's nodes numbered again (its scripts changed its tree): each animation follows its node, those of the
@@ -1556,7 +1727,7 @@ impl Animations {
     }
 
     // An animation of a node carried on from the one of the same name it had (its time and its events, paused or running
-    // as it is now listed), or begun now.
+    // as it is now listed, unless a script controls its time; cancelled by a script, it stays so), or begun now.
     fn carried(&mut self, node: usize, animation: Rc<Animation>, old: &[Playing], kept: &mut HashSet<u64>, now: f64) -> Playing {
         let Some(prev) = old.iter().find(|p| p.animation.name == animation.name && !kept.contains(&p.id)) else {
             return self.begin(node, animation, now);
@@ -1564,17 +1735,35 @@ impl Animations {
         kept.insert(prev.id);
         self.next_id += 1;
         let (paused, mut start, mut frozen) = (animation.paused, prev.start, prev.frozen);
-        if paused && frozen.is_none() {
+        if prev.scripted {
+            // (Its play-state is ignored: the script's time goes on.)
+        } else if paused && frozen.is_none() {
             frozen = Some(now - start);
         } else if !paused && let Some(held) = frozen {
             (frozen, start) = (None, now - held);
         }
-        Playing { id: self.next_id, node, animation, start, frozen, phase: prev.phase, iteration: prev.iteration, dirty: true }
+        Playing {
+            id: self.next_id,
+            node,
+            animation,
+            start,
+            frozen,
+            phase: prev.phase,
+            iteration: prev.iteration,
+            dirty: true,
+            uid: prev.uid,
+            rate: prev.rate,
+            scripted: prev.scripted,
+            cancelled: prev.cancelled,
+        }
     }
 
     // Where an animation goes: running (or paused) until its end has been reported, then its end kept or done.
     fn place(&mut self, mut p: Playing, now: f64) {
-        if p.phase < 2 || p.frozen.is_some() || !ended(&p.animation, p.time(now)) {
+        if p.cancelled {
+            p.dirty = false;
+            self.done.push(p);
+        } else if p.phase < 2 || p.frozen.is_some() || p.rate <= 0.0 || !ended(&p.animation, p.time(now)) {
             self.playing.push(p);
         } else if matches!(p.animation.fill, Fill::Forwards | Fill::Both) {
             self.filled.push(p);
@@ -1640,6 +1829,7 @@ impl Animations {
             was.entry(p.node).or_default().push(p.clone());
         }
         self.next_id = self.next_id.max(previous.next_id);
+        self.next_uid = self.next_uid.max(previous.next_uid);
         let mut kept = HashSet::new();
         for (n, node) in page.nodes.iter().enumerate() {
             let Some(animations) = node.motion.as_ref().and_then(|m| m.animations.as_ref()) else { continue };
@@ -1657,6 +1847,87 @@ impl Animations {
                 Self::cancelled(&mut self.events, p, target, now);
             }
         }
+    }
+
+    /// A CSS animation's time as a script set it (Web Animations 1 §4.4, a `CSSAnimation` played, paused, sought, its
+    /// rate changed): its time 0 on the motion clock while it plays, its time held, its rate; neither (idle) cancels it.
+    /// From then on its play-state no longer moves it. One a script cancelled plays again from its events' start; one
+    /// ended runs again. False: none.
+    pub fn control_css(&mut self, uid: u32, clock: ScriptClock, now: f64) -> bool {
+        if clock.start.is_none() && clock.hold.is_none() {
+            return self.cancel_css(uid, now);
+        }
+        if let Some(p) = self.playing.iter_mut().find(|p| p.uid == uid) {
+            Self::set_time(p, clock);
+            return true;
+        }
+        for i in [1, 2] {
+            let list = if i == 1 { &mut self.filled } else { &mut self.done };
+            let Some(at) = list.iter().position(|p| p.uid == uid) else { continue };
+            let mut p = list.remove(at);
+            if p.cancelled {
+                (p.cancelled, p.phase, p.iteration) = (false, 0, 0.0);
+            }
+            Self::set_time(&mut p, clock);
+            self.playing.push(p);
+            return true;
+        }
+        false
+    }
+
+    fn set_time(p: &mut Playing, clock: ScriptClock) {
+        if let Some(start) = clock.start {
+            p.start = start;
+        }
+        (p.frozen, p.rate, p.scripted, p.dirty) = (clock.hold, clock.rate, true, true);
+    }
+
+    /// A CSS animation cancelled by a script (`CSSAnimation.cancel()`): animationcancel (when it had not ended), its
+    /// values taken away; it stays cancelled while its element lists its name. False: none.
+    pub fn cancel_css(&mut self, uid: u32, now: f64) -> bool {
+        for i in [0, 1] {
+            let list = if i == 0 { &mut self.playing } else { &mut self.filled };
+            let Some(at) = list.iter().position(|p| p.uid == uid) else { continue };
+            let mut p = list.remove(at);
+            Self::cancelled(&mut self.events, &p, p.node, now);
+            self.removed.push(p.clone());
+            (p.cancelled, p.dirty) = (true, false);
+            self.done.push(p);
+            return true;
+        }
+        false
+    }
+
+    /// The CSS animations as the scripts are told of them (`CssListed`): those running, paused or keeping their end, not
+    /// those ended without a fill nor those a script cancelled; `page` gives each its place in its element's
+    /// `animation-name`.
+    pub fn list(&self, page: &Page) -> Vec<CssListed> {
+        self.playing
+            .iter()
+            .chain(self.filled.iter())
+            .filter(|p| !p.cancelled && p.uid != 0)
+            .map(|p| {
+                let a = &p.animation;
+                let names = page.nodes.get(p.node).and_then(|n| n.motion.as_ref()).and_then(|m| m.animations.as_deref()).unwrap_or(&[]);
+                CssListed {
+                    uid: format!("a{}", p.uid),
+                    animation: true,
+                    node: p.node,
+                    name: a.name.clone(),
+                    index: names.iter().position(|n| n.name == a.name).unwrap_or(names.len()),
+                    generation: 0.0,
+                    duration: a.duration,
+                    delay: a.delay,
+                    iterations: a.iterations,
+                    direction: direction_name(a.direction),
+                    fill: fill_name(a.fill),
+                    start: p.frozen.is_none().then_some(p.start),
+                    hold: p.frozen,
+                    rate: p.rate,
+                    scripted: p.scripted,
+                }
+            })
+            .collect()
     }
 
     // Its events at this time (§4.2): animationstart out of its delay, animationiteration at each new iteration (one a
@@ -1709,13 +1980,14 @@ impl Animations {
         let mut finished: Vec<u64> = Vec::new();
         for p in self.playing.iter_mut() {
             let time = p.time(now);
-            if p.frozen.is_none() {
+            // (Its events as its time goes forwards; one a script holds tells where it was put, as Blink's phases do.)
+            if p.rate > 0.0 && (p.frozen.is_none() || p.scripted) {
                 Self::report(&mut self.events, p, time);
             }
-            let at = p.animation.progress(time).map(|d| p.animation.at(d));
+            let at = p.animation.sample(time, p.rate >= 0.0).progress.map(|d| p.animation.at(d));
             write_at(&mut self.held, &mut frame, page, p, at.as_ref());
             p.dirty = false;
-            if p.frozen.is_none() && ended(&p.animation, time) {
+            if p.frozen.is_none() && p.rate > 0.0 && ended(&p.animation, time) {
                 finished.push(p.id);
             }
         }
@@ -2232,6 +2504,70 @@ mod tests {
         a.restyle(5000.0, 0, Some(&[Animation { paused: false, ..paused }]));
         a.advance(5250.0, &mut page);
         assert_eq!(width(&page), UiLength::Points(250.0));
+    }
+
+    #[test]
+    fn a_css_animation_and_a_transition_paused_and_seeked_by_script() {
+        let clock = |start: Option<f64>, hold: Option<f64>, rate: f64| ScriptClock { start, hold, rate };
+        // A CSS animation, as `document.getAnimations()` gives it: paused by a script (its play-state no longer moves
+        // it), sought and played at another rate, cancelled (its own width back, not started again while listed).
+        let mut page = page(Some(NodeMotion { transitions: None, animations: Some(vec![widening()]), animated_opacity: None }));
+        let mut a = Animations::default();
+        a.start(0.0, &page);
+        a.advance(0.0, &mut page);
+        let listed = a.list(&page);
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].uid.as_str(), listed[0].name.as_str(), listed[0].index), ("a1", "w", 0));
+        assert_eq!((listed[0].start, listed[0].hold, listed[0].scripted), (Some(0.0), None, false));
+        assert!(a.control_css(1, clock(None, Some(250.0), 1.0), 300.0));
+        a.advance(800.0, &mut page);
+        assert_eq!(px(&page), 150.0, "held at 250 ms");
+        assert!(!a.active());
+        a.restyle(900.0, 0, Some(&[widening()]));
+        a.advance(1000.0, &mut page);
+        assert_eq!(px(&page), 150.0, "its play-state (running) does not move it once a script holds it");
+        assert_eq!((a.list(&page)[0].start, a.list(&page)[0].hold, a.list(&page)[0].scripted), (None, Some(250.0), true));
+        // At 750 ms on the clock's 1000, twice its rate.
+        assert!(a.control_css(1, clock(Some(625.0), None, 2.0), 1000.0));
+        a.advance(1050.0, &mut page);
+        assert_eq!(px(&page), 270.0);
+        assert!(a.cancel_css(1, 1050.0));
+        a.advance(1100.0, &mut page);
+        assert_eq!(px(&page), 100.0, "cancelled: the box's own width");
+        assert!(a.list(&page).is_empty());
+        a.restyle(1200.0, 0, Some(&[widening()]));
+        a.advance(1300.0, &mut page);
+        assert_eq!(px(&page), 100.0, "cancelled while its element lists it: not started again");
+        assert_eq!(kinds(a.events.take()), vec![("animationstart", "w".into(), 0.0), ("animationcancel", "w".into(), 0.85)]);
+
+        // A transition, as a `CSSTransition`: paused, sought, cancelled (its end value, what the box computes; no
+        // transitionend).
+        let spec = TransitionSpec { property: "width".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() };
+        let mut page = super::tests::page(None);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[0] = UiLength::Points(300.0);
+        let mut t = Transitions::default();
+        let shown = t.intercept(0.0, 0, Some(std::slice::from_ref(&spec)), &current, &target, (None, None));
+        write(&mut page.nodes[0].style, &shown);
+        let listed = t.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].uid.as_str(), listed[0].name.as_str(), listed[0].fill, listed[0].start), ("t1", "width", "backwards", Some(0.0)));
+        assert!(t.control(1, clock(None, Some(100.0), 1.0), 50.0));
+        t.advance(300.0, &mut page);
+        assert_eq!(px(&page), 150.0, "held at 100 ms");
+        assert!(!t.active());
+        assert!(t.control(1, clock(Some(700.0), None, 1.0), 1000.0));
+        t.advance(1000.0, &mut page);
+        assert_eq!(px(&page), 250.0, "at 300 ms");
+        assert!(t.cancel(1, 1000.0));
+        t.advance(1016.0, &mut page);
+        assert_eq!(px(&page), 300.0);
+        assert!(t.list().is_empty() && !t.active());
+        assert_eq!(
+            kinds(t.events.take()),
+            vec![("transitionrun", "width".into(), 0.0), ("transitionstart", "width".into(), 0.0), ("transitioncancel", "width".into(), 0.3)]
+        );
     }
 
     /// A frame as the view runs it: the animations, then the transitions (what the animations drive masked), and the

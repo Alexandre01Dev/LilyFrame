@@ -996,6 +996,35 @@ impl View {
         self.animations.cancel_script(uid);
     }
 
+    /// The page's CSS transitions and animations as its scripts are told of them (the bridge's `anim.list`, their
+    /// `CSSTransition`s and `CSSAnimation`s), their times on the motion clock.
+    pub fn css_animation_list(&self) -> Vec<crate::motion::CssListed> {
+        let mut list = self.transitions.list();
+        list.extend(self.animations.list(&self.page));
+        list
+    }
+
+    /// A CSS animation's (`a<uid>`) or transition's (`t<uid>`, `t<uid>.<i>`) time as a script set it (neither a start
+    /// nor a time held: cancelled). False: no such one.
+    pub fn control_css_animation(&mut self, uid: &str, clock: crate::motion::ScriptClock) -> bool {
+        let now = self.motion_now();
+        match css_uid(uid) {
+            Some(('a', n)) => self.animations.control_css(n, clock, now),
+            Some(('t', n)) => self.transitions.control(n, clock, now),
+            _ => false,
+        }
+    }
+
+    /// A CSS animation or transition cancelled by a script (`cancel()`). False: no such one.
+    pub fn cancel_css_animation(&mut self, uid: &str) -> bool {
+        let now = self.motion_now();
+        match css_uid(uid) {
+            Some(('a', n)) => self.animations.cancel_css(n, now),
+            Some(('t', n)) => self.transitions.cancel(n, now),
+            _ => false,
+        }
+    }
+
     /// The scripts' animations' elements found again by the scripts (their page's tree changed, or it was compiled again).
     pub fn rebind_script_animations(&mut self, node_of: &dyn Fn(i32) -> Option<usize>) {
         self.animations.rebind_scripts(node_of);
@@ -5266,3 +5295,11 @@ mod border_shape_tests {
 #[cfg(test)]
 #[path = "hit_stacking_tests.rs"]
 mod hit_stacking_tests;
+
+/// A CSS animation's or transition's uid as the scripts have it (`a<n>`, `t<n>`, `t<n>.<property index>`): its kind and
+/// its runner's number.
+pub(crate) fn css_uid(uid: &str) -> Option<(char, u32)> {
+    let kind = uid.chars().next().filter(|c| matches!(c, 'a' | 't'))?;
+    let number = uid[1..].split('.').next()?;
+    Some((kind, number.parse().ok()?))
+}

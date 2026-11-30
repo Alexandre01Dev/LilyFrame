@@ -314,6 +314,9 @@ pub fn css_supports(arg: &str) -> Option<bool> {
     }
 }
 
+/// The page's timeline's time at the scripts' clock's 0 (Web Animations' times are the scripts' clock plus this).
+const PAGE_TIME_OFFSET: f64 = 1.0;
+
 /// A host operation the DOM asked for (`__lily_host(op, arg)`), answered from the view being run; `None`: no answer.
 /// A host's `lfjs_host` callback calls this.
 pub fn host_op(op: &str, arg: &str) -> Option<String> {
@@ -332,6 +335,41 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         let values = view.script_animation_values(asked.get("u")?.str()?, asked.get("t")?.num()?)?;
         let fields: Vec<String> = values.iter().map(|(p, v)| format!("{}:{}", json::quote(p), json::quote(v))).collect();
         return Some(format!("{{{}}}", fields.join(",")));
+    }
+    if op == "anim.list" {
+        // `Document.getAnimations()`, `Element.getAnimations()`: the page's CSS transitions and animations (`{}`: all;
+        // `{"u": uid}`: that one), their times on the page's timeline.
+        let only = json::parse(arg).and_then(|a| a.get("u").and_then(Json::str).map(str::to_string));
+        let lead = view.motion_now() - unsafe { &*scripts }.clock(view);
+        let data = data.borrow();
+        let number = |v: f64| if v.is_finite() { format!("{v}") } else { "null".to_string() };
+        let time = |v: Option<f64>, page: bool| v.map_or("null".to_string(), |v| number(if page { v - lead + PAGE_TIME_OFFSET } else { v }));
+        let entries: Vec<String> = view
+            .css_animation_list()
+            .into_iter()
+            .filter(|l| only.as_ref().is_none_or(|u| *u == l.uid))
+            .filter_map(|l| {
+                let element = element_of(&view.page, &data.node_element, l.node)?;
+                Some(format!(
+                    r#"{{"u":{},"k":"{}","i":{element},"n":{},"x":{},"g":{},"t":{{"d":{},"de":{},"n":{},"di":"{}","fi":"{}"}},"s":{{"st":{},"h":{},"r":{}}},"c":{}}}"#,
+                    json::quote(&l.uid),
+                    if l.animation { 'a' } else { 't' },
+                    json::quote(&l.name),
+                    l.index,
+                    time(Some(l.generation), !l.animation),
+                    number(l.duration),
+                    number(l.delay),
+                    number(l.iterations),
+                    l.direction,
+                    l.fill,
+                    time(l.start, true),
+                    time(l.hold, false),
+                    number(l.rate),
+                    l.scripted as u8,
+                ))
+            })
+            .collect();
+        return Some(format!("[{}]", entries.join(",")));
     }
     if op == "reflow" {
         // A script asks where something is after changing the page (a forced reflow, as a browser does it): what it
@@ -1983,12 +2021,25 @@ impl Scripts {
     /// page's timeline's (the scripts' clock plus `PAGE_TIME_OFFSET`, 1 ms), moved to the motion clock by `lead`.
     fn animation_record(&mut self, view: &mut View, m: &Json, lead: f64) {
         use lilyframe_compiler::motion::{Direction, Easing, Fill, ScriptKeyframe, ScriptTiming};
-        const PAGE_TIME_OFFSET: f64 = 1.0;
         let Some(uid) = m.get("u").and_then(Json::str) else { return };
         let clock = |s: Option<&Json>| {
             let num = |k: &str| s.and_then(|s| s.get(k)).and_then(Json::num);
             crate::motion::ScriptClock { start: num("st").map(|st| st - PAGE_TIME_OFFSET + lead), hold: num("h"), rate: num("r").unwrap_or(1.0) }
         };
+        // A CSS animation's or transition's (`a…`, `t…`: a `CSSAnimation`, a `CSSTransition`): its time and its
+        // cancelling are the scripts', its effect is its style's.
+        if crate::view::css_uid(uid).is_some() {
+            match m.get("k").and_then(Json::str) {
+                Some("state") => {
+                    view.control_css_animation(uid, clock(m.get("s")));
+                }
+                Some("cancel") => {
+                    view.cancel_css_animation(uid);
+                }
+                _ => {}
+            }
+            return;
+        }
         match m.get("k").and_then(Json::str) {
             Some("set") => {
                 let element = m.get("i").and_then(Json::int).map(|v| v as i32).unwrap_or(-1);
