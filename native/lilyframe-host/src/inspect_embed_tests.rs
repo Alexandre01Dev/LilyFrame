@@ -267,3 +267,17 @@ fn nothing_is_written_when_told_so_and_bad_numbers_are_harmless() {
     e.frame(Some(doc.document()), input(), &mut NoGlyphs);
     assert!(e.overlay().items.iter().all(|i| i.texture != 7));
 }
+
+/// Regression: the host's own pick mode, before any request was made, read no tree, so the hover drew nothing.
+#[test]
+fn the_hosts_pick_mode_draws_the_hover_before_any_request() {
+    let doc = sample();
+    let (mut e, dir) = start("hover");
+    e.set_pick(true);
+    e.frame(Some(doc.document()), input(), &mut FakeHost);
+    assert!(e.pointer(doc.document(), 214.0, 108.0, false));
+    e.frame(Some(doc.document()), input(), &mut FakeHost);
+    assert!(e.overlay().items.iter().any(|i| i.rect == Rect::new(134.0, 84.0, 160.0, 48.0)), "{:?}", e.overlay().items);
+    drop(e);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -381,6 +381,11 @@ impl EmbeddedInspector {
         self.overlay.clear();
         self.overlay.pixel_scale = if input.scale.is_finite() && input.scale > 0.0 { input.scale } else { 1.0 };
         if let Some(document) = document {
+            // The tree as it is now when something is shown on it (read only when the document changed): the host's own
+            // pick mode may highlight before any request read it, and the document may have changed since.
+            if self.inspector.highlight.is_some() || self.inspector.pick {
+                self.page.refresh(document);
+            }
             let mut t = DocumentTarget { document, page: &mut self.page, bounds, zoom, info };
             self.inspector.draw_document_overlay(&mut t, host, &mut self.overlay);
         }
@@ -400,6 +405,7 @@ impl EmbeddedInspector {
         if !self.inspector.pick || !x.is_finite() || !y.is_finite() {
             return false;
         }
+        self.page.refresh(document);
         let info =
             HostInfo { host: String::new(), title: String::new(), url: String::new(), frame_ms: 0.0, fps: 0.0, memory_mb: 0.0 };
         let t = DocumentTarget { document, page: &mut self.page, bounds, zoom, info };

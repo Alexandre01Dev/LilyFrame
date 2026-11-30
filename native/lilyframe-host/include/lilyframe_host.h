@@ -39,6 +39,8 @@
  *            2. An app's window (lfh_view_app, lfh_view_title_regions, lfh_view_set_window): the window controls
  *               overlay and title bar of an installed app (lily/window-controls), FrogLight's --app.
  *            3. Reserved: lfh_host.reserved (media: the video branch, then what comes next), NULL until an ABI names it.
+ *            4. The inspector of a lilyframe-ui document the host draws itself (lfh_inspect_*): its endpoint, its
+ *               agents, its overlay (docs/inspector.md, milestone 2).
  */
 #ifndef LILYFRAME_HOST_H
 #define LILYFRAME_HOST_H
@@ -428,6 +430,116 @@ uint32_t lfh_view_app(const lfh_view *view, lfh_app_info *out);
 uint32_t lfh_view_title_regions(const lfh_view *view, lfh_title_region *regions, uint32_t capacity, uint32_t *count);
 /* The buttons' states, maximised, focused, the screen: drawn so at the next frame, the page's scripts told of the screen. */
 uint32_t lfh_view_set_window(lfh_view *view, const lfh_host *host, const lfh_window_state *state);
+
+/* ---- Part 4: the inspector of a document the host draws itself (docs/inspector.md, milestone 2) ----
+ *
+ * A host that builds a lilyframe-ui retained document (lf_ui_document) and draws its paint list itself gets the
+ * inspector FrogLight's pages get: the same endpoint (tree, describe, paint, pick, the MCP bridge), the same UI in a
+ * window of its own (another FrogLight, `froglight --inspector-window`, connected back to the endpoint), and an overlay
+ * the host draws over the document (the highlighted node's boxes, pick mode's hover).
+ *
+ *   lfh_inspect_start     once: binds 127.0.0.1:<port> (0 for any) and writes agent.json where the MCP bridge looks.
+ *   lfh_inspect_frame     once a frame, after the host drew the document: answers what came over the endpoint
+ *                         against the document as drawn (x, y, zoom), sends the events, and hands back the overlay's
+ *                         draw items (as a view's: lfh_draw_item, lfh_rect clips, lfh_matrix matrices) to draw on top.
+ *   lfh_inspect_pointer   while LFH_INSPECT_PICKING: the pointer goes here first; *taken 1, the host ignores it.
+ *   lfh_inspect_stop      the endpoint closed, the window let go.
+ *
+ * Agents are answered from lfh_inspect_frame whether the window is open or not, so a host that never opens it is
+ * still inspected by agents; their highlights show in the overlay. Nothing is drawn but the overlay: the host draws
+ * its document from its own paint list as before. The document is read, never changed, and only during the call it
+ * is passed to (from the thread that started the inspector, as every call on it: LFH_WRONG_THREAD, LFH_BUSY and
+ * LFH_POISONED as for a view, lfh_inspect_stop taken after a panic).
+ *
+ * Which core reads the document. The documents must be read by the copy of the core that made them. This library
+ * carries the core's lf_ui_* exports: a host that makes its documents with them passes reader NULL. A host that loaded
+ * a lilyframe_ui library of its own (the C# host's liblilyframe_ui) passes that library's exports of the names below in
+ * an lfh_document_reader; its document ABI must be this library's (LFH_ABI_MISMATCH otherwise).
+ */
+typedef struct lfh_inspector lfh_inspector;
+struct lf_ui_document;
+
+/* A function of the core's, cast: (lfh_core_function)lf_ui_document_read_tree. */
+typedef void (*lfh_core_function)(void);
+
+typedef struct lfh_document_reader {
+    uint32_t size;                /* offset 0: sizeof(lfh_document_reader) */
+    uint32_t reserved0;
+    lfh_core_function abi_version; /* offset 8: lf_ui_document_abi_version */
+    lfh_core_function read_tree;  /* offset 16: lf_ui_document_read_tree */
+    lfh_core_function read_boxes; /* offset 24: lf_ui_document_read_boxes */
+    lfh_core_function read_styles; /* offset 32: lf_ui_document_read_styles */
+    lfh_core_function hit_test;   /* offset 40: lf_ui_document_hit_test */
+    lfh_core_function read_paint; /* offset 48: lf_ui_document_read_paint */
+} lfh_document_reader;            /* size 56 */
+
+#define LFH_INSPECT_STILL 1u           /* the overlay neither glides nor fades (less motion) */
+#define LFH_INSPECT_NO_INFO 2u         /* no agent.json: agents get the address otherwise (inspector-mcp.py --url) */
+#define LFH_INSPECT_OPEN_WINDOW 4u     /* the inspector's window opens at start */
+
+/* Strings NUL-terminated UTF-8, NULL for the default. */
+typedef struct lfh_inspect_options {
+    uint32_t size;                /* offset 0: sizeof(lfh_inspect_options) */
+    uint32_t flags;               /* offset 4: LFH_INSPECT_STILL, _NO_INFO, _OPEN_WINDOW */
+    uint32_t port;                /* offset 8: on 127.0.0.1, 0 for any free one */
+    uint32_t reserved0;
+    const char *host;             /* offset 16: the UI's header: the application ("Embedded document") */
+    const char *title;            /* offset 24: its window's title */
+    const char *url;              /* offset 32: the document's address, if it has one */
+    const char *info_folder;      /* offset 40: agent.json and the UI's settings; NULL: the user's cache, where
+                                     FrogLight keeps its own and the bridge looks first (the last started wins) */
+    const char *froglight;        /* offset 48: shows the window; NULL: $LILY_FROGLIGHT, else froglight on the PATH */
+    uint32_t window_width;        /* offset 56: logical pixels; 0: 460 */
+    uint32_t window_height;       /* offset 60: 0: 720 */
+    const lfh_document_reader *reader; /* offset 64: NULL: this library's core */
+    void *reserved[4];            /* offset 72: NULL */
+} lfh_inspect_options;            /* size 104 */
+
+/* lfh_inspect_overlay.flags, written. */
+#define LFH_INSPECT_WINDOW 1u          /* the inspector's window is connected */
+#define LFH_INSPECT_WINDOW_STARTING 2u /* its process started and has not connected yet */
+#define LFH_INSPECT_OPEN_FAILED 4u     /* the window was asked for (the UI, an agent) and could not be started */
+#define LFH_INSPECT_PICKING 8u         /* pick mode: the pointer goes to lfh_inspect_pointer first */
+#define LFH_INSPECT_MOVING 16u         /* the overlay is still moving: draw another frame soon */
+
+/* The host sets size and where it drew the document (its coordinates, origin top left); the frame writes the rest.
+ * The tables are valid until the next lfh_inspect_frame or lfh_inspect_stop. */
+typedef struct lfh_inspect_overlay {
+    uint32_t size;                /* offset 0: sizeof(lfh_inspect_overlay), set by the host */
+    uint32_t flags;               /* offset 4: LFH_INSPECT_*, written */
+    float x, y, width, height;    /* offset 8: the document's place: the overlay is clipped to it */
+    float zoom;                   /* offset 24: host units per document unit (not > 0: 1) */
+    float scale;                  /* offset 28: device pixels per host unit (hairlines snapped to them) */
+    double frame_ms;              /* offset 32: the host's last frame time, for the UI's performance pane (0: unknown) */
+    const lfh_draw_item *items;   /* offset 40: the overlay, written */
+    const lfh_rect *clips;        /* offset 48 */
+    const lfh_matrix *matrices;   /* offset 56 */
+    uint32_t item_count;          /* offset 64 */
+    uint32_t clip_count;
+    uint32_t matrix_count;
+    uint32_t answered;            /* offset 76: requests (or batches) answered by this frame */
+    uint32_t agents;              /* offset 80: agents connected, the window not counted */
+    uint32_t reserved0;
+} lfh_inspect_overlay;              /* size 88 */
+
+/* LFH_OPEN_FAILED: the port is taken, or the window asked for could not be started (nothing started). */
+uint32_t lfh_inspect_start(uint32_t abi, const lfh_inspect_options *options, lfh_inspector **out);
+/* ws://127.0.0.1:<port>/inspector?token=...: what an agent connects to (inspector-mcp.py --url). */
+uint32_t lfh_inspect_url(lfh_inspector *inspector, char *buffer, uint32_t capacity, uint32_t *length);
+/* The same with &name=window: LILY_INSPECTOR_REMOTE of a froglight --inspector-window started by hand. */
+uint32_t lfh_inspect_window_url(lfh_inspector *inspector, char *buffer, uint32_t capacity, uint32_t *length);
+/* The agent.json written, empty when none was. */
+uint32_t lfh_inspect_info_file(lfh_inspector *inspector, char *buffer, uint32_t capacity, uint32_t *length);
+/* host NULL: the overlay's tag is left out (no glyphs); document NULL: none shown, every request refused. */
+uint32_t lfh_inspect_frame(lfh_inspector *inspector, const lfh_host *host, struct lf_ui_document *document,
+                           lfh_inspect_overlay *overlay);
+uint32_t lfh_inspect_pointer(lfh_inspector *inspector, struct lf_ui_document *document, float x, float y,
+                             uint32_t press, uint32_t *taken);
+uint32_t lfh_inspect_set_pick(lfh_inspector *inspector, uint32_t on);
+uint32_t lfh_inspect_open_window(lfh_inspector *inspector);
+/* The window and what it showed over the document closed; agents stay connected and answered. */
+uint32_t lfh_inspect_close_window(lfh_inspector *inspector);
+uint32_t lfh_inspect_stop(lfh_inspector *inspector);
 
 #ifdef __cplusplus
 }

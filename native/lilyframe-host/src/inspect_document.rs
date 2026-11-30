@@ -41,16 +41,74 @@ pub fn key_of(node: NodeId) -> usize {
     ((u64::from(node.generation) << 32) | u64::from(node.slot)) as usize
 }
 
-/// A pointer to a document of the core linked into this library, which the application owns.
+/// The core's functions the inspector reads a document with: those of the core linked into this library
+/// ([`CoreReader::LINKED`]), or those of another copy of the core the application loaded on its own (a
+/// `liblilyframe_ui` beside this library), which must then be the ones its documents were made by. Each function reads
+/// a document through the copy that made it, so a document is never read with another copy's idea of its layout.
 #[derive(Clone, Copy, Debug)]
-pub struct DocumentRef(*mut core::Document);
+pub struct CoreReader {
+    /// `lf_ui_document_abi_version`: the reader is taken only at this crate's [`core::DOCUMENT_ABI`].
+    pub abi_version: unsafe extern "C" fn() -> u32,
+    pub read_tree: unsafe extern "C" fn(*mut core::Document, *mut TreeNode, u32, *mut u8, u32, *mut TreeInfo) -> u32,
+    pub read_boxes:
+        unsafe extern "C" fn(*mut core::Document, *const NodeId, u32, *mut LayoutBox, u32, *mut PointerResult) -> u32,
+    pub read_styles:
+        unsafe extern "C" fn(*mut core::Document, *const NodeId, u32, *mut Style, u32, *mut PointerResult) -> u32,
+    pub hit_test:
+        unsafe extern "C" fn(*mut core::Document, *const core::Point, u32, *mut NodeId, u32, *mut PointerResult) -> u32,
+    pub read_paint:
+        unsafe extern "C" fn(*mut core::Document, *mut PaintCommand, u32, *mut PaintGlyph, u32, *mut PaintInfo) -> u32,
+}
+
+unsafe extern "C" fn linked_abi_version() -> u32 {
+    // SAFETY: takes nothing, cannot fail.
+    unsafe { core::lf_ui_document_abi_version() }
+}
+
+impl CoreReader {
+    /// The core linked into this library.
+    pub const LINKED: CoreReader = CoreReader {
+        abi_version: linked_abi_version,
+        read_tree: core::lf_ui_document_read_tree,
+        read_boxes: core::lf_ui_document_read_boxes,
+        read_styles: core::lf_ui_document_read_styles,
+        hit_test: core::lf_ui_document_hit_test,
+        read_paint: core::lf_ui_document_read_paint,
+    };
+
+    /// Whether the core behind these functions lays its structures out as this crate reads them.
+    pub fn compatible(&self) -> bool {
+        // SAFETY: the reader's maker promised the core's functions (`DocumentRef::with_reader`); this one takes nothing.
+        unsafe { (self.abi_version)() == core::DOCUMENT_ABI }
+    }
+}
+
+impl Default for CoreReader {
+    fn default() -> Self {
+        CoreReader::LINKED
+    }
+}
+
+/// A pointer to a document of the core, which the application owns, and the core's functions it is read with.
+#[derive(Clone, Copy, Debug)]
+pub struct DocumentRef(*mut core::Document, CoreReader);
 
 impl DocumentRef {
     /// # Safety
     /// `document` is null or a live `lf_ui_document` made by the core this library links (its `lf_ui_document_create`),
     /// used by no other call while this value is, and alive for as long as it is used.
     pub unsafe fn new(document: *mut core::Document) -> Option<DocumentRef> {
-        (!document.is_null()).then_some(DocumentRef(document))
+        (!document.is_null()).then_some(DocumentRef(document, CoreReader::LINKED))
+    }
+
+    /// A document of the core whose functions `reader` holds (another copy than this library's, loaded by the
+    /// application), refused when that core's document ABI is not this crate's.
+    ///
+    /// # Safety
+    /// As for [`DocumentRef::new`], with the core whose functions `reader` holds in place of the linked one: the document
+    /// was made by that core's `lf_ui_document_create`, and the functions are that core's exports of their names.
+    pub unsafe fn with_reader(document: *mut core::Document, reader: CoreReader) -> Option<DocumentRef> {
+        (!document.is_null() && reader.compatible()).then_some(DocumentRef(document, reader))
     }
 
     /// The document's address: the tree kept is read again for another document.
@@ -63,7 +121,7 @@ impl DocumentRef {
         let mut info = TreeInfo::default();
         // SAFETY: a live document (`new`); no buffer, a writable info.
         let status =
-            unsafe { core::lf_ui_document_read_tree(self.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, &mut info) };
+            unsafe { (self.1.read_tree)(self.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, &mut info) };
         matches!(status, OK | BUFFER_TOO_SMALL).then_some(info)
     }
 
@@ -78,7 +136,7 @@ impl DocumentRef {
             );
             // SAFETY: a live document; the buffers live, distinct and as long as passed.
             let status = unsafe {
-                core::lf_ui_document_read_tree(self.0, node_ptr, nodes.len() as u32, text_ptr, text.len() as u32, &mut info)
+                (self.1.read_tree)(self.0, node_ptr, nodes.len() as u32, text_ptr, text.len() as u32, &mut info)
             };
             if status == OK {
                 nodes.truncate(info.node_count as usize);
@@ -99,7 +157,7 @@ impl DocumentRef {
         let mut boxes = [LayoutBox::default()];
         let mut result = PointerResult::default();
         // SAFETY: a live document; one identifier, room for one box.
-        let status = unsafe { core::lf_ui_document_read_boxes(self.0, &node, 1, boxes.as_mut_ptr(), 1, &mut result) };
+        let status = unsafe { (self.1.read_boxes)(self.0, &node, 1, boxes.as_mut_ptr(), 1, &mut result) };
         (status == OK && boxes[0].flags & core::BOX_LAID_OUT != 0).then_some(boxes[0])
     }
 
@@ -112,7 +170,7 @@ impl DocumentRef {
         let mut result = PointerResult::default();
         // SAFETY: a live document; as many styles as identifiers.
         let status = unsafe {
-            core::lf_ui_document_read_styles(
+            (self.1.read_styles)(
                 self.0,
                 nodes.as_ptr(),
                 nodes.len() as u32,
@@ -133,7 +191,7 @@ impl DocumentRef {
         let mut hit = NodeId::default();
         let mut result = PointerResult::default();
         // SAFETY: a live document; one point, room for one hit.
-        let status = unsafe { core::lf_ui_document_hit_test(self.0, &point, 1, &mut hit, 1, &mut result) };
+        let status = unsafe { (self.1.hit_test)(self.0, &point, 1, &mut hit, 1, &mut result) };
         (status == OK && !hit.is_none()).then_some(hit)
     }
 
@@ -147,7 +205,7 @@ impl DocumentRef {
             );
             // SAFETY: a live document; the buffers live, distinct and as long as passed.
             let status = unsafe {
-                core::lf_ui_document_read_paint(
+                (self.1.read_paint)(
                     self.0,
                     command_ptr,
                     commands.len() as u32,

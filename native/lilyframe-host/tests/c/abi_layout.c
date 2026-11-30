@@ -37,4 +37,16 @@ _Static_assert(offsetof(lfh_frame, items) == 16, "frame.items");
 _Static_assert(offsetof(lfh_frame, wake) == 80, "frame.wake");
 _Static_assert(offsetof(lfh_frame, picture) == 96, "frame.picture");
 _Static_assert(sizeof(lfh_event) == 32, "event");
+/* Part 4: the inspector of a document the host draws */
+_Static_assert(sizeof(lfh_document_reader) == 8 + 6 * sizeof(void *), "document_reader");
+_Static_assert(offsetof(lfh_document_reader, read_paint) == 8 + 5 * sizeof(void *), "document_reader.read_paint");
+_Static_assert(sizeof(lfh_inspect_options) == 24 + 10 * sizeof(void *), "inspect_options");
+_Static_assert(offsetof(lfh_inspect_options, host) == 16, "inspect_options.host");
+_Static_assert(offsetof(lfh_inspect_options, window_width) == 16 + 5 * sizeof(void *), "inspect_options.window_width");
+_Static_assert(offsetof(lfh_inspect_options, reader) == 24 + 5 * sizeof(void *), "inspect_options.reader");
+_Static_assert(offsetof(lfh_inspect_overlay, frame_ms) == 32, "inspect_overlay.frame_ms");
+_Static_assert(offsetof(lfh_inspect_overlay, items) == 40, "inspect_overlay.items");
+_Static_assert(offsetof(lfh_inspect_overlay, item_count) == 40 + 3 * sizeof(void *), "inspect_overlay.item_count");
+_Static_assert(offsetof(lfh_inspect_overlay, agents) == 56 + 3 * sizeof(void *), "inspect_overlay.agents");
+_Static_assert(sizeof(void *) != 8 || sizeof(lfh_inspect_overlay) == 88, "inspect_overlay");
 int main(void) { return LFH_ABI_VERSION == 3 ? 0 : 1; }
