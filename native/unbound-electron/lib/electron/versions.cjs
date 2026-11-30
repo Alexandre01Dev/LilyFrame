@@ -46,11 +46,19 @@ function userAgentOverride() {
   return (lilyframeOwn && lilyframeOwn.trim()) || null;
 }
 
-/** The default user agent (app.userAgentFallback's until an app sets one; a session's and a page's until they do). */
-function userAgent() {
+/**
+ * The default user agent (app.userAgentFallback's until an app sets one; a session's and a page's until they do), built
+ * as Electron's BuildApplicationUserAgent (shell/common/application_info.cc): the app's name, its spaces removed, and its
+ * version come first (`Claude/1.2.3`), unless the name is Electron's own; then the engine's product and Electron's.
+ * LilyFrame stands where Electron has `Chrome/<version>`: the engine is LilyFrame, not Chromium. `app` is the app object
+ * (getName, getVersion), read on each call as Electron rebuilds its string when the name or version changes.
+ */
+function userAgent(app) {
   const own = userAgentOverride();
   if (own) return own;
-  return `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/${lilyframe} Electron/${electron} Safari/537.36`;
+  const name = app ? String(app.getName() || '').replace(/ /g, '') : '';
+  const product = name && name !== 'Electron' ? `${name}/${app.getVersion()} ` : '';
+  return `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform}) AppleWebKit/537.36 (KHTML, like Gecko) ${product}LilyFrame/${lilyframe} Electron/${electron} Safari/537.36`;
 }
 
 /** A renderer's `process.versions`. */

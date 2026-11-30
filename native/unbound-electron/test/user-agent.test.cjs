@@ -44,3 +44,30 @@ test('webContents.userAgent, the session’s, app.userAgentFallback: one default
   assert.deepEqual(out.afterPage, ['Page/3', 'Page/3', 'Session/2'], 'a page’s own');
   assert.equal(out.fallbackCleared, true, 'an empty fallback is the default again');
 });
+
+// Electron puts the app's name and version first in its default user agent (BuildApplicationUserAgent,
+// shell/common/application_info.cc): `Claude/1.2.3 Chrome/… Electron/…`. claude.ai reads that token
+// (/claude(nest|gov)?\/([^ ]+)/i) to know it runs in the desktop app, and without it signs in with Google as a web page
+// would, which never reaches the app.
+test('the default user agent starts with the app’s name and version, as Electron’s', () => {
+  const out = probe(`
+    const { app, BrowserWindow, session } = require('electron');
+    const wc = new BrowserWindow({ show: false }).webContents;
+    const seen = {};
+    seen.unnamed = app.userAgentFallback;
+    app.setName('Claude');
+    app.setVersion('1.2.3');
+    seen.named = [app.userAgentFallback, session.defaultSession.getUserAgent(), wc.userAgent];
+    app.setName('Some App');
+    seen.spaced = app.userAgentFallback;
+    app.setName('Electron');
+    seen.electron = app.userAgentFallback;
+    return seen;`);
+  assert.equal(out.error, undefined, out.error);
+  assert.match(out.unnamed, /\(KHTML, like Gecko\) LilyFrame\/\S+ Electron\/\S+ Safari\/537\.36$/, 'no app name: no app token');
+  for (const ua of out.named) {
+    assert.match(ua, /\(KHTML, like Gecko\) Claude\/1\.2\.3 LilyFrame\/\S+ Electron\/\S+ Safari\/537\.36$/);
+  }
+  assert.match(out.spaced, /\) SomeApp\/1\.2\.3 LilyFrame\//, 'the name’s spaces removed, as base::RemoveChars');
+  assert.match(out.electron, /\(KHTML, like Gecko\) LilyFrame\//, 'an app named Electron gets no token of its own');
+});
