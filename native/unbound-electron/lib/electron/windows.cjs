@@ -267,7 +267,14 @@ class WebContents extends EventEmitter {
     return this._win.isFocused();
   }
   focus() {
-    this._win.focus();
+    // (A view's page that runs in a page host of its own: the window its view is in gives that page the keys. The page
+    // host's own window is never shown: focusing it would do nothing.)
+    const win = this._win;
+    if (win._pageHost && win._remote && win._hostWindow && !win._hostWindow._destroyed) {
+      win._hostWindow._command({ op: 'viewFocus', id: win.id });
+      return;
+    }
+    win.focus();
   }
   canGoBack() {
     return false;
@@ -659,6 +666,9 @@ class BrowserWindow extends EventEmitter {
     this._remoteShown = null;
     this._viewOut = null;
     this._noRemote = false;
+    // (A page host whose FrogLight could not draw for a window, or that a window could not reach: its page drawn by its
+    // view's window from then on.)
+    this._noRemoteHost = false;
     this._layoutDue = false;
     this._contentView = null;
     this.webContents = new WebContents(this, prefs);
@@ -812,7 +822,7 @@ class BrowserWindow extends EventEmitter {
     // in no window runs in a FrogLight window of its own, never shown, until its view is put in one.
     const into = this._pageHost && !this._destroyed ? viewWindow(this.webContents._view) : null;
     // (A page host of its own for the page, its frames shown by the window: unless that window cannot show them.)
-    const remote = this._pageHost && remoteViews() && !(into && into._noRemote);
+    const remote = this._pageHost && remoteViews() && !this._noRemoteHost && !(into && into._noRemote);
     if (into && !remote) {
       into._hostView(this, resolved);
       return;
@@ -964,7 +974,7 @@ class BrowserWindow extends EventEmitter {
     if (this._destroyed) return;
     // A page host's page goes on where it runs, through the move: this window shows its frames, the one that showed
     // them lets go of them.
-    if (host._remote && !this._noRemote) {
+    if (host._remote && !this._noRemote && !host._noRemoteHost) {
       const before = host._hostWindow;
       if (before && before !== this) before._unhost(host);
       host._hostWindow = this;
@@ -1271,6 +1281,19 @@ class BrowserWindow extends EventEmitter {
         break;
       }
       case 'view-remote-failed': {
+        // (`window` false: this window shows page hosts' frames, but could not reach this one: its view's page alone is
+        // drawn in it, starting again there.)
+        if (msg.window === false) {
+          const host = [...this._hosted].find((h) => h.id === Number(msg.id));
+          if (!host || !host._remote || host._destroyed) break;
+          process.stderr.write(`unbound-electron: window ${this.id} cannot reach the page host of view ${host.id} (${msg.why}): its page is drawn in it\n`);
+          host._noRemoteHost = true;
+          host._respawning = true;
+          host._kill();
+          host._child = null;
+          this._hostView(host, host._site);
+          break;
+        }
         // This window's FrogLight cannot show a page host's frames (no layer to put them on): its views' pages are drawn
         // in it, starting again there (docs/electron-compat.md).
         if (!this._noRemote) process.stderr.write(`unbound-electron: window ${this.id} cannot show its views' page hosts (${msg.why}): their pages are drawn in it\n`);
@@ -1281,6 +1304,21 @@ class BrowserWindow extends EventEmitter {
           host._kill();
           host._child = null;
           this._hostView(host, host._site);
+        }
+        break;
+      }
+      case 'view-out-failed': {
+        // A page host's FrogLight cannot draw its page for a window (no OpenGL): its view's window draws it, starting
+        // again there, now or once the view is put in one; so does every window it is in after.
+        if (!this._pageHost || !this._remote || this._noRemoteHost) break;
+        process.stderr.write(`unbound-electron: the page host of view ${this.id} cannot draw its page for a window (${msg.why}): its window draws it\n`);
+        this._noRemoteHost = true;
+        const into = this._hostWindow;
+        if (into && !into._destroyed && this._site) {
+          this._respawning = true;
+          this._kill();
+          this._child = null;
+          into._hostView(this, this._site);
         }
         break;
       }

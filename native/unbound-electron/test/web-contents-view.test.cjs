@@ -426,6 +426,103 @@ test('a window that cannot show page hosts (view-remote-failed) draws its views�
   assert.ok(out.pids.every((p) => p === out.pids[2] && p > 0), `both pages run in the window’s FrogLight: ${out.pids}`);
 });
 
+// (Before, view-remote-failed always meant the whole window: a view whose page host alone could not be reached took the
+// window's other views' page hosts down with it.)
+test('a page host a window could not reach is drawn in it alone; the window’s other views keep their page hosts', { skip: remoteOnly }, async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const win = new BrowserWindow({ width: 600, height: 400, show: false });
+    const a = view('a');
+    win.contentView.addChildView(a);
+    a.setBounds({ x: 0, y: 0, width: 300, height: 400 });
+    await a.webContents.loadFile(path.join(dir, 'a.html'));
+    const ha = a.webContents._win.id;
+    await until((l) => l.kind === 'command' && l.cmd.op === 'viewPage' && l.cmd.id === ha, 'a drawn by the window');
+    const b = view('b');
+    win.contentView.addChildView(b);
+    b.setBounds({ x: 300, y: 0, width: 300, height: 400 });
+    await b.webContents.loadFile(path.join(dir, 'b.html'));
+    const hb = b.webContents._win.id;
+    await until((l) => l.kind === 'command' && l.cmd.op === 'viewRemote' && l.cmd.id === hb, 'b shown from its page host');
+    await settle();
+    const all = log();
+    return {
+      ha, hb,
+      aKilled: all.some((l) => l.kind === 'killed' && l.window === ha),
+      bKilled: all.some((l) => l.kind === 'killed' && l.window === hb),
+      bPage: all.some((l) => l.kind === 'command' && l.cmd.op === 'viewPage' && l.cmd.id === hb),
+      pids: [a.webContents.getProcessId(), b.webContents.getProcessId(), win.webContents.getProcessId()],
+    };`, { views: 'remote', env: { FAKE_FROGLIGHT_FIRST_REMOTE_UNREACHABLE: '1' } });
+  assert.equal(out.error, undefined, out.error);
+  assert.equal(out.aKilled, true, 'a’s page host ended, its page drawn by the window');
+  assert.equal(out.pids[0], out.pids[2]);
+  assert.equal(out.bKilled, false, 'b’s page host goes on');
+  assert.equal(out.bPage, false, 'b is not drawn by the window');
+  assert.notEqual(out.pids[1], out.pids[2], 'b’s page runs in its page host');
+});
+
+// (Before, a page host that could not draw for a window, no OpenGL, closed its socket and said nothing: its view stayed
+// empty.)
+test('a page host that cannot draw for a window (view-out-failed): its view’s page is drawn by the window, now and after', { skip: remoteOnly }, async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const win = new BrowserWindow({ width: 600, height: 400, show: false });
+    const a = view('a');
+    win.contentView.addChildView(a);
+    a.setBounds({ x: 0, y: 0, width: 300, height: 400 });
+    await a.webContents.loadFile(path.join(dir, 'a.html'));
+    const ha = a.webContents._win.id;
+    await until((l) => l.kind === 'command' && l.cmd.op === 'viewPage' && l.cmd.id === ha, 'a drawn by the window');
+    await until((l) => l.kind === 'killed' && l.window === ha, 'its page host ended');
+    // One loaded in no window: its page host goes on until the view is put in one, which then draws it.
+    const b = view('b');
+    await b.webContents.loadFile(path.join(dir, 'b.html'));
+    const hb = b.webContents._win.id;
+    await until((l) => l.kind === 'init' && l.page === hb, 'b loaded in its page host');
+    await settle();
+    win.contentView.addChildView(b);
+    b.setBounds({ x: 300, y: 0, width: 300, height: 400 });
+    await until((l) => l.kind === 'command' && l.cmd.op === 'viewPage' && l.cmd.id === hb, 'b drawn by the window');
+    // a navigates: drawn by the window again, no page host started for it.
+    await a.webContents.loadFile(path.join(dir, 'c.html'));
+    await settle();
+    const all = log();
+    return {
+      ha, hb,
+      aHosts: all.filter((l) => l.kind === 'spawn' && l.window === ha).length,
+      remoteTold: all.filter((l) => l.kind === 'command' && l.cmd.op === 'viewRemote' && (l.cmd.id === ha || l.cmd.id === hb)).length,
+      aPages: all.filter((l) => l.kind === 'command' && l.cmd.op === 'viewPage' && l.cmd.id === ha).map((l) => l.cmd.page),
+      pids: [a.webContents.getProcessId(), b.webContents.getProcessId(), win.webContents.getProcessId()],
+    };`, { views: 'remote', env: { FAKE_FROGLIGHT_VIEW_OUT_FAILS: '1' } });
+  assert.equal(out.error, undefined, out.error);
+  assert.equal(out.aHosts, 1, 'no page host started again for a');
+  assert.deepEqual(out.aPages, ['a.html', 'c.html']);
+  assert.ok(out.pids.every((p) => p === out.pids[2] && p > 0), `both pages run in the window’s FrogLight: ${out.pids}`);
+});
+
+// (Before, webContents.focus() focused the page host's own window, which is never shown: the keys stayed where they
+// were.)
+test('webContents.focus() of a view whose page runs in a page host: its window gives that page the keys (viewFocus)', { skip: remoteOnly }, async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const win = new BrowserWindow({ width: 600, height: 400, show: false });
+    const a = view('a');
+    win.contentView.addChildView(a);
+    a.setBounds({ x: 0, y: 0, width: 300, height: 400 });
+    await a.webContents.loadFile(path.join(dir, 'a.html'));
+    const ha = a.webContents._win.id;
+    await until((l) => l.kind === 'command' && l.window === win.id && l.cmd.op === 'viewRemote' && l.cmd.id === ha, 'shown');
+    a.webContents.focus();
+    await until((l) => l.kind === 'command' && l.window === win.id && l.cmd.op === 'viewFocus', 'its window told');
+    await settle();
+    const all = log();
+    return {
+      ha,
+      told: all.filter((l) => l.kind === 'command' && l.window === win.id && l.cmd.op === 'viewFocus').map((l) => l.cmd.id),
+      hostFocus: all.some((l) => l.kind === 'command' && l.window === ha && l.cmd.op === 'focus'),
+    };`, { views: 'remote' });
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.told, [out.ha]);
+  assert.equal(out.hostFocus, false, 'not its page host’s own window, which is never shown');
+});
+
 test('a plain View’s background is laid out with the views’ pages, in the paint order', async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const { View } = require('electron');

@@ -6,7 +6,10 @@
 // do; each page it opens, the window's included, then says it loaded (did-finish-load), was focused, and sends the
 // main process `page-ready` with its id over IPC, so a test can see which link each message came on. A page host
 // (`--view-out`, a view's page in a FrogLight of its own) is logged with its socket; told `viewRemote`, a window
-// answers `view-remote-failed` when FAKE_FROGLIGHT_NO_REMOTE is set (a FrogLight that cannot show page hosts' frames).
+// answers `view-remote-failed` when FAKE_FROGLIGHT_NO_REMOTE is set (a FrogLight that cannot show page hosts' frames),
+// and for its first one only when FAKE_FROGLIGHT_FIRST_REMOTE_UNREACHABLE is (that page host could not be reached). A
+// page host says `view-out-failed` once loaded when FAKE_FROGLIGHT_VIEW_OUT_FAILS is set (one that cannot draw for a
+// window: no OpenGL).
 
 const net = require('node:net');
 const fs = require('node:fs');
@@ -54,12 +57,14 @@ function pageLoaded(id, send) {
 const marks = (preload) => [...new Set(String(preload || '').match(/PRELOAD-MARK-[A-Za-z0-9]+/g) || [])];
 
 const pages = new Map(); // view page id → socket
+let remotesTold = 0;
 
 function onWindowFrame(kind, text, send) {
   if (kind === TO_WINDOW.INIT) {
     const init = JSON.parse(text);
     log({ kind: 'init', page: window, marks: marks(init.preload), visualZoom: init.visualZoom });
     pageLoaded(window, send);
+    if (arg('--view-out') && process.env.FAKE_FROGLIGHT_VIEW_OUT_FAILS) send(FROM_WINDOW.EVENT, { ev: 'view-out-failed', why: 'the renderer is not OpenGL' });
     return;
   }
   if (kind !== TO_WINDOW.COMMAND) return;
@@ -80,7 +85,11 @@ function onWindowFrame(kind, text, send) {
     socket.on('close', () => log({ kind: 'page-closed', page: id }));
     pages.set(id, socket);
   } else if (cmd.op === 'viewRemote') {
-    if (process.env.FAKE_FROGLIGHT_NO_REMOTE) send(FROM_WINDOW.EVENT, { ev: 'view-remote-failed', id: Number(cmd.id), why: 'no layer to show it on' });
+    remotesTold += 1;
+    if (process.env.FAKE_FROGLIGHT_NO_REMOTE) send(FROM_WINDOW.EVENT, { ev: 'view-remote-failed', id: Number(cmd.id), window: true, why: 'no layer to show it on' });
+    else if (process.env.FAKE_FROGLIGHT_FIRST_REMOTE_UNREACHABLE && remotesTold === 1) {
+      send(FROM_WINDOW.EVENT, { ev: 'view-remote-failed', id: Number(cmd.id), window: false, why: 'connect: No such file or directory' });
+    }
   } else if (cmd.op === 'viewPageDrop') {
     const socket = pages.get(Number(cmd.id));
     pages.delete(Number(cmd.id));
