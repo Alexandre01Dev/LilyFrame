@@ -81,7 +81,7 @@ test('a utility process as a thread: the same module, parent port, MessagePort a
   try {
     const child = utilityProcess.fork(MODULE, ['--flag', 'value'], { serviceName: 'echo', stdio: 'inherit', execArgv: ['--js-flags=--max-semi-space-size=1'] });
     await once(child, 'spawn');
-    assert.equal(child.pid, process.pid, 'a thread reports the process it is in');
+    assert.equal(child.pid, undefined, "a thread has no pid of its own, and never reports the main process's");
     child.postMessage({ n: 1, bytes: new Uint8Array([1, 2]), when: new Date(5) });
     const reply = await once(child, 'message');
     assert.equal(reply.echo.n, 1);
@@ -129,4 +129,148 @@ test('a utility thread killed: its exit, and the parent port of another one held
     if (saved === undefined) delete process.env.UNBOUND_ELECTRON_UTILITY_THREADS;
     else process.env.UNBOUND_ELECTRON_UTILITY_THREADS = saved;
   }
+});
+
+// ---- Thread mode: what a thread can and cannot be (docs/electron-compat.md, "Utility processes as threads") ----
+
+const PROBE = path.join(__dirname, 'fixtures', 'thread-probe.mjs');
+
+/** Runs `body` with UNBOUND_ELECTRON_UTILITY_THREADS set to `value`, restored after. */
+async function withThreads(value, body) {
+  const saved = process.env.UNBOUND_ELECTRON_UTILITY_THREADS;
+  const quiet = process.env.UNBOUND_ELECTRON_QUIET;
+  process.env.UNBOUND_ELECTRON_UTILITY_THREADS = value;
+  process.env.UNBOUND_ELECTRON_QUIET = '1';
+  try {
+    return await body();
+  } finally {
+    if (saved === undefined) delete process.env.UNBOUND_ELECTRON_UTILITY_THREADS;
+    else process.env.UNBOUND_ELECTRON_UTILITY_THREADS = saved;
+    if (quiet === undefined) delete process.env.UNBOUND_ELECTRON_QUIET;
+    else process.env.UNBOUND_ELECTRON_QUIET = quiet;
+  }
+}
+
+/** The next message from `child` that `pick` accepts. */
+function reply(child, pick = () => true) {
+  return new Promise((resolve) => {
+    const on = (m) => {
+      if (!pick(m)) return;
+      child.off('message', on);
+      resolve(m);
+    };
+    child.on('message', on);
+  });
+}
+
+test('what must run as a process although threads are asked for: another working folder, a debugger at start', () => {
+  const { processOnly } = require('../lib/electron/utility.cjs');
+  assert.equal(processOnly({}, []), null);
+  assert.equal(processOnly({ cwd: process.cwd() }, []), null, "the main process's own folder is a thread's");
+  assert.equal(processOnly({ cwd: '.' }, []), null);
+  assert.match(processOnly({ cwd: path.dirname(process.cwd()) }, []), /working folder/);
+  assert.match(processOnly({}, ['--inspect=9229']), /debugger \(--inspect=9229\)/);
+  assert.match(processOnly({}, ['--inspect-brk']), /debugger/);
+  assert.match(processOnly({}, ['--nolazy', '--inspect-wait=0']), /debugger/);
+  assert.equal(processOnly({}, ['--inspect-port=0', '--experimental-network-inspection']), null, 'a port named for later only');
+});
+
+test("a thread's pid is undefined, so an app's `process.kill(pid)` after its exit can never reach the main process", async () => {
+  await withThreads('probe', async () => {
+    const child = utilityProcess.fork(PROBE, [], { serviceName: 'probe-1', stdio: 'inherit' });
+    await once(child, 'spawn');
+    assert.equal(child.pid, undefined);
+    // (VS Code's extension host starter, one second after an extension host's exit: `process.kill(pid, 0)` and, if that
+    // did not throw, `process.kill(pid)`. With undefined it throws, as for a process already gone.)
+    assert.throws(() => process.kill(child.pid, 0), { code: 'ERR_INVALID_ARG_TYPE' });
+    const where = reply(child);
+    child.postMessage({ ask: 'where' });
+    const w = await where;
+    assert.equal(w.thread, true);
+    assert.equal(w.pid, process.pid, "inside, `process.pid` is still the process's: the thread shares it");
+    const exited = once(child, 'exit');
+    child.postMessage({ ask: 'exit', code: 0 });
+    assert.equal(await exited, 0);
+  });
+});
+
+test('a thread asked for a working folder of its own runs as a process, in that folder', async () => {
+  await withThreads('1', async () => {
+    const other = path.join(__dirname, 'fixtures');
+    const child = utilityProcess.fork(PROBE, [], { serviceName: 'probe', cwd: other, stdio: 'inherit' });
+    await once(child, 'spawn');
+    assert.equal(typeof child.pid, 'number');
+    assert.notEqual(child.pid, process.pid);
+    const where = reply(child);
+    child.postMessage({ ask: 'where' });
+    const w = await where;
+    assert.equal(w.thread, false);
+    assert.equal(w.cwd, other);
+    const exited = once(child, 'exit');
+    child.postMessage({ ask: 'exit', code: 5 });
+    assert.equal(await exited, 5);
+  });
+});
+
+test("a thread's env is its own, its stdout and stderr are pipes, its process.exit code is its exit's", async () => {
+  await withThreads('1', async () => {
+    const before = process.env.UNBOUND_PROBE;
+    const child = utilityProcess.fork(PROBE, [], { serviceName: 'probe', stdio: 'pipe', env: { ...process.env, UNBOUND_PROBE: 'thread env' } });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    await once(child, 'spawn');
+    const where = reply(child);
+    child.postMessage({ ask: 'where' });
+    const w = await where;
+    assert.equal(w.thread, true);
+    assert.equal(w.probe, 'thread env');
+    assert.equal(w.cwd, process.cwd());
+    assert.equal(process.env.UNBOUND_PROBE, before, "the main process's env is untouched");
+    const logged = reply(child);
+    child.postMessage({ ask: 'log', name: 'probe' });
+    await logged;
+    const exited = once(child, 'exit');
+    child.postMessage({ ask: 'exit', code: 7 });
+    assert.equal(await exited, 7);
+    await new Promise((r) => setImmediate(r));
+    assert.match(out, /stdout of probe/);
+    assert.match(err, /stderr of probe/);
+  });
+});
+
+test('two threads joined by a MessageChannelMain: one port each, messages both ways, relayed by the main thread', async () => {
+  await withThreads('1', async () => {
+    const a = utilityProcess.fork(PROBE, [], { serviceName: 'a', stdio: 'inherit' });
+    const b = utilityProcess.fork(PROBE, [], { serviceName: 'b', stdio: 'inherit' });
+    const { port1, port2 } = new MessageChannelMain();
+    const answered = reply(a, (m) => m.peer);
+    b.postMessage({ ask: 'peer', name: 'b' }, [port2]);
+    a.postMessage({ ask: 'peer', name: 'a', first: true }, [port1]);
+    assert.deepEqual(await answered, { peer: 'b got a' });
+    const gone = [once(a, 'exit'), once(b, 'exit')];
+    a.postMessage({ ask: 'exit', code: 0 });
+    b.postMessage({ ask: 'exit', code: 0 });
+    assert.deepEqual(await Promise.all(gone), [0, 0]);
+  });
+});
+
+test("a thread that runs its heap out ends alone: its exit, and the main process goes on", async () => {
+  await withThreads('1', async () => {
+    // (--max-old-space-size becomes the thread's resourceLimits: Node ends a thread at its limit, ERR_WORKER_OUT_OF_MEMORY.)
+    const child = utilityProcess.fork(PROBE, [], { serviceName: 'oom', stdio: 'pipe', execArgv: ['--max-old-space-size=24'] });
+    child.stderr.resume();
+    child.stdout.resume();
+    await once(child, 'spawn');
+    const exited = once(child, 'exit');
+    child.postMessage({ ask: 'oom' });
+    assert.equal(await exited, 1);
+    // The main process and another thread still work.
+    const next = utilityProcess.fork(MODULE, [], { serviceName: 'echo', stdio: 'inherit' });
+    next.postMessage('after');
+    assert.equal((await once(next, 'message')).echo, 'after');
+    next.kill();
+    await once(next, 'exit');
+  });
 });
