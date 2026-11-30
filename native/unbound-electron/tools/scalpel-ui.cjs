@@ -676,6 +676,8 @@ function initial(options = {}) {
     now: options.now || 0,
     json: options.json || null,
     top: options.top || 4,
+    // (Whether new windows can be opened (n): the LilyFrame window's, not the terminal's.)
+    windows: Boolean(options.windows),
     effects: [],
     quit: false,
   };
@@ -815,7 +817,7 @@ function pickKey(s, key) {
 function resample(s) {
   if (!s.a || s.busy) return s;
   let next = sample(s, 'a');
-  if (here(s).name === 'compare' && s.b && !s.b.gone) next = sample(next, 'b');
+  if ((here(s).name === 'compare' || here(s).name === 'split') && s.b && !s.b.gone) next = sample(next, 'b');
   return next;
 }
 
@@ -1110,6 +1112,8 @@ function treesKey(s, key) {
       return { ...ask(s, { kind: 'list' }), message: null };
     case 'x':
       return screen.forCompare ? s : offerUnbound(s, items[screen.sel]);
+    case 'n':
+      return screen.forCompare || screen.sel >= items.length ? s : inNewWindow(s, slotOf(items[screen.sel]));
     case 'left':
     case 'q':
     case 'escape':
@@ -1184,6 +1188,8 @@ function treeKey(s, key) {
       return ask(push(s, { name: 'trees', sel: 0, typing: null, forCompare: true }), { kind: 'list' });
     case 'x':
       return s.a.gone ? { ...s, message: tr('{name} is gone: nothing to start again', { name: s.a.name }) } : offerUnbound(s, s.a);
+    case 'n':
+      return inNewWindow(s, s.a);
     default: {
       if (/^[1-9]$/.test(key)) {
         const node = root.children[Number(key) - 1];
@@ -1194,6 +1200,52 @@ function treeKey(s, key) {
       return actionKey(s, key) || s;
     }
   }
+}
+
+// ---- two trees side by side, each its own: the split ----
+
+/** The split of a comparison: its two trees side by side, a apart from b, each with its lines and its selection. */
+function splitOf(s) {
+  if (!s.a || !s.b) return s;
+  return push(s, { name: 'split', focus: 'a', panes: { a: { sel: here(s).name === 'tree' ? here(s).sel : '', open: s.open }, b: { sel: '', open: [''] } } });
+}
+
+/** A pane of the split as the tree screen it shows: its slot as a, its lines and selection; the mark is a's alone. */
+function paneState(s, slot) {
+  const pane = here(s).panes[slot];
+  return { ...s, a: s[slot], open: pane.open, mark: slot === 'a' ? s.mark : null, screens: [...s.screens.slice(0, -1), { name: 'tree', sel: pane.sel }] };
+}
+
+/**
+ * `f` (a tree screen's state → another) applied to a pane, which is then the one in focus: its lines and selection
+ * kept, and what both share (the pivot, the measure, the message). A new pivot closes both panes' lines; what would
+ * leave the tree screen (a process, the heaps) does nothing here.
+ */
+function inPane(s, slot, f) {
+  const screen = here(s);
+  if (!s[slot] || !s[slot].sample) return patchHere(s, { focus: slot });
+  const out = f(paneState(s, slot));
+  const o = here(out);
+  if (out.screens.length !== s.screens.length || o.name !== 'tree') return patchHere(s, { focus: slot });
+  const panes = out.pivot !== s.pivot ? { a: { sel: '', open: [''] }, b: { sel: '', open: [''] } } : { ...screen.panes, [slot]: { sel: o.sel, open: out.open } };
+  return patchHere({ ...s, pivot: out.pivot, measure: out.measure, message: out.message }, { focus: slot, panes });
+}
+
+const PANE_KEYS = new Set(['up', 'k', 'down', 'j', 'pageup', 'pagedown', 'home', 'end', 'enter', 'space', 'right', 'l', 'left', 'e', 'g', 'v', 'V']);
+
+function splitKey(s, key) {
+  const screen = here(s);
+  if (BACK.has(key) || key === 'w') return pop(s);
+  if (key === 'tab') return patchHere(s, { focus: screen.focus === 'a' ? 'b' : 'a' });
+  if (key === 'n') return inNewWindow(s, s[screen.focus]);
+  if (PANE_KEYS.has(key) || /^[1-9]$/.test(key)) return inPane(s, screen.focus, (p) => treeKey(p, key));
+  return actionKey(s, key) || s;
+}
+
+/** A tree opened in a window of its own, which goes on by itself: the window's (main.cjs); nothing in the terminal. */
+function inNewWindow(s, x) {
+  if (!s.windows || !x) return s;
+  return { ...ask(s, { kind: 'window', slot: x }), message: tr('{name} opened in a new window', { name: x.name }) };
 }
 
 function scrollKey(s, key, count) {
@@ -1243,7 +1295,10 @@ function onKey(s, key) {
       return scrollKey(s, key, rowCount(s));
     case 'compare':
       if (BACK.has(key) || key === 'left') return pop(s);
+      if (key === 'w') return splitOf(s);
       return actionKey(s, key) || s;
+    case 'split':
+      return splitKey(s, key);
     case 'unbound':
       return unboundKey(s, key);
     default:
@@ -1321,8 +1376,19 @@ function onEvent(s, e) {
       return here(s).name === 'trees' && t ? openTree(s, t) : s;
     }
     case 'select':
+      if (here(s).name === 'split') return e.pane === 'a' || e.pane === 'b' ? inPane(s, e.pane, (p) => onEvent(p, { type: 'select', id: e.id })) : s;
       return here(s).name === 'tree' ? patchHere(s, { sel: e.id }) : patchHere(s, { sel: e.index ?? 0 });
+    case 'focus':
+      return here(s).name === 'split' && (e.pane === 'a' || e.pane === 'b') ? patchHere(s, { focus: e.pane }) : s;
+    case 'adopt': {
+      // (A tree a window gave to this one (n): shown at once, sampled again on its own, Auto on.)
+      const x = e.slot;
+      if (!x || x.pid === undefined || x.pid === null) return s;
+      const next = push({ ...s, a: { ...x, gone: false, history: x.history || [] }, b: null, mark: null, auto: true, open: [''] }, { name: 'tree', sel: '' });
+      return x.sample ? next : sample(next, 'a');
+    }
     case 'toggle': {
+      if (here(s).name === 'split') return e.pane === 'a' || e.pane === 'b' ? inPane(s, e.pane, (p) => onEvent(p, { type: 'toggle', id: e.id })) : s;
       if (here(s).name !== 'tree') return s;
       const row = treeOf(s) && flatten(treeOf(s), s.open).find((r) => r.node.id === e.id);
       if (!row) return s;
@@ -1386,6 +1452,7 @@ function crumbs(s) {
     } else if (screen.name === 'heaps') out.push(tr('V8 heaps'));
     else if (screen.name === 'frames') out.push(tr('Frames'));
     else if (screen.name === 'compare') out.push(tr('with {name}', { name: s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…' }));
+    else if (screen.name === 'split') out.push(tr('split view'));
     else if (screen.name === 'unbound') out.push(tr('{app} on unbound-electron', { app: screen.target.app }));
   }
   return out;
@@ -1407,6 +1474,7 @@ function keysOf(s) {
         ['s', tr('pick processes')],
         ['r', tr('list again')],
         ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', tr('unbound (experimental)')]] : []),
+        ...(s.windows && !screen.forCompare && screen.sel < choices(s).length ? [['n', tr('new window')]] : []),
         lang,
         ['q', screen.forCompare ? tr('back') : tr('quit')],
       ];
@@ -1430,6 +1498,7 @@ function keysOf(s) {
         ...(framesOffered(s.a) ? [['f', tr('frames')]] : []),
         ...(s.measure === 'memory' ? [['t', s.tables ? tr('hide tables') : tr('tables')]] : []),
         ['c', tr('compare')],
+        ...(s.windows ? [['n', tr('new window')]] : []),
         ...(unboundOffered(s.a) && !s.a.gone ? [['x', tr('unbound (experimental)')]] : []),
         ...sampling,
         lang,
@@ -1440,8 +1509,24 @@ function keysOf(s) {
     case 'frames':
       return [['↑↓', tr('scroll')], ...(screen.name !== 'heaps' ? [['?', s.explain ? tr('hide what they mean') : tr('what each one means')]] : []), ...sampling, lang, ['q', tr('back')]];
     case 'compare':
-      if (s.unbound) return [['r', tr('sample both')], ['a', s.auto ? tr('auto off') : tr('auto')], ['s', tr('save')], lang, ['q', tr('stop the run, back')]];
-      return [['r', tr('sample both')], ['s', tr('save')], lang, ['q', tr('back')]];
+      if (s.unbound) return [...(s.b ? [['w', tr('split view')]] : []), ['r', tr('sample both')], ['a', s.auto ? tr('auto off') : tr('auto')], ['s', tr('save')], lang, ['q', tr('stop the run, back')]];
+      return [['w', tr('split view')], ['r', tr('sample both')], ['s', tr('save')], lang, ['q', tr('back')]];
+    case 'split':
+      return [
+        ['tab', tr('the other side')],
+        ['↑↓', tr('move')],
+        ['⏎ →', tr('open')],
+        ['←', tr('close')],
+        ['e', tr('open all')],
+        ['g', s.pivot === 'role' ? (s.measure === 'memory' ? tr('by group') : tr('by part')) : tr('by role')],
+        ['w', tr('the table')],
+        ...(s.windows ? [['n', tr('this side in a new window')]] : []),
+        ['r', tr('sample both')],
+        ['a', s.auto ? tr('auto off') : tr('auto')],
+        ['s', tr('save')],
+        lang,
+        ['q', tr('back')],
+      ];
     case 'unbound':
       return [['⏎', tr('start')], lang, ['q', tr('cancel')]];
     default:
@@ -2047,6 +2132,7 @@ function viewIn(s) {
     },
     message: s.message,
     keys: keysOf(s),
+    tint: tintsOf(s),
   };
   if (screen.name === 'trees') v.trees = treesView(s);
   else if (screen.name === 'pick') v.pick = pickView(s);
@@ -2055,8 +2141,41 @@ function viewIn(s) {
   else if (screen.name === 'heaps') v.heaps = heapsView(s);
   else if (screen.name === 'frames') v.frames = framesView(s);
   else if (screen.name === 'compare') v.compare = compareView(s);
+  else if (screen.name === 'split') v.split = splitView(s);
   else if (screen.name === 'unbound') v.unbound = unboundView(s);
   return v;
+}
+
+/**
+ * The colour a tree is drawn in, as the window names it (its --k-* colours): what it runs on, an app on
+ * unbound-electron in unbound-electron's.
+ */
+const tintOf = (x) => (!x ? null : x.kind === 'unbound-electron' || (x.kind === 'froglight' && x.native === false && !x.self) ? 'unbound' : x.kind);
+
+/**
+ * Where one is, as a colour or two the window's glow takes: the trees' accent; a tree's own colour on its screens;
+ * a comparison's two, a to b (an unbound run's while it starts); the warning's while an unbound run is offered.
+ */
+function tintsOf(s) {
+  switch (here(s).name) {
+    case 'trees':
+    case 'pick':
+      return ['accent'];
+    case 'unbound':
+      return ['warn'];
+    case 'compare':
+    case 'split':
+      return [tintOf(s.a) || 'accent', tintOf(s.b) || (s.unbound ? 'unbound' : 'accent')];
+    default:
+      return [tintOf(s.a) || 'accent'];
+  }
+}
+
+/** The split's two trees, each as the tree screen draws it, the one in focus said. */
+function splitView(s) {
+  const screen = here(s);
+  const pane = (slot) => ({ slot, focused: screen.focus === slot, tint: tintOf(s[slot]) || 'accent', tree: treeView(paneState(s, slot)) });
+  return { focus: screen.focus, panes: [pane('a'), pane('b')] };
 }
 
 // ---- the terminal ----
@@ -2445,6 +2564,7 @@ function renderIn(v, { height = 0, cols = 0 } = {}) {
   else if (v.heaps) part = heapsBody(v.heaps);
   else if (v.frames) part = framesBody(v.frames, cols);
   else if (v.compare) part = { body: [...(v.compare.unbound ? runLines(v.compare.unbound, cols) : []), ...(v.compare.loading ? [`  ${v.compare.waiting}`] : v.compare.lines)], selected: -1 };
+  else if (v.split) part = splitBody(v.split, cols);
   else if (v.unbound) part = unboundBody(v.unbound, cols);
   const foot = ['', ...wrapKeys(v.keys, (cols || 120) - 4)];
   let body = part.body;
@@ -2455,6 +2575,32 @@ function renderIn(v, { height = 0, cols = 0 } = {}) {
   }
   const lines = [...head, ...body, ...foot];
   return cols > 0 ? lines.map((l) => (l.length >= cols ? l.slice(0, cols - 1) : l)) : lines;
+}
+
+/** A pane of the split in the terminal, `width` characters wide: its tree's name and total, then its lines. */
+function paneLines(p, width) {
+  const t = p.tree;
+  const fit = (text, w) => (text.length > w ? `${text.slice(0, w - 1)}…` : text.padEnd(w));
+  const head = fit(`${p.focused ? '▶' : ' '} ${t.name}${t.loading ? '' : `  ${t.totalText}`}`, width);
+  if (t.loading) return { lines: [head, fit(`  ${tr('sampling {name}…', { name: t.name })}`, width)], selected: -1 };
+  const lines = [head, ''.padEnd(width)];
+  let selected = -1;
+  for (const r of t.rows) {
+    if (r.selected) selected = lines.length;
+    const mark = r.selected ? (p.focused ? '›' : '·') : ' ';
+    const num = (t.measure === 'memory' ? r.mb.toFixed(1) : r.text).padStart(9);
+    lines.push(`${mark}${fit(`${'  '.repeat(r.depth)}${r.leaf ? ' ' : r.open ? '▾' : '▸'} ${r.label}`, width - 10)}${num}`);
+  }
+  return { lines, selected };
+}
+
+/** The split in the terminal: the two panes side by side, the selection of the one in focus kept in sight. */
+function splitBody(sp, cols) {
+  const width = Math.max(30, Math.floor(((cols || 120) - 5) / 2));
+  const [a, b] = sp.panes.map((p) => paneLines(p, width));
+  const body = [];
+  for (let i = 0; i < Math.max(a.lines.length, b.lines.length); i++) body.push(`  ${a.lines[i] || ''.padEnd(width)} │ ${b.lines[i] || ''}`.trimEnd());
+  return { body, selected: (sp.focus === 'a' ? a : b).selected };
 }
 
 // ---- doing what the model asks ----
@@ -2529,7 +2675,7 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
 /** The terminal's key names, from readline's keypress. */
 function keyName(str, key = {}) {
   if (key.ctrl && key.name === 'c') return 'ctrl-c';
-  const names = { up: 'up', down: 'down', left: 'left', right: 'right', return: 'enter', enter: 'enter', escape: 'escape', backspace: 'backspace', delete: 'backspace', pageup: 'pageup', pagedown: 'pagedown', home: 'home', end: 'end', space: 'space' };
+  const names = { up: 'up', down: 'down', left: 'left', right: 'right', return: 'enter', enter: 'enter', escape: 'escape', backspace: 'backspace', delete: 'backspace', pageup: 'pageup', pagedown: 'pagedown', home: 'home', end: 'end', space: 'space', tab: 'tab' };
   if (key.name && names[key.name] && !key.ctrl && !key.meta) return names[key.name];
   return str || key.name || '';
 }

@@ -469,6 +469,117 @@ test('two trees compared: the other one picked from a list without the first, bo
   assert.match(ui.view(state).message, /^pid 400: nothing to read/);
 });
 
+/** Two trees compared, both sampled: the first as `opened` leaves it, VS Code 400 20 MB bigger. */
+function compared(options = {}) {
+  return run(opened(options), 'c', { type: 'trees', trees: TREES }, 'enter', { type: 'sample', slot: 'b', pid: 400, sample: sampleOf({ grow: 20 }), at: AT }).state;
+}
+const paneOf = (state, slot) => ui.view(state).split.panes.find((p) => p.slot === slot);
+const selectedIn = (state, slot) => paneOf(state, slot).tree.rows.find((r) => r.selected);
+
+test('the split: both trees side by side, each its own lines and selection, Tab or a click between them; the pivot and the measure both share; w or q back to the table', () => {
+  let state = compared();
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === 'w' && what === 'split view'), 'offered on the comparison');
+  ({ state } = run(state, 'w'));
+  let v = ui.view(state);
+  assert.equal(v.screen, 'split');
+  assert.deepEqual(v.crumbs.slice(-1), ['split view']);
+  assert.deepEqual(v.tint, ['unbound', 'electron'], "the glow: the first tree's colour, then the second's");
+  assert.deepEqual(v.split.panes.map((p) => [p.slot, p.focused, p.tint, p.tree.name]), [['a', true, 'unbound', 'unbound-electron 100'], ['b', false, 'electron', 'VS Code 400']]);
+  assert.equal(paneOf(state, 'b').tree.total.toFixed(1), (paneOf(state, 'a').tree.total + 20).toFixed(1));
+  // (The keys move the side in focus only.)
+  ({ state } = run(state, 'down', 'down'));
+  const aSel = selectedIn(state, 'a').id;
+  assert.equal(selectedIn(state, 'b').id, '', "b's selection where it started, on its tree");
+  ({ state } = run(state, 'tab'));
+  assert.equal(ui.view(state).split.focus, 'b');
+  ({ state } = run(state, 'down', 'right'));
+  assert.equal(selectedIn(state, 'a').id, aSel, "a's selection kept");
+  const bRow = selectedIn(state, 'b');
+  assert.ok(bRow.open, "b's line opened");
+  assert.ok(paneOf(state, 'b').tree.rows.length > paneOf(state, 'a').tree.rows.length - 1);
+  assert.equal(paneOf(state, 'a').tree.rows.filter((r) => r.depth === 2).length, 0, "a's lines as they were");
+  // (A click on a line of the other side: that side in focus, the line selected and opened or closed.)
+  const aRow = paneOf(state, 'a').tree.rows.find((r) => r.depth === 1 && !r.leaf);
+  ({ state } = run(state, { type: 'toggle', pane: 'a', id: aRow.id }));
+  assert.equal(ui.view(state).split.focus, 'a');
+  assert.equal(selectedIn(state, 'a').id, aRow.id);
+  assert.ok(selectedIn(state, 'a').open);
+  ({ state } = run(state, { type: 'select', pane: 'b', id: '' }, { type: 'focus', pane: 'a' }));
+  assert.equal(selectedIn(state, 'b').id, '');
+  assert.equal(ui.view(state).split.focus, 'a');
+  // (Its number opens a first-level line of the side in focus.)
+  ({ state } = run(state, 'tab', '1'));
+  assert.equal(ui.view(state).split.focus, 'b');
+  // (The pivot is both sides': both start again from their trees.)
+  ({ state } = run(state, 'g'));
+  v = ui.view(state);
+  assert.deepEqual(v.split.panes.map((p) => p.tree.pivot), ['group', 'group']);
+  assert.deepEqual(v.split.panes.map((p) => p.tree.rows.find((r) => r.selected).id), ['', '']);
+  ({ state } = run(state, { type: 'measure', key: 'cpu' }));
+  assert.deepEqual(ui.view(state).split.panes.map((p) => p.tree.measure), ['cpu', 'cpu']);
+  // (Both sampled again, by r and on their own.)
+  let asked;
+  ({ asked } = run(state, 'r'));
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'a', pid: 100 }, { kind: 'sample', slot: 'b', pid: 400 }]);
+  ({ asked } = run(state, { type: 'tick', now: AT + 60000 }));
+  assert.deepEqual(asked.filter((e) => e.kind === 'sample').map((e) => e.slot), ['a', 'b']);
+  // (A side not sampled yet: a click only puts it in focus.)
+  const waiting = { ...state, b: { ...state.b, sample: null } };
+  assert.equal(paneOf(waiting, 'b').tree.loading, true);
+  ({ state: v } = run(waiting, { type: 'toggle', pane: 'b', id: '' }, 'down'));
+  assert.equal(ui.view(v).split.focus, 'b');
+  // (The terminal: both sides, a column each, the one in focus marked.)
+  const text = ui.renderText(ui.view(state), { cols: 120 }).join('\n');
+  assert.match(text, /\n {4}unbound-electron 100 .*│ ▶ VS Code 400 /);
+  assert.match(text, /\n {2}·▾ unbound-electron 100 .*│ ›▾ VS Code 400 /, "each side's selection, the one in focus ›");
+  // (What would leave the tree screen does nothing here; w or q back to the table, the trees kept.)
+  ({ state: v } = run(state, 'i'));
+  assert.equal(ui.view(v).screen, 'split');
+  ({ state: v } = run(state, 'w'));
+  assert.equal(ui.view(v).screen, 'compare');
+  ({ state: v } = run(state, 'q'));
+  assert.equal(ui.view(v).screen, 'compare');
+  assert.equal(v.b.pid, 400);
+});
+
+test('new windows: n asks for a tree in a window of its own, only where windows open (not the terminal), from a tree, a side of the split or the list; a window adopting a tree shows it at once, Auto on, the list behind it', () => {
+  let { state, asked } = run(opened(), 'n');
+  assert.deepEqual(asked, [], 'the terminal opens no window');
+  assert.ok(!ui.view(state).keys.some(([k]) => k === 'n'));
+  ({ state, asked } = run(opened({ windows: true }), 'n'));
+  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid, Boolean(e.slot.sample)]), [['window', 100, true]], 'the tree as it is, its sample with it');
+  assert.equal(ui.view(state).screen, 'tree', 'this window stays where it is');
+  assert.equal(ui.view(state).message, 'unbound-electron 100 opened in a new window');
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === 'n' && what === 'new window'));
+  const sampled = asked[0].slot;
+  // (From the list: the tree selected, not sampled yet.)
+  ({ state, asked } = run(ui.initial({ trees: TREES, now: AT, windows: true }), 'down', 'n'));
+  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid, e.slot.sample]), [['window', 400, null]]);
+  const listed = asked[0].slot;
+  // (From the split: the side in focus.)
+  ({ asked } = run(compared({ windows: true }), 'w', 'tab', 'n'));
+  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid]), [['window', 400]]);
+  assert.ok(ui.view(run(compared({ windows: true }), 'w').state).keys.some(([k]) => k === 'n'));
+  // (Adopted: shown at once if it has a sample, sampled if not; again on its own, Auto on; q back to the list.)
+  const fresh = ui.initial({ now: AT, windows: true });
+  ({ state, asked } = run(fresh, { type: 'adopt', slot: sampled }));
+  assert.deepEqual(asked, []);
+  let v = ui.view(state);
+  assert.equal(v.screen, 'tree');
+  assert.deepEqual(v.crumbs, ['running trees', 'unbound-electron 100']);
+  assert.equal(v.tree.name, 'unbound-electron 100');
+  assert.equal(state.auto, true);
+  assert.deepEqual(v.tint, ['unbound']);
+  ({ state, asked } = run(fresh, { type: 'adopt', slot: listed }));
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'a', pid: 400 }]);
+  assert.equal(ui.view(state).tree.loading, true);
+  ({ state } = run(state, 'q'));
+  assert.equal(ui.view(state).screen, 'trees');
+  assert.deepEqual(ui.view(state).tint, ['accent']);
+  ({ state, asked } = run(fresh, { type: 'adopt', slot: null }));
+  assert.equal(ui.view(state).screen, 'trees');
+});
+
 test("saved: --json's shape, the mark beside the sample, the file named after the tree and the time, or --json's", () => {
   let { asked } = run(opened(), 'm', 's');
   const [effect] = asked;

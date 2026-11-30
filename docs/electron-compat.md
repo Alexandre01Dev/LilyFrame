@@ -677,8 +677,8 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 194 tests (`node --test test/*.test.cjs`; on 2026-11-30, with a JS bridge
-newer than the main checkout's in `FROG_JSBRIDGE`, 193 passed and 1 was skipped, the `frog` loop; the live
+`cd native/unbound-electron && npm test` runs 196 tests (`node --test test/*.test.cjs`; on 2026-11-30, with a JS bridge
+newer than the main checkout's in `FROG_JSBRIDGE`, 195 passed and 1 was skipped, the `frog` loop; the live
 `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk has less):
 
 - `codec`: every type the codec carries, and its refusals;
@@ -733,7 +733,8 @@ newer than the main checkout's in `FROG_JSBRIDGE`, 193 passed and 1 was skipped,
 - `scalpel-ui`, `scalpel-hardware`, `scalpel-pick`, `scalpel-frames`, `scalpel-identity`, `scalpel-unbound`,
   `scalpel-i18n`: scalpel's interface, its model driven on fixtures (`ps` and `footprint` outputs, trees, samples): the
   trees listed, named and listed again on their own, scalpel's own among them and cut out of the one around it, a tree opened down to its V8 spaces, the mark and its differences,
-  two trees compared, auto,
+  two trees compared, then split into two trees side by side (each side its own lines, Tab, a click, the pivot and the
+  measure shared, both sampled), a tree asked for in a window of its own and adopted there, auto,
   the JSON saved, back and quit, the terminal given back; the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
   FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app;
@@ -1112,6 +1113,14 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   then summed as one tree.
 - **Compare** (`c`): two trees, a tree and a pick, or two picks, side by side: memory by group, role and category, the
   difference in MB and %, and every other measure.
+- **Split view** (`w`, from a comparison): the two trees side by side, each a tree of its own, with its own lines open and
+  its own selection. One side has the keys at a time (Tab, or a click on it, gives them to the other); ⏎, →, ←, `e`
+  and `1`–`9` act on that side, `g` and `v` on both, since the two stay grouped and measured alike to be read across.
+  Both are sampled together (`r`, auto). `w` or `q` goes back to the table.
+- **New windows** (`n`, or the button in the window's title bar, on the list or a tree; in the split view, the side that
+  has the keys): the tree opens in a window of its own, its own model and its own keys, sampled at once, auto on, with
+  the history it had. `q` from its list closes that window, the app quitting with the last one; closing a window by its
+  button stops what it ran (an experimental run). Not in the terminal.
 - **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
   with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. Not VS
   Code: a run of it needs its own isolation (a portable folder, scratch data and extensions folders), which `x` says.
@@ -1120,7 +1129,11 @@ A tree opened samples itself again every 5 s (auto, on from the start: `a` stops
 change the interval), `r` samples at once, `m` marks a sample and
 every line then shows its difference against it (`u` unmarks), `s` saves the JSON (`--json`'s shape, with what each
 process took of the machine; `scalpel-<tree>-<time>.json` without `--json`), and `q` goes back (it quits from the list).
-The window draws its own title bar, with its title and icon and macOS's buttons, and follows the system's theme or keeps
+The window draws its own title bar, with its title and icon and macOS's buttons, and a glow behind it tinted by where
+one is: the accent on the list, unbound-electron's purple, FrogLight's, Electron's or Chromium's colour on a tree, two
+colours from left to right on a comparison or a split view (each side of which has the same tint along its top), the
+warning colour on an experimental run; it fades from one to the next. Its toolbar holds on one line: saving is an icon
+and *JSON*, the experimental run a chip. It follows the system's theme or keeps
 a light or a dark one (`d` goes to the next). The keys along its foot are buttons: a click on one is that key (↑ and ↓ apart). Its page keeps
 the focus through its redraws: LilyFrame leaves the focus on an element taken out of the page, where the keys then go,
 never reaching the page's own listener (a browser gives the focus back to the body, the HTML "focus fixup"), so the page

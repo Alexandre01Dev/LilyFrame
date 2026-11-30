@@ -139,6 +139,41 @@
     -webkit-app-region: drag;
   }
   header button, header input, header .crumb, header .status > *, header .langmenu { app-region: no-drag; -webkit-app-region: no-drag; }
+
+  /* ---- the glow: where one is, as a gradient behind the bar. The trees' accent; a tree's own colour (what it runs
+     on: FrogLight, Electron, Chromium…); a comparison's two, the first tree's on the left, the second's on the right;
+     the warning's while an unbound run is offered. Two layers: the new one fades in over the old, which then takes the
+     next. Short, as FrogLight draws every frame while something moves. ---- */
+  header { position: relative; overflow: hidden; }
+  header > .top, header > .tools { position: relative; z-index: 1; }
+  .glow { position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 0; pointer-events: none; opacity: 0; transition: opacity 0.35s ease; }
+  .glow.on { opacity: 0.2; }
+  :root[data-theme="dark"] .glow.on { opacity: 0.3; }
+
+  /* ---- the split: two trees side by side, each its own lines and selection; the one the keys move in brighter, its
+     colour along its top. ---- */
+  main.split-main { display: flex; flex-direction: column; overflow: hidden; }
+  .split { flex: 1; min-height: 0; display: flex; gap: 12px; }
+  .pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; opacity: 0.72; transition: opacity 0.2s ease; position: relative; }
+  .pane.focused { opacity: 1; border-color: var(--tint); }
+  .pane .tintbar { position: absolute; left: 0; top: 0; right: 0; height: 3px; opacity: 0.35; }
+  .pane.focused .tintbar { opacity: 1; }
+  .pane .shade { position: absolute; left: 0; top: 0; right: 0; height: 96px; opacity: 0.07; pointer-events: none; }
+  .pane.focused .shade { opacity: 0.13; }
+  :root[data-theme="dark"] .pane.focused .shade { opacity: 0.2; }
+  .pane-head { position: relative; padding: 13px 14px 10px; display: flex; gap: 14px; align-items: center; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .pane-head .big { font-size: 24px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; white-space: nowrap; }
+  .pane-head .big small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .pane-head .who { min-width: 0; flex: 1; }
+  .pane-head .name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pane-head .what { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .pane-head .side { font: 600 10.5px var(--mono); color: var(--tint); border: 1px solid var(--tint); border-radius: 4px; padding: 1px 5px; flex: none; }
+  .pane .stack { margin: 10px 14px 0; height: 10px; position: relative; flex: none; }
+  .pane .rows { flex: 1; min-height: 0; overflow: auto; position: relative; margin-top: 8px; }
+  .pane .tree-head { position: relative; }
+  .pane .col-bar { width: 96px; }
+  .pane .row.sel { background: var(--panel-2); }
+  .pane.focused .row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--tint); }
   .top {
     display: flex; align-items: center; gap: 14px; min-height: 28px;
     padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px);
@@ -165,6 +200,14 @@
   .langbtn svg { width: 13px; height: 13px; flex: none; }
   .langbtn .code { font-weight: 600; letter-spacing: 0.02em; }
   .langbtn .caret { font-size: 8px; color: var(--faint); margin-left: 1px; }
+  /* (n, a tree in a window of its own: the window's own control, beside the theme and the language.) */
+  .winwrap { flex: none; display: flex; }
+  .winwrap:empty { display: none; }
+  .winbtn { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 5px 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--muted); font-size: 12px; cursor: pointer; }
+  .winbtn:hover { border-color: var(--faint); color: var(--text); }
+  .winbtn svg { width: 14px; height: 14px; flex: none; }
+  .winbtn kbd { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; line-height: 14px; }
+  .glow.instant { transition: none; }
   .langmenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 200px; padding: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 30px rgba(16, 22, 36, 0.14), 0 1px 3px rgba(16, 22, 36, 0.08); app-region: no-drag; -webkit-app-region: no-drag; }
   :root[data-theme="dark"] .langmenu { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4); }
   .langmenu[hidden] { display: none; }
@@ -184,12 +227,13 @@
   .busy .dot { animation: pulse 1s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: 0.25; } }
 
-  .tools { display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap; align-items: center; }
+  .tools { display: flex; gap: 5px; margin-top: 9px; flex-wrap: wrap; align-items: center; }
+  .tool svg { width: 13px; height: 13px; flex: none; margin-right: -1px; }
   .tool {
     border: 1px solid var(--line);
     background: var(--panel);
     border-radius: 6px;
-    padding: 3px 9px;
+    padding: 3px 8px;
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -457,10 +501,12 @@
 </head>
 <body>
 <header>
+  <div class="glow" id="glow0"></div><div class="glow" id="glow1"></div>
   <div class="top">
     <div class="brand"><img class="mark" src="icons/scalpel-64.png" alt="">Scalpel</div>
     <div class="crumbs" id="crumbs"></div>
     <div class="status" id="status"></div>
+    <div class="winwrap" id="winbtn"></div>
     <div class="seg theme" id="theme" title="The window's theme (d)"><button data-theme="auto"><span class="disc"></span><span>Auto</span></button><button data-theme="light"><span class="disc"></span><span>Light</span></button><button data-theme="dark"><span class="disc"></span><span>Dark</span></button></div>
     <div class="lang"><button class="langbtn" id="langbtn" aria-haspopup="menu" aria-expanded="false" title="The interface's language (L)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class="code" id="langcode">EN</span><span class="caret">▼</span></button><div class="langmenu" id="langmenu" role="menu" hidden></div></div>
   </div>
@@ -554,11 +600,12 @@ function drawHeader(v) {
   if (st.auto && v.screen !== 'trees') pills.push(`<span class="pill live"><span class="dot"></span>${esc(tr('every {n} s', { n: st.every }))}</span>`);
   if (st.mark && v.screen !== 'trees') pills.push(`<span class="pill mark">${esc(tr('mark {at}', { at: st.mark }))}</span>`);
   put('status', pills.join(''));
+  put('winbtn', offers(v, 'n') ? `<button class="winbtn" data-key="n" title="${esc(tr('New window'))} (n)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.6" y="4.6" width="9.3" height="8.8" rx="1.6"/><path d="M5 2.6h7.8a1.6 1.6 0 0 1 1.6 1.6v6.6"/></svg><span>${tr('New window')}</span><kbd>n</kbd></button>` : '');
   put('message', v.message ? `<div class="message">${esc(v.message)}</div>` : '');
   // (The toolbar's buttons show their own keys: the footer keeps the others, moving through the screen.)
   const onToolbar = new Set([...document.querySelectorAll('#tools [data-key]')].map((b) => b.dataset.key));
-  // (L, the language, is the picker's, on top.)
-  const keys = v.keys.filter(([k]) => k !== 'L' && !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one === '⏎' ? 'enter' : one)));
+  // (L, the language, is the picker's, on top; n, a new window, the button beside it.)
+  const keys = v.keys.filter(([k]) => k !== 'L' && k !== 'n' && !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one === '⏎' ? 'enter' : one)));
   // (The theme's key, d, is said on its own control in the header, not here: one hint fewer, the foot on one line.)
   put('keys', keys.map(drawHint).join(''));
 }
@@ -581,8 +628,14 @@ function drawHint([k, what]) {
 
 const tool = (key, label, { on = false, disabled = false } = {}) => `<button class="tool${on ? ' on' : ''}" data-key="${esc(key)}"${disabled ? ' disabled' : ''}>${label}<kbd>${esc(key)}</kbd></button>`;
 
+// (Saving, as a download's arrow and JSON: the toolbar of a tree is full, in French and German above all.)
+const saveTool = () => `<button class="tool" data-key="s" title="${esc(tr('Save JSON'))}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4v7.4M4.9 6.9 8 10l3.1-3.1M2.8 11.4v1.3c0 .6.5 1.1 1.1 1.1h8.2c.6 0 1.1-.5 1.1-1.1v-1.3"/></svg>JSON<kbd>s</kbd></button>`;
+// (Whether the model offers a key on this screen: the window's buttons for keys it does not always offer.)
+const offers = (v, key) => v.keys.some(([k]) => k === key);
 function drawTools(v) {
   const t = [];
+  // (On a tree, where the toolbar is full, the same as the list's lines say it: Unbound, experimental.)
+  const unboundChip = (on) => `<button class="tool" data-key="x" title="${esc(tr('Start it again on unbound-electron, beside itself (experimental)'))}"${on ? '' : ' disabled'}>${tr('Unbound')}<span class="tag exp">${tr('exp')}</span><kbd>x</kbd></button>`;
   const unboundTool = (on) => `<button class="tool" data-key="x"${on ? '' : ' disabled'}>${tr('Run on unbound-electron')}<span class="tag exp">${tr('experimental')}</span><kbd>x</kbd></button>`;
   if (v.screen === 'trees') {
     t.push(tool('r', tr('List again')));
@@ -599,10 +652,20 @@ function drawTools(v) {
     t.push(tool('r', tr('List again')));
   } else if (v.screen === 'unbound') {
     t.push(`<span class="muted">${tr('Starting an Electron app again on unbound-electron, beside itself')}</span>`);
+  } else if (v.screen === 'split') {
+    const st = v.status;
+    const a = v.split.panes[0].tree;
+    t.push(tool('r', tr('Sample both')));
+    t.push(tool('a', tr('Auto'), { on: st.auto }));
+    t.push(saveTool());
+    t.push('<span class="gap"></span>');
+    if (!a.loading) t.push(`<div class="seg"><button data-key="${a.pivot === 'role' ? '' : 'g'}" class="${a.pivot === 'role' ? 'on' : ''}">${tr('By role')}</button><button data-key="${a.pivot === 'group' ? '' : 'g'}" class="${a.pivot === 'group' ? 'on' : ''}">${a.measure === 'memory' ? tr('By group') : tr('By part')}</button></div>`);
+    t.push(tool('w', tr('Table')));
   } else {
     const st = v.status;
     t.push(tool('r', v.screen === 'compare' ? tr('Sample both') : tr('Sample')));
     if (v.screen === 'compare' && v.compare.unbound) t.push(tool('a', tr('Auto'), { on: st.auto }));
+    if (v.screen === 'compare' && offers(v, 'w')) t.push(tool('w', tr('Split view')));
     if (v.screen !== 'compare') {
       t.push(tool('a', tr('Auto'), { on: st.auto, disabled: st.gone }));
       t.push(`<div class="stepper"><button data-key="-">−</button><span>${st.every} s</span><button data-key="+">+</button></div>`);
@@ -615,9 +678,9 @@ function drawTools(v) {
       t.push(tool('h', tr('V8 heaps'), { disabled: !v.tree.heaps }));
       if (v.tree.framesOffered) t.push(tool('f', tr('Frames')));
       t.push(tool('c', tr('Compare')));
-      if (v.tree.unbound) t.push(unboundTool(!st.gone));
+      if (v.tree.unbound) t.push(unboundChip(!st.gone));
     }
-    t.push(tool('s', tr('Save JSON')));
+    t.push(saveTool());
     if (v.screen === 'tree' && v.tree && !v.tree.loading) {
       t.push('<span class="gap"></span>');
       t.push(`<div class="seg"><button data-key="${v.tree.pivot === 'role' ? '' : 'g'}" class="${v.tree.pivot === 'role' ? 'on' : ''}">${tr('By role')}</button><button data-key="${v.tree.pivot === 'group' ? '' : 'g'}" class="${v.tree.pivot === 'group' ? 'on' : ''}">${v.tree.measure === 'memory' ? tr('By group') : tr('By part')}</button></div>`);
@@ -971,6 +1034,66 @@ function drawCompare(c) {
   ${hardwareCompare(c)}`;
 }
 
+// (The split: the measures, shared, then a pane for each tree, its colour along its top, the keys' one brighter.)
+function drawSplit(sp) {
+  const a = sp.panes.find((p) => !p.tree.loading);
+  return `${a ? measuresBar(a.tree) : ''}<div class="split">${sp.panes.map(drawPane).join('')}</div>`;
+}
+function drawPane(p) {
+  const t = p.tree;
+  const tint = tintColor(p.tint);
+  const open = `<section class="pane${p.focused ? ' focused' : ''}" data-pane="${p.slot}" style="--tint:${tint}">
+    <div class="shade" style="background:linear-gradient(180deg, ${tint}, transparent)"></div><div class="tintbar" style="background:linear-gradient(90deg, ${tint}, transparent)"></div>`;
+  const side = `<span class="side">${p.slot.toUpperCase()}</span>`;
+  if (t.loading) return `${open}<div class="pane-head" data-pane="${p.slot}">${side}<div class="who"><div class="name">${esc(t.name)}</div></div></div><div class="empty">${tr('Sampling {name}: one footprint call per process…', { name: esc(t.name) })}</div></section>`;
+  const memory = t.measure === 'memory';
+  const procs = trn(t.processes, '{n} process', '{n} processes');
+  const big = memory ? `${mb1(t.total)}<small>MB</small>` : `${esc(t.totalText)}${t.unit === 'MB' ? '<small>MB</small>' : ''}`;
+  const head = `<div class="pane-head" data-pane="${p.slot}">${side}<div class="who"><div class="name">${esc(t.name)}</div><div class="what">${esc(t.kindLabel)} · ${procs}${t.label ? ` · ${esc(t.label)}` : ''}</div></div><div class="big">${big}</div></div>`;
+  const top = t.rows.filter((r) => r.depth === 1);
+  const PALETTE = new Map(top.map((r, i) => [r.id, `var(--g-${PARTS[i % PARTS.length]})`]));
+  const barColor = (r) => (memory ? color(r.group) : PALETTE.get(r.id) || PALETTE.get(r.id.split('/')[0]) || 'var(--accent)');
+  const stack = memory
+    ? t.groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('')
+    : top.map((r) => `<div style="width:${(r.share * 100).toFixed(3)}%;background:${barColor(r)}" title="${esc(r.label)}"></div>`).join('');
+  const rows = t.rows
+    .map((r) => `<div class="row k-${r.kind}${r.selected ? ' sel' : ''}" data-pane="${p.slot}" data-id="${esc(r.id)}" data-pid="${r.pid || ''}">
+        <span class="what" style="padding-left:${r.depth * 16}px"><span class="twisty">${r.leaf ? '' : r.open ? '▾' : '▸'}</span>${r.shortcut && r.shortcut <= 9 && p.focused ? `<span class="key">${r.shortcut}</span>` : ''}<span class="label">${esc(r.label)}</span>${r.note ? `<span class="note">${esc(r.note)}</span>` : ''}</span>
+        <span class="num ${memory ? 'col-mb' : 'col-val'}">${memory ? mb1(r.mb) : esc(r.text)}</span>
+        <span class="num col-share">${pct(r.share)}</span>
+        <span class="col-bar"><div class="track"><div class="fill" style="width:${(r.share * 100).toFixed(2)}%;background:${barColor(r)}"></div></div></span>
+      </div>`)
+    .join('');
+  const heading = tr(memory ? (t.pivot === 'role' ? 'By role, process, group and category' : 'By group, category and process') : t.pivot === 'role' ? 'By role, process and part' : 'By part and process');
+  return `${open}${head}<div class="stack">${stack}</div>
+    <div class="rows"><div class="tree-head"><span style="flex:1">${heading}</span><span class="num ${memory ? 'col-mb' : 'col-val'}">${esc(memory ? 'MB' : t.unit)}</span><span class="num col-share">${tr('share')}</span><span class="col-bar"></span></div>${rows}</div>
+    ${t.gone ? `<div class="empty">${tr('This tree is gone: its last sample is shown.')}</div>` : ''}</section>`;
+}
+
+// (The colour of where one is: the accent, the warning, or a kind's.)
+const tintColor = (name) => (name === 'accent' ? 'var(--accent)' : name === 'warn' ? 'var(--warn)' : kindColor(name || 'pid'));
+
+// (The glow behind the bar: one colour from the left, or two, the first's from the left and the second's from the
+// right. A new one fades in on the layer not shown, the other fades out.)
+let glowAt = 0;
+let glowShown = '';
+let glowStarted = false;
+function drawGlow(tint) {
+  const colors = (tint || []).map(tintColor);
+  const css = colors.length > 1 ? `linear-gradient(100deg, ${colors[0]} 0%, transparent 46%, transparent 54%, ${colors[1]} 100%)` : colors.length ? `linear-gradient(100deg, ${colors[0]} 0%, transparent 62%)` : '';
+  if (css === glowShown) return;
+  glowShown = css;
+  const next = $(`glow${1 - glowAt}`);
+  const was = $(`glow${glowAt}`);
+  // (The first one shown at once: FrogLight does not draw a fade on what it has just laid out.)
+  const instant = !glowStarted;
+  glowStarted = true;
+  next.setAttribute('style', css ? `background: ${css}` : '');
+  next.className = `glow on${instant ? ' instant' : ''}`;
+  was.className = 'glow';
+  glowAt = 1 - glowAt;
+}
+
 // (Both trees on every measure beyond memory, at their last samples.)
 function hardwareCompare(c) {
   if (!c.hardware || !c.hardware.length) return '';
@@ -994,7 +1117,7 @@ function hardwareCompare(c) {
 // redraw: with Auto on, the window seemed to need each key held. So the focus is moved by hand: to the element that
 // took the gone one's place (same region, same tag, same data attributes), else to nothing, the body's, where the
 // keys reach the page. document.activeElement is null once its element is out of the page: it is read before.)
-const FOCUS_REGIONS = ['tools', 'keys', 'main', 'crumbs', 'status', 'message'];
+const FOCUS_REGIONS = ['tools', 'keys', 'main', 'crumbs', 'status', 'winbtn', 'message'];
 // (A region is written again only when what it shows changed: a view sent each second for a new sample changes the
 // numbers, not the toolbar or the footer, whose buttons then stay as they are, hovered, focused, pressed: a click
 // whose press and release fell either side of a redraw was lost, the button under the pointer another.)
@@ -1036,7 +1159,10 @@ function draw(v) {
   else if (v.heaps) put('main', drawHeaps(v.heaps));
   else if (v.frames) put('main', drawFrames(v.frames));
   else if (v.compare) put('main', drawCompare(v.compare));
+  else if (v.split) put('main', drawSplit(v.split));
   else if (v.unbound) put('main', drawUnbound(v.unbound));
+  main.classList.toggle('split-main', Boolean(v.split));
+  drawGlow(v.tint);
   const log = main.querySelector('.log');
   if (log) log.scrollTop = log.scrollHeight;
   if (focusedPid && $('pid')) {
@@ -1050,12 +1176,15 @@ function draw(v) {
     f.setSelectionRange(f.value.length, f.value.length);
   }
   focusAfter(focus);
-  const sel = main.querySelector('.sel');
-  if (sel) {
-    const top = sel.offsetTop - main.offsetTop;
-    if (top < main.scrollTop + 40) main.scrollTop = Math.max(0, top - 40);
-    else if (top + sel.offsetHeight > main.scrollTop + main.clientHeight - 40) main.scrollTop = top + sel.offsetHeight - main.clientHeight + 40;
-  }
+  // (The selection kept in sight: in its pane's rows, each pane's, on the split; in the screen, elsewhere.)
+  const keepInSight = (box, sel) => {
+    if (!box || !sel) return;
+    const top = sel.offsetTop - box.offsetTop;
+    if (top < box.scrollTop + 40) box.scrollTop = Math.max(0, top - 40);
+    else if (top + sel.offsetHeight > box.scrollTop + box.clientHeight - 40) box.scrollTop = top + sel.offsetHeight - box.clientHeight + 40;
+  };
+  if (v.split) for (const box of main.querySelectorAll('.pane .rows')) keepInSight(box, box.querySelector('.sel'));
+  else keepInSight(main, main.querySelector('.sel'));
   if (testing && !v.status.busy && !(v.trees && !v.trees.listed)) report(v);
 }
 
@@ -1213,6 +1342,12 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
+  // (Tab moves the keys to the split's other side; elsewhere it moves the focus, as on any page.)
+  if (e.key === 'Tab' && current && current.screen === 'split') {
+    e.preventDefault();
+    send('tab');
+    return;
+  }
   const key = KEYS[e.key] || (e.key.length === 1 ? e.key : null);
   if (!key) return;
   e.preventDefault();
@@ -1269,12 +1404,14 @@ document.addEventListener('click', (e) => {
   } else if ((el = at('#pidgo'))) {
     openPid();
   } else if ((el = at('.row'))) {
-    send({ type: 'toggle', id: el.dataset.id });
+    send(el.dataset.pane ? { type: 'toggle', id: el.dataset.id, pane: el.dataset.pane } : { type: 'toggle', id: el.dataset.id });
+  } else if ((el = at('.pane'))) {
+    send({ type: 'focus', pane: el.dataset.pane });
   }
 });
 document.addEventListener('dblclick', (e) => {
   const row = e.target.closest && e.target.closest('.row');
-  if (row && row.dataset.pid) send({ type: 'process', pid: Number(row.dataset.pid) });
+  if (row && row.dataset.pid && !row.dataset.pane) send({ type: 'process', pid: Number(row.dataset.pid) });
 });
 
 document.addEventListener('input', (e) => {
