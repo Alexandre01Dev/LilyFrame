@@ -649,11 +649,14 @@ class BrowserWindow extends EventEmitter {
     if (options.hash) url.hash = options.hash;
     return this.loadURL(url.href);
   }
-  loadURL(url) {
-    return this._navigate(String(url), false);
+  loadURL(url, options) {
+    return this._navigate(String(url), false, options);
   }
-  async _navigate(url, reload) {
+  async _navigate(url, reload, options = {}) {
     if (this._destroyed) throw new Error('unbound-electron: the window was destroyed');
+    // (A page from the web: the main process is its network, lib/electron/network.cjs.)
+    if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {});
+    this._navigation = (this._navigation || 0) + 1;
     const wc = this.webContents;
     const resolved = await resolvePage(url, { webContents: wc, resourceType: 'mainFrame' });
     if (!resolved) {
@@ -672,6 +675,75 @@ class BrowserWindow extends EventEmitter {
     const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
     if (this._child) {
       // Another page: this window's FrogLight starts again (its link closes, the window stays).
+      this._respawning = true;
+      this._kill();
+    }
+    await this._spawn(resolved);
+    return done;
+  }
+  /**
+   * A page from the web (`loadURL('https://…')`), loaded by this process as Chromium's network service loads one: its
+   * session's webRequest listeners, interception and cookies, its redirects followed (`will-redirect`,
+   * `did-redirect-navigation`), its address the one it ended at. The window's FrogLight is then started on the body,
+   * kept where the spool mirrors the address (lib/electron/protocol.cjs's loadPage), and asks this process for the
+   * page's other files, fetches and cookies as it needs them (`_request`). A network failure is did-fail-load with
+   * Chromium's code, and the promise rejected as Electron's (`ERR_NAME_NOT_RESOLVED (-105) loading '…'`).
+   * `options` are loadURL's: httpReferrer, extraHeaders, postData (`[{ type: 'rawData', bytes }]`), userAgent.
+   */
+  async _navigateRemote(url, options) {
+    const wc = this.webContents;
+    const navigation = (this._navigation = (this._navigation || 0) + 1);
+    const frame = wc.mainFrame;
+    const navigationDetails = (to) => ({ url: to, isSameDocument: false, isMainFrame: true, frame, initiator: undefined });
+    wc._loading = true;
+    wc.emit('did-start-loading');
+    wc.emit('did-start-navigation', navigationDetails(url), url, false, true, frame.processId, frame.routingId);
+    const headers = {};
+    for (const line of String(options.extraHeaders || '').split(/\r?\n/)) {
+      const i = line.indexOf(':');
+      if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+    if (options.userAgent) headers['User-Agent'] = String(options.userAgent);
+    const posted = Array.isArray(options.postData) ? Buffer.concat(options.postData.filter((d) => d && d.bytes).map((d) => Buffer.from(d.bytes))) : null;
+    const httpReferrer = typeof options.httpReferrer === 'string' ? options.httpReferrer : options.httpReferrer && options.httpReferrer.url;
+    const loaded = await lazy.protocol.loadPage(
+      url,
+      { webContents: wc },
+      {
+        method: posted ? 'POST' : 'GET',
+        body: posted,
+        headers,
+        referrer: httpReferrer || '',
+        onRedirect: (to) => {
+          if (navigation !== this._navigation) return false;
+          const e = Object.assign(cancelable(), navigationDetails(to));
+          wc.emit('will-redirect', e, to, false, true, frame.processId, frame.routingId);
+          if (e.defaultPrevented) return false;
+          wc.emit('did-redirect-navigation', Object.assign(cancelable(), navigationDetails(to)), to, false, true, frame.processId, frame.routingId);
+          return true;
+        },
+      },
+    );
+    const aborted = navigation !== this._navigation || this._destroyed;
+    if (aborted || loaded.failed) {
+      const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
+      const e = new Error(`${code} (${errno}) loading '${url}'`);
+      e.code = code;
+      e.errno = errno;
+      e.url = url;
+      if (!this._destroyed) {
+        if (!aborted) wc._loading = false;
+        wc.emit('did-fail-load', cancelable(), errno, code, url, true, frame.processId, frame.routingId);
+        if (!aborted) wc.emit('did-stop-loading');
+      }
+      throw e;
+    }
+    const resolved = remoteSite(loaded);
+    wc._url = loaded.url;
+    wc.emit('did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
+    if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
+    const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
+    if (this._child) {
       this._respawning = true;
       this._kill();
     }
@@ -768,6 +840,8 @@ class BrowserWindow extends EventEmitter {
       url: wc._url,
       // (A page of the app's scheme served from its spool: the folder, and the address it stands for.)
       schemeSite: (this._site && this._site.schemeSite) || null,
+      // (A page from the web: its other files, fetches and cookies are this process's to answer, as its network.)
+      network: !!(this._site && this._site.network),
       // (The schemes registered as privileged: a standard one's addresses have an origin of their own in the page, as
       // http's do, and a page of a secure one is a secure context.)
       standardSchemes: lazy.protocol.schemesWith('standard'),
@@ -817,18 +891,57 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
-        resolvePage(String(msg.url), { webContents: this.webContents, resourceType: resourceTypeOf(String(msg.url)) }).then(
+        resolvePage(String(msg.url), { webContents: this.webContents, resourceType: resourceTypeOf(String(msg.url)), initiator: this.webContents._url }).then(
           (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
         break;
       case 'protocol-fetch':
         // (A page's fetch() of the app's scheme: the handler's answer, its method, headers and body passed on.)
-        protocolFetch(msg.request || {}, { webContents: this.webContents, resourceType: 'xhr' }).then(answer, (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
+        protocolFetch(msg.request || {}, { webContents: this.webContents, resourceType: 'xhr', initiator: this.webContents._url, fromPage: true }).then(answer, (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
+        break;
+      case 'cookie-get':
+        // (A page from the web reading document.cookie: its session's cookies for its address, HttpOnly ones left out.)
+        answer(JSON.stringify(this.webContents.session.cookies.header(pageCookieURL(this.webContents, msg.url), { http: false })));
+        break;
+      case 'cookie-set':
+        this.webContents.session.cookies.setFromHeader(pageCookieURL(this.webContents, msg.url), String(msg.cookie || ''), { http: false });
+        answer('1');
+        break;
+      case 'navigate':
+        answer('1');
+        this._pageNavigation(msg);
         break;
       default:
         answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
     }
+  }
+  /**
+   * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
+   * will-frame-navigate and will-navigate, which the app may prevent, then the window loads the address.
+   */
+  _pageNavigation(msg) {
+    const wc = this.webContents;
+    if (msg.reload) {
+      wc.reload();
+      return;
+    }
+    let url;
+    try {
+      url = new URL(String(msg.url || ''), wc._url || undefined).href;
+    } catch {
+      return;
+    }
+    const frame = wc.mainFrame;
+    const details = { url, isSameDocument: false, isMainFrame: true, frame, initiator: frame };
+    const frameEvent = Object.assign(cancelable(), details);
+    wc.emit('will-frame-navigate', frameEvent);
+    const e = Object.assign(cancelable(), details);
+    wc.emit('will-navigate', e, url, false, true, frame.processId, frame.routingId);
+    if (frameEvent.defaultPrevented || e.defaultPrevented) return;
+    this._navigate(url, false, { httpReferrer: wc._url }).catch((err) => {
+      if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
+    });
   }
   _windowEvent(msg) {
     const wc = this.webContents;
@@ -1426,15 +1539,49 @@ async function resolvePage(url, context = null) {
   return { site, page, file };
 }
 
+/** The page of the web a window loaded (protocol.loadPage's answer) as resolvePage gives a page: the spool's mirror of its site. */
+function remoteSite(loaded) {
+  const mirror = lazy.protocol.spoolSite(loaded.url);
+  let rest = '';
+  try {
+    const u = new URL(loaded.url);
+    rest = u.search + u.hash;
+  } catch {}
+  if (mirror && isInside(loaded.file, mirror.root)) {
+    const page = path.relative(mirror.root, loaded.file).split(path.sep).join('/') + rest;
+    return { site: mirror.root, page, file: loaded.file, schemeSite: { root: mirror.root, base: mirror.base }, network: true };
+  }
+  // (A body the mirror could not hold at its place: its own folder, its relative addresses still asked by address.)
+  return { site: path.dirname(loaded.file), page: path.basename(loaded.file) + rest, file: loaded.file, network: true };
+}
+
+/** The address a page's document.cookie is for: the one it says when it is of its window's origin, else its window's. */
+function pageCookieURL(wc, url) {
+  try {
+    if (url && new URL(String(url)).origin === new URL(wc._url).origin) return String(url);
+  } catch {}
+  return wc._url;
+}
+
 /**
- * A window's fetch() of the app's scheme ({ url, method, headers, body }), answered as the window's fetch reads it;
- * `null` (the fetch fails) when a webRequest listener cancelled it. `context` as resolvePage's.
+ * A window's fetch() or XMLHttpRequest ({ url, method, headers, body, credentials, mode }) of the app's scheme or of
+ * the web, answered as the window's fetch reads it ({ status, statusText, headers, body64, url, redirected, type });
+ * `null` (the fetch fails: a TypeError) when a webRequest listener cancelled it, the network failed it or CORS refused
+ * it. `context` as resolvePage's.
  */
-async function protocolFetch({ url, method, headers, body }, context = null) {
-  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: body == null ? null : String(body), context });
+async function protocolFetch({ url, method, headers, body, credentials, mode }, context = null) {
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: body == null ? null : String(body), context, credentials, mode });
   const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
   if (!r) return notFound;
   if (r.blocked) return 'null';
+  if (r.failed) {
+    // (What the console of a browser says: CORS's refusal, the network's error.)
+    const wc = context && context.webContents;
+    const said = r.console || `Failed to load resource: net::${r.failed.code}`;
+    if (wc && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }), 3, said, 0, String(url));
+    process.stderr.write(`unbound-electron: ${said}\n`);
+    return 'null';
+  }
   if (r.file) {
     let bytes;
     try {
@@ -1444,7 +1591,9 @@ async function protocolFetch({ url, method, headers, body }, context = null) {
     }
     return JSON.stringify({ status: 200, statusText: 'OK', headers: { 'content-type': contentType(r.file) }, body64: bytes.toString('base64') });
   }
-  return JSON.stringify({ status: r.status, statusText: r.statusText, headers: r.headers, body64: r.bytes.toString('base64') });
+  const where = r.url && r.url !== String(url) ? { url: r.url } : {};
+  const type = r.opaque ? 'opaque' : context && context.initiator && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
+  return JSON.stringify({ status: r.status, statusText: r.statusText, headers: r.headers, body64: r.bytes.toString('base64'), ...where, ...(r.redirected ? { redirected: true } : {}), type });
 }
 
 const CONTENT_TYPES = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };

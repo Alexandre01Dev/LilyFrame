@@ -16,8 +16,15 @@
 // cancel a request, or change a response's headers. Their details name the window (webContents, webContentsId, its
 // main frame) and the resource's type.
 //
-// Sessions keep what the app sets (preloads, permission handlers, the user agent) and give it back; their network side
-// (cookies, cache, proxy) is not LilyFrame's: the calls are accepted and answer empty.
+// http and https are the network's (lib/electron/network.cjs), unless the requester's session intercepts the scheme
+// (`protocol.handle('https')`): a window's page from the web, its files and its fetches are requested by this process,
+// through the same webRequest listeners, with the session's cookies (lib/electron/cookies.cjs) and user agent, their
+// redirects followed. The page from the web is spooled as an app's scheme's page is (`<spool>/https/<host>`), so that
+// its relative addresses are asked here as it needs them.
+//
+// Sessions keep what the app sets (preloads, permission handlers, the user agent) and give it back, and keep their
+// cookies; the rest of their network side (cache, proxy, host resolver) is not LilyFrame's: the calls are accepted and
+// answer empty.
 
 const { EventEmitter } = require('node:events');
 const { fileURLToPath } = require('node:url');
@@ -25,6 +32,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const { CookieStore } = require('./cookies.cjs');
+const network = require('./network.cjs');
 
 const lazy = {
   get app() {
@@ -230,7 +239,8 @@ function spoolSite(url) {
   const scheme = u.protocol.slice(0, -1);
   const host = u.host || '_';
   if (!/^[a-z][a-z0-9+.-]*$/i.test(scheme) || /[/\\]|^\.\.?$/.test(host)) return null;
-  return { root: path.join(spoolFolder(), scheme, host), base: `${scheme}://${u.host}`, pathname: u.pathname };
+  // (A port's colon, and an IPv6 address's, as a name Windows allows: `127.0.0.1!8080`.)
+  return { root: path.join(spoolFolder(), scheme, host.replace(/:/g, '!')), base: `${scheme}://${u.host}`, pathname: u.pathname };
 }
 
 /**
@@ -379,6 +389,16 @@ class WebRequest {
 
 const sessions = new Map();
 
+/** Where a persistent session keeps its cookies (null for an in-memory one): its folder of the app's user data. */
+function cookieFile(partition) {
+  const p = String(partition);
+  if (p.startsWith('path:')) return path.join(p.slice(5), 'unbound-cookies.json');
+  if (p !== '' && !p.startsWith('persist:')) return null;
+  const userData = lazy.app.getPath('userData');
+  if (!userData) return null;
+  return p === '' ? path.join(userData, 'unbound-cookies.json') : path.join(userData, 'Partitions', encodeURIComponent(p.slice(8)), 'unbound-cookies.json');
+}
+
 class Session extends EventEmitter {
   constructor(partition) {
     super();
@@ -388,12 +408,9 @@ class Session extends EventEmitter {
     this._preloads = [];
     this._userAgent = '';
     this._spellcheck = false;
-    this.cookies = Object.assign(new EventEmitter(), {
-      get: () => Promise.resolve([]),
-      set: () => Promise.resolve(),
-      remove: () => Promise.resolve(),
-      flushStore: () => Promise.resolve(),
-    });
+    // (Its cookies: what the servers its windows' pages are loaded from set, what their pages' document.cookie reads and
+    // writes, kept in its folder of the app's user data when it is persistent: lib/electron/cookies.cjs.)
+    this.cookies = new CookieStore(() => cookieFile(partition));
     this.serviceWorkers = Object.assign(new EventEmitter(), { getAllRunning: () => ({}), getFromVersionID: () => null });
     this.extensions = Object.assign(new EventEmitter(), { getAllExtensions: () => [], loadExtension: () => Promise.reject(new Error('unbound-electron: no extensions')), removeExtension() {}, getExtension: () => null });
     this.netLog = { startLogging: () => Promise.resolve(), stopLogging: () => Promise.resolve(), currentlyLogging: false };
@@ -545,47 +562,126 @@ function headerValues(headers, asArrays) {
   return out;
 }
 
+/** How many times a listener's redirectURL may send a request elsewhere, and a server's redirects (Chromium's 20). */
 const MAX_REDIRECTS = 5;
+const MAX_NETWORK_REDIRECTS = 20;
+
+/** The schemes the network answers when the requester's session does not intercept them. */
+const WEB = new Set(['http', 'https']);
 
 /**
- * The answer to a request of `url` ({ method, headers, body, context }) by a handler of its scheme (any session's; the
- * default session's first), as respond() of a protocol gives it, or { blocked } when a webRequest listener cancelled it;
- * null when no handler serves the scheme. `context` is the requester: { webContents, resourceType } (a window's page,
- * its script, its fetch); the webContents's session's webRequest listeners see the request first, as Electron's do.
+ * The answer to a request of `url` ({ method, headers, body, context, … }) as respond() of a protocol gives it
+ * ({ file } or { status, statusText, headers, bytes }, with the address answered, `url`, and `redirected`), { blocked }
+ * when a webRequest listener cancelled it, { failed: { errno, code } } when the network failed it (Chromium's code),
+ * null when nothing serves its scheme. An app's scheme is answered by a handler of any session (the default session's
+ * first); http and https by the requester's session's handler (`protocol.handle('https')`) when it has one, else by the
+ * network (lib/electron/network.cjs), its cookies the session's.
+ *
+ * `context` is the requester: { webContents, resourceType, initiator (the page's address), fromPage (a page's own
+ * fetch: the headers it may not set left out), onRedirect(url, status) (false cancels) }; the webContents's session's
+ * webRequest listeners see the request first, as Electron's do. A page's fetch also gives `credentials` ('omit',
+ * 'same-origin', 'include') and `mode` ('cors', 'no-cors', 'same-origin', 'navigate'): another origin's answer is
+ * then CORS's to let through.
  */
 async function respond(url, init = {}, redirects = 0) {
   const answer = await respondOnce(url, init, redirects);
-  // (UNBOUND_ELECTRON_TRACE_SCHEMES=1: each request of an app's scheme and its answer, on stderr.)
+  // (UNBOUND_ELECTRON_TRACE_SCHEMES=1: each request of an app's scheme or of the network and its answer, on stderr.)
   if (process.env.UNBOUND_ELECTRON_TRACE_SCHEMES === '1') {
-    const what = !answer ? 'no handler' : answer.blocked ? 'blocked' : answer.file ? `file ${answer.file}` : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes`;
-    process.stderr.write(`unbound-electron: ${String(init.method || 'GET').toUpperCase()} ${url} (${(init.context && init.context.resourceType) || 'other'}) → ${what}\n`);
+    const what = !answer
+      ? 'no handler'
+      : answer.blocked
+        ? 'blocked'
+        : answer.failed
+          ? `failed net::${answer.failed.code} (${answer.failed.errno})`
+          : answer.file
+            ? `file ${answer.file}`
+            : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes${answer.redirected ? ` (from ${url})` : ''}`;
+    const at = answer && answer.redirected && answer.url ? answer.url : url;
+    process.stderr.write(`unbound-electron: ${String(init.method || 'GET').toUpperCase()} ${at} (${(init.context && init.context.resourceType) || 'other'}) → ${what}\n`);
   }
   return answer;
 }
 
-async function respondOnce(url, { method = 'GET', headers = {}, body = null, context = null } = {}, redirects = 0) {
-  let scheme;
+/** The value of a header of an object of them, by its name in any case ('' when absent). */
+function headerOf(headers, name) {
+  const key = Object.keys(headers || {}).find((k) => k.toLowerCase() === name);
+  return key === undefined ? '' : headers[key];
+}
+
+/** An object of headers without the one named `name` (in any case). */
+function withoutHeader(headers, name) {
+  const out = {};
+  for (const [k, v] of Object.entries(headers || {})) if (k.toLowerCase() !== name) out[k] = v;
+  return out;
+}
+
+async function respondOnce(url, init = {}, redirects = 0) {
+  const { method = 'GET', headers = {}, body = null, context = null } = init;
+  let parsed;
   try {
-    scheme = new URL(url).protocol.slice(0, -1);
+    parsed = new URL(url);
   } catch {
     return null;
   }
-  const handlers = protocolsFor(scheme);
-  if (!handlers.length) return null;
+  const scheme = parsed.protocol.slice(0, -1).toLowerCase();
   const wc = (context && context.webContents) || null;
-  const web = ((wc && wc.session) || session.defaultSession).webRequest;
+  const ses = (wc && wc.session) || session.defaultSession;
+  const web = ses.webRequest;
+  const isWeb = WEB.has(scheme);
+  // (http and https: the requester's session's own interception, else the network; an app's scheme: any session's.)
+  const handlers = isWeb ? (ses.protocol._handlers.has(scheme) ? [ses.protocol] : []) : protocolsFor(scheme);
+  if (!handlers.length && !isWeb) return null;
   const upper = String(method || 'GET').toUpperCase();
-  let requestHeaders = headerValues(headers, false);
-  if (wc && typeof wc.getUserAgent === 'function' && !Object.keys(requestHeaders).some((k) => k.toLowerCase() === 'user-agent')) {
-    requestHeaders['User-Agent'] = wc.getUserAgent();
+  const resourceType = (context && context.resourceType) || 'other';
+  const fromPage = !!(context && context.fromPage);
+  const initiator = (context && context.initiator) || '';
+  const pageOrigin = network.originOf(initiator);
+  const crossOrigin = !!pageOrigin && parsed.origin !== pageOrigin;
+  const mode = init.mode || (fromPage ? 'cors' : 'no-cors');
+  const credentials = init.credentials || (fromPage ? 'same-origin' : 'include');
+  const withCookies = credentials === 'include' || (credentials === 'same-origin' && !crossOrigin);
+  // (CORS: a page's own request to another origin, unless the window's webSecurity is off.)
+  const webSecurity = !(wc && wc._prefs && wc._prefs.webSecurity === false);
+  const cors = isWeb && fromPage && crossOrigin && webSecurity && mode === 'cors';
+  if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'same-origin') {
+    return { failed: network.failure('FAILED'), console: `Fetch API cannot load ${url}. Request mode is "same-origin" but the URL's origin is not same as the request origin ${pageOrigin}.` };
+  }
+
+  let requestHeaders = {};
+  for (const [k, v] of Object.entries(headerValues(headers, false))) {
+    if (!(isWeb && fromPage && network.forbiddenRequestHeader(k))) requestHeaders[k] = v;
+  }
+  const has = (name) => Object.keys(requestHeaders).some((k) => k.toLowerCase() === name);
+  if (!has('user-agent')) {
+    if (wc && typeof wc.getUserAgent === 'function') requestHeaders['User-Agent'] = wc.getUserAgent();
+    else if (isWeb) requestHeaders['User-Agent'] = ses.getUserAgent();
+  }
+  let referrer = '';
+  if (isWeb) {
+    // (What a browser adds: what it accepts, its languages, where the request comes from, the session's cookies.)
+    if (!has('accept')) requestHeaders['Accept'] = network.ACCEPT[resourceType] || '*/*';
+    if (!has('accept-language')) {
+      let locale = 'en-US';
+      try {
+        locale = lazy.app.getLocale() || locale;
+      } catch {}
+      requestHeaders['Accept-Language'] = network.acceptLanguage(locale);
+    }
+    referrer = init.referrer !== undefined ? (init.referrer ? network.referrerFor(init.referrer, url) || '' : '') : network.referrerFor(initiator, url) || '';
+    if (referrer) requestHeaders['Referer'] = referrer;
+    if (pageOrigin && fromPage && (cors || (upper !== 'GET' && upper !== 'HEAD'))) requestHeaders['Origin'] = pageOrigin;
+    if (withCookies) {
+      const cookie = ses.cookies.header(url);
+      if (cookie) requestHeaders['Cookie'] = cookie;
+    }
   }
   const details = {
-    id: nextRequestId++,
+    id: init.id || nextRequestId++,
     url,
     method: upper,
-    referrer: '',
+    referrer,
     timestamp: Date.now(),
-    resourceType: (context && context.resourceType) || 'other',
+    resourceType,
     ...(wc ? { webContentsId: wc.id, webContents: wc, frame: wc.mainFrame } : {}),
     ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.from(String(body)) }] } : {}),
   };
@@ -593,32 +689,119 @@ async function respondOnce(url, { method = 'GET', headers = {}, body = null, con
     web._notify('errorOccurred', { ...details, fromCache: false, error: 'net::ERR_BLOCKED_BY_CLIENT' });
     return { blocked: true };
   };
+  const failNetwork = (f, message) => {
+    web._notify('errorOccurred', { ...details, fromCache: false, error: `net::${f.code}` });
+    return message ? { failed: f, console: message } : { failed: f };
+  };
+  // (Another address the request goes to instead, as the same request: a listener's redirectURL, a server's redirect.)
+  const redirect = async (to, statusCode, responseHeaders, next) => {
+    web._notify('beforeRedirect', { ...details, redirectURL: to, statusCode, fromCache: false, ip: '', responseHeaders: responseHeaders || {} });
+    if (context && typeof context.onRedirect === 'function' && (await context.onRedirect(to, statusCode)) === false) {
+      return failNetwork(network.failure('ABORTED'));
+    }
+    const answer = await respond(to, { ...init, ...next, id: details.id }, redirects + 1);
+    if (answer && !answer.blocked && !answer.failed) answer.redirected = true;
+    return answer;
+  };
+
   const before = await web._blocking('beforeRequest', { ...details });
   if (before && before.cancel) return fail();
   if (before && typeof before.redirectURL === 'string' && before.redirectURL && redirects < MAX_REDIRECTS) {
-    web._notify('beforeRedirect', { ...details, redirectURL: before.redirectURL, statusCode: 307, fromCache: false });
-    return respond(before.redirectURL, { method: upper, headers, body, context }, redirects + 1);
+    return redirect(before.redirectURL, 307, null, {});
   }
   const sending = await web._blocking('beforeSendHeaders', { ...details, requestHeaders: { ...requestHeaders } });
   if (sending && sending.cancel) return fail();
   if (sending && sending.requestHeaders && typeof sending.requestHeaders === 'object') requestHeaders = headerValues(sending.requestHeaders, false);
   web._notify('sendHeaders', { ...details, requestHeaders: { ...requestHeaders } });
+
+  // (CORS's preflight, for a request that is not a simple one: OPTIONS, over the network, which the page never sees.)
+  if (cors) {
+    const pageHeaders = {};
+    for (const [k, v] of Object.entries(headerValues(headers, false))) if (!network.forbiddenRequestHeader(k)) pageHeaders[k] = v;
+    const { needed, names } = network.preflightNeeds(upper, pageHeaders);
+    if (needed) {
+      const preflightHeaders = { Accept: '*/*', Origin: pageOrigin, 'Access-Control-Request-Method': upper, 'User-Agent': headerOf(requestHeaders, 'user-agent') || ses.getUserAgent() };
+      if (names.length) preflightHeaders['Access-Control-Request-Headers'] = names.join(',');
+      if (referrer) preflightHeaders['Referer'] = referrer;
+      let pre;
+      try {
+        pre = await network.send(url, { method: 'OPTIONS', headers: preflightHeaders });
+      } catch (e) {
+        return failNetwork(network.netError(e));
+      }
+      const refused = network.preflightCheck(url, pageOrigin, credentials, upper, names, pre.status, pre.headers);
+      if (refused) return failNetwork(network.failure('FAILED'), refused);
+    }
+  }
+
   let answer = null;
   for (const p of handlers) {
     answer = await p.respond(url, { method: upper, headers: requestHeaders, body });
     if (answer) break;
   }
-  if (!answer) return null;
-  const statusCode = answer.file ? 200 : answer.status;
-  if (!answer.file) {
-    const statusLine = `HTTP/1.1 ${answer.status} ${answer.statusText || ''}`.trim();
-    const received = await web._blocking('headersReceived', { ...details, statusCode, statusLine, responseHeaders: headerValues(answer.headers, true) });
-    if (received && received.cancel) return fail();
-    if (received && received.responseHeaders && typeof received.responseHeaders === 'object') answer.headers = headerValues(received.responseHeaders, false);
+  if (!answer && !isWeb) return null;
+  if (!answer) {
+    try {
+      answer = await network.send(url, { method: upper, headers: requestHeaders, body });
+    } catch (e) {
+      return failNetwork(network.netError(e));
+    }
   }
+  const statusCode = answer.file ? 200 : answer.status;
+  let setCookies = Array.isArray(answer.setCookies) ? answer.setCookies : [];
+  if (!answer.file) {
+    // (A handler's Set-Cookie headers, one line each, as the network's are.)
+    if (isWeb && !answer.setCookies && answer.headers && headerOf(answer.headers, 'set-cookie')) {
+      setCookies = String(headerOf(answer.headers, 'set-cookie')).split(/\n/).filter(Boolean);
+      answer.headers = withoutHeader(answer.headers, 'set-cookie');
+    }
+    const statusLine = `HTTP/1.1 ${answer.status} ${answer.statusText || ''}`.trim();
+    const responseHeaders = headerValues(answer.headers, true);
+    if (setCookies.length) responseHeaders['set-cookie'] = setCookies.slice();
+    const received = await web._blocking('headersReceived', { ...details, statusCode, statusLine, responseHeaders });
+    if (received && received.cancel) return fail();
+    if (received && received.responseHeaders && typeof received.responseHeaders === 'object') {
+      const changed = received.responseHeaders;
+      if (isWeb) {
+        const lines = headerOf(changed, 'set-cookie');
+        setCookies = lines === '' ? [] : (Array.isArray(lines) ? lines : [lines]).map(String);
+        answer.headers = headerValues(withoutHeader(changed, 'set-cookie'), false);
+      } else answer.headers = headerValues(changed, false);
+    }
+  }
+  delete answer.setCookies;
+  // (The session keeps what the server set, for every request that carries cookies, as Chromium's store does.)
+  if (isWeb && withCookies) for (const line of setCookies) ses.cookies.setFromHeader(url, line);
   const done = { ...details, statusCode, fromCache: false, ip: '', responseHeaders: headerValues(answer.headers || {}, true) };
+  // (A server's redirect, followed as fetch follows it: 303, and 301 or 302 of a POST, become GET without a body.)
+  const location = !answer.file && isWeb && [301, 302, 303, 307, 308].includes(answer.status) ? String(headerOf(answer.headers, 'location') || '') : '';
+  if (location && init.redirect !== 'manual') {
+    let to;
+    try {
+      to = new URL(location, url);
+    } catch {
+      return failNetwork(network.failure('INVALID_REDIRECT'));
+    }
+    if (!WEB.has(to.protocol.slice(0, -1)) && !privileged.has(to.protocol.slice(0, -1))) return failNetwork(network.failure('UNSAFE_REDIRECT'));
+    if (redirects >= MAX_NETWORK_REDIRECTS) return failNetwork(network.failure('TOO_MANY_REDIRECTS'));
+    const toGet = (answer.status === 303 && upper !== 'HEAD') || ((answer.status === 301 || answer.status === 302) && upper === 'POST');
+    let nextHeaders = headers;
+    if (toGet) nextHeaders = withoutHeader(withoutHeader(withoutHeader(headers, 'content-type'), 'content-language'), 'content-encoding');
+    // (Credentials meant for one origin do not follow the request to another.)
+    if (to.origin !== parsed.origin) nextHeaders = withoutHeader(nextHeaders, 'authorization');
+    return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders });
+  }
+  if (cors) {
+    const refused = network.corsCheck(url, pageOrigin, credentials, answer.status, answer.headers || {});
+    if (refused) return failNetwork(network.failure('FAILED'), refused);
+    answer.headers = network.exposedHeaders(answer.headers || {}, credentials);
+  } else if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'no-cors') {
+    // (Another origin's answer to a no-cors request: opaque, nothing of it the page's to read.)
+    answer = { status: 0, statusText: '', headers: {}, bytes: Buffer.alloc(0), opaque: true };
+  }
   web._notify('responseStarted', done);
   web._notify('completed', done);
+  answer.url = url;
   return answer;
 }
 
@@ -632,10 +815,41 @@ async function resolveToFile(url, context = null) {
     process.stderr.write(`unbound-electron: the handler of ${url} threw: ${e && e.stack ? e.stack : e}\n`);
     return null;
   }
-  if (!answer || answer.blocked) return null;
+  if (!answer || answer.blocked || answer.failed) return null;
   if (answer.file) return answer.file;
   if (answer.status < 200 || answer.status > 299) return null;
-  return spool(url, answer.bytes);
+  return spool(answer.url || url, answer.bytes);
+}
+
+/**
+ * A window's page from the web (`loadURL('https://…')`): requested as a browser navigates (through the window's
+ * session: its webRequest listeners, its interception of the scheme, its cookies), its redirects followed, its body
+ * written where the spool mirrors its address. { file, url (the address it ended at), status, statusText }, or
+ * { failed: { errno, code } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105). An answer of any status is the page, as
+ * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status) }.
+ */
+async function loadPage(url, context = {}, options = {}) {
+  let answer;
+  try {
+    answer = await respond(url, {
+      method: options.method || 'GET',
+      headers: options.headers || {},
+      body: options.body == null ? null : options.body,
+      referrer: options.referrer || '',
+      context: { ...context, resourceType: 'mainFrame', onRedirect: options.onRedirect },
+    });
+  } catch (e) {
+    process.stderr.write(`unbound-electron: loading ${url}: ${e && e.stack ? e.stack : e}\n`);
+    return { failed: network.failure('FAILED') };
+  }
+  if (!answer) return { failed: network.failure('UNKNOWN_URL_SCHEME') };
+  if (answer.blocked) return { failed: network.failure('BLOCKED_BY_CLIENT') };
+  if (answer.failed) return { failed: answer.failed };
+  const at = answer.url || url;
+  if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {} };
+  const file = spool(at, answer.bytes);
+  if (!file) return { failed: network.failure('FAILED') };
+  return { file, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {} };
 }
 
 const session = {
@@ -658,4 +872,7 @@ module.exports = {
   matchesPattern,
   respond,
   resolveToFile,
+  loadPage,
+  spool,
+  originOf: network.originOf,
 };

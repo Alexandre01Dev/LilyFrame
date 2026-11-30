@@ -1,0 +1,340 @@
+'use strict';
+// A session's cookies (Electron's `session.cookies`): one store per session, shared by every way a cookie comes and
+// goes, as Chromium's cookie store is: what a server sets on a window's requests (the page, its files, its fetches,
+// which the main process makes: network.cjs), what the page's `document.cookie` reads and writes (the window's REQUEST
+// `cookie-get` / `cookie-set`), and what the app reads and changes here (`get`, `set`, `remove`, the `changed` event).
+//
+// The rules are RFC 6265's as Chromium applies them: a cookie is the server's host's alone unless it names a Domain
+// the host is in, its Path defaults to the request's folder, Max-Age wins over Expires, a Secure cookie is set from
+// and sent to secure addresses only, an HttpOnly cookie is never read nor written by a page's script. Not applied:
+// the public suffix list (a Domain that is a whole suffix, `co.uk`, is refused only when it has no dot), SameSite (a
+// cookie is sent on cross-site requests whatever its SameSite; kept and given back as set), and the store's limits.
+//
+// A persistent session's cookies that outlive the process (an Expires or a Max-Age) are kept in its folder of the
+// app's user data (`unbound-cookies.json`, Electron's `Cookies` database being Chromium's own), read when the store is
+// first used and written soon after each change and at exit.
+
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const net = require('node:net');
+
+/** The latest date a cookie keeps (Chromium caps an expiry at 400 days from now). */
+const MAX_AGE_SECONDS = 400 * 24 * 3600;
+const MAX_COOKIES = 3000;
+
+/** A host in lower case, without the brackets of an IPv6 address. */
+function canonicalHost(host) {
+  return String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+}
+
+/** RFC 6265's domain-match: `host` is `domain` or a name below it (an IP address only itself). */
+function domainMatch(host, domain) {
+  if (host === domain) return true;
+  return !net.isIP(host) && host.endsWith('.' + domain);
+}
+
+/** RFC 6265's default-path: the request path's folder ("/" for none). */
+function defaultPath(pathname) {
+  if (!pathname || pathname[0] !== '/') return '/';
+  const i = pathname.lastIndexOf('/');
+  return i <= 0 ? '/' : pathname.slice(0, i);
+}
+
+/** RFC 6265's path-match. */
+function pathMatch(requestPath, cookiePath) {
+  if (requestPath === cookiePath) return true;
+  if (!requestPath.startsWith(cookiePath)) return false;
+  return cookiePath.endsWith('/') || requestPath[cookiePath.length] === '/';
+}
+
+/** Whether an address is a secure one for cookies: https, wss, or this machine (Chromium treats it as trustworthy). */
+function secureURL(u) {
+  if (u.protocol === 'https:' || u.protocol === 'wss:') return true;
+  const host = canonicalHost(u.hostname);
+  return host === 'localhost' || host.endsWith('.localhost') || host === '::1' || /^127\./.test(host);
+}
+
+function parseURL(url) {
+  try {
+    const u = url instanceof URL ? url : new URL(String(url));
+    return /^(https?|wss?):$/.test(u.protocol) ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+const SAME_SITE = { strict: 'strict', lax: 'lax', none: 'no_restriction' };
+
+class CookieStore extends EventEmitter {
+  /**
+   * `file`: where a persistent session keeps its cookies (null: memory only), or a function giving it when the store is
+   * first used (the app may move its user data, app.setPath('userData'), after its sessions are made).
+   */
+  constructor(file = null) {
+    super();
+    this._fileOf = typeof file === 'function' ? file : () => file;
+    this._file = null;
+    this._cookies = null; // [cookie], loaded on first use
+    this._saveTimer = null;
+    this._nextCreation = 1;
+  }
+
+  _all() {
+    if (this._cookies) return this._cookies;
+    this._cookies = [];
+    try {
+      this._file = this._fileOf() || null;
+    } catch {
+      this._file = null;
+    }
+    if (this._file) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(this._file, 'utf8'));
+        const now = Date.now() / 1000;
+        for (const c of Array.isArray(saved) ? saved : []) {
+          if (c && typeof c.name === 'string' && typeof c.domain === 'string' && c.expirationDate > now) {
+            this._cookies.push({ ...c, session: false, creation: this._nextCreation++ });
+          }
+        }
+      } catch {}
+      const file = this._file;
+      process.once('exit', () => this._saveNow(file));
+    }
+    return this._cookies;
+  }
+
+  /** The cookies alive now (the expired ones taken out, `changed` told). */
+  _live() {
+    const all = this._all();
+    const now = Date.now() / 1000;
+    for (let i = all.length - 1; i >= 0; i--) {
+      if (!all[i].session && all[i].expirationDate <= now) {
+        const [gone] = all.splice(i, 1);
+        this._changed(gone, 'expired', true);
+      }
+    }
+    return all;
+  }
+
+  _changed(cookie, cause, removed) {
+    if (!cookie.session) this._scheduleSave();
+    if (this.listenerCount('changed')) this.emit('changed', { preventDefault() {}, defaultPrevented: false }, publicCookie(cookie), cause, removed);
+  }
+
+  _scheduleSave() {
+    if (!this._file || this._saveTimer) return;
+    this._saveTimer = setTimeout(() => {
+      this._saveTimer = null;
+      this._saveNow(this._file);
+    }, 1000);
+    this._saveTimer.unref();
+  }
+
+  _saveNow(file) {
+    if (!file || !this._cookies) return;
+    const keep = this._cookies.filter((c) => !c.session).map(publicCookie);
+    try {
+      if (!keep.length && !fs.existsSync(file)) return;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(keep));
+    } catch {}
+  }
+
+  /**
+   * Keeps a cookie (a parsed one, `record`), replacing the one of the same name, domain and path; `http` false for a
+   * page's script, which may neither set an HttpOnly cookie nor replace one. Returns whether it was kept.
+   */
+  _put(record, http) {
+    const all = this._live();
+    const at = all.findIndex((c) => c.name === record.name && c.domain === record.domain && c.path === record.path);
+    if (at >= 0) {
+      const old = all[at];
+      if (!http && old.httpOnly) return false;
+      record.creation = old.creation;
+      all.splice(at, 1);
+      this._changed(old, 'overwrite', true);
+    } else {
+      record.creation = this._nextCreation++;
+    }
+    // (An expiry in the past removes the cookie: the one it replaced is gone, nothing is added.)
+    if (!record.session && record.expirationDate <= Date.now() / 1000) return true;
+    all.push(record);
+    if (all.length > MAX_COOKIES) {
+      all.sort((a, b) => a.creation - b.creation);
+      this._changed(all.shift(), 'evicted', true);
+    }
+    this._changed(record, 'explicit', false);
+    return true;
+  }
+
+  /**
+   * A cookie line (a Set-Cookie header's value, or what a page's script assigns to document.cookie) for the address
+   * `url`, kept when RFC 6265 allows it; `http` false for a script's. Returns whether it was kept.
+   */
+  setFromHeader(url, line, { http = true } = {}) {
+    const u = parseURL(url);
+    if (!u) return false;
+    const record = parseCookieLine(String(line), u, http);
+    return record ? this._put(record, http) : false;
+  }
+
+  /**
+   * The Cookie header for a request of `url`: the name=value pairs of the cookies sent to it, longest path first, then
+   * oldest; `http` false for document.cookie (no HttpOnly cookie). '' when none.
+   */
+  header(url, { http = true } = {}) {
+    const u = parseURL(url);
+    if (!u) return '';
+    return this._matching(u, http)
+      .map((c) => (c.name === '' ? c.value : `${c.name}=${c.value}`))
+      .join('; ');
+  }
+
+  _matching(u, http) {
+    const host = canonicalHost(u.hostname);
+    const secure = secureURL(u);
+    const pathname = u.pathname || '/';
+    return this._live()
+      .filter((c) => (c.hostOnly ? host === c.domain : domainMatch(host, c.domain)) && pathMatch(pathname, c.path) && (!c.secure || secure) && (http || !c.httpOnly))
+      .sort((a, b) => b.path.length - a.path.length || a.creation - b.creation);
+  }
+
+  // ---- Electron's Cookies ----
+
+  /** The cookies matching `filter` ({ url, name, domain, path, secure, session, httpOnly }), as Electron gives them. */
+  get(filter = {}) {
+    filter = filter || {};
+    let list;
+    if (filter.url) {
+      const u = parseURL(filter.url);
+      list = u ? this._matching(u, true) : [];
+    } else list = this._live().slice();
+    if (typeof filter.name === 'string') list = list.filter((c) => c.name === filter.name);
+    if (typeof filter.domain === 'string') {
+      const d = canonicalHost(filter.domain.replace(/^\./, ''));
+      list = list.filter((c) => domainMatch(c.domain, d));
+    }
+    if (typeof filter.path === 'string') list = list.filter((c) => c.path === filter.path);
+    for (const key of ['secure', 'session', 'httpOnly']) if (typeof filter[key] === 'boolean') list = list.filter((c) => c[key] === filter[key]);
+    return Promise.resolve(list.map(publicCookie));
+  }
+
+  /** Sets a cookie from Electron's details ({ url, name, value, domain, path, secure, httpOnly, expirationDate, sameSite }). */
+  set(details = {}) {
+    const u = parseURL(details && details.url);
+    if (!u) return Promise.reject(new Error('Failed to set cookie with an invalid url'));
+    const host = canonicalHost(u.hostname);
+    let domain = host;
+    let hostOnly = true;
+    if (details.domain) {
+      const d = canonicalHost(String(details.domain).replace(/^\./, ''));
+      if (!domainMatch(host, d)) return Promise.reject(new Error('Failed to set cookie with an invalid domain attribute'));
+      domain = d;
+      hostOnly = false;
+    }
+    const secure = !!details.secure;
+    if (secure && !secureURL(u)) return Promise.reject(new Error('Failed to set cookie with the secure attribute on an insecure address'));
+    const expiration = Number(details.expirationDate);
+    const record = {
+      name: String(details.name ?? ''),
+      value: String(details.value ?? ''),
+      domain,
+      hostOnly,
+      path: typeof details.path === 'string' && details.path.startsWith('/') ? details.path : defaultPath(u.pathname),
+      secure,
+      httpOnly: !!details.httpOnly,
+      session: !Number.isFinite(expiration),
+      expirationDate: Number.isFinite(expiration) ? Math.min(expiration, Date.now() / 1000 + MAX_AGE_SECONDS) : undefined,
+      sameSite: ['unspecified', 'no_restriction', 'lax', 'strict'].includes(details.sameSite) ? details.sameSite : 'lax',
+    };
+    if (/[;\x00-\x08\x0a-\x1f\x7f]/.test(record.name + record.value)) return Promise.reject(new Error('Failed to set cookie with an invalid name or value'));
+    this._put(record, true);
+    return Promise.resolve();
+  }
+
+  /** Removes the cookies named `name` that `url` would be sent. */
+  remove(url, name) {
+    const u = parseURL(url);
+    if (!u) return Promise.resolve();
+    const all = this._all();
+    for (const c of this._matching(u, true).filter((x) => x.name === String(name))) {
+      const at = all.indexOf(c);
+      if (at >= 0) all.splice(at, 1);
+      this._changed(c, 'explicit', true);
+    }
+    return Promise.resolve();
+  }
+
+  flushStore() {
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer);
+      this._saveTimer = null;
+    }
+    this._saveNow(this._file);
+    return Promise.resolve();
+  }
+}
+
+/** A cookie as Electron's Cookie object (`domain` with a leading dot for a domain cookie). */
+function publicCookie(c) {
+  const out = { name: c.name, value: c.value, domain: c.hostOnly ? c.domain : '.' + c.domain, hostOnly: c.hostOnly, path: c.path, secure: c.secure, httpOnly: c.httpOnly, session: c.session, sameSite: c.sameSite };
+  if (!c.session) out.expirationDate = c.expirationDate;
+  return out;
+}
+
+/**
+ * A Set-Cookie line read as RFC 6265's storage model reads it, for the address `u`: the cookie to keep, or null when
+ * it must be ignored (a Domain the host is not in, a Secure cookie from an insecure address, an HttpOnly one from a
+ * script, a name or value with control characters).
+ */
+function parseCookieLine(line, u, http) {
+  const [pair, ...attributes] = line.split(';');
+  const eq = pair.indexOf('=');
+  const name = (eq < 0 ? '' : pair.slice(0, eq)).trim();
+  const value = (eq < 0 ? pair : pair.slice(eq + 1)).trim();
+  if (name === '' && value === '') return null;
+  if (/[\x00-\x08\x0a-\x1f\x7f]/.test(name + value)) return null;
+  const host = canonicalHost(u.hostname);
+  let domain = null;
+  let cookiePath = null;
+  let maxAge = null;
+  let expires = null;
+  let secure = false;
+  let httpOnly = false;
+  let sameSite = 'unspecified';
+  for (const raw of attributes) {
+    const i = raw.indexOf('=');
+    const key = (i < 0 ? raw : raw.slice(0, i)).trim().toLowerCase();
+    const v = i < 0 ? '' : raw.slice(i + 1).trim();
+    if (key === 'domain') {
+      const d = canonicalHost(v.replace(/^\./, ''));
+      if (d) domain = d;
+    } else if (key === 'path') cookiePath = v.startsWith('/') ? v : null;
+    else if (key === 'max-age') {
+      if (/^-?\d+$/.test(v)) maxAge = Number(v);
+    } else if (key === 'expires') {
+      const t = Date.parse(v);
+      if (Number.isFinite(t)) expires = t / 1000;
+    } else if (key === 'secure') secure = true;
+    else if (key === 'httponly') httpOnly = true;
+    else if (key === 'samesite') sameSite = SAME_SITE[v.toLowerCase()] || 'unspecified';
+  }
+  if (httpOnly && !http) return null;
+  if (secure && !secureURL(u)) return null;
+  let hostOnly = true;
+  if (domain !== null && domain !== host) {
+    // (A Domain the host is not in, or a top-level name alone, is refused.)
+    if (!domainMatch(host, domain) || !domain.includes('.')) return null;
+    hostOnly = false;
+  } else if (domain !== null) hostOnly = false;
+  const now = Date.now() / 1000;
+  let expirationDate;
+  if (maxAge !== null) expirationDate = maxAge <= 0 ? 0 : now + maxAge;
+  else if (expires !== null) expirationDate = expires;
+  const session = expirationDate === undefined;
+  if (!session) expirationDate = Math.min(expirationDate, now + MAX_AGE_SECONDS);
+  return { name, value, domain: domain || host, hostOnly, path: cookiePath || defaultPath(u.pathname), secure, httpOnly, session, expirationDate, sameSite };
+}
+
+module.exports = { CookieStore, parseCookieLine, domainMatch, pathMatch, defaultPath, secureURL };
