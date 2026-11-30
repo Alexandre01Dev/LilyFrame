@@ -1098,7 +1098,11 @@ impl ViewPages {
             return false;
         }
         for kind in [PointerKind::Move, PointerKind::Down, PointerKind::Up] {
-            self.pointer(host, Pointer { kind, x: at.0, y: at.1, button, notches: 0.0, shift: false }, 0);
+            let route = self.pointer(host, Pointer { kind, x: at.0, y: at.1, button, notches: 0.0, shift: false }, 0);
+            // (A press on a draggable region is the window's: the page hears neither it nor its release.)
+            if route.drag {
+                break;
+            }
         }
         true
     }
@@ -1554,5 +1558,35 @@ mod tests {
         assert!(route.drag);
         let buttons = page_host.inputs(4).into_iter().filter(|i| matches!(i, Input::Button { action: 1, .. })).count();
         assert_eq!(buttons, 2, "the page heard the framed window's press and the no-drag one, not the drags");
+    }
+
+    /// A scripted click (a test's `--click`) on a draggable region is the window's, as a press is: the page hears neither
+    /// its press nor its release; one on a no-drag part is the page's, both.
+    #[cfg(unix)]
+    #[test]
+    fn a_click_on_a_draggable_region_is_not_the_page_s() {
+        let mut page_host = FakePageHost::new("drag-click");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.drag_regions = true;
+        pages.layout(&[placed(3, 100.0, 200.0)]);
+        pages.open_remote(&mut host, 3, &page_host.socket()).unwrap();
+        page_host.heard(1);
+        let regions = [Region { x: 0.0, y: 0.0, w: 200.0, h: 30.0, kind: 1 }, Region { x: 150.0, y: 0.0, w: 50.0, h: 30.0, kind: 2 }];
+        page_host.send(crate::view_link::kind::REGIONS, &crate::view_link::regions_to_json(&regions));
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !pages.poll_remotes().changed && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(pages.click(&mut host, (120.0, 10.0), 0));
+        assert!(pages.click(&mut host, (270.0, 10.0), 0));
+        // (Until the last click's release, which comes after anything the first one sent.)
+        let mut buttons = Vec::new();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !buttons.contains(&0) && Instant::now() < deadline {
+            buttons.extend(page_host.inputs(1).into_iter().filter_map(|i| if let Input::Button { action, .. } = i { Some(action) } else { None }));
+        }
+        assert_eq!(buttons, vec![1, 0], "the no-drag click's press and release alone");
     }
 }
