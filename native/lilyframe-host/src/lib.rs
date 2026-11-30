@@ -12,7 +12,7 @@ pub mod bytecode;
 pub mod clusters;
 pub mod core;
 pub mod desktop;
-mod decode;
+pub mod decode;
 mod date_picker;
 mod dates;
 pub mod document;

@@ -91,6 +91,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
   default).
+- **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
+  what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
   `--wheel chromium|instant|<px>|<pct>%`, `--states on|off`, `--color-scheme light|dark|system` (prefers-color-scheme;
   system, the platform's theme, by default as Edge; a bench against headless Edge, which answers light, passes light).
@@ -803,6 +805,82 @@ offers dialogs or a menu. An iframe's realm and a worker get none.
   window when the user presses a drag region (`app-region: drag`, `window_begin_drag`) and a double click there does
   what the user chose in Desktop & Dock (zoom, minimise or nothing). An engine without those exports keeps the
   system's frame.
+
+## The app's name, id and icon
+
+FrogLight gives the platform three things before it opens its window:
+- the app's **name**;
+- its **id**;
+- its **icon**.
+
+The engine underneath is FrogEngine's (`engine_set_app_identity`, `window_set_icon_rgba`), so the platforms behave as
+they do for a C# game. FrogEngine's `Docs/window-identity.md` has the details and the measurements; this section is
+what FrogLight adds. The sample is [examples/AppIdentity](../examples/AppIdentity/README.md).
+
+**Where each one comes from**, the first found winning:
+
+| | From the options | From an Electron app | From the manifest (`--app`) | Otherwise |
+|---|---|---|---|---|
+| Name | `--app-name` | `app.name` | `name`, else `short_name` | none: "FrogLight" in the macOS menu |
+| Id | `--app-id` | | | derived from the name: `dev.froglight.` and the name in lower case, each run of other characters as one `-` ("Lily Identity" → `dev.froglight.lily-identity`) |
+| Icon | each `--icon` | | its `icons` | none: the platform's default |
+
+- **Names** are cut to 64 characters and stripped of controls, as titles are.
+- **Ids** are 1 to 128 letters, digits, `.`, `_` or `-`, not starting or ending with `.`. FrogLight refuses any other
+  `--app-id` at start.
+- **The window's title** is not part of this: an app window's title follows `document.title`, else the manifest's
+  name ("The desktop around the window" above).
+
+**The manifest's icons**: the W3C Web App Manifest's `icons`. FrogLight takes an entry that is:
+- for any purpose (`purpose` absent or containing `any`: a `maskable` or `monochrome` icon is drawn for a mask);
+- a PNG (`type` `image/png`, or no type and a `.png` file);
+- a file of the site. `src` is relative to the manifest's folder, or to the site's root when it starts with `/`.
+  A web address, a `data:` URL, a share and anything outside the site are not read.
+
+At most 32 entries are read.
+
+**Each image** is checked before it is decoded:
+- a regular file of at most 4 MB;
+- a PNG signature;
+- a header that says at most 1024 pixels a side.
+
+The system's decoder then decodes it (WIC on Windows, ImageIO on macOS: `lilyframe-host`'s `decode`). An image that
+fails is skipped with a line on stderr, and the others are kept: one image per size, at most 32 sizes.
+
+**What each platform does with them:**
+- **macOS:** the name goes to the menu bar's application menu ("About / Hide / Quit Lily Identity") and to
+  LaunchServices. A `.app` whose Info.plist names itself keeps that name. The icon becomes the Dock's.
+  - The Dock's *tooltip* is the executable's file name ("froglight") for a FrogLight run from a folder, and the
+    bundle's name for a `.app`. macOS offers no way to change it at run time.
+- **Windows:** the id becomes the AppUserModelID the task bar groups by. The icon goes to the window: its title bar,
+  task bar button and Alt-Tab.
+- **Linux X11:** the id becomes `WM_CLASS`; the icon would go to `_NET_WM_ICON`.
+- **Linux Wayland:** the id becomes `app_id`. The compositor takes the icon only from the `<app_id>.desktop` entry.
+- **Linux, both:** **FrogLight shows no icon yet**, because `lilyframe-host` has no image decoder there. Each `--icon`
+  says so on stderr. The name and the id work.
+
+**An older engine** without those exports opens the window as before: no name, no id, no icon. FrogLight says so on
+its start line:
+
+```text
+froglight: app Lily Identity (dev.froglight.lily-identity); name taken; icon 8 image(s), the application's (the Dock)
+```
+
+**What was checked** (macOS 27, 2026-11-30):
+- **By eye**, the sample run from a bare `.app`:
+  - the menu bar reading "Lily Identity", with its items;
+  - the lily in the Dock;
+  - the title counting seconds.
+- **From its output**, the options over the manifest, run from a folder: `--app-name "Frog Override"` reached
+  LaunchServices (`lsappinfo`), two `--icon`s went to the Dock, and a missing file was skipped.
+- **Headless:** `froglight`'s `identity` tests and `lilyframe-host`'s `app_window` tests cover:
+  - image selection and packing;
+  - PNG checks;
+  - ids;
+  - the order of the sources;
+  - an engine without the exports;
+  - the manifest's icons and which files are the site's.
+- **Not run:** Windows, X11 and Wayland.
 
 ## Measured (this machine: Windows 11, RX 7800 XT, 2026-11-23)
 
