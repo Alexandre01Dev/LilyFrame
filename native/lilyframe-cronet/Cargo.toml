@@ -1,0 +1,14 @@
+[package]
+name = "lilyframe_cronet"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Chromium's network stack for LilyFrame: Cronet's C API loaded at run time (no crate, nothing linked at build time), one hop per request, and lilyframe-cronet-service for hosts that want it as a process (unbound-electron). docs/cronet.md."
+
+[lib]
+path = "src/lib.rs"
+
+# The network as a process of its own, spoken to over standard input and output (src/service.rs).
+[[bin]]
+name = "lilyframe-cronet-service"
+path = "src/bin/lilyframe-cronet-service.rs"
