@@ -155,6 +155,18 @@ class App extends EventEmitter {
     this._mainLoading = true;
     // An Electron app lives until it quits, windows or not (a test that only requires the module does not).
     if (!this._keepAlive) this._keepAlive = setInterval(() => {}, 1 << 30);
+    this._quitOnSignals();
+  }
+  /**
+   * SIGTERM, SIGINT and SIGHUP quit the app, as they quit Electron's main process (its ShutdownDetector, POSIX only):
+   * the first one is `app.quit()` (before-quit, the windows closed, will-quit, quit, then the exit and its cleanups:
+   * the scheme spool removed), which the app may prevent as it may any quit; the same signal again is the system's and
+   * ends the process at once, as Electron puts the default handler back after its one graceful try.
+   */
+  _quitOnSignals() {
+    if (this._signalsHandled || process.platform === 'win32') return;
+    this._signalsHandled = true;
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(signal, () => this.quit());
   }
   /** The main module ran: `ready`. */
   _mainLoaded() {
