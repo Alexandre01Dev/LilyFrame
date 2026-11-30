@@ -105,14 +105,17 @@
 
   const has = (f) => state.features.includes(f);
 
-  // What the inspector remembers from one opening to the next: the side pane's tab, the panel, the splitter. (Storage
-  // may be missing or refused: then nothing is remembered.)
+  // What the inspector remembers from one opening to the next: the side pane's tab, the panel, the splitter, the dock
+  // side. The host keeps it when it can ("prefs": it outlives this page and follows the inspector into its own
+  // window); else this page's storage, which may be missing or refused: then nothing is remembered.
   const PREFS = 'lily-inspector';
   const prefs = (() => {
     try { return JSON.parse(localStorage.getItem(PREFS) || '{}') || {}; } catch (e) { return {}; }
   })();
   function remember(key, value) {
+    if (prefs[key] === value) return;
     prefs[key] = value;
+    if (has('prefs')) { rpc('prefs.set', { key, value }).catch(() => { /* not remembered */ }); return; }
     try { localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch (e) { /* not remembered */ }
   }
 
@@ -975,6 +978,7 @@
     if (state.dock !== 'window') state.docked = state.dock;
     state.dock = side;
     dockIcon();
+    remember('dock', side);
     rpc('dock', { side }).catch(fail);
   }
 
@@ -1100,6 +1104,10 @@
     try { hello = await rpc('hello'); } catch (e) { fail(e); return; }
     state.kind = hello.kind;
     state.features = hello.features || [];
+    if (has('prefs') && hello.prefs && typeof hello.prefs === 'object') {
+      for (const k of Object.keys(prefs)) delete prefs[k];
+      Object.assign(prefs, hello.prefs);
+    }
     document.title = 'Inspector — ' + (hello.title || hello.url || hello.host);
     $('#page-kind').textContent = hello.kind === 'core' ? 'bundle · read-only' : has('edit') ? '' : 'read-only';
     if (!has('console')) $('#views button[data-view="console"]').style.display = 'none';

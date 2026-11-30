@@ -459,6 +459,9 @@ impl Panel {
                 self.settle = 3;
             }
         }
+        if let Some(prefs) = self.inspector.take_prefs() {
+            self.save_prefs(&prefs);
+        }
         // What the UI asked of the host itself.
         if let Some(side) = self.inspector.dock_request.take() {
             self.dock = if side == "bottom" { Dock::Bottom } else { Dock::Right };
@@ -520,6 +523,7 @@ impl Panel {
             return false;
         }
         self.folder = Some(folder.clone());
+        self.load_prefs();
         let mut pages = ViewPages::new(self.worlds.clone(), Grants::none(), self.options.clone());
         pages.virtual_clock = self.virtual_clock;
         let size = (self.place.w.max(1.0) as f64, self.place.h.max(1.0) as f64);
@@ -547,6 +551,42 @@ impl Panel {
         self.inspector.docked(self.dock.name());
         true
     }
+
+    /// The UI's remembered settings (its panel, tab, splitter, dock side), from the file the last session saved, and
+    /// the side it was docked at (unless LILY_INSPECT_DOCK says one). A capture neither reads nor writes them: what it
+    /// shows does not depend on the user's last session, and it leaves the user's data alone.
+    fn load_prefs(&mut self) {
+        if self.virtual_clock {
+            return;
+        }
+        let Some(path) = self.prefs_path() else { return };
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        self.inspector.load_prefs(&text);
+        if std::env::var_os("LILY_INSPECT_DOCK").is_none() {
+            match self.inspector.pref("dock").and_then(|d| d.str()) {
+                Some("bottom") => self.dock = Dock::Bottom,
+                Some("right") => self.dock = Dock::Right,
+                _ => {}
+            }
+        }
+    }
+
+    fn save_prefs(&self, text: &str) {
+        if self.virtual_clock {
+            return;
+        }
+        let Some(path) = self.prefs_path() else { return };
+        // Written whole, then put in place: a crash mid-write leaves the last settings, not half of them.
+        let part = path.with_extension("json.part");
+        if let Err(e) = std::fs::write(&part, text).and_then(|_| std::fs::rename(&part, &path)) {
+            eprintln!("inspector: its settings could not be saved to {}: {e}", path.display());
+        }
+    }
+
+    /// The settings' file, beside the UI's files in the inspector's own folder (the user's alone, private_dir.rs).
+    fn prefs_path(&self) -> Option<std::path::PathBuf> {
+        self.folder.as_ref().map(|f| f.join("prefs.json"))
+    }
 }
 
 #[cfg(test)]
@@ -555,6 +595,31 @@ mod tests {
 
     fn panel(open: bool) -> Panel {
         Panel::new(None, ViewOptions::default(), open, false)
+    }
+
+    #[test]
+    fn the_settings_are_saved_beside_the_ui_and_read_back_with_the_dock_side() {
+        let dir = std::env::temp_dir().join(format!("froglight-inspector-prefs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut a = panel(true);
+        a.folder = Some(dir.clone());
+        a.save_prefs(r#"{"dock":"bottom","view":"console"}"#);
+        assert!(!dir.join("prefs.json.part").exists(), "put in place whole");
+        let mut b = panel(true);
+        b.folder = Some(dir.clone());
+        b.load_prefs();
+        if std::env::var_os("LILY_INSPECT_DOCK").is_none() {
+            assert_eq!(b.dock, Dock::Bottom, "opens where it was left");
+        }
+        assert_eq!(b.inspector.pref("view").and_then(|v| v.str()), Some("console"));
+        // A capture neither reads nor writes them.
+        let mut c = Panel::new(None, ViewOptions::default(), true, true);
+        c.folder = Some(dir.clone());
+        c.load_prefs();
+        assert_eq!(c.inspector.pref("view"), None);
+        c.save_prefs(r#"{"view":"elements"}"#);
+        assert!(std::fs::read_to_string(dir.join("prefs.json")).unwrap().contains("console"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

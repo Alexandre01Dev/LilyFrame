@@ -569,3 +569,37 @@ fn a_search_takes_a_selector_or_else_finds_the_text() {
     let hello = o.result(r#"{"id":8,"op":"hello"}"#);
     assert!(hello.get("features").unwrap().array().iter().any(|f| f.str() == Some("query")));
 }
+
+#[test]
+fn the_ui_settings_are_kept_by_the_host_and_given_back() {
+    let mut o = open("prefs");
+    let prefs = |o: &mut Opened| o.result(r#"{"id":1,"op":"hello"}"#).get("prefs").cloned().unwrap();
+    assert_eq!(prefs(&mut o), Json::Object(Default::default()), "nothing remembered yet");
+    assert_eq!(o.inspector.take_prefs(), None, "nothing to save");
+    // Set: the host has something to save, once.
+    o.result(r#"{"id":2,"op":"prefs.set","key":"view","value":"console"}"#);
+    o.result(r#"{"id":3,"op":"prefs.set","key":"split","value":{"row":0.4}}"#);
+    let saved = o.inspector.take_prefs().expect("changed");
+    assert_eq!(saved, r#"{"split":{"row":0.4},"view":"console"}"#);
+    assert_eq!(o.inspector.take_prefs(), None, "taken");
+    // The same value again changes nothing; null forgets.
+    o.result(r#"{"id":4,"op":"prefs.set","key":"view","value":"console"}"#);
+    assert_eq!(o.inspector.take_prefs(), None);
+    o.result(r#"{"id":5,"op":"prefs.set","key":"split","value":null}"#);
+    assert_eq!(o.inspector.take_prefs().as_deref(), Some(r#"{"view":"console"}"#));
+    // Another inspector, loaded with what was saved, gives it to its UI.
+    let mut p = open("prefs");
+    p.inspector.load_prefs(r#"{"view":"console","tab":"layout"}"#);
+    assert_eq!(prefs(&mut p).get("tab").and_then(Json::str), Some("layout"));
+    assert_eq!(p.inspector.take_prefs(), None, "loading is not a change");
+    // What is not an object, too big, or a bad name is refused or ignored.
+    p.inspector.load_prefs("[1,2]");
+    p.inspector.load_prefs("{broken");
+    assert_eq!(prefs(&mut p).get("view").and_then(Json::str), Some("console"));
+    assert!(p.ask(r#"{"id":6,"op":"prefs.set","key":"","value":1}"#).get("error").is_some());
+    assert!(p.ask(r#"{"id":7,"op":"prefs.set","key":"two words","value":1}"#).get("error").is_some());
+    let big = format!(r#"{{"id":8,"op":"prefs.set","key":"big","value":"{}"}}"#, "x".repeat(20_000));
+    assert!(p.ask(&big).get("error").is_some(), "more than the host keeps");
+    assert!(prefs(&mut p).get("big").is_none());
+    assert!(p.result(r#"{"id":9,"op":"hello"}"#).get("features").unwrap().array().iter().any(|f| f.str() == Some("prefs")));
+}

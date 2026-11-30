@@ -115,6 +115,11 @@ pub struct Inspector {
     /// What the UI asked of the host itself: to dock it elsewhere (`right`, `bottom`, `window`), to close it.
     pub dock_request: Option<String>,
     pub close_request: bool,
+    /// What the UI remembers from one opening to the next (its panel, tab, splitter, side): kept here, not in the UI
+    /// page's storage, so that it outlives the page, follows the inspector into a window of its own, and never mixes
+    /// with the inspected application's storage. The host loads it (`load_prefs`) and saves what `take_prefs` gives.
+    prefs: BTreeMap<String, Json>,
+    prefs_changed: bool,
     /// Whether the page must be compiled again for the changes to show (a page without scripts, a rule's edit): the host
     /// compiles it at its next frame (`View::recompile_wanted` is set too).
     pub recompile: bool,
@@ -128,6 +133,9 @@ struct Glide {
     from: Option<Rect>,
     since: Option<std::time::Instant>,
 }
+
+/// The most the UI's remembered settings may weigh, as JSON.
+const PREFS_MAX: usize = 16 * 1024;
 
 /// How long the overlay's box takes to reach a new node, and to fade in.
 const GLIDE_MS: f32 = 140.0;
@@ -667,6 +675,7 @@ impl Inspector {
                 self.close_request = true;
                 Ok(ok())
             }
+            "prefs.set" => self.set_pref(r),
             _ => Err(format!("unknown request {op}")),
         }
     }
@@ -674,7 +683,7 @@ impl Inspector {
     fn hello(&self, t: &Target) -> Json {
         let dom = dom_of(&t.scripts, &t.live, t.view).is_some();
         let editable = t.scripts.is_some() || t.live.is_some() || t.view.page.live().is_some();
-        let mut features = vec!["tree", "overlay", "pick", "describe", "paint", "stats"];
+        let mut features = vec!["tree", "overlay", "pick", "describe", "paint", "stats", "prefs"];
         if dom {
             features.extend(["rules", "query"]);
         }
@@ -692,7 +701,56 @@ impl Inspector {
             ("features", Json::Array(features.into_iter().map(s).collect())),
             ("changes", Json::Array(self.change_labels().into_iter().map(s).collect())),
             ("selected", self.selected.map_or(Json::Null, |n| s(n.name()))),
+            ("prefs", Json::Object(self.prefs.clone())),
         ])
+    }
+
+    /// `prefs.set {key, value}`: one of the UI's remembered settings (a null value forgets it). A key is a short word, a
+    /// value small: the UI cannot make the host keep more than `PREFS_MAX` bytes.
+    fn set_pref(&mut self, r: &Json) -> Result<Json, String> {
+        let key = r.get("key").and_then(Json::str).unwrap_or("");
+        if key.is_empty() || key.len() > 64 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
+            return Err(format!("not a setting's name: {key:?}"));
+        }
+        let value = r.get("value").cloned().unwrap_or(Json::Null);
+        let mut next = self.prefs.clone();
+        if value.is_null() {
+            next.remove(key);
+        } else {
+            next.insert(key.to_string(), value);
+        }
+        if json::stringify(&Json::Object(next.clone())).len() > PREFS_MAX {
+            return Err("too much to remember".to_string());
+        }
+        if next != self.prefs {
+            self.prefs = next;
+            self.prefs_changed = true;
+        }
+        Ok(ok())
+    }
+
+    /// The UI's remembered settings, as the host saved them (a JSON object; anything else is ignored).
+    pub fn load_prefs(&mut self, text: &str) {
+        if text.len() > PREFS_MAX {
+            return;
+        }
+        if let Some(Json::Object(map)) = json::parse_limited(text, 8) {
+            self.prefs = map;
+            self.prefs_changed = false;
+        }
+    }
+
+    /// One of the UI's remembered settings (the host reads `dock` to open where it was left).
+    pub fn pref(&self, key: &str) -> Option<&Json> {
+        self.prefs.get(key)
+    }
+
+    /// The settings to save, when they changed since the last call (a JSON object), else None.
+    pub fn take_prefs(&mut self) -> Option<String> {
+        if !std::mem::take(&mut self.prefs_changed) {
+            return None;
+        }
+        Some(json::stringify(&Json::Object(self.prefs.clone())))
     }
 
     /// The page's elements' nodes and back, read again when the page changed since.
