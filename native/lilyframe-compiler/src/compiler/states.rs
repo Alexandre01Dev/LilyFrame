@@ -702,6 +702,11 @@ impl Compilation {
                 (o.filter, o.background_clip, o.clip_path, o.backdrop, o.blend) = (filter, clip, clip_path, backdrop, blend);
                 changed = true;
             }
+            // Its own bars (a state colouring or hiding them: `.list:hover { scrollbar-color: ... }`), drawn at once.
+            if self.tree[old].scrollbar != self.tree[fresh].scrollbar {
+                self.tree[old].scrollbar = self.tree[fresh].scrollbar.clone();
+                changed = true;
+            }
             // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries
             // on those still listed and cancels the others; nothing to restyle, but the node is reported (its state's delta
             // carries its animations).

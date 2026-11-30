@@ -82,6 +82,21 @@ pub mod prop {
     /// A box's columns (document ABI 44): the core's `lf_ui_multicol`, 32 bytes (see the node's `multicol`), skipped by
     /// older readers. 50 is BOX_SHADOW (H4.2).
     pub const MULTICOL: u16 = 51;
+    /// A box that scrolls: the bars its style gives it (scrollbar-width, scrollbar-color, ::-webkit-scrollbar; see the
+    /// node's `scrollbar`), skipped by older readers (the platform's bars drawn). 52 is RADII_Y_PERCENT.
+    pub const SCROLLBAR: u16 = 53;
+}
+
+/// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
+/// hovered, held).
+pub mod scrollbar_flag {
+    pub const HIDDEN: u8 = 1;
+    pub const THIN: u8 = 2;
+    pub const WEBKIT: u8 = 4;
+    pub const THUMB: u8 = 8;
+    pub const TRACK: u8 = 16;
+    pub const THUMB_HOVER: u8 = 32;
+    pub const THUMB_ACTIVE: u8 = 64;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -491,6 +506,28 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     // BLEND (46), an element's mix-blend-mode: a byte, 1 multiply … 15 luminosity (not written for normal).
     if n.blend != 0 {
         add(prop::BLEND, &|b| b.u8(n.blend));
+    }
+    // SCROLLBAR (53), a scrolling box's own bars: a byte of `scrollbar_flag`s, then the colours it says follow (u32s,
+    // straight 0xRRGGBBAA: thumb, track, thumb hovered, thumb held), then the thumb's corner radius and its inset from
+    // the track's edges (floats, CSS pixels).
+    if let Some(bar) = n.scrollbar.as_deref() {
+        use scrollbar_flag::*;
+        add(prop::SCROLLBAR, &|b| {
+            let colours = [(THUMB, bar.thumb), (TRACK, bar.track), (THUMB_HOVER, bar.thumb_hover), (THUMB_ACTIVE, bar.thumb_active)];
+            let mut flags = 0;
+            for (flag, on) in [(HIDDEN, bar.hidden), (THIN, bar.thin), (WEBKIT, bar.webkit)] {
+                flags |= if on { flag } else { 0 };
+            }
+            for (flag, colour) in colours {
+                flags |= if colour.is_some() { flag } else { 0 };
+            }
+            b.u8(flags);
+            for colour in colours.iter().filter_map(|c| c.1) {
+                b.u32(colour);
+            }
+            b.f32(bar.thumb_radius as f32);
+            b.f32(bar.thumb_inset as f32);
+        });
     }
     // MATH (49; 48 is DATE_INPUT on the unified branches), a MathML box's layout (document ABI 42: display: math, or an
     // mtable's inline table): a byte, its kind (LF_UI_MATH_*: 1 row, 2 token, 3 fraction, 4 sub, 5 sup, 6 subsup, 7 under,
