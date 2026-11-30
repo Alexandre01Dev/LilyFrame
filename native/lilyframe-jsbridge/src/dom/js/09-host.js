@@ -6,6 +6,64 @@
   documents.set(mainDocument, { kind: 'html', type: 'text/html', url: 'about:blank' });
   const documentObject = wrap(mainDocument);
 
+  // ---- The nodes nothing reaches any more, freed (the native side's Dom::reclaim). ----
+
+  // This realm's part: before, what it keeps by raw id outside the wrappers held, kept by this pass only (its live
+  // ranges' boundaries, which follow the tree's changes to nodes script never reached; the focused element, the
+  // pointer's, :target's), so that a subtree is freed by a later pass once they moved on; after, what it keeps by the
+  // freed ids forgotten, as the ids will be given to other nodes, which must not find the gone ones' state (a script
+  // marked already started, an image's request, a custom element's state, a name the window gives...). (The maps keyed
+  // by strings holding an id, tokenLists, collections, animated, are filled through wrappers only, and a node with a
+  // wrapper is never freed.) Registered weakly, as the ranges' hooks are (08-range.js): a retired realm goes.
+  {
+    const keepNode = typeof N.keep === 'function' ? (id) => { if (id) N.keep(id); } : holdNode;
+    const own = {
+      before() {
+        for (const ref of liveRanges) {
+          const s = rangeState.get(ref.deref());
+          if (s) { keepNode(s.sn); keepNode(s.en); }
+        }
+        keepNode(focused); keepNode(pointerCapture); keepNode(targetElement); keepNode(input.hovered); keepNode(input.down);
+      },
+      forget(freed) {
+        for (const id of freed) {
+          childNodesCache.delete(id); childrenCache.delete(id); attrObjects.delete(id); namedMaps.delete(id);
+          scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
+          computedDeclsCache.delete(id); manualAssigned.delete(id); styles.delete(id); computedStyles.delete(id);
+          datasets.delete(id); popoverOpen.delete(id); internals.delete(id); controls.delete(id); clicking.delete(id);
+          submitting.delete(id); imageRequests.delete(id); imageNaturals.delete(id); pendingToggles.delete(id);
+          parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id); assignedCache.delete(id);
+          ceStates.delete(id); isValues.delete(id); elementSheets.delete(id); opaqueOf.delete(id);
+          handlersScanned.delete(id);
+          const names = namedElements.get(id);
+          if (names) {
+            for (const name of names) dropName(name);
+            namedElements.delete(id);
+          }
+        }
+      },
+    };
+    ownHooks.reclaim = own;
+    const realms = shared.reclaimRealms || (shared.reclaimRealms = new Set());
+    realms.add(new WeakRef(own));
+  }
+  const nativeReclaim = typeof N.reclaim === 'function' ? N.reclaim : null;
+  // Called at the end of the host's call to __lily_mutations: no script of the page is under way, so no raw id is on a
+  // stack (the main realm only, and not from inside one of its host calls). The ids a queued task or promise job keeps
+  // find their nodes free for a while (QUARANTINE, src/dom/mod.rs: kind 0, wrapped as null) before they are given again.
+  function reclaimNodes() {
+    if (!nativeReclaim || realmParent || hostDepth) return;
+    const realms = [];
+    for (const ref of shared.reclaimRealms) {
+      const hooks = ref.deref();
+      if (hooks) realms.push(hooks);
+      else shared.reclaimRealms.delete(ref);
+    }
+    for (const hooks of realms) hooks.before();
+    const freed = nativeReclaim.call(N);
+    if (freed.length) for (const hooks of realms) hooks.forget(freed);
+  }
+
   // Records of what the host shows that the core does not record (a control's value, checkedness, selectedness).
   const hostRecords = [];
   let lastFlushedDomVersion = -1;
@@ -1839,6 +1897,7 @@
       if (hostRecords.length) layoutChanged();
       const out = '[' + hostRecords.join(',') + ']';
       hostRecords.length = 0;
+      reclaimNodes();
       return out;
     },
     // The host scrolled the window or a box ([host id or null for the window, x, y]): what the user scrolled, or where

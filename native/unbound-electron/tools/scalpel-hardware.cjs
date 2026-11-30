@@ -73,8 +73,9 @@ function run(argv) {
 /**
  * osascript's output (JXA's): by pid, the counters it read, null where it could not. rusage_info_v6 is 16 bytes of
  * UUID then 64-bit fields, by index: 0 user time, 1 system time (ticks), 2 and 3 wakeups (idle, interrupt), 4 page-ins,
- * 16 and 17 disk bytes read and written, 29 instructions, 30 cycles, 36 and 37 user and system time on the performance
- * cores, 40 energy (nJ), 41 its share on the performance cores, 44 Neural Engine memory (v6 only from 35 on).
+ * 7 physical footprint (bytes: top's MEM, Activity Monitor's Memory), 16 and 17 disk bytes read and written, 29
+ * instructions, 30 cycles, 36 and 37 user and system time on the performance cores, 40 energy (nJ), 41 its share on the
+ * performance cores, 44 Neural Engine memory (v6 only from 35 on).
  * proc_taskinfo: threads at byte 84, the running ones at 88.
  */
 function parseCounters(text) {
@@ -95,11 +96,11 @@ function parseCounters(text) {
     const flavor = Number(flavorText);
     const ru = ruText && ruText !== '-' ? Buffer.from(ruText, 'base64') : null;
     const ti = tiText && tiText !== '-' ? Buffer.from(tiText, 'base64') : null;
-    const c = { cpuNs: null, cpuPNs: null, wakeups: null, pageins: null, diskRead: null, diskWritten: null, instructions: null, cycles: null, energyNj: null, energyPNj: null, neural: null, threads: null, running: null };
+    const c = { cpuNs: null, cpuPNs: null, wakeups: null, pageins: null, footprint: null, diskRead: null, diskWritten: null, instructions: null, cycles: null, energyNj: null, energyPNj: null, neural: null, threads: null, running: null };
     if (ru && flavor >= 4 && ru.length >= 16 + 35 * 8) {
       const u = (i) => Number(ru.readBigUInt64LE(16 + i * 8));
       const ns = (ticks) => (ticks * numer) / denom;
-      Object.assign(c, { cpuNs: ns(u(0) + u(1)), wakeups: u(2) + u(3), pageins: u(4), diskRead: u(16), diskWritten: u(17), instructions: u(29), cycles: u(30) });
+      Object.assign(c, { cpuNs: ns(u(0) + u(1)), wakeups: u(2) + u(3), pageins: u(4), footprint: u(7), diskRead: u(16), diskWritten: u(17), instructions: u(29), cycles: u(30) });
       if (flavor >= 6 && ru.length >= 16 + 45 * 8) Object.assign(c, { cpuPNs: ns(u(36) + u(37)), energyNj: u(40), energyPNj: u(41), neural: u(44) });
     }
     if (ti && ti.length >= 92) Object.assign(c, { threads: ti.readInt32LE(84), running: ti.readInt32LE(88) });

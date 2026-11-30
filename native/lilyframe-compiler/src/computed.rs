@@ -17,7 +17,7 @@ pub enum LineHeightKind {
 }
 
 /// The scrollbar a box's styles give it (`CompiledScrollbar`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CompiledScrollbar {
     pub thumb: Option<u32>,
     pub track: Option<u32>,
@@ -27,6 +27,8 @@ pub struct CompiledScrollbar {
     pub thin: bool,
     pub thumb_hover: Option<u32>,
     pub thumb_active: Option<u32>,
+    /// None drawn: `scrollbar-width: none`, or `::-webkit-scrollbar` 0 wide or not displayed (the box still scrolls).
+    pub hidden: bool,
 }
 
 /// An element's custom properties (`--name: value`): what it declares itself over what it inherits, the inherited ones

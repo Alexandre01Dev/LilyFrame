@@ -2024,6 +2024,24 @@ fn version(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v
     rv.set_double(unsafe { dom::lfdom_version(dom_of(scope)) });
 }
 
+fn hold(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    unsafe { dom::lfdom_hold(dom_of(scope), id) };
+}
+
+/// A node kept by raw id for now: the next reclaim keeps its subtree, that time only.
+fn keep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    unsafe { dom::lfdom_keep(dom_of(scope), id) };
+}
+
+/// The nodes nothing reaches any more, freed: their ids (src/dom/mod.rs, Dom::reclaim).
+fn reclaim(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let ids = unsafe { dom::lfdom_reclaim(dom_of(scope), &mut n) };
+    rv.set(array_of(scope, ids, n).into());
+}
+
 fn elements(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let Ok(arg) = s(scope, &args, 2) else { return };
     let (root, how) = (u(scope, &args, 0), u(scope, &args, 1));
@@ -2226,7 +2244,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
+        "hold" => hold, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());

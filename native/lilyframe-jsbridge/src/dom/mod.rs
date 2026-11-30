@@ -5,6 +5,8 @@
 pub mod entities;
 pub mod ffi;
 mod html5lib;
+#[cfg(test)]
+mod reclaim_tests;
 pub mod selectors;
 
 /// How many elements deep one insert record nests (two levels of JSON an element): a subtree a script made deeper comes
@@ -154,6 +156,23 @@ pub struct Node {
 pub const FREE: u16 = 1;
 /// A template element: its contents fragment is in `Dom::templates`.
 pub const TEMPLATE: u16 = 2;
+/// Script reached the node (a wrapper was made for it, `lfdom_hold`): it is never freed, whatever becomes of its tree.
+pub const HELD: u16 = 1 << 11;
+/// How long a node `Dom::reclaim` freed stays out of use before its id is given to another node: a task the page queued
+/// with a node's raw id finds it free (refused by `ffi::valid`), not another node in its place.
+pub const QUARANTINE: std::time::Duration = std::time::Duration::from_secs(5);
+/// How many detached roots are noted before those put back in a tree are dropped from the list (`Dom::note_detached`).
+const DETACHED_CAP: usize = 4096;
+
+/// What `reclaim` does with a subtree out of its tree.
+enum Subtree {
+    /// Nothing reaches it: freed.
+    Free,
+    /// Script reached one of its nodes (or it is a shadow root, a template's contents, hosts a shadow tree): it stays.
+    Held,
+    /// The script side keeps one of its nodes by raw id for now: it stays this time, and is looked at again next time.
+    Kept,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attr {
@@ -244,6 +263,13 @@ pub struct Dom {
     muted: bool,
     /// A script or style element whose text changed by a removal, recorded with the next records.
     pending_raw: Option<Id>,
+    /// The nodes taken out of their parent since the last `reclaim`, the fragments emptied into a tree and the parsers'
+    /// scratch documents: the roots of the subtrees that may be no one's any more.
+    detached: Vec<Id>,
+    /// The length of `detached` at which the roots put back in a tree are dropped from it.
+    detached_cap: usize,
+    /// The nodes `reclaim` freed, with when: their ids are given again once `QUARANTINE` passed.
+    quarantine: std::collections::VecDeque<(Id, std::time::Instant)>,
 }
 
 impl Default for Dom {
@@ -278,6 +304,9 @@ impl Dom {
             record_pause: 0,
             muted: false,
             pending_raw: None,
+            detached: Vec::new(),
+            detached_cap: DETACHED_CAP,
+            quarantine: std::collections::VecDeque::new(),
         };
         dom.main = dom.create_document();
         dom.html_documents.insert(dom.main);
@@ -663,6 +692,8 @@ impl Dom {
                 let first = self.nodes[node as usize].first;
                 self.insert(parent, first, child);
             }
+            // Empty now: a parser's fragment nobody holds is freed with the next `reclaim`.
+            self.note_detached(node);
             return;
         }
         self.remove(node);
@@ -710,6 +741,148 @@ impl Dom {
         m.prev = NONE;
         m.next = NONE;
         self.version += 1;
+        self.note_detached(node);
+    }
+
+    // ---- Freeing. ----
+
+    /// `root` has no parent any more: its subtree is looked at by the next `reclaim`. The roots put back in a tree
+    /// since are dropped from the list once it grows past its cap (a host that never reclaims keeps it bounded by the
+    /// nodes really out of a tree).
+    pub(crate) fn note_detached(&mut self, root: Id) {
+        self.detached.push(root);
+        if self.detached.len() > self.detached_cap {
+            let nodes = &self.nodes;
+            self.detached.retain(|&id| nodes[id as usize].parent == NONE && nodes[id as usize].flags & FREE == 0);
+            self.detached.sort_unstable();
+            self.detached.dedup();
+            self.detached_cap = (self.detached.len() * 2).max(DETACHED_CAP);
+        }
+    }
+
+    /// Script reached `id` (a wrapper was made for it): it is never freed.
+    pub fn hold(&mut self, id: Id) {
+        if let Some(n) = self.nodes.get_mut(id as usize)
+            && id != NONE
+            && n.flags & FREE == 0
+        {
+            n.flags |= HELD;
+        }
+    }
+
+    /// Frees the subtrees taken out of their trees that nothing can reach any more, and gives their ids back (the script
+    /// side forgets what it kept by them). Called where no script runs (between the host's calls), so that no raw id
+    /// is on a stack: a subtree is kept whole when one of its nodes is held (script may walk to any other from it), hosts
+    /// a shadow tree, or is put back in a tree. Its nodes' texts and attributes are freed now and their slots given again
+    /// at once; their ids are given again once `QUARANTINE` passed.
+    ///
+    /// `keep`: nodes the script side keeps by raw id for now (a range's boundary, the hovered or focused element): a
+    /// subtree with one of them is kept for this pass only, and looked at again by the next.
+    pub fn reclaim(&mut self, now: std::time::Instant, keep: &[Id]) -> Vec<Id> {
+        while let Some(&(id, at)) = self.quarantine.front() {
+            if now.saturating_duration_since(at) < QUARANTINE {
+                break;
+            }
+            self.quarantine.pop_front();
+            self.free.push(id);
+        }
+        let mut keep = keep.to_vec();
+        keep.sort_unstable();
+        let mut roots = std::mem::take(&mut self.detached);
+        roots.sort_unstable();
+        roots.dedup();
+        let mut freed = Vec::new();
+        let mut again = Vec::new();
+        for root in roots {
+            let n = self.nodes[root as usize];
+            if n.flags & FREE != 0 || n.parent != NONE || root == self.main {
+                continue;
+            }
+            let start = freed.len();
+            match self.subtree_to_free(root, &keep, &mut freed) {
+                Subtree::Free => {
+                    for i in start..freed.len() {
+                        let id = freed[i];
+                        self.release(id);
+                        self.quarantine.push_back((id, now));
+                    }
+                }
+                Subtree::Kept => {
+                    freed.truncate(start);
+                    again.push(root);
+                }
+                Subtree::Held => freed.truncate(start),
+            }
+        }
+        self.detached.extend(again);
+        freed
+    }
+
+    /// `root`'s nodes, with the contents of the templates among them, into `out`, when none is held, kept or hosts a
+    /// shadow tree, and `root` is neither a template's contents nor a shadow root (reached from their element).
+    fn subtree_to_free(&self, root: Id, keep: &[Id], out: &mut Vec<Id>) -> Subtree {
+        if self.nodes[root as usize].kind == FRAGMENT
+            && (self.templates.values().any(|&c| c == root) || self.shadows.values().any(|&s| s == root))
+        {
+            return Subtree::Held;
+        }
+        let mut kept = false;
+        let mut tops = vec![root];
+        while let Some(top) = tops.pop() {
+            for id in std::iter::once(top).chain(self.descendants(top)) {
+                let n = &self.nodes[id as usize];
+                if n.flags & HELD != 0 || self.shadows.contains_key(&id) {
+                    return Subtree::Held;
+                }
+                kept |= keep.binary_search(&id).is_ok();
+                if n.flags & TEMPLATE != 0
+                    && let Some(&contents) = self.templates.get(&id)
+                {
+                    tops.push(contents);
+                }
+                out.push(id);
+            }
+        }
+        if kept { Subtree::Kept } else { Subtree::Free }
+    }
+
+    /// Frees one node: its text or attributes, what the maps keep by it, its host id; it is FREE, every link NONE.
+    fn release(&mut self, id: Id) {
+        let n = self.nodes[id as usize];
+        match n.kind {
+            TEXT | CDATA | COMMENT | PROCESSING_INSTRUCTION => {
+                self.texts[n.data as usize] = String::new();
+                self.free_texts.push(n.data);
+            }
+            ELEMENT => {
+                self.attrs[n.data as usize] = Vec::new();
+                self.free_attrs.push(n.data);
+            }
+            _ => {}
+        }
+        if n.flags & TEMPLATE != 0 {
+            self.templates.remove(&id);
+        }
+        self.ns_uris.remove(&id);
+        if n.kind == DOCTYPE {
+            self.doctype_ids.remove(&id);
+        }
+        if n.kind == DOCUMENT {
+            self.quirks.remove(&id);
+            self.html_documents.remove(&id);
+        }
+        if let Some(h) = self.host_ids.remove(&id) {
+            self.host_nodes.remove(&h);
+        }
+        if self.pending_raw == Some(id) {
+            self.pending_raw = None;
+        }
+        self.nodes[id as usize] = Node { flags: FREE, ..Node::default() };
+    }
+
+    /// How many nodes are in use (not free, not in quarantine), the document's and the rest.
+    pub fn live_nodes(&self) -> usize {
+        self.nodes.len() - 1 - self.free.len() - self.quarantine.len()
     }
 
     /// Gives `node` and its subtree to `document` (`adoptNode`'s tree part).

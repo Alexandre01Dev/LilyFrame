@@ -13,6 +13,8 @@ pub struct DomWorld {
     /// The streaming parses going on (the streaming HTML methods), by handle.
     streams: std::collections::HashMap<u32, StreamParser>,
     next_stream: u32,
+    /// The nodes the script side keeps by raw id for now, kept by the next `lfdom_reclaim` (`lfdom_keep`).
+    keep: Vec<u32>,
     /// The world's IndexedDB side (src/idb): its storage capability, its origin; its connections close with it.
     pub idb: crate::idb::IdbWorld,
 }
@@ -25,6 +27,7 @@ pub extern "C" fn lfdom_new() -> *mut DomWorld {
         ids: Vec::new(),
         streams: Default::default(),
         next_stream: 1,
+        keep: Vec::new(),
         idb: Default::default(),
     }))
 }
@@ -576,6 +579,60 @@ pub unsafe extern "C" fn lfdom_take_records(w: *mut DomWorld, length: *mut usize
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_version(w: *mut DomWorld) -> f64 {
     world!(w).dom.version as f64
+}
+
+/// Script reached `id` (a wrapper was made for it): it is never freed (`Dom::reclaim`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_hold(w: *mut DomWorld, id: u32) {
+    let w = world!(w);
+    if valid(w, id) {
+        w.dom.hold(id);
+    }
+}
+
+/// A node the script side keeps by raw id for now (a range's boundary, the hovered element): the next `lfdom_reclaim`
+/// keeps its subtree, that time only.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_keep(w: *mut DomWorld, id: u32) {
+    let w = world!(w);
+    if valid(w, id) {
+        w.keep.push(id);
+    }
+}
+
+/// The nodes nothing reaches any more, freed (`Dom::reclaim`, with the nodes `lfdom_keep` named since the last one
+/// kept): their ids, for the script side to forget what it keeps by them. Nothing while a streaming parse is open (its parser keeps nodes by id), nor with LILYFRAME_KEEP_NODES set
+/// (to tell a fault of the freeing from another one); LILYFRAME_TRACE_RECLAIM writes each pass that freed nodes.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_reclaim(w: *mut DomWorld, length: *mut usize) -> *const u32 {
+    let w = world!(w);
+    let keep = std::mem::take(&mut w.keep);
+    let freed = if env_flag("LILYFRAME_KEEP_NODES", &KEEP_NODES) || !w.streams.is_empty() {
+        Vec::new()
+    } else {
+        w.dom.reclaim(std::time::Instant::now(), &keep)
+    };
+    if !freed.is_empty() && env_flag("LILYFRAME_TRACE_RECLAIM", &TRACE_RECLAIM) {
+        eprintln!("lilyframe: {} nodes freed, {} in use of {}", freed.len(), w.dom.live_nodes(), w.dom.nodes.len() - 1);
+    }
+    out_ids(w, freed, length)
+}
+
+static KEEP_NODES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static TRACE_RECLAIM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// An environment variable set to anything but "" or "0", read once.
+fn env_flag(name: &str, cell: &std::sync::OnceLock<bool>) -> bool {
+    *cell.get_or_init(|| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0"))
 }
 
 /// Elements under `root` (in tree order): 0 every element, 1 of this qualified name (HTML ones lower-cased first),

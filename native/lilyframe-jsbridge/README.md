@@ -317,6 +317,13 @@ the nodes put in as a parser would, each script seeing what precedes it), sends 
 `__lily_pump`, `__lily_next`) and applies what changed (`__lily_mutations`: attr, text, data, raw, insert, remove, and
 prop for a control's value or checkedness). The DOM asks it for boxes, focus, scrolls, files and fetches.
 
+Nodes a page takes out are given back. At the end of the host's `__lily_mutations` (09-host.js, `reclaimNodes`), the
+arena frees each detached subtree that script cannot reach (`Dom::reclaim`): no node in it ever had a wrapper
+(`__dom.hold`, from `bind`), none is a shadow host or a template's contents, no streaming parse is open. Every realm
+then forgets what it kept by those ids. A freed id waits out a 5 s quarantine before a new node gets it, so a task
+queued with a raw id finds the node gone (`__dom.kind` 0) rather than another one. `LILYFRAME_KEEP_NODES=1` frees
+nothing; `LILYFRAME_TRACE_RECLAIM=1` prints each pass (nodes freed, in use, in the arena).
+
 Measured: the same todo app in Preact 10, React 18, Vue 3, Alpine 3, jQuery 3, Lit 3 and Solid 1.9, driven as a user
 would (`tests/frameworks`), equals Edge 158's serialization at each of its 9 steps: 63 of 63 (1 of 45 for the first
 DOM); WPT in [DOM.md](DOM.md). countup.js 2.10.1 counts 0 to 1,234 in about 63 frames of the host's clock.
@@ -324,7 +331,8 @@ DOM); WPT in [DOM.md](DOM.md). countup.js 2.10.1 counts 0 to 1,234 in about 63 f
 Not yet: an iframe's realm shares the wrappers of the parent's nodes, but brand checks across realms (`instanceof` of
 the other realm's classes) differ from a browser's; WritableStream and the streaming HTML methods; processing
 instructions in the HTML parser (WICG's declarative partial updates); layout reads beyond the box (the core's next
-ABI); a detached node's memory is not given back yet.
+ABI); a detached node script ever reached (a wrapper: a query's result, an event's target, the hovered element) stays
+for the world's life, with its whole subtree, since wrappers are not weak yet.
 
 ## Web Crypto
 

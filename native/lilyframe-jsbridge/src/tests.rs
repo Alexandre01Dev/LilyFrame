@@ -9,6 +9,9 @@ mod wtf8;
 /// Messages between a page and an iframe's page in a world of the host's.
 mod frame_messages;
 
+/// The nodes a page's script took out, freed once nothing reaches them (`Dom::reclaim`, 09-host.js's reclaimNodes).
+mod reclaim;
+
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;

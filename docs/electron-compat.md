@@ -950,7 +950,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `MessageChannelMain`, `MessagePortMain` | Real, across the main process, windows and utility processes |
 | `utilityProcess` | Real. A utility process's `electron` has `MessageChannelMain`, `MessagePortMain`, `net` and `systemPreferences`; not Electron 44's `LanguageModelUtility` and `localAIHandler` (an `import` of them fails to link) |
 | `protocol` | Real for handlers that answer with a file (`registerFileProtocol`, `protocol.handle` with `net.fetch('file:…')`), and for `registerSchemesAsPrivileged`. Not yet: handlers answering with bytes, a string or a stream |
-| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent (`app.userAgentFallback` until it is set; by default `Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/… Electron/… Safari/537.36`). Real: `cookies` (one store with a page from the web's `document.cookie` and its requests, kept on disk for a persistent session). Accepted: cache, proxy (empty answers) |
+| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent (`app.userAgentFallback` until it is set; by default `Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/… Electron/… Safari/537.36`, or the user's own, `UNBOUND_ELECTRON_USER_AGENT`). Real: `cookies` (one store with a page from the web's `document.cookie` and its requests, kept on disk for a persistent session). Accepted: cache, proxy (empty answers) |
 | `Menu`, `MenuItem` | Real for the application menu and its roles. `Menu.popup` shows nothing (only its events) |
 | `dialog` | Real: `showOpenDialog`, `showSaveDialog` (and the sync forms), `showMessageBox`, `showErrorBox`. Partial: no `filters`, at most three message-box buttons |
 | `screen` | Real on macOS (`system_profiler`): displays, scale factor, work area. `UNBOUND_ELECTRON_SCREEN` overrides it |
@@ -1022,6 +1022,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `UNBOUND_ELECTRON_PACKAGED=1` | Runs the app as a packaged app: the app out of `process.argv`, `app.isPackaged` true, no `process.defaultApp` (`vscode-desktop.sh run --min` sets it) |
 | `UNBOUND_ELECTRON_MARK_VERSIONS=0` | Leaves `process.versions.electron` out of the main process |
 | `UNBOUND_ELECTRON_VERSION` | The Electron version claimed (43.8.3) |
+| `UNBOUND_ELECTRON_USER_AGENT` | The user's own user agent, in place of the default one (`LilyFrame/… Electron/…`), as Chromium's `--user-agent=` switch replaces its own (that switch on the app's command line does the same). `app.userAgentFallback`, a session's and a webContents' user agent start from it, and an app still builds on it (Claude appends its name to the fallback). It is the user's setting: scalpel's "User agent" field and its `--user-agent` option set it. unbound-electron supplies no value for it and never will: without it the user agent says what the engine is. Empty: the default |
 | `UNBOUND_ELECTRON_LOCALE` | `app.getLocale()` |
 | `UNBOUND_ELECTRON_SCREEN` | The display, as `1512x982@2` |
 | `UNBOUND_ELECTRON_DARK` | `1` or `0`: dark mode |
@@ -1033,9 +1034,9 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 251 tests (`node --test test/*.test.cjs`; 250 passed and 1 skipped, the
-`frog` loop, on 2026-11-30; the live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk
-has less):
+`cd native/unbound-electron && npm test` runs 301 tests (`node --test test/*.test.cjs`; on 2026-11-30, 299 passed and 2
+were skipped, the `frog` loop and the bridge's stamp, no JS bridge built in this checkout since bridges have one; the
+live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk has less):
 
 - `codec`: every type the codec carries, and its refusals;
 - `transport`: framing, the token, the private socket folder;
@@ -1071,6 +1072,8 @@ has less):
   with `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden);
 - `user-agent`: `webContents.userAgent`, the session's and `app.userAgentFallback`, each following the one above it
   (Bitwarden);
+- `user-agent-override`: the user's own user agent (`UNBOUND_ELECTRON_USER_AGENT`, or `--user-agent=`) in place of the
+  default, the fallback, a session's and a webContents' following it and an app's addition kept; none by default;
 - `net-request`: `net.request`'s response a Readable, against a local server: `setEncoding`, Electron's headers,
   `pipe`, `for await`, a `POST`'s body, an abort under way (Bitwarden);
 - `utility`: a utility process, its parent port, a port given to it, its exit; the same as a thread
@@ -1147,14 +1150,32 @@ has less):
   from its process's); and, on macOS, a live Node dissected, its groups making its footprint and its heap read beside it.
 - `scalpel-ui`, `scalpel-hardware`, `scalpel-pick`, `scalpel-frames`, `scalpel-identity`, `scalpel-unbound`,
   `scalpel-i18n`: scalpel's interface, its model driven on fixtures (`ps` and `footprint` outputs, trees, samples): the
-  trees listed and named, a tree opened down to its V8 spaces, the mark and its differences, two trees compared, auto,
+  trees listed, named and listed again on their own, scalpel's own among them and cut out of the one around it, a tree opened down to its V8 spaces, the mark and its differences,
+  two trees compared, then split into two trees side by side (each side its own lines, Tab, a click, the pivot and the
+  measure shared, both sampled), a tree asked for in a pane of its own and adopted there, auto,
   the JSON saved, back and quit, the terminal given back; an unbound run's home under `/tmp`, short enough for a
   socket an app makes in its caches (Bitwarden); the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
-  FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app;
+  FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app,
+  its settings chosen by key, click and typing, passed to its windows' FrogLight and its main process (the app saying
+  `app.getLocale()`), kept for the app's next run, and FrogLight's refusal found in its log;
   every screen drawn in the five languages with no string missing, French's spaces before `: ; ? !`. And, when FrogLight
   is built, the LilyFrame window itself on a live tree, run hidden through `SCALPEL_WINDOW_TEST` (its steps, then one
-  report a screen).
+  report a screen), and tiled: split side by side and one above the other, a divider let go, dragged as a hand would
+  (the pointer every 8 ms, the share kept by the main process) and moved from the keyboard, the keys from pane to pane,
+  a pane dragged by its grip to the middle of another (carried shrunk, the other making room at once in its place, the
+  drop drawn where it will land, saying it swaps; let go, the two swapped and nothing carried any more) then
+  near another's edge (put beside it), panes closed back to one, each pane's box measured in pixels, its size classes
+  as wide and high as it is, nothing in it wider than it, a new pane at its top (a split's on the running trees, the pane split keeping its tree), a narrow one's last crumb
+  whole and its tools on three lines at most, the back button in each head that has somewhere to go back to (a compact
+  pane's too) and pressed, back to the running trees; and the window's bar, a press on it dragging the window but on what does something,
+  the language's menu over the panes, never clipped by the bar.
+- `scalpel-tiles`: the panes' tree: split, closed, resized by its path, each pane's place, the pane beside one, a
+  divider moved from the keyboard, the way a pane is best split, two panes swapped, a pane dragged onto another's side
+  or middle, a tree read from anywhere made sound.
+- `scalpel-run-settings`: an unbound run's settings made sound from a saved file, stepped round, what they pass and how
+  it is said, the more arguments read as `UNBOUND_ELECTRON_FROGLIGHT_ARGS` reads them, a refusal found; and every option
+  of every window setting given to the real FrogLight, which reads them all before it needs a page: each one accepted.
 
 `tools/vscode-parity.cjs` runs one scenario on VsCompiled's web and desktop editions and prints one table (see
 [Parity with the web edition](#parity-with-the-web-edition)); it needs both built.
@@ -1569,8 +1590,21 @@ both: `update(state, input)` takes a key, a click or what an effect brought back
 whatever touches the machine (`ps`, a sample, a file) is only asked for, so the tests drive it on fixtures.
 - **The trees running now**: unbound-electron's, FrogLight's (said as what they run, native or unbound-electron's, and
   whether the JS bridge is in them), Electron apps (VS Code one of them, named after its bundle like the others) and
-  Chromium apps, each with its processes and RSS. ↑↓ and ⏎ or `1`–`9` open one, `p` takes a pid (the tree is then named after its program), `s` picks processes
-  by hand.
+  Chromium apps, each with its processes and its memory: its footprint without the GPU's memory first, then, in
+  parentheses (gold in the window), the whole with it, which on Apple silicon is the same RAM. One osascript reads every
+  process's footprint from its rusage (`ri_phys_footprint`, top's MEM: about 0.15 s of CPU for 150 processes, where
+  `top -l 1` costs 1.5 s), every 10 s at most, beside the list, never holding it up. `footprint -p` reads the GPU's
+  part, in the processes that hold it: the main process, Chromium's GPU process and the FrogLights (measured on eight
+  apps, every other process held 0.1 MB of it at most), about 0.08 s of CPU each, so every 30 s, a new one with the
+  next read. With nine apps open that is about 5% of one core while the list is shown. Until the first read, and off a
+  Mac, the list shows RSS, said so: it leaves out compressed and swapped pages (an app idle for long can show 131 MB of
+  RSS for a 929 MB footprint). The biggest comes first, by the memory without the GPU's. A tree's screen says the same
+  on its Memory tab and its headline: without the GPU's memory, the whole in gold beside it. ↑↓ and ⏎ or `1`–`9` open one, `p` takes a pid (the tree is then named after its program), `s` picks processes
+  by hand. The list lists itself again at the trees' interval (5 s, 2 s at least; not while a pid is being typed), the
+  selection staying on its tree, which may have moved. Scalpel itself comes last, a FrogLight tree tagged *self*: from
+  `node tools/scalpel.cjs` (its `launcher`) down to its window, without the `ps`, `lsof` and `footprint` it runs to read
+  the others. Started from a terminal inside another app's tree (Claude's, VS Code's), it is cut out of that tree, in
+  the list and in that tree's samples; an app it started on unbound-electron (`x`) is listed on its own in turn.
 - **A tree**, as spark opens a profile: its footprint, then by role, process, group, category and, in unbound's
   isolates, V8 space, each line with its MB, its share of the tree and a bar. ⏎ or → opens a line, ← closes it, `e`
   opens all; `g` puts the groups first (who holds the JS heap); `t` shows the role table and the groups' bar.
@@ -1585,15 +1619,80 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   then summed as one tree.
 - **Compare** (`c`): two trees, a tree and a pick, or two picks, side by side: memory by group, role and category, the
   difference in MB and %, and every other measure.
+- **Split view** (`w`, from a comparison): the two trees side by side, each a tree of its own, with its own lines open and
+  its own selection. One side has the keys at a time (Tab, or a click on it, gives them to the other); ⏎, →, ←, `e`
+  and `1`–`9` act on that side, `g` and `v` on both, since the two stay grouped and measured alike to be read across.
+  Both are sampled together (`r`, auto). `w` or `q` goes back to the table.
+- **Panes** (`n` on the list, the tree selected; in the split view, the side that has the keys): the window is tiled as
+  i3 tiles a screen (`tools/scalpel-tiles.cjs`, a tree of splits). The tree opens in a new pane beside the one with the
+  keys, side by side when that pane is wider than tall, one above the other when taller, its own model and its own keys,
+  sampled at once, auto on, with the history it had. The two buttons in the window's title bar split the pane with the
+  keys side by side or one above the other, and so does `n` on a tree: the new pane opens on the running trees, the
+  pane split keeping its tree. Each pane's head (the window's bar, for a pane alone) has a back button, ‹, before its
+  crumbs wherever there is somewhere to go back to: a narrow pane shows its last crumb alone, and the button is then
+  the way back (`q` too). Panes are drawn as Hyprland draws
+  its windows: gaps around and between them, rounded, a ring round each, the one with the keys in a gradient. A click
+  in a pane, or ⌥ and an arrow, gives it the keys; the dividers in the gaps are dragged to share the space again,
+  double-clicked to share it evenly, or moved with ⌥⇧ and an arrow. A pane is moved by the grip at the left of its head,
+  or pressed anywhere in it with ⌃ held, and dragged: it lifts and follows the pointer, shrunk round the point it was
+  taken by (to a third of the window or less), and over another pane the others make room at once, laid out as letting
+  go would leave them, with where it would go drawn, half of that pane on the side nearest the pointer (let go, the two
+  share that place, the moved one on that side) or all of it in its middle (let go, the two swap). Let go, it flies to
+  its place, growing back; Esc, or letting go elsewhere, flies it back where it was. A press on the window's bar
+  drags the window, but on its buttons, its fields and a crumb that goes back. A pane's × closes it, or `q` from its
+  list: what was beside it takes its place and the keys, the app quitting with the last one; closing stops what the
+  pane ran (an experimental run). One pane alone fills the window unframed, as before. Every change of the panes is
+  animated: a new pane is drawn in its box first, unseen, then pops in (fading in from a little smaller) while the
+  others slide to make room; a closed one pops out the same way; panes moved or resized slide to their places. A divider dragged follows the
+  pointer at each frame (its moves read once a frame, the last one laid out), and while a divider is dragged or a pane
+  carried, the panes' new views wait for the gesture's end, a screen taking longer to draw than a frame. Each pane
+  fits the size it is given: under 820 pixels wide, its list of trees goes to two lines; under 600, its head keeps only
+  its last crumb and its tools their names, a tree's bars and histories go and its tables scroll in their cards; under
+  400, the shares and the tools that would do nothing go; under 440 pixels high, the tiles' explanations. A window
+  under 600 pixels wide shrinks its bar alike (the brand to its icon, the themes to their symbols), under 400 leaves out
+  the split buttons. A screen shown anew starts at its top, and the language's menu opens over the panes. Not in the
+  terminal.
 - **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
-  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. Not VS
-  Code: a run of it needs its own isolation (a portable folder, scratch data and extensions folders), which `x` says.
+  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. VS Code
+  is kept further apart, as its confirmation says (`vscodeIsolation`): it runs portable (`VSCODE_PORTABLE`), with
+  `--user-data-dir`, `--extensions-dir` and `--shared-data-dir`, all in the run's scratch folder, no extension, and
+  user settings that turn off its updates, its extensions' and its telemetry; nothing of the user's VS Code is read.
+  Before it starts, its confirmation sets **its settings** (`tools/scalpel-run-settings.cjs`), each at `default` first,
+  which passes nothing. For every window of the app, FrogLight's options, appended to `UNBOUND_ELECTRON_FROGLIGHT_ARGS`
+  as a JSON array: the network (`--net`: the web, `*`, every origin but the local network; its files, `site`; none,
+  `off`; by default an Electron renderer's, every origin and the local network), the page's zoom (`--page-zoom`), the
+  trackpad's pinch (`--pinch-zoom`), Ctrl and the wheel (`--wheel-zoom`), the zoom at start (`--zoom`), the wheel's
+  scrolling (`--wheel`), whose scroll bars (`--scrollbar`), light or dark (`--color-scheme`, and
+  `UNBOUND_ELECTRON_DARK` for `nativeTheme`), the GPU interface (`--renderer`), the whole home folder (`--folder-access
+  user`), the page's own clipboard (`--grant clipboard-write`, or `clipboard-read,clipboard-write`), and any other
+  option typed (split on spaces, or a JSON array of strings). For its main process, variables: V8's own young
+  generation (`UNBOUND_ELECTRON_JS_FLAGS` empty), utility processes as threads (`UNBOUND_ELECTRON_UTILITY_THREADS=1`),
+  the locale (`UNBOUND_ELECTRON_LOCALE`), errors only (`UNBOUND_ELECTRON_QUIET=1`), and the user agent, typed
+  (`UNBOUND_ELECTRON_USER_AGENT`, which `app.userAgentFallback`, the sessions and the pages start from): empty, LilyFrame's
+  own, and the variable is not passed, nor the one scalpel's own environment may hold. Scalpel offers no value for it,
+  no preset, no example: the user types theirs. `--user-agent <value>` (or `--user-agent=<value>`, in the terminal or the
+  window) gives it for every run until scalpel quits, in place of each app's field, which then shows it read-only and
+  keeps its own; `--user-agent ''` keeps LilyFrame's own. `↑` `↓` choose one, `←` `→` or a
+  click its value, `0` puts them all back; the card says what each does and what the run will pass, flags and
+  variables, to run it again by hand, and so does the run's first log line (`its settings: …`). They are kept for
+  each app, by its bundle, and the window saves them in its `userData`, `run-settings.json`, when a run starts after
+  they changed. A window's FrogLight refusing an option (it prints `froglight: <problem>` and its usage, then ends) is
+  found in the log and said: change the run's settings.
 
-On a tree, `r` samples again, `a` samples every few seconds (`+` and `−` change the interval), `m` marks a sample and
+A tree opened samples itself again every 5 s (auto, on from the start: `a` stops it and starts it again, `+` and `−`
+change the interval), `r` samples at once, `m` marks a sample and
 every line then shows its difference against it (`u` unmarks), `s` saves the JSON (`--json`'s shape, with what each
 process took of the machine; `scalpel-<tree>-<time>.json` without `--json`), and `q` goes back (it quits from the list).
-The window draws its own title bar, with its title and icon and macOS's buttons, and follows the system's theme or keeps
-a light or a dark one. The interface speaks English, French, Spanish, German and Portuguese (`tools/scalpel-i18n.cjs`,
+The window draws its own title bar, with its title and icon and macOS's buttons, and a glow behind it tinted by where
+one is: the accent on the list, unbound-electron's purple, FrogLight's, Electron's or Chromium's colour on a tree, two
+colours from left to right on a comparison or a split view (each side of which has the same tint along its top), the
+warning colour on an experimental run; it fades from one to the next. Its toolbar holds on one line: saving is an icon
+and *JSON*, the experimental run a chip. It follows the system's theme or keeps
+a light or a dark one (`d` goes to the next). The keys along its foot are buttons: a click on one is that key (↑ and ↓ apart). Its page keeps
+the focus through its redraws: LilyFrame leaves the focus on an element taken out of the page, where the keys then go,
+never reaching the page's own listener (a browser gives the focus back to the body, the HTML "focus fixup"), so the page
+writes a region again only when what it shows changed and focuses the same control again, or blurs it, after each view.
+`SCALPEL_TRACE=1` prints each input the page sends and each view sent back, with the time, on stderr. The interface speaks English, French, Spanish, German and Portuguese (`tools/scalpel-i18n.cjs`,
 the translations in `tools/scalpel-strings.cjs`): `--lang fr`, `L` for the next one, or the window's picker, which the
 window remembers. What names something (roles, macOS's categories, V8's spaces, a frame's stages, units) stays as it is,
 and so do scalpel's printout and its JSON.

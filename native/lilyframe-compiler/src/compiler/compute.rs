@@ -1066,7 +1066,11 @@ impl Compilation {
                 }
             }
         };
-        c.scrollbar = if !standard {
+        // None drawn (scrollbar-width: none; ::-webkit-scrollbar 0 wide, or not displayed): the box still scrolls.
+        let hidden = c.scrollbar_keyword == "none" || (!standard && webkit_scrollbar == Some(0.0));
+        c.scrollbar = if hidden {
+            Some(CompiledScrollbar { hidden: true, ..Default::default() })
+        } else if !standard {
             webkit_parts
         } else if c.scrollbar_thumb.is_some() || c.scrollbar_track.is_some() || c.scrollbar_keyword == "thin" {
             Some(CompiledScrollbar {
@@ -1161,7 +1165,17 @@ impl Compilation {
             "padding-box" => border,
             _ => 0.0,
         };
-        styled.then(|| CompiledScrollbar { thumb, track, thumb_radius: radius, thumb_inset: inset, webkit: true, thin: false, thumb_hover: hover, thumb_active: active })
+        styled.then(|| CompiledScrollbar {
+            thumb,
+            track,
+            thumb_radius: radius,
+            thumb_inset: inset,
+            webkit: true,
+            thin: false,
+            thumb_hover: hover,
+            thumb_active: active,
+            hidden: false,
+        })
     }
 }
 

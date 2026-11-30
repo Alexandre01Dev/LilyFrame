@@ -1255,6 +1255,7 @@ impl Scripts {
         if view.recompile_wanted && self.live.is_some() {
             view.recompile_wanted = false;
             self.recompile(view);
+            self.reclaim(view);
         }
         // What the page's shells wrote (or that one ended), what its Node programs gave, what its host plugins sent: to its
         // listeners first, as a task
@@ -1705,6 +1706,21 @@ impl Scripts {
         true
     }
 
+    /// Frees the nodes the scripts took out of the tree and never put back, once the page shown no longer
+    /// draws them: their slots in the live DOM, the states' copy and the compiled page, and the bridge ids
+    /// this side kept for them. Without it every `innerHTML` assignment left its old subtree behind for
+    /// as long as the page lived.
+    fn reclaim(&mut self, view: &mut View) {
+        let Some(live) = self.live.as_mut() else { return };
+        let freed = live.reclaim(view.page.live_mut());
+        if freed.is_empty() {
+            return;
+        }
+        let gone: std::collections::HashSet<i32> = freed.into_iter().collect();
+        self.text_parent.retain(|text, element| !gone.contains(text) && !gone.contains(element));
+        self.styles.retain(|element| !gone.contains(element));
+    }
+
     /// A page compiled in the process compiled again, for the window as it is now, and shown in place of the old.
     fn recompile(&mut self, view: &mut View) {
         self.sync_view_rebase(view);
@@ -1975,6 +1991,7 @@ impl Scripts {
             app.theme_color = crate::app_window::theme_color_of(live.dom(), media);
         }
         if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, &list) {
+            self.reclaim(view);
             return;
         }
         // A page compiled in the process is compiled again, with what changed (a text changed in place needs nothing).
@@ -1983,6 +2000,7 @@ impl Scripts {
                 eprintln!("trace: batch {}", batch_kinds(&list));
             }
             self.recompile(view);
+            self.reclaim(view);
             return;
         }
         if self.needs_compile > before && !self.reported && self.live.is_none() {

@@ -55,7 +55,17 @@
   // A value the web's APIs take as a string (WebIDL's DOMString), converted with String as the DOM started.
   const hostText = (v) => hostStringOf(v);
   const hostString = (s) => hostStringify(typeof s === 'string' ? s : '' + (s === undefined || s === null ? '' : typeof s === 'object' || typeof s === 'function' ? '' : s));
-  const hostCall = (op, arg) => host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : hostStringify(arg));
+  // (Counted while one runs: the native side frees nodes only when no script of this realm is under way, the host
+  // having called no entry of the page from inside a host call: `reclaimNodes`, 09-host.js.)
+  let hostDepth = 0;
+  const hostCall = (op, arg) => {
+    hostDepth++;
+    try {
+      return host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : hostStringify(arg));
+    } finally {
+      hostDepth--;
+    }
+  };
   const hostJson = (op, arg) => {
     const r = hostCall(op, arg);
     return r === undefined || r === '' ? undefined : hostParse(r);
@@ -176,9 +186,13 @@
   const wrappers = shared.wrappers;
   let allowConstruct = 0;
   const idOf = (node) => (node !== null && typeof node === 'object' ? node[ID] : undefined);
+  // A node script reached is held: the native side never frees it, nor the subtree it is in (Dom::reclaim, 09-host.js's
+  // reclaimNodes). Absent from an older engine's glue, which frees nothing.
+  const holdNode = typeof N.hold === 'function' ? (id) => { if (id) N.hold(id); } : () => {};
   function bind(object, id) {
     Object.defineProperty(object, ID, { value: id });
     wrappers.set(id, object);
+    holdNode(id);
     return object;
   }
   if (!shared.realms) shared.realms = new Map(); // document id -> that realm's wrapper maker
@@ -187,7 +201,10 @@
     if (!id) return null;
     const known = wrappers.get(id);
     if (known) return known;
-    const doc = N.kind(id) === 9 ? id : N.owner(id);
+    const kind = N.kind(id);
+    // A node freed since its id was taken (a task queued with it): nothing to wrap.
+    if (kind === 0) return null;
+    const doc = kind === 9 ? id : N.owner(id);
     const maker = shared.realms.get(doc);
     return maker && maker !== makeWrapper ? maker(id) : makeWrapper(id);
   }
