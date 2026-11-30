@@ -57,7 +57,8 @@ const pages = new Map(); // view page id → socket
 
 function onWindowFrame(kind, text, send) {
   if (kind === TO_WINDOW.INIT) {
-    log({ kind: 'init', page: window, marks: marks(JSON.parse(text).preload) });
+    const init = JSON.parse(text);
+    log({ kind: 'init', page: window, marks: marks(init.preload), visualZoom: init.visualZoom });
     pageLoaded(window, send);
     return;
   }

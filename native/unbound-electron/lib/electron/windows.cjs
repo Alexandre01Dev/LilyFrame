@@ -134,6 +134,8 @@ class WebContents extends EventEmitter {
     this._loading = false;
     this._destroyed = false;
     this._zoomLevel = typeof this._prefs.zoomFactor === 'number' && this._prefs.zoomFactor > 0 ? Math.log(this._prefs.zoomFactor) / Math.log(1.2) : 0;
+    // The pinch's magnification (Chromium's visual zoom): off in Electron until setVisualZoomLevelLimits allows it.
+    this._visualZoom = false;
     this._execs = new Map();
     this._nextExec = 1;
     this._windowOpenHandler = null;
@@ -298,7 +300,12 @@ class WebContents extends EventEmitter {
   getZoomFactor() {
     return Math.pow(1.2, this._zoomLevel);
   }
-  setVisualZoomLevelLimits() {
+  setVisualZoomLevelLimits(minimumLevel, maximumLevel) {
+    // As Electron: a pinch magnifies the page only once the limits allow more than its own size (1).
+    const min = Number(minimumLevel);
+    const max = Number(maximumLevel);
+    this._visualZoom = max > 1 && max >= min;
+    if (!this._destroyed) this._win._command({ op: 'setVisualZoomLevelLimits', min, max });
     return Promise.resolve();
   }
 
@@ -910,6 +917,7 @@ class BrowserWindow extends EventEmitter {
       maxWidth: this._max.width,
       maxHeight: this._max.height,
       zoomFactor: wc.getZoomFactor(),
+      visualZoom: wc._visualZoom,
       titleBar: titleBar.describe(this._titleBar),
       menu: menu ? menu._template() : null,
       appName: lazy.app.getName(),

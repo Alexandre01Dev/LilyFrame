@@ -85,6 +85,8 @@ pub struct Outcome {
     pub close: bool,
     /// The page's zoom factor, when a command set it.
     pub zoom: Option<f32>,
+    /// Whether a pinch magnifies the page (`setVisualZoomLevelLimits`), when a command said it.
+    pub visual_zoom: Option<bool>,
     /// The window's title bar changed what its page sees (the overlay's geometry): the page's scripts are to hear it.
     pub window_changed: bool,
     /// Something changed what the window shows: draw a frame.
@@ -146,6 +148,8 @@ pub struct StartOptions {
     pub min: Option<(i32, i32)>,
     pub max: Option<(i32, i32)>,
     pub zoom_factor: Option<f32>,
+    /// Whether a pinch magnifies the page: Electron's visual zoom, off until `setVisualZoomLevelLimits` allows it.
+    pub visual_zoom: bool,
     /// The application menu already set (`Menu.setApplicationMenu` before the window), as its template's JSON.
     pub menu: Option<String>,
     /// `app.name`: the macOS application menu's title.
@@ -240,6 +244,7 @@ impl StartOptions {
             min: pair("minWidth", "minHeight"),
             max: pair("maxWidth", "maxHeight"),
             zoom_factor: j.get("zoomFactor").and_then(Json::num).map(|z| z as f32).filter(|z| *z > 0.0),
+            visual_zoom: j.get("visualZoom").and_then(Json::boolean).unwrap_or(false),
             menu: j.get("menu").filter(|m| !m.is_null()).map(json_text),
             app_name: j.get("appName").and_then(Json::str).filter(|n| !n.is_empty()).map(str::to_owned),
             title_bar: j.get("titleBar").and_then(TitleBar::parse),
@@ -700,6 +705,11 @@ impl ElectronWindow {
                         out.zoom = Some(1.2f64.powf(level) as f32);
                     }
                 }
+                "setVisualZoomLevelLimits" => {
+                    if let Some(on) = visual_zoom_command(&cmd) {
+                        out.visual_zoom = Some(on);
+                    }
+                }
                 "setApplicationMenu" => {
                     if lilyframe_host::desktop::menu_available() {
                         let template = cmd.get("template").map(json_text).unwrap_or_else(|| "[]".into());
@@ -801,9 +811,16 @@ fn bounds_command(cmd: &Json) -> (Asked, bool) {
     (asked, cmd.get("animate").and_then(Json::boolean).unwrap_or(false))
 }
 
+/// `setVisualZoomLevelLimits {min, max}`: whether a pinch magnifies the page (limits of 1 and 1, Electron's own, magnify
+/// nothing; the page still hears the pinch).
+fn visual_zoom_command(cmd: &Json) -> Option<bool> {
+    let (min, max) = (cmd.get("min").and_then(Json::num)?, cmd.get("max").and_then(Json::num)?);
+    Some(max > 1.0 && max >= min)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Overlay, StartOptions, TitleBar, bounds_command, is_view_command};
+    use super::{Overlay, StartOptions, TitleBar, bounds_command, is_view_command, visual_zoom_command};
     use crate::window_motion::Asked;
     use lilyframe_host::app_window::{AppManifest, AppWindow, Controls};
     use lilyframe_host::json;
@@ -821,6 +838,19 @@ mod tests {
         for op in ["setTitle", "destroy", "view", ""] {
             assert!(!is_view_command(op), "{op}");
         }
+    }
+
+    /// A pinch magnifies an Electron page only once `setVisualZoomLevelLimits` allows more than its own size, as
+    /// Electron (whose visual zoom is off by default); before, every window's and view's page was magnified.
+    #[test]
+    fn a_pinch_magnifies_only_once_the_visual_zoom_limits_allow_it() {
+        assert!(!StartOptions::from_init(r#"{"show":true}"#).visual_zoom, "off by default");
+        assert!(StartOptions::from_init(r#"{"show":true,"visualZoom":true}"#).visual_zoom);
+        let read = |text: &str| visual_zoom_command(&json::parse(text).unwrap());
+        assert_eq!(read(r#"{"op":"setVisualZoomLevelLimits","min":1,"max":3}"#), Some(true));
+        assert_eq!(read(r#"{"op":"setVisualZoomLevelLimits","min":1,"max":1}"#), Some(false));
+        assert_eq!(read(r#"{"op":"setVisualZoomLevelLimits","min":3,"max":2}"#), Some(false));
+        assert_eq!(read(r#"{"op":"setVisualZoomLevelLimits"}"#), None);
     }
 
     #[test]

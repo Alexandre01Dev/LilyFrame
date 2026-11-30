@@ -463,3 +463,19 @@ test('the zoom keys zooming a page zoom the session’s pages of the same origin
   assert.equal(out.error, undefined, out.error);
   assert.deepEqual(out.levels, [2, 2, 0], 'the page zoomed, the other of its address with it, not the third');
 });
+
+test('a pinch magnifies a page only once setVisualZoomLevelLimits allows it, as Electron (whose visual zoom is off)', async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const win = new BrowserWindow({ width: 600, height: 400, show: false });
+    await win.loadFile(path.join(dir, 'a.html'));
+    const first = await until((l) => l.kind === 'init', 'the window’s INIT');
+    await win.webContents.setVisualZoomLevelLimits(1, 3);
+    const allowed = await until((l) => l.kind === 'command' && l.cmd.op === 'setVisualZoomLevelLimits', 'the limits told');
+    await win.loadFile(path.join(dir, 'b.html'));
+    const inits = await (async () => { for (let i = 0; i < 400; i++) { const all = log().filter((l) => l.kind === 'init'); if (all.length >= 2) return all; await settle(); } return log().filter((l) => l.kind === 'init'); })();
+    return { first: first.visualZoom, allowed: allowed.cmd, again: inits.length >= 2 ? inits[inits.length - 1].visualZoom : 'no second INIT' };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.equal(out.first, false, 'off from the start, as Electron');
+  assert.deepEqual(out.allowed, { op: 'setVisualZoomLevelLimits', min: 1, max: 3 });
+  assert.equal(out.again, true, 'kept for the page it navigates to');
+});

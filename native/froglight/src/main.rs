@@ -1376,6 +1376,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if let Some(zoom) = args.zoom {
         opened.view.set_zoom(zoom);
     }
+    // (An Electron page's pinch: heard by the page, magnifying it only once `setVisualZoomLevelLimits` allows it.)
+    if let Some(s) = electron_start.as_ref() {
+        opened.view.options.pinch_zoom = s.visual_zoom && args.pinch_zoom;
+    }
     // (An Electron window's `webPreferences.zoomFactor`.)
     if let Some(zoom) = electron_start.as_ref().and_then(|s| s.zoom_factor) {
         opened.view.set_zoom(zoom);
@@ -1929,6 +1933,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             if let Some(z) = out.zoom {
                 view.set_zoom(z);
             }
+            if let Some(on) = out.visual_zoom {
+                view.options.pinch_zoom = on;
+            }
             if out.window_changed
                 && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
             {
@@ -2442,7 +2449,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let unseen = false;
         let heartbeat = now.duration_since(last_frame) >= active_heartbeat && !hidden_window && !unseen;
         let asked = if hidden_window || unseen {
-            woken || dirty || step_due
+            // (A page host whose view is in no window yet: laid out until its scripts have started, which wait for its
+            // first frame, then only when woken, as a hidden window.)
+            woken || dirty || step_due || (unseen && (settle > 0 || (world.is_some() && scripts.is_none())))
         } else {
             capture.is_some()
                 || bench.is_some()
@@ -2524,7 +2533,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         // A page host: laid out at its view's size, in its window's pixels.
         #[cfg(target_os = "macos")]
-        if let Some(l) = view_out.as_ref().and_then(|v| v.layout).filter(|l| l.width > 0.0 && l.height > 0.0) {
+        if let Some(l) = view_out.as_ref().and_then(|v| v.laid_out()).filter(|l| l.width > 0.0 && l.height > 0.0) {
             (fb_w, fb_h) = l.pixels();
             (win_w, win_h) = ((fb_w as f32 / l.scale).round() as i32, (fb_h as f32 / l.scale).round() as i32);
         }
@@ -2665,7 +2674,24 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Up, (x1, y1), 0, 0));
                         view.pointer(&mut host, Pointer { kind: PointerKind::Up, x: x1, y: y1, button: 0, notches: 0.0, shift: false });
                     }
-                    Step::Move(x, y) => scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y)),
+                    // (Over a WebContentsView's page: that page's, and where the trackpad's next gesture is, as the
+                    // pointer's.)
+                    Step::Move(x, y) => {
+                        pointer = (x, y);
+                        let route = view_pages.as_mut().map(|v| {
+                            v.pointer(&mut host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false }, 0)
+                        });
+                        if !route.is_some_and(|r| r.taken) {
+                            scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y));
+                        }
+                    }
+                    Step::Wheel(x, y, n) if view_pages.as_mut().is_some_and(|v| v.hit(x, y).is_some()) => {
+                        pointer = (x, y);
+                        if let Some(v) = view_pages.as_mut() {
+                            v.pointer(&mut host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false }, 0);
+                            v.wheel(&mut host, (x, y), (0.0, -n as f64), 0);
+                        }
+                    }
                     Step::Wheel(x, y, n) => {
                         scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y));
                         if !script_input(&mut world, &mut scripts, &mut view, Input::Wheel((x, y), (0.0, n as f64 * WHEEL_PIXELS), 0)) {

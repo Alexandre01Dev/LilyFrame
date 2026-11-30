@@ -19,6 +19,8 @@ pub struct ViewOut {
     sender: Option<SurfaceSender>,
     /// The view's layout as its window last said it (None: not said yet, or no window).
     pub layout: Option<Layout>,
+    /// The last window's layout, kept while no other has said its own.
+    last: Option<Layout>,
     pool: Pool,
     seq: u64,
     /// When the latest input given since the last frame was sent (the window's clock: view_link::now_us).
@@ -49,6 +51,7 @@ impl ViewOut {
             link: None,
             sender: None,
             layout: None,
+            last: None,
             pool: Pool::default(),
             seq: 0,
             input_sent: 0,
@@ -63,6 +66,12 @@ impl ViewOut {
     pub fn showing(&self) -> Option<Layout> {
         let layout = self.layout?;
         (self.link.is_some() && self.sender.is_some() && layout.visible && layout.width > 0.0 && layout.height > 0.0).then_some(layout)
+    }
+
+    /// The layout the page is laid out at: its window's, else the last window's (a view taken out of its window or
+    /// moved to another keeps its size, as in Electron; None before any window).
+    pub fn laid_out(&self) -> Option<Layout> {
+        self.layout.or(self.last)
     }
 
     /// Whether the keys go to the page (its window focused, the view's page the focused one): None without a window.
@@ -129,6 +138,7 @@ impl ViewOut {
 
     /// Another window (or none): nothing of the last one's kept.
     fn reset(&mut self) {
+        self.last = self.layout.or(self.last);
         self.layout = None;
         self.pool.new_window();
         self.cursor = None;
@@ -246,6 +256,7 @@ mod tests {
         // one says its own.
         let second = view_link::connect(path, "tok", 2, &second_rv.name).unwrap();
         poll_until(&mut out, |p, o| p.changed && o.layout.is_none());
+        assert_eq!(out.laid_out(), Some(layout), "laid out at the size it had until the new window says its own");
         let until = Instant::now() + Duration::from_secs(5);
         while !first.closed() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(2));
@@ -254,6 +265,7 @@ mod tests {
         let hidden = Layout { visible: false, focused: false, ..layout };
         second.send(kind::LAYOUT, &hidden.to_json());
         poll_until(&mut out, |_, o| o.layout == Some(hidden));
+        assert_eq!(out.laid_out(), Some(hidden));
         assert_eq!(out.showing(), None, "laid out but not seen: not drawn");
         assert_eq!(out.focused(), Some(false));
         drop(out);
