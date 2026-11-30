@@ -6,7 +6,13 @@
 // app (VS Code's workbench: "SyntaxError: Unexpected token '.'", its style sheets parsed as JavaScript because the
 // import map it inserts was ignored). Each fix is found by a line of the bridge's DOM source, which the bridge carries
 // as it is (include_str!): no build of it lacks its own source text. test/bridge-check.test.cjs checks each line is in
-// the bridge's sources still, so that a change to one of them changes it here too.
+// the bridge's sources still, so that a change to one of them changes it here too, and that it came with the commit
+// named, so that a bridge built before that commit is refused.
+//
+// A change of the bridge that an app's windows need brings its line here: a bridge without it passes otherwise, and
+// the app fails in a window (one built before the lines of 22b960e2 to 6b062b5c, which came to main together in
+// 5835066b, passed until they were added). A change of the bridge's Rust has no text of its own in it: the parser
+// adding a text node's characters in place (afe43107), which came in that same merge, is stood for by its lines.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,6 +22,12 @@ const BRIDGE_FEATURES = [
   { what: 'an import map a script inserts', since: 'c3bcea4e', file: '09-host.js', text: 'else addImportMap(N.string(id, 4));' },
   { what: 'MessagePorts transferred by window.postMessage', since: 'c3bcea4e', file: '07-window.js', text: 'messageInto(message, options.transfer)' },
   { what: 'blob: and data: modules', since: 'c3bcea4e', file: '09-host.js', text: '/^(blob|data):/i.test(url) ? workerScriptText(url)' },
+  { what: "relList.supports() answering Chromium's rel keywords", since: '22b960e2', file: '03-html.js', text: "case 't': d = { get() { return tokenListOf(this[ID], attr, def); }" },
+  { what: "the scripts an app scheme's page adds and the modules it imports", since: 'd85e4870', file: '09-host.js', text: 'const address = code === undefined || code === null ? scriptAddress(src) : null;' },
+  { what: "a style sheet link's load and error events", since: '850b85bc', file: '09-host.js', text: "if (sheetLink(id)) fireEvent(wrap(id), new Event(sheetExists(href) ? 'load' : 'error'));" },
+  { what: "an http page's own files asked for by their path", since: '850b85bc', file: '09-host.js', text: 'if (u.protocol === page.protocol && u.host === page.host && /^(https?|file):$/.test(page.protocol))' },
+  { what: "a standard scheme's origin", since: '6a05598c', file: '09-host.js', text: "for (const scheme of m.standardSchemes) if (typeof scheme === 'string'" },
+  { what: "a web page's cookies and navigations as its main process's", since: '6b062b5c', file: '07-window.js', text: 'const ownNetwork = networkPage && /^https?:/i.test(target.href);' },
 ];
 
 const known = new Map();

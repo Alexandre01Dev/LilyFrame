@@ -20,6 +20,68 @@ test("each feature's line is in the bridge's sources (a change to that line chan
   }
 });
 
+// The checkout's history of the bridge's DOM sources (none in a shallow clone, or outside a checkout: those tests skip).
+const DOM_JS_IN_GIT = 'native/lilyframe-jsbridge/src/dom/js';
+const git = (...args) => spawnSync('git', ['-C', REPO, ...args], { encoding: 'utf8', maxBuffer: 1 << 26 });
+const history = git('rev-parse', '--is-shallow-repository').stdout?.trim() === 'false' && fs.existsSync(DOM_JS);
+/** A DOM source file as it was at `commit`, or null when it had none. */
+const sourceAt = (commit, file) => {
+  const r = git('show', `${commit}:${DOM_JS_IN_GIT}/${file}`);
+  return r.status === 0 ? r.stdout : null;
+};
+/**
+ * A stand-in for the bridge built at `commit`: every DOM source as it was then, each whole between bytes of no text, as
+ * a build carries them (include_str!). A tar of them is that.
+ */
+const bridgeBuiltAt = (commit) => {
+  const r = spawnSync('git', ['-C', REPO, 'archive', '--format=tar', commit, DOM_JS_IN_GIT], { maxBuffer: 1 << 26 });
+  assert.equal(r.status, 0, `no DOM sources at ${commit}: ${r.stderr}`);
+  return r.stdout;
+};
+/** What a bridge built at `commit` lacks: the features whose commit was not in its history. */
+const lacked = new Map();
+const lackedAt = (commit) => {
+  if (!lacked.has(commit)) lacked.set(commit, BRIDGE_FEATURES.filter((f) => git('merge-base', '--is-ancestor', f.since, commit).status !== 0).map((f) => f.what));
+  return lacked.get(commit);
+};
+
+test("each feature's line came with the commit it names: a bridge built just before it is refused", { skip: !history && 'not in a LilyFrame checkout with its history' }, () => {
+  for (const f of BRIDGE_FEATURES) {
+    const at = sourceAt(f.since, f.file);
+    assert.ok(at !== null && at.includes(f.text), `"${f.what}": ${f.file} at ${f.since} has no line ${f.text}`);
+    const before = sourceAt(`${f.since}^`, f.file);
+    assert.ok(before === null || !before.includes(f.text), `"${f.what}": ${f.file} had its line before ${f.since} already, so a bridge without it would pass`);
+  }
+});
+
+test('a bridge built on main just before round 5 (5835066b) is refused for what round 5 brought, one built with it is not', { skip: !history && 'not in a LilyFrame checkout with its history' }, () => {
+  const dir = temp();
+  try {
+    // (Where a checkout builds it, for the advice: build it again there.)
+    const crate = path.join(dir, 'LilyFrame', 'native', 'lilyframe-jsbridge');
+    const release = path.join(crate, 'target', 'v8', 'release');
+    fs.mkdirSync(release, { recursive: true });
+    const before = path.join(release, 'liblilyframe_jsbridge.dylib');
+    fs.writeFileSync(before, bridgeBuiltAt('5835066b^1'));
+    const round5 = BRIDGE_FEATURES.filter((f) => ['22b960e2', 'd85e4870', '850b85bc', '6a05598c', '6b062b5c'].includes(f.since));
+    assert.equal(round5.length, 6);
+    const lacks = bridgeLacks(before).map((f) => f.what);
+    assert.deepEqual(lacks, lackedAt('5835066b^1'));
+    for (const f of round5) assert.ok(lacks.includes(f.what), `a bridge from before round 5 passes for "${f.what}"`);
+    assert.ok(!lacks.includes('an import map a script inserts'), 'c3bcea4e was in it');
+    const problem = bridgeProblem(before);
+    assert.ok(problem.includes(`it lacks ${lacks.join('; ')} (LilyFrame 22b960e2, d85e4870, 850b85bc, 6a05598c, 6b062b5c`), problem);
+    assert.ok(problem.includes(`Build it again from a current LilyFrame (cd ${crate} && `), problem);
+
+    const merged = path.join(dir, 'merged.dylib');
+    fs.writeFileSync(merged, bridgeBuiltAt('5835066b'));
+    assert.deepEqual(bridgeLacks(merged).map((f) => f.what), lackedAt('5835066b'));
+    for (const f of round5) assert.ok(!lackedAt('5835066b').includes(f.what), `"${f.what}" was in 5835066b`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a bridge with every line, one without, one without some, and a line that straddles two chunks', () => {
   const dir = temp();
   try {
@@ -32,7 +94,7 @@ test('a bridge with every line, one without, one without some, and a line that s
     fs.writeFileSync(some, Buffer.concat([noise, Buffer.from(BRIDGE_FEATURES[1].text), noise]));
     assert.deepEqual(bridgeLacks(all), []);
     assert.deepEqual(bridgeLacks(none), BRIDGE_FEATURES);
-    assert.deepEqual(bridgeLacks(some).map((f) => f.what), [BRIDGE_FEATURES[0].what, BRIDGE_FEATURES[2].what]);
+    assert.deepEqual(bridgeLacks(some).map((f) => f.what), BRIDGE_FEATURES.filter((_, i) => i !== 1).map((f) => f.what));
     assert.equal(bridgeProblem(all), null);
 
     // Chunks of 1000 bytes: the first line starts at 3000 - 10, in one chunk, and ends in the next.
@@ -45,7 +107,9 @@ test('a bridge with every line, one without, one without some, and a line that s
     // What is said: the file, when it was built, what it lacks, since when, and what to do.
     const problem = bridgeProblem(none);
     assert.match(problem, new RegExp(`the JS bridge ${none.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(built \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC\\)`));
-    assert.match(problem, /lacks an import map a script inserts; MessagePorts transferred by window\.postMessage; blob: and data: modules \(LilyFrame c3bcea4e\)/);
+    assert.ok(problem.includes(`lacks ${BRIDGE_FEATURES.map((f) => f.what).join('; ')} (LilyFrame ${[...new Set(BRIDGE_FEATURES.map((f) => f.since))].join(', ')})`), problem);
+    assert.match(problem, /lacks an import map a script inserts; MessagePorts transferred by window\.postMessage; blob: and data: modules; relList\.supports\(\) answering Chromium's rel keywords; /);
+    assert.match(problem, /\(LilyFrame c3bcea4e, 22b960e2, d85e4870, 850b85bc, 6a05598c, 6b062b5c/);
     assert.match(problem, /Make this unbound_electron package again/);
     assert.match(problem, /FROG_JSBRIDGE/);
 
