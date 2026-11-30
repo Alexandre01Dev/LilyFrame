@@ -637,6 +637,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // another file of this machine is not found, whether it exists or not.
             let request = json::parse(arg)?;
             let url = request.get("url")?.str()?;
+            // (An Electron app's own scheme answered with bytes rather than a file (`protocol.handle` returning a
+            // `Response`, a request with a body): the main process's handler answers the request itself, as Electron's.)
+            if !url.starts_with("file:") && crate::electron::active() && crate::electron::own_scheme(url) {
+                return Some(crate::electron::protocol_fetch(arg).unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()));
+            }
             // (An Electron app's own scheme, `vscode-file://…`: the file its main process says, wherever it is.)
             if !url.starts_with("file:") {
                 let file = crate::electron::active().then(|| lilyframe_compiler::site::scheme_file(url)).flatten();

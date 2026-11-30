@@ -49,6 +49,8 @@ pub struct Init {
     pub text: String,
     /// The preload runtime and the app's preload, one script (`unbound-electron/renderer`), run before the page's scripts.
     pub preload: Option<String>,
+    /// The address the window was asked to load (`win.loadURL`), with its query and fragment.
+    pub url: Option<String>,
 }
 
 #[derive(Default)]
@@ -150,7 +152,15 @@ pub fn connect_streams(
                 let text = String::from_utf8(body).map_err(|_| "electron: INIT is not UTF-8")?;
                 let json = crate::json::parse(&text).ok_or("electron: INIT is not JSON")?;
                 let preload = json.get("preload").and_then(|p| p.str()).map(str::to_owned);
-                break Init { text, preload };
+                let url = json.get("url").and_then(|p| p.str()).map(str::to_owned);
+                // (A page of the app's own scheme that its handler answered with bytes: the folder the main process
+                // keeps them in stands for the scheme's site, so that the page's other files are asked of it too.)
+                if let Some(site) = json.get("schemeSite") {
+                    if let (Some(root), Some(base)) = (site.get("root").and_then(|r| r.str()), site.get("base").and_then(|b| b.str())) {
+                        lilyframe_compiler::site::set_scheme_site(root, base);
+                    }
+                }
+                break Init { text, preload, url };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -210,6 +220,27 @@ pub fn scheme_file(url: &str) -> Option<String> {
     }
     cache.insert(url.to_owned(), file.clone());
     file
+}
+
+/// The address a page of the app's own scheme has (its `location`), for the file `address` stands for: the one the
+/// window was asked to load, query and fragment included, when it is that page (`app://host/` for
+/// `app://host/index.html`, the file its handler answered with); else None, and the page is `address` itself.
+pub fn initial_address_for(address: &str) -> Option<String> {
+    let url = LINK.get()?.init.url.clone()?;
+    initial_address(&url, address)
+}
+
+fn initial_address(url: &str, address: &str) -> Option<String> {
+    let bare = url.find(['?', '#']).map_or(url, |i| &url[..i]);
+    (bare == address || (bare.ends_with('/') && format!("{bare}index.html") == address)).then(|| url.to_owned())
+}
+
+/// A request of the page to an address of the app's own scheme (`fetch`, XMLHttpRequest: the bridge's
+/// `{url, method, headers, body}`), answered by the main process's handler as Electron's: the answer as the bridge reads
+/// it (`{status, statusText, headers, body64}`), None when the main process does not answer. Not cached: a request may
+/// carry a body (an API's POST) and its answer change.
+pub fn protocol_fetch(request_json: &str) -> Option<String> {
+    request(&format!("{{\"t\":\"protocol-fetch\",\"request\":{request_json}}}"))
 }
 
 fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
@@ -404,6 +435,17 @@ mod tests {
         }
     }
 
+    /// A page of the app's scheme that its handler answered with bytes keeps the address it was loaded by (query and
+    /// fragment too) when the file is that page; another file of the folder is its own address.
+    #[test]
+    fn a_scheme_page_keeps_the_address_it_was_loaded_by() {
+        assert_eq!(initial_address("app://h/", "app://h/index.html").as_deref(), Some("app://h/"));
+        assert_eq!(initial_address("app://h/?x=1#y", "app://h/index.html").as_deref(), Some("app://h/?x=1#y"));
+        assert_eq!(initial_address("app://h/a.html?x", "app://h/a.html").as_deref(), Some("app://h/a.html?x"));
+        assert_eq!(initial_address("app://h/", "app://h/other.html"), None);
+        assert_eq!(initial_address("app://h/a.html", "app://h/index.html"), None);
+    }
+
     #[test]
     fn only_loopback_tcp_endpoints() {
         assert!(open("tcp:10.0.0.1:80").err().unwrap().contains("loopback"));
@@ -426,7 +468,9 @@ mod tests {
             let hello = crate::json::parse(std::str::from_utf8(&hello).unwrap()).unwrap();
             assert_eq!(hello.get("token").and_then(|t| t.str()), Some("s3cret"));
             assert_eq!(hello.get("window").and_then(|t| t.num()), Some(7.0));
-            write_frame(&mut main_side, INIT, br#"{"preload":"globalThis.x = 1","show":false}"#).unwrap();
+            // (Its page is of the app's scheme, answered with bytes the main process keeps in a folder of its own.)
+            let init = r#"{"preload":"globalThis.x = 1","show":false,"url":"app-s://site/?v=2#top","schemeSite":{"root":"/tmp/lfh-scheme-site/app-s/site","base":"app-s://site"}}"#;
+            write_frame(&mut main_side, INIT, init.as_bytes()).unwrap();
             write_frame(&mut main_side, TO_PAGE, br#"{"channel":"ping","args":[1]}"#).unwrap();
             write_frame(&mut main_side, COMMAND, br#"{"op":"setTitle","title":"Hi"}"#).unwrap();
             // The page's message, the window's event, then a request to answer.
@@ -452,6 +496,16 @@ mod tests {
                 reply.extend_from_slice(answer.as_bytes());
                 write_frame(&mut main_side, REPLY, &reply).unwrap();
             }
+            // The page's fetch of the scheme, its method and body passed on whole, and the handler's answer passed back.
+            let (kind, body) = read_frame(&mut main_side).unwrap().unwrap();
+            assert_eq!(kind, REQUEST);
+            assert_eq!(
+                std::str::from_utf8(&body[8..]).unwrap(),
+                r#"{"t":"protocol-fetch","request":{"url":"app-s://site/api/v1","method":"POST","headers":{"content-type":"application/json"},"body":"{\"a\":1}"}}"#
+            );
+            let mut reply = body[..8].to_vec();
+            reply.extend_from_slice(br#"{"status":201,"statusText":"Created","headers":{},"body64":"e30="}"#);
+            write_frame(&mut main_side, REPLY, &reply).unwrap();
             main_side
         });
         let reader = window_side.try_clone().unwrap();
@@ -482,6 +536,17 @@ mod tests {
         assert_eq!(scheme_file("app-x://host/a.js?v=1").as_deref(), Some("/srv/app/a.js"));
         assert_eq!(scheme_file("app-x://host/missing.js"), None);
         assert_eq!(PAGE_PLUGIN.call("nope", ""), r#"{"e":"ENOTSUP"}"#);
+        // The folder that stands for the page's scheme: its files are the scheme's addresses, and its page the address
+        // the window was asked to load (its location), so that its relative fetches go to the handler.
+        let page = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-site/app-s/site/index.html");
+        assert_eq!(init.url.as_deref(), Some("app-s://site/?v=2#top"));
+        assert_eq!(lilyframe_compiler::site::scheme_site_address(&page).as_deref(), Some("app-s://site/index.html"));
+        assert_eq!(crate::live::page_href(&page, ""), "app-s://site/?v=2#top");
+        let other = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-site/app-s/site/sub/a b.html");
+        assert_eq!(crate::live::page_href(&other, "?q"), "app-s://site/sub/a%20b.html?q");
+        assert_eq!(crate::live::page_href("/tmp/elsewhere/index.html", ""), "file:///tmp/elsewhere/index.html");
+        let fetched = protocol_fetch(r#"{"url":"app-s://site/api/v1","method":"POST","headers":{"content-type":"application/json"},"body":"{\"a\":1}"}"#);
+        assert_eq!(fetched.as_deref(), Some(r#"{"status":201,"statusText":"Created","headers":{},"body64":"e30="}"#));
         // The page's own window commands go with the main process's.
         PAGE_PLUGIN.call("window", r#"{"op":"focus"}"#);
         assert_eq!(take_commands(), vec![r#"{"op":"focus"}"#.to_string()]);
