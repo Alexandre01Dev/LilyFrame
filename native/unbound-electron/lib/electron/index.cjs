@@ -47,7 +47,7 @@ const modules = {
   View: () => require('./system.cjs').View,
   webContents: () => require('./windows.cjs').webContents,
   WebContentsView: () => require('./system.cjs').WebContentsView,
-  webFrameMain: () => ({ fromId: () => null, fromFrameToken: () => null }),
+  webFrameMain: () => require('./windows.cjs').webFrameMain,
 };
 
 const electron = {};

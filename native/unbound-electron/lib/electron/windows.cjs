@@ -135,8 +135,10 @@ class WebContents extends EventEmitter {
       },
       frames: [],
       framesInSubtree: [],
-      routingId: 1,
-      frameTreeNodeId: 1,
+      // (One frame a page: its WebContents's id names it, in webFrameMain.fromId(processId, routingId) too.)
+      routingId: this.id,
+      frameTreeNodeId: this.id,
+      frameToken: require('node:crypto').randomUUID(),
       get processId() {
         return self.getProcessId();
       },
@@ -653,7 +655,7 @@ class BrowserWindow extends EventEmitter {
   async _navigate(url, reload) {
     if (this._destroyed) throw new Error('unbound-electron: the window was destroyed');
     const wc = this.webContents;
-    const resolved = await resolvePage(url);
+    const resolved = await resolvePage(url, { webContents: wc, resourceType: 'mainFrame' });
     if (!resolved) {
       const e = new Error(`ERR_UNKNOWN_URL_SCHEME (-302) loading '${url}'`);
       e.code = 'ERR_UNKNOWN_URL_SCHEME';
@@ -764,6 +766,8 @@ class BrowserWindow extends EventEmitter {
       menu: menu ? menu._template() : null,
       appName: lazy.app.getName(),
       url: wc._url,
+      // (A page of the app's scheme served from its spool: the folder, and the address it stands for.)
+      schemeSite: (this._site && this._site.schemeSite) || null,
     });
     if (this._fullscreen) this._command({ op: 'setFullScreen', flag: true });
     const queued = this._queue.splice(0);
@@ -808,10 +812,15 @@ class BrowserWindow extends EventEmitter {
         this.webContents._sendSync(msg, answer);
         break;
       case 'protocol':
-        resolvePage(String(msg.url)).then(
+        // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
+        resolvePage(String(msg.url), { webContents: this.webContents, resourceType: resourceTypeOf(String(msg.url)) }).then(
           (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
+        break;
+      case 'protocol-fetch':
+        // (A page's fetch() of the app's scheme: the handler's answer, its method, headers and body passed on.)
+        protocolFetch(msg.request || {}, { webContents: this.webContents, resourceType: 'xhr' }).then(answer, (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
         break;
       default:
         answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
@@ -1356,8 +1365,26 @@ function viewWindow(view) {
   return null;
 }
 
-/** The windows' page for `url`: the folder FrogLight serves (`site`) and the page in it, or null. */
-async function resolvePage(url) {
+/** A resource's type by its address's extension, as webRequest names the types (what a page's file is for). */
+function resourceTypeOf(url) {
+  let ext = '';
+  try {
+    ext = path.extname(new URL(url).pathname).toLowerCase();
+  } catch {}
+  if (['.js', '.mjs', '.cjs'].includes(ext)) return 'script';
+  if (ext === '.css') return 'stylesheet';
+  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp', '.avif'].includes(ext)) return 'image';
+  if (['.woff', '.woff2', '.ttf', '.otf'].includes(ext)) return 'font';
+  if (['.mp4', '.webm', '.mp3', '.ogg', '.wav', '.m4a'].includes(ext)) return 'media';
+  if (['.html', '.htm'].includes(ext)) return 'subFrame';
+  return 'other';
+}
+
+/**
+ * The windows' page for `url`: the folder FrogLight serves (`site`) and the page in it, or null. `context` is the
+ * requester ({ webContents, resourceType }), for the session's webRequest listeners (lib/electron/protocol.cjs).
+ */
+async function resolvePage(url, context = null) {
   let parsed;
   try {
     parsed = new URL(url);
@@ -1368,11 +1395,20 @@ async function resolvePage(url) {
   if (parsed.protocol === 'file:') {
     file = fileURLToPath(parsed);
   } else {
-    file = await lazy.protocol.resolveToFile(url);
+    file = await lazy.protocol.resolveToFile(url, context);
   }
   if (!file || !fs.existsSync(file)) return null;
   const query = parsed.search || '';
   const hash = parsed.hash || '';
+  // A page the scheme's handler answered with bytes: served from the spool that mirrors its scheme, at its address, so
+  // that its relative addresses are the handler's too (the window maps <spool>/<scheme>/<host> back to <scheme>://<host>).
+  if (parsed.protocol !== 'file:') {
+    const mirror = lazy.protocol.spoolSite(url);
+    if (mirror && isInside(file, mirror.root)) {
+      const page = path.relative(mirror.root, file).split(path.sep).join('/') + query + hash;
+      return { site: mirror.root, page, file, schemeSite: { root: mirror.root, base: mirror.base } };
+    }
+  }
   // The folder served: UNBOUND_ELECTRON_SITE, else the app's folder when the page is in it (an Electron page reads the
   // app's other files by URL), else the page's own folder.
   const appPath = lazy.app.getAppPath();
@@ -1380,6 +1416,32 @@ async function resolvePage(url) {
   if (!site || !isInside(file, site)) site = isInside(file, appPath) ? appPath : path.dirname(file);
   const page = path.relative(site, file).split(path.sep).join('/') + query + hash;
   return { site, page, file };
+}
+
+/**
+ * A window's fetch() of the app's scheme ({ url, method, headers, body }), answered as the window's fetch reads it;
+ * `null` (the fetch fails) when a webRequest listener cancelled it. `context` as resolvePage's.
+ */
+async function protocolFetch({ url, method, headers, body }, context = null) {
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: body == null ? null : String(body), context });
+  const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
+  if (!r) return notFound;
+  if (r.blocked) return 'null';
+  if (r.file) {
+    let bytes;
+    try {
+      bytes = fs.readFileSync(r.file);
+    } catch {
+      return notFound;
+    }
+    return JSON.stringify({ status: 200, statusText: 'OK', headers: { 'content-type': contentType(r.file) }, body64: bytes.toString('base64') });
+  }
+  return JSON.stringify({ status: r.status, statusText: r.statusText, headers: r.headers, body64: r.bytes.toString('base64') });
+}
+
+const CONTENT_TYPES = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };
+function contentType(file) {
+  return CONTENT_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
 }
 
 function isInside(file, folder) {
@@ -1394,11 +1456,17 @@ const webContentsModule = {
     return w ? w.webContents : null;
   },
   fromId: (id) => contents.get(id) || null,
-  fromFrame: () => null,
+  fromFrame: (frame) => [...contents.values()].find((wc) => wc.mainFrame === frame),
   fromDevToolsTargetId: () => null,
   create: () => {
     throw new Error('unbound-electron: webContents.create is not supported (a window is needed)');
   },
 };
 
-module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, resolvePage, ensureServer, viewWebContents, viewWindow, _windows: windows, _pageHosts: pageHosts };
+/** webFrameMain: a page's frame, by its process and routing ids or its token (each page here is one frame). */
+const webFrameMainModule = {
+  fromId: (processId, routingId) => [...contents.values()].map((wc) => wc.mainFrame).find((f) => f.processId === processId && f.routingId === routingId),
+  fromFrameToken: (processId, frameToken) => [...contents.values()].map((wc) => wc.mainFrame).find((f) => f.processId === processId && f.frameToken === frameToken) || null,
+};
+
+module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, webFrameMain: webFrameMainModule, resolvePage, resourceTypeOf, protocolFetch, ensureServer, viewWebContents, viewWindow, _windows: windows, _pageHosts: pageHosts };

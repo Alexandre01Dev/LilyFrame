@@ -1,16 +1,30 @@
 'use strict';
 // protocol and session: the app's custom schemes (a page of `app://…`, `vscode-file://…`), and the sessions' surface.
 //
-// A scheme's handler is asked for the file a URL is (`registerFileProtocol`'s callback with a path, or `protocol.handle`
-// answering with `net.fetch` of a `file:` URL): the window loads that file, and its page's requests for that scheme are
-// asked the same way (the window's REQUEST `protocol`). A handler that answers with bytes instead of a file (a buffer, a
-// string, a stream) is not supported yet: docs/electron-compat.md.
+// A scheme's handler answers a request (`respond`): with a file (`registerFileProtocol`'s callback with a path,
+// `protocol.handle` answering with `net.fetch` of a `file:` URL), or with bytes (a Response's body, a buffer, a string,
+// a stream), a status and headers. What a window loads as a file (a page, its scripts, styles and images: the window's
+// REQUEST `protocol`) is that file, or the bytes written to the scheme's spool: a folder that mirrors the scheme's
+// addresses (fluxer-app://app/assets/a.js is <spool>/fluxer-app/app/assets/a.js), so that a page served from it reads
+// its relative addresses from the same place, each asked of the handler as it is needed (the window maps them back:
+// `schemeSite`). A page's fetch() of the scheme is the handler's answer itself, its method and body included (the
+// window's REQUEST `protocol-fetch`), never spooled. The spool is the process's own and goes with it.
 //
-// Sessions keep what the app sets (preloads, permission handlers, webRequest listeners, the user agent) and give it
-// back; their network side (cookies, cache, proxy) is not LilyFrame's: the calls are accepted and answer empty.
+// A window's request of the scheme goes through its session's webRequest listeners first, as Electron's does
+// (onBeforeRequest, onBeforeSendHeaders, onHeadersReceived; the others are told): an app may add a header its handler
+// checks (Fluxer's handler answers only requests carrying the secret its onBeforeSendHeaders adds for its own window),
+// cancel a request, or change a response's headers. Their details name the window (webContents, webContentsId, its
+// main frame) and the resource's type.
+//
+// Sessions keep what the app sets (preloads, permission handlers, the user agent) and give it back; their network side
+// (cookies, cache, proxy) is not LilyFrame's: the calls are accepted and answer empty.
 
 const { EventEmitter } = require('node:events');
 const { fileURLToPath } = require('node:url');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Readable } = require('node:stream');
 
 const lazy = {
   get app() {
@@ -90,8 +104,11 @@ class Protocol {
     return false;
   }
 
-  /** The file `url` (of a custom scheme) is, as its handler says: its path, or null. */
-  async resolveToFile(url) {
+  /**
+   * The handler's answer to a request of `url` ({ method, headers, body }): { file } when it is a file, else { status,
+   * statusText, headers, bytes }; null when no handler of this protocol serves the scheme.
+   */
+  async respond(url, { method = 'GET', headers = {}, body = null } = {}) {
     let scheme;
     try {
       scheme = new URL(url).protocol.slice(0, -1);
@@ -100,36 +117,188 @@ class Protocol {
     }
     const h = this._handlers.get(scheme);
     if (!h) return null;
-    const request = { url, method: 'GET', referrer: '', headers: {}, uploadData: [] };
-    if (h.kind === 'file') {
-      return new Promise((resolve) => {
-        let done = false;
-        const callback = (answer) => {
-          if (done) return;
-          done = true;
-          if (typeof answer === 'string') resolve(answer);
-          else if (answer && typeof answer.path === 'string') resolve(answer.path);
-          else resolve(null);
-        };
-        try {
-          const r = h.fn(request, callback);
-          if (r && typeof r.then === 'function') r.then(callback, () => callback(null));
-        } catch {
-          callback(null);
-        }
-      });
-    }
+    const upper = String(method || 'GET').toUpperCase();
+    const hasBody = body != null && upper !== 'GET' && upper !== 'HEAD';
     if (h.kind === 'handle') {
-      const response = await h.fn(new Request(url));
-      if (response && response.unboundFilePath) return response.unboundFilePath;
-      if (response && typeof response.url === 'string' && response.url.startsWith('file:')) return fileURLToPath(response.url);
+      const response = await h.fn(new Request(url, { method: upper, headers, body: hasBody ? body : undefined, duplex: 'half' }));
+      if (!response) return { status: 404, statusText: 'Not Found', headers: {}, bytes: Buffer.alloc(0) };
+      if (response.unboundFilePath) return { file: response.unboundFilePath };
+      if (typeof response.url === 'string' && response.url.startsWith('file:')) {
+        if (response.body) response.body.cancel().catch(() => {});
+        return { file: fileURLToPath(response.url) };
+      }
+      const bytes = upper === 'HEAD' || !response.body ? Buffer.alloc(0) : Buffer.from(await response.arrayBuffer());
+      return { status: response.status, statusText: response.statusText || '', headers: Object.fromEntries(response.headers), bytes };
+    }
+    if (h.kind === 'http') return null;
+    // (The callback protocols: registerFileProtocol and its buffer, string and stream kinds, as Electron calls them.)
+    const request = { url, method: upper, referrer: '', headers: { ...headers }, uploadData: hasBody ? [{ type: 'rawData', bytes: Buffer.from(body) }] : [] };
+    const answer = await new Promise((resolve) => {
+      let done = false;
+      const callback = (a) => {
+        if (done) return;
+        done = true;
+        resolve(a);
+      };
+      try {
+        const r = h.fn(request, callback);
+        if (r && typeof r.then === 'function') r.then(callback, () => callback(null));
+      } catch {
+        callback(null);
+      }
+    });
+    return callbackAnswer(h.kind, answer);
+  }
+
+  /** The file `url` (of a custom scheme) is for a window, as its handler says: its path (a spooled one for bytes), or null. */
+  async resolveToFile(url) {
+    let answer;
+    try {
+      answer = await this.respond(url);
+    } catch {
       return null;
     }
+    if (!answer) return null;
+    if (answer.file) return answer.file;
+    if (answer.status < 200 || answer.status > 299) return null;
+    return spool(url, answer.bytes);
+  }
+}
+
+/** A callback protocol's answer, as respond() gives it (Electron's ProtocolResponse: a path, data, or an object of them). */
+async function callbackAnswer(kind, a) {
+  const notFound = { status: 404, statusText: 'Not Found', headers: {}, bytes: Buffer.alloc(0) };
+  if (a == null || (typeof a === 'object' && typeof a.error === 'number' && a.error < 0)) return notFound;
+  const object = typeof a === 'object' && !Buffer.isBuffer(a) && !(a instanceof Uint8Array) && !(a instanceof Readable);
+  const o = object ? a : {};
+  if (kind === 'file') {
+    const file = typeof a === 'string' ? a : o.path;
+    return typeof file === 'string' ? { file } : notFound;
+  }
+  const status = Number(o.statusCode) || 200;
+  const headers = {};
+  for (const [k, v] of Object.entries(o.headers || {})) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
+  if (o.mimeType && !headers['content-type']) headers['content-type'] = o.charset ? `${o.mimeType}; charset=${o.charset}` : String(o.mimeType);
+  const data = object ? o.data : a;
+  let bytes;
+  if (data == null) bytes = Buffer.alloc(0);
+  else if (typeof data === 'string') bytes = Buffer.from(data, o.charset === 'latin1' ? 'latin1' : 'utf8');
+  else if (Buffer.isBuffer(data) || data instanceof Uint8Array) bytes = Buffer.from(data);
+  else if (typeof data.pipe === 'function' || typeof data[Symbol.asyncIterator] === 'function') {
+    const parts = [];
+    for await (const chunk of data) parts.push(Buffer.from(chunk));
+    bytes = Buffer.concat(parts);
+  } else bytes = Buffer.from(String(data));
+  return { status, statusText: status === 200 ? 'OK' : '', headers, bytes };
+}
+
+let spoolRoot = null;
+
+/** The process's spool folder (made when first needed, gone when the process ends). */
+function spoolFolder() {
+  if (spoolRoot) return spoolRoot;
+  spoolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-electron-schemes-'));
+  const root = spoolRoot;
+  process.once('exit', () => {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch {}
+  });
+  return spoolRoot;
+}
+
+/**
+ * The folder a scheme's host is mirrored in (`<spool>/<scheme>/<host>`: a page there reads its relative addresses
+ * from it), and the address it stands for (`<scheme>://<host>`); null for an address it cannot hold.
+ */
+function spoolSite(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const scheme = u.protocol.slice(0, -1);
+  const host = u.host || '_';
+  if (!/^[a-z][a-z0-9+.-]*$/i.test(scheme) || /[/\\]|^\.\.?$/.test(host)) return null;
+  return { root: path.join(spoolFolder(), scheme, host), base: `${scheme}://${u.host}`, pathname: u.pathname };
+}
+
+/**
+ * The bytes a handler answered for `url`, written where the spool mirrors it (a path ending in `/`: its index.html);
+ * where that cannot be (a file where a folder is needed, or the reverse), under the spool's .other folder.
+ */
+function spool(url, bytes) {
+  const site = spoolSite(url);
+  if (!site) return null;
+  let rel;
+  try {
+    rel = decodeURIComponent(site.pathname);
+  } catch {
+    rel = site.pathname;
+  }
+  if (rel === '' || rel.endsWith('/')) rel += 'index.html';
+  const file = path.join(site.root, ...rel.split('/').filter((p) => p && p !== '.' && p !== '..'));
+  const inside = path.relative(site.root, file);
+  const write = (to) => {
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.writeFileSync(to, bytes);
+    return to;
+  };
+  if (inside && !inside.startsWith('..') && !path.isAbsolute(inside)) {
+    try {
+      return write(file);
+    } catch {}
+  }
+  const name = require('node:crypto').createHash('sha256').update(url).digest('hex').slice(0, 32) + path.extname(file);
+  try {
+    return write(path.join(spoolFolder(), '.other', name));
+  } catch {
     return null;
   }
 }
 
 const protocol = new Protocol();
+
+/** A glob of match patterns as a regular expression: `*` any run of characters, everything else itself. */
+function globRegExp(glob) {
+  return new RegExp(`^${glob.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+}
+
+// Does `url` match the match pattern `pattern`, as Electron's webRequest filters read them (Chromium's: `<all_urls>`,
+// `*://*.example.com/*`, `app://*/*`)? A scheme of `*` is http, https, ws or wss; a host of `*` any, `*.host` it and
+// its subdomains, a port after it that port (`:*` any); the path a glob over the path and query.
+function matchesPattern(url, pattern) {
+  const p = String(pattern);
+  if (p === '<all_urls>') return true;
+  const m = /^([^:/]+):\/\/([^/]*)(\/.*)?$/.exec(p);
+  if (!m) return false;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  const scheme = u.protocol.slice(0, -1).toLowerCase();
+  if (m[1] === '*' ? !['http', 'https', 'ws', 'wss'].includes(scheme) : m[1].toLowerCase() !== scheme) return false;
+  const [, host, port] = /^(.*?)(?::(\d+|\*))?$/.exec(m[2]);
+  const hostname = u.hostname.toLowerCase();
+  const h = host.toLowerCase();
+  if (h !== '*' && h !== hostname && !(h.startsWith('*.') && (hostname === h.slice(2) || hostname.endsWith(h.slice(1))))) return false;
+  if (port && port !== '*' && port !== (u.port || { http: '80', https: '443', ws: '80', wss: '443' }[scheme] || '')) return false;
+  return globRegExp(m[3] || '/*').test(u.pathname + u.search);
+}
+
+/** Does a request (its details) pass a webRequest filter ({ urls, types }; none, or no urls, for every request)? */
+function passesFilter(filter, details) {
+  if (!filter || typeof filter !== 'object') return true;
+  const urls = Array.isArray(filter.urls) ? filter.urls : [];
+  if (urls.length && !urls.some((p) => matchesPattern(details.url, p))) return false;
+  const types = Array.isArray(filter.types) ? filter.types : [];
+  return !types.length || types.includes(details.resourceType);
+}
+
+let nextRequestId = 1;
 
 class WebRequest {
   constructor() {
@@ -139,6 +308,39 @@ class WebRequest {
     if (typeof filter === 'function') [filter, fn] = [null, filter];
     if (fn) this._listeners.set(name, { filter, fn });
     else this._listeners.delete(name);
+  }
+  /**
+   * The answer of the listener of a blocking event (`beforeRequest`, `beforeSendHeaders`, `headersReceived`) to a
+   * request: what it passes its callback (`{}` when it passes nothing or throws), null when none listens for it. As in
+   * Electron, the request waits for the callback.
+   */
+  _blocking(name, details) {
+    const l = this._listeners.get(name);
+    if (!l || !passesFilter(l.filter, details)) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let done = false;
+      const callback = (answer) => {
+        if (done) return;
+        done = true;
+        resolve(answer && typeof answer === 'object' ? answer : {});
+      };
+      try {
+        l.fn(details, callback);
+      } catch (e) {
+        process.stderr.write(`unbound-electron: a webRequest listener (${name}) threw: ${e && e.stack ? e.stack : e}\n`);
+        callback({});
+      }
+    });
+  }
+  /** Tells the listener of an event that waits for nothing (`sendHeaders`, `responseStarted`, `completed`, …). */
+  _notify(name, details) {
+    const l = this._listeners.get(name);
+    if (!l || !passesFilter(l.filter, details)) return;
+    try {
+      l.fn(details);
+    } catch (e) {
+      process.stderr.write(`unbound-electron: a webRequest listener (${name}) threw: ${e && e.stack ? e.stack : e}\n`);
+    }
   }
   onBeforeRequest(f, fn) {
     this._set('beforeRequest', f, fn);
@@ -318,6 +520,115 @@ class Session extends EventEmitter {
   }
 }
 
+/** The protocols whose handler serves `scheme`: the default session's first, then the other sessions'. */
+function protocolsFor(scheme) {
+  const all = [protocol, ...[...sessions.values()].map((s) => s.protocol).filter((p) => p !== protocol)];
+  return all.filter((p) => p._handlers.has(scheme));
+}
+
+/** A request's or response's headers as webRequest gives them to its listeners and takes them back. */
+function headerValues(headers, asArrays) {
+  const out = {};
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (v == null) continue;
+    out[k] = asArrays ? (Array.isArray(v) ? v.map(String) : [String(v)]) : Array.isArray(v) ? v.map(String).join(', ') : String(v);
+  }
+  return out;
+}
+
+const MAX_REDIRECTS = 5;
+
+/**
+ * The answer to a request of `url` ({ method, headers, body, context }) by a handler of its scheme (any session's; the
+ * default session's first), as respond() of a protocol gives it, or { blocked } when a webRequest listener cancelled it;
+ * null when no handler serves the scheme. `context` is the requester: { webContents, resourceType } (a window's page,
+ * its script, its fetch); the webContents's session's webRequest listeners see the request first, as Electron's do.
+ */
+async function respond(url, init = {}, redirects = 0) {
+  const answer = await respondOnce(url, init, redirects);
+  // (UNBOUND_ELECTRON_TRACE_SCHEMES=1: each request of an app's scheme and its answer, on stderr.)
+  if (process.env.UNBOUND_ELECTRON_TRACE_SCHEMES === '1') {
+    const what = !answer ? 'no handler' : answer.blocked ? 'blocked' : answer.file ? `file ${answer.file}` : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes`;
+    process.stderr.write(`unbound-electron: ${String(init.method || 'GET').toUpperCase()} ${url} (${(init.context && init.context.resourceType) || 'other'}) → ${what}\n`);
+  }
+  return answer;
+}
+
+async function respondOnce(url, { method = 'GET', headers = {}, body = null, context = null } = {}, redirects = 0) {
+  let scheme;
+  try {
+    scheme = new URL(url).protocol.slice(0, -1);
+  } catch {
+    return null;
+  }
+  const handlers = protocolsFor(scheme);
+  if (!handlers.length) return null;
+  const wc = (context && context.webContents) || null;
+  const web = ((wc && wc.session) || session.defaultSession).webRequest;
+  const upper = String(method || 'GET').toUpperCase();
+  let requestHeaders = headerValues(headers, false);
+  if (wc && typeof wc.getUserAgent === 'function' && !Object.keys(requestHeaders).some((k) => k.toLowerCase() === 'user-agent')) {
+    requestHeaders['User-Agent'] = wc.getUserAgent();
+  }
+  const details = {
+    id: nextRequestId++,
+    url,
+    method: upper,
+    referrer: '',
+    timestamp: Date.now(),
+    resourceType: (context && context.resourceType) || 'other',
+    ...(wc ? { webContentsId: wc.id, webContents: wc, frame: wc.mainFrame } : {}),
+    ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.from(String(body)) }] } : {}),
+  };
+  const fail = () => {
+    web._notify('errorOccurred', { ...details, fromCache: false, error: 'net::ERR_BLOCKED_BY_CLIENT' });
+    return { blocked: true };
+  };
+  const before = await web._blocking('beforeRequest', { ...details });
+  if (before && before.cancel) return fail();
+  if (before && typeof before.redirectURL === 'string' && before.redirectURL && redirects < MAX_REDIRECTS) {
+    web._notify('beforeRedirect', { ...details, redirectURL: before.redirectURL, statusCode: 307, fromCache: false });
+    return respond(before.redirectURL, { method: upper, headers, body, context }, redirects + 1);
+  }
+  const sending = await web._blocking('beforeSendHeaders', { ...details, requestHeaders: { ...requestHeaders } });
+  if (sending && sending.cancel) return fail();
+  if (sending && sending.requestHeaders && typeof sending.requestHeaders === 'object') requestHeaders = headerValues(sending.requestHeaders, false);
+  web._notify('sendHeaders', { ...details, requestHeaders: { ...requestHeaders } });
+  let answer = null;
+  for (const p of handlers) {
+    answer = await p.respond(url, { method: upper, headers: requestHeaders, body });
+    if (answer) break;
+  }
+  if (!answer) return null;
+  const statusCode = answer.file ? 200 : answer.status;
+  if (!answer.file) {
+    const statusLine = `HTTP/1.1 ${answer.status} ${answer.statusText || ''}`.trim();
+    const received = await web._blocking('headersReceived', { ...details, statusCode, statusLine, responseHeaders: headerValues(answer.headers, true) });
+    if (received && received.cancel) return fail();
+    if (received && received.responseHeaders && typeof received.responseHeaders === 'object') answer.headers = headerValues(received.responseHeaders, false);
+  }
+  const done = { ...details, statusCode, fromCache: false, ip: '', responseHeaders: headerValues(answer.headers || {}, true) };
+  web._notify('responseStarted', done);
+  web._notify('completed', done);
+  return answer;
+}
+
+/** The file `url` (of a custom scheme) is for a window (`context` as respond's), as its handler says: its path (a
+ * spooled one for bytes), or null. */
+async function resolveToFile(url, context = null) {
+  let answer;
+  try {
+    answer = await respond(url, { context });
+  } catch (e) {
+    process.stderr.write(`unbound-electron: the handler of ${url} threw: ${e && e.stack ? e.stack : e}\n`);
+    return null;
+  }
+  if (!answer || answer.blocked) return null;
+  if (answer.file) return answer.file;
+  if (answer.status < 200 || answer.status > 299) return null;
+  return spool(url, answer.bytes);
+}
+
 const session = {
   get defaultSession() {
     return Session.fromPartition('');
@@ -333,15 +644,8 @@ module.exports = {
   Protocol,
   Session,
   privileged,
-  /** The file `url` is for the windows (any session's handler for its scheme; the default session's first). */
-  async resolveToFile(url) {
-    const first = await protocol.resolveToFile(url);
-    if (first) return first;
-    for (const s of sessions.values()) {
-      if (s.protocol === protocol) continue;
-      const p = await s.protocol.resolveToFile(url);
-      if (p) return p;
-    }
-    return null;
-  },
+  spoolSite,
+  matchesPattern,
+  respond,
+  resolveToFile,
 };
