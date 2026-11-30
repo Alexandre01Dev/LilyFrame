@@ -36,6 +36,7 @@
     --k-electron: #7c4ddb;
     --k-chromium: #c2560f;
     --k-pid: #5f6f86;
+    --k-picked: #b5651d;
     --mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
   }
   /* the dark theme: chosen (data-theme, set by the page from the window's choice), or the system's before one arrives */
@@ -71,6 +72,7 @@
       --k-electron: #a585ff;
       --k-chromium: #f0894a;
       --k-pid: #93a3bb;
+      --k-picked: #e8a15a;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme]) {
@@ -105,6 +107,7 @@
       --k-electron: #a585ff;
       --k-chromium: #f0894a;
       --k-pid: #93a3bb;
+      --k-picked: #e8a15a;
     }
   }
   * { box-sizing: border-box; }
@@ -346,6 +349,36 @@
   .pidrow input:focus { border-color: var(--accent); }
   .hint { color: var(--faint); font-size: 12px; padding: 0 14px 12px; }
 
+  /* processes picked by hand */
+  .pickbar { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .pickbar input {
+    font-size: 13px;
+    width: 320px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--text);
+    outline: none;
+  }
+  .pickbar input:focus { border-color: var(--accent); }
+  .pickbar .count { color: var(--muted); }
+  .pickbar .count b { color: var(--text); font-weight: 600; }
+  .plist .ghead { display: flex; align-items: center; padding: 12px 14px 5px; font-size: 11.5px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line-2); }
+  .plist .ghead .sw { border-radius: 50%; }
+  .plist .ghead i { font-style: normal; font-weight: 400; color: var(--faint); margin-left: 8px; }
+  .plist .prow { display: flex; align-items: center; gap: 12px; padding: 5px 14px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
+  .plist .prow:hover { background: var(--panel-2); }
+  .plist .prow.sel { background: var(--sel); }
+  .box { flex: none; width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid var(--faint); display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: transparent; }
+  .plist .prow.on .box { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .plist .pid { width: 62px; flex: none; color: var(--muted); }
+  .plist .prog { flex: 0 1 380px; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plist .role { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plist .rss { width: 84px; flex: none; }
+  .plist .rbar { width: 110px; flex: none; }
+  .more { padding: 10px 14px; color: var(--faint); font-size: 12px; }
+
   /* the experimental unbound option */
   .caution { display: flex; gap: 12px; padding: 14px; background: var(--warn-bg); border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
   .caution .sign { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--warn); color: var(--warn-bg); font-weight: 700; display: flex; align-items: center; justify-content: center; }
@@ -463,7 +496,7 @@ function drawHeader(v) {
   $('message').innerHTML = v.message ? `<div class="message">${esc(v.message)}</div>` : '';
   // (The toolbar's buttons show their own keys: the footer keeps the others, moving through the screen.)
   const onToolbar = new Set([...document.querySelectorAll('#tools [data-key]')].map((b) => b.dataset.key));
-  const keys = v.keys.filter(([k]) => !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one)));
+  const keys = v.keys.filter(([k]) => !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one === '⏎' ? 'enter' : one)));
   $('keys').innerHTML = [...keys, ['d', 'theme']].map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
 }
 
@@ -474,8 +507,17 @@ function drawTools(v) {
   const unboundTool = (on) => `<button class="tool" data-key="x"${on ? '' : ' disabled'}>Run on unbound-electron<span class="tag exp">experimental</span><kbd>x</kbd></button>`;
   if (v.screen === 'trees') {
     t.push(tool('r', 'List again'));
+    t.push(tool('s', v.trees.forCompare === null ? 'Pick processes' : 'Pick processes to compare'));
     const sel = v.trees.items.find((it) => it.selected);
     if (v.trees.forCompare === null) t.push(unboundTool(sel && sel.unbound));
+  } else if (v.screen === 'pick') {
+    const p = v.pick;
+    const n = p.picked.count;
+    const what = n ? `${p.forCompare !== null ? 'Compare with' : 'Open'} the ${n} picked` : p.forCompare !== null ? 'Compare with this one' : 'Open this one';
+    t.push(`<button class="tool primary" data-key="enter"${n || p.rows.length ? '' : ' disabled'}>${what}<kbd>⏎</kbd></button>`);
+    const all = p.rows.length > 0 && p.rows.every((r) => r.ticked);
+    t.push(tool('a', all ? 'Untick all shown' : 'Tick all shown', { disabled: !p.rows.length }));
+    t.push(tool('r', 'List again'));
   } else if (v.screen === 'unbound') {
     t.push('<span class="muted">Starting an Electron app again on unbound-electron, beside itself</span>');
   } else {
@@ -526,6 +568,39 @@ function drawTrees(t) {
     <div class="title">${t.forCompare !== null ? `Compare ${esc(t.forCompare)} with…` : 'Running trees'}<span class="sub">RSS, a quick guide: the footprint is read when a tree is opened${t.cpu ? " · CPU: ps's recent average, 100% is one core" : ''}</span></div>
     <div class="body" style="padding:8px 0 0"><div class="list">${items || `<div class="empty">${none}</div>`}</div>
     <div class="pidrow${t.promptSelected ? ' sel' : ''}"><span class="muted">Or a pid:</span><input id="pid" inputmode="numeric" placeholder="12345" value="${esc(t.typing || '')}"><button class="tool" id="pidgo">Open</button></div></div>
+  </div>`;
+}
+
+// (Every process, from any tree or app, ticked by a click or by space: each tree's under its name, the others last.)
+function drawPick(p) {
+  const title = p.forCompare !== null ? `Processes to compare ${esc(p.forCompare)} with` : 'Pick processes';
+  const count = p.picked.count
+    ? `<span class="count"><b>${p.picked.count}</b> picked · <b>${mb1(p.picked.rss)}</b> MB RSS</span>`
+    : '<span class="count">none picked yet: a click or space ticks a process</span>';
+  const max = Math.max(...p.rows.map((r) => r.rss), 0.001);
+  let tree;
+  const rows = p.rows
+    .map((r) => {
+      const head = r.tree !== tree ? `<div class="ghead"><span class="sw" style="background:${r.kind ? kindColor(r.kind) : 'var(--faint)'}"></span>${r.tree ? esc(r.tree) : 'Other processes'}<i>${r.tree ? 'its processes, main first' : 'in no tree scalpel knows'}</i></div>` : '';
+      tree = r.tree;
+      return `${head}<div class="prow${r.selected ? ' sel' : ''}${r.ticked ? ' on' : ''}" data-tick="${r.pid}">
+        <span class="box">✓</span>
+        <span class="num pid">${r.pid}</span>
+        <span class="prog">${esc(r.program)}</span>
+        <span class="role">${esc(r.role)}</span>
+        <span class="num rss">${mb1(r.rss)} MB</span>
+        <span class="rbar"><div class="track"><div class="fill" style="width:${((r.rss / max) * 100).toFixed(2)}%;background:${r.kind ? kindColor(r.kind) : 'var(--faint)'}"></div></div></span>
+      </div>`;
+    })
+    .join('');
+  const empty = !p.listed ? 'Listing every process…' : p.filter ? `Nothing matches “${esc(p.filter)}”: Esc clears the filter.` : 'No process to pick.';
+  return `<div class="card">
+    <div class="title">${title}<span class="sub">from any tree or app · RSS, a quick guide: their footprint is read once they are opened</span></div>
+    <div class="body" style="padding:0">
+      <div class="pickbar"><input id="filter" autocomplete="off" spellcheck="false" placeholder="Filter by name, role, tree or pid  ( / )" value="${esc(p.filter)}"><span class="muted">${p.listed ? `${p.matching} of ${p.total}` : ''}</span><span class="gap" style="flex:1"></span>${count}</div>
+      <div class="plist">${rows || `<div class="empty">${empty}</div>`}</div>
+      ${p.more > 0 ? `<div class="more">… and ${p.more} more: the filter narrows them</div>` : ''}
+    </div>
   </div>`;
 }
 
@@ -619,6 +694,7 @@ function drawTree(t) {
     ${rows}
   </div>`);
   if (t.gone) parts.push('<div class="card"><div class="empty">This tree is gone: its last sample is shown.</div></div>');
+  if (t.picked && t.picked.read < t.picked.asked) parts.push(`<div class="card"><div class="empty">${t.picked.read} of the ${t.picked.asked} processes picked were read: the others are gone, or footprint may not read them (only your own processes).</div></div>`);
   return parts.join('');
 }
 
@@ -724,6 +800,7 @@ function drawCompare(c) {
   };
   return `${runCard(c.unbound)}<div class="card"><div class="title">Side by side<span class="sub">MB · ${c.processes[0]} and ${c.processes[1]} processes · the difference is the second less the first</span></div><div class="body">${table('group', c.rows, c.total)}</div></div>
   <div class="card"><div class="title">By role<span class="sub">MB</span></div><div class="body">${table('role', c.roles, null)}</div></div>
+  ${c.categories && c.categories.length ? `<div class="card" id="bycategory"><div class="title">By category<span class="sub">MB · each summed over its processes, biggest first · the colour is its group's</span></div><div class="body">${table('category', c.categories, null)}</div></div>` : ''}
   ${hardwareCompare(c)}`;
 }
 
@@ -750,7 +827,9 @@ function draw(v) {
   const main = $('main');
   const focusedPid = document.activeElement && document.activeElement.id === 'pid';
   const typed = focusedPid ? document.activeElement.value : null;
+  const focusedFilter = document.activeElement && document.activeElement.id === 'filter';
   if (v.trees) main.innerHTML = drawTrees(v.trees);
+  else if (v.pick) main.innerHTML = drawPick(v.pick);
   else if (v.tree) main.innerHTML = drawTree(v.tree);
   else if (v.process) main.innerHTML = drawProcess(v.process);
   else if (v.heaps) main.innerHTML = drawHeaps(v.heaps);
@@ -761,6 +840,12 @@ function draw(v) {
   if (focusedPid && $('pid')) {
     $('pid').value = typed;
     $('pid').focus();
+  }
+  // (The filter keeps the focus and its caret at the end while it is typed into: the model holds the text.)
+  if (focusedFilter && $('filter')) {
+    const f = $('filter');
+    f.focus();
+    f.setSelectionRange(f.value.length, f.value.length);
   }
   const sel = main.querySelector('.sel');
   if (sel) {
@@ -807,6 +892,8 @@ function report(v) {
     sparks: document.querySelectorAll('main .spark i').length,
     trend: Boolean(document.querySelector('.trendcol .spark i')),
     gauges: [...document.querySelectorAll('.gauge-of')].map((g) => g.textContent),
+    pick: v.pick ? { rows: document.querySelectorAll('.plist .prow').length, ticked: document.querySelectorAll('.plist .prow.on').length, groups: [...document.querySelectorAll('.plist .ghead')].map((g) => g.firstChild.nextSibling.textContent), filter: ($('filter') || {}).value, go: (document.querySelector('#tools .primary') || {}).textContent || null } : null,
+    categoriesCompared: document.querySelectorAll('#bycategory tr').length,
   });
 }
 
@@ -840,6 +927,27 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
+  // (The pick's filter: typed into as a field; Enter done, Esc clears it then leaves it, an arrow moves the list.)
+  if (target && target.id === 'filter') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      target.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (target.value) send({ type: 'filter', text: '' });
+      else target.blur();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      target.blur();
+      send(KEYS[e.key]);
+    }
+    return;
+  }
+  if (e.key === '/' && current && current.screen === 'pick' && $('filter')) {
+    e.preventDefault();
+    $('filter').focus();
+    return;
+  }
   if (e.key === 'd') {
     e.preventDefault();
     chooseTheme(THEMES[(THEMES.indexOf(theme.theme) + 1) % THEMES.length]);
@@ -868,6 +976,8 @@ document.addEventListener('click', (e) => {
     send({ type: 'measure', key: el.dataset.measure });
   } else if ((el = at('[data-unbound]'))) {
     send({ type: 'unbound', index: Number(el.dataset.unbound) });
+  } else if ((el = at('[data-tick]'))) {
+    send({ type: 'check', pid: Number(el.dataset.tick) });
   } else if ((el = at('[data-key]'))) {
     if (el.dataset.key && !el.disabled) send(el.dataset.key);
   } else if ((el = at('.crumb'))) {
@@ -883,6 +993,10 @@ document.addEventListener('click', (e) => {
 document.addEventListener('dblclick', (e) => {
   const row = e.target.closest && e.target.closest('.row');
   if (row && row.dataset.pid) send({ type: 'process', pid: Number(row.dataset.pid) });
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'filter') send({ type: 'filter', text: e.target.value });
 });
 
 window.scalpel.onView(draw);

@@ -96,18 +96,36 @@ const run = (file, args) => {
  * out; `environments` the same table with `-E` (each command followed by its environment), or ''.
  */
 function tree(table, pid, environments = '') {
-  const rows = table
-    .split('\n')
-    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
-    .filter(Boolean)
-    .map(([, p, pp, command]) => ({ pid: Number(p), ppid: Number(pp), command }));
+  const rows = rowsOf(table);
   const inside = new Set([pid]);
   for (let grew = true; grew; ) {
     grew = false;
     for (const r of rows) if (inside.has(r.ppid) && !inside.has(r.pid)) inside.add(r.pid), (grew = true);
   }
   const wrapper = (c) => /^(\S*\/)?(sh|bash|zsh|env)(\s|$)/.test(c);
-  const kept = rows.filter((r) => inside.has(r.pid) && !wrapper(r.command));
+  return described(rows, rows.filter((r) => inside.has(r.pid) && !wrapper(r.command)), environments);
+}
+
+/**
+ * The processes `pids` of such a table, those still running, described as a tree's are: each with its role and label,
+ * the main role for one with no picked ancestor (a hand-picked set of processes, from any trees).
+ */
+function picked(table, pids, environments = '') {
+  const rows = rowsOf(table);
+  const wanted = new Set(pids);
+  return described(rows, rows.filter((r) => wanted.has(r.pid)), environments);
+}
+
+function rowsOf(table) {
+  return table
+    .split('\n')
+    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
+    .filter(Boolean)
+    .map(([, p, pp, command]) => ({ pid: Number(p), ppid: Number(pp), command }));
+}
+
+/** `kept` (rows of the table `rows`) with their roles and labels. */
+function described(rows, kept, environments) {
   // The main process: the first kept process none of whose ancestors was kept.
   const keptPids = new Set(kept.map((r) => r.pid));
   const parent = new Map(rows.map((r) => [r.pid, r.ppid]));
@@ -217,4 +235,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parse, roleOf, labelOf, tree, summarize, stop };
+module.exports = { parse, roleOf, labelOf, tree, picked, summarize, stop };

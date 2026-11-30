@@ -36,7 +36,7 @@ const { spawn, execFile, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { tree, stop } = require('./measure-tree.cjs');
+const { tree, picked, stop } = require('./measure-tree.cjs');
 
 /** What a footprint category is part of, in the order the tables show them. */
 const GROUPS = [
@@ -157,18 +157,25 @@ const runAsync = (file, args) =>
  * null: where a running tree's isolates write their heaps, when it was started with it.
  */
 function heapFolderOf(environments, pids) {
+  return heapFoldersOf(environments, pids)[0] || null;
+}
+
+/** Every such folder, once each (a hand-picked set's processes may come from several trees). */
+function heapFoldersOf(environments, pids) {
   const wanted = new Set(pids);
+  const folders = [];
   for (const line of environments.split('\n')) {
     const m = line.match(/^\s*(\d+)\s+\d+\s/);
     if (!m || !wanted.has(Number(m[1]))) continue;
     const folder = line.match(/(?:^|\s)UNBOUND_ELECTRON_HEAP_STATS=(\S+)/);
-    if (folder) return folder[1];
+    if (folder && !folders.includes(folder[1])) folders.push(folder[1]);
   }
-  return null;
+  return folders;
 }
 
 /**
- * collect's sample without blocking: `footprint` still one call per process, several at a time. `heapFolder` left out:
+ * collect's sample without blocking: `footprint` still one call per process, several at a time. `pid` a list of pids:
+ * those processes, wherever they are (a hand-picked set; measure-tree's `picked`). `heapFolder` left out:
  * the one the tree's environment names, if any. `options` (or the concurrency alone): `hardware` true for what each
  * process takes of the machine beyond memory (tools/scalpel-hardware.cjs: CPU, GPU, energy, disk, network, threads),
  * read before and after the footprint calls, a second apart at least.
@@ -176,7 +183,7 @@ function heapFolderOf(environments, pids) {
 async function collectAsync(pid, heapFolder, options = 4) {
   const { concurrency = 4, hardware = false } = typeof options === 'number' ? { concurrency: options } : options || {};
   const [table, environments] = await Promise.all([runAsync('/bin/ps', PS_TREE), runAsync('/bin/ps', PS_ENVIRONMENTS)]);
-  const list = tree(table, pid, environments);
+  const list = Array.isArray(pid) ? picked(table, pid, environments) : tree(table, pid, environments);
   const hw = hardware ? require('./scalpel-hardware.cjs') : null;
   const before = hw ? await hw.read(list.map((p) => p.pid)) : null;
   const byPid = new Map();
@@ -188,8 +195,8 @@ async function collectAsync(pid, heapFolder, options = 4) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
-  const folder = heapFolder === undefined ? heapFolderOf(environments, list.map((p) => p.pid)) : heapFolder;
-  const sample = dissect(list, byPid, readHeaps(folder));
+  const folders = heapFolder === undefined ? heapFoldersOf(environments, list.map((p) => p.pid)) : [heapFolder];
+  const sample = dissect(list, byPid, folders.flatMap((folder) => readHeaps(folder)));
   return hw ? hw.attach(sample, before) : sample;
 }
 
@@ -433,7 +440,7 @@ async function main() {
 }
 
 // (Exported before main runs: the interface, tools/scalpel-ui.cjs, requires this module back.)
-module.exports = { GROUPS, groupOf, nameOf, parseFootprint, groupBytes, readHeaps, heapFolderOf, collect, collectAsync, dissect, summarize, resultOf, render, renderCase, renderSideBySide, renderHeaps, parse };
+module.exports = { GROUPS, groupOf, nameOf, parseFootprint, groupBytes, readHeaps, heapFolderOf, heapFoldersOf, collect, collectAsync, dissect, summarize, resultOf, render, renderCase, renderSideBySide, renderHeaps, parse };
 
 if (require.main === module) {
   main().catch((error) => {

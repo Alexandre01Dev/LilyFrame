@@ -383,7 +383,7 @@ test("saved: --json's shape, the mark beside the sample, the file named after th
   assert.ok(effect.result.groups.length > 0);
   ({ asked } = run(opened({ json: 'out.json' }), 's'));
   assert.equal(asked[0].file, 'out.json');
-  assert.deepEqual(run(ui.initial({ trees: TREES }), 's').asked, [], 'nothing to save on the list');
+  assert.deepEqual(run(ui.initial({ trees: TREES }), 's').asked, [{ kind: 'processes' }], 'nothing to save on the list: s picks processes there');
 });
 
 test('a save done: the file written where the driver says, and said', async () => {

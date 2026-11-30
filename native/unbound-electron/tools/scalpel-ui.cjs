@@ -17,7 +17,10 @@
 //   - one process's categories, all of them, biggest first, with their groups, and what it takes of the machine; the
 //     V8 heaps;
 //   - a mark: a sample kept, and every line's difference against it, until the next mark;
-//   - two trees side by side, memory and every other measure; a sample again, or every few seconds; the JSON saved
+//   - processes picked by hand, from any trees or apps (a list of every process, filtered by name, role, app or pid,
+//     ticked with space): their whole consumption as a tree's, every category summed, the V8 spaces, every measure;
+//   - two trees side by side, or a tree and a pick, or two picks: memory by group, role and category, with the
+//     difference in MB and %, and every other measure; a sample again, or every few seconds; the JSON saved
 //     (--json's shape, with what each process took of the machine);
 //   - FrogLight said as what it runs (native, or unbound-electron's) and whether the JS bridge is in it; and, marked
 //     experimental, an Electron app started again on unbound-electron beside itself (tools/scalpel-unbound.cjs).
@@ -27,13 +30,14 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const scalpel = require('./scalpel.cjs');
 const hw = require('./scalpel-hardware.cjs');
+const { roleOf } = require('./measure-tree.cjs');
 
 const MIB = 1048576;
 const EVERY = [1, 2, 5, 10, 30, 60];
 const KINDS = ['unbound-electron', 'vscode', 'froglight', 'electron', 'chromium', 'pid'];
 // (FrogLight is said as what it runs: an unbound-electron app's windows, or a native one, a LilyFrame site of its own.)
 const ON_FROGLIGHT = 'unbound-electron (FrogLight)';
-const KIND_LABELS = { 'unbound-electron': ON_FROGLIGHT, vscode: 'VS Code', froglight: 'FrogLight', electron: 'Electron', chromium: 'Chromium', pid: 'process' };
+const KIND_LABELS = { 'unbound-electron': ON_FROGLIGHT, vscode: 'VS Code', froglight: 'FrogLight', electron: 'Electron', chromium: 'Chromium', pid: 'process', picked: 'picked by hand' };
 const KIND_NAMES = { 'unbound-electron': 'unbound-electron', vscode: 'VS Code', froglight: 'FrogLight', pid: 'process' };
 const GROUP_LABEL = Object.fromEntries(scalpel.GROUPS.map((g) => [g.key, g.label]));
 const V8_TAG = 'App-Specific Tag 16';
@@ -191,6 +195,64 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     trees.push({ pid, kind, name: treeName(kind, command, pid, native !== false), label: treeLabel(kind, command), processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, froglights, jsBridge: null, pids: list.map((r) => r.pid), cpu: null });
   }
   return trees.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
+}
+
+// ---- every process, to pick some by hand ----
+
+/**
+ * What a process is called in the list to pick from: its executable (an app's, spaces and all, up to its first
+ * option or path), and for an interpreter the script it runs (the module, for unbound's utility processes).
+ */
+function programOf(command) {
+  const app = command.match(/^(.*?\.app\/Contents\/.*?)(?=\s+-|\s+\/|$)/);
+  const file = app ? app[1] : command.split(/\s+/)[0];
+  const exe = file.split('/').pop();
+  if (/^(node|nodejs|bun|deno|python[\d.]*|ruby|perl)$/.test(exe)) {
+    const child = command.match(/utility-child\.cjs\s+(\S+)/);
+    const script = child ? child[1] : command.slice(file.length).trim().split(/\s+/).find((a) => a && !a.startsWith('-'));
+    if (script) return `${exe} ${script.split('/').pop()}`.slice(0, 60);
+  }
+  return exe.slice(0, 60) || command.slice(0, 60);
+}
+
+/**
+ * Every process of a `ps -axww -o pid=,ppid=,rss=,command=` table, to pick from: each with its program, its role (as
+ * in its tree, measure-tree's), its RSS in bytes and the tree it is part of (`trees`, findTrees's: its name, app and
+ * kind), launchd, shells, `env`s and `self`'s own tree left out. The trees' processes first, in the trees' order, each tree's
+ * main process first and the others biggest first; then the others, biggest first.
+ */
+function processRows(table, trees, self = 0) {
+  const rows = [];
+  for (const line of table.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]) * 1024, command: m[4] });
+  }
+  const mine = new Set(self ? [self] : []);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const r of rows) if (mine.has(r.ppid) && !mine.has(r.pid)) mine.add(r.pid), (grew = true);
+  }
+  const treeOf = new Map();
+  trees.forEach((t, order) => (t.pids || [t.pid]).forEach((pid) => treeOf.set(pid, { t, order })));
+  return rows
+    .filter((r) => r.pid > 1 && !mine.has(r.pid) && !WRAPPER.test(r.command))
+    .map((r) => {
+      const at = treeOf.get(r.pid);
+      const top = Boolean(at && at.t.pid === r.pid);
+      const program = programOf(r.command);
+      // (A role measure-tree has no name for is its command's tail: the program says it better.)
+      const role = roleOf(r.command, top);
+      const plain = role === (r.command.split(/\s--?\w/)[0].split('/').pop() || 'other');
+      return { pid: r.pid, program, role: plain ? program : role, rss: r.rss, tree: at ? at.t.name : null, app: at ? appName(at.t) : null, kind: at ? at.t.kind : null, order: at ? at.order : trees.length, top };
+    })
+    .sort((a, b) => a.order - b.order || b.top - a.top || b.rss - a.rss || a.pid - b.pid);
+}
+
+/** The processes a filter matches: by pid, program, role or tree (any case); all of them for an empty filter. */
+function pickMatches(rows, filter) {
+  const f = String(filter || '').trim().toLowerCase();
+  if (!f) return rows;
+  return rows.filter((r) => String(r.pid).includes(f) || r.program.toLowerCase().includes(f) || r.role.toLowerCase().includes(f) || (r.tree || '').toLowerCase().includes(f));
 }
 
 // ---- a sample as a tree, as spark shows one ----
@@ -530,6 +592,7 @@ function initial(options = {}) {
     runs: 0,
     trees: options.trees || [],
     listed: Boolean(options.trees),
+    procs: options.procs || null,
     every: options.every || 5,
     auto: false,
     a: null,
@@ -594,7 +657,90 @@ const treeForPid = (s, pid) => s.trees.find((t) => t.pid === pid) || { pid, kind
 const choices = (s) => (here(s).forCompare && s.a ? s.trees.filter((t) => t.pid !== s.a.pid) : s.trees);
 
 function sample(s, slot) {
-  return { ...ask(s, { kind: 'sample', slot, pid: s[slot].pid }), busy: s.busy + 1 };
+  const x = s[slot];
+  return { ...ask(s, { kind: 'sample', slot, pid: x.pid, ...(x.pids ? { pids: x.pids } : {}) }), busy: s.busy + 1 };
+}
+
+// ---- processes picked by hand ----
+
+/** Processes the pick screen shows at most: a filter narrows the rest. */
+const PICK_SHOWN = 250;
+const pickShown = (s) => pickMatches(s.procs || [], here(s).filter).slice(0, PICK_SHOWN);
+
+/**
+ * A slot for processes picked by hand (processRows' rows): sampled as those pids, wherever they are, each process
+ * keeping the role it has in its tree, said with its app's name when they come from more than one. A process no role
+ * names (its role is its program) keeps the collection's from one app: the main one, for the first of a pick, as a
+ * tree's. `other` the name of the slot it is compared with, so that two picks are told apart.
+ */
+function pickedSlot(rows, other = null) {
+  const pids = rows.map((r) => r.pid);
+  const apps = [...new Set(rows.map((r) => r.app || 'other processes'))];
+  const named = rows.filter((r) => apps.length > 1 || r.role !== r.program);
+  const roles = Object.fromEntries(named.map((r) => [r.pid, (apps.length > 1 ? `${r.app || 'other'} · ${r.role}` : r.role).replace(/\//g, '∕')]));
+  let name = rows.length === 1 ? `${rows[0].program} ${rows[0].pid}` : `${rows.length} processes picked`;
+  if (name === other) name = `${name} (2)`;
+  return { ...slotOf({ pid: `picked:${pids.join(',')}`, kind: 'picked', name, label: apps.join(', ') }), pids, roles };
+}
+
+/** The pick confirmed: the ticked processes (else the selected one) opened as a tree, or compared with the first. */
+function confirmPick(s) {
+  const screen = here(s);
+  const shown = pickShown(s);
+  const pids = screen.picked.length ? screen.picked : shown[screen.sel] ? [shown[screen.sel].pid] : [];
+  const rows = pids.map((pid) => (s.procs || []).find((r) => r.pid === pid)).filter(Boolean);
+  if (!rows.length) return { ...s, message: 'nothing picked: space ticks a process' };
+  if (screen.forCompare && s.a) {
+    const keep = s.screens.filter((sc) => sc.name !== 'pick' && !(sc.name === 'trees' && sc.forCompare));
+    return sample({ ...s, b: pickedSlot(rows, s.a.name), screens: [...keep, { name: 'compare', sel: 0 }], message: null }, 'b');
+  }
+  const next = push({ ...patchHere(s, { picked: rows.map((r) => r.pid), typing: false }), a: pickedSlot(rows), b: null, mark: null, auto: false, open: [''] }, { name: 'tree', sel: '' });
+  return sample(next, 'a');
+}
+
+/** The ticks of `pids` set (on) or cleared, the others kept in the order they were ticked. */
+function ticked(picked, pids, on) {
+  const out = picked.filter((pid) => !pids.includes(pid));
+  return on ? [...out, ...pids] : out;
+}
+
+function pickKey(s, key) {
+  let screen = here(s);
+  if (screen.typing) {
+    if (key === 'enter') return patchHere(s, { typing: false });
+    if (key === 'escape') return patchHere(s, { typing: false, filter: '', sel: 0 });
+    if (key === 'backspace') return patchHere(s, { filter: screen.filter.slice(0, -1), sel: 0 });
+    if (key === 'space' || key.length === 1) return patchHere(s, { filter: `${screen.filter}${key === 'space' ? ' ' : key}`.slice(0, 40), sel: 0 });
+    if (key !== 'up' && key !== 'down') return s;
+    s = patchHere(s, { typing: false });
+    screen = here(s);
+  }
+  const shown = pickShown(s);
+  const row = shown[screen.sel];
+  const move = { up: -1, k: -1, down: 1, j: 1, pageup: -10, pagedown: 10, home: -Infinity, end: Infinity }[key];
+  if (move !== undefined) return patchHere(s, { sel: clamp(Number.isFinite(move) ? screen.sel + move : move > 0 ? shown.length - 1 : 0, 0, Math.max(0, shown.length - 1)) });
+  switch (key) {
+    case 'space':
+      return row ? patchHere(s, { picked: ticked(screen.picked, [row.pid], !screen.picked.includes(row.pid)) }) : s;
+    case 'a': {
+      const pids = shown.map((r) => r.pid);
+      return patchHere(s, { picked: ticked(screen.picked, pids, !pids.every((pid) => screen.picked.includes(pid))) });
+    }
+    case 'enter':
+    case 'right':
+      return confirmPick(s);
+    case '/':
+      return patchHere(s, { typing: true });
+    case 'r':
+      return ask(s, { kind: 'processes' });
+    case 'escape':
+      return screen.filter ? patchHere(s, { filter: '', sel: 0 }) : pop(s);
+    case 'q':
+    case 'left':
+      return pop(s);
+    default:
+      return s;
+  }
 }
 
 function resample(s) {
@@ -615,16 +761,17 @@ function openTree(s, t) {
 
 function save(s) {
   if (!s.a || !s.a.sample) return s;
+  const what = (x, at) => (x.pids ? `the processes ${x.pids.join(', ')}, picked by hand, at ${clock(at)}` : `the tree below ${x.pid}, at ${clock(at)}`);
   const samples = { [s.a.name]: [s.a.sample] };
-  const commands = { [s.a.name]: `the tree below ${s.a.pid}, at ${clock(s.a.at)}` };
+  const commands = { [s.a.name]: what(s.a, s.a.at) };
   if (s.mark) {
     const name = `${s.a.name} at the mark`;
     samples[name] = [s.mark.sample];
-    commands[name] = `the tree below ${s.a.pid}, at ${clock(s.mark.at)}`;
+    commands[name] = what(s.a, s.mark.at);
   }
   if (s.b && s.b.sample) {
     samples[s.b.name] = [s.b.sample];
-    commands[s.b.name] = `the tree below ${s.b.pid}, at ${clock(s.b.at)}`;
+    commands[s.b.name] = what(s.b, s.b.at);
   }
   const result = { ...scalpel.resultOf(samples, commands, { top: s.top }), taken: new Date(s.a.at).toISOString() };
   for (const [name, [one]] of Object.entries(samples)) result.cases[name].hardware = hardwareSummary(one);
@@ -885,6 +1032,8 @@ function treesKey(s, key) {
       return screen.sel < items.length ? openTree(s, items[screen.sel]) : patchHere(s, { typing: '' });
     case 'p':
       return patchHere(s, { typing: '', sel: items.length });
+    case 's':
+      return ask(push({ ...s, procs: null }, { name: 'pick', sel: 0, filter: '', typing: false, picked: [], forCompare: Boolean(screen.forCompare) }), { kind: 'processes' });
     case 'r':
       return { ...ask(s, { kind: 'list' }), message: null };
     case 'x':
@@ -999,6 +1148,8 @@ function onKey(s, key) {
   switch (here(s).name) {
     case 'trees':
       return treesKey(s, key);
+    case 'pick':
+      return pickKey(s, key);
     case 'tree':
       return treeKey(s, key);
     case 'process':
@@ -1019,15 +1170,20 @@ function onSample(s, e) {
   const next = { ...s, busy: Math.max(0, s.busy - 1) };
   if (!x || x.pid !== e.pid) return next;
   if (e.sample.processes.length === 0) {
-    const message = `pid ${e.pid}: nothing to read (gone, or footprint may not read it)`;
+    const message = x.pids ? `${x.name}: nothing to read (gone, or footprint may not read them: only your own processes)` : `pid ${e.pid}: nothing to read (gone, or footprint may not read it)`;
     // (An unbound run's tree that has gone stays in its comparison, its log beside it; the app's own goes on.)
     if (e.slot === 'b' && s.unbound) return { ...next, b: { ...x, gone: true }, message: x.sample ? `${x.name} is gone: its last sample (${clock(x.at)}) is shown` : `${x.name} went before it was sampled: its log is below` };
     if (x.sample) return { ...next, [e.slot]: { ...x, gone: true }, auto: false, message: `${x.name} is gone: its last sample (${clock(x.at)}) is shown` };
+    // (A pick read nothing: back to the pick, its ticks kept.)
+    const pick = next.screens.findIndex((sc) => sc.name === 'pick');
+    if (e.slot === 'a' && x.pids && pick >= 0) return { ...next, a: null, mark: null, auto: false, screens: next.screens.slice(0, pick + 1), message };
     if (e.slot === 'a') return ask({ ...next, a: null, mark: null, auto: false, screens: [{ ...next.screens[0], typing: null }], message }, { kind: 'list' });
     return { ...next, b: null, screens: next.screens.filter((sc) => sc.name !== 'compare'), message };
   }
   const name = x.kind === 'pid' && x.name === `pid ${x.pid}` ? programName(e.sample, x.pid) || x.name : x.name;
-  return { ...next, [e.slot]: { ...x, name, sample: e.sample, at: e.at, gone: false, history: [...(x.history || []), pointOf(e.sample, e.at)].slice(-HISTORY) } };
+  // (A pick's processes keep the roles they have in their trees.)
+  const got = x.roles ? { ...e.sample, processes: e.sample.processes.map((p) => ({ ...p, role: x.roles[p.pid] || p.role })) } : e.sample;
+  return { ...next, [e.slot]: { ...x, name, sample: got, at: e.at, gone: false, history: [...(x.history || []), pointOf(got, e.at)].slice(-HISTORY) } };
 }
 
 function onEvent(s, e) {
@@ -1039,6 +1195,20 @@ function onEvent(s, e) {
     }
     case 'sample':
       return onSample(s, e);
+    case 'processes': {
+      const next = { ...s, procs: e.rows };
+      return here(next).name === 'pick' ? patchHere(next, { sel: clamp(here(next).sel, 0, Math.max(0, pickShown(next).length - 1)) }) : next;
+    }
+    case 'filter':
+      return here(s).name === 'pick' ? patchHere(s, { filter: String(e.text || '').slice(0, 40), sel: 0 }) : s;
+    case 'check': {
+      // (A click on a process of the pick: ticked or not, and selected.)
+      const screen = here(s);
+      if (screen.name !== 'pick') return s;
+      const index = pickShown(s).findIndex((r) => r.pid === e.pid);
+      if (index < 0) return s;
+      return patchHere(s, { sel: index, picked: ticked(screen.picked, [e.pid], !screen.picked.includes(e.pid)) });
+    }
     case 'tick': {
       const next = { ...s, now: e.now };
       const due = next.auto && next.a && next.a.sample && !next.a.gone && !next.busy && e.now - next.a.at >= next.every * 1000;
@@ -1110,6 +1280,7 @@ function crumbs(s) {
   const out = [];
   for (const screen of s.screens) {
     if (screen.name === 'trees') out.push(screen.forCompare ? `compare ${s.a ? s.a.name : ''} with…` : 'running trees');
+    else if (screen.name === 'pick') out.push(screen.forCompare ? 'processes to compare' : 'pick processes');
     else if (screen.name === 'tree') out.push(s.a ? s.a.name : 'tree');
     else if (screen.name === 'process') {
       const p = s.a && s.a.sample && s.a.sample.processes.find((x) => x.pid === screen.pid);
@@ -1132,10 +1303,16 @@ function keysOf(s) {
         ['⏎', 'open'],
         ['1-9', 'open #'],
         ['p', 'type a pid'],
+        ['s', 'pick processes'],
         ['r', 'list again'],
         ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', 'unbound (experimental)']] : []),
         ['q', screen.forCompare ? 'back' : 'quit'],
       ];
+    case 'pick': {
+      if (screen.typing) return [['type', 'filter'], ['⏎', 'done'], ['esc', 'clear']];
+      const n = screen.picked.length;
+      return [['↑↓', 'move'], ['space', 'tick'], ['a', 'tick all shown'], ['⏎', n ? (screen.forCompare ? `compare the ${n}` : `open the ${n}`) : screen.forCompare ? 'compare this one' : 'open this one'], ['/', 'filter'], ['r', 'list again'], ['q', 'back']];
+    }
     case 'tree':
       return [
         ['↑↓', 'move'],
@@ -1194,6 +1371,25 @@ function treesView(s) {
   };
 }
 
+function pickView(s) {
+  const screen = here(s);
+  const all = s.procs || [];
+  const matches = pickMatches(all, screen.filter);
+  const shown = matches.slice(0, PICK_SHOWN);
+  const picked = screen.picked.map((pid) => all.find((r) => r.pid === pid)).filter(Boolean);
+  return {
+    listed: s.procs !== null,
+    forCompare: screen.forCompare ? (s.a ? s.a.name : '') : null,
+    filter: screen.filter,
+    typing: screen.typing,
+    total: all.length,
+    matching: matches.length,
+    more: matches.length - shown.length,
+    rows: shown.map((r, index) => ({ index, pid: r.pid, program: r.program, role: r.role === r.program ? '' : r.role, rss: MB(r.rss), tree: r.tree, kind: r.kind, ticked: screen.picked.includes(r.pid), selected: index === screen.sel })),
+    picked: { count: picked.length, rss: MB(picked.reduce((sum, r) => sum + r.rss, 0)), names: picked.map((r) => `${r.program} ${r.pid}`) },
+  };
+}
+
 /** A summary's groups, each with its MB and share, in GROUPS' order (so that a group keeps its colour). */
 function groupsOf(r) {
   return scalpel.GROUPS.filter((g) => r.groups[g.key] >= 0.05).map((g) => ({ key: g.key, label: g.label, mb: r.groups[g.key], share: r.footprint ? r.groups[g.key] / r.footprint : 0 }));
@@ -1245,6 +1441,7 @@ function treeView(s) {
     table: roleTable(summary),
     caseLines: scalpel.renderCase(a.name, summary).split('\n'),
     heaps: a.sample.heaps.length,
+    picked: a.pids ? { asked: a.pids.length, read: a.sample.processes.length } : null,
     rows: rows.map((r, i) => ({
       id: r.node.id,
       depth: r.depth,
@@ -1481,6 +1678,17 @@ function compareView(s) {
   const roles = [...new Set([...Object.keys(ra.roles), ...Object.keys(rb.roles)])]
     .map((role) => row(role, ra.roles[role] ? ra.roles[role].footprint : 0, rb.roles[role] ? rb.roles[role].footprint : 0))
     .sort((x, y) => Math.max(y.a, y.b) - Math.max(x.a, x.b));
+  // (Every category either holds half a MB of, summed over its processes, the biggest first.)
+  const categoriesOf = (sample) => {
+    const out = new Map();
+    for (const p of sample.processes) for (const c of p.categories) if (c.dirty > 0) out.set(c.category, (out.get(c.category) || 0) + c.dirty);
+    return out;
+  };
+  const [ca, cb] = [categoriesOf(a.sample), categoriesOf(b.sample)];
+  const categories = [...new Set([...ca.keys(), ...cb.keys()])]
+    .map((c) => ({ ...row(scalpel.nameOf(c), MB(ca.get(c) || 0), MB(cb.get(c) || 0), scalpel.groupOf(c)), group: GROUP_LABEL[scalpel.groupOf(c)] || '' }))
+    .filter((r) => r.a >= 0.5 || r.b >= 0.5)
+    .sort((x, y) => Math.max(y.a, y.b) - Math.max(x.a, x.b));
   const hardware = hw.MEASURES.filter((m) => m.key !== 'memory').map((m) => {
     const [x, y] = [totalOf(a.sample, m.key), totalOf(b.sample, m.key)];
     const [mx, my] = [measuredIn(a.sample, m.key), measuredIn(b.sample, m.key)];
@@ -1488,15 +1696,22 @@ function compareView(s) {
   });
   const width = Math.max(14, a.name.length, b.name.length) + 2;
   const hardwareLines = ['beyond memory, at the last samples (ratio: the second over the first):', `  ${''.padEnd(12)} ${a.name.padStart(width)} ${b.name.padStart(width)} ${'ratio'.padStart(8)}`, ...hardware.map((h) => `  ${h.label.padEnd(12)} ${h.aText.padStart(width)} ${h.bText.padStart(width)} ${(h.ratio === null ? '' : `${h.ratio.toFixed(2)}×`).padStart(8)}`)];
+  const signed = (v) => (Math.abs(v) < 0.05 ? '0.0' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`);
+  const categoryLines = [
+    'the categories side by side (MB; the difference is the second less the first):',
+    `  ${''.padEnd(36)} ${a.name.padStart(width)} ${b.name.padStart(width)}  difference`,
+    ...categories.map((r) => `  ${fit(r.label, 36)} ${mb1(r.a).padStart(width)} ${mb1(r.b).padStart(width)}  ${signed(r.delta)}${r.pct === null ? '' : ` (${r.pct >= 0 ? '+' : '−'}${Math.abs(r.pct).toFixed(0)}%)`}`),
+  ];
   return {
     names: [a.name, b.name],
     processes: [ra.processes, rb.processes],
     rows,
     roles,
     total: row('total', ra.footprint, rb.footprint),
+    categories,
     hardware,
     unbound,
-    lines: [...scalpel.renderCase(a.name, ra).split('\n'), '', ...scalpel.renderCase(b.name, rb).split('\n'), '', ...scalpel.renderSideBySide({ [a.name]: ra, [b.name]: rb }).split('\n'), '', ...hardwareLines],
+    lines: [...scalpel.renderCase(a.name, ra).split('\n'), '', ...scalpel.renderCase(b.name, rb).split('\n'), '', ...scalpel.renderSideBySide({ [a.name]: ra, [b.name]: rb }).split('\n'), '', ...categoryLines, '', ...hardwareLines],
   };
 }
 
@@ -1543,6 +1758,7 @@ function view(s) {
     keys: keysOf(s),
   };
   if (screen.name === 'trees') v.trees = treesView(s);
+  else if (screen.name === 'pick') v.pick = pickView(s);
   else if (screen.name === 'tree') v.tree = treeView(s);
   else if (screen.name === 'process') v.process = processView(s);
   else if (screen.name === 'heaps') v.heaps = heapsView(s);
@@ -1656,6 +1872,28 @@ function treesBody(t) {
   body.push(mark(t.promptSelected, t.typing !== null ? ` … pid: ${t.typing}▏` : ' … type a pid'));
   body.push('', '   RSS counts shared pages in each process: a quick guide; the footprint is read when a tree is opened.');
   if (t.cpu) body.push("   CPU %: ps's, a recent average over the tree's processes (100% is one core).");
+  return { body, selected };
+}
+
+function pickBody(p) {
+  const body = [];
+  let selected = -1;
+  if (p.forCompare !== null) body.push(`processes to compare ${p.forCompare} with, picked from any tree or app:`, '');
+  const count = p.filter ? `${p.matching} of ${p.total} processes match` : `${p.total} processes`;
+  body.push(`  filter: ${p.filter}${p.typing ? '▏' : ''}${p.filter || p.typing ? '   ' : ''}${p.listed ? count : 'listing…'}   (/ types one: a name, a role, an app or a pid)`);
+  body.push(`  picked: ${p.picked.count ? `${p.picked.count}, ${mb1(p.picked.rss)} MB RSS: ${p.picked.names.join(', ')}` : 'none yet (space ticks one)'}`, '');
+  body.push(`       ${'pid'.padStart(6)}  ${'program'.padEnd(32)} ${'role'.padEnd(18)} ${'RSS MB'.padStart(8)}`);
+  let tree;
+  for (const r of p.rows) {
+    if (r.tree !== tree || (r.index === 0 && r.tree === null)) {
+      tree = r.tree;
+      body.push(`  ${tree || 'other processes'}`);
+    }
+    if (r.selected) selected = body.length;
+    body.push(mark(r.selected, `${r.ticked ? '[x]' : '[ ]'} ${String(r.pid).padStart(6)}  ${fit(r.program, 32)} ${fit(r.role, 18)} ${mb1(r.rss).padStart(8)}`));
+  }
+  if (p.listed && !p.rows.length) body.push(`   nothing matches "${p.filter}"`);
+  if (p.more > 0) body.push(`   … ${p.more} more: narrow the filter to see them`);
   return { body, selected };
 }
 
@@ -1795,6 +2033,7 @@ function renderText(v, { height = 0, cols = 0 } = {}) {
   head.push('');
   let part = { body: [], selected: -1 };
   if (v.trees) part = treesBody(v.trees);
+  else if (v.pick) part = pickBody(v.pick);
   else if (v.tree) part = treeBody(v.tree, cols);
   else if (v.process) part = processBody(v.process, cols);
   else if (v.heaps) part = heapsBody(v.heaps);
@@ -1849,7 +2088,10 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
       listTrees(self).then((trees) => dispatch({ type: 'trees', trees }), failed('list'));
       break;
     case 'sample':
-      scalpel.collectAsync(effect.pid, undefined, { hardware: true }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
+      scalpel.collectAsync(effect.pids || effect.pid, undefined, { hardware: true }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
+      break;
+    case 'processes':
+      runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']).then((table) => dispatch({ type: 'processes', rows: processRows(table, findTrees(table, self), self) }), failed('processes'));
       break;
     case 'save': {
       const text = `${JSON.stringify(effect.result, null, 2)}\n`;
@@ -2005,6 +2247,9 @@ module.exports = {
   wrapWords,
   UNBOUND,
   findTrees,
+  processRows,
+  pickMatches,
+  PICK_SHOWN,
   bundleOf,
   bridgeMapped,
   withBridges,
