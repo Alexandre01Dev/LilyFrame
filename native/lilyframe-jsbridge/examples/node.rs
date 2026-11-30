@@ -1,8 +1,8 @@
 //! Runs a Node script on an isolate of the bridge's (src/node), as `node <script> [args...]` would:
 //!   cargo run --release --features v8 --example node -- <script> [args...]
 //! Its environment and cwd are this process's; its exit code is this one's. LFJS_NODE_EXEC_PATH names the node its
-//! children run as `process.execPath` (fork); a `node` on PATH otherwise. docs/node-isolate.md says what it has of
-//! Node.
+//! children run as `process.execPath` (fork); a `node` on PATH otherwise; LFJS_NODE_TRIM (ms) is its at-rest trim.
+//! docs/node-isolate.md says what it has of Node.
 
 #[cfg(all(feature = "v8", unix))]
 fn main() {
@@ -49,6 +49,10 @@ fn main() {
     );
     if let Some(p) = exec_path {
         options.push_str(&format!(",\"execPath\":{}", quote(&p)));
+    }
+    // LFJS_NODE_TRIM: the at-rest trim (trimAfter, ms).
+    if let Some(ms) = std::env::var("LFJS_NODE_TRIM").ok().and_then(|v| v.parse::<u64>().ok()) {
+        options.push_str(&format!(",\"trimAfter\":{ms}"));
     }
     options.push('}');
     let (tx, rx) = mpsc::channel::<i32>();
