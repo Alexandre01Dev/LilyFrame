@@ -732,6 +732,11 @@ measures this process busy for 400 ms and read 7 % while every file ran at once,
   and the `(nofootprint)` categories left out), each category's group (every byte in one), a tree dissected and
   summarized, the tables printed side by side; `lib/heap-stats.cjs` (nothing without its variable, a thread's heap apart
   from its process's); and, on macOS, a live Node dissected, its groups making its footprint and its heap read beside it.
+- `scalpel-cli`: scalpel's commands: durations and command lines read (defaults, usage errors), every `scalpel/1`
+  document's keys pinned (list, measure, watch, compare, help, errors), the trends told (growing, flat through jitter,
+  noisy, a sawtooth that still grows), `main` on a fake machine (exit codes, JSON only when asked, `--json` files, a
+  file's case against a pid, a watch done, interrupted or gone), scalpel's own options unchanged; and, on macOS, each
+  command run on a live child that grows.
 - `scalpel-ui`, `scalpel-hardware`, `scalpel-pick`, `scalpel-frames`, `scalpel-identity`, `scalpel-unbound`,
   `scalpel-i18n`: scalpel's interface, its model driven on fixtures (`ps` and `footprint` outputs, trees, samples): the
   trees listed, named and listed again on their own, scalpel's own among them and cut out of the one around it, a tree opened down to its V8 spaces, the mark and its differences,
@@ -1102,6 +1107,12 @@ It prints one table a case (role by role, the groups as columns), each role's bi
 by side. In unbound's processes it also reads each isolate's V8 heap, space by space: it sets
 `UNBOUND_ELECTRON_HEAP_STATS`, and each isolate (the main process's and each utility process's or thread's) writes its
 heap there. `--pid <pid>` dissects a tree that is already running, and `--json` writes everything it measured.
+
+**Commands, for scripts and agents.** `node tools/scalpel.cjs list | measure | watch | compare | help` lists the trees
+worth measuring, dissects one now, samples one over time to say what grows (a least-squares line through the tree, each
+group, role, process and category), and compares two measures, pids or saved files; each prints text, or with
+`--format json` one document of a fixed shape (`"schema": "scalpel/1"`), with exit codes an agent can act on. Their
+contract is [Scalpel's command line](scalpel-cli.md); `skills/scalpel/` is an agent skill that runs them.
 
 **Interactive.** With no case, `node tools/scalpel.cjs` opens its interface (`tools/scalpel-ui.cjs`): in a LilyFrame
 window, `tools/scalpel-window`, an app on unbound-electron, when FrogLight is built and there is a terminal to start

@@ -61,8 +61,9 @@ without their descendants), `--top <n>` (how many categories, processes), `--jso
    `roles`, `processes` and `categories` (the `--top` that changed most), each with `start`, `end`, `min`, `max`,
    `change`, `slope`, `r2`, `trend`. `came` and `went` list processes that appeared or ended. `series` has each
    sample's totals, for a graph. `ended` is `done`, `gone` (the process ended) or `interrupted`.
-4. A trend is `flat` when the fitted change is under 1 MB or 1% of the mean; `noisy` when a line explains it badly
-   (r² under 0.5, from 4 samples): memory that goes up and down is not a leak by itself.
+4. A trend is `noisy` when the value moved (5% of its mean, 1 MB at least, from its least to its most) but a line
+   explains it badly (r² under 0.5, from 4 samples): memory that goes up and down is not a leak by itself. Otherwise
+   it is `flat` when the fitted change is under 1 MB or 1% of the mean, and `growing` or `shrinking` beyond that.
 
 **Did my change help?**
 1. Before: `measure --pid <pid> --samples 3 --format json --json before.json`.
