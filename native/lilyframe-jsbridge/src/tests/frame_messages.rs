@@ -369,3 +369,62 @@ fn an_iframe_of_another_origin_reaches_the_page_around_only_as_htmls_cross_origi
     same.call("__lily_run", "");
     assert_eq!(same.eval("String(parent.document)"), "undefined");
 }
+
+/// Every postMessage takes its message as a required argument (window.idl, message_port.idl, broadcast_channel.idl,
+/// worker.idl, dedicated_worker_global_scope.idl: `postMessage(any message, …)`), and Blink's generated bindings throw
+/// before anything is posted when it is missing, with this message. (Seen in a live run of a challenge frame: a
+/// postMessage without a message reached the frame's own handler, which read `event.data.source` on null.) A
+/// message that is `undefined`, given, is still posted, and arrives as `undefined` (Blink makes the event from the
+/// message's SerializedScriptValue), never as the null MessageEvent's constructor defaults to. (It failed before: each
+/// of these posted `undefined`, which arrived as null.)
+#[test]
+fn every_post_message_called_with_no_message_throws_blinks_type_error_and_posts_nothing() {
+    let missing = |iface: &str| format!("TypeError Failed to execute 'postMessage' on '{iface}': 1 argument required, but only 0 present.");
+    let probe = r#"globalThis.threw = (f) => { try { f(); return 'none'; } catch (e) { return e.name + ' ' + e.message; } };"#;
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(probe);
+    w.eval("globalThis.got = []; addEventListener('message', (e) => got.push(String(e.data)))");
+    assert_eq!(w.eval("threw(() => postMessage())"), missing("Window"));
+    assert_eq!(w.eval("threw(() => window.postMessage.call(window))"), missing("Window"));
+    assert_eq!(w.eval("threw(() => new MessageChannel().port1.postMessage())"), missing("MessagePort"));
+    assert_eq!(w.eval("threw(() => new BroadcastChannel('b').postMessage())"), missing("BroadcastChannel"));
+    w.eval("postMessage(undefined, '*')");
+    pump_until(&w, "got.length === 1");
+    assert_eq!(w.eval("got.join()"), "undefined");
+    w.eval("const c = new MessageChannel(); c.port1.onmessage = (e) => got.push(String(e.data)); c.port2.postMessage(undefined)");
+    pump_until(&w, "got.length === 2");
+    assert_eq!(w.eval("got.join()"), "undefined,undefined");
+    // The constructor's own default is still null.
+    assert_eq!(w.eval("String(new MessageEvent('message', { data: undefined }).data)"), "null");
+    // A worker, and a worker's own scope.
+    w.eval(
+        r#"globalThis.fromWorker = [];
+        globalThis.wk = new Worker(URL.createObjectURL(new Blob([`
+          let said; try { postMessage(); said = 'none'; } catch (e) { said = e.name + ' ' + e.message; }
+          postMessage(said);`])));
+        wk.onmessage = (e) => fromWorker.push(e.data);"#,
+    );
+    assert_eq!(w.eval("threw(() => wk.postMessage())"), missing("Worker"));
+    pump_until(&w, "fromWorker.length === 1");
+    assert_eq!(w.eval("fromWorker[0]"), missing("DedicatedWorkerGlobalScope"));
+    w.eval("wk.terminate()");
+    // A page's iframes, of its origin or another's, and the page around seen from an iframe of either.
+    let page = World::new();
+    page.call("__lily_load", TOP_CROSS);
+    page.call("__lily_run", "");
+    page.eval(probe);
+    for id in ["web", "same"] {
+        assert_eq!(page.eval(&format!("threw(() => document.getElementById('{id}').contentWindow.postMessage())")), missing("Window"), "{id}");
+    }
+    assert!(asked(&page, "frame.post").is_empty());
+    for frame_page in [FRAME, FRAME_CROSS] {
+        let frame = World::new();
+        frame.call("__lily_load", frame_page);
+        frame.call("__lily_run", "");
+        frame.eval(probe);
+        assert_eq!(frame.eval("threw(() => parent.postMessage())"), missing("Window"));
+        assert!(asked(&frame, "frame.up").is_empty());
+    }
+}

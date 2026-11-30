@@ -82,6 +82,7 @@
   let frameWorld = false;
   const frameParent = {
     postMessage(message, targetOrigin, transfer) {
+      postMessageArity(arguments.length, 'Window');
       const target = postTarget(targetOrigin, transfer);
       const m = frameMessage(message, target.transfer);
       let answer;
@@ -114,7 +115,7 @@
     proxy = crossOriginObject('Window', {
       window: self, self, frames: self, parent: self, top: self,
       location: { get: () => parentLocation, set: blockedNavigation },
-      postMessage: { value: function postMessage(message, targetOrigin, transfer) { frameParent.postMessage(message, targetOrigin, transfer); } },
+      postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); frameParent.postMessage(message, targetOrigin, transfer); } },
       close: { value: function close() {} },
       focus: { value: function focus() {} },
       blur: { value: function blur() {} },
@@ -132,7 +133,7 @@
   function fireFrameMessage(origin, text, source) {
     const m = frameReceive(text);
     if (!m) { fireEvent(G, new MessageEvent('messageerror', { data: null, origin, source })); return; }
-    fireEvent(G, new MessageEvent('message', { data: m.data, origin, source, ports: m.ports }));
+    fireEvent(G, postedMessage('message', { data: m.data, origin, source, ports: m.ports }));
   }
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,

@@ -220,6 +220,14 @@
       Object.assign(s, { data, origin: String(origin), lastEventId: String(lastEventId), source, ports: Object.freeze([...ports]) });
     },
   });
+  // A message a postMessage delivers carries its data as it was given, `undefined` included: Blink makes its event
+  // from the message's SerializedScriptValue (MessageEvent::Create, message_event.cc). Only the constructor's
+  // MessageEventInit (`any data = null`, message_event_init.idl) turns a missing or undefined data into null.
+  function postedMessage(type, init) {
+    const e = new MessageEvent(type, init);
+    state(e).data = init.data;
+    return e;
+  }
   const HashChangeEvent = eventInterface('HashChangeEvent', Event, { oldURL: '', newURL: '' });
   const PopStateEvent = eventInterface('PopStateEvent', Event, { state: null, hasUAVisualTransition: false });
   const StorageEvent = eventInterface('StorageEvent', Event, { key: null, oldValue: null, newValue: null, url: '', storageArea: null });

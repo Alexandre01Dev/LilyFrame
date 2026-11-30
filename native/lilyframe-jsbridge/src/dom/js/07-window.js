@@ -389,6 +389,7 @@
       portState.set(this, { other: null, native: null, started: false, queue: [], closed: false, detached: false });
     }
     postMessage(message, transfer) {
+      postMessageArity(arguments.length, 'MessagePort');
       const s = portState.get(this);
       if (s.closed) return;
       if (s.native) { sendNative(s.native, message, transfer); return; }
@@ -419,7 +420,7 @@
     const s = portState.get(port);
     if (s.closed) return;
     if (!s.started) { s.queue.push([data, ports]); return; }
-    fireEvent(port, new MessageEvent('message', { data, ports }));
+    fireEvent(port, postedMessage('message', { data, ports }));
   }
   const channelPorts = new WeakMap();
   class MessageChannel {
@@ -444,24 +445,33 @@
     }
     get name() { return this._name; }
     postMessage(message) {
+      postMessageArity(arguments.length, 'BroadcastChannel');
       if (this._closed) throw fail('InvalidStateError', 'The channel is closed.');
       const data = structuredCloneValue(message);
-      for (const c of broadcastChannels) if (c !== this && c._name === this._name && !c._closed) queueTask(() => fireEvent(c, new MessageEvent('message', { data, origin: G.location.origin })));
+      for (const c of broadcastChannels) if (c !== this && c._name === this._name && !c._closed) queueTask(() => fireEvent(c, postedMessage('message', { data, origin: G.location.origin })));
     }
     close() { this._closed = true; broadcastChannels.delete(this); }
     get onmessage() { return handlerOf(this, 'message'); }
     set onmessage(v) { setHandler(this, 'message', v); }
   }
+  // Every postMessage (Window's, MessagePort's, Worker's, a worker's scope's, BroadcastChannel's) has its message as a
+  // required argument: called with none, it throws before anything is posted, as Blink's generated bindings do
+  // (v8_window.cc and the others, from window.idl's `postMessage(any message, …)`). A page that probes `postMessage()`
+  // gets this TypeError, never a message event of its own.
+  function postMessageArity(count, iface) {
+    if (count === 0) throw new TypeError(`Failed to execute 'postMessage' on '${iface}': 1 argument required, but only 0 present.`);
+  }
   // (`postMessage(message, targetOrigin, transfer)` or `postMessage(message, { targetOrigin, transfer })`: the ports the
   // transfer list names arrive as the event's `ports`, as an Electron preload hands a page its MessagePorts.)
   function postMessage(message, targetOrigin, transfer) {
+    postMessageArity(arguments.length, 'Window');
     const options = typeof targetOrigin === 'object' && targetOrigin !== null ? targetOrigin : { targetOrigin, transfer };
     const origin = options.targetOrigin === undefined ? '/' : String(options.targetOrigin);
     if (origin !== '*' && origin !== '/' && origin !== G.location.origin) {
       try { if (new URL(origin).origin !== G.location.origin) return; } catch { throw fail('SyntaxError', `'${origin}' is not a valid origin.`); }
     }
     const { data, ports } = messageInto(message, options.transfer);
-    const task = () => fireEvent(G, new MessageEvent('message', { data, origin: G.location.origin, source: G, ports }));
+    const task = () => fireEvent(G, postedMessage('message', { data, origin: G.location.origin, source: G, ports }));
     task.lilyMessage = true;
     queueTask(task);
     hostCall('post', JSON.stringify(typeof data === 'string' ? data : (() => { try { return JSON.stringify(data); } catch { return String(data); } })()));

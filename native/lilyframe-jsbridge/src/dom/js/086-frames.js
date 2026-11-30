@@ -81,7 +81,7 @@
     proxy = crossOriginObject('Window', {
       window: self, self, frames: self,
       location: { get: () => location, set: navigate },
-      postMessage: { value: function postMessage(message, targetOrigin, transfer) { postToFrame(iframe, message, targetOrigin, transfer); } },
+      postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); postToFrame(iframe, message, targetOrigin, transfer); } },
       close: { value: function close() {} },
       focus: { value: function focus() { const e = wrap(iframe); if (e && typeof e.focus === 'function') e.focus(); } },
       blur: { value: function blur() {} },
@@ -118,7 +118,7 @@
     if (target.origin !== '*' && target.origin !== '/' && target.origin !== G.location.origin) return;
     const data = structuredCloneValue(message);
     const w = f.window;
-    if (w) queueTask(() => fireEvent(w.eventTarget, new MessageEvent('message', { data, origin: G.location.origin, source: G })));
+    if (w) queueTask(() => fireEvent(w.eventTarget, postedMessage('message', { data, origin: G.location.origin, source: G })));
   }
   function frameWindow(iframe, doc) {
     const own = {
@@ -141,7 +141,7 @@
         replace(url) { setA(iframe, 'src', String(url)); },
         reload() { loadFrame(iframe); },
       },
-      postMessage(message, targetOrigin, transfer) { postToFrame(iframe, message, targetOrigin, transfer); },
+      postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); postToFrame(iframe, message, targetOrigin, transfer); },
       getComputedStyle, matchMedia, getSelection: () => null, focus() {}, blur() {}, close() {}, print() {}, stop() {},
       eventTarget: null,
     };
