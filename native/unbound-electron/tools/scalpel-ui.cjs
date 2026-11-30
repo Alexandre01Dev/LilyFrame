@@ -883,7 +883,8 @@ const fit = (text, width) => (text.length > width ? `${text.slice(0, width - 1)}
 const pct = (share) => `${(share * 100).toFixed(1)}%`;
 const mb1 = (mb) => mb.toFixed(1);
 
-function statusText(st) {
+function statusText(st, screen) {
+  if (screen === 'trees') return '';
   const bits = [];
   if (st.busy) bits.push('sampling…');
   else if (st.at) bits.push(`sampled ${st.at}`);
@@ -917,7 +918,8 @@ function treesBody(t) {
   body.push(`     ${'kind'.padEnd(17)} ${'pid'.padStart(6)} ${'procs'.padStart(5)} ${'RSS MB'.padStart(8)}   what`);
   for (const item of t.items) {
     if (item.selected) selected = body.length;
-    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(17)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}   ${item.label}`));
+    const what = [item.name.replace(new RegExp(` ${item.pid}$`), ''), item.label].filter(Boolean).join(' · ');
+    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(17)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}   ${what}`));
   }
   if (!t.items.length) body.push(t.listed ? '   nothing running worth dissecting (unbound-electron, VS Code, FrogLight, Electron, Chromium): type a pid' : '   listing…');
   if (t.promptSelected) selected = body.length;
@@ -986,7 +988,7 @@ function heapsBody(h) {
  * around its selected line; with `cols`, every line is cut to the width. A selected line starts with '› '.
  */
 function renderText(v, { height = 0, cols = 0 } = {}) {
-  const status = statusText(v.status);
+  const status = statusText(v.status, v.screen);
   const head = [`scalpel › ${v.crumbs.join(' › ')}${status ? `   ${status}` : ''}`];
   if (v.message) head.push(`  ${v.message}`);
   head.push('');

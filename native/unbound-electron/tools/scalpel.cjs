@@ -390,7 +390,8 @@ async function main() {
     const missing = options.window === false ? [] : ui.windowMissing();
     if (options.window === false || (missing.length && options.window === null && tty)) {
       if (missing.length && options.window === null) process.stderr.write(`scalpel: no LilyFrame window (${missing.join(', ')} not built): the terminal instead\n`);
-      return ui.runTerminal(options);
+      // (Quit is quit: a footprint still reading a big tree does not keep the terminal waiting.)
+      return ui.runTerminal(options).then(() => process.exit(0));
     }
     if (missing.length) throw new Error(`no LilyFrame window: ${missing.join(', ')} not built (--menu runs in the terminal)`);
     return ui.openWindow(options, argv);
@@ -425,11 +426,12 @@ async function main() {
   if (options.json) fs.writeFileSync(options.json, JSON.stringify(result, null, 2));
 }
 
+// (Exported before main runs: the interface, tools/scalpel-ui.cjs, requires this module back.)
+module.exports = { GROUPS, groupOf, nameOf, parseFootprint, groupBytes, readHeaps, heapFolderOf, collect, collectAsync, dissect, summarize, resultOf, render, renderCase, renderSideBySide, renderHeaps, parse };
+
 if (require.main === module) {
   main().catch((error) => {
     process.stderr.write(`scalpel: ${error.message}\n`);
     process.exit(1);
   });
 }
-
-module.exports = { GROUPS, groupOf, nameOf, parseFootprint, groupBytes, readHeaps, heapFolderOf, collect, collectAsync, dissect, summarize, resultOf, render, renderCase, renderSideBySide, renderHeaps, parse };
