@@ -5,10 +5,11 @@
 //
 // UNBOUND_ELECTRON_UTILITY_THREADS runs utility processes as threads of the main process instead (worker_threads): `1`
 // for every one, or the service names they are forked with, separated by commas (VS Code's `fileWatcher,shared-process`).
-// A thread spares the memory a Node process of its own takes. What it gives up: its own process id (it reports the main
-// process's), its own working folder (`cwd` is the main process's), process-wide Node and V8 flags (the young and old
-// generation's sizes become the thread's resourceLimits; the others are left out), and a native crash in it ends the main
-// process too.
+// A thread spares the memory a Node process of its own takes. What it gives up: a process id of its own (its `pid` is
+// undefined, as a utility process's before it spawns: never the main process's, which an app would signal), process-wide
+// Node and V8 flags (the young and old generation's sizes become the thread's resourceLimits; the others are left out),
+// and a native crash in it ends the main process too. One a thread cannot be still runs as a process: a working folder
+// other than the main process's (a thread cannot change it), or a debugger asked for as it starts (`--inspect…`).
 
 const path = require('node:path');
 const { fork } = require('node:child_process');
@@ -57,12 +58,28 @@ function threadOptions(execArgv) {
   return { resourceLimits, flags, dropped };
 }
 
+/**
+ * Why a utility process asked for as a thread must run as a process after all (a phrase for the note), or null: a
+ * working folder other than this process's (`process.chdir` throws in a thread, and every thread shares the process's),
+ * or an inspector it is to start with (`--inspect`, `--inspect-brk`, `--inspect-wait`: a debugger that attaches to a
+ * port of its own, which a thread's execArgv refuses). `--inspect-port` alone only names a port for later and is left out.
+ */
+function processOnly({ cwd } = {}, execArgv = []) {
+  if (cwd != null && path.resolve(String(cwd)) !== process.cwd()) return `its working folder is ${cwd}`;
+  const inspect = execArgv.find((a) => /^--inspect(-brk|-wait)?(=|$)/.test(a));
+  if (inspect) return `it starts with a debugger (${inspect})`;
+  return null;
+}
+
 /** A utility process as a thread of this process: what UtilityProcess uses of a ChildProcess, over a Worker. */
 class ThreadChild extends EventEmitter {
   constructor(args, { env, execArgv, stdio, serviceName }) {
     super();
     this.connected = true;
-    this.pid = process.pid;
+    // (No process id of its own. Reporting the main process's would be worse than none: VS Code's extension host starter
+    // kills a pid still alive one second after its extension host exits, so "Restart Extension Host" ended the main
+    // process. Electron's `pid` is undefined before the spawn and after the exit; apps handle it.)
+    this.pid = undefined;
     const { resourceLimits, flags, dropped } = threadOptions(execArgv);
     if (dropped.length && process.env.UNBOUND_ELECTRON_QUIET !== '1') {
       process.stderr.write(`unbound-electron: the utility process ${serviceName} runs as a thread, without ${dropped.join(' ')} (process-wide)\n`);
@@ -116,8 +133,15 @@ class UtilityProcess extends EventEmitter {
     // gives: without it the fork would start that Electron's app.)
     if (process.env.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = process.env.ELECTRON_RUN_AS_NODE;
     const childArgs = [path.resolve(String(modulePath)), ...args.map(String)];
-    this._child = asThread(options.serviceName)
-      ? new ThreadChild(childArgs, { env, execArgv, stdio, serviceName: options.serviceName || 'Node Utility Process' })
+    const serviceName = options.serviceName || 'Node Utility Process';
+    let thread = asThread(options.serviceName);
+    const why = thread && processOnly(options, execArgv);
+    if (why) {
+      thread = false;
+      if (process.env.UNBOUND_ELECTRON_QUIET !== '1') process.stderr.write(`unbound-electron: the utility process ${serviceName} runs as a process, not a thread: ${why}\n`);
+    }
+    this._child = thread
+      ? new ThreadChild(childArgs, { env, execArgv, stdio, serviceName })
       : fork(CHILD, childArgs, {
           env,
           cwd: options.cwd,
@@ -176,4 +200,4 @@ const utilityProcess = {
   fork: (modulePath, args, options) => new UtilityProcess(modulePath, args, options),
 };
 
-module.exports = { utilityProcess, UtilityProcess, asThread, threadOptions };
+module.exports = { utilityProcess, UtilityProcess, asThread, threadOptions, processOnly };

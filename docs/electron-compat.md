@@ -594,13 +594,67 @@ structured clone (`serialization: 'advanced'`).
 - **On an Electron's own Node.** When unbound-electron itself runs as `ELECTRON_RUN_AS_NODE=1` on an Electron
   binary, a utility process keeps `ELECTRON_RUN_AS_NODE`, whatever `env` the app gives it. Without it, the fork would
   start that Electron's own app.
-- **As threads.** `UNBOUND_ELECTRON_UTILITY_THREADS` runs them as threads of the main process (`worker_threads`), with
-  the same `parentPort`, ports and exit codes. What a thread gives up:
-  - its own process id (`pid` is the main process's);
-  - its own working folder;
-  - process-wide flags. The young and old generations' sizes become the thread's `resourceLimits`, and the other flags
-    are left out, with a note on stderr;
-  - its isolation: a native crash in it ends the main process.
+- **As threads**, on demand: [below](#utility-processes-as-threads).
+
+### Utility processes as threads
+
+`UNBOUND_ELECTRON_UTILITY_THREADS` runs utility processes as threads of the main process (`worker_threads`): all of
+them (`1`), or by service name (`extensionHost,shared-process`; a name also stands for its numbered forms,
+`extensionHost-2`). Without the variable nothing changes. The name `UNBOUND_ELECTRON_UTILITY` was already taken: every
+utility process gets it in its environment, holding its service name.
+
+The thread runs the same `lib/utility-child.cjs`: `process.parentPort` over the worker's own port, the same `electron`
+module, the same ports. A thread spares the memory of a Node process of its own: on VS Code desktop, 29 MB idle, 58 MB
+in use and 72 MB with the agent host ([Series 2](#series-2-utility-processes-as-threads)).
+
+**What a utility process uses, and what a thread does with it.** Checked one by one (`test/utility.test.cjs`, the
+probes below, VS Code's sources):
+
+| A utility process's | As a thread |
+| --- | --- |
+| `pid` | `undefined`, as Electron's before the spawn and after the exit. Never the main process's: VS Code's extension host starter kills a pid still alive one second after its extension host exits, so "Restart Extension Host" ended the main process (reproduced in VS Code, fixed in 60edd171). The extension host's debugger on demand (`enableInspectPort`, which signals that pid) is refused: VS Code checks for a number |
+| `kill()` | `worker.terminate()`: the thread ends at its next JS instruction. One stuck in a native call ends when the call returns |
+| Exit code | Its own `process.exit(code)`, as a process. Killed: 1, as a process killed by a signal here |
+| `process.exit` | Ends the thread only. `process.abort()` ends the whole process |
+| `cwd` | The main process's. A utility process asked for in another folder runs as a process, with a note on stderr: `process.chdir` throws in a thread. VS Code passes none |
+| `env` | Its own `process.env`, also passed to what it spawns. Native code reading the C environment (`getenv`) sees the main process's: `os.homedir()` follows the main process's `HOME`, `os.tmpdir()` the thread's |
+| `execArgv` | The young and old generations' sizes become the thread's `resourceLimits`; the Node options a thread accepts are kept; the rest is left out, with a note on stderr. A debugger at the start (`--inspect`, `--inspect-brk`, `--inspect-wait`) makes it a process. The extension host's `--experimental-network-inspection --inspect-port=0` are left out |
+| stdout, stderr | Pipes, as a process's (`stdio: 'pipe'`); `'inherit'` writes to the main process's. A raw `fs.writeSync(1, …)` goes to the main process's stdout, not to the pipe. No stdin, as in Electron |
+| `process.parentPort`, MessagePorts | The same API. Ports cross by id through the main process, as for a process: a port between two threads, or between a thread and a window's page, takes the same relay |
+| Native modules | Every one of VS Code's that loads at all also loads in a thread (table below) |
+| `process.pid` inside it | The main process's, shared by every thread. The agent host names a few temporary files after it (its SDK cache, its configuration writes): two threads writing the same one at once would collide. None was seen |
+| `process.title`, `process.umask(mask)` | The title is the process's, shared by all; `umask(mask)` throws in a thread. VS Code sets neither in a utility process |
+| `inspector.open` | Works in a thread (Node 26): the agent host's own inspector |
+| A JS heap out of memory | With `resourceLimits` (from `--max-old-space-size`), only the thread ends (`ERR_WORKER_OUT_OF_MEMORY`, exit 1) |
+| A native crash | **Ends the main process, every thread and every window's link.** That is what the isolation of a process was for: a crash in node-pty or sqlite3, or a fatal V8 error without `resourceLimits` |
+
+**Native modules in a worker thread.** Each was loaded on the main thread first (as VS Code's main process does),
+then in a thread, then used there; on Homebrew's Node 26.5 and on the Electron 44.10's Node:
+
+| Module | In a thread |
+| --- | --- |
+| `@vscode/spdlog`, `@vscode/sqlite3`, `node-pty`, `@parcel/watcher` | Load and work, in two threads at once |
+| `@vscode/policy-watcher`, `@vscode/native-watchdog`, `@vscode/fs-copyfile`, `@vscode/os-proxy-resolver`, `native-keymap`, `native-is-elevated`, `bufferutil`, `utf-8-validate` | Load |
+| `kerberos` | Fails everywhere, on the main thread too (`libgssapi_krb5.so.2`) |
+
+Three busy threads terminated did not bring the main thread down. A terminal's shell ends when its pty host's thread
+is terminated or calls `process.exit`, as when its process ends. No service has to stay a process because of a native
+module.
+
+**What stays a process.** One asked for in another working folder, or with a debugger at the start: the thread cannot
+honour either. Its note on stderr says why. Any other service can be left out by naming only the ones wanted as
+threads.
+
+**VS Code desktop as threads** (`UNBOUND_ELECTRON_UTILITY_THREADS=1`, the bundled build, AI features on, 2026-11-30).
+Through `tools/vscode-desktop.sh`, with FrogLight's scripted steps:
+- the extension host activates the extensions (TypeScript, JSON, Git, GitHub, npm…: 24 activations);
+- a terminal runs a shell (`echo … | tee` wrote its file);
+- the agent host starts ("Agent Host process started successfully", its Copilot client too);
+- "Developer: Restart Extension Host", then "Developer: Reload Window": the main process stays alive, the terminal is
+  revived after the reload, TypeScript answers again.
+
+The same steps as processes give the same logs. Both log "[UtilityProcessWorker]: terminated unexpectedly with code 1"
+at the reload: the window's file watcher killed, as in open item 14, not a thread's doing.
 
 ## API coverage
 
@@ -653,7 +707,7 @@ structured clone (`serialization: 'advanced'`).
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
 | `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
-| `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). Off by default ([Memory](#memory)) |
+| `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). One asked for in another working folder or with a debugger at the start stays a process. Off by default ([Utility processes as threads](#utility-processes-as-threads)) |
 | `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LilyFrame checkout's |
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
@@ -676,7 +730,7 @@ structured clone (`serialization: 'advanced'`).
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 109 tests (`node --test test/*.test.cjs`; 108 passed and 1 skipped, the
+`cd native/unbound-electron && npm test` runs 120 tests (`node --test test/*.test.cjs`; 119 passed and 1 skipped, the
 `frog` loop, on 2026-11-30):
 
 - `codec`: every type the codec carries, and its refusals;
@@ -685,7 +739,13 @@ structured clone (`serialization: 'advanced'`).
 - `menu`: templates, roles, the quit role, checkbox and radio clicks;
 - `register`: resolution of `electron` for `require` and `import`, `node:original-fs` behind an app's own hook;
 - `utility`: a utility process, its parent port, a port given to it, its exit; the same as a thread
-  (`UNBOUND_ELECTRON_UTILITY_THREADS`: which service names, its execArgv as resourceLimits, its pid, its exit code);
+  (`UNBOUND_ELECTRON_UTILITY_THREADS`): which service names, its execArgv as resourceLimits, its exit code, and
+  (`test/fixtures/thread-probe.mjs`):
+  - no pid of its own, never the main process's (`process.kill` refuses it), while `process.pid` inside is the main's;
+  - a process after all when its working folder is elsewhere, or a debugger starts with it (`processOnly`);
+  - its own env, its stdout and stderr as pipes, its exit code;
+  - two threads joined by a `MessageChannelMain`, each given one end;
+  - a thread whose heap runs out ends alone (exit 1), the main process and another thread still answering;
 - `js-flags`: Electron's `--js-flags` split into V8's flags, unbound-electron's own before the app's, a utility process
   started with them (its young generation's size checked), the main process started again in place with them, the
   app's forks of this Node given the ones they lack (every call shape of `fork`, an ES module's import included);
@@ -716,7 +776,8 @@ structured clone (`serialization: 'advanced'`).
   - `make-package --build-node`.
 - `unprompted-port`: a utility process posting to a window's page on a timer of its own (VS Code's pty host and a
   shell's output), with nothing on the page's side to wake it: each message reaches the preload's port and the page's
-  promptly, as objects and as bytes (`test/fixtures/unprompted-port`).
+  promptly, as objects and as bytes (`test/fixtures/unprompted-port`). Then the utility exits when asked, with its code.
+  All of it as a process and as a thread (its pid's type checked: a thread has none).
 - `page-fetch`: a window's page fetching from its main process's HTTP server, as VS Code's workbench fetches its
   gallery: an Electron renderer's network, the local network included; FrogLight's `--net off` still takes it away
   (`test/fixtures/page-fetch`).
@@ -858,7 +919,9 @@ These are precise; each says whose it is.
     the copies can go once the web bundle is rebuilt from it.
 14. **A utility process exits with 1 when the window is killed** (runtime, to check on a normal quit). VS Code's main
     process logs "[UtilityProcessWorker]: terminated unexpectedly with code 1" when the harness kills the window's
-    FrogLight. Electron's main process ends its utility processes first on a normal close.
+    FrogLight. Electron's main process ends its utility processes first on a normal close. The same line comes at
+    "Developer: Reload Window", when VS Code kills the window's file watcher itself: as a process and as a thread alike,
+    since a killed utility reports 1 in both modes (Electron reports the code `waitpid` gives).
 15. **A FrogLight restyle bug, found while building M1** (FrogLight, not this layer). Removing a class whose rule set
     `font-family` (for example `p.x { font-family: inherit }` over `p { font-family: monospace }`) renders the
     initial serif instead of the restored family. A reproduction is in the session notes
@@ -1022,6 +1085,34 @@ With pointer compression and the flag, and utility processes run as processes or
 The main process grows from 37 to 126 MB. The extension host (72 MB), the shared process (32 MB) and the file watcher
 (20 MB) are no longer processes of their own. That saves 40 MB, as estimated. It stays opt-in: a native crash in one
 thread ends them all.
+
+**Measured again, idle and in use, on 2026-11-30 from 04:13** (`lily/utility-threads`). The bundled build on the
+Electron's Node (pointer compression), the ptrcomp bridge, a fresh profile for each run, and processes and threads
+taking turns (`measure-tree`, 3 samples 5 s apart). Swap stayed at 2647–2671 MB used of 4096 throughout. The load was
+13–37, because another session was compiling Rust: the turns share that drift.
+- **Idle:** the folder and its three files open, sampled from 50 s; 3 runs each.
+- **In use:** from 22 s, a terminal running `ls`, Quick Open, two lines typed into `hello.ts`, a search across the
+  files and the symbol picker; sampled from 75 s; 3 runs each.
+- **In use, AI features on:** the same steps, and the agent host starts; 2 runs each.
+
+| | As processes | As threads | Saved |
+| --- | --- | --- | --- |
+| Idle: the tree (median, range) | 686 MB (647–1201), 9 processes | 621 MB (608–628), 6 processes | 65 MB |
+| Idle: all but the window | 377 MB | 348 MB | **29 MB** |
+| Idle: main, extension host, shared process, file watcher | 39 + 75 + 40 + 21 = 175 MB | main 145 MB | 30 MB |
+| In use: the tree | 692 MB (688–701), 10 processes | 634 MB (629–636), 6 processes | **58 MB** (8%) |
+| In use: the main process and its utilities (also the pty host, 24 MB) | 200 MB | main 145 MB | 55 MB |
+| AI on, in use: the tree | 799 MB (795–806), 12 processes | 727 MB (724–728), 7 processes | **72 MB** (9%) |
+| AI on, in use: the main process and its utilities (also the agent host, 62 MB) | 265 MB | main 196 MB | 69 MB |
+
+- **The idle tree's 65 MB is partly the window's.** One run's window, as processes, rose to 564 MB for a sample,
+  which is FrogLight's doing, not the utilities'. Leaving the window out gives 29 MB.
+- **A process of its own costs a utility some 10 to 15 MB**, Node's runtime beyond its isolate: three to five
+  processes fewer save 30 to 72 MB. What its heap holds moves into the main process. The pty host is 24 MB as a
+  process and adds nothing measurable to the main process as a thread. The agent host is 62 MB as a process and adds
+  51 MB.
+- **What stays a process:** the language servers and the typings installer (the extension host's forks), and the
+  agent host's `copilot-runtime` (42 MB, a program of its own). Terminal shells stay processes too.
 
 #### Series 3: the window
 
@@ -1203,7 +1294,7 @@ was 391 MB, when the language servers (211 MB) and the window (360 MB) already m
 | --- | --- | --- |
 | Merge `lily/vscompiled-web-memory` (layer targets, the bridge's pointer compression, its sources) | Measured: 358 MB (1076 → 718) | The user's go-ahead: it is another session's branch. It merges without a conflict |
 | A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
-| Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
+| Utility processes as threads | Measured: 29 MB idle, 58 MB in use, 72 MB with the agent host ([Series 2](#series-2-utility-processes-as-threads)) | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes ([what a thread loses](#utility-processes-as-threads)) |
 | The young generation's flag in the language servers | Measured: about 63 MB (TypeScript's servers 168 → 132 MB, JSON's 60 → 33 MB) | Done: unbound-electron's `child_process.fork` gives a fork of its Node the runtime's flags it lacks; the terminal's and the debugger's Node are not touched |
 | The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest); the workers' scripts read once (269 → 250 MB with the ptrcomp bridge). The window's malloc broken down: VS Code's style sheets, held once, their indexes made compact (Malloc Small 83 → 78 MB; [The window's malloc](#the-windows-malloc)). Left: textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
