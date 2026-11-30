@@ -121,11 +121,37 @@ A dark, dense panel, docked on the right by default (Cmd+Alt+I or F12; `--inspec
   **Console**;
 - a footer with the frame time, the node and draw counts and the memory.
 
+## Plugins and agents
+
+The protocol is the extension surface. Anything that speaks it can inspect and change a page the way the UI does.
+
+- **Panels.** The UI loads panels from `inspector/plugins/*.js` and from the folders named in `LILY_INSPECTOR_PLUGINS`.
+  A panel calls `inspector.addPanel({id, title, render(element, api)})`. Its `api` has `rpc(op, args)`, `on(event, f)`
+  (`selected`, `hovered`, `picked`, `changed`), and the selection. A panel runs in the UI's page with the UI's
+  rights, and nothing more.
+- **Agents.** `--inspect-port <port>` (or `LILY_INSPECT_PORT`) also serves the protocol on
+  `ws://127.0.0.1:<port>/inspector`, on the loopback interface only. Every connection must give the token the host
+  prints at start (`?token=`). An external program, such as an LLM agent, gets the same requests as the UI. It also
+  gets the events, so it follows what the user picks.
+- **`agent.context`** answers what a model needs in one call, kept small:
+  - the page's title and address;
+  - the selection's path, its outer HTML cut to a few kilobytes, its box, its rules with the overridden
+    declarations marked, and its main computed values;
+  - its parent and children in one line each;
+  - the console's last errors;
+  - the changes made so far.
+- **The MCP bridge** (`tools/inspector-mcp.py`, standard library only) turns the WebSocket into an MCP server on
+  standard input and output. It exposes these tools: `inspect_context`, `inspect_select`, `inspect_describe`,
+  `inspect_tree`, `inspect_set_style`, `inspect_toggle_style`, `inspect_hide`, `inspect_undo`, `inspect_paint_at` and
+  `inspect_eval`. Claude Code, or any MCP client, then sees what the user selected and can try a fix live. Every
+  change goes on the same undo stack and shows in the UI's change list.
+
 ## Milestones
 
 1. **FrogLight** (this branch): this note; owner marks and `paint.at`; the `inspect` module with the page and core
    providers and the overlay; the compiler's matched rules and edit table; the UI; F12, Cmd+Alt+I and `--inspect`;
-   unit tests for the protocol and the changes; a FrogLight test that shoots it.
+   unit tests for the protocol and the changes; a FrogLight test that shoots it. Then the panels from plugins, the
+   agent endpoint, `agent.context` and the MCP bridge.
 2. **lilyframe-ui**: the core provider serves bundles and documents laid out by lilyframe-ui (read-only: tree, boxes,
    the core style's values, paint). An app built on lilyframe-ui gets the inspector through FrogLight's
    `ViewPages`.

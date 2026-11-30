@@ -299,6 +299,16 @@ impl LiveStates {
 
     /// Every element's place now (elements by their ids in the DOM): what the scripts' elements are found by when
     /// several changes went by before they looked (`View::pending_element_places`).
+    /// The page's DOM as its states last followed it (the site's, as the scripts left it, at its last change).
+    pub fn dom(&self) -> &Dom {
+        &self.page.dom
+    }
+
+    /// The rules that match an element of the page, as an inspector shows them (`CompiledPage::matched_rules`).
+    pub fn matched_rules(&mut self, element: ElementId) -> Vec<lilyframe_compiler::cascade::MatchedRule> {
+        self.page.matched_rules(element)
+    }
+
     pub fn element_places(&self) -> Vec<(ElementId, usize)> {
         self.page
             .element_nodes()

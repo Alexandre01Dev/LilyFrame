@@ -1,0 +1,426 @@
+//! The inspector's host side (docs/inspector.md): its protocol answered for a page compiled in the process, its
+//! changes and their undoing, what painted a pixel, pick mode and the overlay. The pages have no text, so the tests run
+//! with any fonts.
+
+use super::*;
+use crate::draw::{DrawList, Rect};
+use crate::scrollbar::Textures;
+use crate::view::{Glyph, Host, ImageTexture, ViewOptions};
+
+struct FakeHost;
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+const WINDOW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
+
+/// A card of 200 by 100 with a padding of 5, a border of 2 and a margin of 10, red by its class and blue by its id, and
+/// a green bar under it.
+const PAGE: &str = "<!doctype html><html><head><style>\
+body { margin: 0 }\
+.card { width: 200px; height: 100px; margin: 10px; padding: 5px; border: 2px solid black; background: rgb(255, 0, 0) }\
+#card { background: rgb(0, 0, 255) }\
+.wide { width: 300px }\
+</style></head><body><div id=card class=card></div><div id=bar style=\"height: 20px; background: rgb(0, 128, 0)\"></div></body></html>";
+
+struct Opened {
+    opened: crate::Opened,
+    list: DrawList,
+    inspector: Inspector,
+}
+
+fn open(tag: &str) -> Opened {
+    let dir = std::env::temp_dir().join(format!("lf-inspect-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let mut o = Opened { opened, list: DrawList::new(), inspector: Inspector::new() };
+    o.frame();
+    o
+}
+
+impl Opened {
+    /// One frame, its owners tracked; the page compiled again first when a change asked for it.
+    fn frame(&mut self) {
+        if self.inspector.recompile {
+            let live = self.opened.live.as_mut().unwrap();
+            self.inspector.recompile_site(live, &mut self.opened.view).expect("compiled again");
+        }
+        self.list.clear();
+        self.list.track_owners = true;
+        self.opened.view.frame(&mut FakeHost, &mut self.list, WINDOW, 1.0).expect("a frame");
+    }
+
+    fn ask(&mut self, request: &str) -> Json {
+        let mut t = Target {
+            view: &mut self.opened.view,
+            scripts: None,
+            live: self.opened.live.as_mut(),
+            list: Some(&self.list),
+            info: HostInfo { host: "test".into(), title: "Card".into(), ..HostInfo::default() },
+        };
+        self.inspector.handle(&json::parse(request).expect("a request"), &mut t)
+    }
+
+    /// The answer's result, or a failure naming its error.
+    #[track_caller]
+    fn result(&mut self, request: &str) -> Json {
+        let answer = self.ask(request);
+        if let Some(e) = answer.get("error") {
+            panic!("{request} failed: {e:?}");
+        }
+        answer.get("result").cloned().expect("a result")
+    }
+
+    fn id(&self, html_id: &str) -> String {
+        let dom = self.opened.live.as_ref().unwrap().dom();
+        NodeRef::Element(dom.find_by_id(DOCUMENT, html_id).expect(html_id)).name()
+    }
+
+    fn rect(&mut self, html_id: &str) -> Vec<f64> {
+        let node = self.id(html_id);
+        let d = self.result(&format!(r#"{{"id":1,"op":"node.describe","node":"{node}"}}"#));
+        d.get("box").and_then(|b| b.get("rect")).map(|r| r.array().iter().map(|v| v.num().unwrap()).collect()).unwrap_or_default()
+    }
+
+    /// The colour of the topmost rectangle at a point, and the node it was drawn for.
+    fn painted(&mut self, x: f32, y: f32) -> (String, String) {
+        let p = self.result(&format!(r#"{{"id":1,"op":"paint.at","x":{x},"y":{y}}}"#));
+        let items = p.get("items").unwrap().array().to_vec();
+        let top = items.iter().find(|i| i.get("kind").and_then(Json::str) == Some("rect")).expect("a rectangle there");
+        (top.get("rgba").and_then(Json::str).unwrap().to_string(), top.get("node").and_then(Json::str).unwrap_or("").to_string())
+    }
+
+    fn style_attr(&self, html_id: &str) -> Option<String> {
+        let dom = self.opened.live.as_ref().unwrap().dom();
+        let e = dom.find_by_id(DOCUMENT, html_id).unwrap();
+        dom[e].attr("style").map(str::to_string)
+    }
+}
+
+#[test]
+fn node_names_read_back() {
+    assert_eq!(NodeRef::parse("e12"), Some(NodeRef::Element(12)));
+    assert_eq!(NodeRef::parse("n3"), Some(NodeRef::Core(3)));
+    for bad in ["", "e", "x1", "e-1", "e1.5", "f2"] {
+        assert_eq!(NodeRef::parse(bad), None, "{bad}");
+    }
+    assert_eq!(NodeRef::Element(40).name(), "e40");
+    assert_eq!(NodeRef::parse(&NodeRef::Core(7).name()), Some(NodeRef::Core(7)));
+}
+
+#[test]
+fn a_style_attribute_keeps_its_switched_off_declarations_in_comments() {
+    let decls = inline_declarations("color: red; /* margin: 0; */ background: url(a;b.png) !important");
+    assert_eq!(decls.len(), 3, "{decls:?}");
+    assert_eq!((decls[0].property.as_str(), decls[0].value.as_str(), decls[0].disabled), ("color", "red", false));
+    assert_eq!((decls[1].property.as_str(), decls[1].disabled), ("margin", true));
+    assert_eq!((decls[2].property.as_str(), decls[2].value.as_str(), decls[2].important), ("background", "url(a;b.png)", true));
+    let text = inline_text(&decls);
+    assert_eq!(text, "color: red; /* margin: 0; */ background: url(a;b.png) !important;");
+    assert_eq!(inline_declarations(&text), decls);
+    assert!(inline_declarations("").is_empty());
+    assert!(inline_declarations("/* unclosed").iter().all(|d| d.disabled));
+}
+
+#[test]
+fn what_painted_a_point_is_found_through_clips_matrices_and_layers() {
+    let mut list = DrawList::new();
+    list.rect(Rect::new(0.0, 0.0, 100.0, 100.0), 0xFF00_00FF, 0.0, None);
+    list.push_clip(Rect::new(0.0, 0.0, 50.0, 50.0));
+    list.rect(Rect::new(0.0, 0.0, 100.0, 100.0), 0x00FF_00FF, 0.0, None);
+    list.pop_clip();
+    list.push_matrix([1.0, 0.0, 0.0, 1.0, 200.0, 0.0]);
+    list.rect(Rect::new(0.0, 0.0, 10.0, 10.0), 0x0000_FFFF, 0.0, None);
+    list.pop_matrix();
+    list.push_layer(0.5);
+    list.rect(Rect::new(300.0, 0.0, 10.0, 10.0), 0xFFFF_FFFF, 0.0, None);
+    list.pop_layer();
+    list.ring(Rect::new(0.0, 200.0, 100.0, 100.0), 0x0000_00FF, 4.0, 0.0);
+    let colours = |x: f32, y: f32| items_at(&list, x, y).iter().map(|&(i, _, _)| list.items[i].rgba).collect::<Vec<_>>();
+    assert_eq!(colours(25.0, 25.0), [0x00FF_00FF, 0xFF00_00FF], "the clipped one on top");
+    assert_eq!(colours(75.0, 75.0), [0xFF00_00FF], "the clip cuts the green one");
+    let moved = items_at(&list, 205.0, 5.0);
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].1, Rect::new(200.0, 0.0, 10.0, 10.0), "where the matrix puts it");
+    let layered = items_at(&list, 305.0, 5.0);
+    assert_eq!((list.items[layered[0].0].rgba, layered[0].2), (0xFFFF_FFFF, 1), "inside one layer");
+    assert_eq!(colours(2.0, 250.0), [0x0000_00FF], "a ring's edge");
+    assert!(colours(50.0, 250.0).is_empty(), "a ring's hole paints nothing");
+    assert!(colours(150.0, 150.0).is_empty());
+}
+
+#[test]
+fn owner_marks_name_the_view_and_the_node_of_each_item() {
+    let mut list = DrawList::new();
+    list.rect(Rect::new(0.0, 0.0, 1.0, 1.0), 0xFF, 0.0, None);
+    list.mark_owner(Some(9));
+    assert!(list.owner_marks.is_empty(), "nothing is kept unless asked");
+    list.track_owners = true;
+    let before = list.owner_view_enter(7);
+    list.mark_owner(Some(3));
+    list.rect(Rect::new(0.0, 0.0, 1.0, 1.0), 0xFF, 0.0, None);
+    list.mark_owner(Some(3));
+    list.rect(Rect::new(0.0, 0.0, 1.0, 1.0), 0xFF, 0.0, None);
+    list.mark_owner(Some(4));
+    list.mark_owner(Some(5));
+    list.rect(Rect::new(0.0, 0.0, 1.0, 1.0), 0xFF, 0.0, None);
+    list.owner_view_leave(before);
+    list.rect(Rect::new(0.0, 0.0, 1.0, 1.0), 0xFF, 0.0, None);
+    assert_eq!(list.owner_of(0), (0, None));
+    assert_eq!(list.owner_of(1), (7, Some(3)));
+    assert_eq!(list.owner_of(2), (7, Some(3)));
+    assert_eq!(list.owner_of(3), (7, Some(5)), "the last mark before an item wins");
+    assert_eq!(list.owner_of(4), (0, None));
+    list.clear();
+    assert!(list.owner_marks.is_empty());
+}
+
+#[test]
+fn the_tree_and_a_description_read_the_page() {
+    let mut o = open("describe");
+    let hello = o.result(r#"{"id":1,"op":"hello"}"#);
+    assert_eq!(hello.get("kind").and_then(Json::str), Some("page"));
+    let features: Vec<&str> = hello.get("features").unwrap().array().iter().filter_map(Json::str).collect();
+    for f in ["tree", "rules", "edit", "undo", "paint"] {
+        assert!(features.contains(&f), "{f} in {features:?}");
+    }
+    assert!(!features.contains(&"console"), "no scripts, no console");
+    // The document, its html, its body, the card.
+    let root = o.result(r#"{"id":2,"op":"tree.root"}"#);
+    assert_eq!(root.get("node").and_then(Json::str), Some("e0"));
+    let html = root.get("children").unwrap().array().iter().find(|r| r.get("tag").and_then(Json::str) == Some("html")).cloned().expect("html");
+    let html_id = html.get("node").and_then(Json::str).unwrap().to_string();
+    let kids = o.result(&format!(r#"{{"id":3,"op":"tree.children","node":"{html_id}"}}"#));
+    let body = kids.array().iter().find(|r| r.get("tag").and_then(Json::str) == Some("body")).cloned().expect("body");
+    let body_id = body.get("node").and_then(Json::str).unwrap().to_string();
+    let rows = o.result(&format!(r#"{{"id":4,"op":"tree.children","node":"{body_id}"}}"#));
+    let card = o.id("card");
+    let row = rows.array().iter().find(|r| r.get("node").and_then(Json::str) == Some(card.as_str())).expect("the card in the body");
+    assert_eq!(row.get("shown").and_then(Json::boolean), Some(true));
+    let path = o.result(&format!(r#"{{"id":5,"op":"tree.path","node":"{card}"}}"#));
+    let path: Vec<&str> = path.array().iter().filter_map(Json::str).collect();
+    assert_eq!(path, ["e0", html_id.as_str(), body_id.as_str(), card.as_str()]);
+
+    let d = o.result(&format!(r#"{{"id":6,"op":"node.describe","node":"{card}"}}"#));
+    assert_eq!(d.get("label").and_then(Json::str), Some("div#card.card"));
+    // Its border box where it is drawn: 200 + 2 × 5 + 2 × 2 wide, at its margin.
+    assert_eq!(o.rect("card"), [10.0, 10.0, 214.0, 114.0]);
+    let b = d.get("box").unwrap();
+    assert_eq!(b.get("padding").unwrap().array().iter().map(|v| v.num().unwrap()).collect::<Vec<_>>(), [5.0; 4]);
+    assert_eq!(b.get("margin").unwrap().array().iter().map(|v| v.num().unwrap()).collect::<Vec<_>>(), [10.0; 4]);
+    assert_eq!(d.get("layout").and_then(|l| l.get("display")).and_then(Json::str), Some("block"));
+    // The rules: its own style first, then #card over .card, whose background #card overrides.
+    let rules = d.get("rules").unwrap().array();
+    let selectors: Vec<&str> = rules.iter().filter(|r| r.get("origin").and_then(Json::str) != Some("user-agent")).filter_map(|r| r.get("selectors").and_then(Json::str)).collect();
+    assert_eq!(selectors, ["element.style", "#card", ".card"]);
+    let class_rule = rules.iter().find(|r| r.get("selectors").and_then(Json::str) == Some(".card")).unwrap();
+    let background = class_rule.get("declarations").unwrap().array().iter().find(|d| d.get("property").and_then(Json::str) == Some("background")).unwrap();
+    assert_eq!(background.get("overridden").and_then(Json::boolean), Some(true));
+    let computed = d.get("computed").unwrap();
+    assert_eq!(computed.get("background").and_then(|c| c.get("from")).and_then(Json::str), Some("#card"));
+    assert_eq!(computed.get("width").and_then(|c| c.get("value")).and_then(Json::str), Some("200px"));
+    assert_eq!(d.get("classes").unwrap().array().iter().filter_map(Json::str).collect::<Vec<_>>(), ["card"]);
+}
+
+#[test]
+fn a_rules_declaration_switched_off_and_edited_shows_and_is_undone() {
+    let mut o = open("toggle");
+    let card = o.id("card");
+    assert_eq!(o.painted(100.0, 50.0), ("#0000ffff".to_string(), card.clone()), "blue, by #card");
+    let d = o.result(&format!(r#"{{"id":1,"op":"node.describe","node":"{card}"}}"#));
+    let rule = d.get("rules").unwrap().array().iter().find(|r| r.get("selectors").and_then(Json::str) == Some("#card")).cloned().unwrap();
+    let rule_id = rule.get("rule").and_then(Json::str).unwrap().to_string();
+    let decl = rule.get("declarations").unwrap().array()[0].get("index").and_then(Json::int).unwrap();
+    o.result(&format!(r#"{{"id":2,"op":"style.toggle","node":"{card}","rule":"{rule_id}","decl":{decl},"on":false}}"#));
+    assert!(o.inspector.recompile, "the page is compiled again");
+    o.frame();
+    assert_eq!(o.painted(100.0, 50.0).0, "#ff0000ff", "red, by .card, once #card's background is off");
+    let d = o.result(&format!(r#"{{"id":3,"op":"node.describe","node":"{card}"}}"#));
+    let rule = d.get("rules").unwrap().array().iter().find(|r| r.get("selectors").and_then(Json::str) == Some("#card")).cloned().unwrap();
+    assert_eq!(rule.get("declarations").unwrap().array()[0].get("disabled").and_then(Json::boolean), Some(true));
+    // Its value edited, then undone twice.
+    o.result(&format!(r#"{{"id":4,"op":"style.set","node":"{card}","rule":"{rule_id}","decl":{decl},"property":"background","value":"rgb(255, 255, 0)"}}"#));
+    o.frame();
+    assert_eq!(o.painted(100.0, 50.0).0, "#ffff00ff");
+    assert_eq!(o.inspector.change_labels().len(), 2);
+    o.result(r#"{"id":5,"op":"undo"}"#);
+    o.frame();
+    assert_eq!(o.painted(100.0, 50.0).0, "#ff0000ff", "back to switched off");
+    o.result(r#"{"id":6,"op":"undo"}"#);
+    o.frame();
+    assert_eq!(o.painted(100.0, 50.0).0, "#0000ffff", "back to blue");
+    assert!(o.ask(r#"{"id":7,"op":"undo"}"#).get("error").is_some(), "nothing left to undo");
+    // A value that is no declaration is refused, and changes nothing.
+    assert!(o.ask(&format!(r#"{{"id":8,"op":"style.set","node":"{card}","rule":"{rule_id}","decl":{decl},"property":"background","value":";"}}"#)).get("error").is_some());
+    assert!(o.inspector.change_labels().is_empty());
+    o.inspector.close();
+}
+
+#[test]
+fn an_element_hidden_and_removed_is_put_back() {
+    let mut o = open("hide");
+    let card = o.id("card");
+    let bar_y = o.rect("bar")[1];
+    assert_eq!(bar_y, 134.0);
+    let hidden = o.result(&format!(r#"{{"id":1,"op":"node.hide","node":"{card}","how":"display"}}"#));
+    assert_eq!(hidden.get("hidden").and_then(Json::boolean), Some(true));
+    assert_eq!(o.style_attr("card").as_deref(), Some("display: none !important;"));
+    o.frame();
+    assert_eq!(o.rect("bar")[1], 0.0, "the bar takes its place");
+    // Hidden again: shown.
+    let hidden = o.result(&format!(r#"{{"id":2,"op":"node.hide","node":"{card}","how":"display"}}"#));
+    assert_eq!(hidden.get("hidden").and_then(Json::boolean), Some(false));
+    o.frame();
+    assert_eq!(o.rect("bar")[1], bar_y);
+    // Hidden by its visibility: it keeps its room.
+    o.result(&format!(r#"{{"id":3,"op":"node.hide","node":"{card}","how":"visibility"}}"#));
+    o.frame();
+    assert_eq!(o.rect("bar")[1], bar_y);
+    assert_ne!(o.painted(100.0, 50.0).1, card, "nothing of it is painted");
+    o.result(r#"{"id":4,"op":"undo"}"#);
+    o.result(r#"{"id":5,"op":"undo"}"#);
+    o.result(r#"{"id":6,"op":"undo"}"#);
+    assert_eq!(o.style_attr("card"), None, "the attribute as it was: none");
+    // Removed, then put back where it was.
+    o.result(&format!(r#"{{"id":7,"op":"node.remove","node":"{card}"}}"#));
+    o.frame();
+    assert!(o.opened.live.as_ref().unwrap().dom().find_by_id(DOCUMENT, "card").is_none());
+    assert_eq!(o.rect("bar")[1], 0.0);
+    o.result(r#"{"id":8,"op":"undo"}"#);
+    o.frame();
+    assert_eq!(o.id("card"), card, "the same element");
+    assert_eq!(o.rect("bar")[1], bar_y);
+    assert_eq!(o.painted(100.0, 50.0), ("#0000ffff".to_string(), card));
+    // The document's element stays.
+    let html = o.result(r#"{"id":9,"op":"tree.root"}"#).get("children").unwrap().array().iter().find(|r| r.get("tag").and_then(Json::str) == Some("html")).cloned().unwrap();
+    assert!(o.ask(&format!(r#"{{"id":10,"op":"node.remove","node":"{}"}}"#, html.get("node").and_then(Json::str).unwrap())).get("error").is_some());
+}
+
+#[test]
+fn classes_and_the_style_attribute_are_changed_and_undone() {
+    let mut o = open("classes");
+    let card = o.id("card");
+    o.result(&format!(r#"{{"id":1,"op":"class.toggle","node":"{card}","name":"wide"}}"#));
+    o.frame();
+    assert_eq!(o.rect("card")[2], 314.0, "300 wide with its padding and border");
+    o.result(&format!(r#"{{"id":2,"op":"style.set","node":"{card}","rule":"inline","decl":-1,"property":"height","value":"50px"}}"#));
+    o.frame();
+    assert_eq!(o.rect("card")[3], 64.0);
+    // The attribute's declaration switched off, then back on.
+    o.result(&format!(r#"{{"id":3,"op":"style.toggle","node":"{card}","rule":"inline","decl":0,"on":false}}"#));
+    assert_eq!(o.style_attr("card").as_deref(), Some("/* height: 50px; */"));
+    o.frame();
+    assert_eq!(o.rect("card")[3], 114.0);
+    let d = o.result(&format!(r#"{{"id":4,"op":"node.describe","node":"{card}"}}"#));
+    let inline = d.get("rules").unwrap().array()[0].get("declarations").unwrap().array()[0].clone();
+    assert_eq!(inline.get("disabled").and_then(Json::boolean), Some(true));
+    for id in 5..8 {
+        o.result(&format!(r#"{{"id":{id},"op":"undo"}}"#));
+    }
+    o.frame();
+    assert_eq!(o.rect("card"), [10.0, 10.0, 214.0, 114.0]);
+    let dom = o.opened.live.as_ref().unwrap().dom();
+    let e = dom.find_by_id(DOCUMENT, "card").unwrap();
+    assert_eq!(dom[e].attr("class"), Some("card"));
+    assert!(o.ask(&format!(r#"{{"id":9,"op":"class.toggle","node":"{card}","name":"two words"}}"#)).get("error").is_some());
+}
+
+#[test]
+fn pick_mode_follows_the_pointer_and_a_press_selects() {
+    let mut o = open("pick");
+    let card = o.id("card");
+    assert!(!o.inspector.pick_pointer(&o.opened.view, 100.0, 50.0, false), "not in pick mode: the page's");
+    o.result(r#"{"id":1,"op":"overlay.pick","on":true}"#);
+    assert!(o.inspector.pick_pointer(&o.opened.view, 100.0, 50.0, false));
+    assert_eq!(o.inspector.highlight, NodeRef::parse(&card));
+    assert!(o.inspector.pick_pointer(&o.opened.view, 100.0, 50.0, true), "the press is the inspector's");
+    assert!(!o.inspector.pick);
+    assert_eq!(o.inspector.selected, NodeRef::parse(&card));
+    let events: Vec<Json> = o.inspector.take_events().iter().map(|e| json::parse(e).unwrap()).collect();
+    let names: Vec<&str> = events.iter().filter_map(|e| e.get("event").and_then(Json::str)).collect();
+    assert_eq!(names, ["hovered", "picked"]);
+    assert_eq!(events[1].get("node").and_then(Json::str), Some(card.as_str()));
+    assert!(o.inspector.take_events().is_empty());
+}
+
+#[test]
+fn the_overlay_draws_the_boxes_over_the_frame() {
+    let mut o = open("overlay");
+    let card = o.id("card");
+    o.result(&format!(r#"{{"id":1,"op":"overlay.highlight","node":"{card}"}}"#));
+    let before = o.list.items.len();
+    let dom = o.opened.live.as_ref().unwrap().dom().clone();
+    o.inspector.draw_overlay(&mut o.opened.view, &mut FakeHost, &mut o.list, Some(&dom));
+    let drawn = &o.list.items[before..];
+    // The margin's top band, the content's rectangle.
+    assert!(drawn.iter().any(|i| i.rgba == 0xF6B2_6BA8 && i.rect == Rect::new(0.0, 0.0, 234.0, 10.0)), "{drawn:?}");
+    assert!(drawn.iter().any(|i| i.rgba == 0x6FA8_DCA8 && i.rect == Rect::new(17.0, 17.0, 200.0, 100.0)));
+    // Nothing of it belongs to the page.
+    for i in before..o.list.items.len() {
+        assert_eq!(o.list.owner_of(i).1, None);
+    }
+}
+
+#[test]
+fn a_models_context_carries_the_selection() {
+    let mut o = open("context");
+    let card = o.id("card");
+    o.result(&format!(r#"{{"id":1,"op":"node.select","node":"{card}"}}"#));
+    o.result(&format!(r#"{{"id":2,"op":"node.hide","node":"{}","how":"opacity"}}"#, o.id("bar")));
+    let c = o.result(r#"{"id":3,"op":"agent.context"}"#);
+    assert_eq!(c.get("selection").and_then(Json::str), Some(card.as_str()));
+    let html = c.get("html").and_then(Json::str).unwrap();
+    assert!(html.starts_with("<div id=\"card\" class=\"card\">"), "{html}");
+    let rules: Vec<&str> = c.get("rules").unwrap().array().iter().filter_map(Json::str).collect();
+    assert!(rules.iter().any(|r| r.starts_with(".card { ") && r.contains("~~background: rgb(255, 0, 0);~~")), "{rules:?}");
+    assert!(c.get("changes").unwrap().array().len() == 1);
+    assert!(c.get("parent").and_then(Json::str).unwrap().ends_with("body"));
+}
+
+#[test]
+fn requests_that_cannot_be_answered_say_why() {
+    let mut o = open("errors");
+    for request in [
+        r#"{"id":1,"op":"no.such.thing"}"#,
+        r#"{"id":2,"op":"node.describe","node":"x"}"#,
+        r#"{"id":3,"op":"node.describe","node":"e999999"}"#,
+        r#"{"id":4,"op":"console.eval","code":"1"}"#,
+        r#"{"id":5,"op":"style.toggle","node":"e1","rule":"12345","decl":0,"on":false}"#,
+    ] {
+        let answer = o.ask(request);
+        assert!(answer.get("error").and_then(Json::str).is_some_and(|e| !e.is_empty()), "{request}: {answer:?}");
+        assert_eq!(answer.get("id"), json::parse(request).unwrap().get("id"));
+    }
+    let mut t = Target { view: &mut o.opened.view, scripts: None, live: o.opened.live.as_mut(), list: None, info: HostInfo::default() };
+    let answers = o.inspector.handle_batch("[{\"id\":1,\"op\":\"hello\"},{\"id\":2,\"op\":\"stats\"}]", &mut t);
+    assert_eq!(answers.len(), 2);
+    assert!(o.inspector.handle_batch("[{", &mut t)[0].contains("malformed"));
+}

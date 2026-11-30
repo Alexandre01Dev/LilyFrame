@@ -23,6 +23,7 @@ pub mod ffi;
 pub mod field;
 pub mod files;
 pub mod frames;
+pub mod inspect;
 pub mod grants;
 pub mod images;
 pub mod inflate;

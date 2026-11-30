@@ -267,6 +267,8 @@ pub(crate) enum ElementPlaces {
 
 /// The page in a window.
 pub struct View {
+    /// The view's number in the process (from 1), as a draw list's paint attribution names it (`DrawList::owner_marks`).
+    pub inspect_id: u64,
     pub page: Page,
     pub doc: Document,
     pub options: ViewOptions,
@@ -763,7 +765,9 @@ impl View {
                 fields.insert(n, Field::new((**spec).clone()));
             }
         }
+        static NEXT_VIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         View {
+            inspect_id: NEXT_VIEW.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             bar: Scrollbar::new(options.scrollbar.clone()),
             hbar: Scrollbar::new_horizontal(options.scrollbar.clone()),
             drag_start_x: 0.0,
@@ -2414,6 +2418,14 @@ impl View {
     }
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
+        // What it draws is its own in the list's paint attribution (an iframe's view drawn in it, its own in turn).
+        let before = list.owner_view_enter(self.inspect_id);
+        let drawn = self.frame_drawn(host, list, bounds, pixel_scale);
+        list.owner_view_leave(before);
+        drawn
+    }
+
+    fn frame_drawn(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         // (Outside every script's call: their worlds can go now.)
         self.retired_frames.clear();
         self.bounds = bounds;
@@ -2669,6 +2681,7 @@ impl View {
             }
             let c = &commands[step.command];
             let owner = owners[step.command];
+            list.mark_owner(owner);
             let dy = self.shift(owner);
             // A rotated, skewed or flipped box (document ABI 37): what follows drawn through its matrix, which maps the page
             // as laid out to where it is drawn; about the view's origin and the page's scroll, as the rectangles are.
@@ -2778,6 +2791,7 @@ impl View {
         list.close_masks();
         self.doc.paint = commands;
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps });
+        list.mark_owner(None);
         self.paint_caret(list, scale);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         self.paint_scrollbar(host, list, scale);
