@@ -76,6 +76,8 @@ if (process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
 process.argv = require('../lib/register.cjs').packaged() ? [process.execPath, ...argv.slice(1)] : [process.execPath, given, ...argv.slice(1)];
 
 require('../lib/register.cjs').register({ kind: 'main' });
+// (UNBOUND_ELECTRON_HEAP_STATS: the main process's heap, space by space, for tools/scalpel.cjs.)
+require('../lib/heap-stats.cjs').start('main');
 const { app } = require('../lib/electron/app.cjs');
 app._setAppPath(appPath);
 

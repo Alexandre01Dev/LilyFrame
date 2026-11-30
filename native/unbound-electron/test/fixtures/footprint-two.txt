@@ -1,0 +1,37 @@
+======================================================================
+Code Helper (Renderer) [25154]: 64-bit    Footprint: 300 MB (16384 bytes per page)
+======================================================================
+
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+ 120 MB        0 B      2752 KB       1481    App-Specific Tag 16
+  60 MB        0 B      1088 KB        988    App-Specific Tag 14
+  40 MB        0 B          0 B        120    App-Specific Tag 13
+  30 MB        0 B          0 B         31    App-Specific Tag 15
+  25 MB        0 B          0 B          6    Malloc Small
+1536 KB      192 KB          0 B       1062    __DATA
+   0 B      38 MB          0 B       1148    __TEXT
+    ---        ---          ---        ---    ---
+ 277 MB      38 MB      3840 KB       4836    TOTAL
+
+Shared with Code Helper (GPU) [25150]:
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+  23 MB        0 B          0 B          4    IOSurface
+    ---        ---          ---        ---    ---
+  23 MB        0 B          0 B          4    TOTAL
+
+Auxiliary data:
+    phys_footprint: 300 MB
+    phys_footprint_peak: 320 MB
+
+======================================================================
+Code Helper (GPU) [25150]: 64-bit    Footprint: 2.5 GB (16384 bytes per page)
+======================================================================
+
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+   2 GB        0 B          0 B         10    IOSurface
+ 0.5 GB        0 B          0 B         40    IOAccelerator (graphics)
+    ---        ---          ---        ---    ---
+ 2.5 GB        0 B          0 B         50    TOTAL
