@@ -178,6 +178,9 @@ pub struct Optional {
     pub window_maximize: Option<unsafe extern "C" fn(i32)>,
     pub window_restore: Option<unsafe extern "C" fn(i32)>,
     pub window_iconify: Option<unsafe extern "C" fn(i32)>,
+    /// The app's name and id, and its icon (FrogEngine-CPP's engine_window_identity.cpp, 09f6e1e on): identity.rs.
+    pub engine_set_app_identity: Option<crate::identity::SetIdentityFn>,
+    pub window_set_icon_rgba: Option<crate::identity::SetIconFn>,
 }
 
 /// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
@@ -293,6 +296,10 @@ macro_rules! engine {
                         window_maximize: find(b"window_maximize\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
                         window_restore: find(b"window_restore\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
                         window_iconify: find(b"window_iconify\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
+                        engine_set_app_identity: find(b"engine_set_app_identity\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, crate::identity::SetIdentityFn>(p)),
+                        window_set_icon_rgba: find(b"window_set_icon_rgba\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, crate::identity::SetIconFn>(p)),
                     };
                     // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
                     // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).

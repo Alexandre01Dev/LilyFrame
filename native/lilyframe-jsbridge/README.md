@@ -35,7 +35,7 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
 ```
 
 - `net`: `fetch`, `XMLHttpRequest` and `WebSocket` to origins other than the page's site (below).
-- The trust model (security audit of 2026-11-25, `src/trust.rs`): `fs`, `pty`, `clipboard-read`, `clipboard-write`,
+- The trust model (security audit of 2026-11-25, `src/trust.rs`): `fs`, `pty`, `node`, `clipboard-read`, `clipboard-write`,
   `trusted-bytecode`, `open-external`, refused by default and checked natively for each host operation (the host checks
   them again: lilyframe-host's `grants.rs`). A host grants them on the user's decision only, never because of where the
   page came from. The user's gesture (HTML's transient activation) comes from the host's `__lily_event` calls alone.
@@ -194,13 +194,50 @@ things keep that copy small (measured on VsCompiled web, whose workbench bundle 
   used. Files are only ever replaced whole (renamed over) and count in the folder's quota. The workbench bundle
   (28.8 MB) and the DOM's 1 MB in every world and realm are read so. `LFJS_MAP_SOURCES=0` turns it off; without a cache
   folder, or on Windows, the text is copied into the heap.
+- **A worker's script, read once** (`workers.rs`'s `without_source`, `v8world.rs`'s `big_source`). A worker's options
+  reach its thread without its script's text. Its scope takes the text from the bridge once (`lily.worker.source`), and
+  a big one is compiled from its mapped file, as the page's sources are. Before, the options carried the text, and so:
+  - its scope kept it in its heap for the worker's life (the parsed options), in the large object space;
+  - the bridge kept the options' line for the thread's life (a `malloc`ed copy);
+  - that line, unique to each start (its port, its clock), was written to the code cache's folder as a source of its
+    own at each start. The shared folder held 24 such files, 40 MB of its 248 MB, pushing real caches out of the quota.
+
+  VsCompiled's two workers (1.7 MB scripts each), at 50 s: their large object spaces 6.6 and 6.9 → 0.0 and 0.3 MB.
 
 A module's code cache file is keyed by the text V8 compiles (escaped or not), so bridges that escape and bridges that
 do not, sharing one folder, keep files of their own. Otherwise V8 refuses the other's file, which is then written
 again: a cache refused every other launch.
 
+## The pages V8 gives back (macOS)
+
+V8 frees a page of its cage by making it inaccessible and then asking the system to drop it: `mprotect(PROT_NONE)`,
+then `madvise(MADV_FREE_REUSABLE)`. macOS refuses that `madvise` for a page that is no longer writable, and V8's
+fallback (`MADV_DONTNEED`) drops nothing there. So the page stays in memory, dirty: out of the footprint while it is
+resident, back in it once the system compresses it, for as long as the process lives. Chromium's V8 is not affected:
+PartitionAlloc drops a page before it protects it.
+
+The bridge links V8 in, so V8's `madvise` is the bridge's (`src/page_discard.rs`). It passes every call on. For that
+refusal only, on pages that are all V8's (by their tag) and all inaccessible, it drops them as V8 asked:
+- it makes them writable;
+- it reads each page still held once (`mincore`), because the protection change took it out of the page tables, where
+  the system's discard looks;
+- it calls `MADV_FREE_REUSABLE`, then makes the pages inaccessible again.
+
+The mapping is kept (the code range's is MAP_JIT). A world that let go of 40 MB of arrays kept 41 MB of dirty
+inaccessible pages before, and 0 now (`the_pages_v8_gives_back_are_dropped`). `LFJS_PAGE_DISCARD=0` turns it off. The
+same defect is in Electron's Node, which the bridge does not reach (unbound-electron's docs/electron-compat.md,
+"Memory").
+
 For measuring: `LFJS_TRACE_HEAP=1` prints each world's heap at each trim (physical size before and after, each space);
 `LFJS_V8_FLAGS` passes V8's own flags; `LFJS_TRACE_CODE_CACHE=1` also says which sources were mapped or written.
+`lfjs_heap_stats(js, &length)` (optional; FrogLight's `FROGLIGHT_STATS` asks for it every two seconds, for
+unbound-electron's scalpel) gives one JSON object: `{"engine", "at", "worlds": [...]}`, the world's own first
+(`"world": "page"`), then each of its workers' and their own workers' (`"world": "worker"`, `"label"`: its name, else
+its script's file, a blob's or a data URL's scheme), never another world's. Each has `heap` (`total`, `used`,
+`physical`, `malloced`, `external`, `limit`, `contexts`, `detached`, in bytes, the keys of unbound-electron's
+`lib/heap-stats.cjs`), `code` (`code`, `bytecode`, `sources`) and each of `spaces` (`name`, `size`, `used`,
+`physical`); QuickJS gives `heap.used` only. A worker gives its heap from its thread at each rest, and every two
+seconds while it runs once the stats were asked for; the text is the calling thread's until its next call.
 
 ## Pointer compression
 
@@ -210,6 +247,11 @@ the crate's build downloads as it does the other one, or which `RUSTY_V8_ARCHIVE
 on disk). V8's tagged fields are then 32 bits instead of 64, and every heap is in one cage of 4 GB. On VsCompiled web
 (froglight and node, the same machine, two rounds each): 329 to 337 MB at rest at 120 s went to 293 MB, and 505 to
 537 MB after use to 462 to 484 MB.
+
+Name both files, or neither. `RUSTY_V8_ARCHIVE` alone, pointed at a full-pointer `librusty_v8.a` (a checkout's
+`target/release/gn_out/obj`, which notes once gave), links a bridge that runs but has no cage:
+`v8_keeps_its_heaps_in_one_pointer_compression_cage` fails on it. unbound-electron's advice to build a bridge again
+(`lib/bridge-check.cjs`) names the ptrcomp pair on this target, when it is on disk.
 
 The other targets keep full pointers. rusty_v8 152.2.0 publishes no ptrcomp prebuilt for Windows (x64 or ARM64) or for
 Linux on ARM64; macOS on x86_64 and Linux on x86_64 have one, not measured yet.
@@ -223,6 +265,31 @@ does not keep them inside a 4 GB range: after use, VsCompiled web's 530 V8 regio
 spans, each with page tables of its own (17 to 27 MB of page tables). The bridge moved V8's hints into one range for a
 while (`src/v8_pages.rs`, an `mmap` of its own); in the cage the pages are together anyway (1.1 MB of page tables), and
 that module, which then measured 10 to 14 MB worse at rest, is gone.
+
+## Build stamp
+
+Every build of the library, whatever its engine (QuickJS, `bellard`, `v8`), carries the commit it was built from:
+`lfjs_source_stamp()` returns it, and the library's bytes hold it after `lilyframe-jsbridge-source-stamp:`, ended by a
+NUL, for a tool that does not load the library. It is one of three forms:
+
+- the 40 hex digits of the last commit that touched `native/lilyframe-jsbridge`;
+- the same followed by `-dirty`, when that folder had changes not committed (`target/` is ignored, so a build never
+  makes it dirty);
+- `unknown`, without git (a tarball, a package's build), outside a repository that tracks the folder, or when git
+  fails. The build never fails because of the stamp.
+
+`build.rs` reads it with git and gives it to the crate as `LFJS_SOURCE_STAMP` (`src/stamp.rs`). It runs again when HEAD
+moves (a commit, a checkout, a merge) by watching `HEAD` and `logs/HEAD` in the checkout's git directory, which for a
+worktree is `.git/worktrees/<name>/` (`.git` is a file there). So the next build after a commit is stamped with it, and
+recompiles the crate (cargo recompiles whenever a build script runs again), with QuickJS's C too, about 11 s more for a
+QuickJS build. An edit of the Rust or the DOM's JavaScript alone does not run it again, so that QuickJS's C is not
+compiled again at every edit: `-dirty` is read when it does run, and can be missing on a build after such an edit, or
+stay after the edit is undone, until HEAD moves.
+
+unbound-electron reads the stamp before the app's first window (`native/unbound-electron/lib/bridge-check.cjs`): from a
+checkout, a bridge that lacks commits that touched this folder, or was built dirty, is a warning, and runs. What the
+windows need of the bridge is refused on its own, by lines of the DOM sources the bridge carries
+([electron-compat.md](../../docs/electron-compat.md#the-bridges-age)).
 
 ## The emulated DOM
 
@@ -433,3 +500,22 @@ reads and changes the module's bytes first):
   its imports; the bridge's natives are reachable from `src/wasm.js` alone. A module's validation is not interrupted
   (at most a few hundred ms for the largest module allowed).
 - `LFJS_TRACE_WASM=1` prints each compilation and instantiation with its time and its exported memories.
+
+## Node programs
+
+Under V8 (unix), the bridge also runs programs written for Node on isolates of its own, each on a thread of its own,
+in the host's process: `lfjs_node_start(options, length, on_exit, user)` / `lfjs_node_stop(id)` (`src/node/`). Node's
+API is JavaScript over the host's system calls, sockets and processes; native addons load through the part of N-API
+in `src/node/napi.rs`. VsCompiled's extension host runs on it (`VSCOMPILED_EXTHOST=inproc`), lent to its plugin by
+LilyFrame's host (`lf_plugin_node`).
+
+A host can talk to a program it started as a parent talks to a child process. `lfjs_node_start_piped(…, on_output,
+user)` gives back its stdout, stderr, `process.send` messages and disconnect. `lfjs_node_input(id, kind, bytes,
+length)` gives it stdin, stdin's end, messages and the host's disconnect. That is what a page granted `node` uses
+through `lilyframe.node`: an application's back-end in the window's process (examples/NodeBackend). What it has of
+Node, what it lacks, and what it saves: docs/node-isolate.md.
+
+```sh
+cargo build --release --features v8 --example node   # the runner: target/release/examples/node <script> [args...]
+bash tests/node/run.sh                                # every case of tests/node/cases, in node and in the runtime, compared
+```

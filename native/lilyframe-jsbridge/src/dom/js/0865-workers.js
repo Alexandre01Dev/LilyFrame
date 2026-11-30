@@ -83,8 +83,9 @@
     const madePorts = new Set(); // the frames' ports made for this message (closed if it is not sent)
     const parked = new Set(); // its Modules' tokens (given back if it is not sent)
     let next = 0, body = '', lengths = '', chunks = 0, transfers = '', modules = '', tainted = false;
+    const ids = []; // the native ports transferred, in the order of `transfers`
     const chunk = (s) => { body += s; lengths += (chunks ? ',' : '') + s.length; return chunks++; };
-    const transfer = (id) => { transfers += (transfers ? ',' : '') + quote(id); };
+    const transfer = (id) => { transfers += (transfers ? ',' : '') + quote(id); ids[ids.length] = '' + id; };
     const pairs = (v, d) => {
       const ks = S.keys(v);
       let p = '';
@@ -211,13 +212,16 @@
       abort();
       throw e;
     }
-    // The ports transferred though not in the message are transferred all the same.
+    // The ports transferred though not in the message are transferred all the same; the event's `ports` are all of
+    // them, in the transfer list's order (`ps`).
     S.apply(S.setForEach, transferPorts, [(p) => {
       if (S.apply(S.mapHas, portIds, [p])) return;
       const id = exportPort(p);
       S.apply(S.mapSet, portIds, [p, id]);
       transfer(id);
     }]);
+    let ps = '';
+    S.apply(S.setForEach, transferPorts, [(p) => { ps += (ps ? ',' : '') + quote(S.apply(S.mapGet, portIds, [p])); }]);
     let kind = '';
     if (error) {
       kind = ',"k":"error","e":{"message":' + quote(error.message === undefined ? '' : hostStringOf(error.message)) + ',"filename":' +
@@ -229,9 +233,10 @@
       S.apply(S.setForEach, transferBitmaps, [(b) => { const s = bitmapSlots.get(b); s.px = null; s.w = 0; s.h = 0; }]);
     };
     return {
-      head: '{"v":' + tree + ',"b":[' + lengths + ']' + kind + '}',
+      head: '{"v":' + tree + ',"b":[' + lengths + ']' + (ps ? ',"ps":[' + ps + ']' : '') + kind + '}',
       body,
       header: ',"transfer":[' + transfers + '],"tainted":' + (tainted ? 'true' : 'false') + ',"modules":[' + modules + ']}',
+      ids,
       commit,
       abort,
     };
@@ -252,7 +257,13 @@
     }
     const bufferOf = (k) => (S.isInteger(k) && k >= 0 && k < count ? bufferOfBinary(S.apply(S.slice, body, [starts[k], starts[k] + (+lengths[k] || 0)])) : new S.AB(0));
     const made = new Map();
-    const ports = [];
+    // Its ports, each made once (in the data, and in `ps`: all those transferred, in the transfer list's order).
+    const portsById = new Map();
+    const portOf = (id) => {
+      let p = S.apply(S.mapGet, portsById, [id]);
+      if (!p) { p = importPort(id); S.apply(S.mapSet, portsById, [id, p]); }
+      return p;
+    };
     // An ImageData's or an ImageBitmap's pixels: its size's, or the message is malformed.
     const pixelsOf = (n) => {
       const w = n.w, h = n.h;
@@ -296,7 +307,7 @@
           out = n.f !== undefined ? new File([b], n.f, { type: n.y, lastModified: n.lm }) : b;
           break;
         }
-        case 'P': out = importPort(String(n.id)); ports.push(out); break;
+        case 'P': out = portOf(String(n.id)); break;
         case 'K': out = claimCryptoKey(String(n.s), String(n.h)); break;
         // The canvas's objects and a Module, made here of what the sending realm's bridge wrote (0864-canvas.js's); a
         // bitmap's taint from ports.rs.
@@ -313,7 +324,11 @@
       made.set(n.i, out);
       return out;
     };
-    return { data: value(head.v, 0), ports, kind: head.k, error: head.e };
+    const data = value(head.v, 0);
+    const ports = [];
+    if (S.isArray(head.ps)) for (let k = 0; k < head.ps.length; k++) ports[ports.length] = portOf(String(head.ps[k]));
+    else S.apply(S.mapForEach, portsById, [(p) => { ports[ports.length] = p; }]);
+    return { data, ports, kind: head.k, error: head.e };
   }
 
   // ---- Native message ports (ports.rs): a port whose peer is in another realm. ----
@@ -405,6 +420,78 @@
     }
   };
   portsPending = () => nativePorts.size > 0 && hostCall('lily.port.pending') !== '0';
+
+  // ---- Messages between a page and its iframes' pages, each in a world of its own (the host's: `frame.post` and
+  // `frame.up` carry their text, and say which origin they came from): structured clones with their transfer lists,
+  // as between a page and its workers. The ports transferred are handed to the other world (`lily.port.give`), which
+  // adopts them as it reads the message: the host has the worlds share their ports' hub (lfjs_new_in_port_hub). ----
+  // postMessage's target origin and transfer list, of either form ((message, targetOrigin, transfer) and (message,
+  // { targetOrigin, transfer })): the origin as the host compares it, '*', '/' (the sender's own) or an origin
+  // serialized ('null' as a page of no origin of ours has: a file's, a srcdoc's); a SyntaxError for one that is no URL.
+  const postTarget = (targetOrigin, transfer) => {
+    let origin = targetOrigin, list = transfer;
+    if (origin === undefined || (origin !== null && (typeof origin === 'object' || typeof origin === 'function'))) {
+      const o = origin || {};
+      origin = o.targetOrigin === undefined ? '/' : o.targetOrigin;
+      list = o.transfer;
+    }
+    origin = hostStringOf(origin);
+    if (origin !== '*' && origin !== '/' && origin !== 'null') {
+      let parsed;
+      try { parsed = new URL(origin).origin; } catch { parsed = undefined; }
+      if (typeof parsed !== 'string') throw fail('SyntaxError', `Failed to execute 'postMessage' on 'Window': Invalid target origin '${origin}' in a call to 'postMessage'.`);
+      origin = parsed;
+    }
+    return { origin, transfer: list === undefined || list === null ? [] : list };
+  };
+  // A message for the world of a frame or of the page around it: its text ('{transfer, tainted, modules}' as ports.rs
+  // reads them, a newline, the message), its ports handed over; then `carried` with the host's answer to the
+  // operation that carries it: '1', taken; '0', dropped (the window there is not of the target origin: what was
+  // transferred leaves this realm all the same, its ports closed, as a browser drops such a message); undefined, no
+  // host took it (nothing transferred left). Throws what the clone throws, before anything is sent.
+  const frameMessage = (message, transfer) => {
+    const m = serializeMessage(message, transfer);
+    const given = [];
+    const unsent = () => {
+      for (let k = 0; k < given.length; k++) { try { hostCall('lily.port.close', given[k]); } catch { /* gone */ } }
+      m.abort();
+    };
+    try {
+      for (let k = 0; k < m.ids.length; k++) { hostCall('lily.port.give', m.ids[k]); given[given.length] = m.ids[k]; }
+    } catch (e) {
+      unsent();
+      throw e;
+    }
+    const carried = (answer) => {
+      if (answer !== undefined) m.commit();
+      if (answer === undefined || answer === '0') unsent();
+    };
+    return { text: '{' + S.apply(S.slice, m.header, [1]) + '\n' + m.head + '\n' + m.body, carried };
+  };
+  // A message from the world of a frame or of the page around it (frameMessage's text): its ports adopted, its data
+  // this realm's ({ data, ports }); null when it cannot be read (its ports closed, its Modules given back).
+  const frameReceive = (text) => {
+    const nl = S.apply(S.indexOf, text, ['\n']);
+    if (nl < 0) return null;
+    let meta;
+    try { meta = hostParse(S.apply(S.slice, text, [0, nl])); } catch { return null; }
+    if (!meta || typeof meta !== 'object') return null;
+    const ids = S.isArray(meta.transfer) ? meta.transfer : [];
+    try {
+      for (let k = 0; k < ids.length; k++) hostCall('lily.port.adopt', '' + ids[k]);
+      return deserializeMessage(S.apply(S.slice, text, [nl + 1]), meta.tainted === true);
+    } catch {
+      // (Each port of it closed, adopted here or not: none is left owned by nobody.)
+      for (let k = 0; k < ids.length; k++) {
+        const id = '' + ids[k];
+        nativePorts.delete(id);
+        try { hostCall('lily.port.adopt', id); } catch { /* adopted, or never handed */ }
+        try { hostCall('lily.port.close', id); } catch { /* gone */ }
+      }
+      releaseModules(meta.modules);
+      return null;
+    }
+  };
   // A message for a Worker (from its scope) or for the worker's scope (from its Worker).
   const receivers = new WeakMap(); // Worker or scope -> (message) => void
   function receive(target, m) {
@@ -659,7 +746,9 @@
           try { postNative(o.port, null, undefined, { message: String(e && e.message || e), filename: o.href }); } catch { /* gone */ }
         };
         try {
-          const r = evalScript(o.source, o.href, o.type === 'module');
+          // Its script's text, taken once from the bridge (workers.rs's without_source: never in the options this
+          // scope keeps) and held by nothing here once it runs: V8 compiles a big one from its mapped file.
+          const r = evalScript(hostCall('lily.worker.source'), o.href, o.type === 'module');
           if (r && typeof r.then === 'function') r.then(undefined, failed);
         } catch (e) {
           failed(e);

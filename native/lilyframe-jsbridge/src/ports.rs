@@ -5,7 +5,7 @@
 //! world by the bridge, never by the message.
 //!
 //! The ports of a page's world and of the workers it makes (and theirs) are one table, a `Hub`, shared by those worlds
-//! only and locked: each world's thread posts and takes there. A port is an id (random, 53 bits, as text), owned by one
+//! only (and by its iframes' pages' worlds, with theirs, when the host makes them in it: lfjs_new_in_port_hub) and locked: each world's thread posts and takes there. A port is an id (random, 53 bits, as text), owned by one
 //! realm of one world, entangled with one other port. A message posted to a port of another world wakes that world's
 //! thread (its `Waker`: a worker's thread waiting for its next task, or the host's loop for a page). The operations:
 //! - `lily.port.pair` -> `[a, b]`, two entangled ports owned by the caller.
@@ -67,6 +67,9 @@ pub struct Hub {
     wakers: Mutex<HashMap<u64, Waker>>,
     /// The workers alive under the page (workers.rs: at most MAX_WORKERS).
     pub live_workers: std::sync::atomic::AtomicUsize,
+    /// The page's worlds sharing it (not their workers'): the one that made it, and its iframes' pages that joined it
+    /// (lfjs_new_in_port_hub). What is in transit between them is let go when the last one goes (lib.rs's lfjs_free).
+    pages: std::sync::atomic::AtomicUsize,
 }
 
 static NEXT_HUB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -79,8 +82,28 @@ impl Default for Hub {
             inner: Mutex::default(),
             wakers: Mutex::default(),
             live_workers: std::sync::atomic::AtomicUsize::new(0),
+            pages: std::sync::atomic::AtomicUsize::new(1),
         }
     }
+}
+
+/// The hubs a host asked for by id (`lfjs_port_hub`), to make its iframes' pages' worlds in their page's
+/// (`lfjs_new_in_port_hub`):
+/// held weakly, a hub goes with its last world.
+static HUBS: Mutex<Vec<(u64, std::sync::Weak<Hub>)>> = Mutex::new(Vec::new());
+
+/// The hub known by `id` from then on (its dead neighbours forgotten).
+pub fn register(hub: &Arc<Hub>) {
+    let mut hubs = HUBS.lock().unwrap_or_else(|e| e.into_inner());
+    hubs.retain(|(_, w)| w.strong_count() > 0);
+    if !hubs.iter().any(|(id, _)| *id == hub.id) {
+        hubs.push((hub.id, Arc::downgrade(hub)));
+    }
+}
+
+/// The live hub registered under `id`.
+pub fn find(id: u64) -> Option<Arc<Hub>> {
+    HUBS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(h, _)| *h == id).and_then(|(_, w)| w.upgrade())
 }
 
 /// A world's view of its hub (its slot): a page's world makes one; a worker's world shares the one of the world that
@@ -97,6 +120,17 @@ impl Ports {
 }
 
 impl Hub {
+    /// Another world of the page shares it (an iframe's page): its ports and the page's are one table, a port posted
+    /// from one to the other adopted there (the HTML standard's postMessage between a window and its frames).
+    pub fn join_page(&self) {
+        self.pages.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// One of the page's worlds goes: true when it was the last (what is in transit between them can go).
+    pub fn leave_page(&self) -> bool {
+        self.pages.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) <= 1
+    }
+
     /// How world `world` is woken when a message arrives for one of its realms (none: it looks when it pumps).
     pub fn set_waker(&self, world: u64, waker: Option<Waker>) {
         let mut wakers = self.wakers.lock().unwrap_or_else(|e| e.into_inner());

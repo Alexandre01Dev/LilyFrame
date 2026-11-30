@@ -4,6 +4,31 @@
 use crate::node::{BorderSides, Image, NodeId, TextStyle, Tree};
 use std::collections::HashMap;
 
+/// Each node's place in the pre-order a page is written in (None: not in it), as a record names the nodes it points
+/// to (a field's text leaf, a counter's label) and `core_tree` its nodes' parents: a map, or a vector by node id whose
+/// -1 is none (a live page's, `LiveStates`, kept as its tree changes).
+pub trait Places {
+    fn place_of(&self, n: NodeId) -> Option<i32>;
+}
+
+impl Places for HashMap<NodeId, i32> {
+    fn place_of(&self, n: NodeId) -> Option<i32> {
+        self.get(&n).copied()
+    }
+}
+
+impl Places for [i32] {
+    fn place_of(&self, n: NodeId) -> Option<i32> {
+        self.get(n).copied().filter(|&p| p >= 0)
+    }
+}
+
+impl Places for Vec<i32> {
+    fn place_of(&self, n: NodeId) -> Option<i32> {
+        self.as_slice().place_of(n)
+    }
+}
+
 /// The bundle's property tags (`LilyBundle.Prop`).
 pub mod prop {
     pub const STYLE: u16 = 1;
@@ -152,7 +177,7 @@ const FLAG_APP_REGION_DRAG: u32 = 128;
 const FLAG_APP_REGION_NO_DRAG: u32 = 256;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
-pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
+pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8> {
     let n = &tree[id];
     let mut props: Vec<(u16, Vec<u8>)> = Vec::new();
     let mut add = |tag: u16, body: &dyn Fn(&mut Writer)| {
@@ -241,7 +266,7 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             b.u32(focus.and_then(|f| f.background).unwrap_or(0));
             b.u32(focus.and_then(|f| f.border).unwrap_or(0));
             b.u32(focus.and_then(|f| f.text).unwrap_or(0));
-            b.i32(field.leaf.and_then(|l| index.get(&l).copied()).unwrap_or(-1));
+            b.i32(field.leaf.and_then(|l| index.place_of(l)).unwrap_or(-1));
         });
     }
     if n.control != crate::node::Control::None {
@@ -321,7 +346,7 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     }
     if let Some(counter) = &n.counter {
         add(prop::COUNTER, &|b| {
-            b.i32(index.get(&counter.label).copied().unwrap_or(-1));
+            b.i32(index.place_of(counter.label).unwrap_or(-1));
             b.str(Some(&counter.one));
             b.str(Some(&counter.many));
         });
@@ -752,21 +777,21 @@ const fn header_define(header: &str, name: &[u8]) -> usize {
 /// under a node at `CORE_MAX_DEPTH`, which has none there: its nodes go beside it, under its parent, as the HTML parser
 /// puts an element past 512 beside the deepest one. The pre-order is still one, so a node keeps its place (the states'
 /// patches name nodes by it). The C# LilyCoreTree.Parents.
-pub fn core_parents(tree: &Tree, nodes: &[NodeId], index: &HashMap<NodeId, i32>) -> Vec<i32> {
+pub fn core_parents<P: Places + ?Sized>(tree: &Tree, nodes: &[NodeId], index: &P) -> Vec<i32> {
     core_tree(tree, nodes, index).0
 }
 
 /// `core_parents`, and why the page cannot be handed to the core so (None: it can): a node flattened beside an element
 /// would no longer get what that element does to what it holds (`lost_by_flattening`), unless a display: none hides it
 /// anyway. The audit of 2026-11-25's decision (N6); the C# LilyCoreTree.Compute.
-pub fn core_tree(tree: &Tree, nodes: &[NodeId], index: &HashMap<NodeId, i32>) -> (Vec<i32>, Option<String>) {
+pub fn core_tree<P: Places + ?Sized>(tree: &Tree, nodes: &[NodeId], index: &P) -> (Vec<i32>, Option<String>) {
     let mut parents: Vec<i32> = Vec::with_capacity(nodes.len());
     let mut depths: Vec<usize> = Vec::with_capacity(nodes.len());
     // Whether a node is display: none or under one, in the compiled tree.
     let mut none: Vec<bool> = Vec::with_capacity(nodes.len());
     let mut refused = None;
     for &n in nodes {
-        let own = tree[n].parent.and_then(|p| index.get(&p).copied()).unwrap_or(-1);
+        let own = tree[n].parent.and_then(|p| index.place_of(p)).unwrap_or(-1);
         let mut parent = own;
         if parent >= 0 && depths[parent as usize] >= CORE_MAX_DEPTH {
             if refused.is_none()

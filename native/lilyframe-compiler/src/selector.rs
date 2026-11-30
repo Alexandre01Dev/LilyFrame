@@ -248,10 +248,10 @@ pub fn parse(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
 /// Whether `selector` matches `element`; the reason when it cannot tell goes to `unknown`.
 /// What a selector requires of its subject's ancestors: the types, ids and classes of its compounds reached from the
 /// subject through descendant and child combinators only (left of a sibling combinator they are a sibling's ancestors:
-/// not collected). Kinds: 0 a type, 1 an id, 2 a class. Each once (`div div … div` of 300 compounds asked for `div` 299
-/// times of every element it was tried on).
-pub fn ancestor_keys(selector: &Complex) -> Box<[(u8, Name)]> {
-    let mut keys: Vec<(u8, Name)> = Vec::new();
+/// not collected), each hashed as `AncestorFilter` holds them (`ancestor_key`). Kinds: 0 a type, 1 an id, 2 a class.
+/// Each once (`div div … div` of 300 compounds asked for `div` 299 times of every element it was tried on).
+pub fn ancestor_keys(selector: &Complex) -> Box<[u64]> {
+    let mut keys: Vec<u64> = Vec::new();
     for i in (0..selector.compounds.len().saturating_sub(1)).rev() {
         // A compound joined by a descendant or child combinator is an ancestor of the subject, however many sibling
         // combinators come after it (A > B ~ C: A is C's parent too); one joined by a sibling combinator is not.
@@ -260,9 +260,9 @@ pub fn ancestor_keys(selector: &Complex) -> Box<[(u8, Name)]> {
         }
         for part in selector.compounds[i].parts.iter() {
             let key = match part {
-                Simple::Type(n) if &**n != "*" => (0, n.clone()),
-                Simple::Id(n) => (1, n.clone()),
-                Simple::Class(n) => (2, n.clone()),
+                Simple::Type(n) if &**n != "*" => ancestor_key(0, n),
+                Simple::Id(n) => ancestor_key(1, n),
+                Simple::Class(n) => ancestor_key(2, n),
                 _ => continue,
             };
             if !keys.contains(&key) {
@@ -273,25 +273,86 @@ pub fn ancestor_keys(selector: &Complex) -> Box<[(u8, Name)]> {
     keys.into_boxed_slice()
 }
 
-/// The keys of an element's ancestors (its parent up to the document): their types, ids and classes, as
-/// `ancestor_keys` names them.
-pub fn ancestors_of(dom: &Dom, element: ElementId) -> std::collections::HashSet<(u8, &str), std::hash::BuildHasherDefault<Fnv>> {
-    let mut set = std::collections::HashSet::with_hasher(Default::default());
-    let mut at = dom[element].parent;
-    while let Some(a) = at {
-        let e = &dom[a];
-        set.insert((0, e.local_name()));
+/// A type's, an id's or a class's key in the ancestor filter (kind 0, 1, 2): FNV-1a of the kind and the name.
+pub fn ancestor_key(kind: u8, name: &str) -> u64 {
+    use std::hash::Hasher;
+    let mut h = Fnv::default();
+    h.write(&[kind]);
+    h.write(name.as_bytes());
+    h.finish()
+}
+
+/// The keys of an element's ancestors (its parent up to the document: their types, ids and classes, as
+/// `ancestor_keys` hashes them) in a Bloom filter of 2048 bits, two a key, as Blink's SelectorFilter
+/// (core/css/selector_filter.h @158.0.8127.100; read, not copied): a rule whose keys are not all in it cannot match;
+/// one whose keys are may still not, and its selector is matched. A false positive costs a match, never a style.
+#[derive(Clone)]
+pub struct AncestorFilter([u64; 32]);
+
+impl AncestorFilter {
+    fn add(&mut self, key: u64) {
+        for bits in [key, key >> 32] {
+            let bit = (bits & 2047) as usize;
+            self.0[bit >> 6] |= 1 << (bit & 63);
+        }
+    }
+
+    /// The keys of an element: its type, its id and its classes.
+    fn add_element(&mut self, e: &crate::html::Element) {
+        self.add(ancestor_key(0, e.local_name()));
         if let Some(id) = e.id() {
-            set.insert((1, id));
+            self.add(ancestor_key(1, id));
         }
         if let Some(classes) = e.attr("class") {
             for c in class_words(classes) {
-                set.insert((2, c));
+                self.add(ancestor_key(2, c));
             }
         }
-        at = e.parent;
     }
-    set
+
+    /// Whether `key` may be one of the ancestors' (false: it is surely not).
+    pub fn may_contain(&self, key: u64) -> bool {
+        [key, key >> 32].iter().all(|&bits| {
+            let bit = (bits & 2047) as usize;
+            self.0[bit >> 6] & (1 << (bit & 63)) != 0
+        })
+    }
+}
+
+/// The ancestor filter of an element: its parent's own keys added to its parent's filter. One per parent in a pass
+/// (`ANCESTORS`, as `PLACES`: the DOM does not change during a pass), its siblings and its parent's sharing theirs: built
+/// from the parent up to the document for each element, with a set of strings, it took a third of the cascade of the
+/// elements VS Code adds at each key.
+pub fn ancestors_of(dom: &Dom, element: ElementId) -> std::rc::Rc<AncestorFilter> {
+    let Some(parent) = dom[element].parent else { return std::rc::Rc::new(AncestorFilter([0; 32])) };
+    in_pass(|| children_filter(dom, parent))
+}
+
+/// The filter of `parent`'s children (`parent` and the elements above it), from the nearest one the pass has, each
+/// one made on the way kept for the pass.
+fn children_filter(dom: &Dom, parent: ElementId) -> std::rc::Rc<AncestorFilter> {
+    if let Some(known) = ANCESTORS.with(|a| a.borrow().get(&parent).cloned()) {
+        return known;
+    }
+    // The elements above `parent` the pass has no filter for, from the nearest down.
+    let mut missing = vec![parent];
+    let mut base = std::rc::Rc::new(AncestorFilter([0; 32]));
+    let mut at = dom[parent].parent;
+    while let Some(a) = at {
+        if let Some(known) = ANCESTORS.with(|f| f.borrow().get(&a).cloned()) {
+            base = known;
+            break;
+        }
+        missing.push(a);
+        at = dom[a].parent;
+    }
+    for &e in missing.iter().rev() {
+        let mut filter = (*base).clone();
+        filter.add_element(&dom[e]);
+        base = std::rc::Rc::new(filter);
+        ANCESTORS.with(|f| f.borrow_mut().insert(e, base.clone()));
+    }
+    base
 }
 
 /// FNV-1a, for the ancestor filter's small sets of short names (SipHash's strength is not needed there).
@@ -673,6 +734,8 @@ thread_local! {
     static PASS: Cell<PassState> = const { Cell::new(NO_PASS) };
     /// The pass's `Places`, by parent: the DOM does not change during a pass.
     static PLACES: RefCell<std::collections::HashMap<ElementId, std::rc::Rc<Places>>> = RefCell::new(std::collections::HashMap::new());
+    /// The pass's ancestor filters, by parent: the filter of its children (`ancestors_of`).
+    static ANCESTORS: RefCell<std::collections::HashMap<ElementId, std::rc::Rc<AncestorFilter>>> = RefCell::new(std::collections::HashMap::new());
     static STATS: bool = std::env::var_os("LILYFRAME_MATCH_STATS").is_some();
 }
 
@@ -683,6 +746,7 @@ pub struct MatchPass {
     window: PageWindow,
     outer: PassState,
     outer_places: std::collections::HashMap<ElementId, std::rc::Rc<Places>>,
+    outer_ancestors: std::collections::HashMap<ElementId, std::rc::Rc<AncestorFilter>>,
     outer_asked: std::collections::HashMap<ElementId, u8>,
     kind: &'static str,
     started: std::time::Instant,
@@ -714,7 +778,15 @@ pub fn start_match_pass(window: &PageWindow, kind: &'static str) -> MatchPass {
     let pass = PassState { active: true, steps: 0, limit: if refused { 0 } else { limit }, exhausted: refused };
     let outer = PASS.with(|p| p.replace(pass));
     IN_SUBJECT.with(|s| s.set(true));
-    MatchPass { window: window.clone(), outer, outer_places: PLACES.with(|p| p.take()), outer_asked: HAS_ASKED.with(|a| a.take()), kind, started }
+    MatchPass {
+        window: window.clone(),
+        outer,
+        outer_places: PLACES.with(|p| p.take()),
+        outer_ancestors: ANCESTORS.with(|a| a.take()),
+        outer_asked: HAS_ASKED.with(|a| a.take()),
+        kind,
+        started,
+    }
 }
 
 impl MatchPass {
@@ -742,6 +814,7 @@ impl Drop for MatchPass {
     fn drop(&mut self) {
         let pass = PASS.with(|p| p.replace(self.outer));
         PLACES.with(|p| p.replace(std::mem::take(&mut self.outer_places)));
+        ANCESTORS.with(|a| a.replace(std::mem::take(&mut self.outer_ancestors)));
         HAS_ASKED.with(|a| a.replace(std::mem::take(&mut self.outer_asked)));
         let used = {
             let mut w = self.window.borrow_mut();
@@ -776,6 +849,7 @@ impl Drop for PutBack {
     fn drop(&mut self) {
         PASS.with(|p| p.set(self.0));
         PLACES.with(|p| p.borrow_mut().clear());
+        ANCESTORS.with(|a| a.borrow_mut().clear());
         HAS_ASKED.with(|a| a.borrow_mut().clear());
     }
 }
@@ -1110,7 +1184,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
                 if !spend(1, unknown) {
                     return Match::Unknown;
                 }
-                if !(dom[c].is_text() && dom[c].text.as_deref().is_none_or(str::is_empty)) {
+                if !empty_child(dom, c) {
                     return Match::No;
                 }
             }
@@ -1200,6 +1274,16 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             Match::No
         }
     }
+}
+
+/// Whether a child leaves its parent `:empty`: a text without characters (white space is not empty).
+fn empty_child(dom: &Dom, child: ElementId) -> bool {
+    dom[child].is_text() && dom[child].text.as_deref().is_none_or(str::is_empty)
+}
+
+/// Whether `:empty` matches `element` (what `matches` says, outside any pass's budget).
+pub fn is_empty(dom: &Dom, element: ElementId) -> bool {
+    dom[element].children.iter().all(|&c| empty_child(dom, c))
 }
 
 fn read_write(dom: &Dom, element: ElementId) -> bool {
@@ -1789,6 +1873,52 @@ pub fn split_top_level(text: &str, separator: u8) -> Vec<&str> {
 mod tests {
     use super::*;
     use crate::html::{parse as parse_html, DOCUMENT};
+
+    /// The ancestor filter has every key of every ancestor (no false negative: a rule it passes over cannot match),
+    /// in a pass as from scratch; siblings share their parent's; a pass after a change of the DOM sees the change.
+    #[test]
+    fn the_ancestor_filter_holds_every_ancestors_keys_and_is_made_again_for_each_pass() {
+        let mut dom = parse_html(
+            "<div id=w class='monaco-workbench mac'><section class='part editor'><div class=lines><span id=s1 class=mtk1>a</span>\
+             <span id=s2 class=mtk4>b</span></div></section><svg><g id=g><rect id=r/></g></svg></div>",
+            false,
+        );
+        let keys_above = |dom: &Dom, e: ElementId| {
+            let mut keys = Vec::new();
+            let mut at = dom[e].parent;
+            while let Some(a) = at {
+                let x = &dom[a];
+                keys.push(ancestor_key(0, x.local_name()));
+                keys.extend(x.id().map(|i| ancestor_key(1, i)));
+                keys.extend(x.attr("class").into_iter().flat_map(class_words).map(|c| ancestor_key(2, c)));
+                at = x.parent;
+            }
+            keys
+        };
+        let window = PageWindow::default();
+        let ids = ["s1", "s2", "r", "g", "w"];
+        {
+            let _pass = start_match_pass(&window, "test");
+            for name in ids {
+                let e = dom.find_by_id(DOCUMENT, name).unwrap();
+                let filter = ancestors_of(&dom, e);
+                assert!(keys_above(&dom, e).iter().all(|&k| filter.may_contain(k)), "#{name}");
+                // (The same filter from scratch, outside any pass.)
+                assert_eq!(filter.0, std::thread::scope(|t| t.spawn(|| ancestors_of(&dom, e).0).join().unwrap()));
+            }
+            let (s1, s2) = (dom.find_by_id(DOCUMENT, "s1").unwrap(), dom.find_by_id(DOCUMENT, "s2").unwrap());
+            assert!(std::rc::Rc::ptr_eq(&ancestors_of(&dom, s1), &ancestors_of(&dom, s2)), "siblings share their parent's");
+            // Keys no ancestor has: some at least are surely not there.
+            let absent = (0..64).filter(|i| !ancestors_of(&dom, s1).may_contain(ancestor_key(2, &format!("absent-{i}")))).count();
+            assert!(absent > 56, "{absent} of 64 keys no ancestor has are said absent");
+        }
+        // The DOM changed between two passes: the next one's filter has the new class.
+        let lines = dom.find_by_id(DOCUMENT, "s1").and_then(|s| dom[s].parent).unwrap();
+        dom[lines].set_attr("class", "lines focused".to_string());
+        let _pass = start_match_pass(&window, "test");
+        let s1 = dom.find_by_id(DOCUMENT, "s1").unwrap();
+        assert!(ancestors_of(&dom, s1).may_contain(ancestor_key(2, "focused")));
+    }
 
     fn matches_on(html: &str, selector: &str, id: &str) -> Match {
         let dom = parse_html(html, false);

@@ -19,6 +19,78 @@ pub struct AppManifest {
     /// `theme_color`, straight 0xRRGGBBAA: the title bar's colour until the page says another (`<meta name=theme-color>`).
     pub theme_color: Option<u32>,
     pub background_color: Option<u32>,
+    /// `icons`: the images a window, a task bar or the Dock may show for the app (`ManifestIcon::for_window`).
+    pub icons: Vec<ManifestIcon>,
+}
+
+/// One of a manifest's `icons` (Web App Manifest, ImageResource: `src`, `sizes`, `type`, `purpose`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ManifestIcon {
+    pub src: String,
+    /// `sizes`' "WxH" words, as given; empty when it says none or only "any".
+    pub sizes: Vec<(u32, u32)>,
+    /// `sizes` says "any": a scalable image (an SVG).
+    pub any_size: bool,
+    /// `type`, lowercase: "image/png", or None when it says none.
+    pub mime: Option<String>,
+    /// `purpose`'s words, lowercase; empty means "any".
+    pub purpose: Vec<String>,
+    /// The site's file `src` names, relative to the manifest's folder (`manifest_of`; `files::inside_site`: nothing
+    /// above the site, no other drive, share or web address). None when `parse` read it, or when `src` names no file of
+    /// the site.
+    pub file: Option<String>,
+}
+
+/// A side in `sizes` (HTML's "valid non-negative integer" with no leading zero, more than 0): None for anything else,
+/// "+16" and "016" included.
+fn size_number(text: &str) -> Option<u32> {
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// The most icons a manifest's list gives (the rest are not read).
+pub const MAX_MANIFEST_ICONS: usize = 32;
+
+impl ManifestIcon {
+    /// Whether a window, a task bar or the Dock may show it as it is, as Chromium picks an installed app's icon: its
+    /// purpose "any" (said or not: "maskable" is cut to a shape, "monochrome" is a tint), a PNG (its type "image/png", or
+    /// none said and a `.png` file).
+    pub fn for_window(&self) -> bool {
+        let any = self.purpose.is_empty() || self.purpose.iter().any(|p| p == "any");
+        let png = match &self.mime {
+            Some(m) => m == "image/png",
+            None => {
+                let path = self.src.split(['?', '#']).next().unwrap_or("");
+                path.len() > 4 && path[path.len() - 4..].eq_ignore_ascii_case(".png")
+            }
+        };
+        any && png
+    }
+
+    fn parse(json: &crate::json::Json) -> Option<ManifestIcon> {
+        let string = |key: &str| json.get(key).and_then(|v| v.str()).map(|s| s.trim().to_owned());
+        let src = string("src").filter(|s| !s.is_empty())?;
+        let (mut sizes, mut any_size) = (Vec::new(), false);
+        for word in string("sizes").unwrap_or_default().split_ascii_whitespace() {
+            if word.eq_ignore_ascii_case("any") {
+                any_size = true;
+            } else if let Some((w, h)) = word.split_once(['x', 'X'])
+                && let (Some(w), Some(h)) = (size_number(w), size_number(h))
+            {
+                sizes.push((w, h));
+            }
+        }
+        Some(ManifestIcon {
+            src,
+            sizes,
+            any_size,
+            mime: string("type").filter(|t| !t.is_empty()).map(|t| t.to_ascii_lowercase()),
+            purpose: string("purpose").unwrap_or_default().split_ascii_whitespace().map(|p| p.to_ascii_lowercase()).collect(),
+            file: None,
+        })
+    }
 }
 
 /// The display modes an app's window on a desktop has, in the order Chromium falls back through them.
@@ -43,6 +115,10 @@ impl AppManifest {
                 .unwrap_or_default(),
             theme_color: color("theme_color"),
             background_color: color("background_color"),
+            icons: json
+                .get("icons")
+                .map(|v| v.array().iter().take(MAX_MANIFEST_ICONS).filter_map(ManifestIcon::parse).collect())
+                .unwrap_or_default(),
         })
     }
 
@@ -75,7 +151,30 @@ pub fn manifest_of(dom: &Dom, directory: &str, root: &str) -> Option<AppManifest
         let relative = lilyframe_compiler::site::unescape(href.split(['?', '#']).next().unwrap_or(""));
         crate::files::inside_site(root, &format!("{directory}\\{relative}"))?
     };
-    AppManifest::parse(&read_small_file(&lilyframe_compiler::site::os_path(&file), MAX_MANIFEST_BYTES)?)
+    let mut manifest = AppManifest::parse(&read_small_file(&lilyframe_compiler::site::os_path(&file), MAX_MANIFEST_BYTES)?)?;
+    let folder = file.rsplit_once(['\\', '/']).map_or(directory, |(folder, _)| folder);
+    for icon in &mut manifest.icons {
+        icon.file = icon_file(&icon.src, folder, root);
+    }
+    Some(manifest)
+}
+
+/// The site's file an icon's `src` names: relative to the manifest's folder `folder`, or to the site's root when it
+/// starts with one `/` (a web app's "/icons/192.png"); never a web address, another drive or a share, and nothing
+/// outside the site however it is written (`files::inside_site`).
+fn icon_file(src: &str, folder: &str, root: &str) -> Option<String> {
+    let src = src.trim();
+    if src.starts_with("file:") {
+        return crate::files::within_site(root, src);
+    }
+    if src.contains(':') || src.starts_with("//") || src.starts_with('\\') {
+        return None;
+    }
+    let path = lilyframe_compiler::site::unescape(src.split(['?', '#']).next().unwrap_or(""));
+    match path.strip_prefix('/') {
+        Some(below_root) => crate::files::inside_site(root, &format!("{root}\\{below_root}")),
+        None => crate::files::inside_site(root, &format!("{folder}\\{path}")),
+    }
 }
 
 /// The largest manifest read, and how deep its JSON may nest.
@@ -259,13 +358,22 @@ pub struct AppWindow {
     pub maximized: bool,
     /// The window has the focus (its buttons' symbols are dimmed when it has not, as Edge's).
     pub active: bool,
+    /// The colour scheme the window follows, the system's (`site::platform_dark`, then each change `View::
+    /// set_color_scheme` hears): the frame's colour while neither the page nor the manifest gives one.
+    pub dark: bool,
 }
+
+/// The frame of an app's window without a theme colour, as Edge's follows the system's theme: Edge's light frame, and
+/// the dark one of Windows' and Edge's dark title bars.
+pub const LIGHT_FRAME: u32 = 0xFFFF_FFFF;
+pub const DARK_FRAME: u32 = 0x2020_20FF;
 
 impl AppWindow {
     /// The window an app's manifest asks for on this platform.
     pub fn new(manifest: AppManifest) -> AppWindow {
         let controls = (manifest.display_mode() == "window-controls-overlay").then(Controls::platform);
-        AppWindow { manifest, controls, options: None, theme_color: None, hovered: 0, pressed: 0, maximized: false, active: true }
+        let dark = lilyframe_compiler::site::platform_dark();
+        AppWindow { manifest, controls, options: None, theme_color: None, hovered: 0, pressed: 0, maximized: false, active: true, dark }
     }
 
     /// Whether the page sees the overlay its window has (an Electron window's only with `titleBarOverlay`).
@@ -311,9 +419,13 @@ impl AppWindow {
     }
 
     /// The title bar's colour: the app's (an Electron overlay's), else the page's theme colour, else the manifest's, else
-    /// Edge's light frame.
+    /// the frame of the system's theme.
     pub fn frame_rgba(&self) -> u32 {
-        self.options.and_then(|o| o.color).or(self.theme_color).or(self.manifest.theme_color).map_or(0xFFFF_FFFF, |c| c | 0xFF)
+        self.options
+            .and_then(|o| o.color)
+            .or(self.theme_color)
+            .or(self.manifest.theme_color)
+            .map_or(if self.dark { DARK_FRAME } else { LIGHT_FRAME }, |c| c | 0xFF)
     }
 
     /// The window's title bar regions: the page's (`View::app_regions`), then the buttons over them.
@@ -516,6 +628,86 @@ mod tests {
         std::fs::remove_dir_all(&base).ok();
     }
 
+    /// The manifest's icons as Web App Manifest gives them: each one's sizes, type and purpose, what a window may show
+    /// (purpose any, a PNG), the words a size is not, and no more than `MAX_MANIFEST_ICONS`.
+    #[test]
+    fn a_manifests_icons_are_read_with_their_sizes_type_and_purpose() {
+        let m = AppManifest::parse(
+            r#"{"name":"App","icons":[
+                {"src":"code-192.png","type":"image/png","sizes":"192x192"},
+                {"src":" icons/all.png ","sizes":"16x16 32X32 any 016x16 +48x48 0x0 64x64x2 x64 128x"},
+                {"src":"mask.png","type":"image/png","sizes":"512x512","purpose":"maskable"},
+                {"src":"both.png","sizes":"512x512","purpose":"monochrome ANY"},
+                {"src":"logo.svg","type":"image/svg+xml","sizes":"any"},
+                {"src":"logo.PNG?v=2"},
+                {"src":"","sizes":"16x16"},
+                {"sizes":"16x16"},
+                {"src":"plain.webp"}
+            ]}"#,
+        )
+        .unwrap();
+        let srcs: Vec<&str> = m.icons.iter().map(|i| i.src.as_str()).collect();
+        assert_eq!(srcs, ["code-192.png", "icons/all.png", "mask.png", "both.png", "logo.svg", "logo.PNG?v=2", "plain.webp"]);
+        assert_eq!(m.icons[0].sizes, [(192, 192)]);
+        assert_eq!(m.icons[0].mime.as_deref(), Some("image/png"));
+        assert_eq!(m.icons[1].sizes, [(16, 16), (32, 32)], "016, +48, 0x0, 64x64x2, x64 and 128x are no sizes");
+        assert!(m.icons[1].any_size && !m.icons[0].any_size);
+        assert_eq!(m.icons[3].purpose, ["monochrome", "any"]);
+        assert!(m.icons.iter().all(|i| i.file.is_none()), "parse resolves no file");
+        let shown: Vec<&str> = m.icons.iter().filter(|i| i.for_window()).map(|i| i.src.as_str()).collect();
+        assert_eq!(shown, ["code-192.png", "icons/all.png", "both.png", "logo.PNG?v=2"]);
+
+        let many = format!(r#"{{"icons":[{}]}}"#, vec![r#"{"src":"i.png"}"#; MAX_MANIFEST_ICONS + 5].join(","));
+        assert_eq!(AppManifest::parse(&many).unwrap().icons.len(), MAX_MANIFEST_ICONS);
+        assert!(AppManifest::parse(r#"{"icons":"i.png"}"#).unwrap().icons.is_empty(), "not a list: none");
+    }
+
+    /// An icon's file is the site's, relative to the manifest's folder or (one `/` first) to the site's root, and
+    /// nothing outside the site, a share or a web address, however `src` writes it.
+    #[test]
+    fn a_manifests_icon_files_are_the_sites_only() {
+        let base = std::env::temp_dir().join(format!("lilyframe-host-manifest-icons-{}", std::process::id()));
+        let site = base.join("site");
+        std::fs::create_dir_all(site.join("app").join("icons")).unwrap();
+        std::fs::write(base.join("outside.png"), b"x").unwrap();
+        std::fs::write(site.join("app").join("icons").join("192.png"), b"x").unwrap();
+        std::fs::write(site.join("top.png"), b"x").unwrap();
+        let outside = base.join("outside.png").to_string_lossy().replace('\\', "/");
+        let icons = [
+            "icons/192.png",
+            "/top.png",
+            "../top.png",
+            "../../outside.png",
+            "%2e%2e/%2e%2e/outside.png",
+            "/../outside.png",
+            &format!("file:///{outside}"),
+            &outside,
+            "https://example.com/i.png",
+            "//attacker.example/share/i.png",
+            "\\\\attacker.example\\share\\i.png",
+        ];
+        let list: Vec<String> = icons.iter().map(|s| format!(r#"{{"src":{}}}"#, crate::json::stringify(&crate::json::Json::String((*s).to_owned())))).collect();
+        std::fs::write(site.join("app").join("manifest.json"), format!(r#"{{"icons":[{}]}}"#, list.join(","))).unwrap();
+        let mut dom = Dom::default();
+        let mut link = lilyframe_compiler::html::Element::new("link");
+        link.attributes = vec![("rel".into(), "manifest".into()), ("href".into(), "manifest.json".into())];
+        dom.nodes.push(link);
+        let (root, directory) = (site.to_string_lossy().into_owned(), site.join("app").to_string_lossy().into_owned());
+        let manifest = manifest_of(&dom, &directory, &root).unwrap();
+        let file = |i: usize| manifest.icons[i].file.as_deref().map(|f| f.replace('\\', "/"));
+        assert!(file(0).unwrap().ends_with("/site/app/icons/192.png"), "{:?}", file(0));
+        assert!(file(1).unwrap().ends_with("/site/top.png"), "{:?}", file(1));
+        assert!(file(2).unwrap().ends_with("/site/top.png"), "{:?}", file(2));
+        for i in [3, 4, 5, 6, 8, 9, 10] {
+            assert_eq!(file(i), None, "{}", icons[i]);
+        }
+        // An absolute path: another drive on Windows (refused), one `/` first elsewhere, so the site's root's (as a web
+        // app's "/icons/192.png" is): never the file outside.
+        let site_dir = site.to_string_lossy().replace('\\', "/");
+        assert!(file(7).is_none_or(|f| f.starts_with(&format!("{site_dir}/"))), "{:?}", file(7));
+        std::fs::remove_dir_all(&base).ok();
+    }
+
     /// A page's title in the window's title bar: no control character, no bidirectional control to show another name,
     /// no title longer than Chromium's.
     #[test]
@@ -624,6 +816,27 @@ mod tests {
         w.draw(&mut list, 800.0);
         assert!(!list.items.is_empty());
         assert_eq!((css_color("rgb(255, 0, 0)"), css_color("nonsense")), (Some(0xFF00_00FF), None));
+    }
+
+    /// Without a theme colour, the frame is the system theme's (not a white frame beside a dark page until its scripts
+    /// give one): it follows the scheme as it changes, and a theme colour, the page's or the manifest's, is over it.
+    #[test]
+    fn without_a_theme_colour_the_frame_follows_the_systems_scheme() {
+        let manifest = AppManifest { display_override: vec!["window-controls-overlay".into()], ..Default::default() };
+        let mut w = AppWindow::new(manifest.clone());
+        assert_eq!(w.dark, lilyframe_compiler::site::platform_dark(), "the system's scheme at first");
+        w.dark = true;
+        assert_eq!(w.frame_rgba(), DARK_FRAME);
+        assert_eq!(contrasting(w.frame_rgba()), 0xFFFF_FFFF, "light symbols on it");
+        w.dark = false;
+        assert_eq!(w.frame_rgba(), LIGHT_FRAME);
+        assert_eq!(contrasting(w.frame_rgba()), 0x0000_00FF);
+        w.dark = true;
+        w.theme_color = Some(0xF3F3_F3FF);
+        assert_eq!(w.frame_rgba(), 0xF3F3_F3FF, "the page's colour over the scheme's");
+        let mut m = AppWindow::new(AppManifest { theme_color: Some(0x0078_D400), ..manifest });
+        m.dark = true;
+        assert_eq!(m.frame_rgba(), 0x0078_D4FF, "the manifest's too");
     }
 
     /// The theme colour as Chromium takes it: the first `<meta name="theme-color">` in document order whose media the

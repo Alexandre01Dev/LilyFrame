@@ -144,6 +144,13 @@ pub trait Host: Textures {
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
     fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
+    /// The images of another page drawn now (an Electron WebContentsView's, `view_pages.rs`, of a site of its own):
+    /// swapped with the host's own, and swapped back once it is drawn. False for a host that keeps no images of its own.
+    fn swap_images(&mut self, _images: &mut crate::images::ImageStore) -> bool {
+        false
+    }
+    /// A page's images that no page draws any more (a view's page gone): their textures given back.
+    fn drop_images(&mut self, _images: crate::images::ImageStore) {}
 }
 
 /// The pointer's look a view asks for: the arrow, or a CSS keyword (LilyFrame's numbering: 0 auto … 35 zoom-out).
@@ -249,6 +256,15 @@ pub struct FramePlace {
     pub top: Rect,
 }
 
+/// What the scripts' elements must follow since they last looked (`View::pending_element_places`): a change's splices
+/// and the elements whose nodes it made, or several changes (every element's place then taken again,
+/// `LiveStates::element_places`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ElementPlaces {
+    Spliced { splices: Vec<crate::live::Splice>, added: Vec<(lilyframe_compiler::html::ElementId, usize)> },
+    Whole,
+}
+
 /// The page in a window.
 pub struct View {
     pub page: Page,
@@ -271,7 +287,7 @@ pub struct View {
     pub canvas_at: HashMap<usize, i32>,
     /// Element-to-node places produced by the latest `View::rebase` (including `:hover` and `@media` restyles) not yet
     /// consumed by `Scripts`, so JS element<->node maps stay synchronized when boxes are added or removed outside `Scripts`.
-    pub(crate) pending_element_places: Option<Vec<(lilyframe_compiler::html::ElementId, usize)>>,
+    pub(crate) pending_element_places: Option<ElementPlaces>,
     pub(crate) content_height: f32,
     /// Scrolled sideways (a page wider than its window), bounded by the content's width; a precise gesture's axis lock
     /// (None until its first movement; 0 free, 1 sideways only, 2 up and down only), as a Mac locks a straight swipe.
@@ -425,10 +441,16 @@ pub struct View {
     /// within such a one. An opaque origin learns nothing of the page that embeds it.
     pub frame_withheld: bool,
     /// Messages for its iframes' pages (`contentWindow.postMessage`), by iframe node: given to each frame's world at its
-    /// next turn (`frames.rs`), kept until it has one.
+    /// next turn (`frames.rs`), kept until it has one. Each the origin of this page, a newline, the bridge's message.
     pub(crate) frame_posts: HashMap<usize, Vec<String>>,
     /// Messages its iframes' pages posted to it (`parent.postMessage`), with their iframe nodes: its scripts' next turn.
     pub(crate) frame_messages: Vec<(usize, String)>,
+    /// The origin of its page, serialized (`frames::origin_of`: "null" for a file's, as a browser's file: pages have;
+    /// "" for an opaque one, a sandbox's without allow-same-origin): what a message's target origin is checked against,
+    /// and the origin its messages come from. An iframe's page's is set as it starts (a srcdoc's is its page's).
+    pub(crate) origin: String,
+    /// An iframe's page's: the origin of the page around it (its `parent.postMessage`'s target is checked against it).
+    pub(crate) parent_origin: Option<String>,
     /// `bounds` on screen, where the draw list puts them as this frame starts (through the transformations around this
     /// view, not its elements' own): what its iframes' places are measured in.
     pub(crate) screen_bounds: Rect,
@@ -859,6 +881,8 @@ impl View {
             frame_withheld: false,
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),
+            origin: "null".to_owned(),
+            parent_origin: None,
             screen_bounds: Rect::default(),
             pixel_ratio: 1.0,
             frames: 0,
@@ -1992,6 +2016,10 @@ impl View {
     /// The system's theme changed (`site::platform_dark_now`): a page compiled in the process restyled for its
     /// `prefers-color-scheme` queries, as Edge restyles a page then.
     pub fn set_color_scheme(&mut self, dark: bool) {
+        // An app's window frame without a theme colour follows it too (`AppWindow::frame_rgba`).
+        if let Some(app) = self.app_window.as_mut() {
+            app.dark = dark;
+        }
         if self.page.is_live() {
             let changes = self.page.set_dark(dark);
             self.restyled(changes);
@@ -2001,7 +2029,7 @@ impl View {
 
     fn restructured(&mut self) -> bool {
         let Some(change) = self.page.take_tree_change() else { return false };
-        if change.was.is_empty() {
+        if change.count == 0 {
             self.recompile_wanted = true;
             return true;
         }
@@ -2018,16 +2046,10 @@ impl View {
     /// iframe's page, the hovered and pressed nodes, transitions and animations; the selection goes). Err: the view is
     /// then left half changed and the page must be compiled again.
     pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
-        let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        let started = std::time::Instant::now();
         // Its videos by their new places (one whose node went is let go).
         if !self.videos.is_empty() {
-            let mut new_place: HashMap<usize, usize> = HashMap::new();
-            for (p, was) in change.was.iter().enumerate() {
-                if let Some(o) = was {
-                    new_place.insert(*o, p);
-                }
-            }
-            let (kept, gone) = crate::video::rebase_videos(std::mem::take(&mut self.videos), &new_place);
+            let (kept, gone) = crate::video::rebase_videos(std::mem::take(&mut self.videos), &|o| change.place(o));
             self.videos = kept;
             self.retired_videos.extend(gone);
         }
@@ -2035,8 +2057,8 @@ impl View {
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
         let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
             .records
-            .keys()
-            .filter_map(|&n| change.was.get(n).copied().flatten().map(|o| (n, o)))
+            .iter()
+            .filter_map(|&(n, _)| change.was(n).map(|o| (n, o)))
             .filter_map(|(n, o)| {
                 let node = self.page.nodes.get(o)?;
                 let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
@@ -2044,12 +2066,26 @@ impl View {
                 Some((n, (values, node.group_opacity)))
             })
             .collect();
-        let old_to_new = self.page.rebase(change)?;
-        self.media_nodes.clear();
-        self.media_nodes.extend(self.page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i));
-        let recorded: HashSet<usize> = change.records.keys().copied().collect();
-        self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
-        let place = |o: usize| old_to_new.get(o).copied().flatten();
+        let paged = std::time::Instant::now();
+        self.page.rebase(change)?;
+        let paged = paged.elapsed();
+        // The media nodes where they went, those made from records as they are now (no other node's content changed).
+        self.media_nodes.retain_mut(|n| change.place(*n).map(|m| *n = m).is_some());
+        for &(p, _) in &change.records {
+            let at = self.media_nodes.binary_search(&p);
+            match (self.page.nodes[p].media.is_some(), at) {
+                (true, Err(i)) => self.media_nodes.insert(i, p),
+                (false, Ok(i)) => {
+                    self.media_nodes.remove(i);
+                }
+                _ => {}
+            }
+        }
+        let recorded: HashSet<usize> = change.records.iter().map(|r| r.0).collect();
+        let documented = std::time::Instant::now();
+        self.doc.rebase(&self.page, change).map_err(|e| e.0)?;
+        let documented = documented.elapsed();
+        let place = |o: usize| change.place(o);
         fn remap_in_place<V>(m: &mut HashMap<usize, V>, place: impl Fn(usize) -> Option<usize>) {
             if m.is_empty() {
                 return;
@@ -2070,8 +2106,9 @@ impl View {
                 kept.push(n);
             }
         }
-        for (n, node) in self.page.nodes.iter().enumerate() {
-            if let Some(spec) = &node.field {
+        // (A field's node names its text leaf by its place: every one is recorded at each change, `LiveStates::retree`.)
+        for &(n, _) in &change.records {
+            if let Some(spec) = &self.page.nodes[n].field {
                 self.fields.entry(n).or_insert_with(|| Field::new((**spec).clone()));
             }
         }
@@ -2087,7 +2124,12 @@ impl View {
         remap_in_place(&mut self.clicks, &place);
         remap_in_place(&mut self.motion_stale, &place);
         remap_in_place(&mut self.canvas_at, &place);
-        self.pending_element_places = Some(change.element_places.clone());
+        // The scripts' elements follow their nodes at their next call (`Scripts::sync_view_rebase`); several changes by
+        // then, and they are found again whole.
+        self.pending_element_places = Some(match self.pending_element_places.take() {
+            None => ElementPlaces::Spliced { splices: change.splices.clone(), added: change.elements_added.clone() },
+            Some(_) => ElementPlaces::Whole,
+        });
         let remap_rasters = |m: &mut HashMap<(usize, String), String>| {
             if m.is_empty() {
                 return;
@@ -2142,6 +2184,18 @@ impl View {
             self.restyled_over_transitions(now, drawn);
         }
         self.fonts_changed = true;
+        if crate::trace::live() {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            eprintln!(
+                "trace: live: rebased in {:.2} ms (page {:.2}, document {:.2} of which the core's inserts {:.2}): {} nodes, {} records",
+                ms(started.elapsed()),
+                ms(paged),
+                ms(documented),
+                self.doc.inserts_ms,
+                self.page.nodes.len(),
+                change.records.len()
+            );
+        }
         Ok(())
     }
 
@@ -2268,8 +2322,7 @@ impl View {
             || self.hbar.pressed_arrow != 0
             || self.selecting
             || self.field_selecting
-            || (self.bar.style.hide_after > 0.0
-                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
+            || self.bars_changing()
             || self.frames_animating()
             || self.rasters_pending
             || self.transitions.active()
@@ -2305,10 +2358,24 @@ impl View {
 
     /// When the next frame is wanted at the latest (a caret's next blink).
     pub fn wake_at(&self) -> Option<Instant> {
-        match (self.wake, self.frames_wake_at()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.wake, self.frames_wake_at(), self.bars_held_until()].into_iter().flatten().min()
+    }
+
+    /// Whether an overlay scroll bar changes on screen now: one fading out, hovered or dragged. One shown at rest before
+    /// it fades changes nothing until then (`wake_at` has that moment), and one with nothing to scroll is not drawn: a
+    /// view counted them as animating, so its host asked for frames that drew the same picture, as fast as it could,
+    /// for the second and a quarter after a page opened or scrolled (a window's WebContentsView pages, opened while the
+    /// window runs, spun a core that long).
+    fn bars_changing(&self) -> bool {
+        let changing = |bar: &Scrollbar| bar.visibility() > 0.0 && bar.held_until().is_none();
+        self.bar.style.hide_after > 0.0
+            && (self.max_scroll_y() > 0.0 && changing(&self.bar) || self.max_scroll_x() > 0.0 && changing(&self.hbar))
+    }
+
+    /// When the overlay scroll bars shown at rest start to fade.
+    fn bars_held_until(&self) -> Option<Instant> {
+        let held = |bar: &Scrollbar, scrolls: bool| if scrolls { bar.held_until() } else { None };
+        [held(&self.bar, self.max_scroll_y() > 0.0), held(&self.hbar, self.max_scroll_x() > 0.0)].into_iter().flatten().min()
     }
 
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
@@ -2687,7 +2754,17 @@ impl View {
                 core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale, view),
-                core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command, false),
+                core::PAINT_TEXT => {
+                    // A single-line field's text, and its selection, within the field (`field_text_clip`).
+                    let clip = self.field_text_clip(owner);
+                    if let Some(clip) = clip {
+                        list.push_clip(clip);
+                    }
+                    self.paint_glyphs(host, list, c, owner, dy, step.command, false);
+                    if clip.is_some() {
+                        list.pop_clip();
+                    }
+                }
                 // A rule between two columns (document ABI 44), right after its container's background and border.
                 core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect, view),
                 // Its outline, where Chromium paints it (document ABI 43): `rect` is its border box as drawn.
@@ -4588,6 +4665,19 @@ impl View {
             .filter(|p| self.fields.contains_key(p))
             .map(|p| -self.field_scroll.get(&p).copied().unwrap_or(0.0))
             .unwrap_or(0.0)
+    }
+
+    /// Where a single-line field's text shows: across, its content box; down, its padding box. Chromium clips the text
+    /// to its inner editor, which spans the field's content box (`TextControlInnerEditorElement`, overflow-x: scroll),
+    /// inside the field's own `overflow: clip` at its padding box (html.css). A text area is a scroll container of its
+    /// own (the core clips it at its padding box): None, as for any other text.
+    pub(crate) fn field_text_clip(&self, leaf: Option<usize>) -> Option<Rect> {
+        let n = self.page.nodes[leaf?].parent?;
+        if self.page.nodes[n].field.as_ref()?.kind == crate::page::FieldKind::TextArea {
+            return None;
+        }
+        let (content, padding) = (self.field_inner(n, true)?, self.field_inner(n, false)?);
+        Some(Rect::new(content.x, padding.y, content.w, padding.h))
     }
 
     pub(crate) fn field_offset_y(&self, leaf: Option<usize>) -> f32 {

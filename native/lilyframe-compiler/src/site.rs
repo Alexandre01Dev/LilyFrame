@@ -433,13 +433,61 @@ pub fn scheme_file(address: &str) -> Option<String> {
     files(address).map(|p| full_path(&p))
 }
 
+/// The folders that stand for an application's scheme, each with the address it is (`<spool>\\fluxer-app\\app` for
+/// `fluxer-app://app`): an Electron app's protocol handler answered a page with bytes, which its main process wrote
+/// there at the page's place. A file of such a folder is the scheme's address it stands for (`scheme_site_address`),
+/// and the file the authority answers for that address (`resolve`): a page's relative addresses are its scheme's, each
+/// asked as it is needed, as Electron asks the handler. Set by the host of that app's window (its INIT's `schemeSite`).
+static SCHEME_SITES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Makes the folder `root` stand for the scheme address `base` (`fluxer-app://app`); the folder's earlier one replaced.
+pub fn set_scheme_site(root: &str, base: &str) {
+    let Some(root) = site_root(root) else { return };
+    let root = root.trim_end_matches('\\').to_string();
+    let base = base.trim().trim_end_matches('/').to_string();
+    let mut sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
+    sites.retain(|(r, _)| *r != root);
+    sites.push((root, base));
+}
+
+/// The scheme address the file `full` (as `full_path`) stands for, its names escaped (`<root>\\assets\\a b.js` is
+/// `fluxer-app://app/assets/a%20b.js`); None for a file of no folder set by `set_scheme_site`.
+pub fn scheme_site_address(full: &str) -> Option<String> {
+    let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
+    sites.iter().find_map(|(root, base)| {
+        let rest = if full == root { "" } else { full.strip_prefix(root.as_str())?.strip_prefix('\\')? };
+        let names: Vec<String> = rest.split('\\').map(escape_url_name).collect();
+        Some(format!("{base}/{}", names.join("/")))
+    })
+}
+
+/// A name of a path as a segment of a URL's path: what is not unreserved, a sub-delimiter, `:` or `@` percent-escaped.
+fn escape_url_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// The file `href` names in the site (a path from the site's root, or from the page's folder); None for an address
 /// on the web or outside the site (`within_root`: by component, links resolved), and for a root that is no site's
-/// folder (`site_root`: `.`, a drive's root; nothing is a file of such a site).
+/// folder (`site_root`: `.`, a drive's root; nothing is a file of such a site). In a folder that stands for an
+/// application's scheme (`set_scheme_site`), the file its authority answers for the scheme's address.
 pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     let root = &site_root(root)?;
     let path = href.trim().split(['?', '#']).next().unwrap_or("");
-    if path.is_empty() || path.starts_with("//") {
+    if path.starts_with("//") {
+        // (A scheme-relative address, `//cdn.example.com/a.css`, of a page whose folder stands for a scheme (a page
+        // from the web, `https://…`): that scheme's address, which its authority answers.)
+        let scheme = scheme_site_address(&full_path(directory)).and_then(|a| a.split_once(':').map(|(s, _)| s.to_string()));
+        return scheme.and_then(|s| scheme_file(&format!("{s}:{}", href.trim())));
+    }
+    if path.is_empty() {
         return None;
     }
     if has_scheme(path) {
@@ -452,7 +500,17 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     } else {
         combine(directory, &path)
     });
-    within_root(root, &full).then_some(full)
+    if !within_root(root, &full) {
+        return None;
+    }
+    // (A page of an application's scheme, served from the folder that stands for it: the address, its query kept, is
+    // the scheme's, and the file the one its authority answers.)
+    if let Some(address) = scheme_site_address(&full) {
+        let before_fragment = href.trim().split('#').next().unwrap_or("");
+        let query = before_fragment.find('?').map_or("", |i| &before_fragment[i..]);
+        return scheme_file(&format!("{address}{query}"));
+    }
+    Some(full)
 }
 
 /// The path a `file:` URL names on this machine (`file:///C:/a/b%20c.woff`, VS Code's `file:///c:/…`): unescaped as
@@ -488,7 +546,9 @@ pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String>
 }
 
 /// An image's address: a data: URL as it is, a file of the site (by a path, or by a `file:` URL into it, as a script
-/// names it: VS Code's extensions' icons, `file:///d:/…/extensions/ipynb/media/icon.png`), None for the web (offline).
+/// names it: VS Code's extensions' icons, `file:///d:/…/extensions/ipynb/media/icon.png`); for the web, the file the
+/// authority on addresses answers (`scheme_file`: an Electron app's main process, for a page from the web), else None
+/// (offline).
 pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
     let mut address = src.trim().to_string();
     if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
@@ -503,14 +563,80 @@ pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
     }
     let lower = address.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        return None;
+        return scheme_file(&address);
     }
     resolve(root, directory, &address)
 }
 
+/// The address `relative` names from the address `base` (a style sheet's `url()` from the sheet's own address): a
+/// scheme-relative one (`//h/x`) takes `base`'s scheme, a path from the root (`/x`) its origin, any other relative one
+/// its folder, `.` and `..` removed; an address with a scheme, a fragment alone and a data: URL as they are.
+pub fn join_address(base: &str, relative: &str) -> String {
+    let relative = relative.trim();
+    if relative.is_empty() || relative.starts_with('#') || has_scheme(relative) {
+        return relative.to_string();
+    }
+    let Some((scheme, rest)) = base.split_once("://") else { return relative.to_string() };
+    if relative.starts_with("//") {
+        return format!("{scheme}:{relative}");
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(authority_end);
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let (relative_path, tail) = match relative.find(['?', '#']) {
+        Some(i) => relative.split_at(i),
+        None => (relative, ""),
+    };
+    let joined = if relative_path.starts_with('/') {
+        relative_path.to_string()
+    } else if relative_path.is_empty() {
+        path.to_string()
+    } else {
+        let folder = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+        format!("{}{relative_path}", if folder.is_empty() { "/" } else { folder })
+    };
+    let mut names: Vec<&str> = Vec::new();
+    let parts: Vec<&str> = joined.split('/').collect();
+    for (i, name) in parts.iter().enumerate() {
+        match *name {
+            "." => {
+                if i == parts.len() - 1 {
+                    names.push("");
+                }
+            }
+            ".." => {
+                if names.len() > 1 {
+                    names.pop();
+                }
+                if i == parts.len() - 1 {
+                    names.push("");
+                }
+            }
+            n => names.push(n),
+        }
+    }
+    let mut joined = names.join("/");
+    if !joined.starts_with('/') {
+        joined.insert(0, '/');
+    }
+    format!("{scheme}://{authority}{joined}{tail}")
+}
+
+/// A style sheet's relative `url()`s and `@import`s made addresses of their own, read from the sheet's address
+/// (`join_address`): a sheet from another origin than its page's, whose relative names are its own origin's.
+pub fn rebase_urls_to_address(css: &str, sheet_address: &str) -> String {
+    rewrite_urls(css, &|address: &str| -> String {
+        let trimmed = address.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || has_scheme(trimmed) {
+            return address.to_string();
+        }
+        join_address(sheet_address, trimmed)
+    })
+}
+
 /// A style sheet's relative `url()`s and `@import`s made relative to the site's root (`/…`).
 pub fn rebase_urls(css: &str, sheet_directory: &str, root: &str) -> String {
-    let rebase = |address: &str| -> String {
+    rewrite_urls(css, &|address: &str| -> String {
         let trimmed = address.trim();
         if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('#') || has_scheme(trimmed) {
             return address.to_string();
@@ -526,7 +652,11 @@ pub fn rebase_urls(css: &str, sheet_directory: &str, root: &str) -> String {
         }
         let relative = full[root.len()..].trim_start_matches('\\').replace('\\', "/");
         format!("/{relative}{rest}")
-    };
+    })
+}
+
+/// A style sheet with each address of its `url()`s and `@import`s replaced by what `rebase` makes of it.
+fn rewrite_urls(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
     // url\(\s*(['"]?)([^'")]*)\1\s*\)
     let b = css.as_bytes();
     let mut out = String::with_capacity(css.len());
@@ -1335,6 +1465,11 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
         load_stylesheet: Some(Rc::new(move |href: &str| {
             Some(match resolve(&r1, &d1, href) {
                 Some(css) => match std::fs::read(&*os_path(&css)).map(|b| decode_text(&b)) {
+                    // (A sheet of another origin, named by its address and kept outside the site (a page from the web's
+                    // CDN): its relative names are its own address's, made whole.)
+                    Ok(text) if !lexically_within(&r1, &css) && sheet_address(&d1, href).is_some() => {
+                        rebase_urls_to_address(&text, &sheet_address(&d1, href).unwrap_or_default())
+                    }
                     Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
                     Err(_) => String::new(),
                 },
@@ -1351,6 +1486,20 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
         site: Some((root, directory)),
         ..options
     }
+}
+
+/// The address of a style sheet named `href` with a scheme of its own (`https://cdn/x.css`) or scheme-relative
+/// (`//cdn/x.css`, the scheme of the folder `directory` stands for); None for a path.
+fn sheet_address(directory: &str, href: &str) -> Option<String> {
+    let href = href.trim();
+    if has_scheme(href) {
+        return Some(href.to_string());
+    }
+    if href.starts_with("//") {
+        let scheme = scheme_site_address(&full_path(directory))?.split_once(':')?.0.to_string();
+        return Some(format!("{scheme}:{href}"));
+    }
+    None
 }
 
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
@@ -1482,13 +1631,23 @@ mod tests {
     /// An application's own scheme (`vscode-file://…`) names the file its authority says, once one is installed (the
     /// host of an Electron app's window does): outside the site too, its query cut by the authority. A web address
     /// and a path are still the site's rules'.
+    /// The authority the tests install (one a process: `set_scheme_files` keeps the first): `app-y://h/…` is
+    /// /srv/…, and `app-z://site/…` the address itself in /spooled/, its query kept.
+    fn test_authority(address: &str) -> Option<String> {
+        if let Some(rest) = address.strip_prefix("app-z://site/") {
+            return Some(format!("/spooled/{rest}"));
+        }
+        // (And the web's `https://cdn.test/…`, as a page from the web's main process answers it, in /web/.)
+        if let Some(rest) = address.strip_prefix("https://cdn.test/") {
+            return Some(format!("/web/{}", rest.split(['?', '#']).next().unwrap_or("")));
+        }
+        let rest = address.strip_prefix("app-y://h/")?;
+        Some(format!("/srv/{}", rest.split(['?', '#']).next().unwrap_or("")))
+    }
+
     #[test]
     fn an_apps_own_scheme_is_its_authoritys() {
-        fn files(address: &str) -> Option<String> {
-            let rest = address.strip_prefix("app-y://h/")?;
-            Some(format!("/srv/{}", rest.split(['?', '#']).next().unwrap_or("")))
-        }
-        set_scheme_files(files);
+        set_scheme_files(test_authority);
         let site = std::env::temp_dir().join(format!("lf-site-scheme-{}", std::process::id()));
         std::fs::create_dir_all(&site).unwrap();
         let root = full_path(&site.to_string_lossy());
@@ -1499,6 +1658,70 @@ mod tests {
         assert_eq!(scheme_file("/a/b.js"), None);
         assert_eq!(resolve(&root, &root, "c.css"), Some(format!("{root}\\c.css")));
         let _ = std::fs::remove_dir_all(&site);
+    }
+
+    /// A folder that stands for an application's scheme (`set_scheme_site`): every relative address of a page there,
+    /// from the root or from a folder, is the scheme's address and the file its authority answers, its query kept and
+    /// its names escaped; outside the site nothing changes, and another site is still read from its folder.
+    #[test]
+    fn a_folder_that_stands_for_a_scheme_asks_its_authority() {
+        set_scheme_files(test_authority);
+        let dir = std::env::temp_dir().join(format!("lf-site-scheme-site-{}", std::process::id()));
+        let spool = dir.join("app-z").join("site");
+        std::fs::create_dir_all(spool.join("channels")).unwrap();
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        let root = full_path(&spool.to_string_lossy());
+        set_scheme_site(&root, "app-z://site/");
+        assert_eq!(scheme_site_address(&format!("{root}\\assets\\a b.js")).as_deref(), Some("app-z://site/assets/a%20b.js"));
+        assert_eq!(scheme_site_address(&root).as_deref(), Some("app-z://site/"));
+        assert_eq!(resolve(&root, &format!("{root}\\channels"), "/assets/index.js?v=3#x"), Some(full_path("/spooled/assets/index.js?v=3")));
+        assert_eq!(resolve(&root, &format!("{root}\\channels"), "../assets/a%20b.css"), Some(full_path("/spooled/assets/a%20b.css")));
+        assert_eq!(resolve(&root, &format!("{root}\\channels"), "./x.png"), Some(full_path("/spooled/channels/x.png")));
+        assert_eq!(resolve(&root, &root, "../../outside.js"), None, "out of the site: not the scheme's either");
+        let plain = full_path(&dir.join("plain").to_string_lossy());
+        assert_eq!(resolve(&plain, &plain, "a.js"), Some(format!("{plain}\\a.js")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A page from the web (its folder stands for `https://…`): an image of the web, a scheme-relative address and a
+    /// style sheet of another origin are the authority's (an Electron app's main process, its network); the sheet's
+    /// relative names are made whole from its own address. Without an authority answering, the web is offline.
+    #[test]
+    fn a_page_from_the_web_asks_its_authority_for_the_web() {
+        set_scheme_files(test_authority);
+        let dir = std::env::temp_dir().join(format!("lf-site-web-{}", std::process::id()));
+        let spool = dir.join("https").join("app.test");
+        std::fs::create_dir_all(spool.join("docs")).unwrap();
+        let root = full_path(&spool.to_string_lossy());
+        set_scheme_site(&root, "https://app.test");
+        let docs = format!("{root}\\docs");
+        assert_eq!(image_address(&root, &docs, "https://cdn.test/img/a.png"), Some(full_path("/web/img/a.png")));
+        assert_eq!(image_address(&root, &docs, "//cdn.test/img/b.png"), Some(full_path("/web/img/b.png")));
+        assert_eq!(image_address(&root, &docs, "https://elsewhere.test/a.png"), None, "what the authority does not answer");
+        assert_eq!(resolve(&root, &docs, "//cdn.test/a.css?v=1"), Some(full_path("/web/a.css")));
+        assert_eq!(sheet_address(&docs, "//cdn.test/a.css").as_deref(), Some("https://cdn.test/a.css"));
+        assert_eq!(sheet_address(&docs, "/a.css"), None);
+        let plain = full_path(&dir.to_string_lossy());
+        assert_eq!(resolve(&plain, &plain, "//cdn.test/a.css"), None, "a folder that stands for no scheme: no scheme to take");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_address_joined_to_a_style_sheets_address() {
+        let sheet = "https://cdn.test/css/main.css?v=2";
+        assert_eq!(join_address(sheet, "../fonts/a.woff2"), "https://cdn.test/fonts/a.woff2");
+        assert_eq!(join_address(sheet, "img/x.png?y#z"), "https://cdn.test/css/img/x.png?y#z");
+        assert_eq!(join_address(sheet, "./b.css"), "https://cdn.test/css/b.css");
+        assert_eq!(join_address(sheet, "/root.png"), "https://cdn.test/root.png");
+        assert_eq!(join_address(sheet, "//other.test/x.png"), "https://other.test/x.png");
+        assert_eq!(join_address(sheet, "../../../../up.png"), "https://cdn.test/up.png");
+        assert_eq!(join_address(sheet, "data:image/png;base64,AA"), "data:image/png;base64,AA");
+        assert_eq!(join_address(sheet, "#frag"), "#frag");
+        assert_eq!(join_address("https://cdn.test:8443", "a.png"), "https://cdn.test:8443/a.png");
+        assert_eq!(
+            rebase_urls_to_address("@font-face{src:url('../f/a.woff2')}@import \"b.css\";a{b:url(data:x) url(#m) url( c.png )}", sheet),
+            "@font-face{src:url('https://cdn.test/f/a.woff2')}@import \"https://cdn.test/css/b.css\";a{b:url(data:x) url(#m) url(https://cdn.test/css/c.png)}"
+        );
     }
 
     /// A site's folder reaches `site_root` in this module's own form (`full_path`: `\` separators), and below `/` that

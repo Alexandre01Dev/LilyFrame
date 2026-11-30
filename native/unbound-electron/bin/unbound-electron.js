@@ -12,7 +12,10 @@
 // the JS bridge are), UNBOUND_ELECTRON_FROGLIGHT_ARGS (more FrogLight arguments for every window), UNBOUND_ELECTRON_QUIET=1
 // (only the windows' errors in the output), UNBOUND_ELECTRON_SITE (the folder the windows serve), UNBOUND_ELECTRON_MAIN (the
 // main script of an app folder, instead of its package.json's), UNBOUND_ELECTRON_JS_FLAGS (the V8 flags given to the main
-// process and the utility processes before the app's own; lib/js-flags.cjs's default when not set, none when empty).
+// process and the utility processes before the app's own; lib/js-flags.cjs's default when not set, none when empty),
+// UNBOUND_ELECTRON_APP_BUNDLE=0 (macOS: the main process runs from its Node, not from an app bundle: lib/app-bundle.cjs),
+// UNBOUND_ELECTRON_BUNDLE_ID (that bundle's identifier, instead of unbound-electron.<name>), UNBOUND_ELECTRON_BRIDGE_CHECK=0
+// (no check of the JS bridge's features and build stamp: lib/bridge-check.cjs).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -26,15 +29,9 @@ function usage(code) {
 const argv = process.argv.slice(2);
 if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') usage(argv.length === 0 ? 2 : 0);
 
-// The main process's V8 flags (lib/js-flags.cjs) are read when its Node starts: this Node is started again with the ones
-// it lacks, in place (process.execve, where there is one: not on Windows). UNBOUND_ELECTRON_JS_FLAGS_SET marks the second
-// start, so that a flag this Node does not show in its execArgv cannot start it over and over.
-if (process.env.UNBOUND_ELECTRON_JS_FLAGS_SET === '1') {
-  delete process.env.UNBOUND_ELECTRON_JS_FLAGS_SET;
-} else if (typeof process.execve === 'function') {
-  const again = require('../lib/js-flags.cjs').mainRestartArgs({ execPath: process.execPath, execArgv: process.execArgv, script: __filename, args: argv });
-  if (again) process.execve(process.execPath, again, { ...process.env, UNBOUND_ELECTRON_JS_FLAGS_SET: '1' });
-}
+// (UNBOUND_ELECTRON_JS_FLAGS_SET marks the main process's second start, below.)
+const restarted = process.env.UNBOUND_ELECTRON_JS_FLAGS_SET === '1';
+if (restarted) delete process.env.UNBOUND_ELECTRON_JS_FLAGS_SET;
 const given = argv[0];
 const target = path.resolve(given);
 if (!fs.existsSync(target)) {
@@ -62,12 +59,34 @@ if (!fs.existsSync(main)) {
   process.exit(2);
 }
 
+// What Electron's main process has from its start, this Node is started again for, once and in place (process.execve,
+// where there is one: not on Windows): the V8 flags it lacks (lib/js-flags.cjs), read when a Node starts, and on macOS
+// an app bundle to run from (lib/app-bundle.cjs), which the system frameworks take from the path a process was started
+// by. UNBOUND_ELECTRON_JS_FLAGS_SET marks the second start, so that a flag this Node does not show in its execArgv
+// cannot start it over and over.
+if (!restarted && typeof process.execve === 'function') {
+  const again = require('../lib/js-flags.cjs').mainRestartArgs({ execPath: process.execPath, execArgv: process.execArgv, script: __filename, args: argv });
+  const bundled = require('../lib/app-bundle.cjs').mainExecutable({ appPath });
+  if (again || bundled) {
+    const executable = bundled || process.execPath;
+    const args = again || [process.execPath, ...process.execArgv, __filename, ...argv];
+    process.execve(executable, [executable, ...args.slice(1)], { ...process.env, UNBOUND_ELECTRON_JS_FLAGS_SET: '1' });
+  }
+}
+
 // A JS bridge older than this unbound-electron is said now, rather than as an error deep in the app's first window.
+// Lacking a feature the windows need refuses it; lacking commits of this checkout (its build stamp) is a warning.
 if (process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
-  const problem = require('../lib/bridge-check.cjs').bridgeProblem(require('../lib/froglight.cjs').bridgePath());
+  const { bridgeProblem, bridgeStampCheck } = require('../lib/bridge-check.cjs');
+  const bridge = require('../lib/froglight.cjs').bridgePath();
+  const problem = bridgeProblem(bridge);
   if (problem) {
     process.stderr.write(`unbound-electron: ${problem}\n`);
     process.exit(1);
+  }
+  const age = bridgeStampCheck(bridge);
+  if (age && (age.level === 'warn' || process.env.UNBOUND_ELECTRON_QUIET !== '1')) {
+    process.stderr.write(`unbound-electron: ${age.level === 'warn' ? 'warning' : 'note'}: ${age.text}\n`);
   }
 }
 
@@ -78,6 +97,8 @@ process.argv = require('../lib/register.cjs').packaged() ? [process.execPath, ..
 require('../lib/register.cjs').register({ kind: 'main' });
 // (UNBOUND_ELECTRON_HEAP_STATS: the main process's heap, space by space, for tools/scalpel.cjs.)
 require('../lib/heap-stats.cjs').start('main');
+// (The app's forks of this Node, a language server, with unbound-electron's V8 flags: lib/js-flags.cjs's forkOptions.)
+require('../lib/js-flags.cjs').installForkFlags();
 const { app } = require('../lib/electron/app.cjs');
 app._setAppPath(appPath);
 

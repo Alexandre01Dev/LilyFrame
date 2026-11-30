@@ -376,6 +376,52 @@ pub fn load_href(json: &str) -> Option<String> {
     }
 }
 
+/// Whether a `__lily_load` message says, at its first level, `"network": true`: the page is one from the web whose
+/// network is its app's (an Electron app's main process, lilyframe-host's electron.rs). False when it says it twice.
+pub fn load_network(json: &str) -> bool {
+    let b = json.as_bytes();
+    let mut p = 0;
+    let ws = |p: &mut usize| {
+        while *p < b.len() && (b[*p] as char).is_ascii_whitespace() {
+            *p += 1;
+        }
+    };
+    ws(&mut p);
+    if b.get(p) != Some(&b'{') {
+        return false;
+    }
+    p += 1;
+    let mut network = None;
+    loop {
+        ws(&mut p);
+        if b.get(p) == Some(&b'}') {
+            return network == Some(true);
+        }
+        let Some(k) = json_string(b, &mut p) else { return false };
+        ws(&mut p);
+        if b.get(p) != Some(&b':') {
+            return false;
+        }
+        p += 1;
+        ws(&mut p);
+        if k == "network" {
+            if network.is_some() {
+                return false;
+            }
+            network = Some(b[p..].starts_with(b"true"));
+        }
+        if skip_json(b, &mut p).is_none() {
+            return false;
+        }
+        ws(&mut p);
+        match b.get(p) {
+            Some(b',') => p += 1,
+            Some(b'}') => return network == Some(true),
+            _ => return false,
+        }
+    }
+}
+
 fn json_string(b: &[u8], p: &mut usize) -> Option<String> {
     if b.get(*p) != Some(&b'"') {
         return None;

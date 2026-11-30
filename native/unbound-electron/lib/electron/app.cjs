@@ -130,11 +130,19 @@ class App extends EventEmitter {
     this._singleInstance = false;
     this.commandLine = new CommandLine();
     this.isPackaged = require('../register.cjs').packaged();
-    this.userAgentFallback = '';
+    this._userAgentFallback = null;
     this.runningUnderARM64Translation = false;
     this.runningUnderRosettaTranslation = false;
     this.allowRendererProcessReuse = true;
     if (process.platform === 'darwin') this.dock = new Dock();
+  }
+
+  /** Electron's global fallback user agent, of the sessions and pages without one of their own: the default until set. */
+  get userAgentFallback() {
+    return this._userAgentFallback || require('./versions.cjs').userAgent();
+  }
+  set userAgentFallback(ua) {
+    this._userAgentFallback = ua ? String(ua) : null;
   }
 
   // ---- The launcher's ----
@@ -147,6 +155,18 @@ class App extends EventEmitter {
     this._mainLoading = true;
     // An Electron app lives until it quits, windows or not (a test that only requires the module does not).
     if (!this._keepAlive) this._keepAlive = setInterval(() => {}, 1 << 30);
+    this._quitOnSignals();
+  }
+  /**
+   * SIGTERM, SIGINT and SIGHUP quit the app, as they quit Electron's main process (its ShutdownDetector, POSIX only):
+   * the first one is `app.quit()` (before-quit, the windows closed, will-quit, quit, then the exit and its cleanups:
+   * the scheme spool removed), which the app may prevent as it may any quit; the same signal again is the system's and
+   * ends the process at once, as Electron puts the default handler back after its one graceful try.
+   */
+  _quitOnSignals() {
+    if (this._signalsHandled || process.platform === 'win32') return;
+    this._signalsHandled = true;
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(signal, () => this.quit());
   }
   /** The main module ran: `ready`. */
   _mainLoaded() {
@@ -465,6 +485,27 @@ class App extends EventEmitter {
   updateCurrentActivity() {}
   setClientCertRequestPasswordHandler() {}
   setToastActivatorCLSID() {}
+}
+
+if (process.platform === 'darwin') {
+  /**
+   * Electron's `app.configureWebAuthn(options)` (macOS): the platform authenticators Web Authentication requests may
+   * use, Touch ID (`touchID: { keychainAccessGroup, promptReason? }`) and the system's passkeys (`platformPasskeys`;
+   * null or left out keeps the previous setting). The settings are checked and kept as Electron keeps them; no page is
+   * served by them yet, FrogLight's pages have no Web Authentication (docs/electron-compat.md).
+   */
+  App.prototype.configureWebAuthn = function configureWebAuthn(options) {
+    if (options === null || typeof options !== 'object') throw new TypeError('configureWebAuthn expects an options object');
+    const next = { ...(this._webAuthn || { touchID: null, platformPasskeys: false }) };
+    if (options.touchID != null) {
+      const { keychainAccessGroup, promptReason } = options.touchID;
+      if (typeof keychainAccessGroup !== 'string' || keychainAccessGroup === '') throw new TypeError('touchID.keychainAccessGroup must be a non-empty string');
+      if (promptReason !== undefined && typeof promptReason !== 'string') throw new TypeError('touchID.promptReason must be a string');
+      next.touchID = { keychainAccessGroup, promptReason: promptReason === undefined ? 'verify your identity on $1' : promptReason };
+    }
+    if (options.platformPasskeys != null) next.platformPasskeys = !!options.platformPasskeys;
+    this._webAuthn = next;
+  };
 }
 
 const app = new App();

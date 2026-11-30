@@ -73,6 +73,12 @@ typedef int (*lfjs_host)(void *user, lfjs *js, const char *op, size_t op_length,
 
 uint32_t lfjs_abi_version(void);
 const char *lfjs_engine_version(void);
+/*
+ * The build stamp (build.rs, src/stamp.rs): the last commit that touched native/lilyframe-jsbridge when this library was
+ * built (40 hex digits), the same followed by "-dirty" when that folder had uncommitted changes, or "unknown". Static.
+ * The library also carries it after the bytes "lilyframe-jsbridge-source-stamp:", for a tool that does not load it.
+ */
+const char *lfjs_source_stamp(void);
 
 /* A new world (memory_limit, stack_size in bytes, 0: QuickJS's defaults); NULL when it cannot start. */
 lfjs *lfjs_new(lfjs_host host, void *user, size_t memory_limit, size_t stack_size, uint32_t flags);
@@ -115,6 +121,15 @@ int lfjs_calling_realm(lfjs *js);
  */
 void lfjs_set_wake(lfjs *js, void (*wake)(void *user), void *user);
 int lfjs_pending(lfjs *js);
+/*
+ * A page and its iframes' pages, each in a world of its own, pass MessagePorts to each other in their messages (the
+ * host carries the text of `frame.post` and `frame.up`) when their worlds share one table of ports, as a page and its
+ * workers do: lfjs_port_hub gives the id of the page world's table (0 for no world), and lfjs_new_in_port_hub makes an
+ * iframe's world (as lfjs_new does) sharing it; null when that table is gone. Optional: a world made by lfjs_new has
+ * a table of its own, and a port posted to it from its page's world is never delivered (a messageerror).
+ */
+uint64_t lfjs_port_hub(lfjs *js);
+lfjs *lfjs_new_in_port_hub(lfjs_host host, void *user, size_t memory_limit, size_t stack_size, uint32_t flags, uint64_t hub);
 void lfjs_set_budget(lfjs *js, uint32_t milliseconds);
 int lfjs_eval(lfjs *js, const char *code, size_t length, const char *filename, int module);
 int lfjs_call(lfjs *js, const char *name, const char *arg, size_t length);

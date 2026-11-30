@@ -369,6 +369,11 @@ impl Renderer {
         }
     }
 
+    /// The layer targets kept, and their bytes (FROGLIGHT_STATS).
+    pub fn target_stats(&self) -> (usize, usize) {
+        (self.targets.len(), self.targets.iter().map(LayerTarget::bytes).sum())
+    }
+
     /// Lets go of the layer targets the last frame drawn did not use, once frames are rare (main.rs: SlowPresents). The
     /// stale ones go only 120 frames after their last use, and the whole pool only after two seconds without a frame,
     /// which VS Code's caret, blinking twice a second, never leaves: a menu, a hover or a dialog closed long ago kept

@@ -42,10 +42,15 @@ pub enum Input {
 
 /// Gives the page's scripts the user's input, as a browser makes events of it (the DOM's pointer and text input,
 /// lilyframe_jsbridge 09-host.js); true when the page took it (cancelled it, or its default action did something).
+/// The pointer is at a point of the window: the page hears it in its own client area (`clientX`, `clientY` from the
+/// corner of the view's `bounds`), which is the window's for the window's page and is not for a WebContentsView's page
+/// drawn at its view's bounds (`view_pages.rs`).
 pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input: Input) -> bool {
+    let client = |at: (f32, f32), view: &View| (at.0 - view.bounds.x, at.1 - view.bounds.y);
     match input {
         Input::Move(at, mods) => {
             let node = view.node_at(at.0, at.1);
+            let at = client(at, view);
             s.pointer_input(w, view, "move", node, at, 0, mods, (0.0, 0.0))
         }
         Input::Button(kind, at, button, mods) => {
@@ -57,6 +62,7 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
                 b => b,
             };
             let kind = if kind == PointerKind::Down { "down" } else { "up" };
+            let at = client(at, view);
             s.pointer_input(w, view, kind, node, at, button, mods, (0.0, 0.0))
         }
         Input::Wheel(at, (dx, dy), mods) => {
@@ -69,7 +75,7 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             }
             // Shift turns the wheel sideways, as Chromium does; a gesture that is sideways already keeps its own.
             let delta = if dx == 0.0 && mods & keys::MOD_SHIFT != 0 { (dy, 0.0) } else { (dx, dy) };
-            let taken = s.pointer_input(w, view, "wheel", node, at, 0, mods, delta);
+            let taken = s.pointer_input(w, view, "wheel", node, client(at, view), 0, mods, delta);
             if taken && delta != (0.0, 0.0) {
                 view.note_scroll_activity();
             }
@@ -81,9 +87,9 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
                 return false;
             }
             // Chromium's numbers: deltaY -100 ln(scale) in CSS pixels (negative apart, as the wheel up), Ctrl held.
-            s.pointer_input(w, view, "pinch", node, at, 0, mods | keys::MOD_CONTROL, (0.0, -100.0 * scale.ln()))
+            s.pointer_input(w, view, "pinch", node, client(at, view), 0, mods | keys::MOD_CONTROL, (0.0, -100.0 * scale.ln()))
         }
-        Input::Leave(at, mods) => s.pointer_input(w, view, "leave", None, at, 0, mods, (0.0, 0.0)),
+        Input::Leave(at, mods) => s.pointer_input(w, view, "leave", None, client(at, view), 0, mods, (0.0, 0.0)),
         Input::Key(key, action, mods, typed, keyboard) => {
             let printable = keys::printable(key);
             let (key_code, on_layout) =
@@ -180,6 +186,9 @@ pub struct LiveScripts {
     pending_move: Option<((f32, f32), i32)>,
     /// The modifiers of the last key or button (a move's are those).
     mods: i32,
+    /// A script run before the page's own, its DOM there (an Electron page's preload: unbound-electron's runtime and
+    /// the app's), with the name its stack traces give it.
+    preload: Option<(String, String)>,
 }
 
 impl LiveScripts {
@@ -192,7 +201,13 @@ impl LiveScripts {
         live: Option<crate::live::LiveSite>,
         grants: Grants,
     ) -> LiveScripts {
-        LiveScripts { world, scripts: None, dom, bytecode, live, grants, viewport: None, swallow_char: false, pending_move: None, mods: 0 }
+        LiveScripts { world, scripts: None, dom, bytecode, live, grants, viewport: None, swallow_char: false, pending_move: None, mods: 0, preload: None }
+    }
+
+    /// A script run before the page's own when they start (`name` in its stack traces): an Electron page's preload.
+    pub fn with_preload(mut self, name: &str, code: String) -> LiveScripts {
+        self.preload = Some((name.to_owned(), code));
+        self
     }
 
     /// Whether the page's scripts run (a world was made for them).
@@ -254,7 +269,18 @@ impl LiveScripts {
             }
             None if view.frames >= 1 => {
                 let Some(dom) = self.dom.take() else { return };
-                let s = Scripts::start_granted(w, view, &dom, &self.bytecode, size, self.live.take(), "", self.grants.clone());
+                let preload = self.preload.take();
+                let s = Scripts::start_with_preload(
+                    w,
+                    view,
+                    &dom,
+                    &self.bytecode,
+                    size,
+                    self.live.take(),
+                    "",
+                    self.grants.clone(),
+                    preload.as_ref().map(|(name, code)| (name.as_str(), code.as_str())),
+                );
                 w.set_budget(250);
                 // The DOM's JSON and the bytecode are in the world now: given back.
                 self.bytecode = Vec::new();
@@ -296,6 +322,23 @@ impl LiveScripts {
                 view.pointer(host, p);
             }
         }
+    }
+
+    /// A trackpad's scroll at `at` (a point of the window), in pixels right and down, with its phase and momentum: the
+    /// page's wheel event first, the view scrolled when the page did not cancel it (told of the gesture all the same,
+    /// so that its phases keep their count), as FrogLight's loop gives it to the window's page.
+    pub fn precise_scroll(&mut self, view: &mut View, host: &mut dyn Host, at: (f32, f32), delta: (f64, f64), phase: u8, momentum: u8, mods: i32) {
+        self.flush_move(view);
+        let cancelled = delta != (0.0, 0.0) && self.input(view, Input::Wheel(at, delta, mods));
+        let (right, down) = if cancelled { (0.0, 0.0) } else { delta };
+        view.precise_scroll(host, at.0, at.1, right as f32, down as f32, phase, momentum);
+    }
+
+    /// The pointer left the page (the window, or the page's part of it), from `at`: what it hovered is hovered no more.
+    pub fn leave(&mut self, view: &mut View, at: (f32, f32)) {
+        self.pending_move = None;
+        self.input(view, Input::Leave(at, self.mods));
+        view.pointer_left();
     }
 
     /// A key as GLFW reports it, and the character it types when the host knows it (GLFW gives it right after the key);
@@ -361,6 +404,11 @@ impl LiveScripts {
     /// The site's folder, for a page compiled from one.
     pub fn site_root(&self) -> Option<String> {
         self.scripts.as_ref().and_then(Scripts::site_root)
+    }
+
+    /// The page's scripts, once started.
+    pub fn scripts(&self) -> Option<&Scripts> {
+        self.scripts.as_ref()
     }
 
     /// Calls one of the page's functions by name (a test's), what it changes applied; None before the scripts start.

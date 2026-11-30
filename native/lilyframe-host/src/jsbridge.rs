@@ -102,11 +102,23 @@ pub struct Api {
     set_wake: Option<WakeSetter>,
     /// `lfjs_trim`, optional idle memory compaction / GC hint.
     trim: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// `lfjs_heap_stats`, in bridges since a window's memory is read by scalpel (optional: an older bridge says
+    /// nothing of its heaps).
+    heap_stats: Option<HeapStatsFn>,
     /// `lfjs_eval` (every bridge has it; optional so that a host's script is the only thing it is needed for).
     eval: Option<EvalFn>,
+    /// `lfjs_port_hub` and `lfjs_new_in_port_hub`, in bridges since a page and its iframes pass MessagePorts to each
+    /// other (optional: an older bridge's iframes have ports of their own, and a port posted to one is not delivered).
+    port_hub: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
+    new_in_port_hub: Option<NewInHubFn>,
+    /// `lfjs_pending` (optional): whether a world has news of its workers or through its ports.
+    pending: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
 
+type NewInHubFn = unsafe extern "C" fn(Option<HostFn>, *mut c_void, usize, usize, u32, u64) -> *mut c_void;
+
 type EvalFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_char, i32) -> i32;
+type HeapStatsFn = unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char;
 
 /// A wake the bridge calls from a worker's thread when it has news for the page (`lfjs_set_wake`).
 pub type WakeFn = unsafe extern "C" fn(*mut c_void);
@@ -115,6 +127,46 @@ type WakeSetter = unsafe extern "C" fn(*mut c_void, Option<WakeFn>, *mut c_void)
 /// The libraries tried, each with its functions or why it could not be used (tried once: a path that failed fails again
 /// without being loaded again).
 static LOADED: OnceLock<Mutex<Vec<(PathBuf, Result<&'static Api, String>)>>> = OnceLock::new();
+
+/// `on_exit(user, id, code)`, called on the program's own thread once it has ended (`lfjs_node_start`).
+pub type NodeExitFn = unsafe extern "C" fn(*mut c_void, u32, i32);
+/// `lfjs_node_start(options, length, on_exit, user)`: a Node program on an isolate and a thread of its own, in this
+/// process (the bridge's src/node, docs/node-isolate.md); its id, 0 when it could not start.
+pub type NodeStartFn = unsafe extern "C" fn(*const c_char, usize, Option<NodeExitFn>, *mut c_void) -> u32;
+/// `lfjs_node_stop(id)`: ends a program `lfjs_node_start` started.
+pub type NodeStopFn = unsafe extern "C" fn(u32);
+
+/// The Node runtime of the first bridge loaded that has one (optional exports: bridges since src/node, unix and V8).
+static NODE: OnceLock<(NodeStartFn, NodeStopFn)> = OnceLock::new();
+
+/// The bridge's Node runtime, once a bridge that has one is loaded (`plugins` lends it to the plugins that ask,
+/// `lf_plugin_node`).
+pub fn node_runtime() -> Option<(NodeStartFn, NodeStopFn)> {
+    NODE.get().copied()
+}
+
+/// `on_output(user, id, kind, bytes, length)`, on the program's thread: what it writes and sends (`lfjs_node_start_piped`).
+pub type NodeOutputFn = unsafe extern "C" fn(*mut c_void, u32, i32, *const u8, usize);
+/// `lfjs_node_start_piped(options, length, on_exit, on_output, user)`: `lfjs_node_start`, its program talking to the
+/// caller (its stdout, stderr and messages to `on_output`).
+pub type NodeStartPipedFn = unsafe extern "C" fn(*const c_char, usize, Option<NodeExitFn>, Option<NodeOutputFn>, *mut c_void) -> u32;
+/// `lfjs_node_input(id, kind, bytes, length)`: its stdin, its stdin's end, a message, the channel's end; 1 taken.
+pub type NodeInputFn = unsafe extern "C" fn(u32, i32, *const u8, usize) -> i32;
+
+/// The bridge's Node runtime with its programs' channel (`lilyframe.node`, node.rs).
+#[derive(Clone, Copy)]
+pub struct NodePipes {
+    pub start: NodeStartPipedFn,
+    pub input: NodeInputFn,
+    pub stop: NodeStopFn,
+}
+
+static NODE_PIPES: OnceLock<NodePipes> = OnceLock::new();
+
+/// The bridge's Node runtime with its channel, once a bridge that has one is loaded (bridges since the channel).
+pub fn node_pipes() -> Option<NodePipes> {
+    NODE_PIPES.get().copied()
+}
 
 /// The bridge in the library at `path`: loaded the first time, its ABI checked.
 pub fn load(path: &Path) -> Result<&'static Api, String> {
@@ -236,7 +288,11 @@ fn open(path: &Path) -> Result<Api, String> {
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
         trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
+        heap_stats: sym(b"lfjs_heap_stats\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, HeapStatsFn>(p) }),
         eval: sym(b"lfjs_eval\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, EvalFn>(p) }),
+        port_hub: sym(b"lfjs_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
+        new_in_port_hub: sym(b"lfjs_new_in_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, NewInHubFn>(p) }),
+        pending: sym(b"lfjs_pending\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
     };
     if api.calling_realm.is_none() {
         eprintln!("scripts: {} does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted", path.display());
@@ -245,6 +301,20 @@ fn open(path: &Path) -> Result<Api, String> {
     let abi = unsafe { (api.abi_version)() };
     if abi != LFJS_ABI_VERSION {
         return Err(format!("{}: JS bridge ABI {abi}, not {LFJS_ABI_VERSION}", path.display()));
+    }
+    if let (Some(start), Some(stop)) = (sym(b"lfjs_node_start\0"), sym(b"lfjs_node_stop\0")) {
+        // SAFETY: the exports' signatures are the bridge's (its src/lib.rs).
+        let _ = NODE.set(unsafe { (std::mem::transmute::<*mut c_void, NodeStartFn>(start), std::mem::transmute::<*mut c_void, NodeStopFn>(stop)) });
+        if let (Some(piped), Some(input)) = (sym(b"lfjs_node_start_piped\0"), sym(b"lfjs_node_input\0")) {
+            // SAFETY: as above.
+            let _ = NODE_PIPES.set(unsafe {
+                NodePipes {
+                    start: std::mem::transmute::<*mut c_void, NodeStartPipedFn>(piped),
+                    input: std::mem::transmute::<*mut c_void, NodeInputFn>(input),
+                    stop: std::mem::transmute::<*mut c_void, NodeStopFn>(stop),
+                }
+            });
+        }
     }
     Ok(api)
 }
@@ -338,6 +408,13 @@ impl World {
     /// A world of the bridge `api`, declared `capabilities` (the bridge's JSON or manifest lines; "" for none, as an
     /// iframe's) before the page loads, with the host's clipboard. None when the bridge cannot make one.
     pub fn open(api: &'static Api, capabilities: &str, clipboard: Option<ClipboardOp>) -> Option<World> {
+        Self::open_in(api, capabilities, clipboard, None)
+    }
+
+    /// `open`, the world sharing the ports of the world whose hub is `hub` (`port_hub`: an iframe's page's world in
+    /// its page's), so that MessagePorts pass between them in their messages. A bridge that cannot, or a hub gone: a
+    /// world of its own.
+    pub fn open_in(api: &'static Api, capabilities: &str, clipboard: Option<ClipboardOp>, hub: Option<u64>) -> Option<World> {
         // (No more stack for its scripts than the thread has: `script_stack`.)
         let Some(stack) = script_stack() else {
             eprintln!("scripts: too little of the thread's stack is left to run any ({} KiB at least): the page runs none", 2 * SCRIPT_STACK_LEAST >> 10);
@@ -346,7 +423,11 @@ impl World {
         let mut context = Box::new(Context { api, clipboard });
         let ctx = &mut *context as *mut Context as *mut c_void;
         // SAFETY: the callback and its context live as long as the world; 64 MB of script memory at most.
-        let js = unsafe { (api.new)(Some(host), ctx, MEMORY_LIMIT, stack, LFJS_DOM) };
+        let in_hub = match (hub, api.new_in_port_hub) {
+            (Some(hub), Some(new_in)) => unsafe { new_in(Some(host), ctx, MEMORY_LIMIT, stack, LFJS_DOM, hub) },
+            _ => std::ptr::null_mut(),
+        };
+        let js = if in_hub.is_null() { unsafe { (api.new)(Some(host), ctx, MEMORY_LIMIT, stack, LFJS_DOM) } } else { in_hub };
         if js.is_null() {
             return None;
         }
@@ -380,6 +461,16 @@ impl World {
         }
     }
 
+    /// The id of the world's ports' hub, for its iframes' pages' worlds to be made in it (`open_in`); None from a
+    /// bridge that cannot share one.
+    pub fn port_hub(&self) -> Option<u64> {
+        match self.api.port_hub {
+            // SAFETY: a live world.
+            Some(f) if !self.js.is_null() => Some(unsafe { f(self.js) }).filter(|&h| h != 0),
+            _ => None,
+        }
+    }
+
     /// How long a call may run, in milliseconds.
     pub fn set_budget(&mut self, ms: u32) {
         if self.js.is_null() {
@@ -397,6 +488,25 @@ impl World {
             // SAFETY: a live world on its owning thread, outside any host callback.
             unsafe { trim(self.js) };
         }
+    }
+
+    /// What the world's JS engine holds, and its workers', as the bridge's JSON (`lfjs_heap_stats`: the page's world
+    /// first, then each worker's, each with its heap's totals and spaces in bytes). None when the bridge cannot say, or
+    /// the world is gone.
+    pub fn heap_stats(&mut self) -> Option<String> {
+        let stats = self.api.heap_stats?;
+        if self.js.is_null() {
+            return None;
+        }
+        let mut length = 0usize;
+        // SAFETY: a live world on its owning thread, outside any host callback; the text is the bridge's until its next
+        // call on this thread, copied at once.
+        let text = unsafe { stats(self.js, &mut length) };
+        if text.is_null() {
+            return None;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), length) };
+        Some(String::from_utf8_lossy(bytes).into_owned())
     }
 
     /// After an entry: a world that passed its memory limit runs nothing more, so it is freed now rather than when the
@@ -476,6 +586,14 @@ impl JsWorld for World {
 
     fn loads_bytecode_files(&self) -> bool {
         self.api.load_bytecode_file.is_some()
+    }
+
+    fn pending(&self) -> bool {
+        match self.api.pending {
+            // SAFETY: a live world.
+            Some(f) if !self.js.is_null() => (unsafe { f(self.js) }) > 0,
+            _ => false,
+        }
     }
 
     fn set_budget(&mut self, ms: u32) {

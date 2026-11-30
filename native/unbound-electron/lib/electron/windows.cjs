@@ -32,14 +32,24 @@ const lazy = {
   get protocol() {
     return require('./protocol.cjs');
   },
+  get system() {
+    return require('./system.cjs');
+  },
 };
 
+/**
+ * The option that makes a BrowserWindow the page host of a WebContentsView (viewWebContents): it holds the view's page
+ * in a FrogLight window of its own, never shown, and is none of the app's windows (getAllWindows, the app's quit).
+ */
+const PAGE_HOST = Symbol('the page host of a WebContentsView');
+
 let server = null;
-async function ensureServer() {
-  if (!server) {
-    server = new Server(onWindow);
-    await server.listen();
-  }
+/**
+ * The link's server, listening. (One promise for all: two windows loading in the same turn both wait for it to listen;
+ * the second one was given it before, its address not known yet, and its FrogLight could not connect.)
+ */
+function ensureServer() {
+  if (!server) server = new Server(onWindow).listen();
   return server;
 }
 
@@ -50,7 +60,9 @@ let nextContentsId = 1;
 let focusedWindow = null;
 
 function onWindow(link, hello) {
-  const win = windows.get(Number(hello.window));
+  // (A WebContentsView's page host is none of the app's windows, but its FrogLight connects as theirs do.)
+  const id = Number(hello.window);
+  const win = windows.get(id) || [...pageHosts].find((w) => w.id === id);
   if (!win || win._link || win.isDestroyed()) {
     link.close();
     return;
@@ -91,7 +103,7 @@ class WebContents extends EventEmitter {
     this._nextExec = 1;
     this._windowOpenHandler = null;
     this._audioMuted = false;
-    this._userAgent = `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/${versions.lilyframe} Electron/${versions.electron} Safari/537.36`;
+    this._userAgent = null; // (its session's until it is set)
     this.ipc = new IpcMain();
     this.session = lazy.protocol.session.defaultSession;
     this.hostWebContents = null;
@@ -126,8 +138,10 @@ class WebContents extends EventEmitter {
       },
       frames: [],
       framesInSubtree: [],
-      routingId: 1,
-      frameTreeNodeId: 1,
+      // (One frame a page: its WebContents's id names it, in webFrameMain.fromId(processId, routingId) too.)
+      routingId: this.id,
+      frameTreeNodeId: this.id,
+      frameToken: require('node:crypto').randomUUID(),
       get processId() {
         return self.getProcessId();
       },
@@ -313,7 +327,14 @@ class WebContents extends EventEmitter {
     this._userAgent = String(ua);
   }
   getUserAgent() {
-    return this._userAgent;
+    return this._userAgent === null ? this.session.getUserAgent() : this._userAgent;
+  }
+  /** Electron's `userAgent` property: getUserAgent and setUserAgent. */
+  get userAgent() {
+    return this.getUserAgent();
+  }
+  set userAgent(ua) {
+    this.setUserAgent(ua);
   }
   setDevToolsWebContents() {}
   openDevTools() {
@@ -359,7 +380,9 @@ class WebContents extends EventEmitter {
   }
   stopFindInPage() {}
   getProcessId() {
-    return this._win._child ? this._win._child.pid : 0;
+    // (A view's page drawn in a window runs in that window's FrogLight.)
+    const win = this._win._hostWindow || this._win;
+    return win._child ? win._child.pid : 0;
   }
   getOSProcessId() {
     return this.getProcessId();
@@ -383,7 +406,7 @@ class WebContents extends EventEmitter {
   incrementCapturerCount() {}
   decrementCapturerCount() {}
   getOwnerBrowserWindow() {
-    return this._win;
+    return BrowserWindow.fromWebContents(this);
   }
   close() {
     this._win.close();
@@ -585,10 +608,23 @@ class BrowserWindow extends EventEmitter {
     this._navigating = null; // { resolve, reject } of the load under way
     this._respawning = false;
     this._closeSent = false;
+    this._pageHost = options[PAGE_HOST] === true;
+    if (this._pageHost) this._visible = false;
+    // (The page hosts whose pages this window's FrogLight draws, at their views' bounds; and, for a page host, the
+    // window drawing its page, null while it runs in a hidden window of its own or not at all.)
+    this._hosted = new Set();
+    this._hostWindow = null;
+    this._viewsOnly = false;
+    this._layoutDue = false;
+    this._contentView = null;
     this.webContents = new WebContents(this, prefs);
     this._prefs = prefs;
-    windows.set(this.id, this);
-    process.nextTick(() => lazy.app.emit('browser-window-created', cancelable(), this));
+    if (this._pageHost) {
+      pageHosts.add(this);
+    } else {
+      windows.set(this.id, this);
+      process.nextTick(() => lazy.app.emit('browser-window-created', cancelable(), this));
+    }
     if (this.webContents) setImmediate(() => !this._destroyed && lazy.app.emit('web-contents-created', cancelable(), this.webContents));
   }
 
@@ -599,7 +635,9 @@ class BrowserWindow extends EventEmitter {
     return focusedWindow && !focusedWindow._destroyed ? focusedWindow : null;
   }
   static fromWebContents(wc) {
-    return (wc && wc._win && !wc._win._destroyed && wc._win) || null;
+    if (!(wc && wc._win && !wc._win._destroyed)) return null;
+    // (A view's contents belong to the window the view is in, when it is in one.)
+    return wc._win._pageHost ? viewWindow(wc._view) : wc._win;
   }
   static fromId(id) {
     return windows.get(id) || null;
@@ -622,13 +660,16 @@ class BrowserWindow extends EventEmitter {
     if (options.hash) url.hash = options.hash;
     return this.loadURL(url.href);
   }
-  loadURL(url) {
-    return this._navigate(String(url), false);
+  loadURL(url, options) {
+    return this._navigate(String(url), false, options);
   }
-  async _navigate(url, reload) {
+  async _navigate(url, reload, options = {}) {
     if (this._destroyed) throw new Error('unbound-electron: the window was destroyed');
+    // (A page from the web: the main process is its network, lib/electron/network.cjs.)
+    if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {});
+    this._navigation = (this._navigation || 0) + 1;
     const wc = this.webContents;
-    const resolved = await resolvePage(url);
+    const resolved = await resolvePage(url, { webContents: wc, resourceType: 'mainFrame' });
     if (!resolved) {
       const e = new Error(`ERR_UNKNOWN_URL_SCHEME (-302) loading '${url}'`);
       e.code = 'ERR_UNKNOWN_URL_SCHEME';
@@ -643,8 +684,78 @@ class BrowserWindow extends EventEmitter {
     wc.emit('did-start-navigation', { url, isSameDocument: false, isMainFrame: true, frame: wc.mainFrame, initiator: undefined }, url, false, true);
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
     const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
-    if (this._child) {
-      // Another page: this window's FrogLight starts again (its link closes, the window stays).
+    if (this._child || this._hostWindow) {
+      // Another page: this window's FrogLight starts again (its link closes, the window stays); a view's page drawn
+      // in a window is opened again there.
+      this._respawning = true;
+      this._kill();
+    }
+    await this._spawn(resolved);
+    return done;
+  }
+  /**
+   * A page from the web (`loadURL('https://…')`), loaded by this process as Chromium's network service loads one: its
+   * session's webRequest listeners, interception and cookies, its redirects followed (`will-redirect`,
+   * `did-redirect-navigation`), its address the one it ended at. The window's FrogLight is then started on the body,
+   * kept where the spool mirrors the address (lib/electron/protocol.cjs's loadPage), and asks this process for the
+   * page's other files, fetches and cookies as it needs them (`_request`). A network failure is did-fail-load with
+   * Chromium's code, and the promise rejected as Electron's (`ERR_NAME_NOT_RESOLVED (-105) loading '…'`).
+   * `options` are loadURL's: httpReferrer, extraHeaders, postData (`[{ type: 'rawData', bytes }]`), userAgent.
+   */
+  async _navigateRemote(url, options) {
+    const wc = this.webContents;
+    const navigation = (this._navigation = (this._navigation || 0) + 1);
+    const frame = wc.mainFrame;
+    const navigationDetails = (to) => ({ url: to, isSameDocument: false, isMainFrame: true, frame, initiator: undefined });
+    wc._loading = true;
+    wc.emit('did-start-loading');
+    wc.emit('did-start-navigation', navigationDetails(url), url, false, true, frame.processId, frame.routingId);
+    const headers = {};
+    for (const line of String(options.extraHeaders || '').split(/\r?\n/)) {
+      const i = line.indexOf(':');
+      if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+    if (options.userAgent) headers['User-Agent'] = String(options.userAgent);
+    const posted = Array.isArray(options.postData) ? Buffer.concat(options.postData.filter((d) => d && d.bytes).map((d) => Buffer.from(d.bytes))) : null;
+    const httpReferrer = typeof options.httpReferrer === 'string' ? options.httpReferrer : options.httpReferrer && options.httpReferrer.url;
+    const loaded = await lazy.protocol.loadPage(
+      url,
+      { webContents: wc },
+      {
+        method: posted ? 'POST' : 'GET',
+        body: posted,
+        headers,
+        referrer: httpReferrer || '',
+        onRedirect: (to) => {
+          if (navigation !== this._navigation) return false;
+          const e = Object.assign(cancelable(), navigationDetails(to));
+          wc.emit('will-redirect', e, to, false, true, frame.processId, frame.routingId);
+          if (e.defaultPrevented) return false;
+          wc.emit('did-redirect-navigation', Object.assign(cancelable(), navigationDetails(to)), to, false, true, frame.processId, frame.routingId);
+          return true;
+        },
+      },
+    );
+    const aborted = navigation !== this._navigation || this._destroyed;
+    if (aborted || loaded.failed) {
+      const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
+      const e = new Error(`${code} (${errno}) loading '${url}'`);
+      e.code = code;
+      e.errno = errno;
+      e.url = url;
+      if (!this._destroyed) {
+        if (!aborted) wc._loading = false;
+        wc.emit('did-fail-load', cancelable(), errno, code, url, true, frame.processId, frame.routingId);
+        if (!aborted) wc.emit('did-stop-loading');
+      }
+      throw e;
+    }
+    const resolved = remoteSite(loaded);
+    wc._url = loaded.url;
+    wc.emit('did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
+    if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
+    const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
+    if (this._child || this._hostWindow) {
       this._respawning = true;
       this._kill();
     }
@@ -653,9 +764,17 @@ class BrowserWindow extends EventEmitter {
   }
   async _spawn(resolved) {
     const s = await ensureServer();
+    // A WebContentsView's page whose view is in a window: drawn in that window, at the view's bounds (_hostView). One
+    // in no window runs in a FrogLight window of its own, never shown, until its view is put in one.
+    const into = this._pageHost && !this._destroyed ? viewWindow(this.webContents._view) : null;
+    if (into) {
+      into._hostView(this, resolved);
+      return;
+    }
     this._site = resolved;
     this._link = null;
     this._closeSent = false;
+    this._viewsOnly = !!resolved.blank;
     const child = spawnWindow({
       site: resolved.site,
       page: resolved.page,
@@ -698,8 +817,10 @@ class BrowserWindow extends EventEmitter {
     });
     const wc = this.webContents;
     const files = [];
-    if (this._prefs.preload) files.push(path.resolve(String(this._prefs.preload)));
-    for (const f of wc.session.getPreloads ? wc.session.getPreloads() : []) files.push(path.resolve(f));
+    // (A window started on a blank page of its own for its views runs none of the app's preloads: Electron's window
+    // that loaded nothing runs no page.)
+    if (this._prefs.preload && !this._viewsOnly) files.push(path.resolve(String(this._prefs.preload)));
+    for (const f of wc.session.getPreloads && !this._viewsOnly ? wc.session.getPreloads() : []) files.push(path.resolve(f));
     const init = {
       platform: process.platform,
       arch: process.arch,
@@ -739,10 +860,115 @@ class BrowserWindow extends EventEmitter {
       menu: menu ? menu._template() : null,
       appName: lazy.app.getName(),
       url: wc._url,
+      // (A page of the app's scheme served from its spool: the folder, and the address it stands for.)
+      schemeSite: (this._site && this._site.schemeSite) || null,
+      // (A page from the web: its other files, fetches and cookies are this process's to answer, as its network.)
+      network: !!(this._site && this._site.network),
+      // (The schemes registered as privileged: a standard one's addresses have an origin of their own in the page, as
+      // http's do, and a page of a secure one is a secure context.)
+      standardSchemes: lazy.protocol.schemesWith('standard'),
+      secureSchemes: lazy.protocol.schemesWith('secure'),
     });
     if (this._fullscreen) this._command({ op: 'setFullScreen', flag: true });
     const queued = this._queue.splice(0);
     for (const [kind, value] of queued) link.sendJson(kind, value);
+    // The views' pages this window draws, opened in its (new) FrogLight, and laid out.
+    for (const host of this._hosted) if (host._site && !host._destroyed) link.sendJson(TO_WINDOW.COMMAND, viewPageCommand(host));
+    if (this._hosted.size > 0) this._layoutViews();
+  }
+  /**
+   * A WebContentsView's page drawn in this window, as Electron draws it: `host` (the page host holding the view's
+   * contents) loaded `resolved`, which this window's FrogLight opens as a page of its own (`viewPage`), with its own
+   * document, scripts and preload; that page connects to this process as `host` (its own link: its IPC, its events), and
+   * is drawn at its view's bounds (`viewLayout`). A window that has no page yet is started on a blank page of its own
+   * (an app whose window is all views). A page that ran in a hidden window of its own, or in another window, starts
+   * again here: Electron keeps it running across the move (docs/electron-compat.md).
+   */
+  _hostView(host, resolved) {
+    if (this._destroyed) return;
+    // (Out of its hidden window, or of the window that drew it: that page ends, its link and ports with it.)
+    if (host._child || (host._hostWindow && host._hostWindow !== this)) {
+      host._respawning = true;
+      host._kill();
+      host._child = null;
+    }
+    host._site = resolved;
+    host._link = null;
+    host._closeSent = false;
+    host._hostWindow = this;
+    this._hosted.add(host);
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, viewPageCommand(host));
+    else if (!this._child && !this._blankSpawn) {
+      this._blankSpawn = this._spawn({ site: path.join(__dirname, 'blank'), page: 'index.html', blank: true })
+        .catch((e) => process.stderr.write(`unbound-electron: window ${this.id}: ${e.message}\n`))
+        .finally(() => (this._blankSpawn = null));
+    }
+    this._scheduleLayout();
+  }
+  /** The links of the views' pages this window draws, closed with its FrogLight (their ports with them). */
+  _closeHostedLinks() {
+    for (const host of this._hosted) {
+      if (host._link) host._link.close();
+      host._link = null;
+      ports.endpointGone(host._endpoint);
+    }
+  }
+  /** A view's page this window drew no more (its contents navigated, closed, or drawn in another window). */
+  _unhost(host) {
+    if (!this._hosted.delete(host)) return;
+    if (host._hostWindow === this) host._hostWindow = null;
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewPageDrop', id: host.id });
+  }
+  /** The window's views laid out again once this turn is over (several changes, one layout). */
+  _scheduleLayout() {
+    if (this._layoutDue || this._destroyed) return;
+    this._layoutDue = true;
+    process.nextTick(() => {
+      this._layoutDue = false;
+      this._layoutViews();
+    });
+  }
+  /**
+   * Where each view's page is drawn, bottom to top as the view tree paints (a view's children over it, later
+   * siblings over earlier ones): its bounds in the window (each view's bounds are its parent's coordinates), what its
+   * parents leave of it (clip), whether it and its parents are visible, its background. A loaded view's page that this
+   * window does not draw yet is opened here. Sent to the window's FrogLight (`viewLayout`); a page it holds that is not
+   * listed (its view taken out of the window) stays there, hidden, running.
+   */
+  _layoutViews() {
+    if (this._destroyed) return;
+    const views = [];
+    const traced = process.env.UNBOUND_ELECTRON_TRACE_VIEWS ? [] : null;
+    const root = this._contentView;
+    if (root) {
+      const { width, height } = this.getContentBounds();
+      const within = (a, b) => {
+        const x = Math.max(a.x, b.x);
+        const y = Math.max(a.y, b.y);
+        return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x), height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) };
+      };
+      const walk = (view, ox, oy, clip, visible) => {
+        for (const child of view.children) {
+          const b = child._bounds;
+          const box = { x: ox + b.x, y: oy + b.y, width: b.width, height: b.height };
+          const shown = visible && child._visible !== false;
+          const inner = within(clip, box);
+          const wc = child.webContents;
+          const host = wc && wc._view === child && wc._win && wc._win._pageHost && !wc._win._destroyed ? wc._win : null;
+          if (host) {
+            if (host._hostWindow !== this && host._site) this._hostView(host, host._site);
+            if (host._hostWindow === this) {
+              views.push({ id: host.id, ...box, clip: inner, visible: shown, background: child._background || null });
+              if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
+            }
+          }
+          walk(child, box.x, box.y, inner, shown);
+        }
+      };
+      walk(root, 0, 0, { x: 0, y: 0, width, height }, root._visible !== false);
+    }
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views });
+    if (traced) traceViews(this, views, traced);
   }
   _frame(kind, body) {
     let msg;
@@ -783,14 +1009,58 @@ class BrowserWindow extends EventEmitter {
         this.webContents._sendSync(msg, answer);
         break;
       case 'protocol':
-        resolvePage(String(msg.url)).then(
+        // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
+        resolvePage(String(msg.url), { webContents: this.webContents, resourceType: resourceTypeOf(String(msg.url)), initiator: this.webContents._url }).then(
           (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
         break;
+      case 'protocol-fetch':
+        // (A page's fetch() of the app's scheme: the handler's answer, its method, headers and body passed on.)
+        protocolFetch(msg.request || {}, { webContents: this.webContents, resourceType: 'xhr', initiator: this.webContents._url, fromPage: true }).then(answer, (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
+        break;
+      case 'cookie-get':
+        // (A page from the web reading document.cookie: its session's cookies for its address, HttpOnly ones left out.)
+        answer(JSON.stringify(this.webContents.session.cookies.header(pageCookieURL(this.webContents, msg.url), { http: false })));
+        break;
+      case 'cookie-set':
+        this.webContents.session.cookies.setFromHeader(pageCookieURL(this.webContents, msg.url), String(msg.cookie || ''), { http: false });
+        answer('1');
+        break;
+      case 'navigate':
+        answer('1');
+        this._pageNavigation(msg.request || msg);
+        break;
       default:
         answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
     }
+  }
+  /**
+   * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
+   * will-frame-navigate and will-navigate, which the app may prevent, then the window loads the address.
+   */
+  _pageNavigation(msg) {
+    const wc = this.webContents;
+    if (msg.reload) {
+      wc.reload();
+      return;
+    }
+    let url;
+    try {
+      url = new URL(String(msg.url || ''), wc._url || undefined).href;
+    } catch {
+      return;
+    }
+    const frame = wc.mainFrame;
+    const details = { url, isSameDocument: false, isMainFrame: true, frame, initiator: frame };
+    const frameEvent = Object.assign(cancelable(), details);
+    wc.emit('will-frame-navigate', frameEvent);
+    const e = Object.assign(cancelable(), details);
+    wc.emit('will-navigate', e, url, false, true, frame.processId, frame.routingId);
+    if (frameEvent.defaultPrevented || e.defaultPrevented) return;
+    this._navigate(url, false, { httpReferrer: wc._url }).catch((err) => {
+      if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
+    });
   }
   _windowEvent(msg) {
     const wc = this.webContents;
@@ -799,6 +1069,8 @@ class BrowserWindow extends EventEmitter {
         this.close();
         break;
       case 'did-finish-load':
+        // (The blank page a window of views was started on is none of the app's: Electron's window loaded nothing.)
+        if (this._viewsOnly) break;
         wc._loading = false;
         wc.emit('dom-ready', cancelable());
         wc.emit('did-frame-finish-load', cancelable(), true, 1, 1);
@@ -813,6 +1085,7 @@ class BrowserWindow extends EventEmitter {
         this.emit('ready-to-show');
         break;
       case 'page-title-updated': {
+        if (this._viewsOnly) break;
         const e = cancelable();
         wc._title = String(msg.title || '');
         this.emit('page-title-updated', e, wc._title, true);
@@ -823,11 +1096,22 @@ class BrowserWindow extends EventEmitter {
       case 'resize':
       case 'move':
         if (msg.bounds) this._bounds = { ...msg.bounds };
+        // (Its root view fills it, as Electron lays it out: its views are not moved, an app sets their bounds itself on
+        // 'resize', but what the window's size clips of them changes.)
+        if (msg.ev === 'resize' && this._contentView && this._contentView._window === this) {
+          const { width, height } = this.getContentBounds();
+          this._contentView.setBounds({ x: 0, y: 0, width, height });
+        }
         this.emit(msg.ev);
         this.emit(msg.ev === 'resize' ? 'resized' : 'moved');
         break;
       case 'focus':
         this._focused = true;
+        // (A view's contents focused in the window it is drawn in: its webContents' focus, not a window's.)
+        if (this._pageHost) {
+          wc.emit('focus');
+          break;
+        }
         focusedWindow = this;
         this.emit('focus');
         wc.emit('focus');
@@ -835,6 +1119,10 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'blur':
         this._focused = false;
+        if (this._pageHost) {
+          wc.emit('blur');
+          break;
+        }
         if (focusedWindow === this) focusedWindow = null;
         this.emit('blur');
         wc.emit('blur');
@@ -901,12 +1189,22 @@ class BrowserWindow extends EventEmitter {
     });
   }
   _kill() {
+    const into = this._hostWindow;
+    if (into) {
+      if (this._link) this._link.close();
+      this._link = null;
+      ports.endpointGone(this._endpoint);
+      into._unhost(this);
+      return;
+    }
     const child = this._child;
     if (!child) return;
     if (this._link) this._link.close();
     this._link = null;
-    // (The page's ports went with it.)
+    // (The page's ports went with it, and the views' pages it drew with their links: its next FrogLight opens them
+    // again, _attach.)
     ports.endpointGone(this._endpoint);
+    this._closeHostedLinks();
     try {
       child.kill();
     } catch {}
@@ -915,13 +1213,19 @@ class BrowserWindow extends EventEmitter {
     if (this._destroyed) return;
     this._destroyed = true;
     windows.delete(this.id);
+    pageHosts.delete(this);
     if (focusedWindow === this) focusedWindow = null;
     for (const d of this._dialogs.values()) d.resolve([]);
     this._dialogs.clear();
     ports.endpointGone(this._endpoint);
+    if (this._hostWindow) this._hostWindow._unhost(this);
+    // (The views' pages it drew stop with its FrogLight: loaded again, or put in another window, they start again.)
+    this._closeHostedLinks();
+    for (const host of this._hosted) if (host._hostWindow === this) host._hostWindow = null;
+    this._hosted.clear();
     this.webContents._gone();
     this.emit('closed');
-    lazy.app._windowGone(this);
+    if (!this._pageHost) lazy.app._windowGone(this);
   }
 
   // ---- Closing ----
@@ -966,15 +1270,19 @@ class BrowserWindow extends EventEmitter {
     const b = this._bounds;
     return { x: b.x ?? 0, y: b.y ?? 0, width: b.width, height: b.height };
   }
-  setBounds(bounds) {
+  // `animate` is Electron's: on macOS the window glides to its new frame as AppKit's
+  // setFrame:display:animate: does; elsewhere it is accepted and the window moves at once.
+  setBounds(bounds, animate) {
     this._bounds = { ...this._bounds, ...bounds };
-    this._command({ op: 'setBounds', ...bounds });
+    const command = { op: 'setBounds', ...bounds };
+    if (animate) command.animate = true;
+    this._command(command);
   }
   getContentBounds() {
     return this.getBounds();
   }
-  setContentBounds(b) {
-    this.setBounds(b);
+  setContentBounds(b, animate) {
+    this.setBounds(b, animate);
   }
   getNormalBounds() {
     return this.getBounds();
@@ -982,20 +1290,20 @@ class BrowserWindow extends EventEmitter {
   getSize() {
     return [this._bounds.width, this._bounds.height];
   }
-  setSize(width, height) {
-    this.setBounds({ width, height });
+  setSize(width, height, animate) {
+    this.setBounds({ width, height }, animate);
   }
   getContentSize() {
     return this.getSize();
   }
-  setContentSize(width, height) {
-    this.setSize(width, height);
+  setContentSize(width, height, animate) {
+    this.setSize(width, height, animate);
   }
   getPosition() {
     return [this._bounds.x ?? 0, this._bounds.y ?? 0];
   }
-  setPosition(x, y) {
-    this.setBounds({ x, y });
+  setPosition(x, y, animate) {
+    this.setBounds({ x, y }, animate);
   }
   center() {
     const area = require('./system.cjs').screen.getPrimaryDisplay().workArea;
@@ -1285,13 +1593,106 @@ class BrowserWindow extends EventEmitter {
     return [];
   }
   setTopBrowserView() {}
+  /** The window's root view: a WebContentsView of its own webContents, as Electron's BrowserWindow has. */
   get contentView() {
-    return { children: [], addChildView() {}, removeChildView() {}, setBounds() {}, getBounds: () => this.getBounds() };
+    if (!this._contentView) {
+      this._contentView = new (lazy.system.WebContentsView)({ webContents: this.webContents });
+      this._contentView._window = this;
+      const { width, height } = this.getContentBounds();
+      this._contentView._bounds = { x: 0, y: 0, width, height };
+    }
+    return this._contentView;
+  }
+  setContentView(view) {
+    if (this._contentView && this._contentView !== view) this._contentView._window = null;
+    this._contentView = view || null;
+    if (view) view._window = this;
+    this._scheduleLayout();
+  }
+  getContentView() {
+    return this.contentView;
   }
 }
 
-/** The windows' page for `url`: the folder FrogLight serves (`site`) and the page in it, or null. */
-async function resolvePage(url) {
+/** The WebContentsViews' page hosts (PAGE_HOST). */
+const pageHosts = new Set();
+
+/**
+ * The WebContents of a WebContentsView: `webContents` when it is given one (a window's, or another view's), else a new
+ * one, as Electron makes, its page held by a page host of its own. Its page is drawn in the window its view is in, at
+ * the view's bounds (BrowserWindow._hostView); loaded while its view is in no window, it runs in a FrogLight window of
+ * its own that is never shown, until the view is put in one (docs/electron-compat.md).
+ */
+function viewWebContents({ webContents, webPreferences } = {}) {
+  if (webContents instanceof WebContents) return webContents;
+  return new BrowserWindow({ show: false, webPreferences: { ...(webPreferences || {}) }, [PAGE_HOST]: true }).webContents;
+}
+
+/** The command that opens a page host's page in the window drawing it, at its view's size. */
+function viewPageCommand(host) {
+  const view = host.webContents._view;
+  const b = view ? view._bounds : host._bounds;
+  return { op: 'viewPage', id: host.id, site: host._site.site, page: host._site.page, width: b.width, height: b.height };
+}
+
+/** The view tree of `views` changed (a child added or removed, bounds, visibility, colour): their windows lay it out. */
+function viewsChanged(...views) {
+  const seen = new Set();
+  for (const v of views) {
+    const win = viewWindow(v);
+    if (win && !seen.has(win)) {
+      seen.add(win);
+      win._scheduleLayout();
+    }
+  }
+}
+
+/**
+ * UNBOUND_ELECTRON_TRACE_VIEWS: a window's views as it lays them out, bottom to top, each time that changes (on stderr):
+ * each one's page, whether it is shown (`states`: hidden itself or by a parent), its box and its clip in the window.
+ */
+function traceViews(win, views, states) {
+  const pages = new Map([...win._hosted].map((h) => [h.id, h]));
+  const line = views
+    .map((v, i) => {
+      const page = pages.get(v.id);
+      const url = page && page.webContents ? page.webContents.getURL() : '';
+      const box = `${v.x},${v.y} ${v.width}x${v.height}`;
+      const clipped = v.clip.width !== v.width || v.clip.height !== v.height ? ` clipped to ${v.clip.x},${v.clip.y} ${v.clip.width}x${v.clip.height}` : '';
+      return `\n  view ${v.id} ${states[i]} at ${box}${clipped}: ${url}`;
+    })
+    .join('');
+  if (line === win._tracedViews) return;
+  win._tracedViews = line;
+  process.stderr.write(`unbound-electron: window ${win.id}'s views (${views.length})${line}\n`);
+}
+
+/** The BrowserWindow a view is in (through its parents), or null. */
+function viewWindow(view) {
+  for (let v = view; v; v = v._parent) if (v._window) return v._window instanceof BrowserWindow && !v._window._destroyed ? v._window : null;
+  return null;
+}
+
+/** A resource's type by its address's extension, as webRequest names the types (what a page's file is for). */
+function resourceTypeOf(url) {
+  let ext = '';
+  try {
+    ext = path.extname(new URL(url).pathname).toLowerCase();
+  } catch {}
+  if (['.js', '.mjs', '.cjs'].includes(ext)) return 'script';
+  if (ext === '.css') return 'stylesheet';
+  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp', '.avif'].includes(ext)) return 'image';
+  if (['.woff', '.woff2', '.ttf', '.otf'].includes(ext)) return 'font';
+  if (['.mp4', '.webm', '.mp3', '.ogg', '.wav', '.m4a'].includes(ext)) return 'media';
+  if (['.html', '.htm'].includes(ext)) return 'subFrame';
+  return 'other';
+}
+
+/**
+ * The windows' page for `url`: the folder FrogLight serves (`site`) and the page in it, or null. `context` is the
+ * requester ({ webContents, resourceType }), for the session's webRequest listeners (lib/electron/protocol.cjs).
+ */
+async function resolvePage(url, context = null) {
   let parsed;
   try {
     parsed = new URL(url);
@@ -1302,11 +1703,20 @@ async function resolvePage(url) {
   if (parsed.protocol === 'file:') {
     file = fileURLToPath(parsed);
   } else {
-    file = await lazy.protocol.resolveToFile(url);
+    file = await lazy.protocol.resolveToFile(url, context);
   }
   if (!file || !fs.existsSync(file)) return null;
   const query = parsed.search || '';
   const hash = parsed.hash || '';
+  // A page the scheme's handler answered with bytes: served from the spool that mirrors its scheme, at its address, so
+  // that its relative addresses are the handler's too (the window maps <spool>/<scheme>/<host> back to <scheme>://<host>).
+  if (parsed.protocol !== 'file:') {
+    const mirror = lazy.protocol.spoolSite(url);
+    if (mirror && isInside(file, mirror.root)) {
+      const page = path.relative(mirror.root, file).split(path.sep).join('/') + query + hash;
+      return { site: mirror.root, page, file, schemeSite: { root: mirror.root, base: mirror.base } };
+    }
+  }
   // The folder served: UNBOUND_ELECTRON_SITE, else the app's folder when the page is in it (an Electron page reads the
   // app's other files by URL), else the page's own folder.
   const appPath = lazy.app.getAppPath();
@@ -1314,6 +1724,68 @@ async function resolvePage(url) {
   if (!site || !isInside(file, site)) site = isInside(file, appPath) ? appPath : path.dirname(file);
   const page = path.relative(site, file).split(path.sep).join('/') + query + hash;
   return { site, page, file };
+}
+
+/** The page of the web a window loaded (protocol.loadPage's answer) as resolvePage gives a page: the spool's mirror of its site. */
+function remoteSite(loaded) {
+  const mirror = lazy.protocol.spoolSite(loaded.url);
+  let rest = '';
+  try {
+    const u = new URL(loaded.url);
+    rest = u.search + u.hash;
+  } catch {}
+  if (mirror && isInside(loaded.file, mirror.root)) {
+    const page = path.relative(mirror.root, loaded.file).split(path.sep).join('/') + rest;
+    return { site: mirror.root, page, file: loaded.file, schemeSite: { root: mirror.root, base: mirror.base }, network: true };
+  }
+  // (A body the mirror could not hold at its place: its own folder, its relative addresses still asked by address.)
+  return { site: path.dirname(loaded.file), page: path.basename(loaded.file) + rest, file: loaded.file, network: true };
+}
+
+/** The address a page's document.cookie is for: the one it says when it is of its window's origin, else its window's. */
+function pageCookieURL(wc, url) {
+  try {
+    if (url && new URL(String(url)).origin === new URL(wc._url).origin) return String(url);
+  } catch {}
+  return wc._url;
+}
+
+/**
+ * A window's fetch() or XMLHttpRequest ({ url, method, headers, body, credentials, mode }) of the app's scheme or of
+ * the web, answered as the window's fetch reads it ({ status, statusText, headers, body64, url, redirected, type });
+ * `null` (the fetch fails: a TypeError) when a webRequest listener cancelled it, the network failed it or CORS refused
+ * it. `context` as resolvePage's.
+ */
+async function protocolFetch({ url, method, headers, body, credentials, mode }, context = null) {
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: body == null ? null : String(body), context, credentials, mode });
+  const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
+  if (!r) return notFound;
+  if (r.blocked) return 'null';
+  if (r.failed) {
+    // (What the console of a browser says: CORS's refusal, the network's error.)
+    const wc = context && context.webContents;
+    const said = r.console || `Failed to load resource: net::${r.failed.code}`;
+    if (wc && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }), 3, said, 0, String(url));
+    process.stderr.write(`unbound-electron: ${said}\n`);
+    return 'null';
+  }
+  if (r.file) {
+    let bytes;
+    try {
+      bytes = fs.readFileSync(r.file);
+    } catch {
+      return notFound;
+    }
+    return JSON.stringify({ status: 200, statusText: 'OK', headers: { 'content-type': contentType(r.file) }, body64: bytes.toString('base64') });
+  }
+  const where = r.url && r.url !== String(url) ? { url: r.url } : {};
+  const type = r.opaque ? 'opaque' : context && context.initiator && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
+  return JSON.stringify({ status: r.status, statusText: r.statusText, headers: r.headers, body64: r.bytes.toString('base64'), ...where, ...(r.redirected ? { redirected: true } : {}), type });
+}
+
+const CONTENT_TYPES = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };
+function contentType(file) {
+  return CONTENT_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
 }
 
 function isInside(file, folder) {
@@ -1328,11 +1800,17 @@ const webContentsModule = {
     return w ? w.webContents : null;
   },
   fromId: (id) => contents.get(id) || null,
-  fromFrame: () => null,
+  fromFrame: (frame) => [...contents.values()].find((wc) => wc.mainFrame === frame),
   fromDevToolsTargetId: () => null,
   create: () => {
     throw new Error('unbound-electron: webContents.create is not supported (a window is needed)');
   },
 };
 
-module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, resolvePage, ensureServer, _windows: windows };
+/** webFrameMain: a page's frame, by its process and routing ids or its token (each page here is one frame). */
+const webFrameMainModule = {
+  fromId: (processId, routingId) => [...contents.values()].map((wc) => wc.mainFrame).find((f) => f.processId === processId && f.routingId === routingId),
+  fromFrameToken: (processId, frameToken) => [...contents.values()].map((wc) => wc.mainFrame).find((f) => f.processId === processId && f.frameToken === frameToken) || null,
+};
+
+module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, webFrameMain: webFrameMainModule, resolvePage, resourceTypeOf, protocolFetch, ensureServer, viewWebContents, viewWindow, viewsChanged, _windows: windows, _pageHosts: pageHosts };

@@ -5,9 +5,12 @@
 // nothing: the windows and the main process then do as they do without scalpel. What a choice passes is said beside
 // it, the flag or the variable, so that a porting session can be run again by hand.
 //
-// Settings are plain data: { values: { <id>: <value> } (the ones not at their default), extra: '<more FrogLight
-// arguments>' }. The texts are English, translated where they are drawn (tools/scalpel-strings.cjs); an option's
-// `name` is a name, kept as it is (a scroll bar's system, a renderer, a locale).
+// Settings are plain data: { values: { <id>: <value> } (the ones not at their default), userAgent: '<the user's own
+// user agent>', extra: '<more FrogLight arguments>' }. The texts are English, translated where they are drawn
+// (tools/scalpel-strings.cjs); an option's `name` is a name, kept as it is (a scroll bar's system, a renderer, a locale).
+//
+// The user agent is the user's to type, or scalpel's --user-agent to give: no value is offered for it here, nor
+// anywhere in scalpel. Empty, the run says what it is (LilyFrame's own user agent).
 
 const RENDERERS = { darwin: ['metal', 'opengl'], win32: ['d3d12', 'd3d11', 'vulkan', 'opengl'], linux: ['vulkan', 'opengl'] };
 const RENDERER_NAMES = { metal: 'Metal', opengl: 'OpenGL', vulkan: 'Vulkan', d3d11: 'Direct3D 11', d3d12: 'Direct3D 12' };
@@ -160,14 +163,33 @@ const SETTINGS = [
   },
 ];
 
+const EXTRA_MAX = 400;
 const EXTRA = {
   id: 'extra',
   group: 'windows',
   label: 'More FrogLight arguments',
   variable: 'UNBOUND_ELECTRON_FROGLIGHT_ARGS',
   about: "Any other of FrogLight's options, for every window, after the ones above: split on spaces, or a JSON array of strings for one with a space in it.",
+  max: EXTRA_MAX,
 };
-const EXTRA_MAX = 400;
+const USER_AGENT = {
+  id: 'userAgent',
+  group: 'main',
+  label: 'User agent',
+  variable: 'UNBOUND_ELECTRON_USER_AGENT',
+  about: "The user agent app.userAgentFallback, the app's sessions and its pages start from, in place of LilyFrame's own; the app may still add to it. Empty: LilyFrame's own user agent.",
+  placeholder: "empty: LilyFrame's own user agent",
+  max: 400,
+};
+/** The typed settings, each kept under its id, in the order ↑ and ↓ reach them after the ones above. */
+const TEXTS = [USER_AGENT, EXTRA];
+
+/** A typed setting's text as it is kept, cut to its length; the user agent's on one line (it goes in a header). */
+function textOf(id, given) {
+  if (typeof given !== 'string') return '';
+  const text = id === USER_AGENT.id ? given.replace(/[\u0000-\u001f\u007f]/g, '') : given;
+  return text.slice(0, (id === USER_AGENT.id ? USER_AGENT : EXTRA).max);
+}
 
 const byId = new Map(SETTINGS.map((s) => [s.id, s]));
 
@@ -179,7 +201,7 @@ function normalize(given) {
     const setting = byId.get(id);
     if (setting && value !== 'default' && setting.options.some((o) => o.value === value)) values[id] = value;
   }
-  return { values, extra: typeof g.extra === 'string' ? g.extra.slice(0, EXTRA_MAX) : '' };
+  return { values, userAgent: textOf(USER_AGENT.id, g.userAgent), extra: textOf(EXTRA.id, g.extra) };
 }
 
 const valueOf = (settings, id) => (settings && settings.values && settings.values[id]) || 'default';
@@ -224,7 +246,8 @@ function extraArgs(text) {
 
 /**
  * What a run's settings pass: { args } FrogLight's, for every window; { env } the main process's variables (a value
- * may be empty: set, and empty); { problem } when the more arguments do not read.
+ * may be empty: set, and empty, but never the user agent: an empty one is not passed at all); { problem } when the more
+ * arguments do not read.
  */
 function runOf(settings) {
   const args = [];
@@ -235,6 +258,8 @@ function runOf(settings) {
     if (setting.args) args.push(...setting.args(value));
     if (setting.env) Object.assign(env, setting.env(value));
   }
+  const userAgent = textOf(USER_AGENT.id, settings && settings.userAgent).trim();
+  if (userAgent) env[USER_AGENT.variable] = userAgent;
   const extra = extraArgs(settings && settings.extra);
   args.push(...extra.args);
   return { args, env, problem: extra.problem || null };
@@ -259,4 +284,4 @@ function refusal(lines) {
   return null;
 }
 
-module.exports = { GROUPS, SETTINGS, EXTRA, EXTRA_MAX, normalize, valueOf, withValue, stepped, extraArgs, runOf, describe, refusal };
+module.exports = { GROUPS, SETTINGS, EXTRA, EXTRA_MAX, USER_AGENT, TEXTS, textOf, normalize, valueOf, withValue, stepped, extraArgs, runOf, describe, refusal };

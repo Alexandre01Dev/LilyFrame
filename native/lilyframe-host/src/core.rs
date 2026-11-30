@@ -18,7 +18,9 @@ use crate::style::Style;
 /// `PaintCommand` 120 bytes; `lf_ui_op` 1160): bundles' styles are 936 bytes, read zero-extended (the initial values,
 /// circular corners), until the compilers write them; the view still draws a corner's horizontal radius on both axes.
 /// 46: `lf_ui_box` ends with the box where it is drawn, through the transformations (`LayoutBox::drawn_*`, 264 bytes).
-pub const DOCUMENT_ABI: u32 = 48;
+/// 49: the style's `contain` word's `LF_UI_CONTAIN_COMPRESSIBLE` (bit 8, no CSS value): a form control's percentage
+/// width compresses in a min-content width; the compiler writes it in the style it compiles, the host passes it on.
+pub const DOCUMENT_ABI: u32 = 49;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.

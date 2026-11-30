@@ -4,6 +4,12 @@
 // `electron/main`, `electron/common` and `electron/utility` with unbound-electron's module, and Electron's `original-fs`
 // with Node's `fs` (Electron's fs reads asar archives; Node's has none to read); and the `process` members Electron adds.
 //
+// An `import` of `electron` gets the URL Electron gives it, `electron:electron`, and a module made here from the
+// CommonJS one: `default` and one named export per key of `require('electron')`, as Electron's ESM loader makes it
+// (Node's createCJSModuleWrap, patched by Electron: `['default', ...Object.keys(module.exports)]`). So a name the
+// CommonJS module has is never missing from an `import`, and an app that imports a name the module lacks fails at
+// link time as it would in Electron.
+//
 // UNBOUND_ELECTRON_MARK_VERSIONS=0 leaves `process.versions.electron` out (an app checks it to know it runs in Electron:
 // it is there by default).
 
@@ -12,8 +18,10 @@ const Module = require('node:module');
 const { pathToFileURL } = require('node:url');
 const versions = require('./electron/versions.cjs');
 
-const MAIN = { cjs: path.join(__dirname, 'electron', 'index.cjs'), mjs: path.join(__dirname, 'electron', 'index.mjs') };
-const UTILITY = { cjs: path.join(__dirname, 'electron', 'utility-index.cjs'), mjs: path.join(__dirname, 'electron', 'utility-index.mjs') };
+const MAIN = { cjs: path.join(__dirname, 'electron', 'index.cjs') };
+const UTILITY = { cjs: path.join(__dirname, 'electron', 'utility-index.cjs') };
+/** The URL of `electron` for `import`: Electron's own (its ESM loader resolves every `electron` name to it). */
+const ESM_URL = 'electron:electron';
 const NAMES = new Set(['electron', 'electron/main', 'electron/common', 'electron/utility', 'electron/renderer']);
 const ORIGINAL_FS = new Set(['original-fs', 'node:original-fs', 'original-fs/promises', 'node:original-fs/promises']);
 const ORIGINAL_FS_URLS = new Map([
@@ -22,6 +30,16 @@ const ORIGINAL_FS_URLS = new Map([
 ]);
 
 let registered = null;
+
+/**
+ * The ES module of `electron`: the CommonJS module of `cjs` as its default export, and each of its keys as a named
+ * export. Reading the keys loads nothing (each member is a getter that loads its module when first used).
+ */
+function esmSource(cjs) {
+  const names = Object.keys(require(cjs)).filter((name) => /^[A-Za-z_$][\w$]*$/.test(name) && name !== 'default');
+  const from = JSON.stringify(pathToFileURL(cjs).href);
+  return [`import electron from ${from};`, 'export default electron;', names.length ? `export const { ${names.join(', ')} } = electron;` : ''].join('\n');
+}
 
 /** Whether the app runs as a packaged app runs (UNBOUND_ELECTRON_PACKAGED=1), not as `electron <app>` runs it. */
 function packaged() {
@@ -38,7 +56,8 @@ function register({ kind = 'main' } = {}) {
     resolve(specifier, context, nextResolve) {
       if (NAMES.has(specifier)) {
         const esm = !(context.conditions || []).includes('require');
-        return { url: pathToFileURL(esm ? target.mjs : target.cjs).href, format: esm ? 'module' : 'commonjs', shortCircuit: true };
+        if (esm) return { url: ESM_URL, format: 'module', shortCircuit: true };
+        return { url: pathToFileURL(target.cjs).href, format: 'commonjs', shortCircuit: true };
       }
       if (ORIGINAL_FS.has(specifier)) {
         return nextResolve(specifier.endsWith('/promises') ? 'node:fs/promises' : 'node:fs', context);
@@ -48,12 +67,15 @@ function register({ kind = 'main' } = {}) {
     // (An app's own hook may resolve to `node:original-fs` itself, as VS Code's bootstrap-esm does for every ESM `fs`
     // once `process.versions.electron` is set: Node has no such builtin, so it is served here as Node's fs.)
     load(url, context, nextLoad) {
+      if (url === ESM_URL) return { format: 'module', source: esmSource(target.cjs), shortCircuit: true };
       const fs = ORIGINAL_FS_URLS.get(url);
       if (fs) return { format: 'module', source: `export * from '${fs}'; import fs from '${fs}'; export default fs;`, shortCircuit: true };
       return nextLoad(url, context);
     },
   });
   patchProcess(kind);
+  // (macOS: a native addon counting on a system library Electron's framework links finds it: lib/macos-libraries.cjs.)
+  require('./macos-libraries.cjs').install();
   registered = { kind };
   return registered;
 }
@@ -119,4 +141,4 @@ function patchProcess(kind) {
   }
 }
 
-module.exports = { register, packaged, MAIN, UTILITY };
+module.exports = { register, packaged, esmSource, MAIN, UTILITY, ESM_URL };

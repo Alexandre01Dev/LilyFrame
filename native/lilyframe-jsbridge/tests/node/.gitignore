@@ -1,0 +1,4 @@
+# The cases resolve a package of their own (cases/node_modules/pkg); the addon is built by run.sh.
+!node_modules/
+addon/build/
+tls/build/

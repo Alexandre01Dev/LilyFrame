@@ -21,7 +21,7 @@
 // one. The theme and the language are the window's, every pane's.
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, dialog, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeTheme, clipboard } = require('electron');
 const ui = require('../scalpel-ui.cjs');
 const tiles = require('../scalpel-tiles.cjs');
 const i18n = require('../scalpel-i18n.cjs');
@@ -210,6 +210,7 @@ function apply(p, input) {
   for (const e of effects) {
     if (e.kind === 'pane') openPane({ slot: e.slot, from: p });
     else if (e.kind === 'run-settings') saveRunSettings(e.all);
+    else if (e.kind === 'copy') copy(e.text, to);
     else ui.perform(e, to, { self: process.pid, write: p.write });
   }
   if (p.state.lang !== lang) {
@@ -224,6 +225,19 @@ function apply(p, input) {
     return false;
   }
   return true;
+}
+
+/**
+ * The run log's lines copied, on Electron's clipboard (unbound-electron's when the window runs on it); a test's run
+ * writes them out instead, a line `SCALPEL-WINDOW-COPY "<text>"`, the clipboard of whoever runs it left as it was.
+ */
+function copy(text, to) {
+  try {
+    if (TEST) process.stdout.write(`SCALPEL-WINDOW-COPY ${JSON.stringify(String(text))}\n`);
+    else clipboard.writeText(String(text));
+  } catch (error) {
+    to({ type: 'error', effect: 'copy', message: `copy: ${error && error.message ? error.message : error}` });
+  }
 }
 
 function dispatch(p, input) {
@@ -290,7 +304,7 @@ function openPane({ slot = null, from = null, dir = null } = {}) {
   const lang = from ? from.state.lang : options.lang || savedLang();
   const p = {
     id,
-    state: ui.initial({ every: options.every, json: options.json, top: options.top, lang, now: Date.now(), panes: true, runSettings: runSettings || (runSettings = savedRunSettings()) }),
+    state: ui.initial({ every: options.every, json: options.json, top: options.top, lang, userAgent: options.userAgent, now: Date.now(), panes: true, runSettings: runSettings || (runSettings = savedRunSettings()) }),
     shown: '',
     closed: false,
   };

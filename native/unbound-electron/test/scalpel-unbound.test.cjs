@@ -129,7 +129,7 @@ test('FrogLight said as what it runs: native, or unbound-electron (FrogLight); o
   assert.equal(ui.frogLightAs(trees[3]), null);
   // (The terminal: the kind, then the tags; an app that the option can start says so.)
   const lines = ui.renderText(ui.view(ui.initial({ trees })), { cols: 140 });
-  assert.ok(lines.some((l) => /FrogLight\s+300\s+1\s+7\.8\s+\[native, no JS bridge\] s\/web · app\.html$/.test(l)), lines.join('\n'));
+  assert.ok(lines.some((l) => /FrogLight\s+300\s+1\s+7\.8 RSS\s+\[native, no JS bridge\] s\/web · app\.html$/.test(l)), lines.join('\n'));
   assert.ok(lines.some((l) => /Electron\s+500 .*Slack\s+\(x: unbound\)$/.test(l)), lines.join('\n'));
   // (In a tree, its FrogLight processes are said so too.)
   const sample = scalpel.dissect([{ pid: 201, role: 'window', label: 'froglight' }], new Map([[201, { name: 'froglight', pid: 201, footprint: MB, categories: [{ category: 'Malloc Small', dirty: MB, clean: 0, reclaimable: 0, regions: 1 }] }]]), []);
@@ -279,6 +279,49 @@ test("x on VS Code: offered like any Electron app, the confirmation says how it 
   assert.equal(asked.find((e) => e.kind === 'unbound').vscode, undefined);
 });
 
+test("a run's home: under /tmp on macOS and Linux, short enough for a socket an app makes in its caches; <scratch>/home links to it", () => {
+  assert.equal(unbound.homeBase('win32'), null);
+  assert.equal(unbound.homeBase('darwin'), '/tmp');
+  assert.equal(unbound.homeBase('linux'), '/tmp');
+  const dir = tmp('unbound-home');
+  let made = null;
+  try {
+    made = unbound.makeHome(dir, '/tmp');
+    assert.equal(made.own, true);
+    assert.equal(fs.realpathSync(path.join(dir, 'home')), fs.realpathSync(made.home));
+    assert.equal(fs.statSync(made.home).mode & 0o777, 0o700, 'only its owner reads it');
+    // (Bitwarden's IPC socket: sun_path holds 104 bytes on macOS, 108 on Linux. From the system's temporary folder,
+    // /var/folders/xx/…/T/scalpel-unbound-XXXXXX/home/…, it was 113 and the app could not listen.)
+    for (const where of [made.home, fs.realpathSync(made.home)]) {
+      const socket = path.join(where, 'Library', 'Caches', 'com.bitwarden.desktop', 's.af');
+      assert.ok(Buffer.byteLength(socket) < 104, `${socket} is ${Buffer.byteLength(socket)} bytes`);
+    }
+    // (No base, or one that cannot be written: <scratch>/home itself, nothing left behind.)
+    const inside = tmp('unbound-home');
+    try {
+      assert.deepEqual(unbound.makeHome(inside, null), { home: path.join(inside, 'home'), own: false });
+      assert.ok(fs.statSync(path.join(inside, 'home')).isDirectory());
+    } finally {
+      fs.rmSync(inside, { recursive: true, force: true });
+    }
+    const unwritable = tmp('unbound-home');
+    try {
+      assert.deepEqual(unbound.makeHome(unwritable, path.join(unwritable, 'nowhere')), { home: path.join(unwritable, 'home'), own: false });
+      fs.rmSync(path.join(unwritable, 'home'), { recursive: true });
+      // (A folder made, then its link refused: the folder goes too.)
+      fs.writeFileSync(path.join(unwritable, 'home'), '');
+      const before = new Set(fs.readdirSync('/tmp'));
+      assert.throws(() => unbound.makeHome(unwritable, '/tmp'), /EEXIST/);
+      assert.deepEqual(fs.readdirSync('/tmp').filter((n) => n.startsWith('scalpel-home-') && !before.has(n)), []);
+    } finally {
+      fs.rmSync(unwritable, { recursive: true, force: true });
+    }
+  } finally {
+    if (made?.own) fs.rmSync(made.home, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the option offered: Electron apps only, each other kind told why; the confirmation says it is not the best way', () => {
   let { state, asked } = run(ui.initial({ trees: TREES, now: AT }), 'x');
   assert.match(state.message, /unbound-electron 100 already runs on FrogLight/);
@@ -378,6 +421,126 @@ test('a run: the app and its run side by side, its output, sampled as they go; i
   assert.deepEqual(asked, [{ kind: 'unbound-stop', id: 2 }]);
 });
 
+test("a run's log: thousands of lines kept, its last ones drawn, numbered; lines picked by number through new lines and old ones dropped, copied, all of them too", () => {
+  let { state, asked } = run(ui.initial({ trees: TREES, now: AT }), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }, 'enter');
+  const said = (from, n) => Array.from({ length: n }, (_, i) => `line ${from + i}`);
+  const log = () => ui.view(state).compare.unbound;
+  assert.ok(ui.LOG_LINES >= 5000 && ui.LOG_SHOWN >= 400, 'thousands kept, hundreds drawn');
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: said(0, 600) }, { type: 'unbound-log', id: 1, lines: said(600, 400) }));
+  let u = log();
+  assert.deepEqual([u.lines, u.written, u.log.length, u.from, u.log[0], u.log.at(-1), u.pick, u.picked], [1000, 1000, ui.LOG_SHOWN, 1000 - ui.LOG_SHOWN, `line ${1000 - ui.LOG_SHOWN}`, 'line 999', null, 0]);
+  // (A click picks a line, a shift-click the range from it, either way; the picked lines copied, in order.)
+  ({ state } = run(state, { type: 'log-pick', line: 990 }, { type: 'log-pick', line: 985, extend: true }));
+  assert.deepEqual([log().pick, log().picked], [{ from: 985, to: 990 }, 6]);
+  ({ state, asked } = run(state, { type: 'log-copy' }));
+  assert.deepEqual(asked, [{ kind: 'copy', text: said(985, 6).join('\n') }]);
+  assert.equal(state.message, 'copied 6 lines');
+  // (What copying said is the log's note too, the window drawing it in the log's head, not above the page: a banner
+  // there would push the button just clicked from under the pointer. New lines leave it; picking other lines ends it.)
+  assert.equal(log().note, 'copied 6 lines');
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: ['x'] }));
+  assert.deepEqual([state.message, log().note], ['copied 6 lines', 'copied 6 lines']);
+  state = { ...state, unbound: { ...state.unbound, log: state.unbound.log.slice(0, -1) } };
+  assert.deepEqual([run(state, { type: 'log-pick', line: 990 }).state.message, ui.view(run(state, { type: 'log-pick', line: 990 }).state).compare.unbound.note], [null, null]);
+  // (Another message in its place: the note is not drawn any more, the message is, above the page.)
+  assert.equal(ui.view({ ...state, message: 'something else' }).compare.unbound.note, null);
+  // (New lines, the oldest dropped past LOG_LINES: the same lines stay picked, by their numbers, drawn or not.)
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: said(1000, ui.LOG_LINES - 20) }));
+  u = log();
+  assert.deepEqual([u.lines, u.written, u.from, u.pick], [ui.LOG_LINES, ui.LOG_LINES + 980, ui.LOG_LINES + 980 - ui.LOG_SHOWN, { from: 985, to: 990 }]);
+  ({ asked } = run(state, { type: 'log-copy' }));
+  assert.deepEqual(asked, [{ kind: 'copy', text: said(985, 6).join('\n') }]);
+  // (A shift-click goes from the line clicked first, the other end let go; a line no longer kept cannot be picked.)
+  ({ state } = run(state, { type: 'log-pick', line: 983, extend: true }));
+  assert.deepEqual(log().pick, { from: 983, to: 990 });
+  // (Esc lets the picked lines go, wherever the keys are (the Copy just pressed has them): it does not leave the
+  // comparison, which would stop the run and delete its log; the next Esc does.)
+  {
+    const { state: unpicked, asked: none } = run(state, 'escape');
+    assert.deepEqual([names(unpicked), ui.view(unpicked).compare.unbound.pick, none], [names(state), null, []]);
+    const { state: left, asked: stop } = run(unpicked, 'escape');
+    assert.deepEqual([names(left).length, stop], [names(state).length - 1, [{ kind: 'unbound-stop', id: 1 }]]);
+  }
+  assert.deepEqual(run(state, { type: 'log-pick', line: 12 }).state.unbound, state.unbound);
+  assert.deepEqual(run(state, { type: 'log-pick', line: ui.LOG_LINES + 980 }).state.unbound, state.unbound);
+  // (The picked lines dropped in turn: cut, then none picked, and Copy says how to pick.)
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: said(ui.LOG_LINES + 980, 5) }));
+  assert.deepEqual(log().pick, { from: 985, to: 990 });
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: said(ui.LOG_LINES + 985, 10) }));
+  assert.deepEqual([log().pick, log().picked], [null, 0]);
+  ({ state, asked } = run(state, { type: 'log-copy', key: '⌘' }));
+  assert.deepEqual(asked, []);
+  assert.equal(state.message, 'No line picked: click one, shift-click another for a range, or press ⌘A for all');
+  assert.equal(log().note, state.message);
+  // (⌘A picks every line kept; Copy all takes them all, drawn or not, picked or not; Esc unpicks.)
+  ({ state } = run(state, { type: 'log-all' }));
+  assert.deepEqual([log().pick, log().picked], [{ from: 995, to: ui.LOG_LINES + 994 }, ui.LOG_LINES]);
+  ({ state } = run(state, { type: 'log-pick', line: null }));
+  assert.equal(log().pick, null);
+  ({ state, asked } = run(state, { type: 'log-copy', all: true }));
+  assert.deepEqual(asked, [{ kind: 'copy', text: said(995, ui.LOG_LINES).join('\n') }]);
+  assert.equal(state.message, `copied ${ui.LOG_LINES} lines`);
+  ({ state, asked } = run(state, { type: 'log-pick', line: 4000 }, { type: 'log-copy' }));
+  assert.deepEqual([asked, state.message], [[{ kind: 'copy', text: 'line 4000' }], 'copied 1 line']);
+  // (The terminal still says its last lines.)
+  assert.ok(ui.renderText(ui.view(state), { cols: 120 }).some((l) => l.includes(`│ line ${ui.LOG_LINES + 994}`)));
+});
+
+test("the window's log box follows new lines at its end; lines picked there hold it still until nothing is picked; scrolled up, it stays", () => {
+  // (The page's own two functions, run on a box of 20 px rows, 100 px high: a redraw puts new rows in, the scroll left as it was.)
+  const page = fs.readFileSync(path.join(ROOT, 'tools', 'scalpel-window', 'index.html'), 'utf8');
+  const from = page.indexOf('const logHeld') >= 0 ? page.indexOf('const logHeld') : page.indexOf('function logPlace(');
+  const code = page.slice(from, page.indexOf('function drawUnbound('));
+  const { logPlace, logRestore } = new Function(`${code}; return { logPlace, logRestore };`)();
+  const ROW = 20;
+  const log = {
+    scrollTop: 0,
+    clientHeight: 100,
+    children: [],
+    get scrollHeight() {
+      return this.children.length * ROW;
+    },
+    querySelector(selector) {
+      if (selector === '.ln.on') return this.children.find((r) => r.on) || null;
+      const line = /^\[data-line="(\d+)"\]$/.exec(selector);
+      return line ? this.children.find((r) => r.dataset.line === line[1]) || null : null;
+    },
+  };
+  const main = { querySelector: (selector) => (selector === '.log[data-log]' ? log : null) };
+  // (A redraw: rows 0 to n-1, the picked ones tinted; the box keeps its scroll, cut to its end.)
+  const draw = (n, pick = []) => {
+    const was = logPlace(main);
+    log.children = Array.from({ length: n }, (_, i) => ({ dataset: { line: String(i) }, offsetTop: i * ROW, offsetHeight: ROW, on: pick.includes(i) }));
+    log.scrollTop = Math.min(log.scrollTop, Math.max(0, log.scrollHeight - log.clientHeight));
+    logRestore(main, was);
+    return log.scrollTop;
+  };
+  const top = () => log.scrollTop / ROW;
+  assert.equal(draw(10), 100, 'drawn at its end');
+  assert.equal(draw(12), 140, 'following');
+  // (Line 8 picked at the end: the lines that come leave it where it is; the range's other end can be clicked there.)
+  assert.equal(draw(12, [8]), 140);
+  assert.equal(draw(16, [8]), 140, 'held while picked');
+  assert.equal(draw(20, [8, 9, 10]), 140);
+  assert.equal(top(), 7);
+  // (Nothing picked: back to its end, following again.)
+  assert.equal(draw(20), 300);
+  assert.equal(draw(22), 340);
+  // (Scrolled up by hand: it stays, picked or not, as lines come.)
+  log.scrollTop = 40;
+  assert.equal(draw(24), 40);
+  assert.equal(draw(24, [3]), 40);
+  assert.equal(draw(30, [3]), 40);
+  assert.equal(draw(30), 40, 'unpicked away from its end: it stays');
+  assert.equal(draw(32), 40);
+  // (A hold ends with its pick: picking again at the end holds it again.)
+  log.scrollTop = log.scrollHeight - log.clientHeight;
+  assert.equal(draw(34), 580);
+  assert.equal(draw(34, [33]), 580);
+  assert.equal(draw(40, [33]), 580);
+  assert.equal(draw(40), 700);
+});
+
 test('a run that never got going: it failed, or went before its first sample; the comparison stays, with its log', () => {
   const start = () => run(ui.initial({ trees: TREES, now: AT }), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }, 'enter', { type: 'sample', slot: 'a', pid: 500, sample: sampleOf(500), at: AT }).state;
   let { state } = run(start(), { type: 'unbound-failed', id: 1, message: 'unbound-electron: the JS bridge is older than this unbound-electron' });
@@ -425,7 +588,7 @@ test("its settings: chosen on the confirmation by key or click, the more argumen
   ({ state } = run(state, 'enter', 'q', 'escape'));
   assert.deepEqual([settingsOf(state).extra.text, settingsOf(state).extra.typing], ['--states off', false], 'esc: what was put back');
   ({ state } = run(state, 'enter', 'up'));
-  assert.deepEqual([settingsOf(state).extra.typing, row(state, 'output').selected], [false, true], '↑ ends the typing');
+  assert.deepEqual([settingsOf(state).extra.typing, settingsOf(state).userAgent.selected], [false, true], '↑ ends the typing');
   // (The window's field: its whole text as it is typed; its focus gone, the typing ended; a click on it, typed.)
   ({ state } = run(state, { type: 'setting', id: 'extra' }, { type: 'setting-text', text: '[1' }));
   assert.deepEqual([settingsOf(state).extra.text, settingsOf(state).extra.typing, settingsOf(state).extra.problem, settingsOf(state).passes], ['[1', true, 'not a JSON array of strings', '']);
@@ -449,7 +612,7 @@ test("its settings: chosen on the confirmation by key or click, the more argumen
   assert.ok(lines.every((l) => l.length <= 110), lines.find((l) => l.length > 110));
   // (Started: the run told its settings, the window told to keep them; the run's lines say them.)
   ({ state, asked } = run(state, 'enter'));
-  const all = { '/Applications/Slack.app': { values: { net: '*', pinchZoom: 'off', zoom: '125', locale: 'fr-FR' }, extra: '--states off' } };
+  const all = { '/Applications/Slack.app': { values: { net: '*', pinchZoom: 'off', zoom: '125', locale: 'fr-FR' }, userAgent: '', extra: '--states off' } };
   assert.deepEqual(asked, [
     { kind: 'unbound', id: 1, pid: 500, bundle: '/Applications/Slack.app', settings: { args: ['--net', '*', '--pinch-zoom', 'off', '--zoom', '125', '--states', 'off'], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR' } } },
     { kind: 'run-settings', all },
@@ -477,6 +640,74 @@ test("its settings: chosen on the confirmation by key or click, the more argumen
   // (Given saved ones, as the window reads its file: made sound.)
   state = run(ui.initial({ trees: TREES, now: AT, runSettings: { '/Applications/Slack.app': { values: { zoom: '150', net: 'everywhere', bogus: '1' }, extra: 7 } } }), { type: 'unbound', pid: 500 }).state;
   assert.deepEqual([settingsOf(state).changed, settingsOf(state).passes], [1, '--zoom 150']);
+});
+
+test('its user agent: typed on the confirmation, or given by --user-agent, passed as UNBOUND_ELECTRON_USER_AGENT; empty, not passed at all', () => {
+  const settingsOf = (state) => ui.view(state).unbound.settings;
+  const offered = (options = {}) => run(ui.initial({ trees: TREES, now: AT, ...options }), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }).state;
+  const started = (state) => run(state, 'x').asked.find((e) => e.kind === 'unbound');
+  // (Its row: in the main process's group, after its options, before the more arguments; empty, nothing offered.)
+  let state = offered();
+  let st = settingsOf(state);
+  assert.deepEqual(st.texts.map((x) => [x.id, x.group]), [['userAgent', 'main'], ['extra', 'windows']]);
+  assert.deepEqual([st.userAgent.text, st.userAgent.placeholder, st.userAgent.variable, st.userAgent.fromOption], ['', "empty: LilyFrame's own user agent", 'UNBOUND_ELECTRON_USER_AGENT', false]);
+  ({ state } = run(state, 'end', 'up'));
+  st = settingsOf(state);
+  assert.deepEqual([st.userAgent.selected, st.passes], [true, '']);
+  assert.match(st.about, /in place of LilyFrame's own.*Empty: LilyFrame's own user agent/);
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === '→' && what === 'type it'));
+  assert.match(ui.renderText(ui.view(state), { cols: 110, height: 80 }).join('\n'), /› User agent +— empty: LilyFrame's own user agent$/m);
+  assert.equal(started(state).settings, undefined, 'empty: the run is given no user agent');
+  // (Typed: every key is text; ⏎ ends it; the run's environment has it, the app keeps it for its next run.)
+  ({ state } = run(state, 'enter', ...[...'Example/1.0 (mine)'].map((c) => (c === ' ' ? 'space' : c))));
+  assert.deepEqual(ui.view(state).keys.map(([k, what]) => [k, what]).slice(0, 1), [['type', 'the user agent']]);
+  ({ state } = run(state, 'enter'));
+  st = settingsOf(state);
+  assert.deepEqual([st.userAgent.text, st.userAgent.typing, st.changed, st.passes], ['Example/1.0 (mine)', false, 1, 'UNBOUND_ELECTRON_USER_AGENT="Example/1.0 (mine)"']);
+  let { asked } = run(state, 'x');
+  assert.deepEqual(asked.slice(0, 2), [
+    { kind: 'unbound', id: 1, pid: 500, bundle: '/Applications/Slack.app', settings: { args: [], env: { UNBOUND_ELECTRON_USER_AGENT: 'Example/1.0 (mine)' } } },
+    { kind: 'run-settings', all: { '/Applications/Slack.app': { values: {}, userAgent: 'Example/1.0 (mine)', extra: '' } } },
+  ]);
+  // (The window's field: its whole text, on one line (a header's), the spaces round it not passed; esc puts back what was.)
+  ({ state } = run(state, { type: 'setting', id: 'userAgent' }, { type: 'setting-text', id: 'userAgent', text: '  Other/2\r\n (x)\t ' }));
+  assert.deepEqual([settingsOf(state).userAgent.text, settingsOf(state).userAgent.typing], ['  Other/2 (x) ', true]);
+  assert.equal(settingsOf(state).passes, 'UNBOUND_ELECTRON_USER_AGENT="Other/2 (x)"');
+  assert.equal(started(state), undefined, 'while it is typed, x is text');
+  ({ state } = run(state, 'escape'));
+  assert.equal(settingsOf(state).userAgent.text, 'Example/1.0 (mine)');
+  // (Emptied, or only spaces: not passed, as if never set.)
+  ({ state } = run(state, { type: 'setting', id: 'userAgent' }, { type: 'setting-text', id: 'userAgent', text: '   ' }, { type: 'setting-done' }));
+  assert.deepEqual([settingsOf(state).passes, started(state).settings], ['', undefined]);
+  ({ state } = run(state, { type: 'setting-text', id: 'userAgent', text: 'Example/1.0' }, '0'));
+  assert.equal(settingsOf(state).userAgent.text, 'Example/1.00', 'while it is typed, 0 is text');
+  ({ state } = run(state, { type: 'setting-text', id: 'userAgent', text: 'Example/1.0' }, { type: 'setting-done' }, '0'));
+  assert.deepEqual([settingsOf(state).userAgent.text, state.runSettings], ['', {}], '0: back to its default, empty');
+  // (--user-agent: every run's this session, in place of the app's own, shown and not typed; given empty, LilyFrame's own.)
+  const saved = { '/Applications/Slack.app': { values: {}, userAgent: 'Saved/1', extra: '' } };
+  state = offered({ userAgent: 'Given/3 (option)', runSettings: saved });
+  st = settingsOf(state);
+  assert.deepEqual([st.userAgent.text, st.userAgent.fromOption, st.passes], ['Given/3 (option)', true, 'UNBOUND_ELECTRON_USER_AGENT="Given/3 (option)"']);
+  ({ state } = run(state, 'end', 'up', 'enter', { type: 'setting-text', id: 'userAgent', text: 'typed' }));
+  assert.deepEqual([settingsOf(state).userAgent.typing, settingsOf(state).userAgent.text, state.message], [false, 'Given/3 (option)', "--user-agent gave the user agent: every run's until scalpel quits"]);
+  assert.match(settingsOf(state).about, /Given by --user-agent/);
+  assert.ok(!ui.view(state).keys.some(([k]) => k === '→'), 'nothing to type');
+  assert.match(ui.renderText(ui.view(state), { cols: 110, height: 80 }).join('\n'), /› User agent +Given\/3 \(option\) +--user-agent$/m);
+  assert.deepEqual(started(state).settings.env, { UNBOUND_ELECTRON_USER_AGENT: 'Given/3 (option)' });
+  assert.equal(state.runSettings, saved, "the app's own kept as it was");
+  state = offered({ userAgent: '', runSettings: saved });
+  assert.deepEqual([settingsOf(state).userAgent.text, settingsOf(state).passes, started(state).settings], ['', '', undefined], '--user-agent empty: none passed');
+});
+
+test("a run's environment: the user agent its settings pass, and none of this process's when they pass none", () => {
+  const settings = require('../tools/scalpel-run-settings.cjs');
+  const base = { PATH: '/bin', UNBOUND_ELECTRON_USER_AGENT: 'Inherited/9' };
+  assert.equal(unbound.runEnv(base, {}, settings.runOf({ userAgent: 'Example/1.0' })).UNBOUND_ELECTRON_USER_AGENT, 'Example/1.0');
+  for (const given of [{ userAgent: '' }, { userAgent: '  ' }, {}, null]) {
+    const env = unbound.runEnv(base, {}, settings.runOf(given));
+    assert.ok(!('UNBOUND_ELECTRON_USER_AGENT' in env), JSON.stringify(given));
+  }
+  assert.ok(!('UNBOUND_ELECTRON_USER_AGENT' in unbound.runEnv(base, {})), 'no settings at all: none either');
 });
 
 // ---- live, on FrogLight ----
@@ -557,12 +788,13 @@ test("a run of VS Code: its main process given the portable folder and the three
     const root = path.join(started.dir, 'vscode');
     assert.equal(seen.portable, path.join(root, 'portable'));
     assert.deepEqual(seen.argv.slice(-6), ['--user-data-dir', path.join(root, 'user-data'), '--extensions-dir', path.join(root, 'extensions'), '--shared-data-dir', path.join(root, 'shared')]);
-    assert.equal(seen.home, path.join(started.dir, 'home'), 'its home the scratch one too');
+    // (Its home the run's own, as any app's: under /tmp on macOS and Linux, <scratch>/home a link to it.)
+    assert.equal(seen.home, started.home, 'its home the scratch one too');
     assert.deepEqual(seen.settings, unbound.VSCODE_SETTINGS);
     assert.deepEqual(seen.folders, [true, true, true]);
     const log = events.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).join('\n');
     assert.match(log, /VS Code isolated: portable, its own user data, extensions and shared data, in .*vscode; no updates, no telemetry/);
-    assert.ok(await until(() => !fs.existsSync(started.dir), 5000), 'its scratch folder deleted, its VS Code folders with it');
+    assert.ok(await until(() => !fs.existsSync(started.dir) && !fs.existsSync(started.home), 5000), 'its scratch folder deleted, its VS Code folders and its home with it');
   } finally {
     unbound.stopAll();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -598,11 +830,15 @@ test('live: a fake Electron app started on unbound-electron, its window on the J
     // (What it writes in its home lands in the scratch one: FrogLight's caches, the app's profile when it has one.)
     const home = path.join(started.dir, 'home');
     assert.ok(await until(() => fs.readdirSync(home).length > 0, 10000), 'its files in the scratch home');
+    // (A short one, of its own: what the app is told is HOME, gone with the run.)
+    assert.ok(started.home && Buffer.byteLength(path.join(started.home, 'Library', 'Caches', 'com.bitwarden.desktop', 's.af')) < 104, started.home);
+    assert.equal(fs.realpathSync(home), fs.realpathSync(started.home));
     assert.deepEqual(unbound.running().map((r) => r.pid), [pid]);
     assert.equal(unbound.stop(1), true);
     assert.ok(await until(() => events.find((e) => e.type === 'unbound-exit'), 10000), 'it ended');
     assert.ok(await until(() => !alive(pid) && windows.every((w) => !alive(w)), 5000), 'its main process and its windows gone');
     assert.equal(fs.existsSync(started.dir), false, 'its scratch folder deleted');
+    assert.equal(fs.existsSync(started.home), false, 'its home deleted');
     assert.deepEqual(unbound.running(), []);
   } finally {
     unbound.stopAll();
@@ -627,15 +863,15 @@ test("live: a run's settings reach its windows' FrogLight and its main process; 
   const pids = [];
   try {
     // (Its main process says what app.getLocale() answers: the setting's variable reached it.)
-    const bundle = helloBundle(dir, "require('electron').app.whenReady().then(() => console.log(`its locale: ${require('electron').app.getLocale()}`));\n");
+    const bundle = helloBundle(dir, "require('electron').app.whenReady().then(() => console.log(`its locale: ${require('electron').app.getLocale()}; its user agent: ${require('electron').app.userAgentFallback}`));\n");
     const events = [];
-    const settings = { args: ['--pinch-zoom', 'off', '--zoom', '125', '--net', 'site'], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR' } };
+    const settings = { args: ['--pinch-zoom', 'off', '--zoom', '125', '--net', 'site'], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR', UNBOUND_ELECTRON_USER_AGENT: 'Example/1.0 (the setting)' } };
     await unbound.start({ id: 1, bundle, settings }, (e) => events.push(e), { env });
     const started = events.find((e) => e.type === 'unbound-started');
     assert.ok(started, JSON.stringify(events));
     pids.push(started.pid);
     const log = () => events.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines);
-    assert.ok(log().includes('its settings: --pinch-zoom off --zoom 125 --net site UNBOUND_ELECTRON_LOCALE=fr-FR'), log().join('\n'));
+    assert.ok(log().includes('its settings: --pinch-zoom off --zoom 125 --net site UNBOUND_ELECTRON_LOCALE=fr-FR UNBOUND_ELECTRON_USER_AGENT="Example/1.0 (the setting)"'), log().join('\n'));
     const windows = await until(() => {
       const w = froglightsBelow(started.pid);
       return w.length ? w : null;
@@ -648,17 +884,20 @@ test("live: a run's settings reach its windows' FrogLight and its main process; 
     await new Promise((resolve) => setTimeout(resolve, 1500));
     assert.ok(alive(windows[0]) && !events.some((e) => e.type === 'unbound-exit'), `it went: ${log().join('\n')}`);
     assert.equal(runSettings.refusal(log()), null);
-    assert.ok(await until(() => log().some((l) => /its locale: fr-FR$/.test(l)), 5000), log().join('\n'));
+    assert.ok(await until(() => log().some((l) => /its locale: fr-FR; its user agent: Example\/1\.0 \(the setting\)$/.test(l)), 5000), log().join('\n'));
     assert.equal(unbound.stop(1), true);
     assert.ok(await until(() => events.find((e) => e.type === 'unbound-exit'), 10000), 'it ended');
     // (A value FrogLight refuses: its window says so and its usage, which the log carries and scalpel finds.)
     const second = [];
-    await unbound.start({ id: 2, bundle, settings: { args: ['--wheel', 'sideways'], env: {} } }, (e) => second.push(e), { env });
+    // (And no user agent in its settings: one scalpel's own environment has is not passed on, LilyFrame's is the app's.)
+    await unbound.start({ id: 2, bundle, settings: { args: ['--wheel', 'sideways'], env: {} } }, (e) => second.push(e), { env: { ...env, UNBOUND_ELECTRON_USER_AGENT: 'Inherited/9' } });
     const again = second.find((e) => e.type === 'unbound-started');
     assert.ok(again, JSON.stringify(second));
     pids.push(again.pid);
     const said = await until(() => runSettings.refusal(second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines)), 15000);
     assert.match(said || '', /^--wheel chromium\|instant/, second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).join('\n'));
+    const agent = await until(() => second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).find((l) => /its user agent: /.test(l)), 5000);
+    assert.match(agent || '', /its user agent: Mozilla\/5\.0 .*LilyFrame\/\S+ Electron\//, second.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).join('\n'));
   } finally {
     unbound.stopAll();
     for (const pid of pids) killGroup(pid);
@@ -685,7 +924,18 @@ test('live: the LilyFrame window offers the option on a running fake Electron ap
   try {
     const listed = await until(() => ui.findTrees(execFileSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command='], { encoding: 'utf8' })).find((t) => t.pid === appPid && t.processes === 2), 10000);
     assert.equal(listed && listed.kind, 'electron', 'the fake app listed as Electron, its helper in its tree');
-    const steps = [{ inputs: [{ type: 'unbound', pid: appPid }, { type: 'setting', id: 'zoom', value: '125' }], wait: 800 }, { inputs: ['enter'], until: 'running' }];
+    // (Then its output: a line clicked, another shift-clicked, ⌘C; ⌘A; Copy all pressed, its card redrawn before the
+    // release (a run writing lines redraws it many times a second), as the page's own handlers take them.)
+    const steps = [
+      { inputs: [{ type: 'unbound', pid: appPid }, { type: 'setting', id: 'zoom', value: '125' }], wait: 800 },
+      { inputs: ['enter'], until: 'running' },
+      { page: { logClick: { at: 0 } }, wait: 400 },
+      { page: { logClick: { at: 2, shift: true } }, wait: 400 },
+      { page: { logKey: 'c' }, wait: 400 },
+      { page: { logKey: 'a' }, wait: 400 },
+      { page: { pressRedrawn: '[data-logcopy="all"]' }, wait: 400 },
+      { page: { mark: '.run .head b, [data-logcopy="all"], .log[data-log] .ln' }, wait: 2500 },
+    ];
     child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(ROOT, 'tools', 'scalpel-window'), '--every', '1'], {
       env: { ...process.env, SCALPEL_WINDOW_TEST: JSON.stringify(steps), UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -697,18 +947,35 @@ test('live: the LilyFrame window offers the option on a running fake Electron ap
     const code = await new Promise((resolve) => child.on('exit', resolve));
     const line = stdout.split('\n').find((l) => l.startsWith('SCALPEL-WINDOW '));
     assert.ok(line, `no report; stdout:\n${stdout}\nstderr:\n${stderr}`);
-    const [list, confirm, compared] = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
+    const [list, confirm, compared, clicked, ranged, copied, all, copiedAll, kept] = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
     assert.ok(list.unboundButtons >= 1, JSON.stringify(list));
     assert.equal(confirm.screen, 'unbound', JSON.stringify(confirm));
     assert.match(confirm.caution, /not the best way to optimize an application/);
     assert.match(confirm.caution, /Froglet/);
     assert.equal(confirm.start, true, 'its bundle read: it can start');
-    assert.deepEqual(confirm.settings, { rows: 16, changed: 1, passes: '--zoom 125' }, 'its settings drawn, the one chosen');
+    assert.deepEqual(confirm.settings, { rows: 17, changed: 1, passes: '--zoom 125' }, 'its settings drawn, the one chosen');
     assert.equal(compared.screen, 'compare', JSON.stringify(compared));
     assert.equal(compared.run.phase, 'running', JSON.stringify(compared));
     assert.equal(compared.run.settings, '--zoom 125');
     runPid = compared.run.pid;
     assert.ok(compared.compared && compared.compared[1] >= 2, `the run's tree, its window in it: ${JSON.stringify(compared.compared)}`);
+    // (Its output drawn a line a row, numbered from 0 since the run started; picked by the page's clicks and keys;
+    // copied, the window's clipboard left alone in a test: its copies written out.)
+    assert.ok(compared.run.log >= 3 && clicked.run.drawn === clicked.run.log, JSON.stringify(clicked.run));
+    assert.deepEqual([clicked.run.picked, ranged.run.picked], [[0], [0, 1, 2]]);
+    assert.equal(all.run.picked.length, all.run.drawn);
+    const copies = stdout.split('\n').filter((l) => l.startsWith('SCALPEL-WINDOW-COPY ')).map((l) => JSON.parse(l.slice('SCALPEL-WINDOW-COPY '.length)));
+    assert.equal(copies.length, 2, stdout);
+    assert.equal(copies[0].split('\n').length, 3);
+    assert.ok(copies[1].startsWith(copies[0]) && copies[1].split('\n').length === all.run.log, copies[1]);
+    // (Each copy said in the log's head, where the hint was, until other lines are picked; no banner above the page,
+    // which would have pushed the button just clicked from under the pointer.)
+    const said = (r) => [r.message, r.run.note, r.run.banner];
+    assert.deepEqual([said(copied), said(all), said(copiedAll)], [['copied 3 lines', 'copied 3 lines', null], [null, null, null], [`copied ${copiedAll.run.log} lines`, `copied ${copiedAll.run.log} lines`, null]]);
+    // (Its output drawn apart from the screen: the card around it drawn anew at each sample (one a second here), its
+    // title with it, the box, its head's buttons and its lines kept, the same nodes.)
+    assert.equal(kept.run.marked.includes('b'), false, `no sample redrew the card: the test proves nothing (${kept.run.marked})`);
+    assert.ok(kept.run.marked.includes('copy-all') && kept.run.marked.filter((m) => m === 'line').length >= 3, String(kept.run.marked));
     assert.equal(code, 0, stderr);
     // (Quitting the window stopped the run: its processes and its folder gone.)
     assert.ok(await until(() => !alive(runPid), 5000), `the run ${runPid} still alive`);

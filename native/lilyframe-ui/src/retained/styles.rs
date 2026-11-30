@@ -247,6 +247,7 @@ impl Fingerprint {
             contain_intrinsic_height,
             line_clamp,
             replaced,
+            compressible,
             orphans,
             widows,
             inline_baseline,
@@ -291,7 +292,13 @@ impl Fingerprint {
         self.variant(overflow);
         self.number(*scrollbar_width);
         self.word(i64::from(*order) as u64);
-        self.word(u64::from(*inline) | u64::from(*replaced) << 1 | u64::from(*margin_trim) << 8 | u64::from(*contain) << 16);
+        self.word(
+            u64::from(*inline)
+                | u64::from(*replaced) << 1
+                | u64::from(*compressible) << 2
+                | u64::from(*margin_trim) << 8
+                | u64::from(*contain) << 16,
+        );
         self.variant(vertical_align);
         match *vertical_align {
             flex::VerticalAlign::Length(value) | flex::VerticalAlign::Percent(value) => self.number(value),

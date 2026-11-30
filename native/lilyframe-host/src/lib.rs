@@ -12,7 +12,7 @@ pub mod bytecode;
 pub mod clusters;
 pub mod core;
 pub mod desktop;
-mod decode;
+pub mod decode;
 mod date_picker;
 mod dates;
 pub mod document;
@@ -31,6 +31,7 @@ pub mod json;
 pub mod jsbridge;
 pub mod live;
 pub mod motion;
+pub mod node;
 pub mod page;
 pub mod paint;
 pub mod paint_order;
@@ -46,6 +47,7 @@ pub mod scroll;
 pub mod scrollbar;
 pub mod selection;
 pub mod session;
+pub mod view_pages;
 pub mod shadow;
 pub mod style;
 pub mod svg;
@@ -178,6 +180,9 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
     }
     let viewport = (bundle.meta_f64("viewport.width").unwrap_or(1100.0), bundle.meta_f64("viewport.height").unwrap_or(720.0));
     let mut view = view::View::new(page, doc, options);
+    if let Some(dom) = &bundle.dom {
+        view.origin = frames::origin_of(&dom.href);
+    }
     if let Some(y) = bundle.meta_f64("scroll").filter(|&y| y > 0.0) {
         view.set_scroll_y(y as f32);
     }

@@ -1514,3 +1514,340 @@ fn elements_taken_out_for_good_leave_nothing_of_them_in_the_page_once_forgotten(
     assert_eq!(page.remembered_elements(), after, "forgotten twice");
     assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
 }
+
+/// A textarea's value set by a script, as FrogLight's live DOM applies it (its text replaced, the change noted as the
+/// textarea's value: `DomChanges::note_textarea_value`).
+fn textarea_value(dom: &mut Dom, name: &str, value: &str) -> DomChanges {
+    let t = id(dom, name);
+    for c in std::mem::take(&mut dom[t].children) {
+        dom[c].parent = None;
+    }
+    let text = dom.create(Element { tag: "#text".into(), text: Some(value.into()), ..Default::default() });
+    dom.add(t, text);
+    let mut changes = DomChanges::default();
+    changes.note_textarea_value(t);
+    changes
+}
+
+/// A field's value or checkedness set by a script, noted as FrogLight's live DOM notes it (the attribute the compiler
+/// reads it from, with its value before; a textarea's as its text): the same records as the page compiled again, with
+/// the rules that name `[value]`, `:checked` and `:empty` before a combinator, and in `:has()`.
+#[test]
+fn a_fields_value_or_checkedness_compiles_as_the_page_compiled_again() {
+    let css = "<style>
+        input:checked + label { color: green }
+        .box :checked ~ b { text-decoration: underline }
+        input[value=on] ~ .v { font-weight: bold }
+        textarea:empty ~ .e { color: gray }
+        .card:has(input:checked) { background: pink }
+        .tbox:has(textarea:empty) .e2 { padding: 2px }
+        </style>";
+    let page = |body: &str| format!("{css}{body}");
+    // Checked and no longer: the label after it, the b after it in a .box, the .card above it.
+    same(&page("<div class=card><input type=checkbox id=c><label>l</label></div>"), |dom| noted(dom, "c", "checked", Some("")));
+    same(&page("<div class=card><input type=checkbox id=c checked><label>l</label></div>"), |dom| noted(dom, "c", "checked", None));
+    same(&page("<div class=box><input type=radio id=c><i>i</i><b>b</b></div>"), |dom| noted(dom, "c", "checked", Some("")));
+    // An input's value: `[value=on] ~ .v`.
+    same(&page("<div><input id=v value=off><span class=v>v</span></div>"), |dom| noted(dom, "v", "value", Some("on")));
+    same(&page("<div><input id=v value=on><span class=v>v</span></div>"), |dom| noted(dom, "v", "value", Some("off")));
+    // A textarea's value: empty no longer, empty again (`textarea:empty ~ .e`, `:has(textarea:empty)`).
+    same(&page("<div class=tbox><textarea id=t></textarea><span class=e>e</span><p><b class=e2>e2</b></p></div>"), |dom| {
+        textarea_value(dom, "t", "typed")
+    });
+    same(&page("<div class=tbox><textarea id=t>typed</textarea><span class=e>e</span><p><b class=e2>e2</b></p></div>"), |dom| {
+        textarea_value(dom, "t", "")
+    });
+    // An option selected: the select that shows it.
+    same(&page("<select id=s><option id=o1>one</option><option id=o2>two</option></select><p>p</p>"), |dom| {
+        let mut changes = noted(dom, "o1", "selected", None);
+        let more = noted(dom, "o2", "selected", Some(""));
+        changes.attributes.extend(more.attributes);
+        changes.previous.extend(more.previous);
+        changes
+    });
+}
+
+/// Monaco sets its textarea's value at each key: the textarea alone is restyled, not what comes after it (the whole
+/// editor, 691 elements, was built again at each key). Likewise an input's value and a checkbox's checkedness that no
+/// rule after them names.
+#[test]
+fn a_fields_value_restyles_the_field_not_what_comes_after_it() {
+    let after = "<div class=lines><p>one <b>two</b></p><p>three</p></div>".repeat(20);
+    let restyled = same_restyled(&format!("<section><textarea id=t>a</textarea>{after}</section>"), |dom| textarea_value(dom, "t", "ab"));
+    assert_eq!(restyled, 1, "the textarea alone");
+    let restyled = same_restyled(&format!("<section><input id=i value=a>{after}</section>"), |dom| noted(dom, "i", "value", Some("ab")));
+    assert_eq!(restyled, 1, "the input alone");
+    let restyled =
+        same_restyled(&format!("<section><input type=checkbox id=i>{after}</section>"), |dom| noted(dom, "i", "checked", Some("")));
+    assert_eq!(restyled, 1, "the checkbox alone");
+    // A list item's value numbers the items after it: not the item alone (here the change is refused in place, the
+    // page compiled again, as a counter shown after it moves).
+    let mut page = page_of("<ol><li id=l>a</li><li>b</li><li>c</li></ol>");
+    let changes = noted(&mut page.dom, "l", "value", Some("7"));
+    match page.restructure(&changes) {
+        Ok(r) => {
+            assert!(r.restyled >= 3, "{}: the item and those after it", r.restyled);
+            assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
+        }
+        Err(why) => assert!(why.contains("counter"), "{why}"),
+    }
+}
+
+/// An element built again keeps the rules it matched when what changed cannot change them (`Cascade::changes_own_rules`):
+/// the same records as the page compiled again, whether a rule names what changed in its subject (the rules matched
+/// again) or not (kept); with an attribute in the subject's compound, in `:not()`, in a selector list with a
+/// combinator or a sibling count, `:empty` and a text, a class or an id on an element of another type than the subject's.
+#[test]
+fn an_element_built_again_matches_its_rules_again_only_when_what_changed_may_change_them() {
+    let css = "<style>
+        div[aria-y] { color: red }
+        .r:not([data-k]) { font-weight: bold }
+        :is([data-q] .z) { color: blue }
+        p:nth-child(1 of [data-n]) { color: green }
+        .lab:empty { padding: 4px }
+        span.sx { color: teal }
+        span#ix { color: navy }
+        b[title] { color: purple }
+        </style>";
+    let page = |body: &str| format!("{css}{body}");
+    // In the subject: matched again.
+    same(&page("<div id=d>d</div>"), |dom| noted(dom, "d", "aria-y", Some("1")));
+    same(&page("<div id=d aria-y=1>d</div>"), |dom| noted(dom, "d", "aria-y", None));
+    same(&page("<p id=d class=r>r</p>"), |dom| noted(dom, "d", "data-k", Some("")));
+    same(&page("<p id=d class=r data-k>r</p>"), |dom| noted(dom, "d", "data-k", None));
+    same(&page("<section id=d><i class=z>z</i></section>"), |dom| noted(dom, "d", "data-q", Some("")));
+    same(&page("<div><p id=d>one</p><p>two</p></div>"), |dom| noted(dom, "d", "data-n", Some("")));
+    same(&page("<b id=d>b</b>"), |dom| noted(dom, "d", "title", Some("t")));
+    // A class or an id of the subject's type: matched again; of another type: kept, as it matches the same.
+    same(&page("<span id=d>s</span>"), |dom| noted(dom, "d", "class", Some("sx")));
+    same(&page("<span id=d class=sx>s</span>"), |dom| noted(dom, "d", "class", None));
+    same(&page("<div id=d>s</div>"), |dom| noted(dom, "d", "class", Some("sx")));
+    same(&page("<span><span id=d>s</span></span>"), |dom| noted(dom, "d", "id", Some("ix")));
+    // A text: `:empty` no longer, empty again; a text where no `:empty` rule may match.
+    let text = |dom: &mut Dom, name: &str, value: &str| {
+        let e = id(dom, name);
+        for c in std::mem::take(&mut dom[e].children) {
+            dom[c].parent = None;
+        }
+        if !value.is_empty() {
+            let t = dom.create(Element { tag: "#text".into(), text: Some(value.into()), ..Default::default() });
+            dom.add(e, t);
+        }
+        parents(&[e])
+    };
+    same(&page("<span id=l class=lab></span><b>after</b>"), |dom| text(dom, "l", "label"));
+    same(&page("<span id=l class=lab>label</span><b>after</b>"), |dom| text(dom, "l", ""));
+    same(&page("<span id=l class=other>one</span>"), |dom| text(dom, "l", "two"));
+    // An attribute and a text no rule's subject names: the element built again, its rules not matched again (a step a
+    // rule tried; the cascade kept is one step).
+    let rows: String = (0..30).map(|i| format!("<div class=row id=r{i} data-index={i}><span class=label>row {i}</span></div>")).collect();
+    let steps = |change: &dyn Fn(&mut Dom) -> DomChanges| {
+        let mut page = page_of(&page(&rows));
+        let changes = change(&mut page.dom);
+        let before = page.match_steps_this_minute();
+        page.restructure(&changes).expect("compiled in place");
+        assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
+        page.match_steps_this_minute() - before
+    };
+    let kept = steps(&|dom| {
+        let mut changes = DomChanges::default();
+        for i in 0..30 {
+            let more = noted(dom, &format!("r{i}"), "data-index", Some(&format!("{}", 29 - i)));
+            changes.attributes.extend(more.attributes);
+            changes.previous.extend(more.previous);
+        }
+        changes
+    });
+    let matched = steps(&|dom| {
+        let mut changes = DomChanges::default();
+        for i in 0..30 {
+            let more = noted(dom, &format!("r{i}"), "class", Some("row x"));
+            changes.attributes.extend(more.attributes);
+            changes.previous.extend(more.previous);
+        }
+        changes
+    });
+    assert!(kept * 4 < matched, "{kept} steps with the rules kept, {matched} matched again");
+    let texts = steps(&|dom| {
+        let row = id(dom, "r3");
+        let label = dom[row].children[0];
+        let t = dom[label].children[0];
+        dom[t].text = Some("renamed".into());
+        parents(&[label])
+    });
+    assert!(texts <= 3, "{texts} steps for a text changed");
+}
+
+/// An element whose children changed, noted with whether it was empty before (as FrogLight's live DOM notes it): one
+/// empty as before keeps the rules it matched even when an `:empty` rule's subject names nothing (`:empty`, `* > :empty`:
+/// VS Code has such rules, and its suggestion labels' texts change at each key); one that is empty no longer, or now,
+/// matches its rules again. The same records as the page compiled again either way.
+#[test]
+fn an_element_empty_as_before_keeps_its_rules_whatever_empty_rule_there_is() {
+    let css = "<style>:empty { outline: 1px solid red } .lab { color: teal }</style>";
+    let rows: String = (0..30).map(|i| format!("<div class=row><span class=lab id=l{i}>label {i}</span></div>")).collect();
+    let body = format!("{css}<span id=e class=lab></span>{rows}");
+    // Its text, as the live DOM applies a `text` record: its children replaced, noted with whether it was empty.
+    let text = |dom: &mut Dom, name: &str, value: &str, changes: &mut DomChanges| {
+        let e = id(dom, name);
+        changes.note_children(e, Some(lilyframe_compiler::selector::is_empty(dom, e)));
+        for c in std::mem::take(&mut dom[e].children) {
+            dom[c].parent = None;
+        }
+        if !value.is_empty() {
+            let t = dom.create(Element { tag: "#text".into(), text: Some(value.into()), ..Default::default() });
+            dom.add(e, t);
+        }
+    };
+    let steps = |change: &dyn Fn(&mut Dom) -> DomChanges| {
+        let mut page = page_of(&body);
+        let changes = change(&mut page.dom);
+        let before = page.match_steps_this_minute();
+        page.restructure(&changes).expect("compiled in place");
+        let after = page.match_steps_this_minute();
+        assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
+        after - before
+    };
+    // Empty no longer, empty now: matched again (the outline comes and goes).
+    steps(&|dom| {
+        let mut changes = DomChanges::default();
+        text(dom, "e", "now a label", &mut changes);
+        changes
+    });
+    steps(&|dom| {
+        let mut changes = DomChanges::default();
+        text(dom, "l3", "", &mut changes);
+        changes
+    });
+    // Thirty labels' texts, empty as before: kept; without the note, each matched again.
+    let kept = steps(&|dom| {
+        let mut changes = DomChanges::default();
+        for i in 0..30 {
+            text(dom, &format!("l{i}"), &format!("renamed {i}"), &mut changes);
+        }
+        changes
+    });
+    let matched = steps(&|dom| {
+        let mut changes = DomChanges::default();
+        for i in 0..30 {
+            text(dom, &format!("l{i}"), &format!("renamed {i}"), &mut changes);
+        }
+        changes.empty_before.clear();
+        changes
+    });
+    assert!(kept * 4 < matched, "{kept} steps with the rules kept, {matched} matched again");
+}
+
+/// The page's states in it: the pointer on `hover`, a press on `active`, the focus on `focus` (from the keyboard).
+fn put_states(page: &mut CompiledPage, hover: Option<&str>, active: Option<&str>, focus: Option<&str>) {
+    let node = |page: &CompiledPage, name: Option<&str>| name.map(|name| page.element_nodes().expect("a page kept for its states")[&id(&page.dom, name)]);
+    let (h, a, f) = (node(page, hover), node(page, active), node(page, focus));
+    page.apply_states(h, a, f, f.is_some());
+}
+
+/// Two pages' records node for node, what differs said before the assertion fails.
+#[track_caller]
+fn same_records(page: &CompiledPage, fresh: &CompiledPage, what: &str) {
+    let (here, there) = (records(page), records(fresh));
+    if here != there {
+        let a = lilyframe_compiler::record::node_section(&page.tree, page.root.unwrap());
+        let b = lilyframe_compiler::record::node_section(&fresh.tree, fresh.root.unwrap());
+        for line in lilyframe_compiler::record::describe_differences(&a, &b, 12) {
+            eprintln!("differs ({what}): {line}");
+        }
+    }
+    assert!(here == there, "{what}: in place differs from the page compiled again");
+}
+
+/// A page with states the tests below move: an editor whose lines' container is selectable while hovered (Monaco's
+/// `.monaco-editor.no-user-select .lines-content` and `.mac .lines-content:hover`), what that hover and a press
+/// restyle under it, and a field whose container shows the focus in it.
+fn editor_with_states() -> String {
+    let css = "<style>
+        .ed.nus .lc { user-select: none }
+        .ed .lc:hover { user-select: text }
+        .lc:hover .ov { color: teal }
+        .vl > div:hover { background: #eee }
+        .lc:active { padding-left: 2px }
+        .fw:focus-within { outline: 2px solid red }
+        input:focus { color: green }
+        </style>";
+    format!(
+        "{css}<div class='ed nus' id=ed><div class=lc id=lc><div class=ov id=ov><div>overlay</div></div>\
+         <div class=vl id=vl><div id=l1><span id=s1>line one</span></div><div id=l2><span id=s2>line two</span></div></div>\
+         <div class=cur>cursor</div></div></div><div id=other>other</div><div class=fw id=fw>field <input id=in></div><p id=out>out</p>"
+    )
+}
+
+/// The pointer's and the press's element taken out of the document by a change: their states go to the nearest
+/// element above it still in the document, as Blink's (`Document::HoveredElementDetached`), which restyles nothing
+/// more. Monaco replaces the line under the pointer at each key: its `.lines-content:hover { user-select: text }` was
+/// left on the lines' container, a page compiled again said `none` (LF_VERIFY_RESTYLE: `selectable`), and stayed once
+/// the pointer left. The same records as the page compiled again in that state, then as the states move on.
+#[test]
+fn the_line_under_the_pointer_replaced_leaves_its_hover_and_press_to_what_was_above_it() {
+    let body = editor_with_states();
+    // Monaco's key: the line under the pointer replaced by a new one.
+    let replace_line = |page: &mut CompiledPage| {
+        let dom = &mut page.dom;
+        let (vl, l1) = (id(dom, "vl"), id(dom, "l1"));
+        let line = element(dom, "div", &[("id", "l1b")], None);
+        let span = element(dom, "span", &[("id", "s1b")], Some("line one!"));
+        dom.add(line, span);
+        dom.insert_before(vl, line, Some(l1));
+        dom.detach(l1);
+        page.restructure(&parents(&[vl])).expect("compiled in place")
+    };
+    let unhovered = replace_line(&mut page_of(&body)).restyled;
+    let mut page = page_of(&body);
+    put_states(&mut page, Some("s1"), Some("s1"), None);
+    let r = replace_line(&mut page);
+    assert_eq!(r.restyled, unhovered, "the pointer's and the press's states gone up restyle nothing more");
+    let mut fresh = compile_dom(page.dom.clone(), options());
+    put_states(&mut fresh, Some("vl"), Some("vl"), None);
+    same_records(&page, &fresh, "the line under the pointer replaced");
+    for (hover, active) in [(None, None), (Some("s1b"), None), (Some("out"), Some("out")), (Some("s2"), None)] {
+        put_states(&mut page, hover, active, None);
+        put_states(&mut fresh, hover, active, None);
+        same_records(&page, &fresh, &format!("then the pointer on {hover:?}, the press on {active:?}"));
+    }
+}
+
+/// The element under the pointer moved elsewhere by a change: what was above it and no longer is matches `:hover` no
+/// more, what is above it now does (the editor's elements, which the change did not touch, hovered no more).
+#[test]
+fn the_line_under_the_pointer_moved_takes_its_hover_where_it_goes() {
+    let mut page = page_of(&editor_with_states());
+    put_states(&mut page, Some("s2"), None, None);
+    let (vl, other, l2) = (id(&page.dom, "vl"), id(&page.dom, "other"), id(&page.dom, "l2"));
+    page.dom.insert_before(other, l2, None);
+    page.restructure(&parents(&[vl, other])).expect("compiled in place");
+    let mut fresh = compile_dom(page.dom.clone(), options());
+    put_states(&mut fresh, Some("s2"), None, None);
+    same_records(&page, &fresh, "the line under the pointer moved out of the editor");
+    for hover in [None, Some("s1")] {
+        put_states(&mut page, hover, None, None);
+        put_states(&mut fresh, hover, None, None);
+        same_records(&page, &fresh, &format!("then the pointer on {hover:?}"));
+    }
+}
+
+/// The focused element taken out of the document by a change: the focus goes, its container's `:focus-within` with
+/// it; put back, the element is focused again only when the focus comes to it.
+#[test]
+fn the_focused_field_taken_out_takes_the_focus_with_it() {
+    let mut page = page_of(&editor_with_states());
+    put_states(&mut page, None, None, Some("in"));
+    let (fw, input) = (id(&page.dom, "fw"), id(&page.dom, "in"));
+    page.dom.detach(input);
+    page.restructure(&parents(&[fw])).expect("compiled in place");
+    let mut fresh = compile_dom(page.dom.clone(), options());
+    same_records(&page, &fresh, "the focused field taken out");
+    page.dom.add(fw, input);
+    page.restructure(&parents(&[fw])).expect("compiled in place");
+    fresh = compile_dom(page.dom.clone(), options());
+    same_records(&page, &fresh, "the field put back");
+    put_states(&mut page, None, None, Some("in"));
+    put_states(&mut fresh, None, None, Some("in"));
+    same_records(&page, &fresh, "the field focused again");
+}

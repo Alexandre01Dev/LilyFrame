@@ -1,0 +1,103 @@
+//! postMessage between a page and its iframes, as a browser has it, through the C ABI (`lfh_view_open_site`, whose
+//! frames' worlds share the page's port hub): structured clones with their transfer lists, MessagePorts crossing both
+//! ways, a port made by a worker of the iframe's world handed on to the page, `event.source` the iframe's
+//! `contentWindow` and `event.origin` its page's, a message whose target origin is not the page's dropped. Plain pages,
+//! the JS bridge `LFH_JSBRIDGE` names (skipped without it).
+
+#[path = "support/lfh.rs"]
+mod lfh;
+
+use lfh::*;
+use lilyframe_host::ffi::*;
+
+/// The iframe's page: a worker of its own makes a channel and hands one end to it; it hands that end on to the page
+/// around it (after a message for another origin, which the page must not hear), and answers what the page sends down.
+const FRAME: &str = r#"<!doctype html><html><body><p>frame</p><script>
+const worker = new Worker(URL.createObjectURL(new Blob([`
+  const c = new MessageChannel();
+  c.port1.onmessage = (e) => c.port1.postMessage('pong ' + e.data);
+  postMessage({ kind: 'port', port: c.port2 }, [c.port2]);
+`])));
+worker.onmessage = (e) => {
+  parent.postMessage({ kind: 'refused' }, 'https://other.example');
+  parent.postMessage({ kind: 'port', port: e.data.port, nested: { list: [1, 2], when: new Date(5) } }, '*', [e.data.port]);
+};
+addEventListener('message', (e) => {
+  if (!e.data || e.data.kind !== 'down') return;
+  const checks = [e.source === parent, e.origin === location.origin, e.ports.length, e.data.port === e.ports[0], e.data.map.get('k')].join(' ');
+  e.ports[0].postMessage('frame heard ' + checks);
+});
+parent.postMessage({ kind: 'ready' }, { targetOrigin: '/' });
+</script></body></html>"#;
+
+const PAGE: &str = r#"<!doctype html><html><head><title>start</title></head><body>
+<iframe id=f src="frame.html" style="width:200px;height:100px"></iframe>
+<script>
+const f = document.getElementById('f');
+const seen = [], results = {};
+const report = () => {
+  if (results.up && results.down) document.title = results.up + ' / ' + results.down + ' / ' + seen.join(',');
+};
+addEventListener('message', (e) => {
+  seen.push(e.data && e.data.kind);
+  if (e.data.kind === 'ready') {
+    const c = new MessageChannel();
+    c.port1.onmessage = (m) => { results.down = m.data; report(); };
+    f.contentWindow.postMessage({ kind: 'down', port: c.port2, map: new Map([['k', 'v']]) }, '*', [c.port2]);
+  } else if (e.data.kind === 'port') {
+    const checks = [e.source === f.contentWindow, e.origin === location.origin, e.ports.length, e.data.port === e.ports[0],
+      e.data.port instanceof MessagePort, e.data.nested.list.join('+'), e.data.nested.when instanceof Date && e.data.nested.when.getTime()].join(' ');
+    e.ports[0].onmessage = (m) => { results.up = m.data + ' ' + checks; report(); };
+    e.ports[0].postMessage('ping');
+  }
+});
+</script></body></html>"#;
+
+#[test]
+fn a_page_and_its_iframe_pass_ports_both_ways_one_from_the_iframes_worker() {
+    let (Some(bridge), true) = (bridge(), fonts()) else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    let dir = site("frame-ports", &[("index.html", PAGE), ("frame.html", FRAME)]);
+    let host = LfhHost::new();
+    let view = open(&dir, "index.html", Some(&bridge), "");
+    let want = "pong ping true true 1 true true 1+2 5 / frame heard true true 1 true v / ready,port";
+    assert_eq!(until_title(view, &host, want, 600), want);
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sandboxed iframe (an opaque origin): only '*' reaches it or its page, and its messages say "null".
+const SANDBOXED: &str = r#"<!doctype html><html><head><title>start</title></head><body>
+<iframe id=f sandbox="allow-scripts" srcdoc="<script>
+addEventListener('message', (e) => parent.postMessage('frame got ' + e.data + ' from ' + e.origin + ' ' + (e.source === parent), '*'));
+parent.postMessage('mine only', '/');
+parent.postMessage('ready', '*');
+</script>" style="width:200px;height:100px"></iframe>
+<script>
+const f = document.getElementById('f');
+const seen = [];
+addEventListener('message', (e) => {
+  seen.push(e.data + ' (' + e.origin + ' ' + (e.source === f.contentWindow) + ')');
+  if (e.data === 'ready') {
+    f.contentWindow.postMessage('by origin', location.origin);
+    f.contentWindow.postMessage('to all', '*');
+  } else document.title = seen.join(', ');
+});
+</script></body></html>"#;
+
+#[test]
+fn an_opaque_iframe_is_reached_by_star_only_and_says_null() {
+    let (Some(bridge), true) = (bridge(), fonts()) else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    let dir = site("frame-ports-sandboxed", &[("index.html", SANDBOXED)]);
+    let host = LfhHost::new();
+    let view = open(&dir, "index.html", Some(&bridge), "");
+    let want = "ready (null true), frame got to all from null true (null true)";
+    assert_eq!(until_title(view, &host, want, 600), want);
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}

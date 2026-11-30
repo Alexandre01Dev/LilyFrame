@@ -8,7 +8,8 @@
 //
 // What it shows (tools/scalpel.cjs for the groups):
 //   - the trees running now worth dissecting: unbound-electron's main processes, FrogLight windows, Electron apps (VS
-//     Code among them) and Chromium apps, each with its processes and RSS (cheap: `ps`); or a pid typed;
+//     Code among them) and Chromium apps, each with its processes (`ps`) and its footprint without its GPU memory,
+//     and with it (top's MEM, footprint for the processes the GPU's is in, every 10 s at most); or a pid typed;
 //   - a tree, as spark shows a profile: the whole footprint, then by role, process, group and category, and for
 //     unbound's isolates the JS heap by isolate and V8 space, each line with its MB, its share of the tree and a bar;
 //     or by group first (who holds the JS heap). Above it, the role table and the groups' bar;
@@ -159,7 +160,9 @@ function treeLabel(kind, command) {
  * sample leaves out; so is an app scalpel started on unbound-electron, x, out of scalpel's). `isElectron(bundle)` tells
  * Electron's bundles from Chromium's.
  * A FrogLight tree says whether it is `native`; an app's tree carries its `bundle` (the experimental unbound option);
- * each its FrogLight processes' pids (`froglights`), and `jsBridge` null until withBridges says whether they run on it.
+ * each its FrogLight processes' pids (`froglights`), and `jsBridge` null until withBridges says whether they run on it;
+ * `gpuPids` the processes its GPU memory is in: its main process, Chromium's GPU process, its FrogLight windows (a
+ * renderer, a utility process hold next to none: under 0.1 MB in every app measured, readMemory's footprint left out).
  */
 function findTrees(table, self = 0, isElectron = electronBundle) {
   const rows = [];
@@ -241,12 +244,50 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     const bundle = kind === 'electron' || kind === 'chromium' ? bundleOf(command) : null;
     const vscode = kind === 'electron' && VSCODE.test(command);
     const froglights = list.filter((r) => /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
+    const gpuPids = list.filter((r) => r.pid === pid || /\s--type=gpu-process(\s|$)/.test(r.command) || froglights.includes(r.pid)).map((r) => r.pid);
     const name = mine ? `Scalpel ${pid}` : treeName(kind, command, pid, native !== false);
     const label = mine ? treeLabel('unbound-electron', byPid.get(self).command) : treeLabel(kind, command);
-    trees.push({ pid, kind, name, label, processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, vscode, froglights, jsBridge: null, pids: list.map((r) => r.pid), cpu: null, ...(mine ? { self: true } : {}), ...(cut.length ? { except: cut.sort((a, b) => a - b) } : {}) });
+    trees.push({ pid, kind, name, label, processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, vscode, froglights, gpuPids, jsBridge: null, pids: list.map((r) => r.pid), cpu: null, ...(mine ? { self: true } : {}), ...(cut.length ? { except: cut.sort((a, b) => a - b) } : {}) });
   }
   return trees.sort((a, b) => Boolean(a.self) - Boolean(b.self) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
 }
+
+// ---- the running trees' memory: their footprint, without the GPU's and with it ----
+
+/**
+ * How often the list reads its trees' footprints, at most, in seconds: one rusage read for all their processes (about
+ * 0.15 s of CPU for 150 of them; top's MEM column, the same figure, costs 1.5 s).
+ */
+const MEMORY_EVERY = 10;
+
+/**
+ * How often it reads again what of them is the GPU's, in seconds: one footprint call per process that holds GPU memory
+ * (about 0.08 s of CPU each, 17 of them for 9 apps); a process the last read did not have is read with the next.
+ */
+const GPU_EVERY = 30;
+
+/**
+ * A tree's memory, from the last read (readMemory's, in `memory`): `total` its footprint, `gpu` what of it is the GPU's
+ * (footprint's GPU categories, as the GPU memory measure counts them), `ram` the rest, all in bytes; null before any
+ * read, or when the read knows none of its processes (one started since counts once the next read has it).
+ */
+function memoryOf(t, memory) {
+  if (!memory || !t) return null;
+  const known = (t.pids || []).filter((pid) => memory.footprint[pid] !== undefined);
+  if (!known.length) return null;
+  const total = known.reduce((sum, pid) => sum + memory.footprint[pid], 0);
+  const gpu = Math.min(total, (t.gpuPids || []).reduce((sum, pid) => sum + (memory.gpu[pid] || 0), 0));
+  return { total, gpu, ram: total - gpu };
+}
+
+/** The trees in findTrees' order, the biggest first by their memory without the GPU's once read (by RSS until then). */
+const byMemory = (trees, memory) => {
+  const size = (t) => {
+    const m = memoryOf(t, memory);
+    return m ? m.ram : t.rss;
+  };
+  return [...trees].sort((a, b) => Boolean(a.self) - Boolean(b.self) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || size(b) - size(a));
+};
 
 /**
  * Where scalpel's own tree starts, its main process `self` given (a row of `byPid`, pid → { ppid, command }): the
@@ -524,6 +565,16 @@ function noteOf(measure, p) {
   }
 }
 
+/**
+ * A sample's memory: `whole` its processes' footprint, `gpu` what of it is the GPU's (their footprint's GPU categories,
+ * the GPU memory measure's; null when no process has them: off a Mac, or nothing for the GPU), `ram` the rest, in bytes.
+ */
+function heldBy(sample) {
+  const whole = sample.processes.reduce((sum, p) => sum + (p.footprint || 0), 0);
+  const gpu = sample.processes.some((p) => (p.categories || []).length) ? Math.min(whole, totalOf(sample, 'vram')) : null;
+  return { whole, gpu, ram: whole - (gpu || 0) };
+}
+
 /** Whether a sample says anything of a measure (one of its processes measured in it). */
 const measuredIn = (sample, measure) => sample.processes.some((p) => valueOf(measure, p) !== null);
 
@@ -658,8 +709,16 @@ function initial(options = {}) {
     // starts after they changed, `settingsChanged`.)
     runSettings: options.runSettings && typeof options.runSettings === 'object' ? options.runSettings : {},
     settingsChanged: false,
+    // (scalpel's --user-agent: the user agent of every run this session, in place of the app's own field; null when it
+    // was not given, '' when it was given empty: LilyFrame's own.)
+    userAgent: typeof options.userAgent === 'string' ? options.userAgent : null,
     trees: options.trees || [],
     listed: Boolean(options.trees),
+    // (The trees' memory, read apart from the list, MEMORY_EVERY seconds at most: { footprint, gpu, at, gpuAt }, bytes
+    // by pid, `at` the clock when it came, `gpuAt` when the GPU's parts were all read; `memoryAsked` while it is read:
+    // 'all', or 'new' when only the GPU processes not read yet are.)
+    memory: options.memory || null,
+    memoryAsked: false,
     // (The running trees list themselves again on their own, each `every` seconds, two at least, while they are shown:
     // `listing` while ps runs, `listedAt` the clock at the last list.)
     listing: false,
@@ -951,7 +1010,9 @@ function hardwareSummary(sample) {
 
 // ---- the experimental unbound option: an Electron app started again on unbound-electron, beside itself ----
 
-const LOG_LINES = 200;
+// (The run's output kept, its oldest lines dropped past it; the window draws its last LOG_SHOWN, Copy all takes them all.)
+const LOG_LINES = 5000;
+const LOG_SHOWN = 400;
 const UNBOUND = {
   title: 'Experimental: not the best way to optimize an application',
   warning:
@@ -997,7 +1058,7 @@ function startUnbound(s) {
   if (screen.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.problem }) };
   if (!screen.probe) return { ...s, message: tr("still reading {app}'s bundle…", { app: t.app }) };
   if (screen.probe.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.probe.problem }) };
-  const run = runSettings.runOf(settingsFor(s, t.bundle));
+  const run = runSettings.runOf(runSettingsOf(s, t.bundle));
   if (run.problem) return { ...patchHere(s, { sel: SETTING_ROWS.length - 1, typing: null }), message: tr('More FrogLight arguments: {problem}', { problem: tr(run.problem) }) };
   const passes = runSettings.describe(run);
   const id = (s.runs || 0) + 1;
@@ -1011,7 +1072,7 @@ function startUnbound(s) {
     mark: keep ? s.mark : null,
     open: keep ? s.open : [''],
     auto: true,
-    unbound: { id, app: t.app, of: t.pid, pid: null, dir: null, phase: 'starting', log: [], exit: null, error: null, source: screen.probe, settings: passes },
+    unbound: { id, app: t.app, of: t.pid, pid: null, dir: null, phase: 'starting', log: [], dropped: 0, pick: null, exit: null, error: null, source: screen.probe, settings: passes },
     screens: [s.screens[0], keep ? s.screens[1] : { name: 'tree', sel: '' }, { name: 'compare', sel: 0 }],
     message: null,
     settingsChanged: false,
@@ -1022,28 +1083,43 @@ function startUnbound(s) {
 }
 
 // (The rows of the run's settings, in the order ↑ and ↓ go through them: FrogLight's for its windows, unbound-electron's
-// for its main process, then the more FrogLight arguments, typed.)
-const SETTING_ROWS = [...runSettings.SETTINGS.map((x) => x.id), runSettings.EXTRA.id];
+// for its main process, then the typed ones, the user agent and the more FrogLight arguments.)
+const SETTING_ROWS = [...runSettings.SETTINGS.map((x) => x.id), ...runSettings.TEXTS.map((x) => x.id)];
+const TEXT_ROWS = new Set(runSettings.TEXTS.map((x) => x.id));
 const settingsFor = (s, bundle) => runSettings.normalize((s.runSettings || {})[bundle]);
+/** Whether a typed setting is the command line's this session (the user agent, --user-agent given): shown, not typed. */
+const fromOption = (s, id) => id === runSettings.USER_AGENT.id && typeof s.userAgent === 'string';
+/** The settings a run of the app passes: its own, its user agent --user-agent's when that was given. */
+const runSettingsOf = (s, bundle) => (fromOption(s, runSettings.USER_AGENT.id) ? { ...settingsFor(s, bundle), userAgent: s.userAgent } : settingsFor(s, bundle));
 
 /** The settings of the app offered changed by `f` (kept by its bundle; at their defaults, forgotten). */
 function patchSettings(s, f) {
   const { bundle } = here(s).target;
   const next = runSettings.normalize(f(settingsFor(s, bundle)));
   const all = { ...s.runSettings };
-  if (Object.keys(next.values).length || next.extra) all[bundle] = next;
+  if (Object.keys(next.values).length || next.extra || next.userAgent) all[bundle] = next;
   else delete all[bundle];
   return { ...s, runSettings: all, settingsChanged: true };
 }
 
+/** A typed setting's typing begun, what it says kept to be put back by esc; the user agent --user-agent gave is not typed. */
+function typeInto(s, id) {
+  const screen = here(s);
+  const sel = SETTING_ROWS.indexOf(id);
+  if (fromOption(s, id)) return { ...patchHere(s, { sel, typing: null }), message: tr("--user-agent gave the user agent: every run's until scalpel quits") };
+  const typing = screen.typing !== null && screen.typing !== undefined && SETTING_ROWS[screen.sel || 0] === id ? screen.typing : settingsFor(s, screen.target.bundle)[id];
+  return patchHere(s, { sel, typing });
+}
+
 function unboundKey(s, key) {
   const screen = here(s);
-  // (Typing the more FrogLight arguments: every key is text but ⏎, which ends it, and esc, which puts back what was.)
+  // (Typing a typed setting, the selected one: every key is text but ⏎, which ends it, and esc, which puts back what was.)
   if (screen.typing !== null && screen.typing !== undefined) {
+    const typed = SETTING_ROWS[screen.sel || 0];
     if (key === 'enter') return patchHere(s, { typing: null });
-    if (key === 'escape') return patchHere(patchSettings(s, (x) => ({ ...x, extra: screen.typing })), { typing: null });
-    if (key === 'backspace') return patchSettings(s, (x) => ({ ...x, extra: x.extra.slice(0, -1) }));
-    if (key === 'space' || key.length === 1) return patchSettings(s, (x) => ({ ...x, extra: `${x.extra}${key === 'space' ? ' ' : key}`.slice(0, runSettings.EXTRA_MAX) }));
+    if (key === 'escape') return patchHere(patchSettings(s, (x) => ({ ...x, [typed]: screen.typing })), { typing: null });
+    if (key === 'backspace') return patchSettings(s, (x) => ({ ...x, [typed]: x[typed].slice(0, -1) }));
+    if (key === 'space' || key.length === 1) return patchSettings(s, (x) => ({ ...x, [typed]: `${x[typed]}${key === 'space' ? ' ' : key}` }));
     if (key !== 'up' && key !== 'down') return s;
     s = patchHere(s, { typing: null });
   }
@@ -1052,8 +1128,8 @@ function unboundKey(s, key) {
   const last = SETTING_ROWS.length - 1;
   if (move !== undefined) return patchHere(s, { sel: clamp(Number.isFinite(move) ? (screen.sel || 0) + move : move > 0 ? last : 0, 0, last) });
   const id = SETTING_ROWS[screen.sel || 0];
-  if (id === runSettings.EXTRA.id) {
-    if (key === 'enter' || key === 'right' || key === 'l' || key === 'space') return patchHere(s, { typing: settingsFor(s, screen.target.bundle).extra });
+  if (TEXT_ROWS.has(id)) {
+    if (key === 'enter' || key === 'right' || key === 'l' || key === 'space') return typeInto(s, id);
   } else {
     if (key === 'right' || key === 'l' || key === 'space') return patchSettings(s, (x) => runSettings.stepped(x, id, 1));
     if (key === 'left' || key === 'h') return patchSettings(s, (x) => runSettings.stepped(x, id, -1));
@@ -1063,13 +1139,13 @@ function unboundKey(s, key) {
   return s;
 }
 
-/** A click on a setting: its row selected, and the option clicked chosen (the more arguments: typed). */
+/** A click on a setting: its row selected, and the option clicked chosen (a typed one: typed into). */
 function onSetting(s, e) {
   const screen = here(s);
   if (screen.name !== 'unbound') return s;
   const sel = SETTING_ROWS.indexOf(e.id);
   if (sel < 0) return s;
-  if (e.id === runSettings.EXTRA.id) return patchHere(s, { sel, typing: screen.typing ?? settingsFor(s, screen.target.bundle).extra });
+  if (TEXT_ROWS.has(e.id)) return typeInto(s, e.id);
   // (A click elsewhere ends the typing, what was typed kept.)
   const next = patchHere(s, { sel, typing: null });
   return e.value === undefined ? next : patchSettings(next, (x) => runSettings.withValue(x, e.id, e.value));
@@ -1090,10 +1166,14 @@ function onUnbound(s, e) {
     }
     case 'unbound-log': {
       const lines = (e.lines || []).map(String);
-      const log = [...u.log, ...lines].slice(-LOG_LINES);
+      const all = [...u.log, ...lines];
+      const cut = Math.max(0, all.length - LOG_LINES);
+      const log = cut ? all.slice(cut) : all;
+      // (Each line has its number since the run started: the lines picked stay picked as new ones come and old ones go.)
+      const dropped = (u.dropped || 0) + cut;
       // (A window's FrogLight that refused an argument, a setting's or one typed, says so and its usage, then ends.)
       const refused = runSettings.refusal(log.slice(-(lines.length + 1)));
-      return { ...s, unbound: { ...u, log }, ...(refused ? { message: tr("FrogLight refused its arguments ({problem}): change the run's settings", { problem: refused }) } : {}) };
+      return { ...s, unbound: { ...u, log, dropped, pick: keptPick(u.pick, dropped, dropped + log.length - 1) }, ...(refused ? { message: tr("FrogLight refused its arguments ({problem}): change the run's settings", { problem: refused }) } : {}) };
     }
     case 'unbound-exit': {
       const how = e.signal ? tr('ended ({signal})', { signal: e.signal }) : tr('ended, code {code}', { code: e.code });
@@ -1101,6 +1181,49 @@ function onUnbound(s, e) {
     }
     case 'unbound-failed':
       return { ...s, unbound: { ...u, phase: 'failed', error: e.message }, message: tr('{app} on unbound-electron: {error}', { app: u.app, error: e.message }) };
+    default:
+      return s;
+  }
+}
+
+/** The run's picked lines, by their numbers since it started, cut to the lines still kept; null once none is. */
+function keptPick(pick, first, last) {
+  if (!pick) return null;
+  const from = Math.max(pick.from, first);
+  const to = Math.min(pick.to, last);
+  return from > to ? null : { ...pick, from, to };
+}
+
+/**
+ * The run's log: lines picked (a click, a shift-click's range from the line clicked first, all) and copied, the picked
+ * ones or every line it keeps, drawn or not. A line is named by its number since the run started.
+ */
+function onLog(s, e) {
+  const u = s.unbound;
+  if (!u) return s;
+  const first = u.dropped || 0;
+  const last = first + u.log.length - 1;
+  // (What copying said is the run log's note, the window drawing it in the log's head, the page left where it was; picking
+  // other lines ends it.)
+  const withPick = (pick) => ({ ...s, unbound: { ...u, pick, note: null }, message: u.note && s.message === u.note ? null : s.message });
+  const noted = (message) => ({ ...s, unbound: { ...u, note: message }, message });
+  switch (e.type) {
+    case 'log-pick': {
+      if (e.line === null || e.line === undefined) return u.pick ? withPick(null) : s;
+      const line = Number(e.line);
+      if (!Number.isInteger(line) || line < first || line > last) return s;
+      const was = keptPick(u.pick, first, last);
+      if (e.extend && was) return withPick({ anchor: was.anchor, from: Math.min(was.anchor, line), to: Math.max(was.anchor, line) });
+      return withPick({ anchor: line, from: line, to: line });
+    }
+    case 'log-all':
+      return u.log.length ? withPick({ anchor: first, from: first, to: last }) : s;
+    case 'log-copy': {
+      const pick = e.all ? null : keptPick(u.pick, first, last);
+      const lines = e.all ? u.log : pick ? u.log.slice(pick.from - first, pick.to - first + 1) : [];
+      if (!lines.length) return noted(e.all ? tr('nothing written yet') : tr('No line picked: click one, shift-click another for a range, or press {key}A for all', { key: e.key || '⌘' }));
+      return ask(noted(lines.length === 1 ? tr('copied 1 line') : tr('copied {n} lines', { n: lines.length })), { kind: 'copy', text: lines.join('\n') });
+    }
     default:
       return s;
   }
@@ -1364,6 +1487,9 @@ function onKey(s, key) {
     case 'frames':
       return scrollKey(s, key, rowCount(s));
     case 'compare':
+      // (Lines of the run's output picked: Esc lets them go, wherever the keys are (the Copy just pressed has them), and
+      // not the comparison, whose leaving stops the run and deletes its log; the next Esc leaves.)
+      if (key === 'escape' && s.unbound && s.unbound.pick) return onLog(s, { type: 'log-pick', line: null });
       if (BACK.has(key) || key === 'left') return pop(s);
       if (key === 'w') return splitOf(s);
       return actionKey(s, key) || s;
@@ -1398,16 +1524,36 @@ function onSample(s, e) {
   return { ...next, [e.slot]: { ...x, name, sample: got, at: e.at, gone: false, history: [...(x.history || []), pointOf(got, e.at)].slice(-HISTORY) } };
 }
 
+/** `next`, whose trees came in another order, its list's selection still on the tree it was on (in `s`). */
+function keepSelection(s, next) {
+  const screen = here(next);
+  if (screen.name !== 'trees') return next;
+  const was = s.listed ? choices(s)[here(s).sel] : null;
+  const again = was ? choices(next).findIndex((t) => t.pid === was.pid) : -1;
+  return patchHere(next, { sel: again >= 0 ? again : clamp(screen.sel, 0, choices(next).length) });
+}
+
 function onEvent(s, e) {
   switch (e.type) {
     case 'trees': {
-      const next = { ...s, trees: e.trees, listed: true, listing: false, listedAt: s.now };
-      const screen = here(next);
-      if (screen.name !== 'trees') return next;
-      // (The selection stays on its tree, though a new list has another order: the trees sorted by their RSS.)
-      const was = s.listed ? choices(s)[screen.sel] : null;
-      const again = was ? choices(next).findIndex((t) => t.pid === was.pid) : -1;
-      return patchHere(next, { sel: again >= 0 ? again : clamp(screen.sel, 0, choices(next).length) });
+      const listed = { ...s, trees: byMemory(e.trees, s.memory), listed: true, listing: false, listedAt: s.now };
+      // (Their memory read again with them, once MEMORY_EVERY seconds passed since the last read; their GPU's part each
+      // GPU_EVERY seconds, the processes the last read did not have in between.)
+      const due = !s.memoryAsked && e.trees.length && !(s.memory && s.now - s.memory.at < MEMORY_EVERY * 1000);
+      if (!due) return keepSelection(s, listed);
+      const all = !(s.memory && s.now - s.memory.gpuAt < GPU_EVERY * 1000);
+      const gpuPids = [...new Set(e.trees.flatMap((t) => t.gpuPids || [t.pid]))];
+      const gpu = all ? gpuPids : gpuPids.filter((pid) => s.memory.gpu[pid] === undefined);
+      const next = { ...ask(listed, { kind: 'memory', trees: e.trees.map((t) => ({ pids: t.pids || [t.pid], gpuPids: t.gpuPids || [t.pid] })), gpu }), memoryAsked: all ? 'all' : 'new' };
+      return keepSelection(s, next);
+    }
+    case 'memory': {
+      // (The GPU's parts read before kept for the processes still there, unless all were read again.)
+      const footprint = e.footprint || {};
+      const all = s.memoryAsked !== 'new' || !s.memory;
+      const kept = all ? {} : Object.fromEntries(Object.entries(s.memory.gpu).filter(([pid]) => footprint[pid] !== undefined));
+      const memory = { footprint, gpu: { ...kept, ...(e.gpu || {}) }, at: s.now, gpuAt: all ? s.now : s.memory.gpuAt };
+      return keepSelection(s, { ...s, memory, memoryAsked: false, trees: byMemory(s.trees, memory) });
     }
     case 'sample':
       return onSample(s, e);
@@ -1438,6 +1584,7 @@ function onEvent(s, e) {
     case 'saved':
       return { ...s, message: tr('saved {file}', { file: e.file }) };
     case 'error':
+      if (e.effect === 'memory') return { ...s, memoryAsked: false, memory: { footprint: {}, gpu: {}, gpuAt: s.now, ...(s.memory || {}), at: s.now }, message: e.message };
       return { ...s, busy: e.effect === 'sample' ? Math.max(0, s.busy - 1) : s.busy, listing: e.effect === 'list' ? false : s.listing, message: e.message };
     case 'open':
       return Number.isInteger(e.pid) && e.pid > 0 ? openTree({ ...s, screens: s.screens.map((sc) => (sc.name === 'trees' ? { ...sc, typing: null } : sc)) }, treeForPid(s, e.pid)) : s;
@@ -1488,11 +1635,18 @@ function onEvent(s, e) {
     case 'unbound-exit':
     case 'unbound-failed':
       return onUnbound(s, e);
+    case 'log-pick':
+    case 'log-all':
+    case 'log-copy':
+      return onLog(s, e);
     case 'setting':
       return onSetting(s, e);
-    case 'setting-text':
-      // (The window's field of the more FrogLight arguments, typed into: its whole text.)
-      return here(s).name === 'unbound' ? patchHere(patchSettings(s, (x) => ({ ...x, extra: String(e.text || '').slice(0, runSettings.EXTRA_MAX) })), { sel: SETTING_ROWS.length - 1 }) : s;
+    case 'setting-text': {
+      // (A typed setting's field in the window, typed into: its whole text; the more FrogLight arguments' when it names none.)
+      const id = TEXT_ROWS.has(e.id) ? e.id : runSettings.EXTRA.id;
+      if (here(s).name !== 'unbound' || fromOption(s, id)) return s;
+      return patchSettings(typeInto(s, id), (x) => ({ ...x, [id]: String(e.text || '') }));
+    }
     case 'setting-done':
       return here(s).name === 'unbound' && here(s).typing != null ? patchHere(s, { typing: null }) : s;
     case 'key':
@@ -1586,7 +1740,7 @@ function keysOf(s) {
     case 'frames':
       return [['↑↓', tr('scroll')], ...(screen.name !== 'heaps' ? [['?', s.explain ? tr('hide what they mean') : tr('what each one means')]] : []), ...sampling, lang, ['q', tr('back')]];
     case 'compare':
-      if (s.unbound) return [...(s.b ? [['w', tr('split view')]] : []), ['r', tr('sample both')], ['a', s.auto ? tr('auto off') : tr('auto')], ['s', tr('save')], lang, ['q', tr('stop the run, back')]];
+      if (s.unbound) return [...(s.b ? [['w', tr('split view')]] : []), ['r', tr('sample both')], ['a', s.auto ? tr('auto off') : tr('auto')], ['s', tr('save')], lang, ...(s.unbound.pick ? [['esc', tr('let the picked lines go')]] : []), ['q', tr('stop the run, back')]];
       return [['w', tr('split view')], ['r', tr('sample both')], ['s', tr('save')], lang, ['q', tr('back')]];
     case 'split':
       return [
@@ -1605,9 +1759,12 @@ function keysOf(s) {
         ['q', tr('back')],
       ];
     case 'unbound': {
-      if (screen.typing !== null && screen.typing !== undefined) return [['type', tr('FrogLight arguments')], ['⏎', tr('done')], ['esc', tr('cancel')]];
-      const onExtra = SETTING_ROWS[screen.sel || 0] === runSettings.EXTRA.id;
-      return [['↑↓', tr('a setting')], onExtra ? ['→', tr('type them')] : ['←→', tr('its value')], ['0', tr('defaults')], [onExtra ? 'x' : '⏎', tr('start')], lang, ['q', tr('cancel')]];
+      const id = SETTING_ROWS[screen.sel || 0];
+      const agent = id === runSettings.USER_AGENT.id;
+      if (screen.typing !== null && screen.typing !== undefined) return [['type', agent ? tr('the user agent') : tr('FrogLight arguments')], ['⏎', tr('done')], ['esc', tr('cancel')]];
+      const onText = TEXT_ROWS.has(id);
+      const change = !onText ? ['←→', tr('its value')] : fromOption(s, id) ? null : ['→', agent ? tr('type it') : tr('type them')];
+      return [['↑↓', tr('a setting')], change, ['0', tr('defaults')], [onText ? 'x' : '⏎', tr('start')], lang, ['q', tr('cancel')]].filter(Boolean);
     }
     default:
       return [];
@@ -1635,6 +1792,9 @@ function treesView(s) {
       label: t.label,
       processes: t.processes,
       rss: MB(t.rss),
+      // (Its footprint without the GPU's memory, and with it: null until the first read, the RSS shown meanwhile.)
+      ram: memoryOf(t, s.memory) ? MB(memoryOf(t, s.memory).ram) : null,
+      total: memoryOf(t, s.memory) ? MB(memoryOf(t, s.memory).total) : null,
       cpu: t.cpu ?? null,
       selected: screen.sel === index,
     })),
@@ -1689,6 +1849,7 @@ function treeView(s) {
   const was = (id) => (mark ? mark.get(id) || 0 : 0);
   const sel = Math.max(0, rows.findIndex((r) => r.node.id === screen.sel));
   const summary = scalpel.summarize([a.sample], s.top);
+  const held = heldBy(a.sample);
   const out = {
     name: a.name,
     pid: a.pid,
@@ -1703,11 +1864,21 @@ function treeView(s) {
     unit: unitText(measure),
     about: tr(measureOf(measure).about),
     measured: measuredIn(a.sample, measure),
-    measures: hw.MEASURES.map((m) => ({ key: m.key, label: tr(m.label), text: measuredIn(a.sample, m.key) ? withUnit(m.key, totalOf(a.sample, m.key)) : '–', selected: m.key === measure, measured: measuredIn(a.sample, m.key), spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])) })),
+    measures: hw.MEASURES.map((m) => ({
+      key: m.key,
+      label: tr(m.label),
+      text: !measuredIn(a.sample, m.key) ? '–' : m.key === 'memory' ? withUnit('memory', held.ram) : withUnit(m.key, totalOf(a.sample, m.key)),
+      whole: m.key === 'memory' && held.gpu !== null ? hw.format('memory', held.whole) : null,
+      selected: m.key === measure,
+      measured: measuredIn(a.sample, m.key),
+      spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])),
+    })),
     trend: trendOf(a, measure),
     machine: a.sample.hardware ? hw.machineText(a.sample.hardware.machine, a.sample.hardware.gpuBusy) : null,
     total: memory ? MB(root.bytes) : root.value,
     totalText: hw.format(measure, root.value),
+    ram: MB(held.ram),
+    whole: held.gpu === null ? null : MB(held.whole),
     processes: a.sample.processes.length,
     groups: groupsOf(summary),
     tables: s.tables,
@@ -2106,7 +2277,30 @@ function unboundStatus(s) {
   const u = s.unbound;
   if (!u) return null;
   const state = { starting: () => tr('starting…'), running: () => tr('running, pid {pid}', { pid: u.pid }), ended: () => (u.exit && u.exit.signal ? tr('ended ({signal})', { signal: u.exit.signal }) : tr('ended, code {code}', { code: u.exit ? u.exit.code : '?' })), failed: () => tr('did not start') }[u.phase]();
-  return { app: u.app, phase: u.phase, state, pid: u.pid, dir: u.dir, error: u.error, log: u.log.slice(-12), lines: u.log.length, warning: tr(UNBOUND.warning), settings: u.settings || '' };
+  // (Its last LOG_SHOWN lines, the first numbered `from`; `lines` it keeps, `written` since it started; the lines picked.)
+  const first = u.dropped || 0;
+  const shown = Math.max(0, u.log.length - LOG_SHOWN);
+  const pick = keptPick(u.pick, first, first + u.log.length - 1);
+  return {
+    app: u.app,
+    phase: u.phase,
+    state,
+    pid: u.pid,
+    dir: u.dir,
+    error: u.error,
+    log: u.log.slice(shown),
+    from: first + shown,
+    lines: u.log.length,
+    written: first + u.log.length,
+    pick: pick ? { from: pick.from, to: pick.to } : null,
+    picked: pick ? pick.to - pick.from + 1 : 0,
+    warning: tr(UNBOUND.warning),
+    settings: u.settings || '',
+    // (Which run: the window's log box, kept from one view to the next, is drawn anew for another.)
+    run: u.id,
+    // (What copying said while it is still the message: drawn in the log's head, not above the page.)
+    note: u.note && s.message === u.note ? u.note : null,
+  };
 }
 
 /** What the comparison waits for, said. */
@@ -2198,7 +2392,7 @@ function unboundView(s) {
 function settingsView(s) {
   const screen = here(s);
   const settings = settingsFor(s, screen.target.bundle);
-  const run = runSettings.runOf(settings);
+  const run = runSettings.runOf(runSettingsOf(s, screen.target.bundle));
   const sel = screen.sel || 0;
   const rows = runSettings.SETTINGS.map((x, index) => {
     const value = runSettings.valueOf(settings, x.id);
@@ -2216,14 +2410,34 @@ function settingsView(s) {
       selected: sel === index,
     };
   });
-  const E = runSettings.EXTRA;
+  // (The typed ones after: the user agent (--user-agent's, when given, shown and not typed), the more arguments.)
   const typing = screen.typing !== null && screen.typing !== undefined;
+  const texts = runSettings.TEXTS.map((x, k) => {
+    const index = rows.length + k;
+    const option = fromOption(s, x.id);
+    return {
+      index,
+      id: x.id,
+      group: x.group,
+      label: tr(x.label),
+      about: option ? `${tr(x.about)} ${tr('Given by --user-agent, for every run until scalpel quits.')}` : tr(x.about),
+      variable: x.variable,
+      text: option ? s.userAgent : settings[x.id],
+      placeholder: x.placeholder ? tr(x.placeholder) : null,
+      fromOption: option,
+      typing: typing && sel === index,
+      selected: sel === index,
+      problem: x.id === runSettings.EXTRA.id && run.problem ? tr(run.problem) : null,
+    };
+  });
   return {
     groups: runSettings.GROUPS.map((g) => ({ id: g.id, title: tr(g.title), about: tr(g.about), rows: rows.filter((r) => r.group === g.id) })),
-    extra: { index: rows.length, id: E.id, label: tr(E.label), about: tr(E.about), variable: E.variable, text: settings.extra, typing, selected: sel === rows.length, problem: run.problem ? tr(run.problem) : null },
-    about: sel < rows.length ? rows[sel].about : tr(E.about),
+    texts,
+    userAgent: texts.find((x) => x.id === runSettings.USER_AGENT.id),
+    extra: texts.find((x) => x.id === runSettings.EXTRA.id),
+    about: sel < rows.length ? rows[sel].about : texts[sel - rows.length].about,
     passes: run.problem ? '' : runSettings.describe(run),
-    changed: Object.keys(settings.values).length + (settings.extra.trim() ? 1 : 0),
+    changed: Object.keys(settings.values).length + texts.filter((x) => x.text.trim()).length,
   };
 }
 
@@ -2385,19 +2599,22 @@ function treesBody(t) {
   let selected = -1;
   if (t.forCompare !== null) body.push(tr('compare {name} with:', { name: t.forCompare }), '');
   const cpu = (text) => (t.cpu ? ` ${text.padStart(6)}` : '');
-  body.push(`     ${tr('kind').padEnd(KIND)} ${'pid'.padStart(6)} ${tr('procs').padStart(5)} ${'RSS MB'.padStart(8)}${cpu('CPU %')}   ${tr('what')}`);
+  // (Its memory: without the GPU's, then with it in parentheses; the RSS, marked so, until the first read.)
+  const memory = (item) => (item.ram !== null && item.ram !== undefined ? `${mb1(item.ram)} (${mb1(item.total)})` : `${mb1(item.rss)} RSS`);
+  const MEM = Math.max(15, ...t.items.map((item) => memory(item).length));
+  body.push(`     ${tr('kind').padEnd(KIND)} ${'pid'.padStart(6)} ${tr('procs').padStart(5)} ${'MB'.padStart(MEM)}${cpu('CPU %')}   ${tr('what')}`);
   for (const item of t.items) {
     if (item.selected) selected = body.length;
     const tags = item.tags.length ? `[${item.tags.map((x) => tr(x)).join(', ')}]` : '';
     // (An app's name says what it is, and Scalpel's; unbound-electron's or FrogLight's would only say the kind again.)
     const name = item.name.replace(new RegExp(` ${item.pid}$`), '');
     const what = [tags, [item.kind === 'electron' || item.kind === 'chromium' || item.self ? name : '', item.label].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
-    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? `   (${tr('x: unbound')})` : ''}`));
+    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${memory(item).padStart(MEM)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? `   (${tr('x: unbound')})` : ''}`));
   }
   if (!t.items.length) body.push(`   ${t.listed ? tr('nothing running worth dissecting (unbound-electron, VS Code, FrogLight, Electron, Chromium): type a pid') : tr('listing…')}`);
   if (t.promptSelected) selected = body.length;
   body.push(mark(t.promptSelected, t.typing !== null ? ` … pid${colon()}${t.typing}▏` : ` … ${tr('type a pid')}`));
-  body.push('', `   ${tr('RSS counts shared pages in each process: a quick guide; the footprint is read when a tree is opened.')}`);
+  body.push('', `   ${tr("MB: each tree's footprint without GPU memory; in parentheses, with it (the same RAM on a Mac).")}`, `   ${tr('Read every 10 s; RSS until the first read.')}`);
   if (t.cpu) body.push(`   ${tr("CPU %: ps's, a recent average over the tree's processes (100% is one core).")}`);
   return { body, selected };
 }
@@ -2431,7 +2648,7 @@ function treeBody(t, cols) {
   const body = [];
   const memory = t.measure === 'memory';
   // (The measures, as tabs: the one the tree is sized by in brackets, each with the tree's total.)
-  body.push(...wrapKeys(t.measures.map((m) => [m.selected ? `[${m.label}]` : m.label, m.text]), (cols || 120) - 4));
+  body.push(...wrapKeys(t.measures.map((m) => [m.selected ? `[${m.label}]` : m.label, m.whole ? `${m.text} (${m.whole})` : m.text]), (cols || 120) - 4));
   if (t.about) body.push(...wrapWords(t.about, (cols || 120) - 4).map((l) => `  ${l}`));
   body.push('');
   body.push(...trendLine(t.trend, cols), '');
@@ -2498,7 +2715,7 @@ function unboundBody(u, cols) {
 
 /** The run's settings in a terminal: a line each, › on the selected, its value in brackets, what it passes after. */
 function settingsLines(st, width) {
-  const label = Math.max(...st.groups.flatMap((g) => g.rows.map((r) => r.label.length)), st.extra.label.length) + 2;
+  const label = Math.max(...st.groups.flatMap((g) => g.rows.map((r) => r.label.length)), ...st.texts.map((x) => x.label.length)) + 2;
   const body = [`  ${tr('Its settings')}${colon().trimEnd()} ${st.changed ? tr('{n} changed', { n: st.changed }) : tr('as unbound-electron and FrogLight have them')}`];
   let selected = 0;
   const mark = (on) => (on ? '›' : ' ');
@@ -2510,10 +2727,12 @@ function settingsLines(st, width) {
       body.push(`  ${mark(r.selected)} ${r.label.padEnd(label)}${options}${r.changed ? `   ${r.flag || r.variable}` : ''}`);
     }
   }
-  const x = st.extra;
-  if (x.selected) selected = body.length;
-  body.push(`  ${mark(x.selected)} ${x.label.padEnd(label)}${x.text}${x.typing ? '▏' : x.text ? '' : '—'}`);
-  if (x.problem) body.push(`    ${' '.repeat(label)}${x.problem}`);
+  for (const x of st.texts) {
+    if (x.selected) selected = body.length;
+    const empty = x.typing || x.text ? '' : x.placeholder ? `— ${x.placeholder}` : '—';
+    body.push(`  ${mark(x.selected)} ${x.label.padEnd(label)}${x.text}${x.typing ? '▏' : empty}${x.fromOption ? '   --user-agent' : ''}`);
+    if (x.problem) body.push(`    ${' '.repeat(label)}${x.problem}`);
+  }
   body.push(...wrapText(st.about, width - 4).map((l) => `      ${l}`));
   if (st.passes) body.push(...wrapText(`${tr('passes')}${colon()}${st.passes}`, width - 4).map((l) => `    ${l}`));
   return { body, selected };
@@ -2764,6 +2983,37 @@ function withCpu(trees, text) {
   return trees.map((t) => ({ ...t, cpu: (t.pids || []).reduce((sum, pid) => sum + (byPid.get(pid) || 0), 0) }));
 }
 
+/**
+ * The memory of the trees' processes (`trees`: each its `pids` and `gpuPids`): `footprint` every process's (rusage's
+ * physical footprint, one osascript for all), `gpu` what of it is the GPU's in the processes that hold it (`gpu`, all
+ * the trees' `gpuPids` if not given: their footprint's GPU categories, one footprint each, three at a time), both in
+ * bytes by pid. A process footprint cannot read counts as holding none.
+ */
+async function readMemory(trees, { gpu: gpuPids = null, concurrency = 3 } = {}) {
+  // (rusage and footprint are macOS's: elsewhere the list keeps its RSS.)
+  if (process.platform !== 'darwin') return { footprint: {}, gpu: {} };
+  const wanted = [...new Set(trees.flatMap((t) => t.pids))];
+  const footprint = {};
+  const gpu = {};
+  if (!wanted.length) return { footprint, gpu };
+  const { byPid } = hw.parseCounters(await runAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', hw.JXA, ...wanted.map(String)]));
+  for (const [pid, c] of byPid) if (c.footprint !== null) footprint[pid] = c.footprint;
+  const queue = [...new Set(gpuPids || trees.flatMap((t) => t.gpuPids))].filter((pid) => footprint[pid] !== undefined);
+  const worker = async () => {
+    for (let pid = queue.shift(); pid !== undefined; pid = queue.shift()) {
+      try {
+        const [p] = scalpel.parseFootprint(await runAsync('/usr/bin/footprint', ['-f', 'bytes', '-p', String(pid)]));
+        gpu[pid] = p ? Math.min(footprint[pid], hw.gpuMemoryOf(p).bytes) : 0;
+      } catch {
+        // (Gone since, or not one of the user's: none, until all are read again.)
+        gpu[pid] = 0;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+  return { footprint, gpu };
+}
+
 /** The trees running now (findTrees), each told whether its FrogLight windows map the JS bridge (one lsof for all). */
 async function listTrees(self = 0) {
   const [table, cpu] = await Promise.all([runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']), runAsync('/bin/ps', ['-axo', 'pid=,%cpu='])]);
@@ -2782,6 +3032,9 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
   switch (effect.kind) {
     case 'list':
       listTrees(self).then((trees) => dispatch({ type: 'trees', trees }), failed('list'));
+      break;
+    case 'memory':
+      readMemory(effect.trees, { gpu: effect.gpu }).then((m) => dispatch({ type: 'memory', ...m }), failed('memory'));
       break;
     case 'sample':
       scalpel.collectAsync(effect.pids || effect.pid, undefined, { hardware: true, except: effect.except }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
@@ -2810,9 +3063,27 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
     case 'unbound-stop':
       require('./scalpel-unbound.cjs').stop(effect.id);
       break;
+    case 'copy':
+      copyText(effect.text).catch(failed('copy'));
+      break;
     default:
       break;
   }
+}
+
+/** Text put on the system's clipboard, where the window's Electron clipboard is not at hand (the terminal). */
+function copyText(text) {
+  const tools = process.platform === 'darwin' ? [['/usr/bin/pbcopy', []]] : process.platform === 'win32' ? [['clip.exe', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
+  const { spawn } = require('node:child_process');
+  const attempt = (i) =>
+    new Promise((resolve, reject) => {
+      const [file, args] = tools[i];
+      const child = spawn(file, args, { stdio: ['pipe', 'ignore', 'ignore'] });
+      child.on('error', reject);
+      child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(file)} ended, code ${code}`))));
+      child.stdin.end(String(text));
+    }).catch((error) => (i + 1 < tools.length ? attempt(i + 1) : Promise.reject(error)));
+  return attempt(0);
 }
 
 /** The terminal's key names, from readline's keypress. */
@@ -2823,9 +3094,13 @@ function keyName(str, key = {}) {
   return str || key.name || '';
 }
 
-/** Options of the interface: --menu (the terminal) or --window, --pid, --every, --json, --top, --theme, --lang. */
+/**
+ * Options of the interface: --menu (the terminal) or --window, --pid, --every, --json, --top, --theme, --lang, and
+ * --user-agent <value> (or --user-agent=<value>): the user agent of every unbound run this session, in place of the
+ * app's own "User agent" setting; an empty one, LilyFrame's own. The value is the user's: none is offered.
+ */
 function parseMenu(argv) {
-  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null };
+  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null, userAgent: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--menu') o.window = false;
@@ -2845,7 +3120,12 @@ function parseMenu(argv) {
       const lang = argv[++i];
       if (!i18n.LANGS.includes(lang)) throw new Error(`--lang takes ${i18n.LANGS.join(', ')}`);
       o.lang = lang;
-    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top, --theme, --lang)`);
+    } else if (a === '--user-agent' || a.startsWith('--user-agent=')) {
+      // (A value that is an option is the value forgotten: no user agent starts with --.)
+      const given = a === '--user-agent' ? argv[++i] : a.slice('--user-agent='.length);
+      if (given === undefined || given.startsWith('--')) throw new Error("--user-agent needs a value (an empty one: LilyFrame's own)");
+      o.userAgent = runSettings.textOf(runSettings.USER_AGENT.id, given).trim();
+    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top, --theme, --lang, --user-agent)`);
   }
   return o;
 }
@@ -2855,7 +3135,7 @@ function runTerminal(options = {}) {
   const readline = require('node:readline');
   const { stdin, stdout } = process;
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('the menu needs a terminal: run it in one, or use --pid or --case');
-  let state = initial({ every: options.every, json: options.json, top: options.top, lang: options.lang, now: Date.now() });
+  let state = initial({ every: options.every, json: options.json, top: options.top, lang: options.lang, userAgent: options.userAgent, now: Date.now() });
   let restored = false;
   let timer = null;
   const restore = () => {
@@ -2923,7 +3203,7 @@ function runTerminal(options = {}) {
 function openWindow(options = {}, argv = []) {
   const { spawn } = require('node:child_process');
   const launcher = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
-  const args = argv.filter((a) => a !== '--window');
+  const args = windowArgs(argv);
   const env = { UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', ...process.env };
   // (An unbound run started from the window turns the check on again: tools/scalpel-unbound.cjs.)
   if (!('UNBOUND_ELECTRON_BRIDGE_CHECK' in process.env)) env.SCALPEL_BRIDGE_CHECK_DEFAULTED = '1';
@@ -2932,6 +3212,14 @@ function openWindow(options = {}, argv = []) {
   if (icons.length) env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, icons);
   const child = spawn(process.execPath, [launcher, path.join(__dirname, 'scalpel-window'), ...args], { stdio: 'inherit', env });
   return new Promise((resolve) => child.on('exit', (code) => resolve((process.exitCode = code || 0))));
+}
+
+/**
+ * The window's arguments: scalpel's but --window, a --user-agent=<value> given as two. unbound-electron reads Chromium's
+ * `--user-agent=` on its own command line, and that user agent is the runs', not scalpel's window's.
+ */
+function windowArgs(argv) {
+  return argv.filter((a) => a !== '--window').flatMap((a) => (a.startsWith('--user-agent=') ? ['--user-agent', a.slice('--user-agent='.length)] : [a]));
 }
 
 /**
@@ -2975,6 +3263,8 @@ module.exports = {
   sparkText,
   wrapWords,
   UNBOUND,
+  LOG_LINES,
+  LOG_SHOWN,
   findTrees,
   processRows,
   pickMatches,
@@ -2989,6 +3279,11 @@ module.exports = {
   valuesById,
   valueOf,
   withCpu,
+  MEMORY_EVERY,
+  GPU_EVERY,
+  memoryOf,
+  byMemory,
+  readMemory,
   hardwareSummary,
   initial,
   update,
@@ -2998,6 +3293,7 @@ module.exports = {
   clock,
   keyName,
   parseMenu,
+  windowArgs,
   perform,
   listTrees,
   runTerminal,

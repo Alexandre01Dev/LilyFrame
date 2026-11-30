@@ -75,7 +75,7 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   nothing in the time waited is let go, its texture given back. COM's multithreaded apartment is a thread of its own:
   the window's thread enters none.
 - **What the page may do beyond the DOM (the trust model, "Trust" below)**: nothing by default, whatever path the page
-  came by. `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
+  came by. `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,node,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
   what it names (`--allow-clipboard-read` is `--grant clipboard-read`); `--project <folder>` names an application's
   project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start.
   `--folder-access limited|user` chooses how far `fs` reaches, on every system: `limited` (the default) is the folders
@@ -91,6 +91,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
   default).
+- **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
+  what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
   `--wheel chromium|instant|<px>|<pct>%`, `--states on|off`, `--color-scheme light|dark|system` (prefers-color-scheme;
   system, the platform's theme, by default as Edge; a bench against headless Edge, which answers light, passes light).
@@ -166,11 +168,32 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   loop in a hidden window, for memory at rest); `--self-test` (Win32 messages posted to the hidden window — the
   pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked);
   `FROGLIGHT_TRACE_MENU=1` prints the macOS menu bar as AppKit holds it (titles, keys, hidden and alternate items)
-  each time it changes, read every 500 ms. `FROGLIGHT_TRACE_FRAMES=1` prints each frame something asked for, those
+  each time it changes, read every 500 ms; `FROGLIGHT_CAPTURE_EACH=prefix` captures every frame drawn as
+  `prefix-<frame>.bmp` once the scripted steps reach `FROGLIGHT_CAPTURE_FROM` (a step's index, 0 by default), cut to
+  `FROGLIGHT_CAPTURE_CROP=x,y,w,h` (physical pixels from the top left) when it is given, one frame in
+  `FROGLIGHT_CAPTURE_EVERY` (1 by default: a read-back waits for the GPU, so frames left alone in between keep what
+  goes wrong only while earlier frames are in flight): what flashes for a single frame, which one capture at the end
+  never shows (`frame_shots.rs`; froglight's `tests/canvas_uploads.rs` uses it).
+  `FROGLIGHT_TRACE_FRAMES=1` prints each frame something asked for, those
   not drawn again, and when the spare drawables are given back. `FROGLIGHT_TRACE_CHANGES=1` prints what each frame
   presented changed in the last one's draw list: how many items differ, the first three as they were and are, and the
   tables that differ (for the clips: how many there were and are, the first that differs, and whether an item is cut
   to it). That is how the caret's extra frame was found.
+- **The window's stats for scalpel** (`window_stats.rs`): `FROGLIGHT_STATS=<folder>` (unbound-electron sets it to
+  `UNBOUND_ELECTRON_HEAP_STATS`'s folder) has FrogLight write `<pid>-window.json` there every two seconds, whole (a
+  file beside it, renamed over it; the loop sleeps no longer than until the next one):
+  - `frames`: presented and skipped (laid out but not drawn: the picture on screen, or a hidden window) since the start;
+  - `interval`: the same over the last interval; its frames' work (input to present, not the wait) and the gaps
+    between presents at p50, p90, p99 and max, in ms; how many frames worked more than 16.7 and 33.3 ms (a 60 Hz and a
+    30 Hz frame missed); each stage's total (input, steps, scripts, view, draw, present); its 8 slowest frames;
+  - `slowest`: the 8 slowest frames since the start, each with its stages and its number of events;
+  - `gpu`: the layer targets and their bytes, the images' textures and bytes, the faces and glyphs rasterized;
+  - `process`: the footprint and the resident size;
+  - `js`: the bridge's heaps (`lfjs_heap_stats`): the page's world, then each running worker's under its name or its
+    script's file, each with V8's totals, code and bytecode, and every space. An older bridge gives none.
+
+  Nothing is measured without the variable. With it, `FROGLIGHT_TRACE_TIMES=1`'s lines also count a frame laid out as
+  the picture on screen ("not drawn"), where its time went to the next frame drawn before.
 - **The start-up snapshot** (`snapshot.rs`): a page with scripts (VS Code: 2.6 s of script before its first frame) is
   shown at once as it last was, its DOM compiled into a picture-only bundle once it settled and when the window
   closed, one per site, page (with its query: each folder VS Code opens has its own, a new one none) and window size,
@@ -790,6 +813,82 @@ offers dialogs or a menu. An iframe's realm and a worker get none.
   what the user chose in Desktop & Dock (zoom, minimise or nothing). An engine without those exports keeps the
   system's frame.
 
+## The app's name, id and icon
+
+FrogLight gives the platform three things before it opens its window:
+- the app's **name**;
+- its **id**;
+- its **icon**.
+
+The engine underneath is FrogEngine's (`engine_set_app_identity`, `window_set_icon_rgba`), so the platforms behave as
+they do for a C# game. FrogEngine's `Docs/window-identity.md` has the details and the measurements; this section is
+what FrogLight adds. The sample is [examples/AppIdentity](../examples/AppIdentity/README.md).
+
+**Where each one comes from**, the first found winning:
+
+| | From the options | From an Electron app | From the manifest (`--app`) | Otherwise |
+|---|---|---|---|---|
+| Name | `--app-name` | `app.name` | `name`, else `short_name` | none: "FrogLight" in the macOS menu |
+| Id | `--app-id` | | | derived from the name: `dev.froglight.` and the name in lower case, each run of other characters as one `-` ("Lily Identity" → `dev.froglight.lily-identity`) |
+| Icon | each `--icon` | | its `icons` | none: the platform's default |
+
+- **Names** are cut to 64 characters and stripped of controls, as titles are.
+- **Ids** are 1 to 128 letters, digits, `.`, `_` or `-`, not starting or ending with `.`. FrogLight refuses any other
+  `--app-id` at start.
+- **The window's title** is not part of this: an app window's title follows `document.title`, else the manifest's
+  name ("The desktop around the window" above).
+
+**The manifest's icons**: the W3C Web App Manifest's `icons`. FrogLight takes an entry that is:
+- for any purpose (`purpose` absent or containing `any`: a `maskable` or `monochrome` icon is drawn for a mask);
+- a PNG (`type` `image/png`, or no type and a `.png` file);
+- a file of the site. `src` is relative to the manifest's folder, or to the site's root when it starts with `/`.
+  A web address, a `data:` URL, a share and anything outside the site are not read.
+
+At most 32 entries are read.
+
+**Each image** is checked before it is decoded:
+- a regular file of at most 4 MB;
+- a PNG signature;
+- a header that says at most 1024 pixels a side.
+
+The system's decoder then decodes it (WIC on Windows, ImageIO on macOS: `lilyframe-host`'s `decode`). An image that
+fails is skipped with a line on stderr, and the others are kept: one image per size, at most 32 sizes.
+
+**What each platform does with them:**
+- **macOS:** the name goes to the menu bar's application menu ("About / Hide / Quit Lily Identity") and to
+  LaunchServices. A `.app` whose Info.plist names itself keeps that name. The icon becomes the Dock's.
+  - The Dock's *tooltip* is the executable's file name ("froglight") for a FrogLight run from a folder, and the
+    bundle's name for a `.app`. macOS offers no way to change it at run time.
+- **Windows:** the id becomes the AppUserModelID the task bar groups by. The icon goes to the window: its title bar,
+  task bar button and Alt-Tab.
+- **Linux X11:** the id becomes `WM_CLASS`; the icon would go to `_NET_WM_ICON`.
+- **Linux Wayland:** the id becomes `app_id`. The compositor takes the icon only from the `<app_id>.desktop` entry.
+- **Linux, both:** **FrogLight shows no icon yet**, because `lilyframe-host` has no image decoder there. Each `--icon`
+  says so on stderr. The name and the id work.
+
+**An older engine** without those exports opens the window as before: no name, no id, no icon. FrogLight says so on
+its start line:
+
+```text
+froglight: app Lily Identity (dev.froglight.lily-identity); name taken; icon 8 image(s), the application's (the Dock)
+```
+
+**What was checked** (macOS 27, 2026-11-30):
+- **By eye**, the sample run from a bare `.app`:
+  - the menu bar reading "Lily Identity", with its items;
+  - the lily in the Dock;
+  - the title counting seconds.
+- **From its output**, the options over the manifest, run from a folder: `--app-name "Frog Override"` reached
+  LaunchServices (`lsappinfo`), two `--icon`s went to the Dock, and a missing file was skipped.
+- **Headless:** `froglight`'s `identity` tests and `lilyframe-host`'s `app_window` tests cover:
+  - image selection and packing;
+  - PNG checks;
+  - ids;
+  - the order of the sources;
+  - an engine without the exports;
+  - the manifest's icons and which files are the site's.
+- **Not run:** Windows, X11 and Wayland.
+
 ## Measured (this machine: Windows 11, RX 7800 XT, 2026-11-23)
 
 ### Pixels against the C# host (LilyFrameDesktop, same commits)
@@ -983,6 +1082,7 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
   | `fs` | `lilyframe.fs` and `fetch` of `file:` addresses, in the folders granted only: `..`, links, junctions and short names resolved, compared by component; never a share or a device path (no `stat` reaches the network) |
   | `fs-read` | the same, read only (`--grant fs-read=<folder>[;<folder>…]`): an application's own code (VsCompiled's site) |
   | `pty` | `lilyframe.pty`: programs on pseudo-terminals, the process's environment |
+  | `node` | `lilyframe.node`: Node programs (an application's back-end) on isolates of the JS bridge in this process, talked to by stdin, stdout, stderr and messages (docs/node-isolate.md); they do what the user can, as `pty`'s programs |
   | `clipboard-read` | a script reads the clipboard during the user's gesture (the user's own Ctrl+V needs nothing) |
   | `clipboard-write` | a script writes it during the user's gesture (the user's own Ctrl+C needs nothing) |
   | `trusted-bytecode` | the content's QuickJS bytecode (a bundle's, the site's `.lily/bytecode`) is run; without it the sources are compiled. The bridge's own sealed code cache is unaffected |

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// VsCompiled's web edition (LillyFrame: lilyframe/workbench.html in FrogLight) against its desktop edition (VS Code's
+// VsCompiled's web edition (LilyFrame: lilyframe/workbench.html in FrogLight) against its desktop edition (VS Code's
 // desktop bundle on unbound-electron), one scenario run on each, one table printed:
 //
 //   node tools/vscode-parity.cjs [--only web|desktop] [--out <folder>] [--keep]

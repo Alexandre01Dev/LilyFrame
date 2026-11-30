@@ -152,20 +152,30 @@
   };
 
   // An iframe's page in a world of the host's (`__lily_load`'s `frame`): its parent is the page around the iframe, in
-  // another world, which it reaches only by posting to it (`frame.up`, as JSON), as a page of another origin would.
+  // another world, which it reaches only by posting to it (`frame.up`: the target origin, the message with its ports,
+  // 0865-workers.js's frameMessage), as a page of another origin would; the host gives it to the page around only when
+  // that page's origin is the target's.
   let frameWorld = false;
   const frameParent = {
-    postMessage(message, targetOrigin) {
-      void targetOrigin;
-      let json;
-      try { json = JSON.stringify(structuredCloneValue(message)); } catch { return; }
-      if (json !== undefined) hostCall('frame.up', json);
+    postMessage(message, targetOrigin, transfer) {
+      const target = postTarget(targetOrigin, transfer);
+      const m = frameMessage(message, target.transfer);
+      let answer;
+      try { answer = hostCall('frame.up', target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }
+      m.carried(answer);
     },
     focus() {}, blur() {}, close() {},
     closed: false, length: 0, opener: null, frameElement: null,
   };
   for (const k of ['window', 'self', 'parent', 'top', 'frames']) Object.defineProperty(frameParent, k, { get: () => frameParent, enumerable: true });
   Object.freeze(frameParent);
+  // A message of another world's (the page around this iframe's, or an iframe's page's) as this window's message
+  // event, from `source`, with its ports; a messageerror when it cannot be read.
+  function fireFrameMessage(origin, text, source) {
+    const m = frameReceive(text);
+    if (!m) { fireEvent(G, new MessageEvent('messageerror', { data: null, origin, source })); return; }
+    fireEvent(G, new MessageEvent('message', { data: m.data, origin, source, ports: m.ports }));
+  }
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
     document: documentObject, location, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
@@ -443,6 +453,7 @@
       return r;
     }
     const listeners = new Map(); // shell id -> { onData, onExit, decoder }
+    const nodeListeners = new Map(); // Node program id -> { onStdout, onStderr, onMessage, onDisconnect, onExit, out, err }
     const pluginListeners = new Map(); // plugin name -> fn
     const dialogs = new Map(); // dialog id -> { resolve, save }
     let menuClicks = new Map(); // menu item id -> its click function
@@ -452,6 +463,15 @@
       listener: (id) => R(mapGet, listeners, [id]),
       listen: (id, l) => { R(mapSet, listeners, [id, l]); },
       unlisten: (id) => { R(mapDelete, listeners, [id]); },
+      nodeListener: (id) => R(mapGet, nodeListeners, [id]),
+      nodeListen: (id, l) => { R(mapSet, nodeListeners, [id, l]); },
+      nodeUnlisten: (id) => { R(mapDelete, nodeListeners, [id]); },
+      // A message's JSON (the page's own value: its toJSON is its own business), refused when it has none.
+      messageJson: (v) => {
+        const t = hostStringify(v);
+        if (typeof t !== 'string') throw new TypeErrorC('lilyframe: a message must be a value JSON can write');
+        return t;
+      },
       pluginListener: (name) => R(mapGet, pluginListeners, [name]),
       pluginListen: (name, fn) => { R(mapSet, pluginListeners, [name, fn]); },
       pluginUnlisten: (name) => { R(mapDelete, pluginListeners, [name]); },
@@ -490,6 +510,39 @@
         const rest = l.decoder.decode();
         if (rest && l.onData) { try { l.onData(rest); } catch (e) { reportException(e); } }
         if (l.onExit) { try { l.onExit(exit); } catch (e) { reportException(e); } }
+      }
+    }
+  };
+  // The host's batch of what the Node programs gave: [[id, "o"|"e", base64], [id, "m", json], [id, "d"], [id, "x", code],
+  // …], in the order each gave them (lilyframe-host's node.rs; read by index, parsed as the DOM started).
+  const deliverNode = (text) => {
+    let batch;
+    try { batch = hostParse(text); } catch { return; }
+    if (!powers.isArray(batch)) return;
+    const call = (fn, value) => { if (typeof fn === 'function') { try { fn(value); } catch (e) { reportException(e); } } };
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i];
+      if (!powers.isArray(item)) continue;
+      const id = item[0], kind = item[1], value = item[2];
+      const l = powers.nodeListener(id);
+      if (!l) continue;
+      if (kind === 'o' || kind === 'e') {
+        if (typeof value !== 'string' || !value) continue;
+        const chunk = (kind === 'o' ? l.out : l.err).decode(powers.unbase64Bytes(value), { stream: true });
+        if (chunk) call(kind === 'o' ? l.onStdout : l.onStderr, chunk);
+      } else if (kind === 'm') {
+        if (typeof value !== 'string') continue;
+        let message;
+        try { message = hostParse(value); } catch { continue; }
+        call(l.onMessage, message);
+      } else if (kind === 'd') {
+        call(l.onDisconnect, undefined);
+      } else if (kind === 'x') {
+        powers.nodeUnlisten(id);
+        const out = l.out.decode(), err = l.err.decode();
+        if (out) call(l.onStdout, out);
+        if (err) call(l.onStderr, err);
+        call(l.onExit, typeof value === 'number' ? value : -1);
       }
     }
   };
@@ -545,7 +598,7 @@
     // file manager, the app's menu bar, as Electron's `dialog`, `shell` and `Menu` give them.
     const desktopAnswer = hostJson('desktop.available', '');
     const desktop = desktopAnswer !== null && typeof desktopAnswer === 'object' ? desktopAnswer : {};
-    if (!(hasCapability('fs') || hasCapability('pty') || hasCapability('plugin') || desktop.dialog === true || desktop.menu === true)) return undefined;
+    if (!(hasCapability('fs') || hasCapability('pty') || hasCapability('node') || hasCapability('plugin') || desktop.dialog === true || desktop.menu === true)) return undefined;
     if (hasCapability('fs') && hostCall('fs.available', '') !== '1') {
       // (Asked before the host answers anything, while the page is being set up: asked again later.)
       return undefined;
@@ -591,6 +644,38 @@
         const n = P.int(id);
         P.listen(n, { __proto__: null, onData, onExit, decoder: new TextDecoderImpl('utf-8') });
         return () => P.unlisten(n);
+      },
+    }) : undefined;
+    // Node programs on isolates of this process (an application's back-end; lilyframe-host's node.rs): start gives
+    // { id }; listen's handlers get what it writes (onStdout, onStderr: text, UTF-8 decoded across chunks), what it
+    // sends (onMessage: process.send's value), its disconnect and its end (onExit, its code). main and cwd are relative
+    // to the site's folder; ipc (true unless false) gives it process.send and process.on('message').
+    const nodeInfo = hasCapability('node') ? hostJson('node.available', '') : undefined;
+    const node = nodeInfo && nodeInfo.available ? Object.freeze({
+      info: () => ({ ...nodeInfo }),
+      start: (options) => {
+        const main = P.optional(P.own(options, 'main'), 'main');
+        return P.answer('node.start', '{"main":' + q(main) + ',"args":' + P.strings(P.own(options, 'args'), 'args') +
+          ',"cwd":' + q(P.optional(P.own(options, 'cwd'), 'cwd')) + ',"env":' + P.environment(P.own(options, 'env')) +
+          ',"ipc":' + (P.own(options, 'ipc') !== false) + '}', main);
+      },
+      write: (id, data) => {
+        const bytes = typeof data === 'string' ? P.base64(P.utf8(data)) : P.base64Bytes(data);
+        return hostCall('node.write', P.int(id) + ' ' + bytes) === '1';
+      },
+      end: (id) => hostCall('node.end', '' + P.int(id)) === '1',
+      send: (id, message) => hostCall('node.send', P.int(id) + ' ' + P.messageJson(message)) === '1',
+      disconnect: (id) => hostCall('node.disconnect', '' + P.int(id)) === '1',
+      kill: (id) => { hostCall('node.kill', '' + P.int(id)); },
+      listen: (id, handlers) => {
+        const n = P.int(id);
+        P.nodeListen(n, {
+          __proto__: null,
+          onStdout: P.own(handlers, 'onStdout'), onStderr: P.own(handlers, 'onStderr'), onMessage: P.own(handlers, 'onMessage'),
+          onDisconnect: P.own(handlers, 'onDisconnect'), onExit: P.own(handlers, 'onExit'),
+          out: new TextDecoderImpl('utf-8'), err: new TextDecoderImpl('utf-8'),
+        });
+        return () => P.nodeUnlisten(n);
       },
     }) : undefined;
     let plugins;
@@ -701,7 +786,7 @@
       onClick: (fn) => { P.menuListen(fn); },
     }) : undefined;
     // (Each part only when granted: an application probing `lilyframe.fs` finds none without `fs`.)
-    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}, plugins ? { plugins } : {},
+    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}, node ? { node } : {}, plugins ? { plugins } : {},
       dialog ? { dialog } : {}, shell ? { shell } : {}, menu ? { menu } : {}));
     return lilyframeObject;
   };
@@ -894,20 +979,36 @@
     if (asURL) return asURL;
     throw new TypeError(`Failed to resolve module specifier "${specifier}". Relative references must start with either "/", "./", or "../".`);
   }
-  // A URL of the page's site as the host knows it: its path when it is the page's origin, the URL otherwise.
+  // A URL of the page's site as the host knows it: its path when it is a file of the page's origin (http, https, file),
+  // the URL otherwise (a page of an Electron app's own scheme, `app://host/…`: the host asks the app for the address,
+  // never a path of this disk).
   function sitePath(url) {
     try {
       const u = new URL(url);
       const page = new URL(currentURL());
       // (Its path as the disk has it: VS Code's file URIs encode the drive's colon, file:///c%3A/...)
-      if (u.protocol === page.protocol && u.host === page.host) return (u.protocol === 'file:' ? decodeURIComponent(u.pathname) : u.pathname) + u.search;
+      if (u.protocol === page.protocol && u.host === page.host && /^(https?|file):$/.test(page.protocol)) return (u.protocol === 'file:' ? decodeURIComponent(u.pathname) : u.pathname) + u.search;
     } catch { /* not a URL */ }
     return url;
+  }
+  // A script element's `src` as an address of its own (read against the document's base URL), or null when it is one
+  // already or names none: what the host is asked for when the `src` as written is no file it knows (a script a script
+  // added, `/assets/a.js` of a page of `app://host/`).
+  function scriptAddress(src) {
+    try {
+      const href = new URL(src.trim(), documentBaseURL(mainDocument)).href;
+      return href === src ? null : href;
+    } catch { return null; }
   }
   const moduleSources = (url) => {
     // (A blob: module is the page's own bytes, a data: one its URL's: VS Code's import map of its style sheets gives
     // each one a blob: module that adds its <link>.)
-    const code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
+    let code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
+    // (A module of a page of an Electron app's own scheme is named by its path too, which the host reads as one of this
+    // disk: its address is what it is asked for then, as a script element's.)
+    if ((code === undefined || code === null) && url.startsWith('/') && !/^(https?|file):/i.test(currentURL())) {
+      try { code = hostCall('script.load', new URL(url, currentURL()).href); } catch { /* not a URL */ }
+    }
     if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
     return code;
   };
@@ -921,7 +1022,12 @@
       if (/^\s*data:/i.test(src)) {
         const r = hostFetch(src.trim(), 'GET', new Headers(), null);
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
-      } else code = hostCall('script.load', src);
+      } else {
+        code = hostCall('script.load', src);
+        const address = code === undefined || code === null ? scriptAddress(src) : null;
+        const again = address === null ? null : sitePath(address);
+        if (again !== null && again !== src) code = hostCall('script.load', again);
+      }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
         currentScript = previous;
@@ -932,6 +1038,12 @@
     } else {
       name = module ? currentURL().split('#')[0] + '#inline-module-' + ++inlineModules : currentURL() + ' (inline script)';
       code = N.string(id, 4);
+    }
+    // A module's imports are read against its own address, not the document's: one whose src is a relative path into
+    // another folder (`js/main.mjs`, importing `./dep.mjs`) is named by its address, as the modules it imports are.
+    if (module && src !== null && /\//.test(src) && !/^\s*(\/|[a-zA-Z][a-zA-Z0-9+.-]*:)/.test(src)) {
+      const address = scriptAddress(src);
+      if (address !== null) name = moduleName(address);
     }
     try {
       const evaluation = evalScript(code, name, module);
@@ -980,6 +1092,49 @@
       handlerAttributeChanged(e, local, ns, value);
       if (ns === null && local === 'src' && isHtml(e, 'script') && old === null && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
       if (ns === null && local === 'value' && isHtml(e, 'input')) hostProperty(e, 'value', inputValue(e));
+    };
+  }
+  // A style sheet link fires `load` once its sheet is fetched and `error` when it cannot be, as Chromium's does: when it
+  // is connected to the page's document with an href and `stylesheet` among its rel, and again when its href or rel
+  // changes while it is. Scripts wait for it: rspack's and webpack's CSS chunk loading settles a chunk's promise in its
+  // link's onload (Fluxer's app never mounted, its chunks' promises pending), and Vite's preload helper. The host lays the
+  // sheet out itself; the bridge only asks it whether it has the file (`resource.exists`), as for an image.
+  {
+    const sheetRequests = new Map();
+    const sheetLink = (id) => isHtml(id, 'link') && /(^|\s)stylesheet(\s|$)/i.test(N.getAttr(id, 'rel') || '') && inDocument(id) === mainDocument;
+    const sheetExists = (href) => {
+      let url, page;
+      try {
+        url = new URL(href, documentBaseURL(mainDocument));
+        page = new URL(currentURL());
+      } catch { return false; }
+      if (url.protocol === 'data:') return true;
+      if (url.protocol === 'blob:') return blobURLs.has(url.href);
+      // (Another origin's sheet is the host's to fetch: the bridge cannot tell, and says it loaded.)
+      if (url.protocol !== page.protocol || url.host !== page.host) return true;
+      const answer = hostCall('resource.exists', sitePath(url.href));
+      return answer !== '0' && answer !== 0 && answer !== false;
+    };
+    const loadSheet = (id) => {
+      const href = N.getAttr(id, 'href');
+      if (href === null || href.trim() === '' || !sheetLink(id)) return;
+      const n = (sheetRequests.get(id) || 0) + 1;
+      sheetRequests.set(id, n);
+      queueTask(() => {
+        if (sheetRequests.get(id) !== n) return;
+        sheetRequests.delete(id);
+        if (sheetLink(id)) fireEvent(wrap(id), new Event(sheetExists(href) ? 'load' : 'error'));
+      });
+    };
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      loadSheet(id);
+    };
+    const previousAttribute = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previousAttribute(e, local, ns, old, value);
+      if (ns === null && (local === 'href' || local === 'rel') && old !== value && isConnected(e)) loadSheet(e);
     };
   }
 
@@ -1586,8 +1741,13 @@
       invalidateLayoutCache();
       // The host's on the first load only: a later __lily_load, which a page can make itself, keeps it.
       if (!hostLoaded) {
+        // (A page from the web whose network is an Electron app's main process: its cookies and navigations are its.)
+        networkPage = !!m.network;
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
+        if (Array.isArray(m.standardSchemes)) {
+          for (const scheme of m.standardSchemes) if (typeof scheme === 'string' && /^[a-z][a-z0-9+.-]*$/.test(scheme)) standardSchemes.add(scheme + ':');
+        }
       }
       hostLoaded = true;
       readyState = 'loading';
@@ -1725,27 +1885,28 @@
     __lily_next() { return nextDue(); },
     __lily_net_close() { netCloseRealm(); return ''; },
     __lily_pty(text) { deliverPty(text); return ''; },
+    __lily_node(text) { deliverNode(text); return ''; },
     __lily_plugin(text) { deliverPlugin(text); return ''; },
     __lily_dialog(text) { deliverDialog(text); return ''; },
     __lily_menu(text) { deliverMenu(text); return ''; },
-    // A message from the page around this world's iframe (its `contentWindow.postMessage`, through the host).
+    // A message from the page around this world's iframe (its `contentWindow.postMessage`, through the host): the
+    // origin of the page that sent it (the host's word, never the message's), then the message (frameMessage's text).
     __lily_message(text) {
       if (!frameWorld) return '';
-      let data;
-      try { data = JSON.parse(text); } catch { return ''; }
-      fireEvent(G, new MessageEvent('message', { data, origin: 'null', source: frameParent }));
+      const nl = S.apply(S.indexOf, text, ['\n']);
+      if (nl < 0) return '';
+      fireFrameMessage(S.apply(S.slice, text, [0, nl]), S.apply(S.slice, text, [nl + 1]), frameParent);
       return '';
     },
     // A message one of this page's iframes posted (`parent.postMessage` in its world): the iframe element's host id,
-    // then the message as JSON; its source is the iframe's contentWindow.
+    // the origin of its page (the host's word), then the message; its source is the iframe's contentWindow.
     __lily_frame_message(text) {
-      const nl = text.indexOf('\n');
-      if (nl < 0) return '';
-      const element = N.byHostId(+text.slice(0, nl));
-      let data;
-      try { data = JSON.parse(text.slice(nl + 1)); } catch { return ''; }
+      const nl = S.apply(S.indexOf, text, ['\n']);
+      const nl2 = nl < 0 ? -1 : S.apply(S.indexOf, text, ['\n', nl + 1]);
+      if (nl2 < 0) return '';
+      const element = N.byHostId(+S.apply(S.slice, text, [0, nl]));
       const source = element ? frames.get(element)?.window ?? null : null;
-      fireEvent(G, new MessageEvent('message', { data, origin: 'null', source }));
+      fireFrameMessage(S.apply(S.slice, text, [nl + 1, nl2]), S.apply(S.slice, text, [nl2 + 1]), source);
       return '';
     },
     __lily_mutations() {

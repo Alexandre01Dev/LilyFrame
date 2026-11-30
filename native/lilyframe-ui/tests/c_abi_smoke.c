@@ -56,7 +56,7 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 48u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 49u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
 _Static_assert(offsetof(lf_ui_style, paint_flags) == 684 && LF_UI_PAINT_FLAG_OUTLINE == 1u && LF_UI_PAINT_OUTLINE == 9u, "outlines (document ABI 43)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
 _Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
@@ -69,6 +69,7 @@ _Static_assert(LF_UI_TEXT_ALIGN_LAST_SHIFT == 8u && LF_UI_TEXT_ALIGN_LAST_AUTO =
 _Static_assert(LF_UI_OVERFLOW_Y_SHIFT == 8u && LF_UI_TABLE_TRACK_COLLAPSED == 0x100u, "overflow-y and collapsed tracks (lot 48)");
 _Static_assert(LF_UI_ALIGN_SAFE == 0x100u && LF_UI_JUSTIFY_BASELINE == 7u && LF_UI_JUSTIFY_LAST_BASELINE == 8u && LF_UI_ALIGN_CONTENT_BASELINE == 7u && LF_UI_ALIGN_CONTENT_LAST_BASELINE == 8u && LF_UI_FLEX_LINE_COUNT_SHIFT == 16u, "safe, content baselines, flex-line-count (lot 48)");
 _Static_assert(LF_UI_INITIAL_LETTER_SIZE_SHIFT == 8u && LF_UI_INITIAL_LETTER_SINK_SHIFT == 24u, "initial-letter in float_side (lot 48)");
+_Static_assert(LF_UI_CONTAIN_COMPRESSIBLE == 0x100u && (LF_UI_CONTAIN_COMPRESSIBLE & LF_UI_CONTAIN_SIZE) == 0u, "a compressible form control (document ABI 49)");
 _Static_assert(offsetof(lf_ui_style, justify_items) == 444 && LF_UI_JUSTIFY_SELF_CENTER == 5u && LF_UI_JUSTIFY_SELF_SAFE == 0x100u && LF_UI_DISPLAY_FLOW_ROOT == 3u, "block alignment (document ABI 10)");
 _Static_assert(offsetof(lf_ui_style, border_rgba) == 456 && offsetof(lf_ui_style, radii) == 464, "style paint");
 _Static_assert(offsetof(lf_ui_style, font) == 496 && offsetof(lf_ui_style, justify_self) == 508, "style text");

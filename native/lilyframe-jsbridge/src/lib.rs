@@ -19,6 +19,8 @@ mod world;
 /// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
 pub mod crypto;
 mod ports;
+/// The build stamp (build.rs, `lfjs_source_stamp`): the commit this library was built from.
+pub mod stamp;
 mod trust;
 mod workers;
 
@@ -42,41 +44,56 @@ pub const LFJS_NO_FUNCTION: c_int = 3;
 pub const LFJS_DOM: u32 = 1;
 
 /// The emulated DOM, run first in a world created with `LFJS_DOM`: its JavaScript surface (src/dom/js, one scope) over
-/// the native DOM (src/dom, reached through `__dom`).
-pub static DOM_SOURCE: &str = concat!(
-    include_str!("dom/js/01-core.js"),
-    include_str!("dom/js/02-element.js"),
-    include_str!("dom/js/03-html.js"),
-    include_str!("dom/js/04-document.js"),
-    include_str!("dom/js/05-events.js"),
-    include_str!("dom/js/06-observers.js"),
-    // The machine the bridge was built for, as navigator says it (a page's scripts pick their keys and fonts by it).
-    "  const lilyMacintosh = ",
-    cfg!(target_os = "macos"),
-    ";\n",
-    include_str!("dom/js/07-window.js"),
-    include_str!("dom/js/075-streams.js"),
-    include_str!("dom/js/076-crypto.js"),
-    include_str!("dom/js/076-net.js"),
-    include_str!("dom/js/08-range.js"),
-    include_str!("dom/js/085-insertion.js"),
-    include_str!("dom/js/086-frames.js"),
-    include_str!("dom/js/0864-canvas.js"),
-    include_str!("dom/js/0865-workers.js"),
-    include_str!("dom/js/0866-indexeddb.js"),
-    include_str!("dom/js/087-observable.js"),
-    include_str!("dom/js/088-xpath.js"),
-    include_str!("dom/js/089-opaque-range.js"),
-    include_str!("dom/js/09-host.js"),
-    include_str!("dom/js/99-end.js"),
-    "\0"
-);
+/// the native DOM (src/dom, reached through `__dom`). QuickJS's has the Intl of 015-intl.js (QuickJS has none; V8 has
+/// ICU's).
+macro_rules! dom_source {
+    ($($intl:tt)*) => {
+        concat!(
+            include_str!("dom/js/01-core.js"),
+            $($intl)*
+            include_str!("dom/js/02-element.js"),
+            include_str!("dom/js/03-html.js"),
+            include_str!("dom/js/04-document.js"),
+            include_str!("dom/js/05-events.js"),
+            include_str!("dom/js/06-observers.js"),
+            // The machine the bridge was built for, as navigator says it (a page's scripts pick their keys and fonts by it).
+            "  const lilyMacintosh = ",
+            cfg!(target_os = "macos"),
+            ";\n",
+            include_str!("dom/js/07-window.js"),
+            include_str!("dom/js/075-streams.js"),
+            include_str!("dom/js/076-crypto.js"),
+            include_str!("dom/js/076-net.js"),
+            include_str!("dom/js/08-range.js"),
+            include_str!("dom/js/085-insertion.js"),
+            include_str!("dom/js/086-frames.js"),
+            include_str!("dom/js/0864-canvas.js"),
+            include_str!("dom/js/0865-workers.js"),
+            include_str!("dom/js/0866-indexeddb.js"),
+            include_str!("dom/js/087-observable.js"),
+            include_str!("dom/js/088-xpath.js"),
+            include_str!("dom/js/089-opaque-range.js"),
+            include_str!("dom/js/09-host.js"),
+            include_str!("dom/js/99-end.js"),
+            "\0"
+        )
+    };
+}
+#[cfg(not(feature = "v8"))]
+pub static DOM_SOURCE: &str = dom_source!(include_str!("dom/js/015-intl.js"),);
+#[cfg(feature = "v8")]
+pub static DOM_SOURCE: &str = dom_source!();
 
 // The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.
 #[cfg(feature = "v8")]
 mod jsprof;
+// V8's pages given back dropped on macOS, as V8 asks (its madvise refused for an inaccessible page).
+#[cfg(all(target_os = "macos", feature = "v8"))]
+pub(crate) mod page_discard;
 #[cfg(feature = "v8")]
 mod v8world;
+#[cfg(all(feature = "v8", unix))]
+pub mod node;
 #[cfg(feature = "v8")]
 use v8world::*;
 
@@ -138,6 +155,74 @@ pub unsafe extern "C" fn lfjs_calling_realm(js: *mut Lfjs) -> c_int {
     calling_realm(js).1
 }
 
+/// Starts a Node program on an isolate and a thread of its own (src/node): `options` is JSON (UTF-8, `length` bytes):
+/// `main` (the script's path), `args`, `execPath`, `execArgv`, `env` (an object), `cwd`, `stdio` ("inherit", the
+/// default, or "ignore"), `trimAfter` (ms at rest before its heap is given back; none by default), `name` (its
+/// thread's). Its id, 0 when it could not start; `on_exit(user, id, code)` is called on its thread once it has ended.
+///
+/// # Safety
+/// `options` points to `length` readable bytes; `on_exit`, when given, may be called from another thread.
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_node_start(options: *const std::ffi::c_char, length: usize, on_exit: node::LfjsNodeExit, user: *mut c_void) -> u32 {
+    // SAFETY: as this function's own contract.
+    unsafe { lfjs_node_start_piped(options, length, on_exit, None, user) }
+}
+
+/// `lfjs_node_start`, its program talking to the caller rather than to the process's stdout and stderr: `on_output(user,
+/// id, kind, bytes, length)` gets, on the program's thread, what it writes to its stdout (1) and stderr (2), the JSON of
+/// each `process.send` (3) and its `process.disconnect` (4). `lfjs_node_input` gives it its stdin and its messages. Two
+/// more options: `ipc` (true: `process.send`, `process.on('message')` and `process.connected`, as a child `fork` started
+/// with `serialization: 'json'`) and `stdio: "pipe"` (`process.stdin` reads what `lfjs_node_input` gives it).
+///
+/// # Safety
+/// As `lfjs_node_start`'s; `on_output`, when given, is called from another thread, its bytes valid for the call only.
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_node_start_piped(
+    options: *const std::ffi::c_char,
+    length: usize,
+    on_exit: node::LfjsNodeExit,
+    on_output: node::LfjsNodeOutput,
+    user: *mut c_void,
+) -> u32 {
+    if options.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(options.cast::<u8>(), length) };
+    let Ok(text) = std::str::from_utf8(bytes) else { return 0 };
+    node::start(text, on_exit, on_output, user)
+}
+
+/// Gives the program `id` what its host sends it: `kind` 0 bytes for its stdin, 1 its stdin's end, 3 a message (JSON,
+/// UTF-8: its `process.on('message')`), 4 the channel closed (its `disconnect` event). 1 when given, 0 when no such
+/// program runs (it ended), -1 for a kind there is not.
+///
+/// # Safety
+/// `bytes` points to `length` readable bytes (or is null with `length` 0).
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_node_input(id: u32, kind: i32, bytes: *const u8, length: usize) -> i32 {
+    if !matches!(kind, node::IN_STDIN | node::IN_STDIN_END | node::IN_MESSAGE | node::IN_DISCONNECT) {
+        return -1;
+    }
+    let data = if bytes.is_null() || length == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: the caller's bytes.
+        unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()
+    };
+    node::input(id, kind, data) as i32
+}
+
+/// Ends a program `lfjs_node_start` started (its `on_exit` follows, on its thread).
+#[cfg(all(feature = "v8", unix))]
+#[unsafe(no_mangle)]
+pub extern "C" fn lfjs_node_stop(id: u32) {
+    node::stop(id);
+}
+
 /// Hints the JS engine that the world is idle so it can compact its heap and release unused pages (`lfjs_trim`).
 ///
 /// # Safety
@@ -147,6 +232,94 @@ pub unsafe extern "C" fn lfjs_trim(js: *mut Lfjs) {
     if !js.is_null() {
         unsafe { lilyjs_trim(js) };
     }
+}
+
+/// What the world's JS engine holds, and its workers' (each on its thread, a JS engine of its own), as one JSON object
+/// in UTF-8: `{"engine", "at" (ms since 1970), "worlds": [the world's own first ("world": "page"), then each worker's
+/// ("world": "worker", "label": its name or script), its own workers' too]}`, each with its heap's totals and spaces in
+/// bytes as unbound-electron's heap stats give a Node isolate's (lib/heap-stats.cjs; V8's code and bytecode besides). A
+/// worker's is the one it gave last: at each rest (`lfjs_trim`), and every two seconds while it runs once this was asked
+/// for. Only this world's workers are given, not those of another world of the process.
+/// The text is the thread's until its next call; `length` (when not null) gets its length.
+///
+/// # Safety
+/// `js` is a live world, called on its owning thread outside a host callback; `length` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_heap_stats(js: *mut Lfjs, length: *mut usize) -> *const c_char {
+    HEAPS_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut worlds = vec![unsafe { heap_json(js, "page", "") }];
+    // Its workers share its hub (workers.rs `run`): theirs and their own workers', none of another world's.
+    if let Some(hub) = world::World::of(js).and_then(|w| w.slot_if_made::<ports::Ports>()).map(|p| hub_key(&p.hub)) {
+        worlds.extend(HEAPS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|h| h.hub == hub && h.js != js as usize).map(|h| h.json.clone()));
+    }
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let engine = if cfg!(feature = "v8") { "v8" } else { "quickjs" };
+    let text = format!("{{\"engine\":\"{engine}\",\"at\":{at},\"worlds\":[{}]}}\0", worlds.join(","));
+    HEAP_TEXT.with(|t| {
+        let mut t = t.borrow_mut();
+        *t = text.into_bytes();
+        if !length.is_null() {
+            unsafe { *length = t.len() - 1 };
+        }
+        t.as_ptr().cast()
+    })
+}
+
+/// The last heap each worker gave (`record_heap`): what `lfjs_heap_stats` gives besides the world's own.
+static HEAPS: std::sync::Mutex<Vec<GivenHeap>> = std::sync::Mutex::new(Vec::new());
+
+/// A worker's heap as it last gave it: its world, the hub it shares with the page that made it, and the JSON.
+struct GivenHeap {
+    hub: usize,
+    js: usize,
+    json: String,
+}
+
+/// A hub by its address: what a page and its workers share.
+pub(crate) fn hub_key(hub: &std::sync::Arc<ports::Hub>) -> usize {
+    std::sync::Arc::as_ptr(hub) as usize
+}
+/// Whether `lfjs_heap_stats` was asked for: a running worker then gives its heap every two seconds too, not only at
+/// its rests.
+static HEAPS_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// The text the last `lfjs_heap_stats` of this thread gave.
+    static HEAP_TEXT: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One world's heap as JSON (`lfjs_heap_stats`); an engine that cannot say more gives what it uses.
+unsafe fn heap_json(js: *mut Lfjs, world: &str, label: &str) -> String {
+    #[cfg(feature = "v8")]
+    return unsafe { lilyjs_heap_json(js, world, label) };
+    #[cfg(not(feature = "v8"))]
+    return format!(
+        "{{\"world\":{},\"label\":{},\"heap\":{{\"used\":{}}}}}",
+        json::quote(world),
+        json::quote(label),
+        unsafe { lilyjs_memory_used(js) }
+    );
+}
+
+/// A worker's heap given from its thread (`lfjs_heap_stats`), now when `at_rest`, else when it was asked for and two
+/// seconds have gone since the last; `hub` is its page's (`hub_key`), `last` when it last gave it.
+pub(crate) fn record_heap(js: *mut Lfjs, hub: usize, label: &str, at_rest: bool, last: &mut Option<std::time::Instant>) {
+    let due = at_rest || (HEAPS_WANTED.load(std::sync::atomic::Ordering::Relaxed) && last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2)));
+    if !due {
+        return;
+    }
+    *last = Some(std::time::Instant::now());
+    let json = unsafe { heap_json(js, "worker", label) };
+    let mut heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    match heaps.iter_mut().find(|h| h.js == js as usize) {
+        Some(h) => h.json = json,
+        None => heaps.push(GivenHeap { hub, js: js as usize, json }),
+    }
+}
+
+/// A worker's world freed: its heap no longer given.
+pub(crate) fn forget_heap(js: *mut Lfjs) {
+    HEAPS.lock().unwrap_or_else(|e| e.into_inner()).retain(|h| h.js != js as usize);
 }
 
 pub const LFJS_BAD_BYTECODE: c_int = 4;
@@ -203,6 +376,12 @@ pub(crate) unsafe fn new_world(
         setup(&*world);
         let js = lilyjs_new(Some(world::shim), world.cast(), memory_limit, stack_size);
         if js.is_null() {
+            // (A world made in its page's hub leaves it: lfjs_new_in_port_hub.)
+            if !(*world).is_worker()
+                && let Some(ports) = (*world).slot_if_made::<ports::Ports>()
+            {
+                ports.hub.leave_page();
+            }
             world::World::discard(world);
             return js;
         }
@@ -287,18 +466,19 @@ pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
         if let Some(ports) = w.slot_if_made::<ports::Ports>() {
             ports.hub.forget_world(w.id);
         }
-        // Its Web Crypto keys wiped, its jobs dropped; a page's keys in transit to its workers too.
+        // Its Web Crypto keys wiped, its jobs dropped; a page's keys in transit to its workers too, once the last of
+        // the page's worlds sharing the hub goes (its iframes' pages' are made in it: lfjs_new_in_port_hub).
         crypto::release_world(w.id as usize);
-        let page_hub = (!w.is_worker()).then(|| w.slot_if_made::<ports::Ports>().map(|p| p.hub.id)).flatten();
-        if let Some(hub) = page_hub {
-            crypto::release_world(hub as usize);
+        let last_page = !w.is_worker() && w.slot_if_made::<ports::Ports>().is_some_and(|p| p.hub.leave_page());
+        if last_page && let Some(ports) = w.slot_if_made::<ports::Ports>() {
+            crypto::release_world(ports.hub.id as usize);
         }
         // (V8: a page's Modules in transit between its worlds, and what was owed to this world for those it parked. A
         // worker's own ports were closed just above: the Modules of the messages dropped with them are forgotten at
         // the next entry of a world of its page, v8world.rs's forget_parked.)
         #[cfg(feature = "v8")]
         if let Some(hub) = w.slot_if_made::<ports::Ports>().map(|p| p.hub.id) {
-            v8world::release_wasm_transit(hub, w.id, !w.is_worker());
+            v8world::release_wasm_transit(hub, w.id, last_page);
         }
     }
     unsafe { lilyjs_free(js) };
@@ -423,6 +603,11 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
             let text = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, length) } };
             let href = std::str::from_utf8(text).ok().and_then(idb::load_href);
             unsafe { (*dom).idb.host_loaded(href.as_deref()) };
+            // A page from the web whose network is its app's: as the host says it (trust.rs's `navigate`).
+            if let Some(w) = world::World::of(js) {
+                let web = href.as_deref().is_some_and(|h| matches!(h.split(':').next().map(str::to_ascii_lowercase).as_deref(), Some("http" | "https")));
+                w.network_page.set(web && std::str::from_utf8(text).is_ok_and(idb::load_network));
+            }
         }
     }
     // The user's input the host gives the page (`__lily_event`): its gesture, known here from the host's call alone
@@ -491,6 +676,43 @@ pub unsafe extern "C" fn lfjs_set_wake(js: *mut Lfjs, wake: Option<unsafe extern
     });
     w.slot::<ports::Ports>().hub.set_waker(w.id, waker.clone());
     w.slot::<workers::Workers>().requests.set_waker(waker);
+}
+
+/// The id of the world's ports' hub, for the worlds of its iframes' pages to be made in it (`lfjs_new_in_port_hub`): a port
+/// posted between a page and its frames goes from one world to the other as between a page and its workers. 0 for no
+/// world.
+///
+/// # Safety
+/// `js` is a live world.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_port_hub(js: *mut Lfjs) -> u64 {
+    let Some(w) = world::World::of(js) else { return 0 };
+    let ports = w.slot::<ports::Ports>();
+    ports::register(&ports.hub);
+    ports.hub.id
+}
+
+/// A new world (`lfjs_new`'s) sharing the ports of the world whose hub is `hub` (`lfjs_port_hub`: its page's), it and
+/// its workers: an iframe's page's, which passes MessagePorts to and from its page in its messages. Null when either
+/// fails, or no such hub lives.
+///
+/// # Safety
+/// As `lfjs_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_new_in_port_hub(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize, flags: u32, hub: u64) -> *mut Lfjs {
+    let memory_limit = env_number("LFJS_MEMORY_MB").map_or(memory_limit, |mb| mb << 20);
+    if too_little_stack() {
+        return std::ptr::null_mut();
+    }
+    let Some(hub) = ports::find(hub) else { return std::ptr::null_mut() };
+    // (Its ports given before anything runs in it: the DOM's start asks for them already, Web Crypto's keys in transit
+    // between the page's worlds being kept under the hub. It counts among the page's worlds from then on: lfjs_free.)
+    let setup = |w: &world::World| {
+        hub.join_page();
+        w.put_slot(ports::Ports::shared(hub.clone()));
+    };
+    // SAFETY: as the caller promises.
+    unsafe { new_world(host, user, memory_limit, stack_size, flags, &setup, None) }
 }
 
 /// Whether the world has news from its workers: messages for its realms, or requests of the host (served at its next
