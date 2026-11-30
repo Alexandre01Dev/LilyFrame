@@ -424,3 +424,42 @@ fn requests_that_cannot_be_answered_say_why() {
     assert_eq!(answers.len(), 2);
     assert!(o.inspector.handle_batch("[{", &mut t)[0].contains("malformed"));
 }
+
+#[test]
+fn the_ui_is_written_with_the_panels_of_the_folders_named() {
+    let root = std::env::temp_dir().join(format!("lily-inspector-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (ui, more) = (root.join("ui"), root.join("plugins"));
+    std::fs::create_dir_all(&more).unwrap();
+    std::fs::write(more.join("b.js"), "globalThis.second = 2;").unwrap();
+    std::fs::write(more.join("a.js"), "globalThis.first = 1;").unwrap();
+    std::fs::write(more.join("notes.txt"), "not a panel").unwrap();
+    write_ui(&ui, &[more.clone(), root.join("missing")]).unwrap();
+    for (name, text) in UI_FILES {
+        assert_eq!(std::fs::read_to_string(ui.join(name)).unwrap(), *text, "{name}");
+    }
+    let index = UI_FILES[0].1;
+    for name in ["inspector.css", "inspector.js", "plugins.js"] {
+        assert!(index.contains(name), "index.html does not load {name}");
+    }
+    let plugins = std::fs::read_to_string(ui.join("plugins.js")).unwrap();
+    let at = |what: &str| plugins.find(what).unwrap_or_else(|| panic!("{what} is not in plugins.js"));
+    assert!(at("addPanel") < at("globalThis.first") && at("globalThis.first") < at("globalThis.second"), "the bundled panels first, then by name");
+    assert!(!plugins.contains("not a panel"));
+    // Written again unchanged, a file is left as it is (a running page's files are not touched).
+    let before = std::fs::metadata(ui.join("inspector.js")).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_ui(&ui, &[]).unwrap();
+    assert_eq!(std::fs::metadata(ui.join("inspector.js")).unwrap().modified().unwrap(), before);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn each_panel_runs_apart_and_one_that_throws_is_reported() {
+    let script = plugins_script(&[("it's.js".to_string(), "throw new Error('no');".to_string()), ("b.js".to_string(), "ok();".to_string())]);
+    assert_eq!(script.matches("try { (function () {").count(), 2);
+    assert_eq!(script.matches("} catch (e) { console.error('inspector plugin ' + ").count(), 2);
+    // A name is a quoted string: a quote in it does not end the script's own.
+    assert!(script.contains(&json::quote("it's.js")));
+    assert!(script.find("throw new Error").unwrap() < script.find("ok();").unwrap());
+}

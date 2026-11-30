@@ -104,6 +104,9 @@ pub struct Inspector {
     places: HashMap<ElementId, usize>,
     elements: HashMap<usize, ElementId>,
     places_key: (u64, usize, usize),
+    /// What the UI asked of the host itself: to dock it elsewhere (`right`, `bottom`, `window`), to close it.
+    pub dock_request: Option<String>,
+    pub close_request: bool,
     /// Whether the page must be compiled again for the changes to show (a page without scripts, a rule's edit): the host
     /// compiles it at its next frame (`View::recompile_wanted` is set too).
     pub recompile: bool,
@@ -534,6 +537,18 @@ impl Inspector {
                 Ok(obj(vec![("next", n(all.len() as f64)), ("messages", Json::Array(list))]))
             }
             "agent.context" => self.context(t, r),
+            "dock" => {
+                let side = r.get("side").and_then(Json::str).unwrap_or("right");
+                if !matches!(side, "right" | "bottom" | "window") {
+                    return Err(format!("cannot dock {side}"));
+                }
+                self.dock_request = Some(side.to_string());
+                Ok(ok())
+            }
+            "close" => {
+                self.close_request = true;
+                Ok(ok())
+            }
             _ => Err(format!("unknown request {op}")),
         }
     }
@@ -1441,7 +1456,7 @@ impl Inspector {
             self.pick = false;
             if let Some(node) = node {
                 self.selected = Some(node);
-                self.event("picked", vec![("node", s(node.name()))]);
+                self.event("picked", vec![("node", s(node.name())), ("x", n(x as f64)), ("y", n(y as f64))]);
             }
         }
         true
@@ -1674,6 +1689,62 @@ pub fn outer_html(dom: &Dom, e: ElementId, max: usize) -> String {
     write(dom, e, &mut out, max);
     if out.chars().count() > max {
         out = out.chars().take(max).collect::<String>() + "…";
+    }
+    out
+}
+
+/// The UI's files (`native/lilyframe-host/inspector/`), carried in the library: a host writes them to a folder of its
+/// own (`write_ui`) and opens `index.html` there as a page.
+pub const UI_FILES: &[(&str, &str)] = &[
+    ("index.html", include_str!("../inspector/index.html")),
+    ("inspector.css", include_str!("../inspector/inspector.css")),
+    ("inspector.js", include_str!("../inspector/inspector.js")),
+];
+
+/// The panels that come with the UI (`inspector/plugins/`).
+pub const UI_PLUGINS: &[(&str, &str)] = &[("contrast.js", include_str!("../inspector/plugins/contrast.js"))];
+
+/// The folders `LILY_INSPECTOR_PLUGINS` names (separated by the platform's path separator): more panels, each `*.js`.
+pub fn plugin_dirs() -> Vec<std::path::PathBuf> {
+    std::env::var_os("LILY_INSPECTOR_PLUGINS").map(|d| std::env::split_paths(&d).collect()).unwrap_or_default()
+}
+
+/// Writes the UI's files to `folder` (made if missing), with `plugins.js`: the panels that come with it, then the
+/// `*.js` files of `plugin_dirs` in name order, each run apart so that one that fails leaves the others. The page then
+/// opens as any site's (`ViewPages::open_page`).
+pub fn write_ui(folder: &std::path::Path, plugin_dirs: &[std::path::PathBuf]) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    for (name, text) in UI_FILES {
+        let path = folder.join(name);
+        // Unchanged files are left as they are (a running inspector's page is not disturbed).
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(*text) {
+            std::fs::write(path, text)?;
+        }
+    }
+    let mut plugins: Vec<(String, String)> = UI_PLUGINS.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
+    for dir in plugin_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        let mut files: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "js")).collect();
+        files.sort();
+        for f in files {
+            if let Ok(text) = std::fs::read_to_string(&f)
+                && text.len() <= 1 << 20
+            {
+                plugins.push((f.to_string_lossy().into_owned(), text));
+            }
+        }
+    }
+    std::fs::write(folder.join("plugins.js"), plugins_script(&plugins))
+}
+
+/// The panels' files as one script, each in a function of its own whose failure is reported, not thrown.
+pub fn plugins_script(plugins: &[(String, String)]) -> String {
+    let mut out = String::from("// Written by the host: the inspector's panels (docs/inspector.md).\n");
+    for (name, text) in plugins {
+        out.push_str(&format!(
+            "try {{ (function () {{\n{text}\n}})(); }} catch (e) {{ console.error('inspector plugin ' + {} + ' failed: ' + (e && e.message || e)); }}\n",
+            json::quote(name)
+        ));
     }
     out
 }
