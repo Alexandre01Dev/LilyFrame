@@ -1,0 +1,229 @@
+//! Chromium's network (the `lilyframe_cronet` package, docs/cronet.md), when the process chose it at start-up:
+//! `LILYFRAME_CRONET` names Chromium's library (FrogLight sets it from the project's package), `LILYFRAME_NETWORK`
+//! may require it or refuse it. Otherwise the system's transport serves, as before.
+//!
+//! One hop per call, as the other transports: a redirect comes back as its head and the bridge follows it after its
+//! policy's check. Chromium writes its own transport headers (`Accept-Encoding`, `Connection`…) and decodes what it
+//! announced; it sets no user agent: a request carries the page's own, or none.
+//!
+//! What Cronet's C API does not give: the address it connected to (audit E3, `remote` is None: on Windows the policy
+//! refuses such a transport, docs/cronet.md "The local network check"), and WebSocket (the system's transport keeps
+//! serving `WebSocket`).
+
+use std::sync::Arc;
+
+use lilyframe_cronet::{Call, Engine, Error};
+
+use super::{policy, BodyReader, Cancel, Head, Kind, NetError, Request};
+
+/// The engine the process chose, None for the system's transport, or why Chromium's was required and is not there.
+pub fn chosen() -> Result<Option<&'static Engine>, String> {
+    match lilyframe_cronet::select::network() {
+        lilyframe_cronet::select::Network::System => Ok(None),
+        lilyframe_cronet::select::Network::Cronet(engine) => Ok(Some(engine)),
+        lilyframe_cronet::select::Network::Unavailable(why) => Err(why.clone()),
+    }
+}
+
+/// A request refused because Chromium's network was required (`LILYFRAME_NETWORK=cronet`) and cannot be used: it
+/// never goes out through another stack.
+pub fn unavailable(req_origin: &str, why: &str) -> NetError {
+    NetError::new(Kind::Network, format!("NetworkError: {req_origin}: Chromium's network is required and cannot be used ({why})"))
+}
+
+pub fn send(
+    engine: &Engine,
+    req: &Request,
+    cancel: &Arc<Cancel>,
+    progress: &mut dyn FnMut(u64, u64),
+    connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,
+) -> Result<(Head, Box<dyn BodyReader>), NetError> {
+    let origin = req.url.origin();
+    // Before anything goes out: Cronet will not say where it connected.
+    connected(None)?;
+    let request = lilyframe_cronet::Request {
+        url: req.url.href(),
+        method: req.method.clone(),
+        headers: req.headers.clone(),
+        body: req.body.clone(),
+    };
+    let mut call = engine.start(request).map_err(|e| net_error(&origin, &e, cancel))?;
+    let canceller = call.canceller();
+    if !cancel.set_closer(Box::new(move || canceller.cancel())) {
+        return Err(NetError::new(Kind::Aborted, format!("AbortError: {origin}: the request was aborted")));
+    }
+    cancel.arm(req.connect_timeout_ms.saturating_add(req.idle_timeout_ms));
+    let head = call
+        .head(&mut |sent, total| {
+            cancel.arm(req.idle_timeout_ms.saturating_add(req.connect_timeout_ms));
+            progress(sent, total);
+        })
+        .map_err(|e| net_error(&origin, &e, cancel))?;
+    if !(100..=599).contains(&head.status) {
+        return Err(NetError::new(Kind::Network, format!("NetworkError: {origin}: the server's status is out of range")));
+    }
+    Ok((bridge_head(&head), Box::new(CronetBody { call, origin, cancel: cancel.clone() })))
+}
+
+/// The head as the bridge's transports give it: names lowercased, `Set-Cookie` never shown (policy's rule), the
+/// status text as the server sent it.
+fn bridge_head(head: &lilyframe_cronet::Head) -> Head {
+    let mut raw = String::from("HTTP/1.1 0\r\n");
+    for (name, value) in &head.headers {
+        raw.push_str(name);
+        raw.push_str(": ");
+        raw.push_str(value);
+        raw.push_str("\r\n");
+    }
+    Head { status: head.status, status_text: head.status_text.clone(), headers: policy::parse_response_headers(&raw), remote: None }
+}
+
+fn net_error(origin: &str, e: &Error, cancel: &Cancel) -> NetError {
+    let kind = if cancel.timed_out() || e.is_timeout() {
+        Kind::Timeout
+    } else if e.is_aborted() {
+        Kind::Aborted
+    } else if e.is_tls() {
+        Kind::Tls
+    } else {
+        Kind::Network
+    };
+    let what = if kind == Kind::Aborted { "AbortError" } else { "NetworkError" };
+    // Chromium's message names its error ("net::ERR_CONNECTION_REFUSED"); the binding's own do not.
+    let name = e.name();
+    if e.message.contains(&name) {
+        NetError::new(kind, format!("{what}: {origin}: {}", e.message))
+    } else {
+        NetError::new(kind, format!("{what}: {origin}: {} ({name})", e.message))
+    }
+}
+
+struct CronetBody {
+    call: Call,
+    origin: String,
+    cancel: Arc<Cancel>,
+}
+
+impl BodyReader for CronetBody {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetError> {
+        self.call.read(buf).map_err(|e| net_error(&self.origin, &e, &self.cancel))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The transport over lilyframe_cronet's stand-in of Cronet's C API (no Chromium here), against a local server.
+
+    use super::*;
+    use crate::net::Url;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// A server answering each connection with `answer`, once; what it received comes back on the channel.
+    fn server(answer: &'static [u8]) -> (u16, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut got = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&got).into_owned());
+                let _ = stream.write_all(answer);
+            }
+        });
+        (port, rx)
+    }
+
+    fn request(url: &str) -> Request {
+        Request {
+            url: Url::parse(url).unwrap(),
+            method: "GET".to_string(),
+            headers: vec![("accept".to_string(), "*/*".to_string())],
+            body: Vec::new(),
+            connect_timeout_ms: 5000,
+            idle_timeout_ms: 5000,
+        }
+    }
+
+    fn read_all(body: &mut Box<dyn BodyReader>) -> Vec<u8> {
+        let mut all = Vec::new();
+        let mut buf = [0u8; 1000];
+        loop {
+            let n = body.read(&mut buf).unwrap();
+            if n == 0 {
+                return all;
+            }
+            all.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    #[test]
+    fn a_get_through_the_cronet_transport() {
+        let (port, seen) = server(b"HTTP/1.1 200 Fine\r\nContent-Length: 2\r\nX-Test: a\r\nSet-Cookie: s=1\r\n\r\nok");
+        let engine = lilyframe_cronet::testing::engine();
+        let cancel = Arc::new(Cancel::default());
+        let mut reports = 0;
+        let result = send(engine, &request(&format!("http://127.0.0.1:{port}/x")), &cancel, &mut |_, _| reports += 1, &|remote| {
+            assert_eq!(remote, None, "Cronet does not say where it connected");
+            Ok(())
+        });
+        let (head, mut body) = result.unwrap();
+        assert_eq!(head.status, 200);
+        assert_eq!(head.status_text, "Fine");
+        assert_eq!(head.remote, None);
+        assert_eq!(head.header("x-test"), Some("a"), "names lowercased as the other transports give them");
+        assert_eq!(head.header("set-cookie"), None, "a page never sees Set-Cookie");
+        assert_eq!(read_all(&mut body), b"ok");
+        assert_eq!(reports, 0);
+        let sent = seen.recv().unwrap();
+        assert!(sent.starts_with("GET /x HTTP/1.1\r\n"), "{sent}");
+        assert!(!sent.to_ascii_lowercase().contains("user-agent"), "no user agent the page did not give: {sent}");
+    }
+
+    #[test]
+    fn a_redirect_is_the_bridges_to_follow() {
+        let (port, _seen) = server(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n");
+        let engine = lilyframe_cronet::testing::engine();
+        let cancel = Arc::new(Cancel::default());
+        let (head, mut body) = send(engine, &request(&format!("http://127.0.0.1:{port}/")), &cancel, &mut |_, _| {}, &|_| Ok(())).unwrap();
+        assert_eq!(head.status, 307);
+        assert_eq!(head.header("location"), Some("/next"), "as the server sent it: the bridge resolves and checks it");
+        assert_eq!(read_all(&mut body), b"");
+    }
+
+    #[test]
+    fn errors_say_chromiums_name() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let engine = lilyframe_cronet::testing::engine();
+        let cancel = Arc::new(Cancel::default());
+        let e = send(engine, &request(&format!("http://127.0.0.1:{closed}/")), &cancel, &mut |_, _| {}, &|_| Ok(())).err().unwrap();
+        assert_eq!(e.kind, Kind::Network);
+        assert_eq!(e.message, format!("NetworkError: http://127.0.0.1:{closed}: net::ERR_CONNECTION_REFUSED"));
+    }
+
+    #[test]
+    fn the_local_network_check_comes_first() {
+        let engine = lilyframe_cronet::testing::engine();
+        let cancel = Arc::new(Cancel::default());
+        let refused = |_: Option<std::net::IpAddr>| Err(NetError::new(Kind::Network, "refused before anything went out"));
+        let e = send(engine, &request("http://127.0.0.1:1/"), &cancel, &mut |_, _| {}, &refused).err().unwrap();
+        assert_eq!(e.message, "refused before anything went out");
+    }
+
+    #[test]
+    fn a_cancelled_request_is_aborted() {
+        let engine = lilyframe_cronet::testing::engine();
+        let cancel = Arc::new(Cancel::default());
+        cancel.cancel();
+        let e = send(engine, &request("http://127.0.0.1:1/"), &cancel, &mut |_, _| {}, &|_| Ok(())).err().unwrap();
+        assert_eq!(e.kind, Kind::Aborted);
+    }
+}

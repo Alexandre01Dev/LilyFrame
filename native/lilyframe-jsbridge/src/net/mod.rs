@@ -78,6 +78,9 @@ use apple as sys;
 use none as sys;
 #[cfg(windows)]
 use winhttp as sys;
+// Chromium's network, when the process chose it (docs/cronet.md): HTTP only; WebSocket stays on `sys`.
+#[cfg(feature = "net-cronet")]
+mod cronet;
 
 #[cfg(test)]
 mod tests;
@@ -103,6 +106,22 @@ pub(crate) mod test_hooks {
 
     pub fn connect_to(name: &str) -> Option<IpAddr> {
         HOSTS.lock().unwrap().as_ref()?.get(name).and_then(|(_, c)| *c)
+    }
+
+    #[cfg(feature = "net-cronet")]
+    static CRONET_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+    /// Requests to `port` go through Chromium's transport (src/net/cronet.rs) over lilyframe_cronet's stand-in of its
+    /// library, as if the process had chosen Chromium's network: that choice is the process's, made once from its
+    /// environment, which tests running side by side cannot set.
+    #[cfg(feature = "net-cronet")]
+    pub fn through_cronet(port: u16) {
+        CRONET_PORTS.lock().unwrap().push(port);
+    }
+
+    #[cfg(feature = "net-cronet")]
+    pub fn is_through_cronet(port: u16) -> bool {
+        CRONET_PORTS.lock().unwrap().contains(&port)
     }
 }
 
@@ -729,6 +748,27 @@ fn start_fetch(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
     Ok(id.to_string())
 }
 
+/// One hop through the process's network: Chromium's when it was chosen at start-up, the system's otherwise. When
+/// Chromium's was required and cannot be used, the request fails rather than go out through another stack.
+fn send(
+    req: &Request,
+    cancel: &Arc<Cancel>,
+    progress: &mut dyn FnMut(u64, u64),
+    connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,
+) -> Result<(Head, Box<dyn BodyReader>), NetError> {
+    #[cfg(all(test, feature = "net-cronet"))]
+    if test_hooks::is_through_cronet(req.url.port) {
+        return cronet::send(lilyframe_cronet::testing::engine(), req, cancel, progress, connected);
+    }
+    #[cfg(feature = "net-cronet")]
+    match cronet::chosen() {
+        Ok(Some(engine)) => return cronet::send(engine, req, cancel, progress, connected),
+        Ok(None) => {}
+        Err(why) => return Err(cronet::unavailable(&req.url.origin(), &why)),
+    }
+    sys::send(req, cancel, progress, connected)
+}
+
 fn error_fields(e: &NetError) -> String {
     format!(",\"message\":{},\"timeout\":{}", quote(&e.message), e.kind == Kind::Timeout)
 }
@@ -787,7 +827,7 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
         let connected = |remote: Option<std::net::IpAddr>| {
             check_remote(policy, &req.url, remote).map_err(|e| if hop > 0 { refused_hop() } else { NetError::new(Kind::Network, e) })
         };
-        let (head, mut body) = match sys::send(&req, cancel, &mut progress, &connected) {
+        let (head, mut body) = match send(&req, cancel, &mut progress, &connected) {
             Ok(r) => r,
             Err(e) => return fail(e),
         };
