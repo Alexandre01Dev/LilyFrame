@@ -378,6 +378,126 @@ test('a run: the app and its run side by side, its output, sampled as they go; i
   assert.deepEqual(asked, [{ kind: 'unbound-stop', id: 2 }]);
 });
 
+test("a run's log: thousands of lines kept, its last ones drawn, numbered; lines picked by number through new lines and old ones dropped, copied, all of them too", () => {
+  let { state, asked } = run(ui.initial({ trees: TREES, now: AT }), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }, 'enter');
+  const said = (from, n) => Array.from({ length: n }, (_, i) => `line ${from + i}`);
+  const log = () => ui.view(state).compare.unbound;
+  assert.ok(ui.LOG_LINES >= 5000 && ui.LOG_SHOWN >= 400, 'thousands kept, hundreds drawn');
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: said(0, 600) }, { type: 'unbound-log', id: 1, lines: said(600, 400) }));
+  let u = log();
+  assert.deepEqual([u.lines, u.written, u.log.length, u.from, u.log[0], u.log.at(-1), u.pick, u.picked], [1000, 1000, ui.LOG_SHOWN, 1000 - ui.LOG_SHOWN, `line ${1000 - ui.LOG_SHOWN}`, 'line 999', null, 0]);
+  // (A click picks a line, a shift-click the range from it, either way; the picked lines copied, in order.)
+  ({ state } = run(state, { type: 'log-pick', line: 990 }, { type: 'log-pick', line: 985, extend: true }));
+  assert.deepEqual([log().pick, log().picked], [{ from: 985, to: 990 }, 6]);
+  ({ state, asked } = run(state, { type: 'log-copy' }));
+  assert.deepEqual(asked, [{ kind: 'copy', text: said(985, 6).join('\n') }]);
+  assert.equal(state.message, 'copied 6 lines');
+  // (What copying said is the log's note too, the window drawing it in the log's head, not above the page: a banner
+  // there would push the button just clicked from under the pointer. New lines leave it; picking other lines ends it.)
+  assert.equal(log().note, 'copied 6 lines');
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: ['x'] }));
+  assert.deepEqual([state.message, log().note], ['copied 6 lines', 'copied 6 lines']);
+  state = { ...state, unbound: { ...state.unbound, log: state.unbound.log.slice(0, -1) } };
+  assert.deepEqual([run(state, { type: 'log-pick', line: 990 }).state.message, ui.view(run(state, { type: 'log-pick', line: 990 }).state).compare.unbound.note], [null, null]);
+  // (Another message in its place: the note is not drawn any more, the message is, above the page.)
+  assert.equal(ui.view({ ...state, message: 'something else' }).compare.unbound.note, null);
+  // (New lines, the oldest dropped past LOG_LINES: the same lines stay picked, by their numbers, drawn or not.)
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: said(1000, ui.LOG_LINES - 20) }));
+  u = log();
+  assert.deepEqual([u.lines, u.written, u.from, u.pick], [ui.LOG_LINES, ui.LOG_LINES + 980, ui.LOG_LINES + 980 - ui.LOG_SHOWN, { from: 985, to: 990 }]);
+  ({ asked } = run(state, { type: 'log-copy' }));
+  assert.deepEqual(asked, [{ kind: 'copy', text: said(985, 6).join('\n') }]);
+  // (A shift-click goes from the line clicked first, the other end let go; a line no longer kept cannot be picked.)
+  ({ state } = run(state, { type: 'log-pick', line: 983, extend: true }));
+  assert.deepEqual(log().pick, { from: 983, to: 990 });
+  // (Esc lets the picked lines go, wherever the keys are (the Copy just pressed has them): it does not leave the
+  // comparison, which would stop the run and delete its log; the next Esc does.)
+  {
+    const { state: unpicked, asked: none } = run(state, 'escape');
+    assert.deepEqual([names(unpicked), ui.view(unpicked).compare.unbound.pick, none], [names(state), null, []]);
+    const { state: left, asked: stop } = run(unpicked, 'escape');
+    assert.deepEqual([names(left).length, stop], [names(state).length - 1, [{ kind: 'unbound-stop', id: 1 }]]);
+  }
+  assert.deepEqual(run(state, { type: 'log-pick', line: 12 }).state.unbound, state.unbound);
+  assert.deepEqual(run(state, { type: 'log-pick', line: ui.LOG_LINES + 980 }).state.unbound, state.unbound);
+  // (The picked lines dropped in turn: cut, then none picked, and Copy says how to pick.)
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: said(ui.LOG_LINES + 980, 5) }));
+  assert.deepEqual(log().pick, { from: 985, to: 990 });
+  ({ state } = run(state, { type: 'unbound-log', id: 1, lines: said(ui.LOG_LINES + 985, 10) }));
+  assert.deepEqual([log().pick, log().picked], [null, 0]);
+  ({ state, asked } = run(state, { type: 'log-copy', key: '⌘' }));
+  assert.deepEqual(asked, []);
+  assert.equal(state.message, 'No line picked: click one, shift-click another for a range, or press ⌘A for all');
+  assert.equal(log().note, state.message);
+  // (⌘A picks every line kept; Copy all takes them all, drawn or not, picked or not; Esc unpicks.)
+  ({ state } = run(state, { type: 'log-all' }));
+  assert.deepEqual([log().pick, log().picked], [{ from: 995, to: ui.LOG_LINES + 994 }, ui.LOG_LINES]);
+  ({ state } = run(state, { type: 'log-pick', line: null }));
+  assert.equal(log().pick, null);
+  ({ state, asked } = run(state, { type: 'log-copy', all: true }));
+  assert.deepEqual(asked, [{ kind: 'copy', text: said(995, ui.LOG_LINES).join('\n') }]);
+  assert.equal(state.message, `copied ${ui.LOG_LINES} lines`);
+  ({ state, asked } = run(state, { type: 'log-pick', line: 4000 }, { type: 'log-copy' }));
+  assert.deepEqual([asked, state.message], [[{ kind: 'copy', text: 'line 4000' }], 'copied 1 line']);
+  // (The terminal still says its last lines.)
+  assert.ok(ui.renderText(ui.view(state), { cols: 120 }).some((l) => l.includes(`│ line ${ui.LOG_LINES + 994}`)));
+});
+
+test("the window's log box follows new lines at its end; lines picked there hold it still until nothing is picked; scrolled up, it stays", () => {
+  // (The page's own two functions, run on a box of 20 px rows, 100 px high: a redraw puts new rows in, the scroll left as it was.)
+  const page = fs.readFileSync(path.join(ROOT, 'tools', 'scalpel-window', 'index.html'), 'utf8');
+  const from = page.indexOf('const logHeld') >= 0 ? page.indexOf('const logHeld') : page.indexOf('function logPlace(');
+  const code = page.slice(from, page.indexOf('function drawUnbound('));
+  const { logPlace, logRestore } = new Function(`${code}; return { logPlace, logRestore };`)();
+  const ROW = 20;
+  const log = {
+    scrollTop: 0,
+    clientHeight: 100,
+    children: [],
+    get scrollHeight() {
+      return this.children.length * ROW;
+    },
+    querySelector(selector) {
+      if (selector === '.ln.on') return this.children.find((r) => r.on) || null;
+      const line = /^\[data-line="(\d+)"\]$/.exec(selector);
+      return line ? this.children.find((r) => r.dataset.line === line[1]) || null : null;
+    },
+  };
+  const main = { querySelector: (selector) => (selector === '.log[data-log]' ? log : null) };
+  // (A redraw: rows 0 to n-1, the picked ones tinted; the box keeps its scroll, cut to its end.)
+  const draw = (n, pick = []) => {
+    const was = logPlace(main);
+    log.children = Array.from({ length: n }, (_, i) => ({ dataset: { line: String(i) }, offsetTop: i * ROW, offsetHeight: ROW, on: pick.includes(i) }));
+    log.scrollTop = Math.min(log.scrollTop, Math.max(0, log.scrollHeight - log.clientHeight));
+    logRestore(main, was);
+    return log.scrollTop;
+  };
+  const top = () => log.scrollTop / ROW;
+  assert.equal(draw(10), 100, 'drawn at its end');
+  assert.equal(draw(12), 140, 'following');
+  // (Line 8 picked at the end: the lines that come leave it where it is; the range's other end can be clicked there.)
+  assert.equal(draw(12, [8]), 140);
+  assert.equal(draw(16, [8]), 140, 'held while picked');
+  assert.equal(draw(20, [8, 9, 10]), 140);
+  assert.equal(top(), 7);
+  // (Nothing picked: back to its end, following again.)
+  assert.equal(draw(20), 300);
+  assert.equal(draw(22), 340);
+  // (Scrolled up by hand: it stays, picked or not, as lines come.)
+  log.scrollTop = 40;
+  assert.equal(draw(24), 40);
+  assert.equal(draw(24, [3]), 40);
+  assert.equal(draw(30, [3]), 40);
+  assert.equal(draw(30), 40, 'unpicked away from its end: it stays');
+  assert.equal(draw(32), 40);
+  // (A hold ends with its pick: picking again at the end holds it again.)
+  log.scrollTop = log.scrollHeight - log.clientHeight;
+  assert.equal(draw(34), 580);
+  assert.equal(draw(34, [33]), 580);
+  assert.equal(draw(40, [33]), 580);
+  assert.equal(draw(40), 700);
+});
+
 test('a run that never got going: it failed, or went before its first sample; the comparison stays, with its log', () => {
   const start = () => run(ui.initial({ trees: TREES, now: AT }), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }, 'enter', { type: 'sample', slot: 'a', pid: 500, sample: sampleOf(500), at: AT }).state;
   let { state } = run(start(), { type: 'unbound-failed', id: 1, message: 'unbound-electron: the JS bridge is older than this unbound-electron' });
@@ -756,7 +876,18 @@ test('live: the LilyFrame window offers the option on a running fake Electron ap
   try {
     const listed = await until(() => ui.findTrees(execFileSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command='], { encoding: 'utf8' })).find((t) => t.pid === appPid && t.processes === 2), 10000);
     assert.equal(listed && listed.kind, 'electron', 'the fake app listed as Electron, its helper in its tree');
-    const steps = [{ inputs: [{ type: 'unbound', pid: appPid }, { type: 'setting', id: 'zoom', value: '125' }], wait: 800 }, { inputs: ['enter'], until: 'running' }];
+    // (Then its output: a line clicked, another shift-clicked, ⌘C; ⌘A; Copy all pressed, its card redrawn before the
+    // release (a run writing lines redraws it many times a second), as the page's own handlers take them.)
+    const steps = [
+      { inputs: [{ type: 'unbound', pid: appPid }, { type: 'setting', id: 'zoom', value: '125' }], wait: 800 },
+      { inputs: ['enter'], until: 'running' },
+      { page: { logClick: { at: 0 } }, wait: 400 },
+      { page: { logClick: { at: 2, shift: true } }, wait: 400 },
+      { page: { logKey: 'c' }, wait: 400 },
+      { page: { logKey: 'a' }, wait: 400 },
+      { page: { pressRedrawn: '[data-logcopy="all"]' }, wait: 400 },
+      { page: { mark: '.run .head b, [data-logcopy="all"], .log[data-log] .ln' }, wait: 2500 },
+    ];
     child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(ROOT, 'tools', 'scalpel-window'), '--every', '1'], {
       env: { ...process.env, SCALPEL_WINDOW_TEST: JSON.stringify(steps), UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -768,7 +899,7 @@ test('live: the LilyFrame window offers the option on a running fake Electron ap
     const code = await new Promise((resolve) => child.on('exit', resolve));
     const line = stdout.split('\n').find((l) => l.startsWith('SCALPEL-WINDOW '));
     assert.ok(line, `no report; stdout:\n${stdout}\nstderr:\n${stderr}`);
-    const [list, confirm, compared] = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
+    const [list, confirm, compared, clicked, ranged, copied, all, copiedAll, kept] = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
     assert.ok(list.unboundButtons >= 1, JSON.stringify(list));
     assert.equal(confirm.screen, 'unbound', JSON.stringify(confirm));
     assert.match(confirm.caution, /not the best way to optimize an application/);
@@ -780,6 +911,23 @@ test('live: the LilyFrame window offers the option on a running fake Electron ap
     assert.equal(compared.run.settings, '--zoom 125');
     runPid = compared.run.pid;
     assert.ok(compared.compared && compared.compared[1] >= 2, `the run's tree, its window in it: ${JSON.stringify(compared.compared)}`);
+    // (Its output drawn a line a row, numbered from 0 since the run started; picked by the page's clicks and keys;
+    // copied, the window's clipboard left alone in a test: its copies written out.)
+    assert.ok(compared.run.log >= 3 && clicked.run.drawn === clicked.run.log, JSON.stringify(clicked.run));
+    assert.deepEqual([clicked.run.picked, ranged.run.picked], [[0], [0, 1, 2]]);
+    assert.equal(all.run.picked.length, all.run.drawn);
+    const copies = stdout.split('\n').filter((l) => l.startsWith('SCALPEL-WINDOW-COPY ')).map((l) => JSON.parse(l.slice('SCALPEL-WINDOW-COPY '.length)));
+    assert.equal(copies.length, 2, stdout);
+    assert.equal(copies[0].split('\n').length, 3);
+    assert.ok(copies[1].startsWith(copies[0]) && copies[1].split('\n').length === all.run.log, copies[1]);
+    // (Each copy said in the log's head, where the hint was, until other lines are picked; no banner above the page,
+    // which would have pushed the button just clicked from under the pointer.)
+    const said = (r) => [r.message, r.run.note, r.run.banner];
+    assert.deepEqual([said(copied), said(all), said(copiedAll)], [['copied 3 lines', 'copied 3 lines', null], [null, null, null], [`copied ${copiedAll.run.log} lines`, `copied ${copiedAll.run.log} lines`, null]]);
+    // (Its output drawn apart from the screen: the card around it drawn anew at each sample (one a second here), its
+    // title with it, the box, its head's buttons and its lines kept, the same nodes.)
+    assert.equal(kept.run.marked.includes('b'), false, `no sample redrew the card: the test proves nothing (${kept.run.marked})`);
+    assert.ok(kept.run.marked.includes('copy-all') && kept.run.marked.filter((m) => m === 'line').length >= 3, String(kept.run.marked));
     assert.equal(code, 0, stderr);
     // (Quitting the window stopped the run: its processes and its folder gone.)
     assert.ok(await until(() => !alive(runPid), 5000), `the run ${runPid} still alive`);

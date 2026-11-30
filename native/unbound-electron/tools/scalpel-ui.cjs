@@ -1010,7 +1010,9 @@ function hardwareSummary(sample) {
 
 // ---- the experimental unbound option: an Electron app started again on unbound-electron, beside itself ----
 
-const LOG_LINES = 200;
+// (The run's output kept, its oldest lines dropped past it; the window draws its last LOG_SHOWN, Copy all takes them all.)
+const LOG_LINES = 5000;
+const LOG_SHOWN = 400;
 const UNBOUND = {
   title: 'Experimental: not the best way to optimize an application',
   warning:
@@ -1070,7 +1072,7 @@ function startUnbound(s) {
     mark: keep ? s.mark : null,
     open: keep ? s.open : [''],
     auto: true,
-    unbound: { id, app: t.app, of: t.pid, pid: null, dir: null, phase: 'starting', log: [], exit: null, error: null, source: screen.probe, settings: passes },
+    unbound: { id, app: t.app, of: t.pid, pid: null, dir: null, phase: 'starting', log: [], dropped: 0, pick: null, exit: null, error: null, source: screen.probe, settings: passes },
     screens: [s.screens[0], keep ? s.screens[1] : { name: 'tree', sel: '' }, { name: 'compare', sel: 0 }],
     message: null,
     settingsChanged: false,
@@ -1164,10 +1166,14 @@ function onUnbound(s, e) {
     }
     case 'unbound-log': {
       const lines = (e.lines || []).map(String);
-      const log = [...u.log, ...lines].slice(-LOG_LINES);
+      const all = [...u.log, ...lines];
+      const cut = Math.max(0, all.length - LOG_LINES);
+      const log = cut ? all.slice(cut) : all;
+      // (Each line has its number since the run started: the lines picked stay picked as new ones come and old ones go.)
+      const dropped = (u.dropped || 0) + cut;
       // (A window's FrogLight that refused an argument, a setting's or one typed, says so and its usage, then ends.)
       const refused = runSettings.refusal(log.slice(-(lines.length + 1)));
-      return { ...s, unbound: { ...u, log }, ...(refused ? { message: tr("FrogLight refused its arguments ({problem}): change the run's settings", { problem: refused }) } : {}) };
+      return { ...s, unbound: { ...u, log, dropped, pick: keptPick(u.pick, dropped, dropped + log.length - 1) }, ...(refused ? { message: tr("FrogLight refused its arguments ({problem}): change the run's settings", { problem: refused }) } : {}) };
     }
     case 'unbound-exit': {
       const how = e.signal ? tr('ended ({signal})', { signal: e.signal }) : tr('ended, code {code}', { code: e.code });
@@ -1175,6 +1181,49 @@ function onUnbound(s, e) {
     }
     case 'unbound-failed':
       return { ...s, unbound: { ...u, phase: 'failed', error: e.message }, message: tr('{app} on unbound-electron: {error}', { app: u.app, error: e.message }) };
+    default:
+      return s;
+  }
+}
+
+/** The run's picked lines, by their numbers since it started, cut to the lines still kept; null once none is. */
+function keptPick(pick, first, last) {
+  if (!pick) return null;
+  const from = Math.max(pick.from, first);
+  const to = Math.min(pick.to, last);
+  return from > to ? null : { ...pick, from, to };
+}
+
+/**
+ * The run's log: lines picked (a click, a shift-click's range from the line clicked first, all) and copied, the picked
+ * ones or every line it keeps, drawn or not. A line is named by its number since the run started.
+ */
+function onLog(s, e) {
+  const u = s.unbound;
+  if (!u) return s;
+  const first = u.dropped || 0;
+  const last = first + u.log.length - 1;
+  // (What copying said is the run log's note, the window drawing it in the log's head, the page left where it was; picking
+  // other lines ends it.)
+  const withPick = (pick) => ({ ...s, unbound: { ...u, pick, note: null }, message: u.note && s.message === u.note ? null : s.message });
+  const noted = (message) => ({ ...s, unbound: { ...u, note: message }, message });
+  switch (e.type) {
+    case 'log-pick': {
+      if (e.line === null || e.line === undefined) return u.pick ? withPick(null) : s;
+      const line = Number(e.line);
+      if (!Number.isInteger(line) || line < first || line > last) return s;
+      const was = keptPick(u.pick, first, last);
+      if (e.extend && was) return withPick({ anchor: was.anchor, from: Math.min(was.anchor, line), to: Math.max(was.anchor, line) });
+      return withPick({ anchor: line, from: line, to: line });
+    }
+    case 'log-all':
+      return u.log.length ? withPick({ anchor: first, from: first, to: last }) : s;
+    case 'log-copy': {
+      const pick = e.all ? null : keptPick(u.pick, first, last);
+      const lines = e.all ? u.log : pick ? u.log.slice(pick.from - first, pick.to - first + 1) : [];
+      if (!lines.length) return noted(e.all ? tr('nothing written yet') : tr('No line picked: click one, shift-click another for a range, or press {key}A for all', { key: e.key || '⌘' }));
+      return ask(noted(lines.length === 1 ? tr('copied 1 line') : tr('copied {n} lines', { n: lines.length })), { kind: 'copy', text: lines.join('\n') });
+    }
     default:
       return s;
   }
@@ -1438,6 +1487,9 @@ function onKey(s, key) {
     case 'frames':
       return scrollKey(s, key, rowCount(s));
     case 'compare':
+      // (Lines of the run's output picked: Esc lets them go, wherever the keys are (the Copy just pressed has them), and
+      // not the comparison, whose leaving stops the run and deletes its log; the next Esc leaves.)
+      if (key === 'escape' && s.unbound && s.unbound.pick) return onLog(s, { type: 'log-pick', line: null });
       if (BACK.has(key) || key === 'left') return pop(s);
       if (key === 'w') return splitOf(s);
       return actionKey(s, key) || s;
@@ -1583,6 +1635,10 @@ function onEvent(s, e) {
     case 'unbound-exit':
     case 'unbound-failed':
       return onUnbound(s, e);
+    case 'log-pick':
+    case 'log-all':
+    case 'log-copy':
+      return onLog(s, e);
     case 'setting':
       return onSetting(s, e);
     case 'setting-text': {
@@ -1684,7 +1740,7 @@ function keysOf(s) {
     case 'frames':
       return [['↑↓', tr('scroll')], ...(screen.name !== 'heaps' ? [['?', s.explain ? tr('hide what they mean') : tr('what each one means')]] : []), ...sampling, lang, ['q', tr('back')]];
     case 'compare':
-      if (s.unbound) return [...(s.b ? [['w', tr('split view')]] : []), ['r', tr('sample both')], ['a', s.auto ? tr('auto off') : tr('auto')], ['s', tr('save')], lang, ['q', tr('stop the run, back')]];
+      if (s.unbound) return [...(s.b ? [['w', tr('split view')]] : []), ['r', tr('sample both')], ['a', s.auto ? tr('auto off') : tr('auto')], ['s', tr('save')], lang, ...(s.unbound.pick ? [['esc', tr('let the picked lines go')]] : []), ['q', tr('stop the run, back')]];
       return [['w', tr('split view')], ['r', tr('sample both')], ['s', tr('save')], lang, ['q', tr('back')]];
     case 'split':
       return [
@@ -2221,7 +2277,30 @@ function unboundStatus(s) {
   const u = s.unbound;
   if (!u) return null;
   const state = { starting: () => tr('starting…'), running: () => tr('running, pid {pid}', { pid: u.pid }), ended: () => (u.exit && u.exit.signal ? tr('ended ({signal})', { signal: u.exit.signal }) : tr('ended, code {code}', { code: u.exit ? u.exit.code : '?' })), failed: () => tr('did not start') }[u.phase]();
-  return { app: u.app, phase: u.phase, state, pid: u.pid, dir: u.dir, error: u.error, log: u.log.slice(-12), lines: u.log.length, warning: tr(UNBOUND.warning), settings: u.settings || '' };
+  // (Its last LOG_SHOWN lines, the first numbered `from`; `lines` it keeps, `written` since it started; the lines picked.)
+  const first = u.dropped || 0;
+  const shown = Math.max(0, u.log.length - LOG_SHOWN);
+  const pick = keptPick(u.pick, first, first + u.log.length - 1);
+  return {
+    app: u.app,
+    phase: u.phase,
+    state,
+    pid: u.pid,
+    dir: u.dir,
+    error: u.error,
+    log: u.log.slice(shown),
+    from: first + shown,
+    lines: u.log.length,
+    written: first + u.log.length,
+    pick: pick ? { from: pick.from, to: pick.to } : null,
+    picked: pick ? pick.to - pick.from + 1 : 0,
+    warning: tr(UNBOUND.warning),
+    settings: u.settings || '',
+    // (Which run: the window's log box, kept from one view to the next, is drawn anew for another.)
+    run: u.id,
+    // (What copying said while it is still the message: drawn in the log's head, not above the page.)
+    note: u.note && s.message === u.note ? u.note : null,
+  };
 }
 
 /** What the comparison waits for, said. */
@@ -2984,9 +3063,27 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
     case 'unbound-stop':
       require('./scalpel-unbound.cjs').stop(effect.id);
       break;
+    case 'copy':
+      copyText(effect.text).catch(failed('copy'));
+      break;
     default:
       break;
   }
+}
+
+/** Text put on the system's clipboard, where the window's Electron clipboard is not at hand (the terminal). */
+function copyText(text) {
+  const tools = process.platform === 'darwin' ? [['/usr/bin/pbcopy', []]] : process.platform === 'win32' ? [['clip.exe', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
+  const { spawn } = require('node:child_process');
+  const attempt = (i) =>
+    new Promise((resolve, reject) => {
+      const [file, args] = tools[i];
+      const child = spawn(file, args, { stdio: ['pipe', 'ignore', 'ignore'] });
+      child.on('error', reject);
+      child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(file)} ended, code ${code}`))));
+      child.stdin.end(String(text));
+    }).catch((error) => (i + 1 < tools.length ? attempt(i + 1) : Promise.reject(error)));
+  return attempt(0);
 }
 
 /** The terminal's key names, from readline's keypress. */
@@ -3166,6 +3263,8 @@ module.exports = {
   sparkText,
   wrapWords,
   UNBOUND,
+  LOG_LINES,
+  LOG_SHOWN,
   findTrees,
   processRows,
   pickMatches,
