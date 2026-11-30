@@ -32,7 +32,8 @@ pub struct Media {
     pub scripting: bool,
 }
 
-/// A declaration that won its place in an element's cascade, with the rule it came from.
+/// A declaration that won its place in an element's cascade, with the style sheet it came from (`source`: the sheet's
+/// name, "style attribute" for an element's own).
 #[derive(Clone, Debug)]
 pub struct Cascaded {
     pub declaration: Rc<Declaration>,
@@ -47,9 +48,28 @@ struct Entry {
     origin: Origin,
     layer: Rc<[i32]>,
     order: i32,
-    unknown: Option<String>,
-    source: Rc<str>,
+    unknown: Option<Box<str>>,
+    /// The stylesheet's name (shared by its rules) and the rule's selectors as written (shared by its entries): kept
+    /// apart, the name was written again in every rule's text, about 120 bytes a rule of VS Code's workbench sheet,
+    /// 1.3 MB.
+    sheet: Rc<str>,
+    selectors: Rc<str>,
     conditions: Rc<[String]>,
+}
+
+impl Entry {
+    /// The rule as diagnostics name it: `<sheet>: <selectors>`.
+    fn source(&self) -> RuleSource<'_> {
+        RuleSource(self)
+    }
+}
+
+struct RuleSource<'a>(&'a Entry);
+
+impl std::fmt::Display for RuleSource<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.0.sheet, self.0.selectors)
+    }
 }
 
 pub type Loader = Rc<dyn Fn(&str) -> Option<String>>;
@@ -201,7 +221,7 @@ pub struct Cascade {
     matched_rules: HashMap<ElementId, (selector::MatchState, Rc<[Found]>, Rc<[(String, Cascaded)]>)>,
     /// The rules naming each id, class and attribute (kinds 1, 2, 3 at 0, 1, 2) in a compound (`invalidation`); None
     /// until first asked.
-    invalidation_index: Option<[HashMap<selector::Name, Vec<u32>>; 3]>,
+    invalidation_index: Option<[Lists; 3]>,
     /// What a change of each reaches, found once asked.
     invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 3],
     /// What a change of an element's children can restyle among its children and next siblings that stay
@@ -530,7 +550,7 @@ fn keys_of(compound: &selector::Compound) -> Invalidation {
 fn content_hash(entry: &Entry) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    entry.source.hash(&mut h);
+    (&*entry.sheet, &*entry.selectors).hash(&mut h);
     (entry.origin as u8).hash(&mut h);
     entry.layer.hash(&mut h);
     entry.conditions.hash(&mut h);
@@ -931,7 +951,7 @@ impl Cascade {
         let at = self.order;
         self.order += 1;
         let declarations: Rc<Vec<Rc<Declaration>>> = Rc::new(declarations.iter().cloned().map(Rc::new).collect());
-        let entry_source: Rc<str> = Rc::from(format!("{source}: {selectors}"));
+        let entry_selectors: Rc<str> = Rc::from(selectors);
         for selector in list.selectors {
             self.entries.push(Rc::new(Entry {
                 ancestor_keys: selector::ancestor_keys(&selector),
@@ -940,8 +960,9 @@ impl Cascade {
                 origin,
                 layer: layer.clone(),
                 order: at,
-                unknown: unknown.map(str::to_string),
-                source: entry_source.clone(),
+                unknown: unknown.map(Box::from),
+                sheet: source.clone(),
+                selectors: entry_selectors.clone(),
                 conditions: self.conditions.clone(),
             }));
         }
@@ -1062,13 +1083,13 @@ impl Cascade {
                 continue;
             }
             if m == Match::Unknown || entry.unknown.is_some() {
-                let reason = why.or_else(|| entry.unknown.clone()).unwrap_or_default();
-                let text = format!("{reason} ({})", entry.source);
+                let reason = why.or_else(|| entry.unknown.as_deref().map(str::to_string)).unwrap_or_default();
+                let text = format!("{reason} ({})", entry.source());
                 self.unsupported.insert(text);
                 continue;
             }
             for (i, declaration) in entry.declarations.iter().enumerate() {
-                let value = Cascaded { declaration: declaration.clone(), source: entry.source.clone() };
+                let value = Cascaded { declaration: declaration.clone(), source: entry.sheet.clone() };
                 let rank = if entry.origin == Origin::UserAgent {
                     if declaration.important { 5 } else { 0 }
                 } else if declaration.important {
@@ -1612,7 +1633,7 @@ impl Cascade {
                 let (positional, unbounded) = positional_of(&s.compounds[i]);
                 if unbounded {
                     if std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
-                        eprintln!("positional: every subtree (a selector list with a combinator) from {}", entry.source);
+                        eprintln!("positional: every subtree (a selector list with a combinator) from {}", entry.source());
                     }
                     p.element.all = true;
                     p.subtree.all = true;
@@ -1656,12 +1677,12 @@ impl Cascade {
                 if keys.all {
                     // LF_TRACE_POSITIONAL=1: the rules that reach every child (or subtree) of any element.
                     if std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
-                        eprintln!("positional: every {} from {}", if subject { "child" } else { "subtree" }, entry.source);
+                        eprintln!("positional: every {} from {}", if subject { "child" } else { "subtree" }, entry.source());
                     }
                 }
                 // LF_TRACE_POSITIONAL=1: the rules that reach the subtree of every element of a type.
                 if !subject && !keys.tags.is_empty() && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
-                    eprintln!("positional: the subtrees of {:?} from {}", keys.tags, entry.source);
+                    eprintln!("positional: the subtrees of {:?} from {}", keys.tags, entry.source());
                 }
                 if subject { p.element.add(&keys) } else { p.subtree.add(&keys) }
                 // (A sibling combinator after it: the sibling it reaches is the compound past that combinator, itself
@@ -1698,7 +1719,7 @@ impl Cascade {
                     }
                 }
             }
-            self.invalidation_index = Some(index);
+            self.invalidation_index = Some(index.map(Lists::new));
         }
         let mut out = Invalidation::default();
         for (kind, name) in features {
@@ -1708,7 +1729,7 @@ impl Cascade {
             let reach = match self.invalidation_cache[k].get(name.as_str()) {
                 Some(r) => r.clone(),
                 None => {
-                    let (key, rules) = (key.clone(), rules.clone());
+                    let (key, rules) = (key.clone(), rules.to_vec());
                     let r = Rc::new(self.reach_of(*kind, &key, &rules));
                     self.invalidation_cache[k].insert(key, r.clone());
                     r
@@ -1760,7 +1781,7 @@ impl Cascade {
                     Some(false) => {}
                 }
                 if out.all {
-                    why_all(&format!("@keyframes named (or perhaps, through var()) by a rule whose subject and ancestors name nothing: {}", e.source));
+                    why_all(&format!("@keyframes named (or perhaps, through var()) by a rule whose subject and ancestors name nothing: {}", e.source()));
                     return out;
                 }
             }
@@ -1795,16 +1816,16 @@ impl Cascade {
         }
         if std::env::var_os("LF_TRACE_RULES").is_some() {
             for e in new[first..new.len() - last].iter() {
-                eprintln!("trace: rule added {}", e.source);
+                eprintln!("trace: rule added {}", e.source());
             }
             for e in old[first..old.len() - last].iter() {
-                eprintln!("trace: rule removed {}", e.source);
+                eprintln!("trace: rule removed {}", e.source());
             }
         }
         for e in new[first..new.len() - last].iter().chain(&old[first..old.len() - last]) {
             out.add(&reach_of_rule(&e.selector));
             if out.all {
-                why_all(&format!("a rule changed whose subject and ancestors name nothing: {}", e.source));
+                why_all(&format!("a rule changed whose subject and ancestors name nothing: {}", e.source()));
                 return out;
             }
         }
@@ -2214,7 +2235,6 @@ fn supports_at(condition: &str, nesting: usize) -> Result<bool, TooDeep> {
     Ok(if is_or { tested.iter().any(|&t| t) } else { tested.iter().all(|&t| t) })
 }
 
-/// Rules found by the last compound of their selector: its id, else a class, else its tag, else anywhere.
 /// Whether a selector names a state on a compound before its last one (an ancestor's or a sibling's state), or in a
 /// selector nested in one of its compounds that does: a state on its last compound is the element's own.
 fn state_on_ancestor(selector: &Complex) -> bool {
@@ -2234,32 +2254,67 @@ fn state_on_ancestor(selector: &Complex) -> bool {
     false
 }
 
+/// Numbers by name, every name's in one array, in the order they were given. A `Vec` a name cost VS Code's style
+/// sheets 28,601 blocks and 1.6 MB in the rule indexes, and 25,803 blocks and 2.2 MB in the invalidation index (a
+/// window's malloc recorded at rest, 2026-11-30): most hold one to three numbers, in malloc's smallest blocks or in a
+/// `Vec`'s first four places.
+#[derive(Default)]
+struct Lists {
+    /// Each name's list: where it starts in `items`, and its length.
+    by_name: HashMap<selector::Name, (u32, u32)>,
+    items: Box<[u32]>,
+}
+
+impl Lists {
+    fn new(lists: HashMap<selector::Name, Vec<u32>>) -> Lists {
+        let mut items = Vec::with_capacity(lists.values().map(Vec::len).sum());
+        let mut by_name = HashMap::with_capacity(lists.len());
+        for (name, list) in lists {
+            by_name.insert(name, (items.len() as u32, list.len() as u32));
+            items.extend_from_slice(&list);
+        }
+        Lists { by_name, items: items.into_boxed_slice() }
+    }
+
+    fn get(&self, name: &str) -> Option<&[u32]> {
+        self.get_key_value(name).map(|(_, list)| list)
+    }
+
+    fn get_key_value(&self, name: &str) -> Option<(&selector::Name, &[u32])> {
+        let (name, &(at, len)) = self.by_name.get_key_value(name)?;
+        Some((name, &self.items[at as usize..(at + len) as usize]))
+    }
+}
+
+/// Rules found by the last compound of their selector: its id, else a class, else its tag, else anywhere.
 struct RuleIndex {
     /// The entries indexed, by their place in the cascade's list.
     rules: Vec<usize>,
-    by_id: HashMap<selector::Name, Vec<usize>>,
-    by_class: HashMap<selector::Name, Vec<usize>>,
-    by_tag: HashMap<selector::Name, Vec<usize>>,
-    anywhere: Vec<usize>,
+    /// The places in `rules` of the rules whose last compound names each id, class, type; and of the others.
+    by_id: Lists,
+    by_class: Lists,
+    by_tag: Lists,
+    anywhere: Box<[u32]>,
 }
 
 impl RuleIndex {
     fn new(entries: &[Rc<Entry>], rules: Vec<usize>) -> RuleIndex {
-        let mut index =
-            RuleIndex { rules, by_id: HashMap::new(), by_class: HashMap::new(), by_tag: HashMap::new(), anywhere: Vec::new() };
+        let (mut by_id, mut by_class, mut by_tag, mut anywhere) =
+            (HashMap::<selector::Name, Vec<u32>>::new(), HashMap::<selector::Name, Vec<u32>>::new(), HashMap::<selector::Name, Vec<u32>>::new(), Vec::new());
         // How many rules' last compounds name each class: a rule goes under the rarest class of its last compound (an
         // element must have them all), `.codicon.codicon-gear` under codicon-gear, not under codicon, which VS Code's
         // hundreds of icon rules name: its buttons were each tried against 400 rules.
         let mut named: HashMap<&selector::Name, usize> = HashMap::new();
-        for &r in &index.rules {
+        for &r in &rules {
             for p in &entries[r].selector.compounds.last().unwrap().parts {
                 if let Simple::Class(n) = p {
                     *named.entry(n).or_default() += 1;
                 }
             }
         }
-        for i in 0..index.rules.len() {
-            let last = entries[index.rules[i]].selector.compounds.last().unwrap();
+        for (i, &r) in rules.iter().enumerate() {
+            let i = i as u32;
+            let last = entries[r].selector.compounds.last().unwrap();
             let id = last.parts.iter().find_map(|p| if let Simple::Id(n) = p { Some(n) } else { None });
             let class = last
                 .parts
@@ -2268,16 +2323,17 @@ impl RuleIndex {
                 .min_by_key(|n| named.get(n).copied().unwrap_or(0));
             let ty = last.parts.iter().find_map(|p| if let Simple::Type(n) = p { (&**n != "*").then_some(n) } else { None });
             if let Some(id) = id {
-                index.by_id.entry(id.clone()).or_default().push(i);
+                by_id.entry(id.clone()).or_default().push(i);
             } else if let Some(class) = class {
-                index.by_class.entry(class.clone()).or_default().push(i);
+                by_class.entry(class.clone()).or_default().push(i);
             } else if let Some(ty) = ty {
-                index.by_tag.entry(ty.clone()).or_default().push(i);
+                by_tag.entry(ty.clone()).or_default().push(i);
             } else {
-                index.anywhere.push(i);
+                anywhere.push(i);
             }
         }
-        index
+        drop(named);
+        RuleIndex { rules, by_id: Lists::new(by_id), by_class: Lists::new(by_class), by_tag: Lists::new(by_tag), anywhere: anywhere.into() }
     }
 
     fn distinct_classes(dom: &Dom, element: ElementId) -> Vec<&str> {
@@ -2294,7 +2350,7 @@ impl RuleIndex {
 
     /// The rules whose last compound may match `element`, in order (the entries' own indices).
     fn candidates(&self, dom: &Dom, element: ElementId) -> Vec<usize> {
-        let mut found: Vec<usize> = Vec::new();
+        let mut found: Vec<u32> = Vec::new();
         if let Some(ids) = dom[element].id().and_then(|id| self.by_id.get(id)) {
             found.extend_from_slice(ids);
         }
@@ -2308,7 +2364,7 @@ impl RuleIndex {
         }
         found.extend_from_slice(&self.anywhere);
         found.sort_unstable();
-        found.into_iter().map(|i| self.rules[i]).collect()
+        found.into_iter().map(|i| self.rules[i as usize]).collect()
     }
 
     /// The rules that may apply to `element` in some state (its states unknown), in order (indices in this index).
@@ -2322,9 +2378,10 @@ impl RuleIndex {
         // ancestors lack is not tried (those keys name no state: `.a:hover .b` needs an `.a` above in any state).
         let mut ancestors = None;
         selector::with_state(state, || {
-            let mut try_bucket = |bucket: Option<&Vec<usize>>| {
+            let mut try_bucket = |bucket: Option<&[u32]>| {
                 if let Some(bucket) = bucket {
                     for &i in bucket {
+                        let i = i as usize;
                         let entry = &entries[self.rules[i]];
                         // A step for the rule and for each name its filter asks for, as in `Cascade::cascade`.
                         if !selector::spend(1 + entry.ancestor_keys.len() as u64, &mut None) {
@@ -2499,5 +2556,128 @@ mod tests {
         let index = c.index.as_ref().unwrap();
         let rules_of = |class: &str| index.by_class.get(class).map_or(0, |r| r.len());
         assert_eq!((rules_of("icon"), rules_of("gear"), rules_of("other")), (2, 3, 1));
+    }
+
+    /// Blocks and bytes this thread holds from the allocator: what a structure built between two readings keeps.
+    mod held {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            static HELD: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
+        }
+
+        fn add(blocks: isize, bytes: isize) {
+            let _ = HELD.try_with(|held| {
+                let (b, n) = held.get();
+                held.set((b + blocks, n + bytes));
+            });
+        }
+
+        struct Counting;
+
+        // SAFETY: the system's allocator, each call passed on; only counted.
+        unsafe impl GlobalAlloc for Counting {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                let p = unsafe { System.alloc(layout) };
+                if !p.is_null() {
+                    add(1, layout.size() as isize);
+                }
+                p
+            }
+            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+                let p = unsafe { System.alloc_zeroed(layout) };
+                if !p.is_null() {
+                    add(1, layout.size() as isize);
+                }
+                p
+            }
+            unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+                unsafe { System.dealloc(p, layout) };
+                add(-1, -(layout.size() as isize));
+            }
+            unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+                let q = unsafe { System.realloc(p, layout, size) };
+                if !q.is_null() {
+                    add(0, size as isize - layout.size() as isize);
+                }
+                q
+            }
+        }
+
+        #[global_allocator]
+        static COUNTING: Counting = Counting;
+
+        /// (blocks, bytes) held by this thread now.
+        pub fn now() -> (isize, isize) {
+            HELD.with(Cell::get)
+        }
+    }
+
+    /// 3,000 rules whose subjects name 3,000 classes, under 1,000 ancestors' classes (VS Code's sheets name thousands of
+    /// classes once or twice each): every class's list in one array. A `Vec` a name held a block each (28,601 blocks
+    /// and 1.6 MB in a VS Code window's rule indexes, 25,803 and 2.2 MB in its invalidation index).
+    #[test]
+    fn the_rule_indexes_keep_their_lists_in_one_array() {
+        let css: String = (0..3000).map(|i| format!(".c{} .x{i} {{ color: red }}\n", i % 1000)).collect();
+        let mut c = Cascade::new(Media { width: 800.0, height: 600.0, dark: false, scripting: true }, None);
+        c.add(&css, Origin::Author, "a.css", None, None);
+        let entries = c.entries.clone();
+        let before = held::now();
+        let index = RuleIndex::new(&entries, (0..entries.len()).collect());
+        let (blocks, bytes) = (held::now().0 - before.0, held::now().1 - before.1);
+        eprintln!("the rule index: {blocks} blocks, {bytes} bytes");
+        assert!(blocks <= 12, "the rule index: {blocks} blocks, {bytes} bytes");
+        // Each class's rules, in order.
+        let list = |rules: Option<&[u32]>| rules.map(<[u32]>::to_vec);
+        assert_eq!(list(index.by_class.get("x7")), Some(vec![7]));
+        assert_eq!(list(index.by_class.get("x2999")), Some(vec![2999]));
+        assert_eq!(list(index.by_class.get("c7")), None, "a class no subject names");
+        let dom = parse("<div class=c7><p id=p class='x7 x1007'>t</p></div>", false);
+        let p = dom.find_by_id(DOCUMENT, "p").unwrap();
+        assert_eq!(index.candidates(&dom, p), [7, 1007]);
+        drop(index);
+        // The invalidation index: the rules naming each ancestor's class, and each subject's.
+        let before = held::now();
+        let reach = c.invalidation(&[(2, "c7".into())]);
+        let (blocks, bytes) = (held::now().0 - before.0, held::now().1 - before.1);
+        assert!(reach.classes.contains("x7") && reach.classes.contains("x1007") && reach.classes.contains("x2007"), "{reach:?}");
+        assert!(!reach.classes.contains("x8"));
+        eprintln!("the invalidation index and one reach: {blocks} blocks, {bytes} bytes");
+        assert!(blocks <= 40, "the invalidation index and one reach: {blocks} blocks, {bytes} bytes");
+        let named = c.invalidation_index.as_ref().unwrap();
+        assert_eq!(list(named[1].get("c7")), Some(vec![7, 1007, 2007]));
+        assert_eq!(named[1].get_key_value("x5").map(|(k, v)| (k.to_string(), v.to_vec())), Some(("x5".to_string(), vec![5])));
+    }
+
+    /// A rule keeps its selectors' text, its style sheet's name shared: VS Code's workbench sheet, a long address, was
+    /// written again in each of its 10,000 rules' texts (1.3 MB). Diagnostics still name the rule `<sheet>: <selectors>`.
+    #[test]
+    fn a_rule_does_not_keep_its_style_sheets_name_again() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let css: String = (0..1000).map(|i| format!(".r{i} {{ color: red }}\n")).collect();
+        let held_by = |sheet: &str| {
+            let before = held::now();
+            let mut c = Cascade::new(media, None);
+            c.add(&css, Origin::Author, sheet, None, None);
+            let held = held::now().1 - before.1;
+            (held, c)
+        };
+        let long = format!("vscode-file://vscode-app/{}/workbench.desktop.main.css", "folder/".repeat(20));
+        // The selectors' names are interned once, for every cascade: by the first.
+        drop(held_by("warm.css"));
+        let (short_held, _) = held_by("a.css");
+        let (long_held, c) = held_by(&long);
+        eprintln!("a long sheet name: {} bytes more", long_held - short_held);
+        assert!(long_held - short_held < 1024, "a sheet's name of {} bytes cost {} bytes over 1,000 rules", long.len(), long_held - short_held);
+        let text = c.entries[5].source().to_string();
+        assert_eq!(text, format!("{long}: .r5"));
+        // A rule the compiler cannot evaluate names its sheet and its selectors.
+        let dom = parse("<p id=p>t</p>", false);
+        let mut c = Cascade::new(media, None);
+        c.add("@container (width > 1px) { p { color: red } }", Origin::Author, "b.css", None, None);
+        let mut pseudo = Vec::new();
+        c.cascade(&dom, dom.find_by_id(DOCUMENT, "p").unwrap(), None, &mut pseudo);
+        assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: p)")), "{:?}", c.unsupported);
     }
 }

@@ -723,6 +723,10 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   kept) what stays for the states is about 40 MB instead of about 100: the tree 16.5 MB, the computed values 12, the
   DOM 6, the cascade 4.5 (live heap, counted by a counting allocator). The records, and so every check above, are
   unchanged.
+- The cascade's rule indexes and its invalidation index keep every name's list in one array (`cascade::Lists`), not
+  a `Vec` a name; a rule keeps its selectors' text, its style sheet's name shared (diagnostics still name it
+  `<sheet>: <selectors>`). VS Code's workbench sheet (13,431 entries) holds 1.95 MB less, its rule index 43 blocks
+  instead of 4,274 (a counting allocator; `docs/electron-compat.md`, "The window's malloc"). The records are unchanged.
 
 ## Not ported yet
 
