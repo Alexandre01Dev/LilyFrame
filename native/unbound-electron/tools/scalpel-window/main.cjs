@@ -15,6 +15,10 @@ const path = require('node:path');
 const { app, BrowserWindow, ipcMain, dialog, nativeTheme } = require('electron');
 const ui = require('../scalpel-ui.cjs');
 
+// (The app's name is package.json's productName, Scalpel: the menu bar's on macOS. Its icon, drawn by make-icon.cjs:
+// the window's and the Dock's in Electron. The window's title follows the page's, Scalpel and the screen shown.)
+const ICON = path.join(__dirname, 'icons', 'scalpel-512.png');
+
 const TEST = process.env.SCALPEL_WINDOW_TEST ? JSON.parse(process.env.SCALPEL_WINDOW_TEST) : null;
 let options;
 try {
@@ -155,11 +159,13 @@ ipcMain.on('report', (_event, what) => {
 });
 
 app.whenReady().then(() => {
+  if (process.platform === 'darwin' && app.dock && typeof app.dock.setIcon === 'function') app.dock.setIcon(ICON);
   win = new BrowserWindow({
     width: 1180,
     height: 820,
     show: false,
-    title: 'scalpel',
+    title: 'Scalpel',
+    icon: ICON,
     titleBarStyle: 'hidden',
     titleBarOverlay: { ...barColors(), height: TITLE_BAR },
     backgroundColor: darkNow() ? '#14161b' : '#f5f6f8',

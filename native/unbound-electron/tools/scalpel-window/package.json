@@ -1,5 +1,6 @@
 {
   "name": "scalpel",
+  "productName": "Scalpel",
   "private": true,
   "description": "scalpel's interface in a LilyFrame window: what the memory of a tree of processes is made of.",
   "main": "main.cjs"

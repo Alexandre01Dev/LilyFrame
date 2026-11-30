@@ -1,0 +1,17 @@
+{
+  "name": "Scalpel",
+  "short_name": "Scalpel",
+  "description": "What the memory of a tree of processes is made of.",
+  "start_url": "index.html",
+  "display": "standalone",
+  "background_color": "#14161b",
+  "theme_color": "#14161b",
+  "icons": [
+    { "src": "icons/scalpel-16.png", "type": "image/png", "sizes": "16x16" },
+    { "src": "icons/scalpel-32.png", "type": "image/png", "sizes": "32x32" },
+    { "src": "icons/scalpel-64.png", "type": "image/png", "sizes": "64x64" },
+    { "src": "icons/scalpel-128.png", "type": "image/png", "sizes": "128x128" },
+    { "src": "icons/scalpel-256.png", "type": "image/png", "sizes": "256x256" },
+    { "src": "icons/scalpel-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" }
+  ]
+}

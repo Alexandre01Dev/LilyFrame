@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>scalpel</title>
+<title>Scalpel</title>
+<!-- The app's name and icons, for a FrogLight that reads a page's manifest (the Dock's icon on macOS). -->
+<link rel="manifest" href="manifest.json">
 <style>
   :root {
     --bg: #f5f6f8;
@@ -145,7 +147,7 @@
     padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px);
   }
   .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
-  .brand .blade { width: 14px; height: 14px; border-radius: 3px 10px 3px 3px; background: var(--accent); transform: rotate(-20deg); }
+  .brand .mark { width: 24px; height: 24px; margin: 0 -2px 0 -4px; }
   .crumbs { display: flex; align-items: center; gap: 6px; color: var(--muted); min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; }
   .crumbs .crumb { padding: 2px 6px; border-radius: 5px; cursor: pointer; }
   .crumbs .crumb:hover { background: var(--line-2); color: var(--text); }
@@ -409,7 +411,7 @@
 <body>
 <header>
   <div class="top">
-    <div class="brand"><span class="blade"></span>scalpel</div>
+    <div class="brand"><img class="mark" src="icons/scalpel-64.png" alt="">Scalpel</div>
     <div class="crumbs" id="crumbs"></div>
     <div class="status" id="status"></div>
     <div class="seg theme" id="theme" title="The window's theme (d)"><button data-theme="auto"><span class="disc"></span>Auto</button><button data-theme="light"><span class="disc"></span>Light</button><button data-theme="dark"><span class="disc"></span>Dark</button></div>
@@ -482,6 +484,9 @@ const PARTS = ['native', 'js', 'dom', 'graphics', 'files', 'stacks', 'tables', '
 
 // ---- the bar on top ----
 function drawHeader(v) {
+  // (The window's title — the system's window lists, Mission Control — follows the screen: its last crumb.)
+  const title = `Scalpel — ${v.crumbs[v.crumbs.length - 1] || 'running trees'}`;
+  if (document.title !== title) document.title = title;
   $('crumbs').innerHTML = v.crumbs
     .map((c, i) => `${i ? '<span class="sep">›</span>' : ''}<span class="crumb${i === v.crumbs.length - 1 ? ' last' : ''}" data-depth="${i}">${esc(c)}</span>`)
     .join('');

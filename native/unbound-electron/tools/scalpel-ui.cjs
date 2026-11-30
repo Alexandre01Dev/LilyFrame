@@ -2227,8 +2227,37 @@ function openWindow(options = {}, argv = []) {
   const env = { UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', ...process.env };
   // (An unbound run started from the window turns the check on again: tools/scalpel-unbound.cjs.)
   if (!('UNBOUND_ELECTRON_BRIDGE_CHECK' in process.env)) env.SCALPEL_BRIDGE_CHECK_DEFAULTED = '1';
+  const { froglightPath } = require('../lib/froglight.cjs');
+  const icons = iconArgs(froglightPath());
+  if (icons.length) env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, icons);
   const child = spawn(process.execPath, [launcher, path.join(__dirname, 'scalpel-window'), ...args], { stdio: 'inherit', env });
   return new Promise((resolve) => child.on('exit', (code) => resolve((process.exitCode = code || 0))));
+}
+
+/**
+ * FrogLight's arguments for scalpel's icon, one `--icon` a size (tools/scalpel-window/icons, drawn by make-icon.cjs:
+ * the Dock's on macOS, each window's on Windows and X11), for a FrogLight that takes them; [] for one that does not.
+ * FrogLight refuses an argument it does not know and the window would not open, so they go only to a binary that holds
+ * the refusals of the app identity's arguments (`--icon: ` and `--app-id `, which came together). Not the flags
+ * themselves: the compiler matches a short one against integers, and `--hidden`, which every FrogLight takes, is in no
+ * binary as text. Electron's own ways (the window's `icon`, `app.dock.setIcon`) are given too, in main.cjs, for a runtime
+ * that forwards them.
+ */
+function iconArgs(froglight, icons = require('./scalpel-window/make-icon.cjs').ICONS) {
+  let binary;
+  try {
+    binary = froglight ? fs.readFileSync(froglight) : null;
+  } catch {
+    binary = null;
+  }
+  if (!binary || !binary.includes('--icon: ') || !binary.includes('--app-id ')) return [];
+  return icons.filter((file) => fs.existsSync(file)).flatMap((file) => ['--icon', file]);
+}
+
+/** UNBOUND_ELECTRON_FROGLIGHT_ARGS with `more` after what it says already, as the JSON array form (a path may hold a space). */
+function withFrogLightArgs(value, more) {
+  const { extraArgs } = require('../lib/froglight.cjs');
+  return JSON.stringify([...extraArgs(value || ''), ...more]);
 }
 
 /** Whether a LilyFrame window can open here: FrogLight, the engine (macOS) and the JS bridge found. */
@@ -2274,4 +2303,6 @@ module.exports = {
   runTerminal,
   openWindow,
   windowMissing,
+  iconArgs,
+  withFrogLightArgs,
 };
