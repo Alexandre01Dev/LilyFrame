@@ -123,7 +123,7 @@ unbound_electron/
 1. `UNBOUND_ELECTRON_FROGLIGHT`, `FROG_ENGINE` and `FROG_JSBRIDGE`;
 2. the package's own: the folder that the manifest's `native` lines name for this platform. A line whose path leaves
    the package is skipped;
-3. in a LillyFrame checkout, the development builds (as before).
+3. in a LilyFrame checkout, the development builds (as before).
 
 FrogLight finds its engine and bridge through the environment its main process gives it, so a window never reads a
 manifest. FrogLight no longer prints its "manifest beside the content is not read" notice for an Electron window,
@@ -131,7 +131,7 @@ since the manifest it would find is the app's own.
 
 ### Making and publishing it
 
-In a LillyFrame checkout, once FrogLight, the engine and the JS bridge (V8's) are built:
+In a LilyFrame checkout, once FrogLight, the engine and the JS bridge (V8's) are built:
 
 ```bash
 node native/unbound-electron/tools/make-package.cjs     # → native/unbound-electron/target/unbound_electron
@@ -654,7 +654,7 @@ structured clone (`serialization: 'advanced'`).
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
 | `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
 | `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). Off by default ([Memory](#memory)) |
-| `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LillyFrame checkout's |
+| `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LilyFrame checkout's |
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
 | `UNBOUND_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
@@ -868,7 +868,7 @@ These are precise; each says whose it is.
 ### Parity with the web edition
 
 `node tools/vscode-parity.cjs [--only web|desktop] [--out <folder>] [--keep]` runs one scenario on VsCompiled's web
-edition (LillyFrame: `lilyframe/workbench.html` in FrogLight, with `launch.sh`'s arguments) and on its desktop edition
+edition (LilyFrame: `lilyframe/workbench.html` in FrogLight, with `launch.sh`'s arguments) and on its desktop edition
 (the bundled build on unbound-electron), and prints one table. The keys are FrogLight's scripted steps (`--chord`,
 `--type-text`, `--key`), as a person would type them; nothing is injected into either edition. Each check reads a
 shot (`--shot`) or a file the editions write:

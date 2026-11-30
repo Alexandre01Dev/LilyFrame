@@ -11,7 +11,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** What the windows need of the bridge: what it is, the LillyFrame commit that brought it, a line of its source. */
+/** What the windows need of the bridge: what it is, the LilyFrame commit that brought it, a line of its source. */
 const BRIDGE_FEATURES = [
   { what: 'an import map a script inserts', since: 'c3bcea4e', file: '09-host.js', text: 'else addImportMap(N.string(id, 4));' },
   { what: 'MessagePorts transferred by window.postMessage', since: 'c3bcea4e', file: '07-window.js', text: 'messageInto(message, options.transfer)' },
@@ -77,9 +77,9 @@ function rebuildAdvice(bridge, platform = process.platform, arch = process.arch)
   if (at > 0 && parts[at + 1] === 'target') {
     const crate = parts.slice(0, at + 1).join(path.sep);
     const env = localV8(crate, platform, arch);
-    return `Build it again from a current LillyFrame (cd ${crate} && ${env}cargo build --release --lib --features v8 --target-dir target/v8, which unbound-electron picks first)`;
+    return `Build it again from a current LilyFrame (cd ${crate} && ${env}cargo build --release --lib --features v8 --target-dir target/v8, which unbound-electron picks first)`;
   }
-  return 'Make this unbound_electron package again from a current LillyFrame (tools/make-package.cjs)';
+  return 'Make this unbound_electron package again from a current LilyFrame (tools/make-package.cjs)';
 }
 
 /**
@@ -94,7 +94,7 @@ function bridgeProblem(bridge, { features = BRIDGE_FEATURES, instead = 'name ano
   const since = [...new Set(lacks.map((f) => f.since))].join(', ');
   return (
     `the JS bridge ${bridge} (built ${built.toISOString().replace('T', ' ').slice(0, 16)} UTC) is older than this unbound-electron: ` +
-    `it lacks ${lacks.map((f) => f.what).join('; ')} (LillyFrame ${since}), and an app's windows would fail on it. ` +
+    `it lacks ${lacks.map((f) => f.what).join('; ')} (LilyFrame ${since}), and an app's windows would fail on it. ` +
     `${rebuildAdvice(bridge)}, or ${instead}.`
   );
 }

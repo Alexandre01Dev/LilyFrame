@@ -3,10 +3,10 @@
 //
 // UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE and FROG_JSBRIDGE name them outright. Otherwise, installed as a Frog package
 // (`frog add unbound_electron`), they are the package's own: the folder its froglet.fletproj's `native` lines name for
-// this platform (`native/osx-arm64/`), FrogLight, the engine and the bridge side by side. Otherwise, in a LillyFrame
+// this platform (`native/osx-arm64/`), FrogLight, the engine and the bridge side by side. Otherwise, in a LilyFrame
 // checkout, FrogLight is this repository's release build, the engine FrogEngine-CPP's release build (FrogLight's own
 // search after it), and the bridge V8's when it was built (QuickJS's otherwise), this repository's first, then the main
-// LillyFrame checkout's.
+// LilyFrame checkout's.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -82,7 +82,7 @@ function froglightPath() {
     process.env.UNBOUND_ELECTRON_FROGLIGHT,
     packaged('froglight'),
     path.join(REPO, 'native', 'froglight', 'target', 'release', `froglight${EXE}`),
-    path.join(os.homedir(), 'RiderProjects', 'LillyFrame', 'native', 'froglight', 'target', 'release', `froglight${EXE}`),
+    path.join(os.homedir(), 'RiderProjects', 'LilyFrame', 'native', 'froglight', 'target', 'release', `froglight${EXE}`),
   ]);
   return executable(found);
 }
@@ -104,7 +104,7 @@ function bridgePath() {
   const v8 = `${LIB[0]}lilyframe_jsbridge_v8${LIB[1]}`;
   const plain = `${LIB[0]}lilyframe_jsbridge${LIB[1]}`;
   const here = path.join(REPO, 'native', 'lilyframe-jsbridge', 'target');
-  const main = path.join(os.homedir(), 'RiderProjects', 'LillyFrame', 'native', 'lilyframe-jsbridge', 'target', 'release');
+  const main = path.join(os.homedir(), 'RiderProjects', 'LilyFrame', 'native', 'lilyframe-jsbridge', 'target', 'release');
   return first([
     // V8's first: this repository's (built with `--features v8 --target-dir target/v8`, or copied as `…_v8`), then the
     // main checkout's; QuickJS's after them.
