@@ -539,6 +539,12 @@ public enum UiContain : uint
     BlockSize = 2,
     /// <summary><c>contain: size</c> (and <c>strict</c>).</summary>
     Size = 3,
+    /// <summary>No CSS value (<c>LF_UI_CONTAIN_COMPRESSIBLE</c>, document ABI 49): a form control whose inline size does
+    /// not come from its content (Blink's text fields, text areas and menu lists). With a percentage in its width, its
+    /// min-content width is nothing and its min-content contribution its border and padding (CSS Sizing 3 §5.2.2);
+    /// its max-content sizes and a percentage maximum width are unchanged. A compiler gives such a control
+    /// <see cref="InlineSize"/> and its intrinsic width as <c>contain-intrinsic-width</c> too.</summary>
+    Compressible = 256,
 }
 
 /// <summary>CSS <c>direction</c> (<c>LF_UI_TEXT_DIRECTION_*</c>, document ABI 27), patched with <see cref="UiStyleFields.Display"/>:

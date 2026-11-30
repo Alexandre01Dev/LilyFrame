@@ -2656,7 +2656,17 @@ impl View {
                 core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale, view),
-                core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command, false),
+                core::PAINT_TEXT => {
+                    // A single-line field's text, and its selection, within the field (`field_text_clip`).
+                    let clip = self.field_text_clip(owner);
+                    if let Some(clip) = clip {
+                        list.push_clip(clip);
+                    }
+                    self.paint_glyphs(host, list, c, owner, dy, step.command, false);
+                    if clip.is_some() {
+                        list.pop_clip();
+                    }
+                }
                 // A rule between two columns (document ABI 44), right after its container's background and border.
                 core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect, view),
                 // Its outline, where Chromium paints it (document ABI 43): `rect` is its border box as drawn.
@@ -4468,6 +4478,19 @@ impl View {
             .filter(|p| self.fields.contains_key(p))
             .map(|p| -self.field_scroll.get(&p).copied().unwrap_or(0.0))
             .unwrap_or(0.0)
+    }
+
+    /// Where a single-line field's text shows: across, its content box; down, its padding box. Chromium clips the text
+    /// to its inner editor, which spans the field's content box (`TextControlInnerEditorElement`, overflow-x: scroll),
+    /// inside the field's own `overflow: clip` at its padding box (html.css). A text area is a scroll container of its
+    /// own (the core clips it at its padding box): None, as for any other text.
+    pub(crate) fn field_text_clip(&self, leaf: Option<usize>) -> Option<Rect> {
+        let n = self.page.nodes[leaf?].parent?;
+        if self.page.nodes[n].field.as_ref()?.kind == crate::page::FieldKind::TextArea {
+            return None;
+        }
+        let (content, padding) = (self.field_inner(n, true)?, self.field_inner(n, false)?);
+        Some(Rect::new(content.x, padding.y, content.w, padding.h))
     }
 
     pub(crate) fn field_offset_y(&self, leaf: Option<usize>) -> f32 {
