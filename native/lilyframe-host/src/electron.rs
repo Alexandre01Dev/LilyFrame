@@ -16,10 +16,17 @@
 //! - **The host's surface**: `take_commands` (what the main process asks of the window: title, bounds, show, zoom, the
 //!   menu bar, dialogs…), `send_event` (what happened to it: the user's close, a resize, focus, a menu item chosen).
 //!
+//! - **The pages of its WebContentsViews**: a view's page is drawn in the window its view is in (`view_pages.rs`), and it
+//!   has a webContents of its own, so a link of its own (`connect_page`): one more connection, said to be its page
+//!   host's (`HELLO` with that window id), carrying its preload, its messages, its requests and its commands as the
+//!   window's own link carries the window's page's. The calls made for a page are made in `with_page(id, …)`: the
+//!   functions below then use that page's link (its `INIT`, its scheme files, its queue), each page apart.
+//!
 //! Nothing here trusts the page more than its grants do: the preload runtime runs in the page's realm (LilyFrame has no
 //! isolated worlds yet), takes `lilyframe` before the page's own scripts and keeps it to itself; what it gives the page
 //! is what the app's preload exposes with `contextBridge`.
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -80,29 +87,84 @@ struct Link {
     answered: Condvar,
     init: Init,
     next_request: AtomicU64,
+    /// The files of the app's own schemes the main process named for this page, by address (`scheme_file`).
+    files: Mutex<HashMap<String, Option<String>>>,
+    /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
+    closer: Option<Closer>,
 }
 
+type Closer = Box<dyn Fn() + Send + Sync>;
+
+/// The window's own link (its page's).
 static LINK: OnceLock<Arc<Link>> = OnceLock::new();
+/// The links of the WebContentsViews' pages the window draws (`connect_page`), by their page host's window id.
+static PAGES: Mutex<Vec<(u64, Arc<Link>)>> = Mutex::new(Vec::new());
+/// Where the main process listens and the token it gave the window: a page's link is opened with them.
+static ENDPOINT: OnceLock<(String, String)> = OnceLock::new();
 static REGISTERED: AtomicBool = AtomicBool::new(false);
+/// How long a page's link waits for its `INIT` (the main process answers at once; a page host it no longer knows is
+/// refused, the connection closed).
+const PAGE_INIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+thread_local! {
+    /// The page the calls of this thread are for (`with_page`); 0 for the window's own.
+    static CURRENT: Cell<u64> = const { Cell::new(0) };
+}
+
+fn pages() -> std::sync::MutexGuard<'static, Vec<(u64, Arc<Link>)>> {
+    PAGES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The link the calls of this thread are for: a page's inside `with_page` (none once it was dropped: a page's messages
+/// never go as the window's own), the window's otherwise.
+fn link() -> Option<Arc<Link>> {
+    match CURRENT.with(Cell::get) {
+        0 => LINK.get().cloned(),
+        id => pages().iter().find(|(p, _)| *p == id).map(|(_, l)| l.clone()),
+    }
+}
+
+/// Runs `f` with this thread's calls for the link of page `id` (`connect_page`; 0 is the window's own page): its
+/// scripts' messages and requests, its files, its commands, as each webContents has its own connection to the main
+/// process. Nested calls restore the page before them.
+pub fn with_page<R>(id: u64, f: impl FnOnce() -> R) -> R {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CURRENT.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(CURRENT.with(|c| c.replace(id)));
+    f()
+}
+
+/// The page this thread's calls are for (`with_page`), 0 for the window's own.
+pub fn current_page() -> u64 {
+    CURRENT.with(Cell::get)
+}
 
 /// Whether this window belongs to an Electron app's main process.
 pub fn active() -> bool {
     LINK.get().is_some()
 }
 
-/// What the main process said when the window connected.
+/// What the main process said when the window (or the page `with_page` names) connected.
 pub fn init() -> Option<Init> {
-    LINK.get().map(|l| l.init.clone())
+    link().map(|l| l.init.clone())
 }
 
-/// The preload the main process gave this window, if any.
+/// The preload the main process gave this window (or the page `with_page` names), if any.
 pub fn preload() -> Option<String> {
-    LINK.get().and_then(|l| l.init.preload.clone())
+    link().and_then(|l| l.init.preload.clone())
 }
 
-/// Whether the connection to the main process ended.
+/// Whether the connection to the main process ended (the window's own, or the page's in `with_page`: true for a page
+/// whose link was dropped).
 pub fn closed() -> bool {
-    LINK.get().is_some_and(|l| l.state.lock().unwrap_or_else(|e| e.into_inner()).closed)
+    match CURRENT.with(Cell::get) {
+        0 => LINK.get().is_some_and(|l| l.state.lock().unwrap_or_else(|e| e.into_inner()).closed),
+        _ => link().is_none_or(|l| l.state.lock().unwrap_or_else(|e| e.into_inner()).closed),
+    }
 }
 
 /// Writes one frame.
@@ -142,17 +204,82 @@ pub fn connect(endpoint: &str, token: &str, window: u64) -> Result<Init, String>
     if LINK.get().is_some() {
         return Err("electron: this window is already connected".into());
     }
-    let (reader, writer) = open(endpoint)?;
-    connect_streams(reader, writer, token, window)
+    let opened = open(endpoint)?;
+    let _ = ENDPOINT.set((endpoint.to_owned(), token.to_owned()));
+    connect_streams(opened.reader, opened.writer, token, window)
 }
 
 /// `connect` over streams already open (tests use a pair of sockets).
 pub fn connect_streams(
     mut reader: Box<dyn Read + Send>,
-    mut writer: Box<dyn Write + Send>,
+    writer: Box<dyn Write + Send>,
     token: &str,
     window: u64,
 ) -> Result<Init, String> {
+    let link = handshake(&mut *reader, writer, token, window, None)?;
+    LINK.set(link.clone()).map_err(|_| "electron: this window is already connected".to_string())?;
+    let init = link.init.clone();
+    listen(link, reader)?;
+    Ok(init)
+}
+
+/// Opens the link of a WebContentsView's page the window draws (the main process's `viewPage` command): a connection
+/// of its own to the endpoint the window was given, said to be the page host `id`'s (the window its webContents
+/// belongs to in the main process), its `INIT` waited for (its preload, its address, its schemes). A link already
+/// open for `id` is dropped first. The page's calls are then made in `with_page(id, …)`.
+pub fn connect_page(id: u64) -> Result<Init, String> {
+    let (endpoint, token) = ENDPOINT.get().ok_or("electron: this window is no Electron app's")?.clone();
+    let opened = open(&endpoint)?;
+    (opened.timeout)(Some(PAGE_INIT_TIMEOUT));
+    let timeout = opened.timeout;
+    let init = connect_page_streams(id, opened.reader, opened.writer, &token, Some(opened.closer))?;
+    timeout(None);
+    Ok(init)
+}
+
+/// `connect_page` over streams already open (tests use pairs of sockets), `closer` ending the connection when the
+/// page is dropped.
+pub fn connect_page_streams(
+    id: u64,
+    mut reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    token: &str,
+    closer: Option<Closer>,
+) -> Result<Init, String> {
+    if id == 0 {
+        return Err("electron: a page's link is never the window's (0)".into());
+    }
+    drop_page(id);
+    let link = handshake(&mut *reader, writer, token, id, closer)?;
+    pages().push((id, link.clone()));
+    let init = link.init.clone();
+    listen(link, reader)?;
+    Ok(init)
+}
+
+/// The link of a page the window no longer draws, closed: the main process sees its page host's connection end.
+pub fn drop_page(id: u64) {
+    let gone = {
+        let mut list = pages();
+        list.iter().position(|(p, _)| *p == id).map(|i| list.remove(i).1)
+    };
+    if let Some(link) = gone {
+        if let Some(close) = &link.closer {
+            close();
+        }
+        let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        link.answered.notify_all();
+    }
+}
+
+/// The pages whose link is open, by id.
+pub fn page_ids() -> Vec<u64> {
+    pages().iter().map(|(id, _)| *id).collect()
+}
+
+/// Says who the window (or page) is, and reads the main process's `INIT`.
+fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &str, window: u64, closer: Option<Closer>) -> Result<Arc<Link>, String> {
     let hello = format!("{{\"token\":{},\"window\":{window},\"pid\":{}}}", crate::json::quote(token), std::process::id());
     write_frame(&mut *writer, HELLO, hello.as_bytes()).map_err(|e| format!("electron: hello: {e}"))?;
     let init = loop {
@@ -180,14 +307,19 @@ pub fn connect_streams(
             None => return Err("electron: the main process closed the connection before INIT".into()),
         }
     };
-    let link = Arc::new(Link {
+    Ok(Arc::new(Link {
         writer: Mutex::new(writer),
         state: Mutex::new(State::default()),
         answered: Condvar::new(),
-        init: init.clone(),
+        init,
         next_request: AtomicU64::new(1),
-    });
-    LINK.set(link.clone()).map_err(|_| "electron: this window is already connected".to_string())?;
+        files: Mutex::new(HashMap::new()),
+        closer,
+    }))
+}
+
+/// Reads the link's frames on a thread of its own; the page's `electron` plugin registered with the first link.
+fn listen(link: Arc<Link>, reader: Box<dyn Read + Send>) -> Result<(), String> {
     std::thread::Builder::new()
         .name("unbound-electron".into())
         .spawn(move || read_loop(link, reader))
@@ -196,7 +328,7 @@ pub fn connect_streams(
         crate::plugins::register_builtin("electron", &PAGE_PLUGIN)?;
         lilyframe_compiler::site::set_scheme_files(scheme_file);
     }
-    Ok(init)
+    Ok(())
 }
 
 /// Schemes the page itself, the host or the network answers: never asked of the main process.
@@ -207,8 +339,8 @@ const WEB_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "file", "data", "bl
 /// own there (`standardSchemes`), and `secureContext` for a page of a secure scheme, as Chromium makes one
 /// (Fluxer's `fluxer-app:` is both: its React router replaces `/channels/@me` by `/login`, and it uses crypto.subtle).
 pub fn page_schemes(href: &str) -> String {
-    let Some(init) = LINK.get().map(|l| &l.init) else { return String::new() };
-    page_schemes_of(init, href)
+    let Some(link) = link() else { return String::new() };
+    page_schemes_of(&link.init, href)
 }
 
 fn page_schemes_of(init: &Init, href: &str) -> String {
@@ -235,20 +367,20 @@ fn web_address(url: &str) -> bool {
 
 /// Whether the window's page is from the web and the main process its network (`Init::network`).
 pub fn network_page() -> bool {
-    LINK.get().is_some_and(|l| l.init.network)
+    link().is_some_and(|l| l.init.network)
 }
 
 /// Whether the main process answers `url` for this window: an address of the app's own scheme, and, for a page from
 /// the web, an address of the web.
 pub fn answers(url: &str) -> bool {
-    LINK.get().is_some_and(|l| own_scheme(url) || (l.init.network && web_address(url)))
+    link().is_some_and(|l| own_scheme(url) || (l.init.network && web_address(url)))
 }
 
 /// The address of the web a page from the web names by `name` (a path from its origin's root, `/a/b.js`; a
 /// scheme-relative address, `//cdn.example.com/x.js`; an address of the web itself), which the main process answers;
 /// None for anything else, and outside a page from the web.
 pub fn network_address(name: &str) -> Option<String> {
-    let link = LINK.get()?;
+    let link = link()?;
     if !link.init.network {
         return None;
     }
@@ -312,15 +444,15 @@ pub fn scheme_file(url: &str) -> Option<String> {
     if !answers(url) {
         return None;
     }
-    // (Its query and fragment are the handler's to read; the cache keeps the address as asked.)
-    static FILES: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
-    let cache = FILES.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(known) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
+    // (Its query and fragment are the handler's to read; the cache keeps the address as asked. Each page's own: a
+    // view's page may be of another session, its handlers other.)
+    let link = link()?;
+    if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
         return known.clone();
     }
     let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{}}}", crate::json::quote(url)))?;
     let file = crate::json::parse(&answer).and_then(|j| j.get("path").and_then(|p| p.str()).map(str::to_owned));
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = link.files.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= 65536 {
         cache.clear();
     }
@@ -332,7 +464,7 @@ pub fn scheme_file(url: &str) -> Option<String> {
 /// window was asked to load, query and fragment included, when it is that page (`app://host/` for
 /// `app://host/index.html`, the file its handler answered with); else None, and the page is `address` itself.
 pub fn initial_address_for(address: &str) -> Option<String> {
-    let url = LINK.get()?.init.url.clone()?;
+    let url = link()?.init.url.clone()?;
     initial_address(&url, address)
 }
 
@@ -382,7 +514,10 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
 }
 
 fn send(kind: u8, body: &[u8]) -> bool {
-    let Some(link) = LINK.get() else { return false };
+    link().is_some_and(|link| send_on(&link, kind, body))
+}
+
+fn send_on(link: &Link, kind: u8, body: &[u8]) -> bool {
     let mut w = link.writer.lock().unwrap_or_else(|e| e.into_inner());
     write_frame(&mut **w, kind, body).is_ok()
 }
@@ -400,12 +535,12 @@ pub fn send_event(json: &str) -> bool {
 /// A request the main process answers before the window goes on (sendSync, a custom scheme's file): the answer's text,
 /// None when the connection ended or the main process did not answer in time.
 pub fn request(json: &str) -> Option<String> {
-    let link = LINK.get()?;
+    let link = link()?;
     let id = link.next_request.fetch_add(1, Ordering::Relaxed);
     let mut body = Vec::with_capacity(8 + json.len());
     body.extend_from_slice(&id.to_le_bytes());
     body.extend_from_slice(json.as_bytes());
-    if !send(REQUEST, &body) {
+    if !send_on(&link, REQUEST, &body) {
         return None;
     }
     let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
@@ -426,18 +561,19 @@ pub fn request(json: &str) -> Option<String> {
     }
 }
 
-/// The main process's commands for the window since the last call, in order.
+/// The main process's commands for the window (or the page `with_page` names) since the last call, in order.
 pub fn take_commands() -> Vec<String> {
-    let Some(link) = LINK.get() else { return Vec::new() };
+    let Some(link) = link() else { return Vec::new() };
     link.state.lock().unwrap_or_else(|e| e.into_inner()).commands.drain(..).collect()
 }
 
-/// Whether the main process sent anything the window has not taken.
+/// Whether the main process sent anything the window or one of its pages has not taken.
 pub fn pending() -> bool {
-    LINK.get().is_some_and(|l| {
+    let waiting = |l: &Link| {
         let s = l.state.lock().unwrap_or_else(|e| e.into_inner());
         !s.commands.is_empty() || !s.to_page.is_empty() || s.closed
-    })
+    };
+    LINK.get().is_some_and(|l| waiting(l)) || pages().iter().any(|(_, l)| waiting(l))
 }
 
 /// The page's `electron` plugin: `lilyframe.plugins.electron`.
@@ -447,7 +583,7 @@ static PAGE_PLUGIN: PagePlugin = PagePlugin;
 
 /// What the page asked of its window (`window` op): applied by the host's loop with the main process's commands.
 fn page_command(arg: &str) {
-    if let Some(link) = LINK.get() {
+    if let Some(link) = link() {
         link.state.lock().unwrap_or_else(|e| e.into_inner()).commands.push_back(arg.to_owned());
         crate::plugins::wake();
     }
@@ -468,7 +604,7 @@ impl crate::plugins::BuiltinPlugin for PagePlugin {
     }
 
     fn poll(&self) -> Option<String> {
-        let link = LINK.get()?;
+        let link = link()?;
         let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.to_page.is_empty() {
             return None;
@@ -476,17 +612,36 @@ impl crate::plugins::BuiltinPlugin for PagePlugin {
         let messages = std::mem::take(&mut state.to_page);
         Some(format!("[{}]", messages.join(",")))
     }
+
+    /// Messages wait for a page (the window's or a view's): its turn takes only its own, so another page's must keep
+    /// the loop awake.
+    fn pending(&self) -> bool {
+        let waiting = |l: &Link| !l.state.lock().unwrap_or_else(|e| e.into_inner()).to_page.is_empty();
+        LINK.get().is_some_and(|l| waiting(l)) || pages().iter().any(|(_, l)| waiting(l))
+    }
 }
 
-type Streams = (Box<dyn Read + Send>, Box<dyn Write + Send>);
+/// A connection to the main process: its two halves, how to end it, and how long a read may wait.
+struct Opened {
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    closer: Closer,
+    timeout: Box<dyn Fn(Option<Duration>) + Send + Sync>,
+}
 
-fn open(endpoint: &str) -> Result<Streams, String> {
+fn open(endpoint: &str) -> Result<Opened, String> {
     if let Some(path) = endpoint.strip_prefix("unix:") {
         #[cfg(unix)]
         {
             let stream = std::os::unix::net::UnixStream::connect(path).map_err(|e| format!("electron: {path}: {e}"))?;
             let reader = stream.try_clone().map_err(|e| format!("electron: {e}"))?;
-            return Ok((Box::new(reader), Box::new(stream)));
+            let (closing, timing) = (stream.try_clone().map_err(|e| format!("electron: {e}"))?, stream.try_clone().map_err(|e| format!("electron: {e}"))?);
+            return Ok(Opened {
+                reader: Box::new(reader),
+                writer: Box::new(stream),
+                closer: Box::new(move || drop(closing.shutdown(std::net::Shutdown::Both))),
+                timeout: Box::new(move |t| drop(timing.set_read_timeout(t))),
+            });
         }
         #[cfg(not(unix))]
         {
@@ -503,7 +658,13 @@ fn open(endpoint: &str) -> Result<Streams, String> {
         let stream = std::net::TcpStream::connect(parsed).map_err(|e| format!("electron: {address}: {e}"))?;
         let _ = stream.set_nodelay(true);
         let reader = stream.try_clone().map_err(|e| format!("electron: {e}"))?;
-        return Ok((Box::new(reader), Box::new(stream)));
+        let (closing, timing) = (stream.try_clone().map_err(|e| format!("electron: {e}"))?, stream.try_clone().map_err(|e| format!("electron: {e}"))?);
+        return Ok(Opened {
+            reader: Box::new(reader),
+            writer: Box::new(stream),
+            closer: Box::new(move || drop(closing.shutdown(std::net::Shutdown::Both))),
+            timeout: Box::new(move |t| drop(timing.set_read_timeout(t))),
+        });
     }
     Err(format!("electron: {endpoint}: an endpoint is unix:<path> or tcp:<host>:<port>"))
 }
@@ -594,6 +755,7 @@ mod tests {
     fn only_loopback_tcp_endpoints() {
         assert!(open("tcp:10.0.0.1:80").err().unwrap().contains("loopback"));
         assert!(open("ws://x").err().unwrap().contains("endpoint"));
+        assert!(connect_page_streams(0, Box::new(std::io::empty()), Box::new(std::io::sink()), "", None).is_err(), "a page is never the window");
     }
 
     /// The whole link over a pair of sockets, the test playing the main process: HELLO with the token, INIT with the
@@ -703,5 +865,107 @@ mod tests {
         assert!(closed());
         assert_eq!(request("{}"), None);
         assert!(connect("unix:/nonexistent", "", 1).is_err(), "connected once only");
+    }
+
+    /// Two WebContentsViews' pages in one window, each on a link of its own (the test plays the main process on two
+    /// pairs of sockets): each said to be its page host (HELLO), each given its own INIT (preload), and in
+    /// `with_page` each page's messages, commands, sends and requests are its own, never the other's nor the window's;
+    /// a page's news keeps the loop awake until that page's turn takes it; a page dropped closes its connection, and
+    /// nothing it sends afterwards goes anywhere.
+    #[cfg(unix)]
+    #[test]
+    fn each_view_page_has_a_link_of_its_own() {
+        use crate::plugins::BuiltinPlugin;
+        use std::os::unix::net::UnixStream;
+        let main_side = |id: u64, mut s: UnixStream| {
+            std::thread::spawn(move || {
+                let (kind, hello) = read_frame(&mut s).unwrap().unwrap();
+                assert_eq!(kind, HELLO);
+                let hello = crate::json::parse(std::str::from_utf8(&hello).unwrap()).unwrap();
+                assert_eq!(hello.get("window").and_then(|t| t.num()), Some(id as f64));
+                assert_eq!(hello.get("token").and_then(|t| t.str()), Some("tok"));
+                write_frame(&mut s, INIT, format!(r#"{{"preload":"page {id}","url":"app-v://p{id}/"}}"#).as_bytes()).unwrap();
+                write_frame(&mut s, TO_PAGE, format!(r#"{{"channel":"to {id}"}}"#).as_bytes()).unwrap();
+                write_frame(&mut s, COMMAND, format!(r#"{{"op":"focus","page":{id}}}"#).as_bytes()).unwrap();
+                // What the page sends, then a request answered by this page's main side only.
+                let (kind, body) = read_frame(&mut s).unwrap().unwrap();
+                assert_eq!((kind, String::from_utf8(body).unwrap()), (FROM_PAGE, format!(r#"{{"from":{id}}}"#)));
+                let (kind, body) = read_frame(&mut s).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                let mut reply = body[..8].to_vec();
+                reply.extend_from_slice(format!(r#"{{"answer":{id}}}"#).as_bytes());
+                write_frame(&mut s, REPLY, &reply).unwrap();
+                // The window drops the page: the connection ends here.
+                assert!(read_frame(&mut s).unwrap().is_none(), "page {id}: its connection closed");
+            })
+        };
+        let mut mains = Vec::new();
+        for id in [9101u64, 9102] {
+            let (window_side, main) = UnixStream::pair().unwrap();
+            mains.push(main_side(id, main));
+            let closing = window_side.try_clone().unwrap();
+            let init = connect_page_streams(
+                id,
+                Box::new(window_side.try_clone().unwrap()),
+                Box::new(window_side),
+                "tok",
+                Some(Box::new(move || drop(closing.shutdown(std::net::Shutdown::Both)))),
+            )
+            .unwrap();
+            assert_eq!(init.preload.as_deref(), Some(format!("page {id}").as_str()));
+        }
+        assert!(page_ids().contains(&9101) && page_ids().contains(&9102));
+        // Each page's INIT in its own calls.
+        assert_eq!(with_page(9101, preload).as_deref(), Some("page 9101"));
+        assert_eq!(with_page(9102, || init().and_then(|i| i.url)).as_deref(), Some("app-v://p9102/"));
+        assert_eq!(with_page(9102, current_page), 9102);
+        assert_eq!(current_page(), 0, "restored after with_page");
+        // Each page's message and command, once the reading threads took them in.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !(PAGE_PLUGIN.pending() && with_page(9102, || link().is_some_and(|l| !l.state.lock().unwrap().commands.is_empty())))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut first = None;
+        while first.is_none() && std::time::Instant::now() < deadline {
+            first = with_page(9101, || PAGE_PLUGIN.poll());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(first.as_deref(), Some(r#"[{"channel":"to 9101"}]"#));
+        // The second page's message still waits, and keeps the loop awake.
+        assert!(PAGE_PLUGIN.pending(), "page 9102's message waits for its turn");
+        assert!(crate::plugins::pending(), "the host's loop is told");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut second = None;
+        while second.is_none() && std::time::Instant::now() < deadline {
+            second = with_page(9102, || PAGE_PLUGIN.poll());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(second.as_deref(), Some(r#"[{"channel":"to 9102"}]"#));
+        assert_eq!(with_page(9101, take_commands), vec![r#"{"op":"focus","page":9101}"#.to_string()]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut commands = Vec::new();
+        while commands.is_empty() && std::time::Instant::now() < deadline {
+            commands = with_page(9102, take_commands);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(commands, vec![r#"{"op":"focus","page":9102}"#.to_string()]);
+        // Sends and requests on each page's own connection.
+        for id in [9102u64, 9101] {
+            assert_eq!(with_page(id, || PAGE_PLUGIN.call("send", &format!(r#"{{"from":{id}}}"#))), "1");
+            assert_eq!(with_page(id, || PAGE_PLUGIN.call("sendSync", "{}")), format!(r#"{{"answer":{id}}}"#));
+        }
+        // Dropped: the main side sees the connection end, and the page's calls reach nobody (not the window's link).
+        drop_page(9101);
+        drop_page(9102);
+        for main in mains {
+            main.join().unwrap();
+        }
+        assert!(!page_ids().contains(&9101));
+        assert_eq!(with_page(9101, || PAGE_PLUGIN.call("send", "{}")), "0");
+        assert!(with_page(9101, closed));
+        assert_eq!(with_page(9101, || request("{}")), None);
     }
 }
