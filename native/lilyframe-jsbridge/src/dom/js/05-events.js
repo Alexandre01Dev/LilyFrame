@@ -589,14 +589,12 @@
     if (reportingError) return logError(e);
     reportingError = true;
     try {
-      const message = e instanceof Error ? e.message : String(e);
-      const stack = e && typeof e === 'object' && e.stack ? String(e.stack) : '';
-      const frame = stack.split('\n').map((l) => /\((.+):(\d+):(\d+)\)\s*$/.exec(l) || /at (\S+):(\d+):(\d+)\s*$/.exec(l)).find((x) => x && x[1] !== '<null>');
-      const line = e && typeof e === 'object' && typeof e.lineNumber === 'number' && e.lineNumber > 0 ? e.lineNumber : frame ? +frame[2] : 0;
-      const file = e && typeof e === 'object' && typeof e.fileName === 'string' && e.fileName ? e.fileName : frame ? frame[1] : '';
-      const column = e && typeof e === 'object' && typeof e.columnNumber === 'number' ? e.columnNumber : frame ? +frame[3] : 0;
-      const event = new ErrorEvent('error', { message: (e instanceof Error ? 'Uncaught ' + (e.name || 'Error') + ': ' : 'Uncaught ') + message,
-        filename: file, lineno: line, colno: column, error: e, cancelable: true });
+      // V8's message ("Uncaught " and the exception as Object::NoSideEffectsToString writes it) and where the engine saw
+      // the error made, as Blink's V8Initializer makes the ErrorEvent from V8's message: no getter, toString, trap or
+      // Error.prepareStackTrace of the page's runs (textOf, 01-core.js).
+      const where = errorWhere(e);
+      const event = new ErrorEvent('error', { __proto__: null, message: 'Uncaught ' + exceptionText(e), filename: where ? where[0] : '',
+        lineno: where ? where[1] : 0, colno: where ? where[2] : 0, error: e, cancelable: true });
       if (fireEvent(G, event)) {
         if (unhandledError) unhandledError(event);
         logError(e);
@@ -605,9 +603,16 @@
       reportingError = false;
     }
   }
+  // The console's line for it: the ErrorEvent's message, as Blink's MainThreadDebugger::ExceptionThrown reports it to
+  // the console's client (Electron's 'console-message'). LFJS_CONSOLE_DETAIL: the error's name, message and stack
+  // instead, read as the page left them (getters and Error.prepareStackTrace run), for developers.
   function logError(e) {
-    const text = e instanceof Error ? `${e.name}: ${e.message}${e.stack ? '\n' + e.stack : ''}` : (() => { try { return 'Uncaught ' + String(e); } catch { return 'Uncaught exception'; } })();
-    hostCall('console', ['error', text]);
+    let text = null;
+    if (consoleDetail) {
+      try { text = e instanceof Error ? `${e.name}: ${e.message}${e.stack ? '\n' + e.stack : ''}` : 'Uncaught ' + String(e); } catch { /* the plain text */ }
+    }
+    if (text === null) text = 'Uncaught ' + exceptionText(e);
+    hostCall('console', '[' + hostString('error') + ',' + hostString(text) + ']');
   }
 
   // ---- Event handlers (onclick and the like: IDL attributes and content attributes). ----

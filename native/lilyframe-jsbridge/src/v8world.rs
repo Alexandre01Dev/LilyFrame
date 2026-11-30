@@ -785,6 +785,73 @@ fn base64_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     }
 }
 
+/// `__lily_value_kind(v)`: what a value is by its internal type, as V8 itself tells it (v8::Value's brand checks, which
+/// run no getter, trap or toString of the page's), for the console's text and an exception's (01-core.js's textOf, as
+/// V8's own V8ValueStringBuilder and Object::NoSideEffectsToString tell them apart). lilyjs.c's value_kind_call, the
+/// same names.
+fn value_kind_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let v = args.get(0);
+    let kind: &[u8] = if !v.is_object() {
+        b"primitive"
+    } else if v.is_proxy() {
+        b"proxy"
+    } else if v.is_native_error() {
+        b"error"
+    } else if v.is_array() {
+        b"array"
+    } else if v.is_function() {
+        b"function"
+    } else if v.is_date() {
+        b"date"
+    } else if v.is_reg_exp() {
+        b"regexp"
+    } else if v.is_arguments_object() {
+        b"arguments"
+    } else if v.is_number_object() {
+        b"number"
+    } else if v.is_string_object() {
+        b"string"
+    } else if v.is_boolean_object() {
+        b"boolean"
+    } else if v.is_symbol_object() {
+        b"symbol"
+    } else if v.is_big_int_object() {
+        b"bigint"
+    } else {
+        b"object"
+    };
+    rv.set(utf8(scope, kind).into());
+}
+
+/// `__lily_error_where(error)`: where a native error was made, `[file, line, column]` (1-based), from the stack V8
+/// captured as it was made (v8::Exception::CreateMessage, what V8 builds an uncaught exception's message from: no
+/// `stack` getter, no Error.prepareStackTrace runs); nothing for what is not a native error. The location of an
+/// ErrorEvent (05-events.js's reportException), as Blink takes it from that message.
+fn error_where_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let e = args.get(0);
+    if !e.is_native_error() {
+        return;
+    }
+    let message = v8::Exception::create_message(scope, e);
+    let Some(line) = message.get_line_number(scope) else { return };
+    let column = message.get_start_column() + 1;
+    let file: v8::Local<v8::Value> = match message.get_script_resource_name(scope) {
+        Some(name) if name.is_string() => name,
+        _ => utf8(scope, b"").into(),
+    };
+    let line = v8::Number::new(scope, line as f64);
+    let column = v8::Number::new(scope, column as f64);
+    let place = v8::Array::new_with_elements(scope, &[file, line.into(), column.into()]);
+    rv.set(place.into());
+}
+
+/// Whether the console's text is the developer's detailed one (LFJS_CONSOLE_DETAIL set, and not "0"; 07-window.js):
+/// told to every realm of every world as it is made (`__lily_console_detail`).
+fn console_detail() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LFJS_CONSOLE_DETAIL").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0"))
+}
+
 /// A big script's text given as a string (a worker's, `importScripts`'): compiled as the page's own sources are
 /// (source_text: one byte a character, from its mapped file), so that V8 keeps no copy of it in the heap for as long as
 /// the script lives, and the caller's string can go. VS Code's editor and TextMate workers held their sources as 6.6 and
@@ -867,7 +934,13 @@ fn install_globals(scope: &mut v8::PinScope, worker: bool) {
     let global = scope.get_current_context().global(scope);
     put_functions!(scope, global, "__lily_host" => host_call, "__lily_eval" => eval_call, "__lily_microtasks" => microtasks_call,
         "__lily_entries" => entries_call,
-        "__lily_bytes" => bytes_call, "__lily_binary" => binary_call, "__lily_base64" => base64_call);
+        "__lily_bytes" => bytes_call, "__lily_binary" => binary_call, "__lily_base64" => base64_call,
+        "__lily_value_kind" => value_kind_call, "__lily_error_where" => error_where_call);
+    if console_detail() {
+        let k = utf8(scope, b"__lily_console_detail");
+        let on = v8::Boolean::new(scope, true);
+        global.set(scope, k.into(), on.into());
+    }
     if !worker {
         put_functions!(scope, global, "__lily_new_realm" => new_realm_call);
     }

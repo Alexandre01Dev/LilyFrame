@@ -301,6 +301,60 @@ the other realm's classes) differ from a browser's; WritableStream and the strea
 instructions in the HTML parser (WICG's declarative partial updates); layout reads beyond the box (the core's next
 ABI); a detached node's memory is not given back yet.
 
+## The console
+
+A page's `console` calls and its uncaught exceptions reach the host as the `console` operation (`[level, text]`).
+The text is what Chromium gives a console client when DevTools is not attached (Electron's `console-message`): V8's
+inspector text, joined by a space (`v8/src/inspector/v8-console-message.cc`'s value builder; `v8-console.cc` gives
+each method's default text and level). Nothing the page passes is run:
+
+- strings are kept as they are, with no `%` substitution (DevTools' frontend applies the formats, V8 does not);
+- numbers, booleans, `undefined` and `null` as V8 writes them; a symbol as `Symbol(description)`; a BigInt with its
+  `n`; boxed primitives unwrapped;
+- an array's items joined by commas: `null` and `undefined` are empty, a cycle is empty, at most 10000 items in all
+  and 32 levels deep;
+- a function, a date or a regular expression as its intrinsic `toString` writes it; a native error as
+  `name: message`; a proxy as `[object Proxy]`; any other object as `[object Tag]` (`[object Object]`,
+  `[object HTMLDivElement]`, `[object DOMException]`);
+- the levels:
+  - `debug`, `count` and `timeEnd` are `debug`;
+  - `error` and a failed `assert` are `error`;
+  - `warn` is `warn`;
+  - `log` and `timeLog` are `log`;
+  - every other method is `info`;
+- `log` and the other methods say nothing when given no arguments. `trace`, `group`, `groupCollapsed`, `groupEnd`
+  and a failed `assert` say their own name (`console.trace`). `count` says `label: n`. A label is converted with
+  ToString, as in Chromium;
+- an uncaught exception's line, and the `ErrorEvent`'s `message`, are `Uncaught ` followed by V8's
+  `Object::NoSideEffectsToString`:
+  - an error's data `name` and `message` (an accessor counts as empty);
+  - a function's source, cut when over 128 characters;
+  - `#<Constructor>` for an object whose `toString` is `Object.prototype`'s;
+  - a `DOMException` as `name: message` (Blink's `ToStringForConsole`).
+
+  Its line and column come from `v8::Exception::CreateMessage` in V8 builds, and from the error's stack as QuickJS
+  keeps it in the others.
+
+V8 itself runs some page code here: a getter on `Symbol.toStringTag`, an array item's getter, a date's or function's
+own `toString`, a native error's `name` or `message` getters. In those places this console reads the intrinsics and
+data properties instead, so its text can differ from Chromium's for such values, and nothing of the page's runs. Which
+values are proxies, errors, dates and so on is told natively (`__lily_value_kind`: `v8::Value`'s `Is*` checks, and in
+QuickJS the class ids each realm learns from its own intrinsics), not by `instanceof` or a property read.
+
+One difference remains. A timer's callback that throws an error made elsewhere is placed at the line where the error
+was made. Chromium places it at the line of the `throw`. The callback is called from the DOM's script, which catches
+the error.
+
+`LFJS_CONSOLE_DETAIL=1` (set, and not `0`) brings back the text this console gave before, for a developer: `%` formats,
+objects as JSON, elements' HTML, errors with their stack, and indented groups. That text reads what the page passes, so
+getters, `toString`, `stack` and `Error.prepareStackTrace` can run. It is read as each realm is made. The `ErrorEvent`'s
+message and position are V8's either way.
+
+Tests:
+- `tests::console::console_text_is_v8s_and_runs_nothing_of_the_page` and
+  `tests::console::console_detail_is_the_developers_opt_in`;
+- lilyframe-host's `tests/console_text.rs`, an uncaught exception through the real bridge (`LFH_JSBRIDGE`).
+
 ## Web Crypto
 
 `crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle` (W3C Web Cryptography API), the same for both hosts

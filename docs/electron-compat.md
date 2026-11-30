@@ -1186,6 +1186,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | `UNBOUND_ELECTRON_VERSION` | The Electron version claimed (43.8.3) |
 | `UNBOUND_ELECTRON_USER_AGENT` | The user's own user agent, in place of the default one (`LilyFrame/… Electron/…`), as Chromium's `--user-agent=` switch replaces its own (that switch on the app's command line does the same). `app.userAgentFallback`, a session's and a webContents' user agent start from it, and an app still builds on it (Claude appends its name to the fallback). It is the user's setting: scalpel's "User agent" field and its `--user-agent` option set it. unbound-electron supplies no value for it and never will: without it the user agent says what the engine is. Empty: the default |
 | `LILYFRAME_USER_AGENT` | LilyFrame's own user agent setting (FrogLight's `--user-agent` sets it, and the JS bridge reads it for every LilyFrame page, in or out of an Electron app; there a webContents' own comes first): taken as the user's own user agent after `UNBOUND_ELECTRON_USER_AGENT` and `--user-agent=`. The same rules: the user's setting, no value supplied, empty is the default |
+| `LFJS_CONSOLE_DETAIL=1` | The JS bridge: a window's console text and uncaught exceptions as a developer reads them (`%` formats, objects as JSON, errors with their stack), which runs the page's getters and `toString`. Default: V8's inspector text, as Chromium gives `console-message` without DevTools, running nothing of the page's ([the bridge's README](../native/lilyframe-jsbridge/README.md#the-console)). Windows get it from the app's environment |
 | `UNBOUND_ELECTRON_LOCALE` | `app.getLocale()` |
 | `UNBOUND_ELECTRON_SCREEN` | The display, as `1512x982@2` |
 | `UNBOUND_ELECTRON_DARK` | `1` or `0`: dark mode |
@@ -2086,8 +2087,13 @@ What is left:
     message's `SerializedScriptValue`);
   - a frame's cookies, its own origin's, scoped by host and not by port (RFC 6265 §8.5).
   What its frame does here, and Chromium would not:
-  - its console probes (objects with their own `toString`, `%c%o` formats) are formatted by LilyFrame's console,
-    which calls a page's `toString`; Chromium formats nothing without DevTools open. Not changed;
+  - its console probes (objects with their own `toString`, `%c%o` formats) were formatted by LilyFrame's console,
+    which called a page's `toString` and read errors' `stack`. Chromium formats nothing without DevTools open. Since
+    round 10, the console's text is V8's inspector text, with nothing of the page's run: no getter, `toString`, proxy
+    trap, `stack` or `Error.prepareStackTrace`, and no `%` substitution. The `ErrorEvent`'s message is V8's
+    `Uncaught ` + `Object::NoSideEffectsToString`. The sources are `v8-console-message.cc`, `v8-console.cc` and
+    `objects.cc`; [the bridge's README](../native/lilyframe-jsbridge/README.md#the-console) has the rules and the
+    tests. `LFJS_CONSOLE_DETAIL=1` gives a developer the detailed text back ([Environment](#environment));
   - two runs of four logged "Worker blob:https://challenges.cloudflare.com/…: Error: blob:… could not be loaded".
     Not looked into.
 - **Claude's view in the fallback** (`UNBOUND_ELECTRON_VIEWS=inprocess`): before, the view's page failed to load

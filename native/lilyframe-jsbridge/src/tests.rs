@@ -12,6 +12,9 @@ mod frame_messages;
 /// Web Animations (0867-animations.js).
 mod web_animations;
 
+/// The console's text as V8 writes it, and LFJS_CONSOLE_DETAIL (07-window.js, 01-core.js's textOf).
+mod console;
+
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;

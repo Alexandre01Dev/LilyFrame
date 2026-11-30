@@ -2593,6 +2593,15 @@
   delete ShadowRoot.prototype.adoptedStyleSheets;
 
   // ---- console (the host's), and the rest of the window. ----
+  //
+  // The console as V8's (v8/src/inspector/v8-console.cc), with the text V8ConsoleMessage::createForConsoleAPI makes for
+  // Blink to give the console's client (Chromium's log, Electron's 'console-message'): each argument as
+  // V8ValueStringBuilder writes it (consoleText, 01-core.js), joined with a space; nothing without arguments, or the
+  // method's own text ("console.trace", "console.group"...); no %-formats (DevTools' frontend reads them, V8 does not)
+  // and no group indentation (the frontend's too); each call at the level V8 gives its type. Nothing the page passes is
+  // asked anything (no getter, toString, trap or `stack`), as nothing is in Chromium without DevTools attached.
+  // LFJS_CONSOLE_DETAIL (set, and not "0") keeps the developer's text this console printed before: errors' stacks,
+  // objects as JSON, elements' HTML, %-formats, group indentation, which read what the page passes.
 
   function formatValue(a, depth = 0) {
     if (typeof a === 'string') return depth ? JSON.stringify(a) : a;
@@ -2643,8 +2652,8 @@
   const timersByLabel = new Map();
   let groupDepth = 0;
   const log = (level) => (...args) => hostCall('console', [level, '  '.repeat(groupDepth) + formatArgs(args)]);
-  for (const level of ['log', 'info', 'warn', 'error', 'debug']) consoleObject[level] = log(level);
-  Object.assign(consoleObject, {
+  if (consoleDetail) for (const level of ['log', 'info', 'warn', 'error', 'debug']) consoleObject[level] = log(level);
+  if (consoleDetail) Object.assign(consoleObject, {
     trace: (...args) => hostCall('console', ['debug', formatArgs(args) + '\n' + (new Error().stack || '')]),
     assert: (ok, ...args) => { if (!ok) consoleObject.error('Assertion failed:', ...args); },
     table: (data) => consoleObject.log(data),
@@ -2661,6 +2670,72 @@
     clear: () => {},
     profile: () => {}, profileEnd: () => {}, timeStamp: () => {},
   });
+  else {
+    const apply = Reflect.apply, mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapHas = Map.prototype.has, mapDelete = Map.prototype.delete;
+    // One message to the console's client: `args` from `from` on, each as V8 writes it, joined with a space.
+    const report = (level, args, from) => {
+      let text = '';
+      for (let i = from; i < args.length; i++) text += (i > from ? ' ' : '') + consoleText(args[i]);
+      hostCall('console', '[' + hostString(level) + ',' + hostString(text) + ']');
+    };
+    const say = (level, text) => hostCall('console', '[' + hostString(level) + ',' + hostString(text) + ']');
+    // A label (count, time...): V8's firstArgToString, a string as it is, undefined as "default", anything else through
+    // ToString (WebIDL's DOMString, which Chromium converts too: a throwing toString throws from the call).
+    const labelOf = (args) => (args.length < 1 || args[0] === undefined ? 'default' : typeof args[0] === 'string' ? args[0] : `${args[0]}`);
+    // The level V8 gives each type (createForConsoleAPI: debug, count and timeEnd are debug; error and assert, error;
+    // warn, warning; log, log; the others, info).
+    Object.assign(consoleObject, {
+      debug(...args) { if (args.length) report('debug', args, 0); },
+      error(...args) { if (args.length) report('error', args, 0); },
+      info(...args) { if (args.length) report('info', args, 0); },
+      log(...args) { if (args.length) report('log', args, 0); },
+      warn(...args) { if (args.length) report('warn', args, 0); },
+      dir(...args) { if (args.length) report('info', args, 0); },
+      dirxml(...args) { if (args.length) report('info', args, 0); },
+      table(...args) { if (args.length) report('info', args, 0); },
+      trace(...args) { if (args.length) report('info', args, 0); else say('info', 'console.trace'); },
+      group(...args) { if (args.length) report('info', args, 0); else say('info', 'console.group'); },
+      groupCollapsed(...args) { if (args.length) report('info', args, 0); else say('info', 'console.groupCollapsed'); },
+      groupEnd(...args) { if (args.length) report('info', args, 0); else say('info', 'console.groupEnd'); },
+      clear() {},
+      assert(...args) {
+        if (args.length > 0 && args[0]) return;
+        if (args.length < 2) say('error', 'console.assert');
+        else report('error', args, 1);
+      },
+      count(...args) {
+        const label = labelOf(args);
+        const n = (apply(mapGet, counts, [label]) || 0) + 1;
+        apply(mapSet, counts, [label, n]);
+        say('debug', label + ': ' + n);
+      },
+      countReset(...args) {
+        const label = labelOf(args);
+        if (apply(mapHas, counts, [label])) apply(mapSet, counts, [label, 0]);
+        else say('warn', "Count for '" + label + "' does not exist");
+      },
+      time(...args) {
+        const label = labelOf(args);
+        if (apply(mapHas, timersByLabel, [label])) say('warn', "Timer '" + label + "' already exists");
+        else apply(mapSet, timersByLabel, [label, clock]);
+      },
+      timeLog(...args) {
+        const label = labelOf(args);
+        if (!apply(mapHas, timersByLabel, [label])) { say('warn', "Timer '" + label + "' does not exist"); return; }
+        let text = label + ': ' + (clock - apply(mapGet, timersByLabel, [label])) + ' ms';
+        for (let i = 1; i < args.length; i++) text += ' ' + consoleText(args[i]);
+        say('log', text);
+      },
+      timeEnd(...args) {
+        const label = labelOf(args);
+        if (!apply(mapHas, timersByLabel, [label])) { say('warn', "Timer '" + label + "' does not exist"); return; }
+        const elapsed = clock - apply(mapGet, timersByLabel, [label]);
+        apply(mapDelete, timersByLabel, [label]);
+        say('debug', label + ': ' + elapsed + ' ms');
+      },
+      profile() {}, profileEnd() {}, timeStamp() {},
+    });
+  }
 
   const performanceEntries = [];
   const performanceObject = Object.create(EventTarget.prototype, {
