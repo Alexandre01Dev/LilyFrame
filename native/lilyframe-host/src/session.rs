@@ -189,6 +189,9 @@ pub struct LiveScripts {
     /// A script run before the page's own, its DOM there (an Electron page's preload: unbound-electron's runtime and
     /// the app's), with the name its stack traces give it.
     preload: Option<(String, String)>,
+    /// Whether the page took the pinch under way (decided at its first step, as FrogLight's loop decides for a
+    /// window's page), None between pinches.
+    pinch_taken: Option<bool>,
 }
 
 impl LiveScripts {
@@ -201,7 +204,20 @@ impl LiveScripts {
         live: Option<crate::live::LiveSite>,
         grants: Grants,
     ) -> LiveScripts {
-        LiveScripts { world, scripts: None, dom, bytecode, live, grants, viewport: None, swallow_char: false, pending_move: None, mods: 0, preload: None }
+        LiveScripts {
+            world,
+            scripts: None,
+            dom,
+            bytecode,
+            live,
+            grants,
+            viewport: None,
+            swallow_char: false,
+            pending_move: None,
+            mods: 0,
+            preload: None,
+            pinch_taken: None,
+        }
     }
 
     /// A script run before the page's own when they start (`name` in its stack traces): an Electron page's preload.
@@ -332,6 +348,46 @@ impl LiveScripts {
         let cancelled = delta != (0.0, 0.0) && self.input(view, Input::Wheel(at, delta, mods));
         let (right, down) = if cancelled { (0.0, 0.0) } else { delta };
         view.precise_scroll(host, at.0, at.1, right as f32, down as f32, phase, momentum);
+    }
+
+    /// The wheel's notches at `at` (GLFW's: positive up and left), both ways, as FrogLight's loop gives them to a
+    /// window's page: the page's wheel event first (in pixels, positive down and right), the view scrolled sideways and
+    /// down when the page did not cancel it.
+    pub fn wheel(&mut self, view: &mut View, host: &mut dyn Host, at: (f32, f32), notches: (f64, f64), mods: i32) {
+        self.flush_move(view);
+        let delta = (-notches.0 * WHEEL_PIXELS, -notches.1 * WHEEL_PIXELS);
+        if delta != (0.0, 0.0) && self.input(view, Input::Wheel(at, delta, mods)) {
+            return;
+        }
+        if notches.0 != 0.0 {
+            view.wheel_sideways(-notches.0 as f32);
+        }
+        if notches.1 != 0.0 {
+            let shift = mods & keys::MOD_SHIFT != 0;
+            view.pointer(host, Pointer { kind: PointerKind::Scroll, x: at.0, y: at.1, button: 0, notches: -notches.1 as f32, shift });
+        }
+    }
+
+    /// A pinch step at `at` (`scale` this step's, `phases` lilyframe-host's `pinch_phase` bits), as FrogLight's loop
+    /// gives it to a window's page: the page hears it first (Chromium's wheel with Ctrl held), and one that cancels its
+    /// first step zooms what it likes for the whole pinch; otherwise the view is magnified, its layout kept (when
+    /// `magnify`: a page whose host does not draw its magnification only hears it).
+    pub fn pinch(&mut self, view: &mut View, at: (f32, f32), scale: f64, phases: u8, mods: i32, magnify: bool) {
+        use crate::input::pinch_phase::{BEGAN, CHANGED, ENDED};
+        self.flush_move(view);
+        if phases & BEGAN != 0 {
+            self.pinch_taken = None;
+        }
+        if phases & CHANGED != 0 {
+            let taken = self.input(view, Input::Pinch(at, scale, mods));
+            self.pinch_taken.get_or_insert(taken);
+        }
+        if magnify && self.pinch_taken != Some(true) {
+            view.pinch(scale as f32, at.0, at.1, phases);
+        }
+        if phases & ENDED != 0 {
+            self.pinch_taken = None;
+        }
     }
 
     /// The pointer left the page (the window, or the page's part of it), from `at`: what it hovered is hovered no more.
