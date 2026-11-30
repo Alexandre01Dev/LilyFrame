@@ -299,7 +299,7 @@ function openPane({ slot = null, from = null, dir = null } = {}) {
   if (!first) first = p;
   if (from && layout) {
     const size = sizeOf(from.id);
-    layout = tiles.split(layout, from.id, id, dir || pendingDir || tiles.splitFor(size.w, size.h));
+    layout = tiles.split(layout, from.id, id, dir || tiles.splitFor(size.w, size.h));
   } else layout = tiles.leaf(id);
   focused = id;
   sendTiles();
@@ -315,20 +315,10 @@ function openPane({ slot = null, from = null, dir = null } = {}) {
   return p;
 }
 
-// (The bar's split buttons: the pane's own n, its tree in the new pane, along the way chosen; where it offers no tree,
-// a new pane with the list.)
-let pendingDir = null;
+// (The bar's split buttons: a new pane on the running trees, along the way chosen, as a tree's n opens one; the pane
+// split keeps its tree. The list's n is what opens a tree in a new pane.)
 function splitPane(p, dir) {
-  const before = nextPane;
-  pendingDir = dir === 'column' ? 'column' : dir === 'row' ? 'row' : null;
-  try {
-    dispatch(p, 'n');
-  } finally {
-    const opened = nextPane !== before;
-    const way = pendingDir;
-    pendingDir = null;
-    if (!opened && !p.closed) openPane({ from: p, dir: way });
-  }
+  if (!p.closed) openPane({ from: p, dir: dir === 'column' || dir === 'row' ? dir : null });
 }
 
 /**

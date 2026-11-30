@@ -1251,7 +1251,7 @@ function treeKey(s, key) {
     case 'x':
       return s.a.gone ? { ...s, message: tr('{name} is gone: nothing to start again', { name: s.a.name }) } : offerUnbound(s, s.a);
     case 'n':
-      return inNewPane(s, s.a);
+      return newPane(s);
     default: {
       if (/^[1-9]$/.test(key)) {
         const node = root.children[Number(key) - 1];
@@ -1304,10 +1304,18 @@ function splitKey(s, key) {
   return actionKey(s, key) || s;
 }
 
-/** A tree opened in a pane of its own, beside this one, going on by itself: the window's (main.cjs); not the terminal's. */
+/**
+ * A tree opened in a pane of its own, beside this one, going on by itself: the window's (main.cjs); not the terminal's.
+ * The list's n (the tree selected) and the split's (the side in focus).
+ */
 function inNewPane(s, x) {
   if (!s.panes || !x) return s;
   return { ...ask(s, { kind: 'pane', slot: x }), message: tr('{name} opened in a new pane', { name: x.name }) };
+}
+
+/** A new pane beside this one, on the running trees, as the window's split buttons open one: a tree's n. */
+function newPane(s) {
+  return s.panes ? ask(s, { kind: 'pane' }) : s;
 }
 
 function scrollKey(s, key, count) {
@@ -1543,7 +1551,7 @@ function keysOf(s) {
         ['s', tr('pick processes')],
         ['r', tr('list again')],
         ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', tr('unbound (experimental)')]] : []),
-        ...(s.panes && !screen.forCompare && screen.sel < choices(s).length ? [['n', tr('new pane')]] : []),
+        ...(s.panes && !screen.forCompare && screen.sel < choices(s).length ? [['n', tr('open in a new pane')]] : []),
         lang,
         ['q', screen.forCompare ? tr('back') : tr('quit')],
       ];

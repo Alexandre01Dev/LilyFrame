@@ -192,6 +192,12 @@
   .crumbs .crumb.last { color: var(--text); font-weight: 600; cursor: default; }
   .crumbs .crumb.last:hover { background: none; }
   .crumbs .sep { color: var(--faint); }
+  /* (Back, before the crumbs wherever there is somewhere to go back to: the earlier crumbs say where, but a pane too
+     narrow for them shows its last alone, and back is where a hand looks first.) */
+  .crumbs .back { flex: none; width: 20px; height: 24px; margin-right: -6px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .crumbs .back:hover { background: var(--line-2); color: var(--text); }
+  .crumbs .back:active { transform: translateX(-1px); }
+  .crumbs .back svg { width: 14px; height: 14px; }
   .status { display: flex; gap: 6px; align-items: center; flex: none; }
   .seg.theme { height: 24px; margin-left: 6px; }
   .seg.theme button { padding: 0 9px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
@@ -814,9 +820,12 @@ function gauge(g, value) {
 const PARTS = ['native', 'js', 'dom', 'graphics', 'files', 'stacks', 'tables', 'code', 'other'];
 
 // ---- the bar on top: a pane's crumbs, status and message; the window's title and keys, the keys' pane's ----
+const BACK_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>';
 function drawHead(z, v) {
-  put(z, 'crumbs', v.crumbs
-    .map((c, i) => `${i ? '<span class="sep">›</span>' : ''}<span class="crumb${i === v.crumbs.length - 1 ? ' last' : ''}" data-depth="${i}">${esc(c)}</span>`)
+  const n = v.crumbs.length;
+  const back = n > 1 ? `<button class="back" data-back="${n - 2}" title="${esc(tr('Back to {name} (q)', { name: v.crumbs[n - 2] }))}">${BACK_ICON}</button>` : '';
+  put(z, 'crumbs', back + v.crumbs
+    .map((c, i) => `${i ? '<span class="sep">›</span>' : ''}<span class="crumb${i === n - 1 ? ' last' : ''}" data-depth="${i}">${esc(c)}</span>`)
     .join(''));
   const st = v.status;
   const pills = [];
@@ -2175,6 +2184,11 @@ function report(z, v) {
           const last = x.r.crumbs.querySelector('.crumb.last');
           return last ? last.scrollWidth > last.clientWidth + 1 : null;
         })(),
+        // (Its back button, as shown (where it goes, said), or null where there is nowhere to go back to.)
+        back: (() => {
+          const b = regionOf(x, 'crumbs') && regionOf(x, 'crumbs').querySelector('[data-back]');
+          return b && b.offsetWidth > 0 ? b.title : null;
+        })(),
       })),
       bar: ['slim', 'thin'].filter((c) => document.body.classList.contains(c)),
     },
@@ -2386,6 +2400,8 @@ document.addEventListener('click', (e) => {
     sendTo(z, { type: 'check', pid: Number(el.dataset.tick) });
   } else if ((el = at('[data-key]'))) {
     if (el.dataset.key && !el.disabled && !pageKey(el.dataset.key)) sendTo(z, el.dataset.key);
+  } else if ((el = at('[data-back]'))) {
+    sendTo(z, { type: 'back', depth: Number(el.dataset.back) });
   } else if ((el = at('.crumb'))) {
     if (!el.classList.contains('last')) sendTo(z, { type: 'back', depth: Number(el.dataset.depth) });
   } else if ((el = at('[data-pick]'))) {
@@ -2494,6 +2510,13 @@ window.scalpel.onTest &&
     else if (what === 'move-end' && moving) moveEnd();
     else if (what === 'move-cancel' && moving) moveEnd(true);
     else if (what && what.move) testMove(what.move);
+    else if (what && what.back) {
+      // (A pane's back button pressed: { back: pane }.)
+      const z = zones.get(what.back);
+      const b = z && regionOf(z, 'crumbs') && regionOf(z, 'crumbs').querySelector('[data-back]');
+      // (Pressed, let go, clicked, as a hand's click comes: the press is what ends a pane's move, the click after it.)
+      if (b) for (const type of ['mousedown', 'mouseup', 'click']) b.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 }));
+    }
     else if (what && what.scroll) {
       // (A pane's screen scrolled, as a wheel would: { pane, y }, y in pixels or 'end'.)
       const z = zones.get(what.scroll.pane);

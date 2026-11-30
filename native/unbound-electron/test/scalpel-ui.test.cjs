@@ -542,23 +542,28 @@ test('the split: both trees side by side, each its own lines and selection, Tab 
   assert.equal(v.b.pid, 400);
 });
 
-test('new panes: n asks for a tree in a pane of its own, only where panes open (not the terminal), from a tree, a side of the split or the list; a pane adopting a tree shows it at once, Auto on, the list behind it', () => {
+test('new panes: n asks for a pane of its own, only where panes open (not the terminal): from a tree, on the running trees (as the split buttons open one); from the list, the tree selected; from the split, the side in focus; a pane adopting a tree shows it at once, Auto on, the list behind it', () => {
   let { state, asked } = run(opened(), 'n');
   assert.deepEqual(asked, [], 'the terminal opens no pane');
   assert.ok(!ui.view(state).keys.some(([k]) => k === 'n'));
+  // (From a tree: a pane on the running trees, not a second copy of this tree.)
   ({ state, asked } = run(opened({ panes: true }), 'n'));
-  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid, Boolean(e.slot.sample)]), [['pane', 100, true]], 'the tree as it is, its sample with it');
+  assert.deepEqual(asked, [{ kind: 'pane' }], 'no tree given: the new pane lists the running trees');
   assert.equal(ui.view(state).screen, 'tree', 'this pane stays where it is');
-  assert.equal(ui.view(state).message, 'unbound-electron 100 opened in a new pane');
+  assert.equal(ui.view(state).message, null);
   assert.ok(ui.view(state).keys.some(([k, what]) => k === 'n' && what === 'new pane'));
-  const sampled = asked[0].slot;
   // (From the list: the tree selected, not sampled yet.)
   ({ state, asked } = run(ui.initial({ trees: TREES, now: AT, panes: true }), 'down', 'n'));
   assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid, e.slot.sample]), [['pane', 400, null]]);
+  assert.equal(ui.view(state).message, 'VS Code 400 opened in a new pane');
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === 'n' && what === 'open in a new pane'));
   const listed = asked[0].slot;
-  // (From the split: the side in focus.)
+  // (From the split: the side in focus, its sample with it.)
   ({ asked } = run(compared({ panes: true }), 'w', 'tab', 'n'));
   assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid]), [['pane', 400]]);
+  ({ asked } = run(compared({ panes: true }), 'w', 'n'));
+  assert.deepEqual(asked.map((e) => [e.kind, e.slot.pid, Boolean(e.slot.sample)]), [['pane', 100, true]], 'the tree as it is, its sample with it');
+  const sampled = asked[0].slot;
   assert.ok(ui.view(run(compared({ panes: true }), 'w').state).keys.some(([k]) => k === 'n'));
   // (Adopted: shown at once if it has a sample, sampled if not; again on its own, Auto on; q back to the list.)
   const fresh = ui.initial({ now: AT, panes: true });
@@ -725,6 +730,8 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
       { page: { move: { pane: 2, target: 3, at: [0.08, 0.5] } }, wait: 1200 },
       { inputs: [tiles({ op: 'close', pane: 3 })], wait: 600 },
       { inputs: [tiles({ op: 'close', pane: 2 })], wait: 600 },
+      // (Its back button pressed: back to the running trees.)
+      { page: { back: 1 }, wait: 800 },
     ];
     const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(ROOT, 'tools', 'scalpel-window'), '--pid', String(target.pid)], {
       env: { ...process.env, SCALPEL_WINDOW_TEST: JSON.stringify(steps), UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' },
@@ -738,8 +745,8 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     const line = stdout.split('\n').find((l) => l.startsWith('SCALPEL-WINDOW '));
     assert.ok(line, `no report; stdout:\n${stdout}\nstderr:\n${stderr}`);
     const reports = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
-    assert.equal(reports.length, 12, line);
-    const [alone, sides, three, dragged, pulled, nudged, moved, lifted, swapped, inserted, closed, back] = reports.map((r) => r.tiling);
+    assert.equal(reports.length, 13, line);
+    const [alone, sides, three, dragged, pulled, nudged, moved, lifted, swapped, inserted, closed, back, home] = reports.map((r) => r.tiling);
     const zone = (t, id) => t.zones.find((z) => z.id === id);
     const right = ([x, , w]) => x + w;
     const bottom = ([, y, , h]) => y + h;
@@ -750,13 +757,19 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     assert.equal(zone(alone, 1).head, false, "a pane alone has the window's bar");
     assert.deepEqual(zone(alone, 1).rect.slice(0, 2), [0, 0]);
     assert.ok(!reports[0].keys.some((k) => k.includes('another pane')), reports[0].keys.join(' / '));
-    // (Split side by side: the tree in the new pane, given the keys; a gap around and between, half each.)
+    // (Split side by side: the running trees in the new pane, given the keys, the tree kept in the pane split; a gap
+    // around and between, half each.)
     assert.equal(sides.shape, 'row(1,2)', JSON.stringify(sides));
     assert.equal(sides.focused, 2);
     assert.equal(sides.gutters, 1);
-    assert.equal(zone(sides, 2).crumb, `node ${target.pid}`, 'the same tree, adopted');
-    assert.equal(zone(sides, 2).screen, 'tree');
+    assert.equal(zone(sides, 2).screen, 'trees', 'the new pane on the running trees, not a copy of the tree');
+    assert.equal(zone(sides, 2).crumb, 'running trees');
+    assert.equal(zone(sides, 1).crumb, `node ${target.pid}`, 'the pane split keeps its tree');
     assert.ok(zone(sides, 1).head && zone(sides, 2).head, 'each pane its own head');
+    // (Back, in each head where there is somewhere to go back to: saying where.)
+    assert.equal(zone(alone, 1).back, 'Back to running trees (q)', JSON.stringify(zone(alone, 1)));
+    assert.equal(zone(sides, 1).back, 'Back to running trees (q)', JSON.stringify(zone(sides, 1)));
+    assert.equal(zone(sides, 2).back, null, 'nowhere to go back to from the list');
     assert.deepEqual(zone(sides, 1).rect.slice(0, 2), [8, 8], 'the gap around');
     assert.equal(zone(sides, 2).rect[0] - right(zone(sides, 1).rect), 8, 'the gap between');
     // (The divider: 14 pixels wide, in the gap's middle, with no line under it: the tree's .row rules are not its own.)
@@ -819,6 +832,11 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     assert.equal(back.gutters, 0);
     assert.equal(zone(back, 1).head, false);
     assert.equal(reports[11].crumbs.at(-1), `node ${target.pid}`, "the first pane's tree, as it was");
+    // (Its back button, in the window's bar now, pressed: the running trees, nothing left to go back to.)
+    assert.equal(zone(back, 1).back, 'Back to running trees (q)', JSON.stringify(zone(back, 1)));
+    assert.equal(zone(home, 1).screen, 'trees', JSON.stringify(home));
+    assert.deepEqual(reports[12].crumbs, ['running trees']);
+    assert.equal(zone(home, 1).back, null);
     // (Closed panes gone once they have popped out: none left behind, the dividers as many as the splits.)
     for (const t of [closed, back]) assert.equal(t.leaving, 0, JSON.stringify(t));
     // (Each pane fitting its box, however narrow or low: its size classes as wide as it is; nothing wider than it,
@@ -833,6 +851,8 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     assert.equal(zone(sides, 2).top, 0, 'a new pane at its top');
     assert.equal(zone(three, 3).top, 0, 'a new pane at its top');
     assert.ok(zone(three, 1).sizes.includes('compact') && zone(three, 3).sizes.includes('short'), JSON.stringify(three.zones));
+    // (A compact pane shows its last crumb alone: its back button stays, the way back when the earlier crumbs are gone.)
+    assert.equal(zone(three, 1).back, 'Back to running trees (q)', JSON.stringify(zone(three, 1)));
     const tiny = dragged.zones.filter((z) => z.sizes.includes('tiny'));
     assert.ok(tiny.length >= 1, `a pane under 400 pixels: ${JSON.stringify(dragged.zones)}`);
     for (const z of tiny) {

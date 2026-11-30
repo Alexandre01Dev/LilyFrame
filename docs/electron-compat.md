@@ -749,8 +749,9 @@ measures this process busy for 400 ms and read 7 % while every file ran at once,
   a pane dragged by its grip to the middle of another (carried shrunk, the other making room at once in its place, the
   drop drawn where it will land, saying it swaps; let go, the two swapped and nothing carried any more) then
   near another's edge (put beside it), panes closed back to one, each pane's box measured in pixels, its size classes
-  as wide and high as it is, nothing in it wider than it, a new pane at its top, a narrow one's last crumb whole and its
-  tools on three lines at most; and the window's bar, a press on it dragging the window but on what does something,
+  as wide and high as it is, nothing in it wider than it, a new pane at its top (a split's on the running trees, the pane split keeping its tree), a narrow one's last crumb
+  whole and its tools on three lines at most, the back button in each head that has somewhere to go back to (a compact
+  pane's too) and pressed, back to the running trees; and the window's bar, a press on it dragging the window but on what does something,
   the language's menu over the panes, never clipped by the bar.
 - `scalpel-tiles`: the panes' tree: split, closed, resized by its path, each pane's place, the pane beside one, a
   divider moved from the keyboard, the way a pane is best split, two panes swapped, a pane dragged onto another's side
@@ -1134,11 +1135,14 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   its own selection. One side has the keys at a time (Tab, or a click on it, gives them to the other); ⏎, →, ←, `e`
   and `1`–`9` act on that side, `g` and `v` on both, since the two stay grouped and measured alike to be read across.
   Both are sampled together (`r`, auto). `w` or `q` goes back to the table.
-- **Panes** (`n` on the list or a tree; in the split view, the side that has the keys): the window is tiled as i3 tiles
-  a screen (`tools/scalpel-tiles.cjs`, a tree of splits). The tree opens in a new pane beside the one with the keys,
-  side by side when that pane is wider than tall, one above the other when taller, its own model and its own keys,
+- **Panes** (`n` on the list, the tree selected; in the split view, the side that has the keys): the window is tiled as
+  i3 tiles a screen (`tools/scalpel-tiles.cjs`, a tree of splits). The tree opens in a new pane beside the one with the
+  keys, side by side when that pane is wider than tall, one above the other when taller, its own model and its own keys,
   sampled at once, auto on, with the history it had. The two buttons in the window's title bar split the pane with the
-  keys side by side or one above the other (its tree, or the list where it has none). Panes are drawn as Hyprland draws
+  keys side by side or one above the other, and so does `n` on a tree: the new pane opens on the running trees, the
+  pane split keeping its tree. Each pane's head (the window's bar, for a pane alone) has a back button, ‹, before its
+  crumbs wherever there is somewhere to go back to: a narrow pane shows its last crumb alone, and the button is then
+  the way back (`q` too). Panes are drawn as Hyprland draws
   its windows: gaps around and between them, rounded, a ring round each, the one with the keys in a gradient. A click
   in a pane, or ⌥ and an arrow, gives it the keys; the dividers in the gaps are dragged to share the space again,
   double-clicked to share it evenly, or moved with ⌥⇧ and an arrow. A pane is moved by the grip at the left of its head,

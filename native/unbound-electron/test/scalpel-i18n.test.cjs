@@ -224,7 +224,8 @@ function screens(lang) {
   at('split, a side loading', run({ ...compared, b: { ...compared.b, sample: null } }, 'w'));
   const paned = run(ui.initial({ trees: TREES, now: AT, lang, panes: true }), 'enter', { type: 'sample', slot: 'a', pid: 100, sample: sampleOf(), at: AT });
   at('tree, panes', paned);
-  at('tree, opened in a new pane', run(paned, 'n'));
+  at('tree, a new pane asked', run(paned, 'n'));
+  at('trees, one opened in a new pane', run(ui.initial({ trees: TREES, now: AT, lang, panes: true }), 'n'));
   at('trees, panes', ui.initial({ trees: TREES, now: AT, lang, panes: true }));
   at('split, panes', run(paned, 'c', { type: 'trees', trees: TREES }, 'enter', { type: 'sample', slot: 'b', pid: 400, sample: sampleOf({ grow: 20 }), at: AT }, 'w'));
   at('adopted', run(ui.initial({ now: AT, lang, panes: true }), { type: 'adopt', slot: paned.a }));
