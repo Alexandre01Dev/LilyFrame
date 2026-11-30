@@ -758,7 +758,7 @@ mod origin_tests {
         assert!(!target_matches("/", "", ""), "an opaque origin is no page's but its own");
         assert!(target_matches("https://a.example", "null", "https://a.example"));
         assert!(!target_matches("https://a.example", "null", "https://a.example:8443"));
-        assert!(target_matches("null", "null", "null"), "file: pages, as LillyFrame's origins have them");
+        assert!(target_matches("null", "null", "null"), "file: pages, as LilyFrame's origins have them");
         assert!(!target_matches("null", "null", ""), "an opaque page is not reached by name");
         assert_eq!((serialized(""), serialized("https://a.example")), ("null", "https://a.example"));
     }
