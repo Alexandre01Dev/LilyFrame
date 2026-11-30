@@ -440,6 +440,8 @@ function parse(argv) {
   let i = 0;
   for (; i < argv.length && argv[i] !== '--case'; i++) {
     const name = argv[i].replace(/^--/, '');
+    // (The interface's own options, given where it does not open: with no terminal to start from, it needs saying.)
+    if (name === 'lang' || name === 'theme') throw new Error(`${argv[i]} is the interface's: start it from a terminal, or add --window (its LilyFrame window) or --menu`);
     if (!(name in options) || name === 'cases' || i + 1 >= argv.length) throw new Error(`unknown option ${argv[i]}`);
     if (name === 'pid') options.pid.push(Number(argv[++i]));
     else options[name] = name === 'json' ? argv[++i] : Number(argv[++i]);
