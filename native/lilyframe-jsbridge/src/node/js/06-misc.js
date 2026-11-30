@@ -808,101 +808,9 @@
     defineBuiltin(name, () => new Proxy({}, { get: (t, k) => (k === '__esModule' || typeof k === 'symbol' ? undefined : unsupportedFn(`${name}.${String(k)}`)) }));
   }
 
-  // fetch and its classes: Headers works; fetch itself fails, as with no network (docs/node-isolate.md).
-  class Headers {
-    constructor(init) {
-      this._map = new Map();
-      if (init instanceof Headers) for (const [k, v] of init) this.append(k, v);
-      else if (Array.isArray(init)) for (const [k, v] of init) this.append(k, v);
-      else if (init) for (const k of Object.keys(init)) this.append(k, init[k]);
-    }
-    append(k, v) { k = String(k).toLowerCase(); const old = this._map.get(k); this._map.set(k, old === undefined ? String(v) : `${old}, ${v}`); }
-    set(k, v) { this._map.set(String(k).toLowerCase(), String(v)); }
-    get(k) { const v = this._map.get(String(k).toLowerCase()); return v === undefined ? null : v; }
-    has(k) { return this._map.has(String(k).toLowerCase()); }
-    delete(k) { this._map.delete(String(k).toLowerCase()); }
-    getSetCookie() { const v = this.get('set-cookie'); return v === null ? [] : [v]; }
-    forEach(f, thisArg) { for (const [k, v] of this) f.call(thisArg, v, k, this); }
-    *entries() { yield* [...this._map.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)); }
-    *keys() { for (const [k] of this.entries()) yield k; }
-    *values() { for (const [, v] of this.entries()) yield v; }
-    [Symbol.iterator]() { return this.entries(); }
-    get [Symbol.toStringTag]() { return 'Headers'; }
-  }
-  class Body {
-    _initBody(body) {
-      this._body = body == null ? null : typeof body === 'string' ? Buffer.from(body) : body instanceof Blob ? body._bytes : ArrayBuffer.isView(body) ? toBuffer(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)) : body instanceof ArrayBuffer ? Buffer.from(body) : Buffer.from(String(body));
-      this.bodyUsed = false;
-    }
-    get body() { return null; }
-    async arrayBuffer() { const b = this._consume(); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length); }
-    async bytes() { return new Uint8Array(this._consume()); }
-    async text() { return this._consume().toString('utf8'); }
-    async json() { return JSON.parse(await this.text()); }
-    async blob() { return new Blob([this._consume()], { type: this.headers.get('content-type') || '' }); }
-    _consume() {
-      if (this.bodyUsed) throw new TypeError('Body is unusable: Body has already been read');
-      this.bodyUsed = true;
-      return this._body || Buffer.alloc(0);
-    }
-  }
-  class Request extends Body {
-    constructor(input, init = {}) {
-      super();
-      this.url = input instanceof Request ? input.url : String(input);
-      this.method = (init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
-      this.headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
-      this.signal = init.signal || null;
-      this.redirect = init.redirect || 'follow';
-      this.cache = init.cache || 'default';
-      this.credentials = init.credentials || 'same-origin';
-      this.integrity = init.integrity || '';
-      this._initBody(init.body);
-    }
-    clone() { return new Request(this, { body: this._body, headers: this.headers, method: this.method }); }
-  }
-  class Response extends Body {
-    constructor(body, init = {}) {
-      super();
-      this.status = init.status === undefined ? 200 : init.status;
-      this.statusText = init.statusText || '';
-      this.headers = new Headers(init.headers);
-      this.ok = this.status >= 200 && this.status < 300;
-      this.redirected = false;
-      this.type = 'default';
-      this.url = '';
-      this._initBody(body);
-    }
-    clone() { return new Response(this._body, this); }
-    static error() { const r = new Response(null, { status: 0 }); r.type = 'error'; return r; }
-    static json(data, init) { const r = new Response(JSON.stringify(data), init); r.headers.set('content-type', 'application/json'); return r; }
-    static redirect(url, status = 302) { return new Response(null, { status, headers: { location: String(url) } }); }
-  }
-  class FormData {
-    constructor() { this._entries = []; }
-    append(k, v) { this._entries.push([String(k), v]); }
-    set(k, v) { this.delete(k); this.append(k, v); }
-    get(k) { const e = this._entries.find((x) => x[0] === k); return e ? e[1] : null; }
-    getAll(k) { return this._entries.filter((x) => x[0] === k).map((x) => x[1]); }
-    has(k) { return this._entries.some((x) => x[0] === k); }
-    delete(k) { this._entries = this._entries.filter((x) => x[0] !== k); }
-    *entries() { yield* this._entries; }
-    [Symbol.iterator]() { return this.entries(); }
-  }
-  async function fetch(input) {
-    const url = input instanceof Request ? input.url : String(input);
-    if (url.startsWith('data:')) {
-      const comma = url.indexOf(',');
-      const meta = url.slice(5, comma);
-      const data = url.slice(comma + 1);
-      const bytes = meta.endsWith(';base64') ? Buffer.from(data, 'base64') : Buffer.from(decodeURIComponent(data));
-      return new Response(bytes, { headers: { 'content-type': meta.replace(/;base64$/, '') || 'text/plain;charset=US-ASCII' } });
-    }
-    throw Object.assign(new TypeError('fetch failed'), { cause: notSupported(`fetch (${url})`) });
-  }
-
-  // WebSocket, a global since Node 22: it never connects, as with no network (as fetch; docs/node-isolate.md). What
-  // reads it (the extension host's proxy patch, `class extends WebSocket`) has its class and its prototype.
+  // WebSocket, a global since Node 22: it never connects yet, as with no network (docs/node-isolate.md). What reads it
+  // (the extension host's proxy patch, `class extends WebSocket`) has its class and its prototype. fetch, Headers,
+  // Request, Response and FormData are 065-fetch.js's.
   class WebSocket extends EventTarget {
     constructor(url, protocols) {
       super();
@@ -946,11 +854,6 @@
     define('MessageChannel', MessageChannel);
     define('MessagePort', MessagePort);
     define('BroadcastChannel', BroadcastChannel);
-    define('Headers', Headers);
-    define('Request', Request);
-    define('Response', Response);
-    define('FormData', FormData);
-    define('fetch', fetch);
     define('WebSocket', WebSocket);
     for (const [name, value] of Object.entries(webStreams)) define(name, value);
     Object.defineProperty(G, 'crypto', { get: () => builtin('crypto').webcrypto, set(v) { define('crypto', v); }, configurable: true, enumerable: false });

@@ -184,6 +184,7 @@ fn runtime_source() -> &'static [u8] {
         text.push_str(include_str!("js/042-http.js"));
         text.push_str(include_str!("js/05-child.js"));
         text.push_str(include_str!("js/06-misc.js"));
+        text.push_str(include_str!("js/065-fetch.js"));
         text.push_str(include_str!("js/07-module.js"));
         text.push_str(include_str!("js/99-end.js"));
         let bytes = if text.is_ascii() { text.into_bytes() } else { crate::latin1::escaped(text.as_bytes()).unwrap_or_else(|| text.into_bytes()) };

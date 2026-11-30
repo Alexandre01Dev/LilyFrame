@@ -27,15 +27,17 @@ out=$(mktemp -d)
 failed=0
 # A case that does not end (a handle that keeps the loop alive) fails after LFJS_TEST_TIMEOUT seconds (default 30).
 limit=${LFJS_TEST_TIMEOUT:-30}
-bounded() { perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$limit" "$@"; }
+# A case whose first line is `// run.sh env: NAME=value ...` runs with those variables (paths relative to cases/).
+bounded() { local vars=$1; shift; env $vars perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$limit" "$@"; }
 for c in "${cases[@]}"; do
-  (cd "$here/cases" && bounded "$node" "$c" >"$out/$c.node" 2>&1; echo "exit $?" >>"$out/$c.node")
-  (cd "$here/cases" && bounded "$runner" "$c" >"$out/$c.lf" 2>&1; echo "exit $?" >>"$out/$c.lf")
+  vars=$(sed -n '1s|^// run\.sh env: ||p' "$here/cases/$c")
+  (cd "$here/cases" && bounded "$vars" "$node" "$c" >"$out/$c.node" 2>&1; echo "exit $?" >>"$out/$c.node")
+  (cd "$here/cases" && bounded "$vars" "$runner" "$c" >"$out/$c.lf" 2>&1; echo "exit $?" >>"$out/$c.lf")
   if cmp -s "$out/$c.node" "$out/$c.lf"; then
     echo "ok   $c"
   else
     echo "FAIL $c"
-    diff "$out/$c.node" "$out/$c.lf" | sed 's/^/     /'
+    diff -a "$out/$c.node" "$out/$c.lf" | sed 's/^/     /'
     failed=$((failed + 1))
   fi
 done
