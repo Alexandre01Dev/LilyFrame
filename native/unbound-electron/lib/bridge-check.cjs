@@ -17,6 +17,7 @@ const BRIDGE_FEATURES = [
   { what: 'MessagePorts transferred by window.postMessage', since: 'c3bcea4e', file: '07-window.js', text: 'messageInto(message, options.transfer)' },
   { what: 'blob: and data: modules', since: 'c3bcea4e', file: '09-host.js', text: '/^(blob|data):/i.test(url) ? workerScriptText(url)' },
   { what: "a page's navigator.userAgent as its webContents' user agent", since: 'b69d853b', file: '07-window.js', text: 'get userAgent() { return pageUserAgent || defaultUserAgent; },' },
+  { what: "the user's own user agent setting (LILYFRAME_USER_AGENT)", since: '6ca8167c', file: '07-window.js', text: "const defaultUserAgent = (typeof N.userAgent === 'function' && N.userAgent()) ||" },
 ];
 
 const known = new Map();
