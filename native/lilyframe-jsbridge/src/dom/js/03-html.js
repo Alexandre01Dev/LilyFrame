@@ -25,7 +25,7 @@
 
   // Reflection: 'prop' (string attribute prop lower-cased), 'prop:type' or 'prop:type:attr'.
   //   s string, b boolean, u URL, l long, n non-negative long (unsigned long), p positive long (> 0, default 1),
-  //   t a DOMTokenList, ?s a nullable string.
+  //   t a DOMTokenList (its default: the tokens it supports, for supports()), ?s a nullable string.
   function reflect(cls, specs, defaults = {}) {
     for (const spec of specs.trim().split(/\s+/)) {
       const [prop, type = 's', attr0] = spec.split(':');
@@ -63,7 +63,7 @@
             setA(this[ID], attr, String(v > 2147483647 ? (def ?? 1) : v));
           },
         }; break;
-        case 't': d = { get() { return tokenListOf(this[ID], attr); }, set(v) { setA(this[ID], attr, String(v)); } }; break;
+        case 't': d = { get() { return tokenListOf(this[ID], attr, def); }, set(v) { setA(this[ID], attr, String(v)); } }; break;
       }
       Object.defineProperty(cls.prototype, prop, { get: d.get, set: d.set, enumerable: true, configurable: true });
     }
@@ -1065,9 +1065,15 @@
       enumerable: true, configurable: true,
     });
   });
+  // The rel keywords relList.supports() answers true for: Chromium's (its RelList), so that a page's feature test takes
+  // the path it takes in Electron (Vite's module preload polyfill asks for 'modulepreload' as it loads). A token list
+  // with no supported tokens (sizes, blocking, classList) throws TypeError there, as the spec says.
+  const LINK_REL = ['alternate', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'canonical', 'dns-prefetch', 'icon', 'manifest',
+    'modulepreload', 'next', 'preconnect', 'prefetch', 'preload', 'prerender', 'stylesheet'];
+  const HYPERLINK_REL = ['noopener', 'noreferrer', 'opener'];
   iface('HTMLLinkElement', 'link', (c) => {
     reflect(c, 'href:u rel relList:t:rel media hreflang type as:s sizes:t integrity imageSrcset:s:imagesrcset imageSizes:s:imagesizes ' +
-      'referrerPolicy:s:referrerpolicy disabled:b fetchPriority:s:fetchpriority blocking:t charset rev target');
+      'referrerPolicy:s:referrerpolicy disabled:b fetchPriority:s:fetchpriority blocking:t charset rev target', { relList: LINK_REL });
     enumerated(c, 'crossOrigin', 'crossorigin', ['anonymous', 'use-credentials'], null, 'anonymous');
     Object.defineProperty(c.prototype, 'sheet', { get() { return null; }, configurable: true });
   });
@@ -1092,7 +1098,7 @@
   iface('HTMLDListElement', 'dl', (c) => reflect(c, 'compact:b'));
   iface('HTMLDivElement', 'div', (c) => reflect(c, 'align'));
   const anchor = (c) => {
-    reflect(c, 'target download ping rel relList:t:rel hreflang type referrerPolicy:s:referrerpolicy');
+    reflect(c, 'target download ping rel relList:t:rel hreflang type referrerPolicy:s:referrerpolicy', { relList: HYPERLINK_REL });
     hyperlinkUtils(c);
   };
   iface('HTMLAnchorElement', 'a', (c) => {
@@ -1612,7 +1618,7 @@
     }
   }
   iface('HTMLFormElement', 'form', (c) => {
-    reflect(c, 'acceptCharset:s:accept-charset action:u autocomplete name noValidate:b:novalidate target rel relList:t:rel');
+    reflect(c, 'acceptCharset:s:accept-charset action:u autocomplete name noValidate:b:novalidate target rel relList:t:rel', { relList: HYPERLINK_REL });
     enumerated(c, 'method', 'method', ['get', 'post', 'dialog'], 'get', 'get');
     enumerated(c, 'enctype', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded', 'application/x-www-form-urlencoded');
     Object.defineProperty(c.prototype, 'encoding', Object.getOwnPropertyDescriptor(c.prototype, 'enctype'));

@@ -1,0 +1,657 @@
+//! How a FrogLight window comes, changes and goes as its platform's windows do (docs/electron-compat.md, "Window
+//! animations").
+//!
+//! macOS, where AppKit animates every one of these and an app's window is expected to look it:
+//! - the window is made hidden and shown once a frame is in it: AppKit's opening animation then grows the page, not an
+//!   empty window, and the window is where it was asked to be before it appears (main.rs, electron.rs);
+//! - `setBounds(bounds, true)` and its twins glide to the new frame as AppKit's `setFrame:display:animate:` does (what
+//!   Electron calls), the page laid out and drawn again at each step (from the resize callback, as a live resize);
+//! - full screen is AppKit's own (`toggleFullScreen:`: the window's space, its transition, the green button's), followed
+//!   through AppKit's notifications, a request made during a transition applied once it ends (as Electron queues them);
+//! - a window that closes is ordered out first, AppKit's closing animation played to its end, then destroyed (before,
+//!   the process ended under the animation and cut it);
+//! - hiding, minimizing and zooming were AppKit's already (GLFW's `orderOut:`, `miniaturize:`, `zoom:`).
+//!
+//! Windows and Linux: their window managers animate showing, minimizing and maximizing themselves; a frame asked for is
+//! set at once (Electron's `animate` is macOS's only there too); an Electron window is shown at its first frame there
+//! too, never empty.
+
+// (The full screen, closing and coordinate pieces serve macOS only.)
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use std::time::{Duration, Instant};
+
+/// A rectangle in points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// What a `setBounds` asked for: Electron's bounds are partial (`setSize` gives the size only, `setPosition` the
+/// position only), the rest is the window's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
+impl Asked {
+    /// The frame asked for, from the window's own `now` (x, y, width, height) for what was not given, its size kept
+    /// within the window's limits as Electron keeps it (`NativeWindowMac::SetBounds`: setFrame does not check them; a
+    /// size of zero or less is none).
+    pub fn resolve(&self, now: (i32, i32, i32, i32), min: Option<(i32, i32)>, max: Option<(i32, i32)>) -> (i32, i32, i32, i32) {
+        let (x0, y0, w0, h0) = now;
+        let given = |v: Option<i32>, current: i32| v.filter(|v| *v > 0).unwrap_or(current);
+        let (w, h) = clamp_size((given(self.width, w0), given(self.height, h0)), min, max);
+        (self.x.unwrap_or(x0), self.y.unwrap_or(y0), w, h)
+    }
+
+    /// Two frames asked one after the other, as one: the later's sides over the earlier's (`setSize(…, true)` then
+    /// `setPosition(…, true)` before the first glided: both).
+    pub fn then(self, later: Asked) -> Asked {
+        Asked { x: later.x.or(self.x), y: later.y.or(self.y), width: later.width.or(self.width), height: later.height.or(self.height) }
+    }
+}
+
+/// FROG_WINDOW_HIDDEN_ON_CREATE as the engine reads it (set, not empty, not starting with 0): the windows of the run
+/// are made hidden and left so until asked (FrogLight does not show them at their first frame).
+pub fn hidden_by_env() -> bool {
+    std::env::var_os("FROG_WINDOW_HIDDEN_ON_CREATE").is_some_and(|v| v.as_encoded_bytes().first().is_some_and(|b| *b != b'0'))
+}
+
+/// A size kept within a window's minimum and maximum (each side that is 0 or less has no limit).
+pub fn clamp_size((w, h): (i32, i32), min: Option<(i32, i32)>, max: Option<(i32, i32)>) -> (i32, i32) {
+    let (mut w, mut h) = (w, h);
+    if let Some((min_w, min_h)) = min {
+        w = if min_w > 0 { w.max(min_w) } else { w };
+        h = if min_h > 0 { h.max(min_h) } else { h };
+    }
+    if let Some((max_w, max_h)) = max {
+        w = if max_w > 0 { w.min(max_w) } else { w };
+        h = if max_h > 0 { h.min(max_h) } else { h };
+    }
+    (w, h)
+}
+
+/// A content rectangle given by its top left in screen points (the primary screen's top left the origin, y down: the
+/// coordinates of Electron and GLFW) in Cocoa's (the primary screen's bottom left the origin, y up), as GLFW places a
+/// window (`_glfwTransformYCocoa`) and Electron flips its bounds (`NSHeight([screens firstObject].frame)`).
+pub fn to_cocoa((x, y, w, h): (i32, i32, i32, i32), primary_height: f64) -> Rect {
+    Rect { x: x as f64, y: primary_height - y as f64 - h as f64, width: w as f64, height: h as f64 }
+}
+
+/// Where a window is in AppKit's full screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Windowed = 0,
+    Entering = 1,
+    FullScreen = 2,
+    Exiting = 3,
+}
+
+impl Phase {
+    pub fn from_u8(v: u8) -> Phase {
+        match v {
+            1 => Phase::Entering,
+            2 => Phase::FullScreen,
+            3 => Phase::Exiting,
+            _ => Phase::Windowed,
+        }
+    }
+}
+
+/// A transition AppKit never said the end of (a toggle it refused, a window closed under it) is taken as over after
+/// this: the window's style then says where it is. AppKit's own take some 0.6 s.
+pub const TRANSITION_LIMIT: Duration = Duration::from_millis(2500);
+
+/// A window's full screen as AppKit does it: asked for (`setFullScreen`), toggled when the window is in neither
+/// transition, followed through AppKit's notifications (the green button's too).
+#[derive(Clone, Copy, Debug)]
+pub struct FullScreen {
+    phase: Phase,
+    since: Instant,
+    wanted: Option<bool>,
+    /// The notifications' count last read: a phase set here at a toggle is not undone by older news.
+    news: u64,
+    /// A phase the notifications just told, not yet given to the window's events: a request waiting for the end of
+    /// the transition is done at the next step (Electron sends enter-full-screen, then starts the pending transition).
+    fresh: bool,
+}
+
+impl FullScreen {
+    pub fn new(now: Instant) -> FullScreen {
+        FullScreen { phase: Phase::Windowed, since: now, wanted: None, news: 0, fresh: false }
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// `setFullScreen(on)`: done once the window can (a transition under way first ends), nothing if it is there.
+    pub fn want(&mut self, on: bool) {
+        self.wanted = Some(on);
+    }
+
+    /// A request not done yet.
+    pub fn pending(&self) -> bool {
+        self.wanted.is_some()
+    }
+
+    /// What the notifications said (their count and the last phase they told): taken when there is news.
+    pub fn observe(&mut self, news: u64, phase: Phase, now: Instant) {
+        if news != self.news {
+            self.news = news;
+            if phase != self.phase {
+                self.phase = phase;
+                self.since = now;
+                self.fresh = true;
+            }
+        }
+    }
+
+    /// Whether to toggle the window's full screen now (`can`: the window is on screen, not minimized; `in_style`: its
+    /// style says full screen, read when a transition outlasted TRANSITION_LIMIT). A toggle starts its transition
+    /// here, as Electron marks it before AppKit's first notification (a second request meanwhile then waits).
+    pub fn step(&mut self, now: Instant, can: bool, in_style: bool) -> bool {
+        if std::mem::take(&mut self.fresh) {
+            return false;
+        }
+        if matches!(self.phase, Phase::Entering | Phase::Exiting) {
+            if now.saturating_duration_since(self.since) < TRANSITION_LIMIT {
+                return false;
+            }
+            self.phase = if in_style { Phase::FullScreen } else { Phase::Windowed };
+            self.since = now;
+        }
+        let Some(on) = self.wanted else { return false };
+        let there = self.phase == Phase::FullScreen;
+        if on == there {
+            self.wanted = None;
+            return false;
+        }
+        if !can {
+            return false;
+        }
+        self.wanted = None;
+        self.phase = if on { Phase::Entering } else { Phase::Exiting };
+        self.since = now;
+        true
+    }
+
+    /// What `isFullScreen` and the events say: full screen from the end of entering to the end of leaving (Electron's
+    /// `enter-full-screen` comes at windowDidEnterFullScreen, `leave-full-screen` at windowDidExitFullScreen).
+    pub fn reported(&self) -> bool {
+        matches!(self.phase, Phase::FullScreen | Phase::Exiting)
+    }
+}
+
+/// Maximized as Electron tells it: in AppKit's full screen and its transitions the window fills the screen (the
+/// engine's zoomed says so), which is no maximize (Electron sends no maximize events then): what it was before is kept.
+pub fn maximized(phase: Phase, zoomed: impl FnOnce() -> bool, before: bool) -> bool {
+    if phase == Phase::Windowed { zoomed() } else { before }
+}
+
+/// The longest a closing window is kept for AppKit's closing animation (some 0.25 s here) before it is destroyed.
+pub const CLOSE_LIMIT: Duration = Duration::from_millis(500);
+
+/// A window being ordered out as it closes: over when the window server shows it no more (off screen, or faded to
+/// nothing), or after CLOSE_LIMIT whatever it shows.
+#[derive(Clone, Copy, Debug)]
+pub struct Closing {
+    pub started: Instant,
+    pub number: isize,
+}
+
+impl Closing {
+    /// `seen`: the window server's (on screen, alpha) for the window, None when it lists it no more.
+    pub fn over(&self, now: Instant, seen: Option<(bool, f64)>) -> bool {
+        let gone = match seen {
+            None => true,
+            Some((on_screen, alpha)) => !on_screen || alpha <= 0.01,
+        };
+        gone || now.saturating_duration_since(self.started) >= CLOSE_LIMIT
+    }
+}
+
+/// FROGLIGHT_TRACE_WINDOW=1: the window's comings and goings on the error output, each with the time in milliseconds
+/// since the epoch (to set beside what the window server showed, sampled by another process).
+pub fn trace(what: &str) {
+    if std::env::var_os("FROGLIGHT_TRACE_WINDOW").is_some() {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        say(&mut std::io::stderr(), format_args!("window: {ms:.1} {what}"));
+    }
+}
+
+/// A line written where nobody may read any more: the process that started the window (an Electron app quitting at
+/// window-all-closed) can be gone as it closes, and a print panicking on that broken pipe would end the process under
+/// its closing animation, the window gone at once.
+pub fn say(out: &mut dyn std::io::Write, line: std::fmt::Arguments) {
+    let _ = out.write_fmt(format_args!("{line}\n"));
+}
+
+/// AppKit's side, through the Objective-C runtime (the NSWindow behind GLFW's, `glfwGetCocoaWindow`). Called on the
+/// main thread, the window's.
+#[cfg(target_os = "macos")]
+pub mod mac {
+    use super::{Phase, Rect};
+    use std::ffi::{c_char, c_void};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+
+    pub type Id = *mut c_void;
+    type Sel = *mut c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug)]
+    struct NSRect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    }
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> Id;
+        fn sel_registerName(name: *const c_char) -> Sel;
+        fn objc_msgSend();
+        #[cfg(target_arch = "x86_64")]
+        fn objc_msgSend_stret();
+        fn objc_allocateClassPair(superclass: Id, name: *const c_char, extra: usize) -> Id;
+        fn class_addMethod(class: Id, name: Sel, imp: *const c_void, types: *const c_char) -> bool;
+        fn objc_registerClassPair(class: Id);
+    }
+
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        static NSWindowWillEnterFullScreenNotification: Id;
+        static NSWindowDidEnterFullScreenNotification: Id;
+        static NSWindowWillExitFullScreenNotification: Id;
+        static NSWindowDidExitFullScreenNotification: Id;
+    }
+
+    #[link(name = "QuartzCore", kind = "framework")]
+    unsafe extern "C" {}
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> NSRect;
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
+        static kCGWindowIsOnscreen: *const c_void;
+        static kCGWindowAlpha: *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFArrayGetCount(array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+        fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFBooleanGetValue(boolean: *const c_void) -> bool;
+        fn CFNumberGetValue(number: *const c_void, kind: isize, out: *mut c_void) -> bool;
+        fn CFRelease(object: *const c_void);
+    }
+
+    /// kCGWindowListOptionIncludingWindow; kCFNumberDoubleType; NSWindowStyleMaskFullScreen.
+    const INCLUDING_WINDOW: u32 = 1 << 3;
+    const CF_DOUBLE: isize = 13;
+    const STYLE_FULL_SCREEN: u64 = 1 << 14;
+
+    /// `[obj sel args…]`, objc_msgSend called as the method's own type (arm64 has no variadic call for it).
+    macro_rules! msg {
+        ($ret:ty; $obj:expr, $sel:literal $(, $arg:expr => $t:ty)*) => {{
+            // (Its own unsafe blocks: called inside another one, they are not needed.)
+            #[allow(unused_unsafe)]
+            let f: unsafe extern "C" fn(Id, Sel $(, $t)*) -> $ret =
+                unsafe { std::mem::transmute(objc_msgSend as unsafe extern "C" fn()) };
+            #[allow(unused_unsafe)]
+            let r = unsafe { f($obj, sel_registerName(concat!($sel, "\0").as_ptr().cast()) $(, $arg)*) };
+            r
+        }};
+    }
+
+    /// A method answering a rectangle (x86_64 returns a structure that large through memory: objc_msgSend_stret).
+    unsafe fn rect_msg(obj: Id, sel: &'static [u8], arg: Option<NSRect>) -> NSRect {
+        #[cfg(target_arch = "x86_64")]
+        let send = objc_msgSend_stret as unsafe extern "C" fn();
+        #[cfg(not(target_arch = "x86_64"))]
+        let send = objc_msgSend as unsafe extern "C" fn();
+        unsafe {
+            let sel = sel_registerName(sel.as_ptr().cast());
+            match arg {
+                Some(r) => std::mem::transmute::<_, unsafe extern "C" fn(Id, Sel, NSRect) -> NSRect>(send)(obj, sel, r),
+                None => std::mem::transmute::<_, unsafe extern "C" fn(Id, Sel) -> NSRect>(send)(obj, sel),
+            }
+        }
+    }
+
+    /// The NSWindow behind a GLFW window (None without GLFW's export).
+    pub fn ns_window(glfw: *mut c_void) -> Option<Id> {
+        type GetCocoa = unsafe extern "C" fn(*mut c_void) -> Id;
+        let get = crate::engine::symbol(b"glfwGetCocoaWindow\0")?;
+        // SAFETY: GLFW's signature (glfw3native.h); a live GLFW window.
+        let ns = unsafe { std::mem::transmute::<*mut c_void, GetCocoa>(get)(glfw) };
+        (!ns.is_null()).then_some(ns)
+    }
+
+    /// The primary screen's height in points (Cocoa's coordinates are flipped against it).
+    pub fn primary_height() -> f64 {
+        // SAFETY: plain CoreGraphics calls.
+        unsafe { CGDisplayBounds(CGMainDisplayID()).height }
+    }
+
+    /// Glides the window's content to `content` (Cocoa's coordinates) as AppKit animates a frame: blocks until the
+    /// animation ends (AppKit runs it in a loop of its own, resizing the window at each step: the resize callback draws
+    /// the page at each one).
+    pub fn glide(window: Id, content: Rect) {
+        let r = NSRect { x: content.x, y: content.y, width: content.width, height: content.height };
+        // SAFETY: a live NSWindow on the main thread.
+        unsafe {
+            let frame = rect_msg(window, b"frameRectForContentRect:\0", Some(r));
+            msg![(); window, "setFrame:display:animate:", frame => NSRect, true => bool, true => bool];
+        }
+    }
+
+    /// What AppKit has not given the window server yet, given now (Core Animation's transaction, a frame changed
+    /// outside the run loop among it): a window ordered in after it opens where its frame says.
+    pub fn flush() {
+        msg![(); objc_getClass(c"CATransaction".as_ptr()), "flush"];
+    }
+
+    /// The window's style says full screen (from the start of entering to the start of leaving: Electron's
+    /// `IsFullscreen`).
+    pub fn in_full_screen(window: Id) -> bool {
+        msg![u64; window, "styleMask"] & STYLE_FULL_SCREEN != 0
+    }
+
+    /// On screen: ordered in and not in the Dock.
+    pub fn on_screen(window: Id) -> bool {
+        msg![bool; window, "isVisible"] && !msg![bool; window, "isMiniaturized"]
+    }
+
+    pub fn toggle_full_screen(window: Id) {
+        msg![(); window, "toggleFullScreen:", std::ptr::null_mut::<c_void>() => Id];
+    }
+
+    /// Shown in front without taking the focus (Electron's `showInactive`).
+    pub fn order_front_regardless(window: Id) {
+        msg![(); window, "orderFrontRegardless"];
+    }
+
+    /// Ordered out, AppKit's animation with it (the window's default animation behavior: the closing one).
+    pub fn order_out(window: Id) {
+        msg![(); window, "orderOut:", std::ptr::null_mut::<c_void>() => Id];
+    }
+
+    pub fn window_number(window: Id) -> isize {
+        msg![isize; window, "windowNumber"]
+    }
+
+    /// The window server's (on screen, alpha) for a window, None when it lists it no more.
+    pub fn server_state(number: isize) -> Option<(bool, f64)> {
+        // SAFETY: CoreGraphics' copy, released here; its values read by their documented types.
+        unsafe {
+            let list = CGWindowListCopyWindowInfo(INCLUDING_WINDOW, number as u32);
+            if list.is_null() {
+                return None;
+            }
+            let state = (CFArrayGetCount(list) > 0).then(|| {
+                let d = CFArrayGetValueAtIndex(list, 0);
+                let on = CFDictionaryGetValue(d, kCGWindowIsOnscreen);
+                let on = !on.is_null() && CFBooleanGetValue(on);
+                let a = CFDictionaryGetValue(d, kCGWindowAlpha);
+                let mut alpha = 1.0f64;
+                if !a.is_null() {
+                    CFNumberGetValue(a, CF_DOUBLE, (&mut alpha as *mut f64).cast());
+                }
+                (on, alpha)
+            });
+            CFRelease(list);
+            state
+        }
+    }
+
+    static PHASE: AtomicU8 = AtomicU8::new(0);
+    static NEWS: AtomicU64 = AtomicU64::new(0);
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+
+    fn note(phase: Phase, what: &str) {
+        PHASE.store(phase as u8, Ordering::SeqCst);
+        NEWS.fetch_add(1, Ordering::SeqCst);
+        super::trace(what);
+    }
+    extern "C" fn will_enter(_: Id, _: Sel, _: Id) {
+        note(Phase::Entering, "full screen: will enter");
+    }
+    extern "C" fn did_enter(_: Id, _: Sel, _: Id) {
+        note(Phase::FullScreen, "full screen: did enter");
+    }
+    extern "C" fn will_exit(_: Id, _: Sel, _: Id) {
+        note(Phase::Exiting, "full screen: will exit");
+    }
+    extern "C" fn did_exit(_: Id, _: Sel, _: Id) {
+        note(Phase::Windowed, "full screen: did exit");
+    }
+
+    /// AppKit's full-screen notifications for the window followed from now on (one window a process: FrogLight's).
+    pub fn watch_full_screen(window: Id) {
+        if WATCHING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // SAFETY: a class of ours registered once; the observer object lives as long as the process.
+        unsafe {
+            let sel = |name: &'static [u8]| sel_registerName(name.as_ptr().cast());
+            let mut class = objc_allocateClassPair(objc_getClass(c"NSObject".as_ptr()), c"FrogLightFullScreenWatch".as_ptr(), 0);
+            if class.is_null() {
+                class = objc_getClass(c"FrogLightFullScreenWatch".as_ptr());
+            } else {
+                let types = c"v@:@".as_ptr();
+                class_addMethod(class, sel(b"willEnter:\0"), will_enter as *const c_void, types);
+                class_addMethod(class, sel(b"didEnter:\0"), did_enter as *const c_void, types);
+                class_addMethod(class, sel(b"willExit:\0"), will_exit as *const c_void, types);
+                class_addMethod(class, sel(b"didExit:\0"), did_exit as *const c_void, types);
+                objc_registerClassPair(class);
+            }
+            let observer = msg![Id; msg![Id; class, "alloc"], "init"];
+            let center = msg![Id; objc_getClass(c"NSNotificationCenter".as_ptr()), "defaultCenter"];
+            for (name, method) in [
+                (NSWindowWillEnterFullScreenNotification, &b"willEnter:\0"[..]),
+                (NSWindowDidEnterFullScreenNotification, b"didEnter:\0"),
+                (NSWindowWillExitFullScreenNotification, b"willExit:\0"),
+                (NSWindowDidExitFullScreenNotification, b"didExit:\0"),
+            ] {
+                msg![(); center, "addObserver:selector:name:object:", observer => Id, sel(method) => Sel, name => Id, window => Id];
+            }
+        }
+        // (A window already in full screen when followed: its style says so.)
+        if in_full_screen(window) {
+            note(Phase::FullScreen, "full screen: already");
+        }
+    }
+
+    /// The notifications' count so far and the last phase they told.
+    pub fn full_screen_news() -> (u64, Phase) {
+        (NEWS.load(Ordering::SeqCst), Phase::from_u8(PHASE.load(Ordering::SeqCst)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// setBounds's partial bounds: what was not given is the window's; the size within its limits (Electron's check,
+    /// as setFrame makes none); a side of 0 is no limit.
+    #[test]
+    fn a_frame_asked_is_completed_and_kept_within_the_limits() {
+        let now = (300, 260, 640, 400);
+        let all = Asked { x: Some(200), y: Some(160), width: Some(900), height: Some(560) };
+        assert_eq!(all.resolve(now, None, None), (200, 160, 900, 560));
+        // setSize: the top left stays; setPosition: the size stays.
+        assert_eq!(Asked { width: Some(800), height: Some(500), ..Asked::default() }.resolve(now, None, None), (300, 260, 800, 500));
+        assert_eq!(Asked { x: Some(420), y: Some(300), ..Asked::default() }.resolve(now, None, None), (420, 300, 640, 400));
+        // A width of 0 is none given.
+        assert_eq!(Asked { width: Some(0), height: Some(300), ..Asked::default() }.resolve(now, None, None), (300, 260, 640, 300));
+        // Limits: min 700 x 450, max 800 (height free).
+        let (min, max) = (Some((700, 450)), Some((800, 0)));
+        assert_eq!(all.resolve(now, min, max), (200, 160, 800, 560));
+        assert_eq!(Asked { width: Some(100), height: Some(100), ..Asked::default() }.resolve(now, min, max), (300, 260, 700, 450));
+        assert_eq!(clamp_size((5000, 5000), Some((0, 0)), Some((0, 900))), (5000, 900));
+    }
+
+    /// Two frames asked before the first glided are one: the later's sides over the earlier's.
+    #[test]
+    fn frames_asked_one_after_the_other_are_merged() {
+        let size = Asked { width: Some(800), height: Some(500), ..Asked::default() };
+        let position = Asked { x: Some(420), y: Some(300), ..Asked::default() };
+        assert_eq!(size.then(position), Asked { x: Some(420), y: Some(300), width: Some(800), height: Some(500) });
+        let wider = Asked { width: Some(1000), ..Asked::default() };
+        assert_eq!(size.then(position).then(wider).width, Some(1000));
+        assert_eq!(size.then(position).then(wider).height, Some(500));
+    }
+
+    /// Cocoa's y counts up from the primary screen's bottom: a window whose content's top left is 260 points under the
+    /// screen's top, 400 tall, on a screen 982 tall, has its content's bottom 322 points over the screen's bottom.
+    #[test]
+    fn top_left_bounds_are_flipped_into_cocoa_coordinates() {
+        assert_eq!(to_cocoa((300, 260, 640, 400), 982.0), Rect { x: 300.0, y: 322.0, width: 640.0, height: 400.0 });
+        // A window above the primary screen (a screen placed over it): negative y, higher in Cocoa's.
+        assert_eq!(to_cocoa((10, -500, 100, 100), 1000.0).y, 1400.0);
+    }
+
+    /// setFullScreen(true): toggled at once from windowed, the transition marked before AppKit's first notification; the
+    /// notifications move it on; reported full screen from did-enter to did-exit.
+    #[test]
+    fn full_screen_is_toggled_and_followed_through_its_transition() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut f = FullScreen::new(t0);
+        assert!(!f.step(ms(0), true, false), "nothing asked");
+        f.want(true);
+        assert!(f.step(ms(1), true, false));
+        assert_eq!(f.phase(), Phase::Entering);
+        assert!(!f.reported());
+        // Older news (none yet: count 0) does not undo the transition marked here.
+        f.observe(0, Phase::Windowed, ms(2));
+        assert_eq!(f.phase(), Phase::Entering);
+        f.observe(1, Phase::Entering, ms(5));
+        f.observe(2, Phase::FullScreen, ms(600));
+        assert!(f.reported());
+        assert!(!f.step(ms(601), true, true), "there already");
+        f.want(true);
+        assert!(!f.step(ms(602), true, true), "asked again: nothing");
+        f.want(false);
+        assert!(f.step(ms(700), true, true));
+        assert_eq!(f.phase(), Phase::Exiting);
+        assert!(f.reported(), "full screen until did-exit");
+        f.observe(3, Phase::Exiting, ms(701));
+        f.observe(4, Phase::Windowed, ms(1300));
+        assert!(!f.reported());
+    }
+
+    /// A request during a transition waits for its end (AppKit ignores a toggle meanwhile, Electron queues it); the last
+    /// request wins; a window that cannot (hidden, minimized) keeps the request for later.
+    #[test]
+    fn a_full_screen_request_during_a_transition_waits_for_its_end() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut f = FullScreen::new(t0);
+        f.want(true);
+        assert!(f.step(ms(0), true, false));
+        f.want(false);
+        assert!(!f.step(ms(100), true, true), "entering: the exit waits");
+        f.observe(1, Phase::Entering, ms(101));
+        assert!(!f.step(ms(200), true, true));
+        f.observe(2, Phase::FullScreen, ms(600));
+        assert!(!f.step(ms(601), true, true), "entered: told first (the window's events see it)");
+        assert!(f.reported());
+        assert!(f.step(ms(617), true, true), "then the exit");
+        assert_eq!(f.phase(), Phase::Exiting);
+        f.observe(3, Phase::Exiting, ms(602));
+        f.observe(4, Phase::Windowed, ms(1200));
+        // Hidden: kept until the window can.
+        f.want(true);
+        assert!(!f.step(ms(1300), false, false));
+        assert!(f.step(ms(1400), true, false));
+        // Asked and taken back before the window could: nothing.
+        let mut g = FullScreen::new(t0);
+        g.want(true);
+        g.want(false);
+        assert!(!g.step(ms(0), true, false));
+    }
+
+    /// The green button: AppKit's notifications alone move it (nothing asked).
+    #[test]
+    fn the_green_buttons_full_screen_is_followed() {
+        let t0 = Instant::now();
+        let mut f = FullScreen::new(t0);
+        f.observe(1, Phase::Entering, t0);
+        assert!(!f.step(t0, true, true));
+        f.observe(2, Phase::FullScreen, t0 + Duration::from_millis(600));
+        assert!(f.reported());
+    }
+
+    /// A transition AppKit never ends (a refused toggle) is over after TRANSITION_LIMIT, where the window's style says.
+    #[test]
+    fn a_transition_never_ended_is_taken_back_from_the_style() {
+        let t0 = Instant::now();
+        let mut f = FullScreen::new(t0);
+        f.want(true);
+        assert!(f.step(t0, true, false));
+        let late = t0 + TRANSITION_LIMIT + Duration::from_millis(1);
+        assert!(!f.step(t0 + Duration::from_millis(2000), true, false));
+        assert_eq!(f.phase(), Phase::Entering);
+        assert!(!f.step(late, true, false));
+        assert_eq!(f.phase(), Phase::Windowed);
+        // Asked again then: toggled again.
+        f.want(true);
+        assert!(f.step(late, true, false));
+    }
+
+    /// A closing window is kept until the window server shows it no more, CLOSE_LIMIT at most.
+    #[test]
+    fn a_closing_window_waits_for_its_animation_and_no_longer() {
+        let t0 = Instant::now();
+        let c = Closing { started: t0, number: 1 };
+        let at = |n: u64| t0 + Duration::from_millis(n);
+        assert!(!c.over(at(50), Some((true, 0.6))));
+        assert!(c.over(at(200), Some((true, 0.0))));
+        assert!(c.over(at(200), Some((false, 1.0))));
+        assert!(c.over(at(10), None));
+        assert!(c.over(at(500), Some((true, 0.9))));
+    }
+
+    /// Going full screen and back sends no maximize or unmaximize: the window zoomed to the screen meanwhile is not
+    /// maximized; windowed again, it is what the engine says.
+    #[test]
+    fn full_screen_is_no_maximize() {
+        for phase in [Phase::Entering, Phase::FullScreen, Phase::Exiting] {
+            assert!(!maximized(phase, || true, false), "{phase:?}");
+            assert!(maximized(phase, || false, true), "{phase:?}");
+        }
+        assert!(maximized(Phase::Windowed, || true, false));
+        assert!(!maximized(Phase::Windowed, || false, true));
+    }
+
+    /// A line said to a pipe nobody reads (the Electron app's process ended as its window closes) is dropped: the
+    /// window's process goes on, its closing animation with it (a print panicked there, the window gone at once).
+    #[test]
+    fn a_line_said_to_nobody_does_not_end_the_process() {
+        struct Gone;
+        impl std::io::Write for Gone {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        say(&mut Gone, format_args!("froglight: start-up snapshot taken on closing ({} KB)", 12));
+        let mut read = Vec::new();
+        say(&mut read, format_args!("window: {} closing", 1));
+        assert_eq!(read, b"window: 1 closing\n");
+    }
+}

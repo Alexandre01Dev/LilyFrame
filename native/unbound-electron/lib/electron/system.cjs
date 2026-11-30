@@ -851,9 +851,11 @@ class ShareMenu extends EventEmitter {
 
 /**
  * Electron's views: a tree of them in each window (`win.contentView`, its children added with `addChildView`), each
- * with its bounds and visibility. The tree is kept as Electron keeps it; FrogLight draws only the window's own page,
- * not the pages of the WebContentsViews in it (docs/electron-compat.md).
+ * with its bounds (in its parent's coordinates) and visibility. The window's FrogLight draws the page of each
+ * WebContentsView in it at the view's place in the window, as the tree paints (windows.cjs `_layoutViews`); a change
+ * to the tree lays it out again. Plain views (View, ImageView) draw nothing of their own (docs/electron-compat.md).
  */
+const viewsChanged = (...views) => require('./windows.cjs').viewsChanged(...views);
 class View extends EventEmitter {
   #children = [];
   constructor() {
@@ -874,25 +876,37 @@ class View extends EventEmitter {
     const at = Number.isInteger(index) && index >= 0 && index < this.#children.length ? index : this.#children.length;
     this.#children.splice(at, 0, view);
     view._parent = this;
+    viewsChanged(this);
   }
   removeChildView(view) {
     const at = this.#children.indexOf(view);
     if (at < 0) return;
     this.#children.splice(at, 1);
     view._parent = null;
+    viewsChanged(this);
   }
   setBounds(b) {
     const next = { x: Math.round(+b.x || 0), y: Math.round(+b.y || 0), width: Math.max(0, Math.round(+b.width || 0)), height: Math.max(0, Math.round(+b.height || 0)) };
     const changed = ['x', 'y', 'width', 'height'].some((k) => next[k] !== this._bounds[k]);
     this._bounds = next;
-    if (changed) this.emit('bounds-changed');
+    if (changed) {
+      this.emit('bounds-changed');
+      viewsChanged(this);
+    }
   }
   getBounds() {
     return { ...this._bounds };
   }
-  setBackgroundColor() {}
+  /** The colour drawn under a WebContentsView's page (Electron's '#RRGGBB' or '#AARRGGBB', rgb(), rgba(), 'transparent'; white otherwise). */
+  setBackgroundColor(color) {
+    this._background = color == null ? null : String(color);
+    viewsChanged(this);
+  }
   setVisible(visible) {
-    this._visible = !!visible;
+    const next = !!visible;
+    if (next === this._visible) return;
+    this._visible = next;
+    viewsChanged(this);
   }
   getVisible() {
     return this._visible;
@@ -901,7 +915,7 @@ class View extends EventEmitter {
 }
 /**
  * A view showing a page: its WebContents is always there, the one it was given (`webContents`) or a new one from its
- * `webPreferences` (windows.cjs viewWebContents: that page runs, not shown yet).
+ * `webPreferences` (windows.cjs viewWebContents), its page drawn at the view's place in the window it is in.
  */
 class WebContentsView extends View {
   constructor(options = {}) {

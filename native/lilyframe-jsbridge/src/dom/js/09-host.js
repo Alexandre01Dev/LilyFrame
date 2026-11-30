@@ -903,20 +903,36 @@
     if (asURL) return asURL;
     throw new TypeError(`Failed to resolve module specifier "${specifier}". Relative references must start with either "/", "./", or "../".`);
   }
-  // A URL of the page's site as the host knows it: its path when it is the page's origin, the URL otherwise.
+  // A URL of the page's site as the host knows it: its path when it is a file of the page's origin (http, https, file),
+  // the URL otherwise (a page of an Electron app's own scheme, `app://host/…`: the host asks the app for the address,
+  // never a path of this disk).
   function sitePath(url) {
     try {
       const u = new URL(url);
       const page = new URL(currentURL());
       // (Its path as the disk has it: VS Code's file URIs encode the drive's colon, file:///c%3A/...)
-      if (u.protocol === page.protocol && u.host === page.host) return (u.protocol === 'file:' ? decodeURIComponent(u.pathname) : u.pathname) + u.search;
+      if (u.protocol === page.protocol && u.host === page.host && /^(https?|file):$/.test(page.protocol)) return (u.protocol === 'file:' ? decodeURIComponent(u.pathname) : u.pathname) + u.search;
     } catch { /* not a URL */ }
     return url;
+  }
+  // A script element's `src` as an address of its own (read against the document's base URL), or null when it is one
+  // already or names none: what the host is asked for when the `src` as written is no file it knows (a script a script
+  // added, `/assets/a.js` of a page of `app://host/`).
+  function scriptAddress(src) {
+    try {
+      const href = new URL(src.trim(), documentBaseURL(mainDocument)).href;
+      return href === src ? null : href;
+    } catch { return null; }
   }
   const moduleSources = (url) => {
     // (A blob: module is the page's own bytes, a data: one its URL's: VS Code's import map of its style sheets gives
     // each one a blob: module that adds its <link>.)
-    const code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
+    let code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
+    // (A module of a page of an Electron app's own scheme is named by its path too, which the host reads as one of this
+    // disk: its address is what it is asked for then, as a script element's.)
+    if ((code === undefined || code === null) && url.startsWith('/') && !/^(https?|file):/i.test(currentURL())) {
+      try { code = hostCall('script.load', new URL(url, currentURL()).href); } catch { /* not a URL */ }
+    }
     if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
     return code;
   };
@@ -930,7 +946,12 @@
       if (/^\s*data:/i.test(src)) {
         const r = hostFetch(src.trim(), 'GET', new Headers(), null);
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
-      } else code = hostCall('script.load', src);
+      } else {
+        code = hostCall('script.load', src);
+        const address = code === undefined || code === null ? scriptAddress(src) : null;
+        const again = address === null ? null : sitePath(address);
+        if (again !== null && again !== src) code = hostCall('script.load', again);
+      }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
         currentScript = previous;
@@ -941,6 +962,12 @@
     } else {
       name = module ? currentURL().split('#')[0] + '#inline-module-' + ++inlineModules : currentURL() + ' (inline script)';
       code = N.string(id, 4);
+    }
+    // A module's imports are read against its own address, not the document's: one whose src is a relative path into
+    // another folder (`js/main.mjs`, importing `./dep.mjs`) is named by its address, as the modules it imports are.
+    if (module && src !== null && /\//.test(src) && !/^\s*(\/|[a-zA-Z][a-zA-Z0-9+.-]*:)/.test(src)) {
+      const address = scriptAddress(src);
+      if (address !== null) name = moduleName(address);
     }
     try {
       const evaluation = evalScript(code, name, module);
@@ -989,6 +1016,49 @@
       handlerAttributeChanged(e, local, ns, value);
       if (ns === null && local === 'src' && isHtml(e, 'script') && old === null && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
       if (ns === null && local === 'value' && isHtml(e, 'input')) hostProperty(e, 'value', inputValue(e));
+    };
+  }
+  // A style sheet link fires `load` once its sheet is fetched and `error` when it cannot be, as Chromium's does: when it
+  // is connected to the page's document with an href and `stylesheet` among its rel, and again when its href or rel
+  // changes while it is. Scripts wait for it: rspack's and webpack's CSS chunk loading settles a chunk's promise in its
+  // link's onload (Fluxer's app never mounted, its chunks' promises pending), and Vite's preload helper. The host lays the
+  // sheet out itself; the bridge only asks it whether it has the file (`resource.exists`), as for an image.
+  {
+    const sheetRequests = new Map();
+    const sheetLink = (id) => isHtml(id, 'link') && /(^|\s)stylesheet(\s|$)/i.test(N.getAttr(id, 'rel') || '') && inDocument(id) === mainDocument;
+    const sheetExists = (href) => {
+      let url, page;
+      try {
+        url = new URL(href, documentBaseURL(mainDocument));
+        page = new URL(currentURL());
+      } catch { return false; }
+      if (url.protocol === 'data:') return true;
+      if (url.protocol === 'blob:') return blobURLs.has(url.href);
+      // (Another origin's sheet is the host's to fetch: the bridge cannot tell, and says it loaded.)
+      if (url.protocol !== page.protocol || url.host !== page.host) return true;
+      const answer = hostCall('resource.exists', sitePath(url.href));
+      return answer !== '0' && answer !== 0 && answer !== false;
+    };
+    const loadSheet = (id) => {
+      const href = N.getAttr(id, 'href');
+      if (href === null || href.trim() === '' || !sheetLink(id)) return;
+      const n = (sheetRequests.get(id) || 0) + 1;
+      sheetRequests.set(id, n);
+      queueTask(() => {
+        if (sheetRequests.get(id) !== n) return;
+        sheetRequests.delete(id);
+        if (sheetLink(id)) fireEvent(wrap(id), new Event(sheetExists(href) ? 'load' : 'error'));
+      });
+    };
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      loadSheet(id);
+    };
+    const previousAttribute = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previousAttribute(e, local, ns, old, value);
+      if (ns === null && (local === 'href' || local === 'rel') && old !== value && isConnected(e)) loadSheet(e);
     };
   }
 
@@ -1595,8 +1665,13 @@
       invalidateLayoutCache();
       // The host's on the first load only: a later __lily_load, which a page can make itself, keeps it.
       if (!hostLoaded) {
+        // (A page from the web whose network is an Electron app's main process: its cookies and navigations are its.)
+        networkPage = !!m.network;
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
+        if (Array.isArray(m.standardSchemes)) {
+          for (const scheme of m.standardSchemes) if (typeof scheme === 'string' && /^[a-z][a-z0-9+.-]*$/.test(scheme)) standardSchemes.add(scheme + ':');
+        }
       }
       hostLoaded = true;
       readyState = 'loading';

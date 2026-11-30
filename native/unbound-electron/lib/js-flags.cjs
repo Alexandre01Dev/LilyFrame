@@ -79,15 +79,19 @@ function flagName(flag) {
  * (the parent's when the fork names none) or in its NODE_OPTIONS, is left to it. A fork of another executable
  * (`options.execPath`) is left as it is, and so is every process the app spawns: a Node run from the terminal or
  * debugged is the user's own.
+ *
+ * On macOS, a process started from an app bundle (`bundle`: lib/app-bundle.cjs's startedFrom) forks from it as well,
+ * as Electron's Node, the app's executable, does: the child has the same main bundle.
  */
-function forkOptions(options, { execPath = process.execPath, execArgv = process.execArgv, env = process.env } = {}) {
+function forkOptions(options, { execPath = process.execPath, execArgv = process.execArgv, env = process.env, bundle = require('./app-bundle.cjs').startedFrom() } = {}) {
   const o = options || {};
   if (o.execPath !== undefined && o.execPath !== execPath) return null;
   const childArgv = o.execArgv === undefined ? execArgv : o.execArgv;
   const childEnv = o.env || env;
   const given = new Set([...nodeArgs(childArgv), ...splitFlags(childEnv.NODE_OPTIONS)].map(flagName));
   const missing = runtimeFlags(env).filter((flag) => !given.has(flagName(flag)));
-  return missing.length ? { ...o, execArgv: [...missing, ...childArgv] } : null;
+  if (!missing.length && !bundle) return null;
+  return { ...o, ...(missing.length ? { execArgv: [...missing, ...childArgv] } : {}), ...(bundle ? { execPath: bundle } : {}) };
 }
 
 const WRAPPED = Symbol('unbound-electron fork');

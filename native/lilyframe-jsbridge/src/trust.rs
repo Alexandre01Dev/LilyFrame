@@ -96,8 +96,11 @@ impl World {
 
 /// Whether an address leaves the app (the system's browser or mail client).
 fn external(url: &str) -> bool {
-    let scheme = url.trim_start().split(':').next().unwrap_or("").to_ascii_lowercase();
-    matches!(scheme.as_str(), "http" | "https" | "mailto")
+    matches!(scheme(url).as_str(), "http" | "https" | "mailto")
+}
+
+fn scheme(url: &str) -> String {
+    url.trim_start().split(':').next().unwrap_or("").to_ascii_lowercase()
 }
 
 /// The operations a worker's scope may ask besides the bridge's own (`lily.*`, `net.*`): its console, its scripts, its
@@ -174,7 +177,10 @@ pub fn check(world: &World, kind: i32, op: &str, arg: &[u8]) -> Result<bool, Str
         }
         "navigate" => {
             let url = Json::parse(&String::from_utf8_lossy(arg)).ok().and_then(|j| j.get("url").and_then(Json::str).map(str::to_owned)).unwrap_or_default();
-            if external(&url) && !(main && (world.activation_fresh() || caps.granted("open-external"))) {
+            // (A page from the web in an Electron app's window going to another page of the web does not leave the
+            // app: its main process loads or refuses it, as Electron's will-navigate, on no gesture.)
+            let in_app = main && world.network_page.get() && matches!(scheme(&url).as_str(), "http" | "https");
+            if external(&url) && !in_app && !(main && (world.activation_fresh() || caps.granted("open-external"))) {
                 return Err(refusal("open-external", "Leaving the app for a web or mail address without the user's gesture"));
             }
             if !main && kind == REALM_WORKER {
@@ -319,6 +325,25 @@ mod tests {
         let granted = Declared::new("capability open-external");
         assert_eq!(check(&granted, REALM_MAIN, "navigate", b"{\"url\":\"https://example.com/\"}"), Ok(true), "open-external");
         assert_eq!(check(&granted, REALM_MAIN, "open", b"{\"url\":\"https://example.com/\"}"), Ok(true), "open-external");
+    }
+
+    /// A page from the web whose network is its app's main process (an Electron app's window): another page of the web
+    /// stays in the app, on no gesture; a mail address, a window, an iframe's or a worker's navigation are as before.
+    #[test]
+    fn the_native_check_keeps_a_page_from_the_webs_navigations_in_its_app() {
+        let web = Declared::new("");
+        web.network_page.set(true);
+        let next = b"{\"url\":\"https://net.test/next\"}";
+        assert_eq!(check(&web, REALM_MAIN, "navigate", next), Ok(true), "the page's own network");
+        assert!(check(&web, REALM_MAIN, "navigate", b"{\"url\":\"mailto:a@net.test\"}").is_err(), "mail leaves the app");
+        assert!(check(&web, REALM_MAIN, "open", next).is_err(), "a window is not a navigation");
+        assert!(check(&web, REALM_FRAME, "navigate", next).is_err(), "an iframe's realm");
+        assert_eq!(check(&web, REALM_WORKER, "navigate", b"{\"url\":\"page2.html\"}"), Ok(false), "a worker");
+        let page = Declared::new("");
+        assert!(check(&page, REALM_MAIN, "navigate", next).is_err(), "a page of the app's own");
+        assert!(crate::idb::load_network(r#"{"href":"https://net.test/","network":true,"html":"<p>{\"network\":false}"}"#));
+        assert!(!crate::idb::load_network(r#"{"href":"https://net.test/","network":true,"network":false}"#), "said twice");
+        assert!(!crate::idb::load_network(r#"{"href":"https://net.test/","html":"\"network\":true"}"#), "not its first level");
     }
 
     #[test]

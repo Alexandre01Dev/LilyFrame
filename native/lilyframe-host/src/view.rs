@@ -144,6 +144,13 @@ pub trait Host: Textures {
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
     fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
+    /// The images of another page drawn now (an Electron WebContentsView's, `view_pages.rs`, of a site of its own):
+    /// swapped with the host's own, and swapped back once it is drawn. False for a host that keeps no images of its own.
+    fn swap_images(&mut self, _images: &mut crate::images::ImageStore) -> bool {
+        false
+    }
+    /// A page's images that no page draws any more (a view's page gone): their textures given back.
+    fn drop_images(&mut self, _images: crate::images::ImageStore) {}
 }
 
 /// The pointer's look a view asks for: the arrow, or a CSS keyword (LilyFrame's numbering: 0 auto … 35 zoom-out).
@@ -2299,8 +2306,7 @@ impl View {
             || self.hbar.pressed_arrow != 0
             || self.selecting
             || self.field_selecting
-            || (self.bar.style.hide_after > 0.0
-                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
+            || self.bars_changing()
             || self.frames_animating()
             || self.rasters_pending
             || self.transitions.active()
@@ -2336,10 +2342,24 @@ impl View {
 
     /// When the next frame is wanted at the latest (a caret's next blink).
     pub fn wake_at(&self) -> Option<Instant> {
-        match (self.wake, self.frames_wake_at()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.wake, self.frames_wake_at(), self.bars_held_until()].into_iter().flatten().min()
+    }
+
+    /// Whether an overlay scroll bar changes on screen now: one fading out, hovered or dragged. One shown at rest before
+    /// it fades changes nothing until then (`wake_at` has that moment), and one with nothing to scroll is not drawn: a
+    /// view counted them as animating, so its host asked for frames that drew the same picture, as fast as it could,
+    /// for the second and a quarter after a page opened or scrolled (a window's WebContentsView pages, opened while the
+    /// window runs, spun a core that long).
+    fn bars_changing(&self) -> bool {
+        let changing = |bar: &Scrollbar| bar.visibility() > 0.0 && bar.held_until().is_none();
+        self.bar.style.hide_after > 0.0
+            && (self.max_scroll_y() > 0.0 && changing(&self.bar) || self.max_scroll_x() > 0.0 && changing(&self.hbar))
+    }
+
+    /// When the overlay scroll bars shown at rest start to fade.
+    fn bars_held_until(&self) -> Option<Instant> {
+        let held = |bar: &Scrollbar, scrolls: bool| if scrolls { bar.held_until() } else { None };
+        [held(&self.bar, self.max_scroll_y() > 0.0), held(&self.hbar, self.max_scroll_x() > 0.0)].into_iter().flatten().min()
     }
 
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.

@@ -451,7 +451,10 @@ again from it, once and in place (`process.execve`, the same restart the V8 flag
 - `UNBOUND_ELECTRON_APP_BUNDLE=0` runs the main process from its Node as it is. So does a Node already in a bundle (an
   Electron's own, under `ELECTRON_RUN_AS_NODE`). If the bundle cannot be written, the launcher warns and runs the app
   from its Node.
-- Utility processes do not run from a bundle: an addon that needs one there still aborts.
+- Utility processes (`utilityProcess.fork`) and the app's forks of its Node (`child_process.fork` with no `execPath`
+  of its own) start from the bundle's executable too (`lib/app-bundle.cjs`'s `startedFrom`), as Electron's start from
+  the app's: they have the same main bundle, and an addon that needs one works there as well. A utility process run as
+  a thread shares the main process's.
 
 **The system's libraries.** Electron's framework links about sixty system libraries and frameworks (AppKit,
 AuthenticationServices, Security, LocalAuthentication…). An addon built with `-undefined dynamic_lookup` can leave
@@ -491,7 +494,7 @@ runtime holds it: the runtime takes the page's `lilyframe` object before the pag
 - What happens to the window comes back as an `EVENT`: the user's close (`close` can be prevented), resize, move,
   focus, blur, `did-finish-load`, a menu click.
 
-A page is loaded from a `file:` URL, or from a URL of a custom scheme whose handler gives a file (see
+A page is loaded from a `file:` URL, or from a URL of a custom scheme whose handler gives a file or bytes (see
 [Custom schemes](#custom-schemes)).
 - The window serves a folder: `UNBOUND_ELECTRON_SITE`, else the app's folder when the page is in it, else the page's
   folder.
@@ -505,19 +508,171 @@ A page is loaded from a `file:` URL, or from a URL of a custom scheme whose hand
   `getContentView`).
 
 A `WebContentsView` has its WebContents from the start, as in Electron. Claude desktop keys a WeakMap on it and
-stopped there ("Invalid value used as weak map key") while it had none. Its page loads and runs in a hidden window of
-its own, a page host: its preload, IPC and load events work, and `BrowserWindow.fromWebContents` gives the window the
-view is in. Page hosts are not in `getAllWindows()`, are not announced by `browser-window-created`, and do not count
-for `window-all-closed`.
+stopped there ("Invalid value used as weak map key") while it had none. `BrowserWindow.fromWebContents` gives the
+window the view is in.
 
-**What is missing: the page is not drawn in the window the view is in.** FrogLight draws one page a window, and warns
-once ("a WebContentsView's page runs but is not shown in its window yet"). Claude desktop shows its pages that way, so
-its window stays blank. Drawing them needs FrogLight to lay out several pages in one window, at their views' bounds:
-host work, not started.
+**A view's page is drawn in its window, at its view's bounds, and gets its input there**, as Electron draws it:
+- **One process a window, one page a view.** The window's FrogLight holds its views' pages beside its own
+  (`lilyframe-host`'s `view_pages.rs`). Each has its own document and layout, its own JS world (its iframes' worlds
+  with it), its own preload and its own images. Each also has its own link to the main process, made with the
+  window's endpoint and token and the view's webContents id (`electron::connect_page`). So its IPC, `sendSync`,
+  requests, load events and commands are its own, as Electron keeps one renderer per webContents.
+- **The window's commands.**
+  - `viewPage {id, site, page, width, height}` opens a view's page; `viewPageDrop` drops it.
+  - `viewLayout {views: [{id, x, y, width, height, clip, visible, background}]}` places the pages bottom to top, in
+    the order the view tree paints (a view's children over it, later siblings over earlier ones). Each entry gives
+    the view's bounds in the window, the part of it its parents leave (`clip`), whether it and its parents are
+    visible, and its background.
+  - unbound-electron sends `viewLayout` again, once a turn, whenever the tree changes (`addChildView`,
+    `removeChildView`, `setBounds`, `setVisible`, `setBackgroundColor`) and whenever the window is resized.
+  - The window's `contentView` fills the window. The other views keep the bounds the app gives them, as in Electron
+    (Claude sets them on the window's `resize`).
+  - A window that shows only views (no page of its own) is started on a blank page.
+- **Drawing.** Each frame, each page's scripts take their turn as that page's. Then the window's page is drawn, and
+  each visible view's page over it, at its bounds, within its clip, on its background. The background is white unless
+  `setBackgroundColor` gives another (Electron's `#AARRGGBB`).
+- **Input.**
+  - The pointer goes to the topmost visible view's page under it, or to the page a press began on until the buttons
+    are up. That page's scripts hear it in their own client area (`clientX` counts from the view's corner).
+  - A press focuses the page under it, as `webContents.focus()` does, and each page is told `focus` and `blur`.
+    Pressing the window's own page gives the keys back to it.
+  - Keys and characters go to the focused page. A key that page cancels types nothing.
+  - The wheel and a trackpad's scroll go to the page under the pointer. When the pointer leaves the window, the page
+    it was over is told.
+  - The cursor is the one of the page under the pointer, and the theme reaches every page.
+  - FrogLight's scripted steps (`--click`, `--key`, `--type-text`) are routed the same way.
+- **The loop** wakes for a page's timers, animations and pending messages, and sleeps otherwise.
 
-**Remote pages are not loaded.** A window's page is a file: a `file:` URL, or a URL of the app's scheme whose handler
-gives a file. `loadURL('https://…')` fails with `ERR_UNKNOWN_URL_SCHEME` (Claude desktop's `https://claude.ai`). A
-page's own fetches do reach the network.
+**A view whose page loads before it is in a window** (the decision taken):
+- Its page loads and runs in a hidden FrogLight of its own, a page host. Its preload, IPC and load events work, as
+  Electron loads a view's page whether it is shown or not.
+- Page hosts are not in `getAllWindows()`, are not announced by `browser-window-created`, and do not count for
+  `window-all-closed`.
+- When the view is put in a window, its page moves there: the page host ends and the window's FrogLight opens the page
+  again. This is a reload: its scripts start again and its state is lost.
+- A view taken out of its window leaves its page in that window's process, hidden and running. Put back in the same
+  window, it shows at once, without a reload. Put in another window, its page is opened again there.
+- A page whose view is not shown (hidden, out of the window, of no size) is laid out unseen until it has loaded. Its
+  scripts start after its first frame, and an app often shows a view only once its page has loaded.
+- Once loaded and out of sight, a page is not laid out and asks for no frame (Chromium stops painting a hidden page
+  too). Its timers and messages still run.
+
+**What is left** (the differences are also in [Not as in Electron](#not-as-in-electron)):
+- A view's page starts again when it moves to a window (from its page host or from another window). It also starts
+  again when the window's own page navigates, since the window gets a new FrogLight and its views' pages go with it.
+- All of a window's pages share its thread. A busy view page (a long parse, a synchronous request) holds up the window
+  and its other pages; Chromium gives each page its own renderer.
+- Not given to a view's page yet:
+  - zoom (`setZoomLevel` on a view's contents warns once);
+  - drag regions (`-webkit-app-region` in a view's page does not move the window);
+  - a trackpad's pinch (ignored over a view);
+  - a sideways wheel.
+- A plain `View`'s background colour is not drawn; only a `WebContentsView`'s is, under its page.
+- A trackpad scroll goes to the page under the pointer at each of its events. A gesture that crosses a view's edge is
+  therefore split between two pages; Chromium keeps a gesture on the page where it began.
+- The image decoder's worker threads ask the window's link, not the view page's, for files of the app's scheme. This
+  matters only for a view of another session whose handlers differ.
+- `did-frame-navigate` is not emitted. Claude desktop waits for a subframe's `did-frame-navigate` to show its view
+  again ([Other Electron apps](#other-electron-apps-claude-bitwarden-fluxer)). Emitting it for a subframe needs the
+  window to tell the main process which of its requests is for an iframe's document.
+
+`UNBOUND_ELECTRON_TRACE_VIEWS=1` prints a window's views each time their layout changes: each one's page, whether it is
+shown or hidden (by itself or by a parent), its box and its clip.
+
+**Pages from the web.** `loadURL('https://…')` (a window's `loadURL`, `webContents.loadURL`, a `WebContentsView`'s)
+loads the page as Electron does, and it runs in LilyFrame's engine, so the app's preload and its IPC run in it. The
+main process is the page's network, as Chromium's network service is a renderer's (`lib/electron/network.cjs`,
+`lib/electron/cookies.cjs`, `protocol.cjs`'s `respond` and `loadPage`):
+- **The page** is fetched through the window's session: its user agent, a browser's headers (`Accept`,
+  `Accept-Language`, `Referer` by `strict-origin-when-cross-origin`), its `webRequest` listeners (a redirect they ask for
+  included), a `protocol.handle('https')` (or `'http'`) of that session in place of the network, and its cookies.
+  Redirects are followed (at most 20, then `-310`; a 303, and a `POST`'s 301 or 302, become a `GET`; `Authorization`
+  dropped across origins), with `will-redirect` (preventable) and `did-redirect-navigation`. Then `did-navigate` (any
+  status: a 403 is a page too) and `did-finish-load`. A failure is `did-fail-load` with Chromium's code (`-105` name not
+  resolved, `-102` refused, `-101` reset, `-118` timed out, `-200` to `-202` certificates, `-3` aborted), and the
+  promise rejects as Electron's: `ERR_NAME_NOT_RESOLVED (-105) loading '…'`. `loadURL`'s `httpReferrer`,
+  `extraHeaders`, `postData` and `userAgent` are honoured.
+- **Its address is kept.** The body is spooled where the spool mirrors its address (`<scheme>/<host>/<path>`, a port
+  written `host!port`), and FrogLight started on it: `location` is the address it ended at, its origin that address's,
+  a secure context by the usual rule (https, loopback). Relative, root-relative (`/a.js`) and scheme-relative
+  (`//cdn/x.js`) names resolve against it.
+- **Its files and fetches** are asked of the main process by address, through the same session: classic scripts,
+  modules (their imports read against the module's own address), style sheets (another origin's sheet has its `url()`s
+  made absolute), images, fonts (another origin's not tested), iframes' documents, `fetch` and `XMLHttpRequest`. A page's fetch gives its credentials
+  and mode: another origin's answer is CORS's to let through (refused without `Access-Control-Allow-Origin`, a preflight
+  `OPTIONS` for a non-simple request, only the exposed headers kept, `no-cors` opaque), and `Response.url`,
+  `redirected` and `type` are the network's.
+- **Cookies are one store**: the session's (`session.cookies`: `get`, `set`, `remove`, `flushStore`, the `changed`
+  event; those with an expiry kept in `unbound-cookies.json` under `userData` for the default session and a `persist:`
+  partition, everything in memory for the others). The servers' `Set-Cookie` goes there, `document.cookie` reads and
+  writes it (HttpOnly ones neither read nor replaced), and the page's requests carry it.
+- **Its navigations are the main process's**: the page going to another address of the web (`location.href`, a link,
+  `location.reload()`) needs no gesture there, emits `will-navigate` (preventable) and loads the new page as
+  `loadURL` does, the window's FrogLight started again on it.
+
+The live test (`remote-page`) loads such a page from a server on 127.0.0.1, in a window and in a `WebContentsView`.
+
+What is not done, and what differs from Chromium:
+- **A page's requests are synchronous on its thread.** The page waits while the main process fetches (30 s at most for
+  a request, 28 s for the network), and a body comes whole: no streaming of a response into the page.
+- **Not through the session**: WebSocket (the bridge's own network, when the page is granted `net`, without the
+  session's cookies). There is no `EventSource`. A worker's requests take the page's route but are not tested. The main
+  process's own `net.fetch` and `net.request` are Node's fetch: they neither send nor keep the session's cookies
+  (`useSessionCookies`, `credentials` ignored) and pass no `webRequest` listener.
+- **Missing from the network**: an HTTP cache (each address is fetched once per page: the spool), the preflight cache,
+  `SameSite` (cookies are sent cross-site), the public suffix list (a `Domain` cookie is refused only for a bare
+  top-level name), authentication prompts (`login`), client certificates, proxies.
+- **Another origin's iframe** (a CAPTCHA's frame, a sign-in provider's) is fetched through the session but shown
+  without its scripts: the realms of one world are not isolated from one another, so the bridge runs no other origin's
+  scripts in them. A request made from inside an iframe names the top page as its initiator.
+- **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
+  charset>` is read). The spool keeps one file per path: two addresses differing by their query share it.
+- **A module script of another origin is not CORS-checked.**
+
+**The system's web view is something else.** FrogLight shows an iframe at a web address through the platform's web
+view in one case (`froglight/src/webview.rs`, the `lilyframe_webview` module, `native/lilyframe-webview`). That module
+exists for Windows only (WebView2; macOS's WKWebView side never ran), and a system web view runs no preload and no IPC,
+and does not share the session's cookies. Pages from the web above do not use it.
+
+### Window animations
+
+A FrogLight window comes, changes and goes as a macOS window does (`native/froglight/src/window_motion.rs`, AppKit
+reached through the Objective-C runtime on the `NSWindow` behind GLFW's; no engine change). AppKit animates all of it;
+FrogLight lets it, and gives it the right frame first.
+- **Opening.** Every window is made hidden and shown once its first frame is presented: AppKit's opening animation (the
+  window grows into place in about 0.2 s) shows the page, never an empty window. It is where it was asked to be before
+  it appears. Before, it opened at GLFW's default place (centred: 784,276 here) and jumped to its own at the end of the
+  animation: the engine moves a window outside AppKit's run loop, and the move reaches the window server only when the
+  loop turns. FrogLight now orders the window in right after the poll, Core Animation's transaction flushed first
+  (`[CATransaction flush]`), and wakes the loop for it (it slept up to half a second). `show` makes the window key (GLFW's
+  show and focus, as Electron's `activate` and `makeKeyAndOrderFront:`); `showInactive` is `orderFrontRegardless`, as
+  in Electron, with no `focus` event.
+- **`animate`.** `setBounds(bounds, true)`, `setSize(w, h, true)`, `setPosition(x, y, true)`, `setContentBounds` and
+  `setContentSize` with it glide: AppKit's `setFrame:display:animate:`, as Electron calls it (0.2 to 0.35 s). The page
+  is laid out and drawn at each step from the resize callback, as during a live resize: frames captured mid-glide show
+  it at the in-between size, never stretched. The size is kept within the window's limits first (Electron checks them,
+  `setFrame` does not). Nothing happens in full screen, as with Electron's `SetBounds`. A hidden or minimized window takes
+  its frame at once.
+- **Full screen** is AppKit's `toggleFullScreen:` (its own space and transition, the menu bar and the notch as any
+  app's), followed through AppKit's notifications, the green button's included. `enter-full-screen` comes at
+  did-enter and `leave-full-screen` at did-exit, as in Electron. Before, it was the engine's change of display mode (the
+  screen switched to 1920x1200 and took about 4 s to come back). A `setFullScreen` asked during a transition is done
+  once it ends, its end told first. No `maximize` or `unmaximize` comes meanwhile: the window fills the screen, and
+  Electron sends none.
+- **Closing.** The window is ordered out first, and destroyed once the window server no longer shows it (AppKit's fade
+  and shrink, about 0.25 s; 0.5 s at most); the start-up snapshot is taken meanwhile. Before, the process ended under
+  the animation and cut it. An app that quits at `window-all-closed` exits at once: FrogLight's closing lines are written
+  without panicking on a pipe nobody reads any more, which also ended the process under the animation.
+- **Hiding, minimizing, zooming** were AppKit's already (`orderOut:` fades the window, `miniaturize:` is the genie).
+
+On Windows and Linux the window managers animate showing, minimizing and maximizing themselves. An Electron window is
+shown at its first frame there too (`showInactive` with GLFW's focus-on-show off), `animate` sets the frame at once,
+and `setFullScreen` is still the engine's change of video mode. None of it is tested there.
+
+How it is checked: a window-server sampler (`CGWindowListCopyWindowInfo` every 2 ms: bounds, alpha, on screen; it needs
+no screen-recording permission) read beside FrogLight's `FROGLIGHT_TRACE_WINDOW=1` lines (each with the time since the
+epoch in milliseconds), and `FROGLIGHT_CAPTURE_EACH` frames (those drawn during a glide or a live resize are numbered
+from 1000000).
 
 ### The renderer: preload and IPC
 
@@ -574,21 +729,41 @@ once per address, and loads that file:
 A scheme counts as the app's when it is not a web scheme (`http`, `https`, `file`, `data`, `blob`, `about`, `lily`…)
 and is longer than one letter, since `C:` is a Windows drive.
 
-**Handlers that answer with a body are not served yet.** A `protocol.handle` handler answering with bytes, a string
-or a stream (a `Response` built from a body, not `net.fetch` of a file) gives the window no file. The page then fails
-with `ERR_UNKNOWN_URL_SCHEME` (-302). Fluxer (Electron 44) serves its whole app that way:
-- `fluxer-app://app/channels/@me`, an `index.html` written for each request, with a CSP nonce;
-- its assets, as streams;
-- an API proxy, over `POST`.
+**Handlers that answer with a body.** A `protocol.handle` handler may answer with bytes, a string or a stream (a
+`Response` built from a body), and the buffer, string and stream protocols always do. Fluxer (Electron 44) serves its
+whole app that way: `fluxer-app://app/channels/@me` is an `index.html` written for each request (with a CSP nonce),
+its assets are streams, and an API proxy answers `POST`s. unbound-electron serves them as Electron does:
+- **The spool.** What a window loads as a file (its page, scripts, style sheets, fonts, images) is written to a
+  private folder that mirrors the scheme's addresses: `$TMPDIR/unbound-electron-schemes-XXXXXX/<scheme>/<host>/<path>`
+  (a page whose path ends in `/` is its `index.html`). The folder is removed when the main process exits.
+- **The page keeps its address.** The window's INIT names the folder and the address it stands for (`schemeSite`),
+  and `lilyframe-compiler`'s `site::set_scheme_site` maps one to the other. So the page's `location` is
+  `fluxer-app://app/channels/@me`, not a file path, and a relative address (`assets/a.js`) goes back to the handler.
+- **Scripts added at run time and modules** (`<script src="/assets/x.js">`, `import('/assets/m.js')`) are asked of the
+  handler by their address, read against the document's base URL.
+- **Whether a file exists** (an image's or a style sheet's `load` or `error`) is the handler's answer too: the host's
+  `resource.exists` asks the main process for the address.
+- **A page's `fetch` and XHR** of the app's scheme reach the handler whole: `REQUEST {t:'protocol-fetch', url, method,
+  headers, body}` → `{status, statusText, headers, body64}`. A `Response` keeps its status and headers, and a request
+  its method and body (`request.text()`, `uploadData`).
+- **`webRequest` on scheme requests.** `onBeforeRequest` (cancel, `redirectURL`), `onBeforeSendHeaders`,
+  `onHeadersReceived` (headers added or removed), `onCompleted` and `onErrorOccurred` run for them, with Chromium's
+  match patterns and Electron's details (`id`, `resourceType`, `webContents`, `frame`, `uploadData`).
+  `webFrameMain.fromId`, `webFrameMain.fromFrameToken` and `webContents.fromFrame` find a window's main frame: Fluxer
+  checks the frame before it adds the secret its handler requires.
+- `UNBOUND_ELECTRON_TRACE_SCHEMES=1` prints each scheme request and its outcome (`GET fluxer-app://app/assets/x.js
+  (script) → 200 18728 bytes`).
 
-It retries the load with a backoff and never gets a window. Serving it means work in the host (`lilyframe-host`,
-`lilyframe-compiler`) and a FrogLight rebuild, not in unbound-electron alone:
-1. a scheme request carrying its method, headers and body (`REQUEST {t:'protocol', url, method, headers, body}`),
-   answered with a status, headers, and either a file or the bytes (spooled to a private file, or sent in frames);
-2. the page's base URL kept as the scheme's URL, so that a relative address goes to the handler. Today
-   `site::resolve` maps a relative address to the site folder's files, and only an absolute address of the app's
-   scheme goes to the authority;
-3. `fetch` and XHR of the app's scheme with their methods and bodies.
+**Privileged schemes.** `protocol.registerSchemesAsPrivileged` is honoured in the page as Chromium honours it. The
+window's INIT carries the schemes registered `standard` and `secure`; the host passes them to the page's first
+`__lily_load`.
+- An address of a **standard** scheme with a host has an origin of its own (`fluxer-app://app`, as `https://` has),
+  not an opaque one. `location.origin`, `URL.prototype.origin` and the history API's same-origin check follow it:
+  Fluxer's router replaces `/channels/@me` by `/login` with `history.replaceState`, which threw a `SecurityError`
+  while every custom scheme had an opaque origin. Another host of the same scheme is another origin.
+- A page of a **secure** scheme is a secure context (`isSecureContext`, `crypto.subtle`).
+- The other privileges (`supportFetchAPI`, `corsEnabled`, `stream`, `codeCache`, `bypassCSP`) are not read: a page's
+  fetch of its app's scheme reaches the handler whatever they say.
 
 ### Menus, dialogs, zoom, the title bar
 
@@ -647,6 +822,9 @@ The process stays alive until `app.quit()` or `app.exit()`, even with no window,
 - `app.quit()` emits `before-quit` (cancelable), closes each window (each `close` cancelable), emits `will-quit`
   (cancelable) and `quit`, then exits.
 - `window-all-closed` is emitted when the last window closes. With no listener, the app quits, as in Electron.
+- The first `SIGTERM`, `SIGINT` or `SIGHUP` quits the app as `app.quit()` does (`before-quit` can still cancel it), as
+  Electron's shutdown detector does on POSIX; the same signal again ends the process. So a stop from scalpel or from
+  the terminal runs the app's cleanup and removes the scheme spool, which a bare Node left behind.
 - `app.requestSingleInstanceLock()` answers `true`: there is no lock between processes yet, and `second-instance`,
   `open-file` and `open-url` are never emitted. VS Code does not need them: it keeps a single instance with its own
   socket in the user data folder.
@@ -739,15 +917,15 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | Module | State |
 | --- | --- |
 | `app` | Real: lifecycle, quit sequence, paths (`getPath`, `setPath`), name, version, locale, command-line switches, `whenReady`, `focus`, `relaunch` (a new main process), `userAgentFallback`, `configureWebAuthn` (macOS: its options checked and kept, as Electron's; no platform authenticator behind them). Accepted: the single-instance lock (always granted), badge, Dock menu, jump lists, login items |
-| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)), `contentView` and `setContentView`. Not yet: navigation, child windows (see below) |
-| `View`, `WebContentsView`, `ImageView` | Partial: the tree, bounds and visibility as Electron keeps them; a `WebContentsView`'s page runs but is not drawn in its window ([Windows](#windows)) |
+| `BrowserWindow`, `BaseWindow` | Real: creation options, bounds, size limits, show and hide, focus, minimize, maximize, full screen, title, close (cancelable), the events, the title bar options (`titleBarStyle`, `frame: false`, `trafficLightPosition`, `titleBarOverlay`, `setTitleBarOverlay`, `setWindowButtonVisibility`, `setWindowButtonPosition`; the buttons' x is the system's, see [the title bar](#the-title-bar)), `contentView` and `setContentView`, the bounds setters' `animate` (macOS glides, [Window animations](#window-animations)). Not yet: navigation, child windows (see below) |
+| `View`, `WebContentsView`, `ImageView` | Partial: the tree, bounds and visibility as Electron keeps them; a `WebContentsView`'s page drawn in its window at its view's bounds, with its input; no zoom, drag regions or pinch in a view's page, and no `did-frame-navigate` ([Windows](#windows)) |
 | `webContents` | Real: `send`, `postMessage`, `ipc`, `loadURL`, `loadFile`, `executeJavaScript`, `insertCSS`, zoom, `getURL`, `getTitle`, `isLoading`, the load events, `userAgent` (its session's until it is set). Accepted: devtools, printing, `capturePage` (an empty image) |
 | `ipcMain` / `ipcRenderer` | Real: `send`, `on`, `once`, `invoke`, `handle`, `sendSync`, `postMessage` with ports, `sendTo` |
 | `contextBridge` | Partial: `exposeInMainWorld` defines the API on the page's window (no isolated world; see below) |
 | `MessageChannelMain`, `MessagePortMain` | Real, across the main process, windows and utility processes |
 | `utilityProcess` | Real. A utility process's `electron` has `MessageChannelMain`, `MessagePortMain`, `net` and `systemPreferences`; not Electron 44's `LanguageModelUtility` and `localAIHandler` (an `import` of them fails to link) |
 | `protocol` | Real for handlers that answer with a file (`registerFileProtocol`, `protocol.handle` with `net.fetch('file:…')`), and for `registerSchemesAsPrivileged`. Not yet: handlers answering with bytes, a string or a stream |
-| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent (`app.userAgentFallback` until it is set; by default `Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/… Electron/… Safari/537.36`). Accepted: cookies, cache, proxy (empty answers) |
+| `session` | Kept and given back: preloads, permission handlers, `webRequest` listeners, the user agent (`app.userAgentFallback` until it is set; by default `Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/… Electron/… Safari/537.36`). Real: `cookies` (one store with a page from the web's `document.cookie` and its requests, kept on disk for a persistent session). Accepted: cache, proxy (empty answers) |
 | `Menu`, `MenuItem` | Real for the application menu and its roles. `Menu.popup` shows nothing (only its events) |
 | `dialog` | Real: `showOpenDialog`, `showSaveDialog` (and the sync forms), `showMessageBox`, `showErrorBox`. Partial: no `filters`, at most three message-box buttons |
 | `screen` | Real on macOS (`system_profiler`): displays, scale factor, work area. `UNBOUND_ELECTRON_SCREEN` overrides it |
@@ -767,19 +945,31 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
   is. A page that does not trust its own scripts gets no protection from it. `nodeIntegration` in a page is not
   supported.
 - **A navigation restarts the window's FrogLight.** A second `loadURL` or a `reload` starts a new process for the
-  same window. In-page navigation and `window.open` are not routed to the main process yet: no
-  `will-navigate`, and `setWindowOpenHandler` decides nothing because nothing asks it.
+  same window. In-page navigation is routed to the main process (`will-navigate`) only for a page from the web going to
+  another address of the web; `window.open` is not, and `setWindowOpenHandler` decides nothing because nothing asks it.
 - **Each window is its own process**, so on macOS each has its own Dock icon and its own menu bar copy.
+- **Window animations** ([Window animations](#window-animations)): a glide sends one `resize` and one `move`, at its
+  end (Electron's come at each step); of several `setFullScreen` calls during a transition the last one wins (Electron
+  queues each); a `show: true` window appears at its first frame, not at once with its background colour.
 - **The IPC codec** copies shared references, throws on a cycle, and leaves out functions and symbols inside objects
   (the structured clone throws on them).
 - **Custom-scheme handlers** must answer with a file ([Custom schemes](#custom-schemes): what a body would take).
-- **A window's page is a file**: `loadURL` of an `http(s)` page fails with `ERR_UNKNOWN_URL_SCHEME`.
+- **A page from the web** (`loadURL('https://…')`) is loaded through the main process's network: no HTTP cache, no
+  `SameSite`, its requests synchronous, another origin's iframe without its scripts ([Windows](#windows)).
 - **macOS: only the main process runs from an app bundle**, not the utility processes
   ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)).
 - **Dialogs** ignore `filters` and `securityScopedBookmarks`; a message box shows at most three buttons.
-- **No Chromium surface**: no devtools, no printing, no `webview` tag, no `BrowserView`, no `WebContentsView` page
-  drawn in its window (it runs, hidden), no service workers, no shared textures, no `desktopCapturer`, no WebRTC beyond
-  what LilyFrame has.
+- **A `WebContentsView`'s page** ([Windows](#windows)):
+  - it starts again when its view moves into a window (from its hidden page host or from another window), and when
+    the window's own page navigates;
+  - it shares its window's thread with the window's page and the other views' pages, so a busy page (a long parse, a
+    synchronous request) holds up the whole window;
+  - it is not zoomed, has no drag regions, and gets no pinch and no sideways wheel;
+  - a trackpad gesture crossing a view's edge is split between the two pages;
+  - a plain `View`'s background colour is not drawn;
+  - `did-frame-navigate` is not emitted.
+- **No Chromium surface**: no devtools, no printing, no `webview` tag, no `BrowserView`, no service workers, no shared
+  textures, no `desktopCapturer`, no WebRTC beyond what LilyFrame has.
 
 ## Environment
 
@@ -787,6 +977,8 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 | --- | --- |
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
+| `UNBOUND_ELECTRON_TRACE_VIEWS=1` | Each window's views, each time their layout changes, on stderr: each view's page, whether it is shown or hidden (by itself or by a parent), its box and its clip in the window ([Windows](#windows)) |
+| `UNBOUND_ELECTRON_TRACE_SCHEMES=1` | Each request of the app's scheme, and of the web for a page from the web, and its outcome, on stderr: method, address, kind, status, size, each redirect's hop ([Custom schemes](#custom-schemes)) |
 | `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
 | `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). One asked for in another working folder or with a debugger at the start stays a process. Off by default ([Utility processes as threads](#utility-processes-as-threads)) |
 | `UNBOUND_ELECTRON_APP_BUNDLE=0` | macOS: the main process runs from its Node as it is, not from an app bundle made for the app ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)) |
@@ -815,7 +1007,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 223 tests (`node --test test/*.test.cjs`; 222 passed and 1 skipped, the
+`cd native/unbound-electron && npm test` runs 251 tests (`node --test test/*.test.cjs`; 250 passed and 1 skipped, the
 `frog` loop, on 2026-11-30; the live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk
 has less):
 
@@ -829,10 +1021,25 @@ has less):
   `read` and `write`; `ServiceWorkerMain` and `sharedTexture` refusing as they should (Fluxer);
 - `web-contents-view`: a `WebContentsView` with a WebContents of its own, its page host none of the app's windows
   (`getAllWindows`, `browser-window-created`, `window-all-closed`), `contentView`, views moving between parents
-  (Claude);
+  (Claude). With a FrogLight stand-in (`test/fixtures/fake-froglight.cjs`, which speaks the window's end of the link
+  and logs what it is told):
+  - two views' pages opened in their window's FrogLight (`viewPage`), each connecting on a link of its own with its
+    own preload and IPC, and laid out (`viewLayout`);
+  - the layout as the tree paints: nested bounds, clips, hidden parents, removed views; a view loaded before it is in
+    a window moving there;
+  - a resized window laying its views out again, its root view filling it;
+  - two windows loading in the same turn both connecting;
+- `two-views`: live, two `WebContentsView`s side by side in a real FrogLight window (`test/fixtures/two-views`). Each
+  page loads with its own preload and IPC at its view's size. The right view is moved and made smaller once both have
+  loaded. A scripted press on each is heard by that page alone, at its own client point, and answered over its own
+  IPC. The window's picture is read back: each page's colour where its view is, the window's page around them and
+  where the right view no longer is;
+- `window-animate`: the bounds setters carry `animate` only when it is asked for (`setBounds`, `setSize`,
+  `setPosition`, `setContentBounds`, `setContentSize`);
 - `configure-webauthn`: `app.configureWebAuthn` on macOS only, its options kept and a wrong one refused (Claude);
 - `app-bundle`: the bundle's link and `Info.plist`, its identifier, when there is none; and, on macOS, the main process
-  started again from it, its arguments and `process.execPath` unchanged (Claude);
+  started again from it, its arguments and `process.execPath` unchanged (Claude); what a process started from it forks
+  (a utility process, a fork of its Node) starts from it too, and nothing else does, units and a live app;
 - `macos-libraries`: an addon failing for a flat-namespace symbol loaded again once the libraries are, any other error
   left as it is and no addon started twice; on macOS, every library of the list the system's, and a real addon built
   with `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden);
@@ -851,6 +1058,26 @@ has less):
 - `js-flags`: Electron's `--js-flags` split into V8's flags, unbound-electron's own before the app's, a utility process
   started with them (its young generation's size checked), the main process started again in place with them, the
   app's forks of this Node given the ones they lack (every call shape of `fork`, an ES module's import included);
+- `quit-on-signal`: SIGTERM quits the app as `app.quit()` does (its quit events, then its exit); a quit the app
+  prevents goes on living, and the same signal again ends it at once (`test/fixtures/quit-on-signal`);
+- `scheme-bodies`: `protocol.handle`'s `Response` (status, headers, bytes, a stream's, a request's method and body),
+  the buffer, string and stream protocols, a window's page spooled and fetched whole; and, live, a page of
+  `app-z://` answered with bytes (`test/fixtures/scheme-bodies`): its scripts streamed and added, a module it
+  imports, a sheet that loads and one that fails, its `POST` the handler's, its location, its origin
+  `app-z://site`, a secure context, the history API within its origin and refused outside it (Fluxer);
+- `web-request`: Chromium's match patterns, a scheme request through the session's `webRequest` (headers added and
+  filtered, cancelled, redirected, answered), a window's request naming its main frame, found again by
+  `webFrameMain.fromId`, `fromFrameToken` and `webContents.fromFrame` (Fluxer);
+- `remote-page`: a page from the web (Claude): the cookie store's rules (RFC 6265's domains, paths, `Secure`,
+  `HttpOnly`, expiry) and `session.cookies` (its `changed` event, a persistent session's file); a request through the
+  session against a local server (a browser's headers, the cookies sent and stored, `webRequest` seeing it), redirects
+  (303 to `GET`, `Authorization` dropped, 20 at most), Chromium's error codes, `protocol.handle('http')` in place of
+  the network, CORS (refused, preflighted, headers filtered, `no-cors` opaque), a failed `loadURL`'s events and
+  rejection, the spooled page and its window's cookie and navigation requests; and, live, an app whose window, then
+  whose `WebContentsView`, loads a page from 127.0.0.1 behind a redirect that sets cookies
+  (`test/fixtures/remote-page`): its classic script, module and the module it imports, style sheet, image, fetch, its
+  `location` and origin, `document.cookie` and the session's cookies, the preload and IPC in it, the load events, and
+  its own navigation to the next page (`will-navigate`, the preload there again);
 - `hello`: the example app end to end in a real FrogLight window (`UNBOUND_ELECTRON_TEST_DIALOG`). It checks 12 things
   in the page, a menu click and a clean exit.
 - `package`:
@@ -895,7 +1122,8 @@ has less):
 - `scalpel-ui`, `scalpel-hardware`, `scalpel-pick`, `scalpel-frames`, `scalpel-identity`, `scalpel-unbound`,
   `scalpel-i18n`: scalpel's interface, its model driven on fixtures (`ps` and `footprint` outputs, trees, samples): the
   trees listed and named, a tree opened down to its V8 spaces, the mark and its differences, two trees compared, auto,
-  the JSON saved, back and quit, the terminal given back; the hardware's parsers (`proc_pid_rusage` read through
+  the JSON saved, back and quit, the terminal given back; an unbound run's home under `/tmp`, short enough for a
+  socket an app makes in its caches (Bitwarden); the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
   FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app;
   every screen drawn in the five languages with no string missing, French's spaces before `: ; ? !`. And, when FrogLight
@@ -907,13 +1135,34 @@ has less):
 
 On the Rust side:
 - `lilyframe-host`'s `electron` tests: frames, endpoints, the app's schemes, and a window and its main process over
-  a socket pair (IPC, `sendSync`, scheme requests asked once);
-- `lilyframe-compiler`'s `site` tests: resolution through an installed scheme authority;
-- `lilyframe-jsbridge`'s tests:
+  a socket pair (IPC, `sendSync`, scheme requests asked once, a `protocol-fetch` round trip);
+  `a_scheme_page_keeps_the_address_it_was_loaded_by`, `a_page_is_told_the_privileged_schemes`;
+  `each_view_page_has_a_link_of_its_own` (two pages, two INITs, IPC and commands each on its own socket);
+- `lilyframe-host`'s view pages:
+  - `view_pages`'s own tests: colours read as Electron writes them, a layout's views bottom to top with their clips,
+    a page speaking on its own link, the pointer hitting the topmost visible view within its clip;
+  - `tests/view_pages.rs`: two real pages drawn at their bounds and nowhere else, each hearing its own input (focus,
+    keys, capture across views, a view moved over another), a page clipped by the views around it, a page not shown
+    yet loading unseen, a hidden page's animation asking for no frame;
+  - `tests/client_area.rs`: a page drawn away from the window's corner hears the pointer in its own client area;
+  - `tests/overlay_bars.rs`: macOS's overlay scroll bar held at rest wakes its view when it fades instead of
+    animating, and a page with nothing to scroll draws no bar;
+- `lilyframe-compiler`'s `site` tests: resolution through an installed scheme authority,
+  `a_folder_that_stands_for_a_scheme_asks_its_authority`;
+- `lilyframe-jsbridge`'s tests (V8: `cargo test --release --lib --features v8 --target-dir target/v8`):
   - `window_post_message_hands_over_the_ports_it_transfers`;
-  - `an_import_map_a_script_inserts_maps_the_imports_after_it`.
-- FrogLight's: `an_electron_page_has_the_network_of_a_renderer`, the scripted steps (`a_last_wait_ends_the_steps_when_it_is_over`,
-  `a_chord_names_its_modifiers_and_one_key`), and `tests/shots.rs` (a `--shot` mid-run, read back by pixel).
+  - `an_import_map_a_script_inserts_maps_the_imports_after_it`;
+  - `rel_lists_say_the_keywords_they_support_and_other_token_lists_throw` (Claude);
+  - `a_style_sheet_link_fires_load_or_error`, `an_http_page_asks_for_its_own_origin_images_by_their_path`,
+    `a_standard_scheme_has_an_origin_of_its_own` (Fluxer);
+  - `a_long_text_is_parsed_in_linear_time` (a Cloudflare challenge frame's 665 KB inline script held Claude's window
+    for about 35 s).
+- FrogLight's: `an_electron_page_has_the_network_of_a_renderer`, `the_views_commands_are_the_view_pages`, the scripted steps (`a_last_wait_ends_the_steps_when_it_is_over`,
+  `a_chord_names_its_modifiers_and_one_key`), and `tests/shots.rs` (a `--shot` mid-run, read back by pixel); the window
+  animations (`window_motion`: a frame asked completed and kept within the limits, frames asked one after the other
+  merged, top-left bounds flipped into Cocoa's, full screen followed through its transition, a request during one
+  waiting for its end, the green button's, a transition never ended, full screen being no maximize, a closing window
+  waiting for its animation and no longer, a line said to nobody; `electron`: `a_bounds_command_says_its_sides_and_whether_it_animates`).
 
 ## M2: VS Code desktop
 
@@ -1524,26 +1773,40 @@ itself does; none is for one app.
 
 | App | Electron | What stopped it | Fixed by | Where it gets to |
 | --- | --- | --- | --- | --- |
-| Fluxer 2026.1124 | 44.10.0 | "The requested module 'electron' does not provide an export named 'ClipboardItem'" | The ES module of `electron` made from the CommonJS one's keys; Electron 44's names (`ClipboardItem` and the clipboard's promises, `ServiceWorkerMain`, `sharedTexture`) | Its main process runs and makes its window, whose page `fluxer-app://app/…` its handler serves as a body: `ERR_UNKNOWN_URL_SCHEME`, retried, no window shown ([Custom schemes](#custom-schemes)) |
+| Fluxer 2026.1124 | 44.10.0 | "The requested module 'electron' does not provide an export named 'ClipboardItem'" | The ES module of `electron` made from the CommonJS one's keys; Electron 44's names (`ClipboardItem` and the clipboard's promises, `ServiceWorkerMain`, `sharedTexture`) | — |
+| | | Then `ERR_UNKNOWN_URL_SCHEME`, retried, no window shown: its page `fluxer-app://app/…` is a body its handler writes for each request | Handlers that answer with bytes: the spool, the page's scheme address kept, its fetches the handler's, `webRequest` on scheme requests, `webFrameMain.fromId` ([Custom schemes](#custom-schemes)) | — |
+| | | Then its runtime chunks failed ("Failed to load the script /assets/…": 7 of its 82 scripts reached the handler) | A scheme page's added scripts and imported modules are asked of the handler by address | — |
+| | | Then its React app never mounted: rspack waits for a style sheet link's `load` or `error`, which never fired | A style sheet link fires `load` or `error`, as Chromium's; whether a scheme address exists is the handler's answer | — |
+| | | Then "SecurityError" from `history.replaceState` (its router, `/channels/@me` to `/login`): every custom scheme had an opaque origin | A `standard` scheme's address has an origin of its own, a `secure` scheme's page is a secure context ([Custom schemes](#custom-schemes)) | Its first screen, drawn: "Choisir vos paramètres par défaut" (language and theme); nothing chosen |
 | Claude 6.28899 | 45.3.3 | "Invalid value used as weak map key", after the warning that a WebContentsView shows nothing | A `WebContentsView` has its WebContents from the start, its page in a hidden page host; the view tree ([Windows](#windows)) | — |
 | | | Then the process aborted: "bundleProxyForCurrentProcess is nil" (its Swift addon's notifications) | The main process runs from an app bundle ([macOS](#macos-an-app-bundle-and-the-systems-libraries)) | — |
-| | | Then "app.configureWebAuthn is not a function" | `app.configureWebAuthn` on macOS, as Electron 45 has it | Its window opens and stays up, blank: its pages are WebContentsViews, run but not drawn, and one of them is the remote `https://claude.ai` |
+| | | Then "app.configureWebAuthn is not a function" | `app.configureWebAuthn` on macOS, as Electron 45 has it | — |
+| | | Then its page logged "'rel' has no supported tokens" (`link.relList.supports(…)` threw) | A link's `relList` supports Chromium's keywords (`preload`, `modulepreload`, `stylesheet`…) | Its window opens and stays up, blank: its pages are WebContentsViews, run but not drawn (until the row below); it quits cleanly (code 0) |
+| | | Then its main view, `https://claude.ai`, failed with `ERR_UNKNOWN_URL_SCHEME`; once loaded, the view's page host was refused when it connected ("the main process closed the connection before INIT") | Pages from the web, the main process their network ([Windows](#windows)); a page host's FrogLight is let in | Its view loads `https://claude.ai` in its hidden page host and runs it: Cloudflare answers 403 with its challenge page, whose scripts run and fetch through the session, but the challenge's frame (`challenges.cloudflare.com`) is another origin's, shown without its scripts, so the challenge never completes; Claude loads the page again after about 20 s. Nothing was signed in to |
+| | | Then its window stayed blank: a `WebContentsView`'s page ran in a hidden page host and was not drawn | Each view's page drawn in its window's FrogLight at its view's bounds, with its input ([Windows](#windows)); the parser adds a long text in linear time (the challenge frame's 665 KB inline script held the window about 35 s); an overlay scroll bar at rest and a hidden page's animations no longer keep the window drawing (a core spun) | Its window draws its own page: Claude's "Couldn't connect to Claude" card, retrying, with its Reload button (drawn without its styles). Its `https://claude.ai` view loads in the window's process, its page laid out unseen, and stops at the challenge. Claude keeps that view hidden: it hides it on the load error (Cloudflare's 403) and shows it again only on a subframe's `did-frame-navigate` once a Turnstile frame is there, an event unbound-electron does not emit. At rest its window's FrogLight uses under 1% of a core (it spun one before). Nothing was signed in to, and the challenge was not interacted with |
 | Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
 | | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
-| | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | Its login page, drawn ("Se connecter à Bitwarden"); nothing typed into it |
+| | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |
+| | | Then "path must be shorter than SUN_LEN" for its IPC socket: scalpel's scratch home was under the system's long temporary folder (113 bytes, past `sun_path`'s 104) | scalpel gives an unbound run a short home, `/tmp/scalpel-home-XXXXXX` (scalpel's, not the emulation's) | Its login page, drawn ("Se connecter à Bitwarden"); nothing typed into it |
 
-What is left, beside the two host gaps above:
-- **Bitwarden** logs "path must be shorter than SUN_LEN" for its IPC socket, then "No handler registered for
-  'sshagent.clearkeys'". The socket is in its cache folder under the scratch home, and scalpel's scratch home is under
-  the system's long temporary folder (`/var/folders/…/scalpel-unbound-…/home/Library/Caches/com.bitwarden.desktop/s.af`,
-  past a Unix socket's 104 bytes). The missing SSH agent handler most likely follows from that failure (not checked).
-  Run from a real home, or a scratch home at a short path, the socket fits. That is scalpel's to change, not the
-  emulation's.
+What is left:
+- **Claude's main view stays hidden by Claude**: its window draws, but Claude shows its `https://claude.ai` view
+  again only on a subframe's `did-frame-navigate`, which unbound-electron does not emit. Emitting it needs the window
+  to tell the main process which request is an iframe's document ([Windows](#windows)). Shown, that view would show
+  Cloudflare's challenge, where it stops: its frame (`challenges.cloudflare.com`) is another origin's, run without its
+  scripts. Nothing would go past its sign-in page here anyway.
+- **Claude's window's own page**: its error card draws without its styles (a serif font, a plain button; not looked
+  into). It also logs "getInitialLocale failed": Claude's IPC refuses the call because the window's `file:` page
+  has the origin `null` ("did not pass origin validation"; not looked into further).
+- **Fluxer's first screen**: its language list draws open and empty, and its flag shows as a missing glyph
+  (LilyFrame's rendering: the bridge has `popover`, so the cause is elsewhere, not looked into). When it is stopped
+  it logs "The account engine exited unexpectedly" (code 1), at stop only.
+- **Bitwarden** logs "No handler registered for 'sshagent.clearkeys'". That is Bitwarden's own behaviour, and
+  Electron answers the same: its `MainSshAgentService` registers `sshagent.init` and `sshagent.isloaded` when it is
+  made, and `setkeys`, `signrequestresponse`, `lock` and `clearkeys` only in `init()`, which runs on
+  `sshagent.init`; a renderer asking `clearkeys` before that gets this error in Electron too.
 - **Bitwarden's page**: its checkbox draws as a plain white box, and a dark band shows along the window's bottom
   (LilyFrame's rendering, not looked into).
-- **Claude**: its window's page logs "'rel' has no supported tokens". A link's `relList.supports(…)` throws in the JS
-  bridge's DOM (`lily-dom.js`), as a `DOMTokenList` with no supported tokens does; Chromium's link `relList` has them
-  (`modulepreload`, `preload`…). That is `lilyframe-jsbridge`'s to fix.
 - None of the three was used past its first page: no sign-in, no vault, no messages.
 
 ## Next steps
@@ -1557,14 +1820,22 @@ What is left, beside the two host gaps above:
    `lily/vscompiled-web-memory` (the window: 703 → 363 MB). Still to do: build a Node with pointer compression and bundle it
    (`build-node.sh --pointer-compression`, about 8 GB of free disk; Node 26.5's source is already downloaded, in
    `native/unbound-electron/target/node-ptrcomp/download/`).
-3. Route page navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
+3. Done for a page from the web going to another address of the web (`will-navigate`). Next: route the other pages'
+   navigation and `window.open` through the main process (`will-navigate`, `setWindowOpenHandler`,
    `did-create-window`).
 4. The buttons' x (open item 3): an x in the engine's `window_install_system_buttons`, then
    `trafficLightPosition` and `setWindowButtonPosition` honoured whole.
 5. Startup time against VS Code's desktop and VsCompiled's web build.
-6. Handlers answering with bytes (`protocol.handle` returning a `Response` with a body), for apps that serve generated
-   content: Fluxer's whole app ([Custom schemes](#custom-schemes) says what it takes, in the host).
-7. A `WebContentsView`'s page drawn in its window, at its view's bounds (Claude desktop's pages), and remote
-   `http(s)` pages ([Other Electron apps](#other-electron-apps-claude-bitwarden-fluxer)).
+6. Done: handlers answering with bytes, standard and secure schemes ([Custom schemes](#custom-schemes)); Fluxer shows
+   its first screen. Next: its language list and flag glyph (LilyFrame's rendering).
+7. Done: pages from the web (`loadURL('https://…')`, a window's or a view's), the main process their network: its
+   session's cookies, `webRequest`, interception, redirects and Chromium's error codes ([Windows](#windows)). Done: a
+   `WebContentsView`'s page drawn in its window at its view's bounds, its input routed to it ([Windows](#windows)).
+   Next:
+   - `did-frame-navigate` (a subframe's needs the window to say which request is an iframe's document), which Claude
+     waits for to show its view;
+   - a view's page kept running when it moves into a window instead of reloaded;
+   - zoom, drag regions and the pinch in a view's page;
+   - for the web, an HTTP cache, `SameSite`, streamed responses, and another origin's iframe run in a world of its own.
 8. Windows and Linux: the design is cross-platform (TCP loopback on Windows, desktop.rs's dialogs there, the
    system commands), but only macOS has been run, and the application menu has no menu bar there yet.

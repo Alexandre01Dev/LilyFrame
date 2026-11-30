@@ -854,6 +854,17 @@ pub fn file_href(file: &str) -> String {
     format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" })
 }
 
+/// A top page's address (its scripts' `location`, what their relative addresses are read against): its file's, query
+/// and fragment kept; but a file that stands for an address of an Electron app's own scheme (an answer of its handler the
+/// main process kept, `site::set_scheme_site`) is that address, the one the window was asked to load when it is that
+/// page: the page's `fetch("/api/…")` then goes to the app's handler, as in Electron.
+pub fn page_href(file: &str, rest: &str) -> String {
+    match lilyframe_compiler::site::scheme_site_address(file) {
+        Some(address) => crate::electron::initial_address_for(&address).unwrap_or_else(|| format!("{address}{rest}")),
+        None => format!("{}{rest}", file_href(file)),
+    }
+}
+
 /// A file the content names (a page, an iframe's page, a `<script src>`) read from the site in `root`: only when it is
 /// inside it by `site::within_root`, the one rule of confinement (by component, links and junctions resolved, no
 /// alternate stream nor trimmed name). Any failure, outside the site or missing or unreadable, is the same error: what
@@ -880,7 +891,7 @@ impl LiveSite {
         // (The page a page navigated to among them: of the site only.)
         let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let href = format!("{}{rest}", file_href(&file));
+        let href = page_href(&file, rest);
         Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
     }
 

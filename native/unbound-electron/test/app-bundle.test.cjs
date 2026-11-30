@@ -8,7 +8,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
-const { ensureBundle, mainExecutable, bundleIdentifier, inBundle } = require('../lib/app-bundle.cjs');
+const { ensureBundle, mainExecutable, bundleIdentifier, inBundle, startedFrom } = require('../lib/app-bundle.cjs');
+const { forkOptions } = require('../lib/js-flags.cjs');
 
 const LAUNCHER = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
 
@@ -94,6 +95,66 @@ test('macOS: the main process is started again from its bundle, the app sees its
     assert.equal(seen.marked, false);
     const off = run({ UNBOUND_ELECTRON_APP_BUNDLE: '0' });
     assert.equal(off.argv0, process.execPath, 'turned off, and no flag to add: not started again');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('what a process started from a bundle forks starts from it too: a utility process, a fork of its Node; nothing else', () => {
+  const dir = tempDir('unbound-bundle-from-');
+  try {
+    const exe = ensureBundle({ appPath: app(dir, { name: 'from' }), folder: path.join(dir, 'bundles') }).executable;
+    assert.equal(startedFrom({ argv0: exe, platform: 'darwin' }), exe);
+    assert.equal(startedFrom({ argv0: exe, platform: 'linux' }), null);
+    assert.equal(startedFrom({ argv0: process.execPath, platform: 'darwin' }), null, 'a Node of its own');
+    assert.equal(startedFrom({ argv0: 'Probe.app/Contents/MacOS/Probe', platform: 'darwin' }), null, 'not a path it can start');
+    assert.equal(startedFrom({ argv0: path.join(dir, 'Gone.app', 'Contents', 'MacOS', 'Gone'), platform: 'darwin' }), null, 'gone');
+    // (A fork of this Node: from the bundle, with or without flags to add; one of another executable as asked.)
+    const at = { execPath: '/n/node', execArgv: [], env: { UNBOUND_ELECTRON_JS_FLAGS: '' }, bundle: exe };
+    assert.deepEqual(forkOptions({ cwd: '/w' }, at), { cwd: '/w', execPath: exe });
+    assert.deepEqual(forkOptions({ execPath: '/n/node' }, at), { execPath: exe });
+    assert.deepEqual(forkOptions(undefined, { ...at, env: { UNBOUND_ELECTRON_JS_FLAGS: '--expose-gc' } }), { execArgv: ['--expose-gc'], execPath: exe });
+    assert.equal(forkOptions({ execPath: '/usr/local/bin/node' }, at), null);
+    assert.equal(forkOptions({}, { ...at, bundle: null }), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('macOS: an app started from its bundle forks a utility process and a Node of its own from it', { skip: process.platform !== 'darwin' || typeof process.execve !== 'function' }, () => {
+  const dir = tempDir('unbound-bundle-children-');
+  try {
+    const appPath = app(dir, { name: 'kids', main: 'main.cjs' });
+    fs.writeFileSync(path.join(appPath, 'utility.cjs'), 'process.parentPort.postMessage({ argv0: process.argv0, execPath: process.execPath });\n');
+    fs.writeFileSync(path.join(appPath, 'forked.cjs'), 'process.send({ argv0: process.argv0 }, () => process.exit(0));\n');
+    fs.writeFileSync(
+      path.join(appPath, 'main.cjs'),
+      [
+        "const path = require('node:path');",
+        "const { app, utilityProcess } = require('electron');",
+        "const { fork } = require('node:child_process');",
+        'app.whenReady().then(() => {',
+        "  const u = utilityProcess.fork(path.join(__dirname, 'utility.cjs'), [], { stdio: 'inherit' });",
+        "  u.once('message', (utility) => {",
+        '    u.kill();',
+        "    const f = fork(path.join(__dirname, 'forked.cjs'));",
+        "    f.once('message', (forked) => {",
+        '      process.stdout.write(JSON.stringify({ main: process.argv0, utility, forked }));',
+        '      process.exit(0);',
+        '    });',
+        '  });',
+        '});',
+        '',
+      ].join('\n'),
+    );
+    const r = spawnSync(process.execPath, [LAUNCHER, appPath], { encoding: 'utf8', timeout: 30000, env: { ...process.env, UNBOUND_ELECTRON_BRIDGE_CHECK: '0', TMPDIR: dir } });
+    assert.equal(r.status, 0, r.stderr);
+    const seen = JSON.parse(r.stdout);
+    const exe = path.join(dir, 'unbound-electron', 'bundles', 'unbound-electron.kids.app', 'Contents', 'MacOS', 'kids');
+    assert.equal(seen.main, exe);
+    assert.equal(seen.utility.argv0, exe, 'the utility process: from the bundle');
+    assert.equal(seen.utility.execPath, process.execPath, 'on the same Node');
+    assert.equal(seen.forked.argv0, exe, 'a fork of its Node: from the bundle');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

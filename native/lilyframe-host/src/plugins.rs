@@ -92,6 +92,12 @@ pub trait BuiltinPlugin: Send + Sync {
     fn call(&self, op: &str, arg: &str) -> String;
     /// The plugin's news since the last poll, as one JSON value the page's listener is given; None for none.
     fn poll(&self) -> Option<String>;
+    /// Whether news waits that a poll has not taken: a plugin whose poll gives each page its own (Electron's, a
+    /// WebContentsView's page beside the window's) keeps the loop awake for the pages whose turn has not come, which
+    /// the process's one flag, cleared by the first page's poll, does not.
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 static BUILTINS: OnceLock<Mutex<Vec<(String, &'static dyn BuiltinPlugin)>>> = OnceLock::new();
@@ -322,7 +328,7 @@ pub fn operate(op: &str, arg: &str) -> Option<String> {
 }
 
 pub fn pending() -> bool {
-    NEWS.load(Ordering::Acquire)
+    NEWS.load(Ordering::Acquire) || BUILTINS.get().is_some_and(|b| b.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, p)| p.pending()))
 }
 
 /// Polls loaded plugins for asynchronous batches: `[["<pluginName>", <eventsJson>], ...]`.

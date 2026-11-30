@@ -452,6 +452,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if let Some(known) = data.sources.get(src) {
                 return Some(known.clone());
             }
+            // (A page from the web names its files by their path from its origin, `/assets/a.js`, or by another origin's
+            // address: the main process, its network, answers them, as a browser fetches them.)
+            if let Some(address) = crate::electron::network_address(src) {
+                let file = lilyframe_compiler::site::scheme_file(&address)?;
+                return std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(|b| lilyframe_compiler::site::decode_text(&b));
+            }
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
             // With an envelope from the site's build: its marker, the envelope given by file, the text never read.
@@ -588,6 +594,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("[{w},{h}]"))
         }
         "resource.exists" => {
+            // (An address of an Electron app's own scheme: whether its handler answers it, with a file or with bytes; for a
+            // page from the web, an address of the web, or a path from its origin, the main process's network.)
+            let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
+            if !address.starts_with("file:") && crate::electron::answers(&address) {
+                let file = lilyframe_compiler::site::scheme_file(&address);
+                let exists = file.is_some_and(|f| std::path::Path::new(&*lilyframe_compiler::site::os_path(&f)).is_file());
+                return Some(if exists { "1".into() } else { "0".into() });
+            }
             let root = data.site_root.as_deref()?;
             let found = crate::files::within_site_granted(root, arg, &granted_fs)
                 .map(|p| std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&p)))
@@ -614,6 +628,22 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             view.set_canvas(id, node, w, h, rgba);
             Some("1".into())
         }
+        // A page from the web's document.cookie (`cookie.get`: its address) and a cookie its script sets (`cookie.set`:
+        // its address, a line, the cookie): its window's session's cookies, which its servers set too, as Chromium's
+        // cookie store is the page's and the network's. None elsewhere: the page keeps its own (07-window.js).
+        "cookie.get" => {
+            if !page || data.frame {
+                return None;
+            }
+            crate::electron::cookie(arg, None)
+        }
+        "cookie.set" => {
+            if !page || data.frame {
+                return None;
+            }
+            let (url, line) = arg.split_once('\n')?;
+            crate::electron::cookie(url, Some(line))
+        }
         "navigate" => {
             // {url, replace} or {url, reload}: the host opens it after the call (the page is replaced). A web or mail
             // address leaves the app: to the system's browser or mail client (`external`), on the user's gesture or with
@@ -621,6 +651,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let request = json::parse(arg)?;
             let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
             let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+            // (A page from the web in an Electron app's window going to another page of the web, or reloading: the main
+            // process's to load, as Electron's will-navigate and loadURL; the window is started again on it.)
+            if page && !data.frame && crate::electron::network_page() && (matches!(scheme.as_str(), "http" | "https") || request.get("reload").is_some()) {
+                if !crate::electron::navigate(arg) {
+                    eprintln!("navigate: {url}: the main process did not answer");
+                }
+                return Some("1".into());
+            }
             if matches!(scheme.as_str(), "http" | "https" | "mailto") {
                 if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
                     data.opened.push(url);
@@ -637,6 +675,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // another file of this machine is not found, whether it exists or not.
             let request = json::parse(arg)?;
             let url = request.get("url")?.str()?;
+            // (An Electron app's own scheme answered with bytes rather than a file (`protocol.handle` returning a
+            // `Response`, a request with a body): the main process's handler answers the request itself, as Electron's.
+            // A page from the web's request of the web too: the main process is its network, its session's cookies,
+            // listeners and CORS.)
+            if !url.starts_with("file:") && crate::electron::answers(url) {
+                return Some(crate::electron::protocol_fetch(arg).unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()));
+            }
             // (An Electron app's own scheme, `vscode-file://…`: the file its main process says, wherever it is.)
             if !url.starts_with("file:") {
                 let file = crate::electron::active().then(|| lilyframe_compiler::site::scheme_file(url)).flatten();
@@ -1103,8 +1148,11 @@ impl Scripts {
         let dark = scripts.live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
         // The window (an app's display mode and Window Controls Overlay, the screen it is on), for the page's first scripts.
         let window = window_state(view, viewport.0 as f32).map(|w| format!(",\"window\":{w}")).unwrap_or_default();
+        // (An Electron app's privileged schemes: a standard one's addresses have an origin of their own, a secure one's page
+        // is a secure context.)
+        let schemes = crate::electron::page_schemes(&dom.href);
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\"{window}{},\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\"{window}{schemes}{},\"document\":{}}}",
             json::quote(&dom.href),
             json::quote(name),
             viewport.0,

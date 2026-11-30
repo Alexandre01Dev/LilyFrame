@@ -39,6 +39,9 @@ pub struct World {
     pub activation_at: Cell<Option<std::time::Instant>>,
     pub paste: Cell<bool>,
     pub copy: Cell<bool>,
+    /// The page is one from the web whose network is its app's main process (the host's `__lily_load` says `network`
+    /// for an http(s) address, lilyframe-host's electron.rs): its navigations to the web stay in the app (trust.rs).
+    pub network_page: Cell<bool>,
     /// A worker's world (workers.rs): what links it to the world that made it, on another thread; None for a page's.
     /// Its realm is a worker's (`crate::calling_realm`): trust.rs checks it as one, and it is granted nothing.
     pub link: RefCell<Option<std::sync::Arc<crate::workers::Link>>>,
@@ -69,6 +72,7 @@ impl World {
             activation_at: Cell::new(None),
             paste: Cell::new(false),
             copy: Cell::new(false),
+            network_page: Cell::new(false),
             link: RefCell::new(None),
             serving: Cell::new(None),
             served: RefCell::new(None),

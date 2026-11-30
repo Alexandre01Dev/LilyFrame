@@ -36,6 +36,7 @@ mod resident;
 mod private_dir;
 mod snapshot;
 mod sys;
+mod window_motion;
 mod window_stats;
 
 /// The profilers read Windows' stacks and PDBs (cpuprof.rs: x64 only): elsewhere they are absent, and asking for one
@@ -1181,6 +1182,17 @@ fn scripted_key(
     }
 }
 
+/// A scripted key given to the focused WebContentsView's page as the user's: pressed (typing its character unless the
+/// page cancelled it), then released.
+fn view_page_key(pages: &mut lilyframe_host::view_pages::ViewPages, host: &mut host::EngineHost, key: i32, mods: i32, typed: Option<char>) {
+    if pages.key(host, key, keys::PRESS, mods, typed) == Some(false)
+        && let Some(c) = typed
+    {
+        pages.text(host, c as u32);
+    }
+    pages.key(host, key, keys::RELEASE, mods, None);
+}
+
 /// Gives the page's scripts the user's input (lilyframe-host's `session::script_input`, the same the C ABI's live pages
 /// use); true when the page took it (cancelled it, or its default action did something).
 fn script_input(
@@ -1227,6 +1239,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if let Some(bar) = args.scrollbar.clone() {
         options.scrollbar = bar;
     }
+    // (The pages of an Electron window's WebContentsViews are laid out as its page is.)
+    let view_page_options = options.clone();
     trace("engine loaded");
     // An Electron app's BrowserWindow (`--electron`): its main process's link first, the window's options from it (shown
     // or not, its title, its menu), before the window exists.
@@ -1273,7 +1287,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         {
             preset(engine::c("edge").as_ptr());
         }
-        if args.capture.is_some() || args.hidden || electron_start.as_ref().is_some_and(|s| !s.show) {
+        // Every window made hidden on macOS, and every Electron window: shown once a frame is in it (below and
+        // electron.rs), placed where it was asked first, AppKit's opening animation then showing the page, not an empty
+        // window (window_motion.rs).
+        if args.capture.is_some() || args.hidden || electron_start.is_some() || cfg!(target_os = "macos") {
             (e.window_set_hidden_hint)(1);
         }
     }
@@ -1337,6 +1354,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         None => args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32)),
     };
     let capture = args.capture.clone();
+    // macOS: a window of FrogLight's own (not an Electron one: its main process says when) shown at its first frame.
+    let mut show_at_first_frame =
+        cfg!(target_os = "macos") && electron_start.is_none() && capture.is_none() && !args.hidden && !window_motion::hidden_by_env();
     let title = match electron_start.as_ref().and_then(|s| s.title.clone()) {
         Some(t) => t,
         None => format!(
@@ -1553,6 +1573,24 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             js::JsBridge::in_port_hub("", hub).map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
         }));
     }
+    // An Electron window's WebContentsViews' pages (lilyframe-host's view_pages.rs): each a page of its own drawn over
+    // the window's at its view's bounds, as the main process lays them out, with its own link to it; its world made as
+    // the window's page's (granted the same), its iframes' worlds sharing its ports.
+    let mut view_pages = electron_start.as_ref().map(|_| {
+        let worlds: Option<lilyframe_host::view_pages::PageWorlds> = args.scripts.then(|| {
+            std::rc::Rc::new(|| {
+                let world = js::JsBridge::new()?;
+                let hub = world.port_hub();
+                let frames: lilyframe_host::frames::Worlds = std::rc::Rc::new(move || {
+                    js::JsBridge::in_port_hub("", hub).map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
+                });
+                Some((Box::new(world) as Box<dyn lilyframe_host::scripts::JsWorld>, Some(frames)))
+            }) as lilyframe_host::view_pages::PageWorlds
+        });
+        let mut pages = lilyframe_host::view_pages::ViewPages::new(worlds, grants.clone(), view_page_options.clone());
+        pages.virtual_clock = capture.is_some();
+        pages
+    });
     // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
     // (the page laid out, so that scripts asking for boxes get them).
     let mut steps_seen = 0usize;
@@ -1786,8 +1824,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 // Magnified by a pinch: the list drawn that much larger (View::frame made it for that).
                 renderer.draw(e, &list, fw, fh, scale * view.pinch_scale().0, 0xFFFFFFFF);
+                let live = LIVE_FRAMES.with(|n| {
+                    n.set(n.get() + 1);
+                    n.get()
+                });
+                // (FROGLIGHT_CAPTURE_EACH: these frames too, numbered from 1000000: a resize's or an animated frame's.)
+                if let Some(shots) = frame_shots.as_mut()
+                    && steps_done >= shots.from
+                {
+                    shots.take(e, fw, fh, 1_000_000 + live);
+                }
                 unsafe { (e.render_swap_buffers)(window) };
-                LIVE_FRAMES.with(|n| n.set(n.get() + 1));
             };
             let hook: *mut (dyn FnMut() + '_) = &mut redraw;
             // SAFETY: the pointer is cleared right after the poll, while `redraw` is still alive; nothing else borrows
@@ -1795,9 +1842,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let hook: *mut (dyn FnMut() + 'static) = unsafe { std::mem::transmute(hook) };
             LIVE_RESIZE.with(|h| h.set(Some(hook)));
             unsafe { (e.window_poll_events)() };
+            // The window ordered in when it is to be shown, and an animated setBounds asked at the last frame glides
+            // now, while the resize callback draws each step.
+            if let Some(w) = electron_window.as_mut() {
+                w.after_poll(e, window);
+            }
             LIVE_RESIZE.with(|h| h.set(None));
         } else {
             unsafe { (e.window_poll_events)() };
+            if let Some(w) = electron_window.as_mut() {
+                w.after_poll(e, window);
+            }
         }
         if unsafe { (e.window_should_close)(window) } != 0 {
             match electron_window.as_mut() {
@@ -1821,6 +1876,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 s.window_changed(w, &mut view);
             }
             electron_redraw = out.redraw;
+            if let Some(pages) = view_pages.as_mut() {
+                for text in &out.views {
+                    pages.command(&mut host, text);
+                }
+            }
             w.watch(e, window);
             w.menu_clicks();
             w.page_title(view.document_title.as_deref());
@@ -1904,6 +1964,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         Some(&Event::Char(cp)) if action != keys::RELEASE => char::from_u32(cp),
                         _ => None,
                     };
+                    // (A WebContentsView's page focused: its key, the window's page hearing nothing of it.)
+                    if let Some(taken) = view_pages.as_mut().and_then(|v| v.key(&mut host, key, action, mods, typed)) {
+                        swallow_char = taken && action != keys::RELEASE;
+                        index += 1;
+                        continue;
+                    }
                     let taken = script_input(&mut world, &mut scripts, &mut view, Input::Key(key, action, mods, typed, true));
                     swallow_char = taken && action != keys::RELEASE;
                     if !taken {
@@ -1913,6 +1979,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 Event::Char(cp) => {
                     // (After a key the page cancelled: nothing typed.)
                     if std::mem::take(&mut swallow_char) {
+                        index += 1;
+                        continue;
+                    }
+                    if view_pages.as_mut().is_some_and(|v| v.text(&mut host, cp)) {
                         index += 1;
                         continue;
                     }
@@ -1978,6 +2048,20 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         continue;
                     }
                     let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
+                    // A WebContentsView's page under it (or holding the pointer since its press): its press, at its
+                    // own point, the window's page told the pointer left it.
+                    if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
+                        let shift = mods & keys::MOD_SHIFT != 0;
+                        let route = v.pointer(&mut host, Pointer { kind, x: pointer.0, y: pointer.1, button: button as u32, notches: 0.0, shift }, mods);
+                        if route.main_left {
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                            view.pointer_left();
+                        }
+                        if route.taken {
+                            index += 1;
+                            continue;
+                        }
+                    }
                     let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, pointer, button as u32, mods));
                     // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
                     if cancelled && kind == PointerKind::Down {
@@ -1998,6 +2082,19 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 Event::Move(x, y) => {
                     pointer = (x as f32, y as f32);
+                    if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
+                        let at = Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false };
+                        let route = v.pointer(&mut host, at, held_mods);
+                        if route.main_left {
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                            view.pointer_left();
+                        }
+                        if route.taken {
+                            moved = false;
+                            index += 1;
+                            continue;
+                        }
+                    }
                     moved = true;
                 }
                 Event::Scroll(mut dx, mut dy) => {
@@ -2005,6 +2102,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         dx += nx;
                         dy += ny;
                         index += 1;
+                    }
+                    // Over a WebContentsView's page: its wheel (down; sideways is not given to a view's page yet).
+                    if let Some(v) = view_pages.as_mut().filter(|v| v.hit(pointer.0, pointer.1).is_some()) {
+                        if dy != 0.0 {
+                            let shift = held_mods & keys::MOD_SHIFT != 0;
+                            v.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: pointer.0, y: pointer.1, button: 0, notches: -dy as f32, shift }, held_mods);
+                        }
+                        index += 1;
+                        continue;
                     }
                     // A wheel the page cancelled (VS Code scrolls its lists and editors itself) does not scroll the
                     // view, sideways (a tilting wheel, Shift and the wheel on a Mac) or down.
@@ -2066,6 +2172,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     // and lists, any page with a wheel handler) never moved under a trackpad, while the wheel's notches
                     // below did reach it. A page that cancels it does not scroll the view, as with the notches; the view
                     // is told of the gesture all the same (0 px down), so its phases and its momentum keep their count.
+                    // (Over a WebContentsView's page: its scroll.)
+                    if view_pages.as_mut().is_some_and(|v| v.precise_scroll(&mut host, pointer, (dx, dy), phase, momentum, held_mods)) {
+                        index += 1;
+                        continue;
+                    }
                     let cancelled = (dx != 0.0 || dy != 0.0)
                         && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, (dx, dy), held_mods));
                     let (right, down) = if cancelled { (0.0, 0.0) } else { (dx, dy) };
@@ -2088,6 +2199,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             index += 1;
                         }
                     }
+                    // (Over a WebContentsView's page: not the window's page's to magnify, and a view's page is not
+                    // pinched yet.)
+                    if view_pages.as_ref().is_some_and(|v| v.hit(x as f32, y as f32).is_some()) {
+                        index += 1;
+                        continue;
+                    }
                     // The page hears it first (Chromium's wheel with Ctrl held): one that cancels the first step zooms
                     // what it likes (VS Code's editor font) for the whole pinch, and the page is not magnified.
                     if bits == BEGAN {
@@ -2106,6 +2223,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     }
                 }
                 Event::Leave => {
+                    // (From over a WebContentsView's page: that page's to hear.)
+                    if view_pages.as_mut().is_some_and(|v| !v.leave(pointer)) {
+                        index += 1;
+                        continue;
+                    }
                     // The pointer is gone: the page hears of it (VS Code's hover waits on it, a :hover rule holds
                     // until it comes) and the view drops what it hovered.
                     script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
@@ -2124,8 +2246,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
             );
         }
-        if view.cursor != cursor_shown {
-            cursor_shown = view.cursor;
+        let cursor_now = view_pages.as_ref().and_then(|v| v.cursor()).unwrap_or(view.cursor);
+        if cursor_now != cursor_shown {
+            cursor_shown = cursor_now;
             let keyword = match cursor_shown {
                 CursorShape::Default => 0,
                 CursorShape::Keyword(k) => k as i32 + 1,
@@ -2165,7 +2288,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // (A shell's output wakes the loop itself: its reading thread posts this thread a message.)
         let woken = view.wake_at().is_some_and(|t| now >= t)
             || script_wake.is_some_and(|t| now >= t)
-            || scripts.as_ref().is_some_and(|s| s.io_pending());
+            || scripts.as_ref().is_some_and(|s| s.io_pending())
+            || view_pages.as_ref().is_some_and(|v| v.wants_frame(now));
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -2237,7 +2361,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 sys::trim();
             }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
-            let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
+            let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
+            let wake = [view.wake_at(), script_wake, step_wake, views_wake].into_iter().flatten().min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             // (The window's stats are written on time while it rests.)
@@ -2367,6 +2492,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 steps_done += 1;
                 // Each step goes as the user's input would: to the page's DOM first, then to the view.
                 match step {
+                    Step::Click(x, y) if view_pages.as_mut().is_some_and(|v| v.click(&mut host, (x, y), 0)) => {
+                        println!("click: the page of view {}", view_pages.as_ref().and_then(|v| v.focused()).unwrap_or(0));
+                    }
                     Step::Click(x, y) => {
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                         println!(
@@ -2408,7 +2536,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         let typed = (keys::printable(k) && mods & (keys::MOD_CONTROL | keys::MOD_ALT | keys::MOD_SUPER) == 0)
                             .then(|| name.chars().next())
                             .flatten();
-                        scripted_key(&mut world, &mut scripts, &mut view, &mut host, k, mods, typed);
+                        match view_pages.as_mut().filter(|v| v.focused().is_some()) {
+                            Some(v) => view_page_key(v, &mut host, k, mods, typed),
+                            None => scripted_key(&mut world, &mut scripts, &mut view, &mut host, k, mods, typed),
+                        }
                     }
                     Step::Trackpad(px, count, first, momentum, hold) => match e.optional.engine_debug_post_scroll {
                         // The events the system would give (may begin, began, changed..., ended, then the momentum), in
@@ -2462,7 +2593,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     Step::Type(text) => {
                         for c in text.chars() {
                             let mods = if c.is_ascii_uppercase() { keys::MOD_SHIFT } else { 0 };
-                            scripted_key(&mut world, &mut scripts, &mut view, &mut host, key_of_char(c), mods, Some(c));
+                            match view_pages.as_mut().filter(|v| v.focused().is_some()) {
+                                Some(v) => view_page_key(v, &mut host, key_of_char(c), mods, Some(c)),
+                                None => scripted_key(&mut world, &mut scripts, &mut view, &mut host, key_of_char(c), mods, Some(c)),
+                            }
                         }
                     }
                     Step::Viewport(w, h) => viewport = Some((w, h)),
@@ -2503,6 +2637,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
         if let Some(dark) = theme.changed() {
             view.set_color_scheme(dark);
+            if let Some(v) = view_pages.as_mut() {
+                v.color_scheme(dark);
+            }
             if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                 s.color_scheme(w, &mut view, dark);
             }
@@ -2572,7 +2709,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // The magnification as it is now (a pinch handled since the scale was set above).
         host.set_scale(scale * view.pinch_raster_scale());
         // The snapshot and the page both drawn: neither gives back the other's faces.
-        host.keep_fonts = splash.is_some();
+        // (So are the views' pages and the window's page, each drawn in this frame.)
+        host.keep_fonts = splash.is_some() || view_pages.as_ref().is_some_and(|v| !v.is_empty());
         // A menu the page set from another thread, put in place on this one (macOS: AppKit's menus are the main thread's).
         lilyframe_host::desktop::apply_pending_menu();
         // FROGLIGHT_TRACE_MENU=1: the menu bar as the system has it, printed each time it changes (checked twice a second).
@@ -2592,6 +2730,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let view_started = Instant::now();
         times.scripts += ms_since(frame_started, view_started);
+        // The WebContentsViews' pages' turn: their scripts, what their main process asked of them.
+        if let Some(v) = view_pages.as_mut() {
+            v.before_frame(&mut host);
+        }
         // (A frame of the host's begins: the raster images' textures drawn in it are kept, N5.)
         host.begin_frame();
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
@@ -2631,6 +2773,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 host.begin_frame();
                 let _ = sp.frame(&mut host, &mut list, bounds, scale);
             }
+        }
+        // The WebContentsViews' pages over the window's, each at its view's bounds (in the window's points: a window's
+        // page zoomed is not followed by them, docs/electron-compat.md).
+        if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
+            v.frame(&mut host, &mut list, scale / zoom);
         }
         if let Some((of, resized)) = snapshot_done {
             println!(
@@ -2841,11 +2988,30 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         shown = Some(picture);
         if let Some(w) = electron_window.as_mut() {
             w.frame_drawn(e, window);
+        } else if show_at_first_frame {
+            show_at_first_frame = false;
+            window_motion::trace("first frame presented: show");
+            unsafe { (e.window_show)(window) };
+            // (Applied at the next poll: woken for it.)
+            if let Some(post) = e.optional.window_post_empty_event {
+                unsafe { post() };
+            }
         }
         if let Some(t) = shown_at.take() {
             println!("froglight: window shown again, its first frame in {:.1} ms (--resident)", t.elapsed().as_secs_f64() * 1000.0);
         }
     }
+    // macOS: the window ordered out as it closes, AppKit's closing animation with it, played while the snapshot below is
+    // taken (a window in full screen or in the Dock is left to AppKit's close).
+    #[cfg(target_os = "macos")]
+    let closing = window_motion::mac::ns_window(unsafe { (e.window_get_glfw_handle)(window) } as *mut std::ffi::c_void)
+        .filter(|ns| window_motion::mac::on_screen(*ns) && !window_motion::mac::in_full_screen(*ns))
+        .map(|ns| {
+            window_motion::trace("closing");
+            let number = window_motion::mac::window_number(ns);
+            window_motion::mac::order_out(ns);
+            window_motion::Closing { started: Instant::now(), number }
+        });
     // The page as the window closes on it, for the next start in a window of this size: once it is complete (a window
     // closed while its page still starts would leave half a page to the next start).
     if splash.is_none()
@@ -2856,10 +3022,23 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         unsafe { (e.window_get_size)(window, &mut ww, &mut wh) };
         if let Some(p) = snapshot_for(ww, wh) {
             match snapshot::save(l, &p) {
-                Ok((bytes, ms)) => println!("froglight: start-up snapshot taken on closing ({} KB in {ms:.0} ms)", bytes / 1024),
-                Err(err) => eprintln!("froglight: start-up snapshot not taken: {err}"),
+                // (Written as the closing animation plays, perhaps to nobody: `say`.)
+                Ok((bytes, ms)) => window_motion::say(
+                    &mut std::io::stdout(),
+                    format_args!("froglight: start-up snapshot taken on closing ({} KB in {ms:.0} ms)", bytes / 1024),
+                ),
+                Err(err) => window_motion::say(&mut std::io::stderr(), format_args!("froglight: start-up snapshot not taken: {err}")),
             }
         }
+    }
+    // macOS: AppKit's closing animation played out before the window goes (the process ending under it cut it).
+    #[cfg(target_os = "macos")]
+    if let Some(closing) = closing {
+        while !closing.over(Instant::now(), window_motion::mac::server_state(closing.number)) {
+            unsafe { (e.window_poll_events)() };
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        window_motion::trace("closed");
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())

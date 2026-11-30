@@ -470,6 +470,11 @@
   // ---- URL and URLSearchParams (the URL Standard's parser, for the schemes pages use). ----
 
   const SPECIAL = { 'ftp:': 21, 'file:': null, 'http:': 80, 'https:': 443, 'ws:': 80, 'wss:': 443 };
+  // The schemes the host's app registered as standard (an Electron app's `protocol.registerSchemesAsPrivileged`, given by
+  // the host's first __lily_load), each with its colon: an address of one with a host has a tuple origin (`app://host`),
+  // as Chromium gives a standard scheme's, rather than an opaque one. A page of one changes its path through the history
+  // API as an http page does (Fluxer's router replaces fluxer-app://app/channels/@me by /login).
+  const standardSchemes = new Set();
   const C0 = (c) => c <= 0x1f || c > 0x7e;
   const FRAGMENT_SET = (c) => C0(c) || c === 0x20 || c === 0x22 || c === 0x3c || c === 0x3e || c === 0x60;
   const QUERY_SET = (c) => C0(c) || c === 0x20 || c === 0x22 || c === 0x23 || c === 0x3c || c === 0x3e;
@@ -787,7 +792,9 @@
           return urlRecords.get(inner).scheme === 'blob:' ? 'null' : inner.origin;
         } catch { return 'null'; }
       }
-      if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme)) return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
+      if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme) || (standardSchemes.has(u.scheme) && u.host !== null && u.host !== '')) {
+        return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
+      }
       return 'null';
     }
     get protocol() { return urlRecords.get(this).scheme; }
@@ -1413,8 +1420,10 @@
     }
   }
   for (const k of Object.getOwnPropertyNames(bodyMixin)) Object.defineProperty(Response.prototype, k, Object.getOwnPropertyDescriptor(bodyMixin, k));
-  // The host's fetch: { url, method, headers, body } -> { status, statusText, headers, body } (body text, or base64 in body64).
-  function hostFetch(url, method, headers, bytes) {
+  // The host's fetch: { url, method, headers, body, credentials, mode } -> { status, statusText, headers, body } (body
+  // text, or base64 in body64; `url` when it was redirected there, `redirected`, the response's `type`). `extra`: the
+  // request's credentials and mode, which a page from the web's network (an Electron app's main process) applies.
+  function hostFetch(url, method, headers, bytes, extra) {
     if (url.startsWith('blob:')) {
       const blob = blobURLs.get(url);
       return blob ? { status: 200, statusText: 'OK', headers: { 'content-type': blob.type }, bytes: blobData.get(blob).bytes } : null;
@@ -1427,10 +1436,12 @@
     }
     const h = {};
     for (const [k, v] of headers) h[k] = v;
-    const r = hostJson('fetch', { url, method, headers: h, body: bytes === null ? null : new TextDecoderImpl().decode(bytes) });
+    const request = { url, method, headers: h, body: bytes === null ? null : new TextDecoderImpl().decode(bytes) };
+    if (extra) Object.assign(request, extra);
+    const r = hostJson('fetch', request);
     if (!r) return null;
     const body = r.body64 !== undefined ? Uint8Array.from(atobImpl(r.body64), (c) => c.charCodeAt(0)) : new TextEncoderImpl().encode(r.body ?? '');
-    return { status: r.status ?? 200, statusText: r.statusText ?? '', headers: r.headers || {}, bytes: body, url: r.url };
+    return { status: r.status ?? 200, statusText: r.statusText ?? '', headers: r.headers || {}, bytes: body, url: r.url, redirected: !!r.redirected, type: r.type };
   }
   function fetch(input, init) {
     let request;
@@ -1454,13 +1465,14 @@
       const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
-        const r = hostFetch(s.url, s.method, s.headers, bytes);
+        const r = hostFetch(s.url, s.method, s.headers, bytes, { credentials: s.credentials, mode: s.mode });
         if (!r) { reject(new TypeError(netRefusal(s.url) || 'Failed to fetch')); return; }
         const response = new Response(null, { status: r.status < 200 || r.status > 599 ? 200 : r.status, statusText: r.statusText, headers: r.headers });
         const rs = responseState.get(response);
         rs.status = r.status;
         rs.url = r.url || s.url;
-        rs.type = 'basic';
+        rs.type = r.type === 'cors' || r.type === 'opaque' ? r.type : 'basic';
+        if (r.redirected) rs.redirected = true;
         bodies.get(response).bytes = r.bytes;
         resolve(response);
       };
@@ -1531,7 +1543,7 @@
       }
       const run = () => {
         if (s.aborted) return;
-        const r = hostFetch(s.url, s.method, s.headers, b.bytes);
+        const r = hostFetch(s.url, s.method, s.headers, b.bytes, { credentials: this.withCredentials ? 'include' : 'same-origin', mode: 'cors' });
         if (!r) {
           s.readyState = 4;
           fireEvent(this, new Event('readystatechange'));
@@ -1539,7 +1551,7 @@
           fireEvent(this, new ProgressEvent('loadend'));
           return;
         }
-        Object.assign(s, { status: r.status, statusText: r.statusText, responseHeaders: r.headers, response: r.bytes, readyState: 2 });
+        Object.assign(s, { status: r.status, statusText: r.statusText, responseHeaders: r.headers, response: r.bytes, readyState: 2, url: r.url || s.url });
         fireEvent(this, new Event('readystatechange'));
         s.readyState = 3;
         fireEvent(this, new Event('readystatechange'));
@@ -1853,7 +1865,10 @@
     // A web or mail address leaves the app (the system's browser or mail client): on the user's gesture or with the
     // host's `open-external` only (F1, audit 2026-11-25: a page sent what it read to a site of its choice, unasked). Not
     // an error for the page: the navigation does not happen, as a blocked popup.
-    if (/^(https?|mailto):/i.test(target.href) && !transientActivation() && !hasCapability('open-external')) {
+    // (A page from the web in an Electron app's window going to another page of the web: its main process's to load or
+    // refuse, as Electron's will-navigate, on no gesture.)
+    const ownNetwork = networkPage && /^https?:/i.test(target.href);
+    if (/^(https?|mailto):/i.test(target.href) && !ownNetwork && !transientActivation() && !hasCapability('open-external')) {
       hostCall('console', ['warn', `Navigation to ${target.href.split(/[?#]/)[0]} blocked: it needs the user's gesture (or the host's 'open-external' capability).`]);
       return;
     }
@@ -2035,6 +2050,21 @@
   // Cookies, for the page's life (the host may give them at load).
   const cookies = new Map();
   const cookieString = () => [...cookies].map(([k, v]) => (k ? k + '=' + v : v)).join('; ');
+  // A page from the web in an Electron app's window (the host's `network`): its cookies are its session's, which the
+  // servers it is loaded from set and its fetches carry (the host asks the main process: `cookie.get`, `cookie.set`);
+  // anywhere else, or when the host does not answer, the page's own.
+  let networkPage = false;
+  function documentCookie() {
+    if (networkPage) {
+      const c = hostCall('cookie.get', currentURL());
+      if (typeof c === 'string') return c;
+    }
+    return cookieString();
+  }
+  function setDocumentCookie(text) {
+    if (networkPage && hostCall('cookie.set', currentURL() + '\n' + text) !== undefined) return;
+    setCookie(text);
+  }
   function setCookie(text) {
     const [pair, ...attributes] = text.split(';');
     const eq = pair.indexOf('=');

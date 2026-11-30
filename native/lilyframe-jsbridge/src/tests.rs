@@ -57,6 +57,9 @@ struct HostState {
     /// What the host answers `css.supports` (lilyframe-host's `css_supports`, the compiler's); None: nothing, as a host
     /// without it.
     supports_answer: Option<&'static str>,
+    /// A page from the web's session's cookies, as lilyframe-host answers `cookie.get` for one (an Electron app's main
+    /// process keeps them); `cookie.set` adds the cookie's pair. None: the host answers neither, as for any other page.
+    web_cookies: Option<String>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -117,6 +120,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
         "frame.post" | "frame.up" => Some("1".to_string()),
         "css.supports" => state.supports_answer.map(str::to_owned),
+        "cookie.get" => state.web_cookies.clone(),
+        "cookie.set" => state.web_cookies.as_mut().map(|jar| {
+            let pair = arg.split_once('\n').map_or("", |(_, line)| line).split(';').next().unwrap_or("").trim();
+            jar.push_str(&format!("; {pair}"));
+            "1".to_string()
+        }),
+        // A page from the web's request, which its network answers (redirected, as an Electron app's main process says).
+        "fetch" if arg.contains("\"https://net.test/") => Some(r#"{"status":200,"statusText":"OK","headers":{"content-type":"text/plain"},"body":"ok","url":"https://net.test/final","redirected":true,"type":"basic"}"#.to_string()),
         "desktop.available" => state.desktop.map(str::to_owned),
         "dialog.open" | "dialog.save" | "shell.reveal" => Some("1".to_string()),
         "menu.set" if arg.contains("refused-by-the-host") => Some("{\"e\":\"the menu has no item\"}".to_string()),
@@ -200,6 +211,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.scrolled.insert(v[0].to_string(), (x, y));
             Some(format!("[{x},{y}]"))
         }
+        // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones.
+        "resource.exists" if arg.starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
         "script.load" => match arg {
             // (By its whole address: as a worker made from a blob names a script of its page's site.)
             "lib.js" | "file:///site/lib.js" => Some("var fromFile = 'loaded';".to_string()),
@@ -208,7 +221,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             "marked.js" => Some(format!("\0lfjsbc:{:016x}", unsafe { lfjs_source_hash(MARKED.as_ptr().cast(), MARKED.len()) })),
             "unmarked.js" => Some(format!("\0lfjsbc:{:016x}", 0x1234u64)),
             "/lib/counter.js" | "/C:/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
-            "/lib/app.js" | "/C:/site/lib/app.js" => Some(APP_MODULE.to_string()),
+            "/lib/app.js" | "/C:/site/lib/app.js" | "lib/app.js" => Some(APP_MODULE.to_string()),
+            "/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
             _ => None,
         },
         _ => None,
@@ -942,6 +956,23 @@ fn selectors_html_classes_and_styles() {
     assert_eq!(w.eval("document.getElementById('outer').innerHTML"), "<ul><li>1</li><li class=\"x\">2 &amp; 3</li></ul><br>");
     assert_eq!(w.eval("document.querySelector('li.x').textContent"), "2 & 3");
     assert_eq!(w.eval("document.getElementById('label').getBoundingClientRect().width"), "30");
+}
+
+#[test]
+fn rel_lists_say_the_keywords_they_support_and_other_token_lists_throw() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // (Claude's page and Vite's module preload polyfill ask a link's relList as they load: it threw for every token.)
+    w.eval("const link = document.createElement('link'), a = document.createElement('a'), form = document.createElement('form');");
+    assert_eq!(w.eval("['modulepreload', 'preload', 'stylesheet', 'ICON', 'noopener', 'bogus'].map((t) => link.relList.supports(t)).join()"), "true,true,true,true,false,false");
+    assert_eq!(w.eval("['noopener', 'noreferrer', 'opener', 'preload'].map((t) => a.relList.supports(t)).join()"), "true,true,true,false");
+    assert_eq!(w.eval("[form.relList.supports('noreferrer'), document.createElement('area').relList.supports('opener')].join()"), "true,true");
+    for list in ["link.sizes", "document.body.classList", "link.blocking"] {
+        assert_eq!(w.eval(&format!("try {{ {list}.supports('x'); 'none' }} catch (e) {{ e.name }}")), "TypeError", "{list}");
+    }
+    // (The list is the element's rel attribute all the same.)
+    assert_eq!(w.eval("link.relList.add('preload'); link.getAttribute('rel') + '|' + link.relList.value"), "preload|preload");
 }
 
 #[test]
@@ -2034,6 +2065,62 @@ fn a_page_cannot_load_itself_again_with_another_origin_cookies_frame_scripts_or_
     let records = w.call("__lily_mutations", "");
     assert!(records.contains("changed"), "the host still reads the page's changes: {records}");
     assert_eq!(w.eval("document.getElementById('label').textContent"), "changed", "the document is the one the host loaded");
+}
+
+/// A module script whose src is a relative path into a folder (`lib/app.js`) reads its own imports (`./counter.js`)
+/// against its address (`/site/lib/`), not the document's (`/site/`): as a browser, whose module's base is its URL.
+#[test]
+fn a_module_in_a_folder_imports_from_its_folder() {
+    let mut w = World::new();
+    const PAGE_WITH_A_MODULE: &str = r##"{"href":"file:///site/m.html","document":{"i":0,"t":"#document","c":[
+     {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+      {"i":3,"t":"script","a":{"type":"module","src":"lib/app.js"}}
+     ]}]}]}}"##;
+    w.call("__lily_load", PAGE_WITH_A_MODULE);
+    w.call("__lily_run", "");
+    for t in 0..3 {
+        w.call("__lily_pump", &format!("{}", 100 + t * 20));
+    }
+    assert_eq!(w.eval("String(globalThis.counterRuns)"), "1", "{:?} {:?}", w.host.console, w.host.asked.iter().filter(|(op, _)| op == "script.load").collect::<Vec<_>>());
+    assert!(w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg == "/site/lib/counter.js"), "{:?}", w.host.asked);
+}
+
+/// A page from the web in an Electron app's window (its load says `network`, as lilyframe-host's does for one): its
+/// document.cookie is its session's (the host's `cookie.get` and `cookie.set`: the cookies its servers set too), its
+/// fetch tells the host its credentials and mode and reads the address it was redirected to, and its navigation to
+/// another page of the web is the host's to make (the main process's will-navigate) on no gesture. Another page keeps
+/// its own cookies, and leaves for the web on a gesture only.
+#[test]
+fn a_page_from_the_web_has_its_sessions_cookies_and_network() {
+    let mut w = World::new();
+    w.host.web_cookies = Some("server=1".into());
+    let page = PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("document.cookie"), "server=1");
+    w.eval("document.cookie = 'mine=2; Path=/'");
+    assert_eq!(w.eval("document.cookie"), "server=1; mine=2");
+    assert!(w.host.asked.iter().any(|(op, arg)| op == "cookie.set" && arg == "https://net.test/app/page\nmine=2; Path=/"), "{:?}", w.host.asked);
+    w.eval("globalThis.got = ''; fetch('/api', { credentials: 'include' }).then((r) => r.text().then((t) => { got = [r.url, r.redirected, r.type, t].join(' '); }))");
+    for t in 0..4 {
+        w.call("__lily_pump", &format!("{}", 100 + t * 20));
+    }
+    assert_eq!(w.eval("got"), "https://net.test/final true basic ok");
+    let fetched = w.host.asked.iter().rev().find(|(op, _)| op == "fetch").map(|(_, a)| a.clone()).unwrap();
+    assert!(fetched.contains(r#""url":"https://net.test/api""#) && fetched.contains(r#""credentials":"include""#) && fetched.contains(r#""mode":"cors""#), "{fetched}");
+    w.eval("location.href = '/next'");
+    assert_eq!(w.host.navigated.last().map(String::as_str), Some(r#"{"url":"https://net.test/next","replace":false}"#), "no gesture needed: {:?}", w.host.console);
+
+    // Another page: its own cookies, and no navigation to the web without a gesture.
+    let mut w = World::new();
+    w.host.web_cookies = Some("server=1".into());
+    let page = PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page""#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    w.eval("document.cookie = 'own=3'");
+    assert_eq!(w.eval("document.cookie"), "own=3");
+    w.eval("location.href = '/next'");
+    assert!(w.host.navigated.is_empty(), "{:?}", w.host.navigated);
 }
 
 /// The host's entry points (`__lily_load`, `__lily_event`, `__lily_pump`...), the world's internal state, its origin and
@@ -3135,6 +3222,97 @@ fn an_import_map_a_script_inserts_maps_the_imports_after_it() {
     assert_eq!(w.call("__lily_resolve_pair", r#"["./b.css","/lib/x.js"]"#), "/lib/b.css");
     assert_eq!(w.call("__lily_module_source", &blob), "globalThis.cssLoaded = 'yes';");
     assert_eq!(settle(&w, "await import(blobURL); return globalThis.cssLoaded;"), r#""yes""#);
+}
+
+/// A style sheet link fires load once the host has its file and error when it has none, as Chromium's does: when it is
+/// connected with an href, and again when its href changes. rspack's CSS chunk loading waits for it (Fluxer's app never
+/// mounted: its chunks' promises stayed pending). A link of another rel, or one with no href, fires nothing.
+#[test]
+fn a_style_sheet_link_fires_load_or_error() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"http://site.test/m.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const add = (href, rel) => new Promise((resolve) => {
+           const l = document.createElement('link');
+           l.rel = rel || 'stylesheet';
+           if (href !== null) l.href = href;
+           l.onload = () => resolve('load');
+           l.onerror = () => resolve('error');
+           document.body.append(l);
+           setTimeout(() => resolve('none'), 50);
+         });
+         const out = [await add('/sheets/a.css'), await add('sheets/missing.css'), await add('/sheets/a.css', 'icon'), await add(null)];
+         const events = [];
+         await new Promise((resolve) => {
+           const l = document.createElement('link');
+           l.rel = 'stylesheet';
+           l.href = '/sheets/missing.css';
+           l.onerror = () => { events.push('error'); l.href = '/sheets/b.css'; };
+           l.onload = () => { events.push('load'); resolve(); };
+           document.body.append(l);
+         });
+         out.push(events.join(' '));
+         return out;",
+    );
+    assert_eq!(r, r#"["load","error","none","none","error load"]"#, "{:?}", w.host.console);
+}
+
+/// An http page's image of its own origin is asked of the host by its path in the site (/img/a.png), as the page's
+/// other files: the host serves the site's files by path, and says it has none for one it lacks (the image's error).
+/// (Asking by the whole address is for the pages of an Electron app's own scheme only; an http page's images were asked
+/// so for a while, the host knew none of them, and a missing one loaded.)
+#[test]
+fn an_http_page_asks_for_its_own_origin_images_by_their_path() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"http://site.test/m.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const add = (src) => new Promise((resolve) => {
+           const img = document.createElement('img');
+           img.onload = () => resolve('load');
+           img.onerror = () => resolve('error');
+           img.src = src;
+           document.body.append(img);
+           setTimeout(() => resolve('none'), 50);
+         });
+         return [await add('/img/a.png'), await add('img/missing.png'), await add('http://site.test/img/missing.png')];",
+    );
+    assert_eq!(r, r#"["load","error","error"]"#, "{:?}", w.host.console);
+}
+
+/// A scheme the host's app registered as standard (`standardSchemes` in the first __lily_load: an Electron app's
+/// `protocol.registerSchemesAsPrivileged`) gives its addresses a tuple origin, as Chromium does, so that a page of one
+/// changes its path through the history API within its origin (Fluxer's router replaces fluxer-app://app/channels/@me by
+/// /login) and not into another host. Another custom scheme keeps an opaque origin; a page of a secure scheme is a secure
+/// context when the host says so.
+#[test]
+fn a_standard_scheme_has_an_origin_of_its_own() {
+    let w = World::new();
+    w.call(
+        "__lily_load",
+        r##"{"href":"app-std://app/channels/me","standardSchemes":["app-std","Bad Scheme",7],"secureContext":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##,
+    );
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const out = [location.origin, new URL('app-std://app:8/x').origin, new URL('app-other://h/x').origin, new URL('app-std:no-host').origin];
+         history.replaceState({ a: 1 }, '', '/login?redirect=1');
+         out.push(location.href, JSON.stringify(history.state));
+         history.pushState(null, '', 'app-std://app/next');
+         out.push(location.href);
+         try { history.replaceState(null, '', 'app-std://other/'); out.push('allowed'); } catch (e) { out.push(e.name); }
+         out.push(isSecureContext, typeof crypto.subtle);
+         return out;",
+    );
+    assert_eq!(
+        r,
+        r#"["app-std://app","app-std://app:8","null","null","app-std://app/login?redirect=1","{\"a\":1}","app-std://app/next","SecurityError",true,"object"]"#,
+        "{:?}",
+        w.host.console
+    );
 }
 
 /// window.postMessage hands the page's listener the ports its transfer list names (`e.ports`), in either form
