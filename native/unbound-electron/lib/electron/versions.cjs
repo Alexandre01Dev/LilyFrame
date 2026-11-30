@@ -29,9 +29,14 @@ function systemVersion() {
   return system;
 }
 
+/** The default user agent (app.userAgentFallback's until an app sets one; a session's and a page's until they do). */
+function userAgent() {
+  return `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/${lilyframe} Electron/${electron} Safari/537.36`;
+}
+
 /** A renderer's `process.versions`. */
 function renderer() {
   return { ...process.versions, electron, chrome, lilyframe };
 }
 
-module.exports = { electron, chrome, lilyframe, renderer, systemVersion };
+module.exports = { electron, chrome, lilyframe, renderer, systemVersion, userAgent };
