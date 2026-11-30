@@ -807,37 +807,66 @@ class ShareMenu extends EventEmitter {
   closePopup() {}
 }
 
-/** Views and windows without a page of their own (WebContentsView, BaseWindow…): not supported yet. */
+/**
+ * Electron's views: a tree of them in each window (`win.contentView`, its children added with `addChildView`), each
+ * with its bounds and visibility. The tree is kept as Electron keeps it; FrogLight draws only the window's own page,
+ * not the pages of the WebContentsViews in it (docs/electron-compat.md).
+ */
 class View extends EventEmitter {
+  #children = [];
   constructor() {
     super();
-    this.children = [];
     this._bounds = { x: 0, y: 0, width: 0, height: 0 };
+    this._visible = true;
+    this._parent = null;
+    this._window = null;
   }
-  addChildView(v) {
-    this.children.push(v);
+  /** Its child views, bottom to top (a copy, as Electron's `children` is). */
+  get children() {
+    return [...this.#children];
   }
-  removeChildView(v) {
-    this.children = this.children.filter((c) => c !== v);
+  /** `view` on top of the others (or at `index`); a view already in a tree is moved here. */
+  addChildView(view, index) {
+    if (!(view instanceof View) || view === this) throw new TypeError('addChildView expects a View');
+    if (view._parent) view._parent.removeChildView(view);
+    const at = Number.isInteger(index) && index >= 0 && index < this.#children.length ? index : this.#children.length;
+    this.#children.splice(at, 0, view);
+    view._parent = this;
+  }
+  removeChildView(view) {
+    const at = this.#children.indexOf(view);
+    if (at < 0) return;
+    this.#children.splice(at, 1);
+    view._parent = null;
   }
   setBounds(b) {
-    this._bounds = { ...b };
+    const next = { x: Math.round(+b.x || 0), y: Math.round(+b.y || 0), width: Math.max(0, Math.round(+b.width || 0)), height: Math.max(0, Math.round(+b.height || 0)) };
+    const changed = ['x', 'y', 'width', 'height'].some((k) => next[k] !== this._bounds[k]);
+    this._bounds = next;
+    if (changed) this.emit('bounds-changed');
   }
   getBounds() {
     return { ...this._bounds };
   }
   setBackgroundColor() {}
-  setVisible() {}
+  setVisible(visible) {
+    this._visible = !!visible;
+  }
   getVisible() {
-    return false;
+    return this._visible;
   }
   setBorderRadius() {}
 }
+/**
+ * A view showing a page: its WebContents is always there, the one it was given (`webContents`) or a new one from its
+ * `webPreferences` (windows.cjs viewWebContents: that page runs, not shown yet).
+ */
 class WebContentsView extends View {
-  constructor() {
+  constructor(options = {}) {
     super();
-    process.emitWarning('unbound-electron: WebContentsView shows nothing yet (docs/electron-compat.md)');
-    this.webContents = null;
+    const windowsModule = require('./windows.cjs');
+    this.webContents = windowsModule.viewWebContents(options || {});
+    if (!this.webContents._view) this.webContents._view = this;
   }
 }
 class ImageView extends View {
