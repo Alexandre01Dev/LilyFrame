@@ -147,3 +147,38 @@ fn a_script_animation_moves_its_element_holds_when_held_and_ends_at_its_own_valu
     assert_eq!(translation(&opened.view, node), 0.0, "cancelled");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The real bridge (`LFH_JSBRIDGE`, skipped without it): `el.animate` from the page's script moves the box a frame
+/// after another at the capture's clock, leaves it at its own value after its end (no fill), and its `finished`
+/// resolves then, with the animation finished at its end time.
+#[test]
+fn the_bridges_element_animate_moves_the_box_and_resolves_finished_at_its_end() {
+    let Ok(bridge) = std::env::var("LFH_JSBRIDGE") else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    let page = "<!doctype html><html><body style=\"margin:0\"><div style=\"width:50px;height:40px;background:red\"></div>\
+        <script>const a = document.querySelector('div').animate({transform: ['translateX(0px)', 'translateX(100px)']}, 300);\
+        a.finished.then(() => console.log('finished ' + a.currentTime + ' ' + a.playState));</script></body></html>";
+    let dir = site("bridge", page);
+    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    opened.view.motion_virtual_clock = true;
+    let dom = opened.dom.take().unwrap();
+    let (node, _) = the_box(&opened.view, &dom);
+    let api = lilyframe_host::jsbridge::load(std::path::Path::new(&bridge)).expect("the bridge");
+    let mut world = lilyframe_host::jsbridge::World::open(api, "", None).expect("a world");
+    let mut scripts = Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        scripts.frame(&mut world, &mut opened.view);
+        draw(&mut opened.view);
+        seen.push(translation(&opened.view, node));
+    }
+    let moving: Vec<f64> = seen.iter().copied().filter(|&x| x > 0.0 && x < 100.0).collect();
+    assert!(moving.len() >= 10, "it moves for its 300 ms (18 frames): {seen:?}");
+    assert!(moving.windows(2).all(|w| w[1] > w[0]), "forwards, frame after frame: {seen:?}");
+    assert_eq!(seen[29], 0.0, "after its end, not filling: the element's own: {seen:?}");
+    let said: Vec<String> = scripts.messages().into_iter().map(|(_, text)| text).collect();
+    assert!(said.iter().any(|m| m == "finished 300 finished"), "finished resolved at its end: {said:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
