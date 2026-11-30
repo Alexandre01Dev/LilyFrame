@@ -604,7 +604,8 @@ them (`1`), or by service name (`extensionHost,shared-process`; a name also stan
 utility process gets it in its environment, holding its service name.
 
 The thread runs the same `lib/utility-child.cjs`: `process.parentPort` over the worker's own port, the same `electron`
-module, the same ports. A thread spares the memory of a Node process of its own ([Memory](#memory)).
+module, the same ports. A thread spares the memory of a Node process of its own: on VS Code desktop, 29 MB idle, 58 MB
+in use and 72 MB with the agent host ([Series 2](#series-2-utility-processes-as-threads)).
 
 **What a utility process uses, and what a thread does with it.** Checked one by one (`test/utility.test.cjs`, the
 probes below, VS Code's sources):
@@ -729,7 +730,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 109 tests (`node --test test/*.test.cjs`; 108 passed and 1 skipped, the
+`cd native/unbound-electron && npm test` runs 120 tests (`node --test test/*.test.cjs`; 119 passed and 1 skipped, the
 `frog` loop, on 2026-11-30):
 
 - `codec`: every type the codec carries, and its refusals;
@@ -1085,6 +1086,34 @@ The main process grows from 37 to 126 MB. The extension host (72 MB), the shared
 (20 MB) are no longer processes of their own. That saves 40 MB, as estimated. It stays opt-in: a native crash in one
 thread ends them all.
 
+**Measured again, idle and in use, on 2026-11-30 from 04:13** (`lily/utility-threads`). The bundled build on the
+Electron's Node (pointer compression), the ptrcomp bridge, a fresh profile for each run, and processes and threads
+taking turns (`measure-tree`, 3 samples 5 s apart). Swap stayed at 2647–2671 MB used of 4096 throughout. The load was
+13–37, because another session was compiling Rust: the turns share that drift.
+- **Idle:** the folder and its three files open, sampled from 50 s; 3 runs each.
+- **In use:** from 22 s, a terminal running `ls`, Quick Open, two lines typed into `hello.ts`, a search across the
+  files and the symbol picker; sampled from 75 s; 3 runs each.
+- **In use, AI features on:** the same steps, and the agent host starts; 2 runs each.
+
+| | As processes | As threads | Saved |
+| --- | --- | --- | --- |
+| Idle: the tree (median, range) | 686 MB (647–1201), 9 processes | 621 MB (608–628), 6 processes | 65 MB |
+| Idle: all but the window | 377 MB | 348 MB | **29 MB** |
+| Idle: main, extension host, shared process, file watcher | 39 + 75 + 40 + 21 = 175 MB | main 145 MB | 30 MB |
+| In use: the tree | 692 MB (688–701), 10 processes | 634 MB (629–636), 6 processes | **58 MB** (8%) |
+| In use: the main process and its utilities (also the pty host, 24 MB) | 200 MB | main 145 MB | 55 MB |
+| AI on, in use: the tree | 799 MB (795–806), 12 processes | 727 MB (724–728), 7 processes | **72 MB** (9%) |
+| AI on, in use: the main process and its utilities (also the agent host, 62 MB) | 265 MB | main 196 MB | 69 MB |
+
+- **The idle tree's 65 MB is partly the window's.** One run's window, as processes, rose to 564 MB for a sample,
+  which is FrogLight's doing, not the utilities'. Leaving the window out gives 29 MB.
+- **A process of its own costs a utility some 10 to 15 MB**, Node's runtime beyond its isolate: three to five
+  processes fewer save 30 to 72 MB. What its heap holds moves into the main process. The pty host is 24 MB as a
+  process and adds nothing measurable to the main process as a thread. The agent host is 62 MB as a process and adds
+  51 MB.
+- **What stays a process:** the language servers and the typings installer (the extension host's forks), and the
+  agent host's `copilot-runtime` (42 MB, a program of its own). Terminal shells stay processes too.
+
 #### Series 3: the window
 
 FrogLight's window was 680 to 710 MB, against 447 MB for Chromium's renderer, GPU process and network service. Another
@@ -1265,7 +1294,7 @@ was 391 MB, when the language servers (211 MB) and the window (360 MB) already m
 | --- | --- | --- |
 | Merge `lily/vscompiled-web-memory` (layer targets, the bridge's pointer compression, its sources) | Measured: 358 MB (1076 → 718) | The user's go-ahead: it is another session's branch. It merges without a conflict |
 | A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
-| Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
+| Utility processes as threads | Measured: 29 MB idle, 58 MB in use, 72 MB with the agent host ([Series 2](#series-2-utility-processes-as-threads)) | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes ([what a thread loses](#utility-processes-as-threads)) |
 | The young generation's flag in the language servers | Measured: about 63 MB (TypeScript's servers 168 → 132 MB, JSON's 60 → 33 MB) | Done: unbound-electron's `child_process.fork` gives a fork of its Node the runtime's flags it lacks; the terminal's and the debugger's Node are not touched |
 | The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest); the workers' scripts read once (269 → 250 MB with the ptrcomp bridge). Left: Malloc Small's 91 MB, textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
