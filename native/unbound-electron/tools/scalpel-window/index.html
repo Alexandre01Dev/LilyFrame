@@ -34,6 +34,7 @@
     --k-vscode: #1f7fd0;
     --k-froglight: #12a07a;
     --k-electron: #7c4ddb;
+    --k-chromium: #c2560f;
     --k-pid: #5f6f86;
     --mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
   }
@@ -68,6 +69,7 @@
       --k-vscode: #4fa8f0;
       --k-froglight: #3fd0a4;
       --k-electron: #a585ff;
+      --k-chromium: #f0894a;
       --k-pid: #93a3bb;
     }
   }
@@ -257,6 +259,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const mb = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
 const mb1 = (v) => v.toFixed(1);
 const pct = (share) => `${(share * 100).toFixed(1)}%`;
+// (A difference as a percentage, or as a ratio once it is past ten times: +158323% says less than ×1600.)
+const ratio = (r) => (r.pct === null ? '' : r.pct >= 900 ? `×${Math.round(r.b / r.a)}` : `${r.pct >= 0 ? '+' : '−'}${Math.abs(r.pct).toFixed(0)}%`);
 const color = (group) => (group ? `var(--g-${group})` : 'var(--accent)');
 const kindColor = (kind) => `var(--k-${kind === 'unbound-electron' ? 'unbound' : kind})`;
 function delta(v, isNew) {
@@ -280,7 +284,10 @@ function drawHeader(v) {
   if (st.mark && v.screen !== 'trees') pills.push(`<span class="pill mark">mark ${esc(st.mark)}</span>`);
   $('status').innerHTML = pills.join('');
   $('message').innerHTML = v.message ? `<div class="message">${esc(v.message)}</div>` : '';
-  $('keys').innerHTML = v.keys.map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
+  // (The toolbar's buttons show their own keys: the footer keeps the others, moving through the screen.)
+  const onToolbar = new Set([...document.querySelectorAll('#tools [data-key]')].map((b) => b.dataset.key));
+  const keys = v.keys.filter(([k]) => !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one)));
+  $('keys').innerHTML = keys.map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
 }
 
 const tool = (key, label, { on = false, disabled = false } = {}) => `<button class="tool${on ? ' on' : ''}" data-key="${esc(key)}"${disabled ? ' disabled' : ''}>${label}<kbd>${esc(key)}</kbd></button>`;
@@ -439,7 +446,7 @@ function drawCompare(c) {
       <td class="l">${r.key ? `<span class="sw" style="background:${color(r.key)}"></span>` : ''}${esc(r.label)}</td>
       <td class="num">${mb(r.a)}</td>${cls ? '<td></td>' : barOf(r.a, r.key, false)}
       <td class="num">${mb(r.b)}</td>${cls ? '<td></td>' : barOf(r.b, r.key, true)}
-      <td class="num">${delta(r.delta)}</td><td class="num muted">${r.pct === null ? '' : `${r.pct >= 0 ? '+' : '−'}${Math.abs(r.pct).toFixed(0)}%`}</td></tr>`;
+      <td class="num">${delta(r.delta)}</td><td class="num muted">${ratio(r)}</td></tr>`;
     return `<table>${head(what)}${rows.map((r) => line(r)).join('')}${total ? line(total, 'all') : ''}</table>`;
   };
   return `<div class="card"><div class="title">Side by side<span class="sub">MB · ${c.processes[0]} and ${c.processes[1]} processes · the difference is the second less the first</span></div><div class="body">${table('group', c.rows, c.total)}</div></div>
@@ -449,8 +456,8 @@ function drawCompare(c) {
 // ---- drawing a view, keeping the selected line in sight ----
 function draw(v) {
   current = v;
-  drawHeader(v);
   drawTools(v);
+  drawHeader(v);
   const main = $('main');
   const focusedPid = document.activeElement && document.activeElement.id === 'pid';
   const typed = focusedPid ? document.activeElement.value : null;
