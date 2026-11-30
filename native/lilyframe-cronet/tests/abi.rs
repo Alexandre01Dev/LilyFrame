@@ -376,6 +376,13 @@ fn contract(api: &Api, stand_in: bool) {
         assert_eq!(net, -4, "{name}");
         assert!(why.contains(name), "{name}: {why}");
     }
+    // Chromium writes the Referer itself, from an http(s) URL: anything else, credentials or a second one is refused.
+    let referer = |value: &str| (b"Referer".to_vec(), value.as_bytes().to_vec());
+    for values in [vec!["about:blank"], vec!["/relative"], vec!["http://user:secret@example.com/"], vec!["http://a.example/", "http://b.example/"]] {
+        let (net, why) = refused("http://127.0.0.1:1/", &|o| o.headers = values.iter().map(|v| referer(v)).collect());
+        assert_eq!(net, -4, "{values:?}");
+        assert!(why.contains("Referer"), "{values:?}: {why}");
+    }
 
     // A slow server: the head waits, with or without a limit.
     let server = serve(|seen| match seen.path.as_str() {
@@ -430,6 +437,8 @@ fn contract(api: &Api, stand_in: bool) {
     run("/own-agent", vec![(b"User-Agent".to_vec(), b"lilyframe-contract/1".to_vec())]);
     let twice = |name: &str, value: &str| (name.as_bytes().to_vec(), value.as_bytes().to_vec());
     run("/twice", vec![twice("X-Twice", "a"), twice("Cookie", "k=1"), twice("x-twice", "b"), twice("Cookie", "j=2"), twice("X-Once", "")]);
+    run("/referer", vec![twice("Referer", "http://example.com/from?q=1#part")]);
+    run("/referer-secure", vec![twice("Referer", "https://example.com/page")]);
     let seen = server.seen();
     // The test server lowercases names.
     let sent = |path: &str, name: &str| -> Vec<String> {
@@ -446,6 +455,10 @@ fn contract(api: &Api, stand_in: bool) {
     assert_eq!(sent("/twice", "cookie"), vec!["k=1; j=2".to_string()]);
     let order: Vec<&str> = seen.iter().find(|s| s.path == "/twice").unwrap().headers.iter().map(|(n, _)| n.as_str()).filter(|n| n.starts_with("x-") || *n == "cookie").collect();
     assert_eq!(order, ["x-twice", "cookie", "x-once"]);
+    // The caller's Referer, its fragment left out, and kept from an https: page on an http: request: the referrer
+    // policy is the caller's, Chromium's default one (clear on a secure to insecure transition) must not apply.
+    assert_eq!(sent("/referer", "referer"), vec!["http://example.com/from?q=1".to_string()]);
+    assert_eq!(sent("/referer-secure", "referer"), vec!["https://example.com/page".to_string()]);
 
     // The upload's progress comes as news before the head.
     let mut o = options(&server.url("/upload"));

@@ -112,8 +112,8 @@ typedef struct lfnet_engine_options {
   const char* proxy_rules;  /* LFNET_PROXY_FIXED: "https=proxy:443;http=proxy:80", "socks5://host:1080"... */
   const char* proxy_bypass; /* LFNET_PROXY_FIXED: "localhost;*.example.com", or NULL */
   const char* pac_url;      /* LFNET_PROXY_PAC */
-  /* A directory the engine keeps its state in (the disk cache, HTTP server properties so that HTTP/3 serves the next
-   * run's first request), or NULL for none. */
+  /* A directory the engine keeps its state in (the disk cache, and the HSTS entries servers set, so that the next run
+   * goes straight to https:), or NULL for none. */
   const char* storage_path;
   uint64_t cache_max_bytes; /* 0: Chromium's default size */
 } lfnet_engine_options;
@@ -157,7 +157,10 @@ typedef struct lfnet_request_options {
   const char* method;  /* a token; NULL means GET */
   /* What goes out beside Chromium's own transport headers (Host, Connection, Content-Length, Accept-Encoding), in
    * order. A name given more than once goes out once, where it first came, its values joined by ", " ("; " for
-   * Cookie), as HTTP reads them anyway: Chromium keeps one value per name. */
+   * Cookie), as HTTP reads them anyway: Chromium keeps one value per name. Referer is the exception: Chromium writes
+   * it itself, after the others, from an absolute http: or https: URL without credentials, given once, whose
+   * fragment it leaves out (URLRequest::SetReferrer). The referrer policy is the caller's: the library clears no
+   * Referer, from an https: page on an http: request included. */
   const lfnet_header* headers;
   size_t header_count;
   const void* body;  /* copied before lfnet_request_start returns */
@@ -170,9 +173,10 @@ typedef struct lfnet_request_options {
 } lfnet_request_options;
 
 /* Starts a request. Refused before anything goes out, with a net error and why in `error`: ERR_INVALID_URL (-300),
- * ERR_DISALLOWED_URL_SCHEME (-301), ERR_INVALID_ARGUMENT (-4) for a method or a header that is not one, or for a
- * header the transport writes itself and would take from the caller (Host, Connection, Content-Length,
- * Transfer-Encoding, Keep-Alive, Proxy-Connection, TE, Trailer, Upgrade): the request's framing is Chromium's. */
+ * ERR_DISALLOWED_URL_SCHEME (-301), ERR_INVALID_ARGUMENT (-4) for a method or a header that is not one, for a header
+ * the transport writes itself and would take from the caller (Host, Connection, Content-Length, Transfer-Encoding,
+ * Keep-Alive, Proxy-Connection, TE, Trailer, Upgrade): the request's framing is Chromium's, or for a Referer that
+ * breaks the rule above. */
 LFNET_EXPORT int lfnet_request_start(lfnet_engine* engine,
                                      const lfnet_request_options* options,
                                      lfnet_request** request,
@@ -181,8 +185,9 @@ LFNET_EXPORT int lfnet_request_start(lfnet_engine* engine,
 
 /* Waits up to `timeout_ms` (LFNET_WAIT_FOREVER, or 0 to look without waiting) for the response's head. Returns
  * LFNET_OK once the head is here (lfnet_request_head), LFNET_CONNECTED, LFNET_UPLOAD_PROGRESS, LFNET_PENDING, or the
- * net error that ended the request (ERR_ABORTED, -3, after lfnet_request_cancel). Once it returned LFNET_OK or an
- * error, it returns the same again. */
+ * net error that ended the request (ERR_ABORTED, -3, after lfnet_request_cancel). Progress not reported yet comes
+ * before the head, so the last LFNET_UPLOAD_PROGRESS says how much of the body went out before the answer (all of
+ * it, unless the server answered early). Once it returned LFNET_OK or an error, it returns the same again. */
 LFNET_EXPORT int lfnet_request_wait_head(lfnet_request* request, uint32_t timeout_ms);
 
 /* lfnet_endpoint.via: how the bytes come, as Chromium's net::TransportType says. With LFNET_PROXY_SYSTEM or a PAC

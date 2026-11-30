@@ -277,6 +277,7 @@ impl Inner {
             } else {
                 st.error = Some(net);
                 st.paused = false;
+                st.progress_news = false;
                 // A cancelled request's reads fail at once: what it held is dropped.
                 if net == ERR_ABORTED {
                     st.body.clear();
@@ -402,6 +403,7 @@ pub unsafe extern "C" fn lfnet_request_start(engine: *mut lfnet_engine, options:
     }
     let raw_headers = if o.headers.is_null() || o.header_count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(o.headers, o.header_count) } };
     let mut headers = Vec::with_capacity(raw_headers.len());
+    let mut referrer = None;
     for h in raw_headers {
         let bytes = |p: *const c_char, n: usize| if p.is_null() || n == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(p as *const u8, n) }.to_vec() };
         let (name, value) = (bytes(h.name, h.name_len), bytes(h.value, h.value_len));
@@ -415,6 +417,20 @@ pub unsafe extern "C" fn lfnet_request_start(engine: *mut lfnet_engine, options:
         if TRANSPORT_HEADERS.iter().any(|t| name.eq_ignore_ascii_case(t.as_bytes())) {
             return refuse(ERR_INVALID_ARGUMENT, format!("header {:?}: the transport writes it itself", String::from_utf8_lossy(&name)));
         }
+        if name.eq_ignore_ascii_case(b"referer") {
+            // Chromium writes it from URLRequest::SetReferrer, after the caller's headers: an http(s) URL without
+            // credentials, its fragment left out, once.
+            let shown = String::from_utf8_lossy(&name).into_owned();
+            if referrer.is_some() {
+                return refuse(ERR_INVALID_ARGUMENT, format!("header {shown:?}: HTTP allows it once"));
+            }
+            let without_fragment = value.split(|&c| c == b'#').next().unwrap_or_default().to_vec();
+            match std::str::from_utf8(&without_fragment).ok().map(parse) {
+                Some(Ok(_)) => referrer = Some((name, without_fragment)),
+                _ => return refuse(ERR_INVALID_ARGUMENT, format!("header {shown:?}: not an http: or https: URL without credentials")),
+            }
+            continue;
+        }
         // One value per name, as Chromium's HttpRequestHeaders keeps them: a repeated name joins the first.
         match headers.iter_mut().find(|(n, _): &&mut (Vec<u8>, Vec<u8>)| n.eq_ignore_ascii_case(&name)) {
             Some((_, first)) => {
@@ -424,7 +440,8 @@ pub unsafe extern "C" fn lfnet_request_start(engine: *mut lfnet_engine, options:
             None => headers.push((name, value)),
         }
     }
-    let body = if o.body.is_null() || o.body_len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(o.body as *const u8, o.body_len) }.to_vec() };
+    headers.extend(referrer);
+    let body =if o.body.is_null() || o.body_len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(o.body as *const u8, o.body_len) }.to_vec() };
     let notify = o.notify.map(|f| (f, o.notify_context as usize));
     let inner = Arc::new(Inner { state: Mutex::new(State::default()), changed: Condvar::new(), notify: Mutex::new(notify) });
     let job = Job { inner: inner.clone(), url, tls, target, method: String::from_utf8_lossy(&method).into_owned(), headers, body, pause: o.flags & LFNET_REQUEST_PAUSE_ON_CONNECT != 0 };
@@ -440,15 +457,16 @@ pub unsafe extern "C" fn lfnet_request_start(engine: *mut lfnet_engine, options:
 /// `r` is a live request.
 pub unsafe extern "C" fn lfnet_request_wait_head(r: *mut lfnet_request, timeout_ms: u32) -> c_int {
     let inner = &unsafe { request(r) }.inner;
+    // Progress not reported yet comes before the head (an error clears it, see Inner::fail).
     let (state, result) = inner.wait(inner.lock(), timeout_ms, |st| {
-        if st.head.is_some() {
+        if std::mem::take(&mut st.progress_news) {
+            Some(LFNET_UPLOAD_PROGRESS)
+        } else if st.head.is_some() {
             Some(LFNET_OK)
         } else if let Some(e) = st.error {
             Some(e)
         } else if st.paused {
             Some(LFNET_CONNECTED)
-        } else if std::mem::take(&mut st.progress_news) {
-            Some(LFNET_UPLOAD_PROGRESS)
         } else {
             None
         }
