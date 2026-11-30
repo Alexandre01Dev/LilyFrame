@@ -152,7 +152,7 @@ function treeLabel(kind, command) {
  * Electron and Chromium apps' (a process with Chromium helpers of its own bundle below it), and FrogLight windows that
  * are no part of one of those. Each with its kind, name, label, processes (shells and `env`s left out) and RSS in bytes;
  * unbound's first, then FrogLight's, Electron's, Chromium's, the biggest first. VS Code is an Electron app like the
- * others, said as one; `vscode` on its tree only keeps x from starting it (whyNotUnbound).
+ * others, said as one; `vscode` on its tree has x start it isolated from the user's VS Code (scalpel-unbound.cjs).
  * `self` (the window's own main process) is scalpel's own tree, listed last as a FrogLight one with `self` true and
  * named Scalpel: from `node tools/scalpel.cjs` that started it, when it did, down to its window, wherever it was started
  * from (a terminal inside another app's tree: it is then cut out of that tree, which says so in `except`, the roots its
@@ -962,14 +962,13 @@ const UNBOUND = {
   ],
 };
 
-/** Whether a tree's app can be started on unbound-electron from here: an Electron app's, for now, VS Code left out. */
+/** Whether a tree's app can be started on unbound-electron from here: an Electron app's (VS Code's isolated). */
 function unboundOffered(t) {
-  return Boolean(t && t.kind === 'electron' && t.bundle && !t.vscode);
+  return Boolean(t && t.kind === 'electron' && t.bundle);
 }
 
 /** Why a tree's cannot, said when x is pressed on it. */
 function whyNotUnbound(t) {
-  if (t.vscode) return tr('{name}: VS Code is left out, a run of it needs its own isolation (a portable folder, scratch data folders)', { name: t.name });
   switch (t.kind) {
     case 'chromium':
       return tr('{name} is a Chromium app: its backend is native code, with no JavaScript main process for unbound-electron to run', { name: t.name });
@@ -987,7 +986,7 @@ const appName = (t) => String(t.name).replace(new RegExp(` ${t.pid}$`), '');
 function offerUnbound(s, t) {
   if (!t) return { ...s, message: tr('x starts an Electron app on unbound-electron: select one') };
   if (!unboundOffered(t)) return { ...s, message: whyNotUnbound(t) };
-  const target = { pid: t.pid, kind: t.kind, name: t.name, app: appName(t), label: t.label || '', bundle: t.bundle };
+  const target = { pid: t.pid, kind: t.kind, name: t.name, app: appName(t), label: t.label || '', bundle: t.bundle, ...(t.vscode ? { vscode: true } : {}) };
   return ask(push(s, { name: 'unbound', target, probe: null, problem: null, sel: 0, typing: null }), { kind: 'unbound-probe', pid: t.pid, bundle: t.bundle });
 }
 
@@ -1017,7 +1016,7 @@ function startUnbound(s) {
     message: null,
     settingsChanged: false,
   };
-  next = ask(next, { kind: 'unbound', id, pid: t.pid, bundle: t.bundle, ...(passes ? { settings: { args: run.args, env: run.env } } : {}) });
+  next = ask(next, { kind: 'unbound', id, pid: t.pid, bundle: t.bundle, ...(t.vscode ? { vscode: true } : {}), ...(passes ? { settings: { args: run.args, env: run.env } } : {}) });
   if (s.settingsChanged) next = ask(next, { kind: 'run-settings', all: s.runSettings });
   return keep ? next : sample(next, 'a');
 }
@@ -2173,7 +2172,9 @@ function unboundView(s) {
     warning: tr(UNBOUND.warning),
     steps: [
       code,
-      tr("It gets a scratch home folder: it starts signed out, with a profile of its own; {app}'s own data is neither read nor changed.", { app: t.app }),
+      t.vscode
+        ? tr("It runs as a portable VS Code in a scratch folder: its own user data, extensions and shared data, no extension installed, no updates, no telemetry; {app}'s own data and ~/.vscode are neither read nor changed.", { app: t.app })
+        : tr("It gets a scratch home folder: it starts signed out, with a profile of its own; {app}'s own data is neither read nor changed.", { app: t.app }),
       tr('{app} keeps running as it is; both trees are sampled side by side, every {n} s. The comparison is rough: one is in use, the other on its first screen.', { app: t.app, n: s.every }),
       tr('Leaving the comparison stops the run and deletes its scratch folder.'),
     ],

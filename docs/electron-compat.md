@@ -1144,8 +1144,10 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   list: what was beside it takes its place and the keys, the app quitting with the last one; closing stops what the
   pane ran (an experimental run). One pane alone fills the window unframed, as before. Not in the terminal.
 - **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
-  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. Not VS
-  Code: a run of it needs its own isolation (a portable folder, scratch data and extensions folders), which `x` says.
+  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. VS Code
+  is kept further apart, as its confirmation says (`vscodeIsolation`): it runs portable (`VSCODE_PORTABLE`), with
+  `--user-data-dir`, `--extensions-dir` and `--shared-data-dir`, all in the run's scratch folder, no extension, and
+  user settings that turn off its updates, its extensions' and its telemetry; nothing of the user's VS Code is read.
   Before it starts, its confirmation sets **its settings** (`tools/scalpel-run-settings.cjs`), each at `default` first,
   which passes nothing. For every window of the app, FrogLight's options, appended to `UNBOUND_ELECTRON_FROGLIGHT_ARGS`
   as a JSON array: the network (`--net`: the web, `*`, every origin but the local network; its files, `site`; none,

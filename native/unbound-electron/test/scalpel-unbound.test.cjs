@@ -234,6 +234,51 @@ test("a run's environment: what belongs to the one starting it left out, the win
   assert.deepEqual(unbound.runEnv({ UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' }, {}, { args: [], env: { UNBOUND_ELECTRON_LOCALE: 'fr-FR' } }), { UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden', UNBOUND_ELECTRON_LOCALE: 'fr-FR' });
 });
 
+test("VS Code kept apart: a portable folder, its own user data (no updates, no telemetry), extensions and shared data; the options that point it there", () => {
+  const dir = tmp('vscode-isolation');
+  try {
+    const kept = unbound.vscodeIsolation(dir);
+    const root = path.join(dir, 'vscode');
+    assert.deepEqual(kept.folders, { portable: path.join(root, 'portable'), userData: path.join(root, 'user-data'), extensions: path.join(root, 'extensions'), shared: path.join(root, 'shared') });
+    for (const folder of Object.values(kept.folders)) assert.ok(fs.statSync(folder).isDirectory(), folder);
+    assert.deepEqual(kept.env, { VSCODE_PORTABLE: kept.folders.portable });
+    assert.deepEqual(kept.args, ['--user-data-dir', kept.folders.userData, '--extensions-dir', kept.folders.extensions, '--shared-data-dir', kept.folders.shared]);
+    // (Every folder it is pointed at inside the one given: nothing of the user's VS Code, nothing in their home.)
+    for (const value of [...Object.values(kept.env), ...kept.args.filter((a) => !a.startsWith('--'))]) assert.ok(value.startsWith(`${root}${path.sep}`), value);
+    const settings = JSON.parse(fs.readFileSync(path.join(kept.folders.userData, 'User', 'settings.json'), 'utf8'));
+    assert.deepEqual(settings, unbound.VSCODE_SETTINGS);
+    assert.equal(settings['update.mode'], 'none');
+    assert.equal(settings['telemetry.telemetryLevel'], 'off');
+    assert.equal(settings['extensions.autoUpdate'], false);
+    assert.equal(fs.readdirSync(kept.folders.extensions).length, 0, 'no extension in it');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("x on VS Code: offered like any Electron app, the confirmation says how it is kept apart, the run asked isolated", () => {
+  const vsc = { pid: 700, kind: 'electron', vscode: true, name: 'Visual Studio Code 700', label: '', processes: 13, rss: 900 * MB, native: null, bundle: '/Applications/Visual Studio Code.app', froglights: [], jsBridge: null };
+  const resources = '/Applications/Visual Studio Code.app/Contents/Resources';
+  let { state, asked } = run(ui.initial({ trees: [vsc, SLACK], now: AT }));
+  assert.ok(ui.view(state).keys.some(([k, what]) => k === 'x' && /experimental/.test(what)), 'x offered on it');
+  ({ state, asked } = run(state, 'x'));
+  assert.deepEqual(names(state), ['trees', 'unbound']);
+  assert.deepEqual(asked, [{ kind: 'unbound-probe', pid: 700, bundle: vsc.bundle }]);
+  ({ state } = run(state, { type: 'unbound-probe', pid: 700, probe: { kind: 'folder', path: `${resources}/app`, resources, files: null, bytes: 0, free: 4000 * MB, problem: null } }));
+  const u = ui.view(state).unbound;
+  assert.equal(u.ready, true);
+  assert.match(u.steps[0], /the folder Contents\/Resources\/app, is started on unbound-electron from there/);
+  assert.match(u.steps[1], /^It runs as a portable VS Code in a scratch folder: its own user data, extensions and shared data, no extension installed, no updates, no telemetry; Visual Studio Code's own data and ~\/\.vscode are neither read nor changed\.$/);
+  ({ state, asked } = run(state, 'enter'));
+  assert.deepEqual(asked.filter((e) => e.kind === 'unbound'), [{ kind: 'unbound', id: 1, pid: 700, bundle: vsc.bundle, vscode: true }]);
+  assert.deepEqual(names(state), ['trees', 'tree', 'compare']);
+  // (Another app's run is not.)
+  ({ state, asked } = run(ui.initial({ trees: [vsc, SLACK], now: AT }), 'down', 'x', { type: 'unbound-probe', pid: 500, probe: PROBE }));
+  assert.match(ui.view(state).unbound.steps[1], /scratch home folder: it starts signed out/);
+  ({ asked } = run(state, 'enter'));
+  assert.equal(asked.find((e) => e.kind === 'unbound').vscode, undefined);
+});
+
 test('the option offered: Electron apps only, each other kind told why; the confirmation says it is not the best way', () => {
   let { state, asked } = run(ui.initial({ trees: TREES, now: AT }), 'x');
   assert.match(state.message, /unbound-electron 100 already runs on FrogLight/);
@@ -485,6 +530,44 @@ const froglightsBelow = (pid) => {
   }
   return rows.filter((r) => below.has(r.pid) && /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
 };
+
+test("a run of VS Code: its main process given the portable folder and the three options, in the run's scratch folder, gone with it", async () => {
+  const dir = tmp('vscode-run');
+  const out = path.join(dir, 'seen.json');
+  const events = [];
+  try {
+    // (A fake VS Code, its code a folder as VS Code ships it, whose main process says what it was given and ends.)
+    const code = path.join(dir, 'code');
+    fs.mkdirSync(code);
+    fs.writeFileSync(path.join(code, 'package.json'), JSON.stringify({ name: 'code-oss-dev', main: 'main.js' }));
+    fs.writeFileSync(path.join(code, 'main.js'), [
+      "const fs = require('fs'); const path = require('path'); const os = require('os');",
+      "const at = (flag) => process.argv[process.argv.indexOf(flag) + 1];",
+      "const userData = at('--user-data-dir');",
+      "fs.writeFileSync(process.env.SCALPEL_TEST_SEEN, JSON.stringify({ argv: process.argv.slice(1), portable: process.env.VSCODE_PORTABLE, home: os.homedir(),",
+      "  settings: JSON.parse(fs.readFileSync(path.join(userData, 'User', 'settings.json'), 'utf8')), folders: ['--extensions-dir', '--shared-data-dir'].map((f) => fs.statSync(at(f)).isDirectory()).concat(fs.statSync(process.env.VSCODE_PORTABLE).isDirectory()) }));",
+      'process.exit(0);',
+    ].join('\n'));
+    const bundle = fakeBundle(dir, { name: 'Visual Studio Code', folder: code });
+    await unbound.start({ id: 7, bundle, vscode: true }, (e) => events.push(e), { env: { ...process.env, SCALPEL_TEST_SEEN: out } });
+    const started = events.find((e) => e.type === 'unbound-started');
+    assert.ok(started, JSON.stringify(events));
+    assert.ok(await until(() => events.find((e) => e.type === 'unbound-exit'), 20000), `it ended: ${JSON.stringify(events)}`);
+    const seen = JSON.parse(fs.readFileSync(out, 'utf8'));
+    const root = path.join(started.dir, 'vscode');
+    assert.equal(seen.portable, path.join(root, 'portable'));
+    assert.deepEqual(seen.argv.slice(-6), ['--user-data-dir', path.join(root, 'user-data'), '--extensions-dir', path.join(root, 'extensions'), '--shared-data-dir', path.join(root, 'shared')]);
+    assert.equal(seen.home, path.join(started.dir, 'home'), 'its home the scratch one too');
+    assert.deepEqual(seen.settings, unbound.VSCODE_SETTINGS);
+    assert.deepEqual(seen.folders, [true, true, true]);
+    const log = events.filter((e) => e.type === 'unbound-log').flatMap((e) => e.lines).join('\n');
+    assert.match(log, /VS Code isolated: portable, its own user data, extensions and shared data, in .*vscode; no updates, no telemetry/);
+    assert.ok(await until(() => !fs.existsSync(started.dir), 5000), 'its scratch folder deleted, its VS Code folders with it');
+  } finally {
+    unbound.stopAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('live: a fake Electron app started on unbound-electron, its window on the JS bridge, then stopped and its folder gone', LIVE, async () => {
   const dir = tmp('unbound-live');

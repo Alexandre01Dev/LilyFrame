@@ -14,7 +14,11 @@
 //   - it runs as a packaged app runs (UNBOUND_ELECTRON_PACKAGED=1: app.isPackaged, no dev server looked for), its V8
 //     heaps written to <scratch>/heaps for scalpel;
 //   - it is a process group of its own: stopping it ends the main process, its FrogLight windows and anything they
-//     started, then the scratch folder is deleted. Whatever is still running when this process exits is killed then.
+//     started, then the scratch folder is deleted. Whatever is still running when this process exits is killed then;
+//   - VS Code is isolated further (vscodeIsolation): its home alone would not keep it off the user's VS Code, which it
+//     finds by its data folders and shared storage. It runs as a portable VS Code, its user data, extensions and shared
+//     data (Recently Opened) in folders of its own in the scratch folder, with settings that keep it from updating
+//     itself, sending telemetry or updating extensions.
 //
 // Its settings, chosen before it starts (tools/scalpel-run-settings.cjs), pass FrogLight's options to every window
 // (UNBOUND_ELECTRON_FROGLIGHT_ARGS) and unbound-electron's variables to its main process; its log says them first.
@@ -169,6 +173,44 @@ function probe(bundle, { free = freeBytes() } = {}) {
   throw new Error(`no app.asar and no app folder in ${shortPath(resources)}: not an Electron app this can start`);
 }
 
+// ---- VS Code's isolation ----
+
+// (What a run of VS Code is given in its fresh user data: it neither updates itself nor its extensions, nor sends
+// telemetry, nor fetches experiments; the user's VS Code is not asked about anything.)
+const VSCODE_SETTINGS = {
+  'update.mode': 'none',
+  'update.showReleaseNotes': false,
+  'telemetry.telemetryLevel': 'off',
+  'extensions.autoUpdate': false,
+  'extensions.autoCheckUpdates': false,
+  'workbench.enableExperiments': false,
+  'workbench.settings.enableNaturalLanguageSearch': false,
+};
+
+/**
+ * A run of VS Code kept apart from the user's: under `dir`, a portable folder (VSCODE_PORTABLE: VS Code's portable
+ * mode, where it looks for its data and argv.json), its user data with VSCODE_SETTINGS, its extensions and its shared
+ * data (shared storage, Recently Opened among it: otherwise ~/.vscode-shared, which the scratch home would also keep
+ * out). Returns { env, args, folders }: the variable and the command line's options that point VS Code there.
+ */
+function vscodeIsolation(dir) {
+  const root = path.join(dir, 'vscode');
+  const folders = {
+    portable: path.join(root, 'portable'),
+    userData: path.join(root, 'user-data'),
+    extensions: path.join(root, 'extensions'),
+    shared: path.join(root, 'shared'),
+  };
+  for (const folder of Object.values(folders)) fs.mkdirSync(folder, { recursive: true });
+  fs.mkdirSync(path.join(folders.userData, 'User'), { recursive: true });
+  fs.writeFileSync(path.join(folders.userData, 'User', 'settings.json'), `${JSON.stringify(VSCODE_SETTINGS, null, 2)}\n`);
+  return {
+    env: { VSCODE_PORTABLE: folders.portable },
+    args: ['--user-data-dir', folders.userData, '--extensions-dir', folders.extensions, '--shared-data-dir', folders.shared],
+    folders,
+  };
+}
+
 // ---- a run ----
 
 const runs = new Map();
@@ -232,9 +274,10 @@ function lines(stream, give) {
  * The app of `bundle` started on unbound-electron, as said at the top. `dispatch` hears { type: 'unbound-log', id,
  * lines }, { type: 'unbound-started', id, pid, dir }, { type: 'unbound-exit', id, code, signal } and
  * { type: 'unbound-failed', id, message }. `settings` is what the run's settings pass ({ args, env }, none by default);
- * `env` the environment to start from (this process's by default).
+ * `vscode`, that the app is VS Code, isolated as vscodeIsolation says; `env` the environment to start from (this
+ * process's by default).
  */
-async function start({ id, bundle, settings = null }, dispatch, { env = process.env } = {}) {
+async function start({ id, bundle, settings = null, vscode = false }, dispatch, { env = process.env } = {}) {
   const say = (...text) => dispatch({ type: 'unbound-log', id, lines: text });
   const run = { id, dir: null, child: null, pid: null, stopped: false, timer: null };
   runs.set(id, run);
@@ -271,9 +314,11 @@ async function start({ id, bundle, settings = null }, dispatch, { env = process.
     const heaps = path.join(run.dir, 'heaps');
     fs.mkdirSync(home);
     fs.mkdirSync(heaps);
-    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1' }, settings);
+    const isolated = vscode ? vscodeIsolation(run.dir) : { env: {}, args: [] };
+    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1', ...isolated.env }, settings);
     if (settings && (settings.args.length || Object.keys(settings.env).length)) say(`its settings: ${runSettings.describe(settings)}`);
-    const child = spawn(process.execPath, [LAUNCHER, app], { cwd: home, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (vscode) say(`VS Code isolated: portable, its own user data, extensions and shared data, in ${shortPath(path.join(run.dir, 'vscode'))}; no updates, no telemetry`);
+    const child = spawn(process.execPath, [LAUNCHER, app, ...isolated.args], { cwd: home, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     run.child = child;
     run.pid = child.pid;
     lines(child.stdout, (l) => dispatch({ type: 'unbound-log', id, lines: l }));
@@ -328,4 +373,4 @@ function running() {
   return [...runs.values()].map(({ id, pid, dir }) => ({ id, pid, dir }));
 }
 
-module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, start, stop, stopAll, running };
+module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, vscodeIsolation, VSCODE_SETTINGS, start, stop, stopAll, running };
