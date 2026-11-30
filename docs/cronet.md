@@ -6,13 +6,16 @@ QUIC, brotli and zstd, Chromium's connection pools and its error codes. This is 
 Electron runs Chromium's code. Without the package, the built-in network stays the default. Nothing changes for a
 project that does not list it.
 
-It serves both of LilyFrame's network consumers:
+It serves three consumers, through **one C ABI**, the library's own ([The binding](#the-binding)):
 
 - **LilyFrame's own engine ("legacy")**: the JS bridge's `fetch`, `XMLHttpRequest` and `WebSocket`
   (`native/lilyframe-jsbridge/src/net/`), which FrogLight's plain pages use. Today their transport is the system's:
   WinHTTP on Windows and NSURLSession on macOS. Linux has none.
 - **unbound-electron**: the main process answers its windows' requests (`native/unbound-electron/lib/electron/network.cjs`,
   `send()`), through Node's `fetch` (undici, OpenSSL) today.
+- **FrogEngine** (the C# engine, `FrogEngine-Csharp`): its own HTTP clients (`frog`'s registry and native downloads,
+  the LilyFrame host's images) and the pages of its LilyFrame host, which use the same JS bridge
+  ([FrogEngine](#frogengine-the-third-consumer)).
 
 **The rule this design keeps: the engine never pretends to be something it is not.** Using Chromium's real network
 code is allowed: the traffic is then what Chromium's code makes, because it *is* Chromium's code, as in Electron.
@@ -21,10 +24,37 @@ purpose is to look like Chrome. Concretely, the package never supplies a `User-A
 browser brand, or a cipher list of its own. What goes on the wire is the caller's headers plus what Chromium's `//net`
 adds by itself.
 
-Contents: [Where the binaries come from](#where-the-binaries-come-from) ·
+Contents: [Which network stack](#which-network-stack) ·
+[Where the binaries come from](#where-the-binaries-come-from) ·
+[The trusted build path](#the-trusted-build-path) ·
 [The binding](#the-binding) · [Choosing the network at start-up](#choosing-the-network-at-start-up) ·
 [What changes](#what-changes) · [The package and how it is found](#the-package-and-how-it-is-found) ·
-[Test plan](#test-plan) · [Prototype](#prototype) · [Next steps](#next-steps)
+[FrogEngine](#frogengine-the-third-consumer) · [Test plan](#test-plan) · [Prototype](#prototype) ·
+[Next steps](#next-steps)
+
+## Which network stack
+
+Three ways to give LilyFrame a network that is honest and modern were compared on 2026-11-30. All three keep the rule
+above: none is configured to look like Chrome.
+
+| | 1. Chromium's `//net`, built by us | 2. The operating system's | 3. Rust: hyper, h2, rustls, quinn |
+| --- | --- | --- | --- |
+| What it is | Chromium's network code from the Chrome stable tag, with a small C ABI of ours over `net::URLRequest` | URLSession / Network.framework on macOS, WinHTTP on Windows | Crates assembled by us: hyper and h2 for HTTP, rustls for TLS (or BoringSSL through `boring`, default configuration), quinn and h3 for HTTP/3 |
+| Fidelity to Chromium | Exact for what `//net` does (TLS through BoringSSL, HTTP/2, QUIC, pools, HSTS, error codes), because it is that code. Not Chrome as a whole: what Chrome's browser layers add (user agent, client hints, field trials) stays out | None. The traffic is the system's own: Safari's stack on macOS, Windows' on Windows | None. The traffic is these crates' own (rustls' defaults), never tuned toward Chrome's |
+| Binary size | About 10 MB per platform and architecture (others' stripped builds: 8.4 to 12.4 MB) | 0: in the system | A few MB (not measured; tokio, hyper, rustls and quinn together) |
+| Security updates | Ours to follow: a rebuild per Chrome stable release (a major every 4 weeks, respins often weekly) | The OS vendor's, with no work from us | Ours to follow: crate updates and RustSec advisories; quinn and h3 are younger than the rest |
+| Platforms | macOS, Windows and Linux, the same code on each | macOS and Windows. **Linux has nothing** | All three |
+| HTTP/3 | Yes, as Chrome (after `Alt-Svc`) | URLSession on recent macOS; WinHTTP depending on the Windows version | quinn and h3, less mature |
+| Work for the JS bridge (FrogLight, the C# host's pages) | The transport is written (`src/net/cronet.rs`) | Already its transport | A new transport, and the end of the bridge's "no crate" rule (tokio, hyper, rustls… several dozen crates) |
+| Work for unbound-electron | The service is written (`lib/electron/cronet.cjs`, `lilyframe-cronet-service`) | A native addon or a service per OS (Node has no binding to either) | The same service shape, over the crates |
+| Work for FrogEngine | One `HttpMessageHandler` over the C ABI | .NET already runs its own HTTP over the system's TLS; nothing to gain | One `HttpMessageHandler` over a C ABI of ours |
+| Licence | BSD-3 and the notices of its third-party code; nothing GPL | The system's | MIT and Apache-2.0 crates |
+
+**Recommendation: 1.** It is the only one that gives LilyFrame the network Electron apps were written against, the
+same on every platform, Linux included. Its cost is ours: a build pipeline and a rebuild per Chrome stable release.
+2 stays the default without the package. 3 would give a modern honest stack, but one more network that behaves like
+nothing the apps were tested with, for about the same maintenance as 1. **The user chose 1** (2026-11-30): Chromium's
+`//net` built by us from trusted sources, as `lilyframe_cronet`.
 
 ## Where the binaries come from
 
@@ -45,16 +75,28 @@ Android and iOS.
 `ios/` and `experimental/` (which itself holds `android/` and `ios/`). There is nothing for macOS, Windows or Linux.
 
 **Community builds** all derive from NaiveProxy's build system. NaiveProxy is a proxy that runs a trimmed copy of
-Chromium's source tree (`src/`, about 695 MB) with its own patches.
+Chromium's source tree with its own patches: `src/` at 154.0.8037.49 is 257 MB in 34,748 files (blob sizes summed
+from GitHub's tree listing; the repository with its history is 695 MB). It trims file by file, and patches `//base`'s
+Rust dependencies out, so it builds without a Rust toolchain.
 
 | Source | Chromium | Platforms | Licence | State | Size |
 | --- | --- | --- | --- | --- | --- |
 | [sleeyax/cronet-binaries](https://github.com/sleeyax/cronet-binaries) `v119.0.6045.66` | 119 (Nov 2023) | macOS arm64 and x64, Windows x64, x86 and arm64, Linux (many), OpenWrt, Android | BSD-3-Clause | **Archived** (Jan 2024) | Compressed: mac-arm64 21.4 MB, mac-x64 21.7 MB, win-x64 39.1 MB, linux-x64 38.3 MB |
-| [SagerNet/cronet-go](https://github.com/SagerNet/cronet-go) `v150.0.7871.63-2` | 150 (Aug 2026) | Linux (8 architectures) and Windows (amd64, arm64) as shared libraries; **no macOS library** | Go bindings: GPL-3.0. The library is built from SagerNet/naiveproxy, BSD-3 | Active | `libcronet-windows-amd64.dll` 9.5 MB, `libcronet-linux-amd64.so` 11.9 MB |
+| [SagerNet/cronet-go](https://github.com/SagerNet/cronet-go) `v150.0.7871.63-2` | 150 (Aug 2026) | Linux (8 architectures) and Windows (amd64, arm64) as shared libraries; **no macOS library** in its releases | The Go packaging: GPL-3.0 (GitHub reports no single licence for the repository). The library comes from SagerNet/naiveproxy (branch `cronet-go`), BSD-3 | Active | `libcronet-windows-amd64.dll` 9.5 MB, `libcronet-linux-amd64.so` 11.9 MB |
 | [klzgrad/naiveproxy](https://github.com/klzgrad/naiveproxy) `v154.0.8037.49-5` | 154 | Ships the `naive` proxy only; it stopped shipping Cronet after v106 (Nov 2022) | BSD-3-Clause | Active | — |
 | pub.dev `cronet` (Dart), PyPI `python-cronet` | old | Dart: desktop binaries from 2021; Python: linux-x64 only | — | Unmaintained | — |
 
-Two things rule each of them out for shipping:
+SagerNet keeps Cronet's C API alive as a patch: its tree pinned by cronet-go `v150.0.7871.63-2` (Chromium
+150.0.7871.63) has `components/cronet/native` again, added back in March 2026 ("Add Cronet native C API and
+grpc_support") and ported to 150 in July 2026. So carrying that API past 145 can be done, at the cost of porting it
+each major.
+
+**None of these binaries is downloaded or run, here or in CI.** They are builds by individuals or small projects,
+with no provenance anyone can verify, and the rule is never to fetch or execute files from untrusted sources. NaiveProxy's
+and SagerNet's trees serve only as a reference for which directories and patches `//net` needs, never as a source we
+build from.
+
+Two more things rule each of them out for shipping:
 
 - **Security updates.** None follows Chrome stable. A network stack behind by 4 to 35 major versions misses the
   security fixes for BoringSSL, QUIC and `//net` that Chrome ships every week.
@@ -63,8 +105,8 @@ Two things rule each of them out for shipping:
   from an experimental option, and more. That is no longer exactly Chromium's network, and a padded `RST_STREAM` is
   visible on the wire.
 
-So **the shippable library has to be built by us, from upstream Chromium release tags.** sleeyax's v119 macOS build is
-usable only to prototype the binding on this Mac against local test servers ([Prototype](#prototype)).
+So **the library has to be built by us, from Chromium's official sources at a Chrome stable tag**, prototype included
+([The trusted build path](#the-trusted-build-path)).
 
 ### Building it ourselves
 
@@ -87,27 +129,22 @@ are two ways to get the C ABI.
    - empty header values, which Cronet refuses (`Cronet_RESULT_NULL_POINTER_HEADER_VALUE`) while HTTP allows them.
 
    It also depends on nothing Android-shaped. The Rust binding below is written against a narrow internal interface
-   (`Transport`), so whether the library under it speaks `cronet_c.h` (the prototype) or `lfnet_*` (the product)
+   (`Transport`), so whether the library under it speaks `cronet_c.h` (today, tested over its stand-in) or `lfnet_*` (the product)
    changes one module.
 
 Either way, **no file of Chromium's own tree is patched**: our directory is added beside it, and `//net` is built as
 Chrome builds it. If a patch were ever needed, it would be listed in the package's provenance file ([below](#the-package-and-how-it-is-found)).
 
-**Build arguments** are Cronet's own release arguments (`cr_cronet.py gn --release` as a starting point):
+**Build arguments** start from Cronet's own release arguments (`cr_cronet.py gn --release`):
 `is_official_build=true`, `is_component_build=false`, `use_platform_icu_alternatives=true` (no ICU),
 `disable_file_support=true`, `enable_websockets=true` (option 2), `symbol_level=0`, plus `target_cpu`. zstd is behind
 the base feature `EnableZstdV2`, off by default in Cronet's context (`cronet_context.cc`). Chrome turns it on, so our
-library turns it on at start-up. That is Chromium's own code path, not an imitation.
+library turns it on at start-up. That is Chromium's own code path, not an imitation. The exact arguments for each
+build are in [The trusted build path](#the-trusted-build-path).
 
 **Machines and disk.** A full Chromium checkout is about 100 GB with history (`fetch --no-history` is about 35 GB),
-far more than this Mac has free (3.5 GiB on 2026-11-30). Two ways around it:
-
-- a build machine (or a large CI runner) per platform: macOS arm64 and x64 on a Mac, Windows on Windows, Linux in a
-  container;
-- NaiveProxy's approach: a trimmed source tree holding only what `//net` and its dependencies need (`gn desc` of the
-  target lists them), made once per release on a large machine, then built on ordinary CI runners (a few GB).
-
-NaiveProxy's CI builds this much of Chromium on ordinary GitHub runners for every release.
+far more than this Mac has free. `//net` and what it depends on are a small part of it: the measured sizes, and how
+to fetch only that part from Chromium's own servers, are in [The trusted build path](#the-trusted-build-path).
 
 **Size.** The stripped shared libraries above are 8.4 to 12.4 MB each: Windows arm64 8.4 MB and amd64 9.5 MB, Linux
 amd64 11.9 MB and arm64 12.4 MB. Expect about 10 MB per platform and architecture. A macOS universal library would be
@@ -147,6 +184,137 @@ packaging does the same (`components/cronet/license/`). Nothing is GPL.
 - Because no fork is involved, there is no merge work: an update is a rebuild of the new tag with our directory beside
   it, plus our C ABI fixed if `//net`'s interface changed.
 
+## The trusted build path
+
+Option 1 of [Which network stack](#which-network-stack), as the user set it on 2026-11-30: Chromium's `//net`, built
+by us, from trusted sources only. Nothing on this page has been downloaded or built yet: each download waits for the
+user's approval of its exact list ([Next steps](#next-steps)).
+
+### Which Chromium, and which C ABI
+
+**The current Chrome stable: 159.0.8154.34** (released 2026-11-24, `chromiumdash` Stable for Mac), and every stable
+after it. With **our own C ABI over `net::URLRequest`** (`lfnet_*`, option 2 of [Building it
+ourselves](#building-it-ourselves)), in a directory of ours added beside Chromium's tree. The other two candidates lose:
+
+- **A pre-146 branch** (145, the last with `components/cronet/native`) runs 14 majors behind 159. Its `//net`,
+  BoringSSL and QUICHE miss every security fix since, and the gap grows each month. Excluded.
+- **Cronet's native API carried as a patch** onto the current tag, as SagerNet does: about 60 files (the API, its
+  generated IDL code, `grpc_support`) to port at each major over a `cronet_common` that now evolves for Android only.
+  It would still lack what LilyFrame needs (the remote endpoint, WebSocket, the verifier and proxy hooks, empty header
+  values). More upkeep for less.
+
+So no file of Chromium's tree is patched, and the library is current. Until `lfnet_*` exists, the Rust binding speaks
+a Cronet-shaped interface (`cronet_c.h`'s functions), tested over its own stand-in ([Prototype](#prototype)); moving it
+to `lfnet_*` changes one module, `api.rs`.
+
+### Sources
+
+Only Chromium's official git servers, at the revisions the release tag pins:
+
+- **`chromium/src`** from `https://chromium.googlesource.com/chromium/src.git`, tag `refs/tags/159.0.8154.34`:
+  a shallow (`--depth=1`), partial (`--filter=blob:none`) fetch with a sparse checkout, so only the files below are
+  downloaded:
+
+  ```sh
+  git init src && cd src
+  git remote add origin https://chromium.googlesource.com/chromium/src.git
+  git sparse-checkout set --no-cone <patterns>       # the directories below, minus tests and test data
+  git fetch --depth=1 --filter=blob:none origin refs/tags/159.0.8154.34
+  git checkout FETCH_HEAD
+  ```
+- **The repositories `DEPS` pins** for those directories, each the same way at its pinned commit. A small script of
+  ours reads `DEPS`; `gclient sync` is not used, because it fetches every dependency of the whole browser.
+- **Not the official source tarball** (`commondatastorage.googleapis.com/chromium-browser-official/`): it is the
+  whole tree, several GB compressed (6.5 GB for 135 and 136 as packagers list them), so it suits a large CI machine
+  only. It is the fallback there.
+
+What `//net` needs, measured at the 159 tag (blob sizes summed from Gitiles' tree listings, 2026-11-30). "Tests and
+data" counts directories named `test`, `data`, `fuzz`… and `*_unittest` files, which the sparse patterns leave out.
+
+| Directory | Repository and revision | Size | Tests and data |
+| --- | --- | --- | --- |
+| `net` | `chromium/src` | 83.0 MB | 53.4 MB |
+| `base` | `chromium/src` | 31.3 MB | 13.0 MB |
+| `third_party/protobuf` | `chromium/src` | 48.2 MB | 10.1 MB |
+| `third_party/abseil-cpp` | `chromium/src` | 20.8 MB | 4.6 MB |
+| `build`, `buildtools`, `url`, `crypto`, `third_party/{zlib,brotli,simdutf,modp_b64}`, `tools/{clang,rust}` scripts | `chromium/src` | 20.0 MB | 3.0 MB |
+| `third_party/rust/chromium_crates_io/vendor` (only the crates `//base` uses: `serde_json_lenient`, `cxx` and theirs) | `chromium/src` | 169.4 MB whole; about 30 MB needed (estimate) | — |
+| `third_party/boringssl/src` | `boringssl.googlesource.com/boringssl` @ `7968531b` | 243.3 MB | 50.5 MB |
+| `third_party/perfetto` (`//base`'s tracing) | `chromium.googlesource.com/external/github.com/google/perfetto` @ `b6533c5d` | 132.3 MB | 85.3 MB |
+| `third_party/llvm-libc/src` | `…/llvm/llvm-project/libc` @ `885e2a90` | 98.7 MB | 74.5 MB |
+| `third_party/libc++/src` | `…/llvm/llvm-project/libcxx` @ `def01bd0` | 62.5 MB | 45.2 MB |
+| `net/third_party/quiche/src` | `quiche.googlesource.com/quiche` @ `ac027f30` | 21.2 MB | 10.3 MB |
+| `third_party/zstd/src`, `libc++abi/src`, `dragonbox/src`, `libunwind/src`, `fast_float/src` | pinned in `DEPS` | 21.6 MB | 10.5 MB |
+
+That is about **0.8 GB of files with whole directories, about 0.45 GB without tests and data**. NaiveProxy gets the
+same set to 257 MB by trimming file by file; we start with directory patterns and trim when `gn` says what is unused.
+`components/cronet` (5.3 MB) is not needed with `lfnet_*`.
+
+### Toolchain
+
+Chromium's own, from Chromium's own storage, at the revisions the tag pins. depot_tools is not needed:
+
+| What | Where it comes from | Download |
+| --- | --- | --- |
+| clang `llvmorg-24-init-17044-gc3223914-1` (`tools/clang/scripts/update.py`) | `commondatastorage.googleapis.com/chromium-browser-clang/Mac_arm64/clang-llvmorg-24-init-17044-gc3223914-1.tar.xz` | 45.3 MB |
+| Rust `96a18bf5…-4` (`tools/rust/update_rust.py`) | `…/chromium-browser-clang/Mac_arm64/rust-toolchain-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-4-llvmorg-24-init-17044-gc3223914.tar.xz` | 259.5 MB |
+| gn `git_revision:4df39f48…` | CIPD `gn/gn/mac-arm64` (`chrome-infra-packages.appspot.com`) | a few MB (not measured) |
+| ninja `version:3@1.12.1.chromium.4` | CIPD `infra/3pp/tools/ninja/mac-arm64` | under 1 MB (not measured) |
+| macOS SDK | Xcode, already installed here (27.2, SDK 27.2). 159's official builds pin SDK 27.0 (`26A425`) | — |
+
+**Rust is needed.** At 159, `//base` depends on Rust unconditionally (`base/BUILD.gn`: `logging/rust_logger`,
+`//third_party/rust/serde_json_lenient/v0_2/wrapper`, `base64_rust_shim`). NaiveProxy patches these out; we do not, so
+`//base` stays what Chrome runs, at the cost of 260 MB to download.
+
+On Windows: Visual Studio and the Windows SDK, as Chromium's Windows build instructions say. On Linux: Chromium's
+Debian sysroot (`build/linux/sysroot_scripts`), from Chromium's storage.
+
+### Building
+
+Our directory (`lilyframe/net/` beside Chromium's, with `BUILD.gn`, `lfnet.h`, `lfnet.cc` and its tests) defines two
+targets: `//lilyframe/net:lfnet` (the shared library, over `//net`, `//base` and `//url`) and
+`//lilyframe/net:lfnet_unittests`.
+
+- **On this Mac, first:** `is_debug=false is_component_build=false is_official_build=false symbol_level=0
+  use_platform_icu_alternatives=true disable_file_support=true enable_websockets=true target_cpu="arm64"`. Not an
+  official build, so no PGO profile to download and no ThinLTO cache, and the installed SDK is accepted.
+- **Shipped builds, on CI:** the same plus `is_official_build=true`, `chrome_pgo_phase=0` (Chrome's PGO profiles are
+  for the browser and are one more download) and, on a Mac without Google's pinned Xcode,
+  `mac_allow_system_xcode_for_official_builds_for_testing=true`, as NaiveProxy does.
+- `osx-x64` is a second output directory on the same Mac (`target_cpu="x64"`); Windows and Linux build on their own CI
+  runners.
+
+### Disk and time
+
+| | Size |
+| --- | --- |
+| Source files (sparse, without tests and data) | 0.45 to 0.8 GB (measured, above) |
+| `.git` (the fetched blobs, compressed, and the tag's tree objects) | about 0.4 GB (estimate) |
+| clang, unpacked | about 0.3 GB (estimate from the 45 MB archive) |
+| Rust toolchain, unpacked | about 1.2 GB (estimate from the 260 MB archive) |
+| gn, ninja | under 0.01 GB |
+| Build output, one architecture | 1.5 to 2 GB (estimate: about 6,000 compile units without symbols) |
+| **Total** | **about 4 to 4.7 GB** |
+| Margin kept free | 1.5 GiB |
+
+**So the build starts only with at least 6.5 GiB free** (3.6 GiB on 2026-11-30 at 21:10). The downloads come to about
+0.8 GB in all. Time, estimated: the fetches take minutes; the first build of about 6,000 compile units takes 20 to 40
+minutes on this MacBook Pro, and rebuilds of our directory take seconds.
+
+### Signing and provenance
+
+- **macOS:** the library and the service are signed with the Developer ID of whoever ships LilyFrame (`codesign
+  --options runtime --timestamp`) and notarised. A hardened-runtime app loads only libraries signed by its own team, so
+  a library signed by anyone else would need the app to give up library validation, which it must not.
+- **Windows:** Authenticode (`signtool`) on `lfnet.dll` and the service.
+- **Every platform:** the package's `PROVENANCE` gives the Chromium tag and commit, each `DEPS` revision used, the
+  clang, Rust, gn and ninja revisions, the GN arguments, our directory's commit and each output's SHA-256. Chromium's
+  builds are deterministic for a given toolchain and arguments, so a second machine can rebuild and compare.
+  `frog install` already checks each native file's SHA-256 (`FrogNativeFetcher`).
+
+**No vendor ships desktop Cronet or `//net`:** `gs://chromium-cronet` holds `android/`, `ios/` and `experimental/`
+only ([What exists](#what-exists-checked-2026-11-30)), so there is nothing official to download instead of building.
+
 ## The binding
 
 A Rust crate, `native/lilyframe-cronet` (library `lilyframe_cronet`), the way `lilyframe-jsbridge` is one. It has no
@@ -161,12 +329,18 @@ What it gives:
   carries the caller's own `User-Agent` header or none.
 - `Engine::send(request) -> (Head, Body)`: **one hop**, blocking the calling thread until the response's head, its
   body read in chunks after that. A redirect is a head with its 3xx status and its `Location`. The request is then
-  cancelled and nothing is followed, because both consumers follow redirects themselves: the bridge checks its policy
-  at each hop, and unbound-electron runs `webRequest` and cookies at each hop. Errors carry Chromium's own net error
+  cancelled and nothing is followed, because every consumer follows redirects itself: the bridge checks its policy
+  at each hop, unbound-electron runs `webRequest` and cookies at each hop, and FrogEngine's handler follows them only
+  when its caller asks. Errors carry Chromium's own net error
   number (`-105`, `-202`…), not a translation.
 - Cancellation from any thread. A timeout is the caller's.
 
-How the two consumers reach it:
+**One C ABI for all three consumers: the library's.** The product library exports `lfnet_*`. The Rust crate binds it
+for the bridge and the service, and FrogEngine binds the same functions from C#. No consumer gets an ABI of its own
+(there is no `lfcr_*` layer re-exporting the crate), so one header, one ABI version and one set of tests describe what
+every consumer calls.
+
+How the three consumers reach it:
 
 - **The JS bridge** links the crate as an `rlib` (a path dependency, behind the `net-cronet` cargo feature) and gets a
   third transport, `src/net/cronet.rs`. It has the same two functions as `winhttp.rs`, `apple.rs` and `none.rs`
@@ -184,7 +358,10 @@ How the two consumers reach it:
 
   A process costs some memory (Chromium's `//net` and a thread pool, about 10 to 20 MB to measure), and each message
   costs tens of microseconds, against network round trips of milliseconds.
-- **The FrogEngine C# host** (later) gets the crate's C ABI (`lfcr_*`, cdylib), as it gets the bridge's (`lfjs_*`).
+- **FrogEngine** binds `lfnet_*` with P/Invoke (`NativeLibrary.Load` on the package's library, then the functions it
+  needs), as `Core/Native/NativeEngine.cs` reaches the engine's native layer. Its LilyFrame host's pages use the JS
+  bridge, so they reach the library through the bridge's transport above
+  ([FrogEngine](#frogengine-the-third-consumer)).
 
 ## Choosing the network at start-up
 
@@ -205,7 +382,8 @@ process, since connection reuse, QUIC sessions and what a server sees should not
 The library is loaded and checked before the first request. It must exist, have every function the binding needs,
 report an ABI version the binding knows, and start an engine. A library that fails any of these gives one warning on
 stderr naming the path and the reason, and the built-in network is used (except under `LILYFRAME_NETWORK=cronet`). The
-choice is printed with `LILYFRAME_TRACE_NET=1` (`net: cronet 119.0.6045.66 (…/libcronet.dylib)` or `net: system`).
+choice is printed with `LILYFRAME_TRACE_NET=1` (`net: cronet <Chromium's version> (<library>)`, `net: system`, or
+`net: unavailable: <why>`).
 
 In the bridge, the transports stay modules with the same two functions. `sys` is no longer chosen by `cfg` alone:
 `net::transport()` answers the one chosen at start-up, the compiled-in system module or Cronet.
@@ -242,7 +420,7 @@ returned to the pool when its body was read, closed otherwise. The caller decide
 
 Later, Chromium's own redirect rules (which method and headers change at each hop) can be used instead: the transport
 calls `FollowRedirect` after a per-hop check rather than cancelling. That gives the same results with one request
-instead of several. The redirect rules both consumers implement are fetch's, which are Chromium's, so this is an
+instead of several. The redirect rules the consumers implement are fetch's, which are Chromium's, so this is an
 optimisation, not a change in behaviour.
 
 ### Certificate errors
@@ -286,7 +464,7 @@ Chromium's `//net` writes the request line, `Host`, `Connection`, `Accept-Encodi
 write what Chrome's browser and network-service layers add above it:
 
 - `User-Agent` (Cronet's engine-wide default is empty here; whether `//net` then sends an empty header or none is
-  what the prototype checks);
+  what the first real build checks);
 - `Accept-Language` (empty here too);
 - `Sec-Fetch-*` (Fetch Metadata);
 - `Sec-CH-UA*` (client hints);
@@ -308,7 +486,7 @@ origin. It checks twice: the name's resolution before connecting (`check_resolve
 really connected to (`check_remote`), which defeats DNS rebinding.
 
 - Cronet's `UrlResponseInfo` has no remote address. With Cronet's C API, only the first check can run. On Windows,
-  `check_remote` refuses a transport that cannot say where it connected, so the prototype's Cronet transport is for
+  `check_remote` refuses a transport that cannot say where it connected, so the bridge's Cronet transport is for
   macOS and Linux until option 2.
 - Our C ABI gives `GetResponseRemoteEndpoint()` with every head. It is an absolute requirement of the product build,
   not an option.
@@ -372,11 +550,83 @@ web view"; `native/unbound-electron/package/README.md`):
     `UNBOUND_ELECTRON_FROGLIGHT` replaces FrogLight.
   - The service is also given to the app's FrogLight windows, so a page's bridge and its main process use the same
     stack.
-- **The FrogEngine C# host** (`LilyModules.LoadProject`) gets `lilyframe_cronet` in its list of known modules, so a
-  project listing it is not warned about.
+- **FrogEngine** reads the same manifest with the same rules: its LilyFrame host in `LilyModules.LoadProject`, its
+  other clients through one shared helper ([below](#frogengine-the-third-consumer)).
 
 A package never names a library outside itself, and nothing found beside a page's content chooses the network (the
 trust model: only the project's manifest and the host's environment do).
+
+## FrogEngine, the third consumer
+
+FrogEngine (`~/RiderProjects/FrogEngine-Csharp`) reaches Chromium's network through the same library and the same C
+ABI as the others. This section is the design only: nothing in that repository changes with this branch. The code
+goes later on a branch cut from that repository's `origin/lilyframe/main`, as a step of its own.
+
+### Where FrogEngine makes HTTP requests today
+
+Found on `origin/lilyframe/main` (`5ba1d883`), 2026-11-30:
+
+| Where | What it requests | Today | With the package |
+| --- | --- | --- | --- |
+| `Froglet.Packages/FrogHttpRegistry.cs` | The package registry: search, metadata, archives | `HttpClient`, 100 s, `User-Agent: frog/<version>`; takes an `HttpMessageHandler` | The handler below |
+| `Froglet.Packages/FrogNativeFetcher.cs`, `FrogNativeInstaller.cs` | Packages' native binaries: HTTPS only, SHA-256 checked, redirects followed by hand (5 at most) | `SocketsHttpHandler` (no automatic redirect, no cookies, system proxy, no decompression, 30 s to connect); both take a handler | The handler below, one hop per call as now |
+| `LilyFrame.FrogEngine/LilyImages.cs` | Images of the C# host's LilyFrame pages, cached on disk | A static `HttpClient` over `SocketsHttpHandler` (5 automatic redirects, 20 s, `User-Agent: LilyFrame/0.1`) | The handler below, with its redirect option |
+| The C# host's pages (`fetch`, `XMLHttpRequest`, `WebSocket`) | What the page asks | The JS bridge (`lfjs_*`), whose transport is the system's | The bridge's Chromium transport (`src/net/cronet.rs`), chosen when the host starts |
+| `Studio/FrogStudio.Collab/CollabSocket.cs` | The collaboration server | `ClientWebSocket` | Unchanged until `lfnet_*` has WebSocket; then the same choice |
+| `Studio/FrogStudio/Shell/CollabHost.cs` | A 400 ms probe of a local collaboration server | `HttpClient` | Unchanged: loopback only, nothing for Chromium's network to do |
+| `Froglet.Packages.Native/FrogGitFetcher.cs` | Git dependencies | Runs `git`, whose network is its own | Unchanged |
+| `Tools/FrogEditor` (`FileDownloadService`, `PythonDownloader`) | Python and files for the old editor | `HttpClient` | Unchanged: Python is being retired |
+| Servers: `FrogRegistryServer`, the CLI's dev server, `LspBridge`, `FrogCollabServer`, `LilyFrameConformance` | They answer requests | `HttpListener`, sockets | Nothing to choose: they make none |
+
+`Core` (the engine) makes no HTTP request. Froglet's standard `http` module is server-side only (`HttpRequest` and
+`HttpResponse` for handlers, no client), so Froglet programs make no request of their own today. A client added
+later uses the handler below.
+
+### The handler
+
+One class, `ChromiumHttpHandler : HttpMessageHandler` (name to settle), in a small assembly both `Froglet.Packages`
+and `LilyFrame.FrogEngine` can reference:
+
+- `SendAsync` maps an `HttpRequestMessage` to one `lfnet_*` request: method, URL, the caller's headers exactly as given
+  (it adds none, `User-Agent` included), the body. It returns the head and streams the body. A
+  `CancellationToken` (and so `HttpClient.Timeout`) cancels the request in Chromium.
+- One hop per call by default, as `FrogNativeFetcher` wants. `AllowAutoRedirect` and `MaxAutomaticRedirections`, as
+  on `SocketsHttpHandler`, follow redirects in C# with fetch's rules, for `LilyImages`.
+- No cookies (Chromium's context keeps none), the system's proxy settings (Chromium's own reading of them), Chromium's
+  certificate verifier with no way to turn it off.
+- Chromium's error number and name are kept in the `HttpRequestException`'s message and `Data`.
+
+The existing `User-Agent` values (`frog/<version>`, `LilyFrame/0.1`) are those tools naming themselves, set by the
+callers. The handler passes them on as given; the package adds nothing.
+
+### How each one chooses
+
+One helper, `ChromiumNetwork.Handler(projectFolder)`, applies the rule of [Choosing the network at
+start-up](#choosing-the-network-at-start-up) once per process and returns a `ChromiumHttpHandler` or a
+`SocketsHttpHandler`:
+
+1. `LILYFRAME_NETWORK=system` or `cronet`; anything else is an error.
+2. The project's `froglet.fletproj` lists `dependency lilyframe_cronet` and has it installed: the package manifest's
+   `native` line for this platform names the library (relative, inside the package, links resolved: the same checks
+   as the other consumers).
+3. `LILYFRAME_CRONET=<library>`.
+4. Otherwise `SocketsHttpHandler`, configured as each caller configures it today.
+
+Per caller:
+
+- **`frog`** (registry, native downloads) passes `ChromiumNetwork.Handler(<the project it runs in>)` to
+  `FrogHttpRegistry` and `FrogNativeInstaller`, which already accept a handler. Installing `lilyframe_cronet` itself
+  necessarily goes through the system's network: the package is not there yet.
+- **`LilyImages`** builds its static client from the same helper, with automatic redirects, when the host loads a
+  project.
+- **The C# host's pages:** `LilyModules.LoadProject` knows the project's modules; it gets `lilyframe_cronet` in its
+  list (so a project listing it is not warned about) and gives the bridge the library before the first world. Not
+  through `Environment.SetEnvironmentVariable`: on macOS and Linux .NET keeps its own copy of the environment, which
+  the bridge's `getenv` does not see. Either the host sets it natively (`setenv` through P/Invoke) before the bridge
+  is loaded, or the bridge's ABI gets one call that names the library and whether it is required, made before the
+  first world. The second is cleaner and is the proposal; it is a change to `lfjs_*`, decided with the bridge.
+
+Every choice is traced with `LILYFRAME_TRACE_NET=1`, in the same words as the other consumers.
 
 ## Test plan
 
@@ -411,6 +661,14 @@ differences are the documented ones (the table above), and each one is asserted,
 - the `remote-page` fixture (a window loading a page and its files from a local server) through Cronet;
 - the cookie, `webRequest` and redirect fixtures through Cronet.
 
+**FrogEngine** (with its code, on its own branch):
+
+- the choice: each rule above, the manifest's refusals (absolute path, `..`, a link out of the package), the warning
+  when the package is listed but not installed;
+- `ChromiumHttpHandler` against local servers, through a library when `LILYFRAME_CRONET` names one: a GET, a POST,
+  one hop, automatic redirects when asked, cancellation and `HttpClient.Timeout`, no header added;
+- `FrogNativeFetcher`'s existing tests through both handlers.
+
 **Live checks, run by a person** (they reach public services, so they are not in CI):
 
 - the TLS and HTTP/2 fingerprint of a request through the package, compared with Chrome's of the same major version
@@ -425,21 +683,43 @@ the release, not the security update: in that case the fix ships with the failin
 
 ## Prototype
 
-Phase 2 of the task: one GET through Cronet from FrogLight and from unbound-electron, with tests, on sleeyax's
-`v119.0.6045.66` macOS arm64 build. That build is never shipped and only talks to local test servers. The prototype
-proves the binding, the provider choice and both consumers' paths, which stay the same when the library under them is
-our own build.
+The binding, the choice and the consumers' paths, written and tested without Chromium. No Chromium library exists on
+this machine yet: the only builds available were third-party binaries, which are not fetched or run
+([What exists](#what-exists-checked-2026-11-30)). So **no request has gone through Chromium's real network yet**; that
+comes with our own build ([The trusted build path](#the-trusted-build-path)).
 
-Status: see the commits on `lily/lilyframe-cronet` and the section below, kept current.
+What exists on `lily/lilyframe-cronet` (2026-11-30):
 
-<!-- prototype-status -->
+- **`native/lilyframe-cronet`**, the crate: the loader (`dlopen`, every function resolved before use, refusals with
+  their reason), one-hop requests with back-pressure and cancellation from any thread, the process's choice
+  (`select.rs`), the service's protocol (`service.rs`) and `lilyframe-cronet-service`. Its tests run over `testing.rs`,
+  a stand-in exporting the same C functions with plain HTTP/1.1 over local sockets, so the binding's every call is
+  exercised.
+- **The bridge's transport** (`src/net/cronet.rs`, feature `net-cronet`, on by default): chosen once per process;
+  `LILYFRAME_NETWORK=cronet` without a usable library refuses every request instead of falling back. The bridge's
+  `fetch` tests run through it over the stand-in (`fetch_through_chromiums_network_when_the_process_chose_it`).
+  `WebSocket` stays on the system's transport.
+- **unbound-electron** (`lib/electron/cronet.cjs`, `network.cjs`): the app's `froglet.fletproj` and the package's
+  manifest read with the path checks, the service started on first request and reused, its framing, timeouts,
+  cancellation and death handled, Node's `fetch` kept when nothing chose Chromium. `test/cronet.test.cjs` runs it
+  against a protocol stand-in (`test/fixtures/fake-cronet-service.cjs`) and, once built
+  (`cargo build --example stand-in-service`), against the real service over the crate's stand-in.
+
+What a real build adds, and the tests above then check through it: Chromium's TLS, HTTP/2 and QUIC, its error
+numbers from a real stack, and the live checks of the test plan.
 
 ## Next steps
 
-1. Our C ABI over `//net` (`lfnet_*`, option 2): remote endpoint, WebSocket, verifier and proxy hooks, empty header
-   values. Built from the current Chrome stable tag on a machine with the disk for it.
-2. The package's build and publication (`make-package.cjs`, `PROVENANCE`, `THIRD_PARTY_NOTICES`) for macOS arm64 and
-   x64, Windows x64 and arm64, Linux x64 and arm64. The daily check of Chrome stable.
-3. FrogLight: `CRONET` in `load_project`, `LILYFRAME_CRONET` given to the bridge.
-4. The shared network service for an app's windows, with the HTTP cache.
-5. The live fingerprint check against Chrome of the same version, then Claude desktop.
+1. **Disk:** at least 6.5 GiB free on this Mac before anything is fetched ([Disk and
+   time](#disk-and-time)).
+2. **Downloads, each approved by the user from its exact list:** the sparse `chromium/src` fetch at 159.0.8154.34,
+   the `DEPS` repositories above at their pinned commits, Chromium's clang and Rust toolchains, gn and ninja from CIPD.
+3. `lfnet_*` (option 2): remote endpoint, WebSocket, verifier and proxy hooks, empty header values; then the crate's
+   `api.rs` moved onto it. Built from the current stable tag on this Mac, then CI.
+4. The package's build and publication (`make-package.cjs`, `PROVENANCE`, `THIRD_PARTY_NOTICES`, signing) for macOS
+   arm64 and x64, Windows x64 and arm64, Linux x64 and arm64. The daily check of Chrome stable.
+5. FrogLight: `CRONET` in `load_project`, the library given to the bridge.
+6. FrogEngine, on a branch from its `origin/lilyframe/main`: `ChromiumHttpHandler`, `ChromiumNetwork`, the C# host's
+   call naming the library to the bridge.
+7. The shared network service for an app's windows, with the HTTP cache.
+8. The live fingerprint check against Chrome of the same version, then Claude desktop.
