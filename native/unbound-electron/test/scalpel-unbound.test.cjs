@@ -708,6 +708,12 @@ test("a run's environment: the user agent its settings pass, and none of this pr
     assert.ok(!('UNBOUND_ELECTRON_USER_AGENT' in env), JSON.stringify(given));
   }
   assert.ok(!('UNBOUND_ELECTRON_USER_AGENT' in unbound.runEnv(base, {})), 'no settings at all: none either');
+  // (LilyFrame's own setting, which unbound-electron and the JS bridge read after it, is this process's too: not passed.)
+  const lily = { PATH: '/bin', LILYFRAME_USER_AGENT: 'Inherited/8 (LilyFrame)' };
+  for (const given of [{ userAgent: '' }, { userAgent: 'Example/1.0' }, null]) {
+    assert.ok(!('LILYFRAME_USER_AGENT' in unbound.runEnv(lily, {}, settings.runOf(given))), JSON.stringify(given));
+  }
+  assert.ok(!('LILYFRAME_USER_AGENT' in unbound.runEnv(lily, {})), 'no settings at all: not LilyFrame’s either');
 });
 
 // ---- live, on FrogLight ----
