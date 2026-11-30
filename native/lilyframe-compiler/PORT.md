@@ -244,6 +244,47 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
     there and back, and rotate(0) to rotate(360deg) turns.
   - `lilyframe_host::page`'s record round trips.
 
+## Animations and transitions beyond transforms, as Chromium runs them (Rust only: the C# runners do none of this)
+
+- Now as Blink:
+  - `visibility` (`CSSVisibilityInterpolationType`), in transitions and keyframes: every point strictly between visible
+    and hidden is visible, its ends are its ends (an overshooting easing too), hidden and collapse switch at 0.5. The
+    compiler folds visibility into colours, so it holds what is drawn (`visibility_held`,
+    `CompiledPage::animate_visibility`) and the host asks for it (`visibility_wanted`). Keyframes carry it
+    (`ANIMATION_VISIBILITY`, 56; `VISIBILITY`, 55). An animation naming visibility records a visible element's colours,
+    and its runner fades them where it draws the element hidden.
+  - `box-shadow` (`ShadowListInterpolationType`, `ListInterpolationFunctions::kPadToLargest`,
+    `ShadowInterpolationFunctions::ShadowsAreCompatible`), in transitions and keyframes (`ANIMATION_SHADOWS`, 57). Lists
+    are padded with transparent zero shadows of the other's inset, colours are premultiplied, and blur stays at 0 or
+    more. An inset mismatch does not transition, and in keyframes it is discrete at 0.5. See `motion::mix_shadows`.
+  - `outline-color` (`CSSColorInterpolationType`) in transitions. The host paints it. `outline`, `all` and `opacity` name
+    it too.
+  - Opacity is clamped to [0,1] after an overshooting easing (Blink's style builder).
+  - A transition of 0 s with a delay waits for its delay (combined duration > 0).
+- Not yet, documented rather than faked:
+  - `filter` / `backdrop-filter` (`CSSFilterListInterpolationType`, `FilterInterpolationFunctions`). The record holds
+    merged colour matrices and steps (`Filter::parse_with` merges adjacent colour functions), so the functions are
+    lost. Doing this needs a record of the function list (a new tag) and the host to rebuild steps, layers and opacity
+    each frame. Lists would be matched by function and padded with initial values (0 for grayscale, sepia, invert,
+    hue-rotate and blur; 1 for brightness, contrast, opacity and saturate). A mismatch is discrete.
+  - `text-shadow`: recorded as filter ops on text leaves; same plan.
+  - `text-decoration-color` (host-drawn, `TextStyle::decoration_rgba`, 0 = the text's colour) has no transition kind.
+    It needs a text-leaf kind resolving 0 to the colour at each end.
+  - `outline-color` in keyframes, or when an outline appears or goes (no colour to move from). Inset, outset, groove and
+    ridge outlines also switch at once, because their sides' shades are the compiler's. `outline-width` and
+    `outline-offset` are not interpolated.
+  - `fill` / `stroke`: SVG is rasterised by lilyframe-svg as an image, with no node to move.
+  - Discrete properties at 50% (`transition-behavior: allow-discrete`, `display`, `@starting-style`): no runner.
+    `display` changes at once.
+  - Bundled pages (no compilation in the process) switch `visibility` at once: nothing can draw what they hold.
+- Tests:
+  - `tests/visibility_transition.rs`, `tests/visibility_animation.rs`, `tests/interpolation.rs` (opacity clamp, shadow
+    lists, keyframe shadows).
+  - `lilyframe_host::motion`'s `a_visibility_transitions_as_blink_draws_it`,
+    `a_zero_duration_transition_waits_for_its_delay`, `a_keyframe_animation_gives_visibility_as_blink_draws_it`,
+    `a_box_shadow_transitions_as_blink_draws_it`, `a_keyframe_animation_moves_box_shadows`,
+    `an_overshooting_easing_keeps_opacity_within_0_and_1`, `an_outline_colour_transitions_as_blink_draws_it`.
+
 ## Checked (document ABIs 41 and 43 sent, with the C# host's `lf-lily-hosts-abi43` 007a6bb4)
 
 - Written here first, then the C# (H4: compiler-rs is the implementation, the C# its copy): `values::box_length` /
