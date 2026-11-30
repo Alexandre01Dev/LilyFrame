@@ -113,6 +113,177 @@ pub fn decode_here(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     platform::decode_here(bytes, format(bytes)?)
 }
 
+// ---- As Chromium shows an image: turned by its EXIF orientation, its alpha rounded as Blink keeps it. (The JS bridge
+// compiles this file too, `#[path]` in its src/image/mod.rs: canvases draw images by these same rules.) ----
+
+/// What an image's bytes say before it is decoded: its format, its size as it shows (its header's, the sides swapped
+/// for an orientation of 5 to 8: Blink's naturalWidth, `DensityCorrectedNaturalSize` and `Image::Size` respecting
+/// orientation) and its EXIF orientation (1 to 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Info {
+    pub format: Format,
+    pub width: u32,
+    pub height: u32,
+    pub orientation: u8,
+}
+
+/// `Info` of a whole file; None as `size`.
+pub fn info(bytes: &[u8]) -> Option<Info> {
+    let (w, h) = size(bytes)?;
+    let orientation = orientation(bytes);
+    let (width, height) = turned((w, h), orientation);
+    Some(Info { format: format(bytes)?, width, height, orientation })
+}
+
+/// A size as it shows with an EXIF orientation: its sides swapped for 5 to 8 (those turn it a quarter).
+pub fn turned((width, height): (u32, u32), orientation: u8) -> (u32, u32) {
+    if (5..=8).contains(&orientation) { (height, width) } else { (width, height) }
+}
+
+/// The EXIF orientation an image carries (1 to 8; 1 when it says none, or says it wrongly), read where Chromium reads
+/// one: a JPEG's first APP1 segment that is Exif (Blink's JPEGImageDecoder), a PNG's eXIf chunk before its pixels
+/// (Skia's PNG codec, whose `getOrigin` Blink's SkiaImageDecoderBase takes). A WebP's, a GIF's, a BMP's and an icon's:
+/// none (Blink's WEBPImageDecoder reads only a WebP's colour profile). From a file's head too: what is past it is 1.
+pub fn orientation(bytes: &[u8]) -> u8 {
+    let exif = match format(bytes) {
+        Some(Format::Jpeg) => jpeg_exif(bytes),
+        Some(Format::Png) => png_exif(bytes),
+        _ => None,
+    };
+    exif.and_then(tiff_orientation).unwrap_or(1)
+}
+
+/// A JPEG's first Exif APP1 segment's TIFF data (after its "Exif\0\0"), among the segments before its first scan.
+fn jpeg_exif(d: &[u8]) -> Option<&[u8]> {
+    let mut i = 2;
+    while i + 4 <= d.len() {
+        if d[i] != 0xFF {
+            return None;
+        }
+        let marker = d[i + 1];
+        if marker == 0xFF {
+            i += 1;
+            continue;
+        }
+        // (Markers without a length: a restart, TEM; the scan or the end: no metadata after.)
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            i += 2;
+            continue;
+        }
+        if marker == 0xDA || marker == 0xD9 {
+            return None;
+        }
+        let length = be16(d, i + 2)? as usize;
+        if length < 2 {
+            return None;
+        }
+        if marker == 0xE1 {
+            let body = d.get(i + 4..i + 2 + length)?;
+            if let Some(tiff) = body.strip_prefix(b"Exif\0\0") {
+                return Some(tiff);
+            }
+        }
+        i += 2 + length;
+    }
+    None
+}
+
+/// A PNG's eXIf chunk's TIFF data (an "Exif\0\0" before it tolerated), when it comes before the pixels (IDAT).
+fn png_exif(d: &[u8]) -> Option<&[u8]> {
+    let mut i = 8usize;
+    loop {
+        let length = be32(d, i)? as usize;
+        match d.get(i + 4..i + 8)? {
+            b"IDAT" | b"IEND" => return None,
+            b"eXIf" => {
+                let body = d.get(i + 8..(i + 8).checked_add(length)?)?;
+                return Some(body.strip_prefix(b"Exif\0\0").unwrap_or(body));
+            }
+            _ => i = i.checked_add(12)?.checked_add(length)?,
+        }
+    }
+}
+
+/// The Orientation (0x0112) of a TIFF header's first directory: a SHORT, one, 1 to 8; None for anything else.
+fn tiff_orientation(t: &[u8]) -> Option<u8> {
+    let big = match t.get(..4)? {
+        b"MM\0*" => true,
+        b"II*\0" => false,
+        _ => return None,
+    };
+    let r16 = |at: usize| if big { be16(t, at) } else { le16(t, at) };
+    let r32 = |at: usize| if big { be32(t, at) } else { le32(t, at) };
+    let directory = r32(4)? as usize;
+    let count = r16(directory)? as usize;
+    for k in 0..count {
+        let entry = directory.checked_add(2 + 12 * k)?;
+        if r16(entry)? != 0x0112 {
+            continue;
+        }
+        if r16(entry + 2)? != 3 || r32(entry + 4)? != 1 {
+            return None;
+        }
+        let value = r16(entry + 8)?;
+        return (1..=8).contains(&value).then_some(value as u8);
+    }
+    None
+}
+
+/// `src`, `width` x `height` RGBA pixels, as they show with an EXIF `orientation`, into `dst` (of the turned size:
+/// `turned`); false, and nothing written, when the lengths are not those. The pixel of `dst` at (x, y) is the source's
+/// at: 1 (x, y), 2 (W-1-x, y), 3 (W-1-x, H-1-y), 4 (x, H-1-y), 5 (y, x), 6 (y, H-1-x), 7 (W-1-y, H-1-x), 8 (W-1-y, x),
+/// W and H the source's sides (the EXIF table's; 6 and 8 as ImageIO turns a thumbnail made with its transform).
+pub fn orient_into(src: &[u8], width: u32, height: u32, orientation: u8, dst: &mut [u8]) -> bool {
+    let (w, h) = (width as usize, height as usize);
+    let Some(n) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else { return false };
+    if src.len() != n || dst.len() != n {
+        return false;
+    }
+    if !(2..=8).contains(&orientation) {
+        dst.copy_from_slice(src);
+        return true;
+    }
+    let (dw, dh) = turned((width, height), orientation);
+    let (dw, dh) = (dw as usize, dh as usize);
+    for y in 0..dh {
+        for x in 0..dw {
+            let (sx, sy) = match orientation {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            let (from, to) = ((sy * w + sx) * 4, (y * dw + x) * 4);
+            dst[to..to + 4].copy_from_slice(&src[from..from + 4]);
+        }
+    }
+    true
+}
+
+/// Straight RGBA made what Chromium gives back of it: Blink keeps an image premultiplied (ImageFrame's
+/// SetRGBAPremultiply: c·a·257 + 257·128, shifted 16), and getImageData unpremultiplies it (round(p·255/a)); a
+/// transparent pixel is 0, 0, 0, 0. What macOS's decoder gives already (it decodes premultiplied, `decode`), and the
+/// same once more (it changes nothing then); Windows' straight colours made the same.
+pub fn canonical(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        let a = u32::from(px[3]);
+        if a == 255 {
+            continue;
+        }
+        for c in &mut px[..3] {
+            *c = if a == 0 {
+                0
+            } else {
+                let premultiplied = (u32::from(*c) * a * 257 + 257 * 128) >> 16;
+                ((premultiplied * 255 + a / 2) / a).min(255) as u8
+            };
+        }
+    }
+}
+
 fn be16(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from(u16::from_be_bytes([*d.get(at)?, *d.get(at + 1)?])))
 }
@@ -950,5 +1121,205 @@ mod tests {
         let (w, h, rgba) = decode(&gif).expect("decoded");
         assert_eq!((w, h), (1, 1));
         assert_eq!(rgba, [255, 255, 255, 255], "the first frame (white), not the second (black)");
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+
+    /// A TIFF header whose first directory says an orientation, after another entry (big-endian, or little).
+    fn tiff_orienting(orientation: u16, big: bool) -> Vec<u8> {
+        let w16 = |v: u16| if big { v.to_be_bytes() } else { v.to_le_bytes() };
+        let w32 = |v: u32| if big { v.to_be_bytes() } else { v.to_le_bytes() };
+        let mut t = if big { b"MM\0*".to_vec() } else { b"II*\0".to_vec() };
+        t.extend_from_slice(&w32(8));
+        t.extend_from_slice(&w16(2));
+        for (tag, value) in [(0x0100u16, 7u16), (0x0112, orientation)] {
+            t.extend_from_slice(&w16(tag));
+            t.extend_from_slice(&w16(3));
+            t.extend_from_slice(&w32(1));
+            t.extend_from_slice(&w16(value));
+            t.extend_from_slice(&[0, 0]);
+        }
+        t.extend_from_slice(&w32(0));
+        t
+    }
+
+    fn exif(tiff: &[u8]) -> Vec<u8> {
+        let mut body = b"Exif\0\0".to_vec();
+        body.extend_from_slice(tiff);
+        body
+    }
+
+    /// A JPEG with an APP1 segment of this body right after its SOI.
+    fn jpeg_with_app1(jpeg: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut d = jpeg[..2].to_vec();
+        d.extend_from_slice(&[0xFF, 0xE1]);
+        d.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+        d.extend_from_slice(body);
+        d.extend_from_slice(&jpeg[2..]);
+        d
+    }
+
+    /// A PNG with a chunk put in at a byte (33: right after its header; its length less 12: before its end).
+    fn png_with_chunk(png: &[u8], at: usize, kind: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut d = png[..at].to_vec();
+        d.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        d.extend_from_slice(&body);
+        d.extend_from_slice(&crc32(&body).to_be_bytes());
+        d.extend_from_slice(&png[at..]);
+        d
+    }
+
+    /// A JPEG's orientation, from its first Exif APP1 segment, in either byte order (Blink's JPEGImageDecoder): one
+    /// that is not Exif (XMP) is passed, one after the scan is not read; its size as it shows turned for 5 to 8.
+    #[test]
+    fn a_jpegs_orientation_is_read_from_its_exif_in_both_byte_orders() {
+        let plain = jpeg_declaring(4, 2);
+        assert_eq!(orientation(&plain), 1);
+        for o in 1..=8u16 {
+            for big in [false, true] {
+                let d = jpeg_with_app1(&plain, &exif(&tiff_orienting(o, big)));
+                assert_eq!(orientation(&d), o as u8, "{o} big-endian {big}");
+                let i = info(&d).expect("an image");
+                assert_eq!((i.format, i.width, i.height, i.orientation), (Format::Jpeg, if o >= 5 { 2 } else { 4 }, if o >= 5 { 4 } else { 2 }, o as u8));
+            }
+        }
+        let xmp_first = jpeg_with_app1(&jpeg_with_app1(&plain, &exif(&tiff_orienting(6, false))), b"http://ns.adobe.com/xap/1.0/\0<x/>");
+        assert_eq!(orientation(&xmp_first), 6, "an XMP segment before it is passed");
+        let mut after_scan = plain[..plain.len() - 2].to_vec();
+        after_scan.extend_from_slice(&[0xFF, 0xDA, 0, 2]);
+        let late = jpeg_with_app1(&[0xFF, 0xD8], &exif(&tiff_orienting(6, false)));
+        after_scan.extend_from_slice(&late[2..]);
+        assert_eq!(orientation(&after_scan), 1, "nothing read after the scan");
+        assert_eq!(turned((4, 2), 6), (2, 4));
+        assert_eq!(turned((4, 2), 3), (4, 2));
+    }
+
+    /// A PNG's orientation, from its eXIf chunk before its pixels (Skia's PNG codec, its origin); one after them, none.
+    #[test]
+    fn a_pngs_orientation_is_read_from_its_exif_chunk_before_its_pixels() {
+        let plain = png();
+        assert_eq!(orientation(&plain), 1);
+        for o in 1..=8u16 {
+            let d = png_with_chunk(&plain, 33, b"eXIf", &tiff_orienting(o, true));
+            assert_eq!(orientation(&d), o as u8, "{o}");
+            assert_eq!(info(&d).map(|i| (i.width, i.height)), Some(if o >= 5 { (1, 2) } else { (2, 1) }));
+        }
+        assert_eq!(orientation(&png_with_chunk(&plain, 33, b"eXIf", &exif(&tiff_orienting(8, false)))), 8, "an Exif prefix tolerated");
+        let after = png_with_chunk(&plain, plain.len() - 12, b"eXIf", &tiff_orienting(6, true));
+        assert_eq!(orientation(&after), 1, "after the pixels: not read");
+        // Its pixels are decoded as they are: the orientation is the canvas's to apply (orient_into).
+        if cfg!(any(windows, target_os = "macos")) {
+            let d = png_with_chunk(&plain, 33, b"eXIf", &tiff_orienting(6, true));
+            assert_eq!(decode(&d).map(|(w, h, _)| (w, h)), Some((2, 1)));
+        }
+    }
+
+    /// No orientation in the formats Blink reads none of, nor from a directory that says it wrongly: never a read past
+    /// the bytes.
+    #[test]
+    fn no_orientation_from_other_formats_nor_from_a_malformed_directory() {
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X".to_vec();
+        webp.extend_from_slice(&[10, 0, 0, 0, 0x08, 0, 0, 0, 1, 0, 0, 1, 0, 0]);
+        webp.extend_from_slice(b"EXIF");
+        webp.extend_from_slice(&exif(&tiff_orienting(6, false)));
+        assert_eq!(orientation(&webp), 1, "a WebP's Exif: not read (Blink's WEBPImageDecoder)");
+        assert_eq!(orientation(&bmp(1, 1, &[0, 0, 0, 0])), 1);
+        assert_eq!(orientation(b"GIF89a"), 1);
+        let plain = jpeg_declaring(4, 2);
+        let good = tiff_orienting(6, false);
+        let mut cases: Vec<Vec<u8>> = Vec::new();
+        for o in [0u16, 9, 0xFFFF] {
+            cases.push(tiff_orienting(o, false));
+        }
+        let mut long = good.clone();
+        long[10 + 12 + 2] = 4;
+        cases.push(long);
+        let mut two = good.clone();
+        two[10 + 12 + 4] = 2;
+        cases.push(two);
+        let mut far = good.clone();
+        far[4] = 0xF0;
+        cases.push(far);
+        // (65,535 entries said, the orientation's tag not among those there: the walk stops at the bytes' end.)
+        let mut many = good.clone();
+        many[8] = 0xFF;
+        many[9] = 0xFF;
+        many[22] = 0x13;
+        cases.push(many);
+        cases.push(b"XX*\0".to_vec());
+        // (Cut anywhere before the orientation's value ends, at 32: none; from there, read.)
+        for cut in 0..32 {
+            cases.push(good[..cut].to_vec());
+        }
+        assert_eq!(orientation(&jpeg_with_app1(&plain, &exif(&good[..32]))), 6);
+        for (k, tiff) in cases.iter().enumerate() {
+            assert_eq!(orientation(&jpeg_with_app1(&plain, &exif(tiff))), 1, "case {k}");
+            assert_eq!(orientation(&png_with_chunk(&png(), 33, b"eXIf", tiff)), 1, "case {k}");
+        }
+        // A segment longer than the file (a head cut short): none.
+        let mut cut = jpeg_with_app1(&plain, &exif(&good));
+        cut.truncate(12);
+        assert_eq!(orientation(&cut), 1);
+    }
+
+    /// Pixels turned as each orientation shows them: a 3 by 2 picture [R G B / W K Y] (6 and 8 as ImageIO turns it
+    /// with its transform, measured on this Mac).
+    #[test]
+    fn pixels_are_turned_as_each_orientation_shows_them() {
+        let [r, g, b, w, k, y]: [[u8; 4]; 6] =
+            [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255], [0, 0, 0, 255], [255, 255, 0, 128]];
+        let src: Vec<u8> = [r, g, b, w, k, y].concat();
+        let expected: [(u8, Vec<[u8; 4]>); 8] = [
+            (1, vec![r, g, b, w, k, y]),
+            (2, vec![b, g, r, y, k, w]),
+            (3, vec![y, k, w, b, g, r]),
+            (4, vec![w, k, y, r, g, b]),
+            (5, vec![r, w, g, k, b, y]),
+            (6, vec![w, r, k, g, y, b]),
+            (7, vec![y, b, k, g, w, r]),
+            (8, vec![b, y, g, k, r, w]),
+        ];
+        for (o, want) in expected {
+            let mut dst = vec![0u8; src.len()];
+            assert!(orient_into(&src, 3, 2, o, &mut dst));
+            assert_eq!(dst, want.concat(), "orientation {o}");
+        }
+        let mut short = vec![0u8; 20];
+        assert!(!orient_into(&src, 3, 2, 6, &mut short) && short.iter().all(|&v| v == 0), "a destination of another length");
+        assert!(!orient_into(&src[..20], 3, 2, 1, &mut vec![0u8; 24]));
+    }
+
+    /// Alpha as Chromium gives it back: premultiplied as Blink keeps it (SetRGBAPremultiply), unpremultiplied as
+    /// getImageData does; transparent pixels 0, 0, 0, 0; twice the same as once, for every colour and alpha.
+    #[test]
+    fn alpha_is_rounded_as_chromium_keeps_it() {
+        let mut px = vec![200, 100, 50, 128, 9, 8, 7, 0, 1, 2, 3, 255, 255, 255, 255, 1];
+        canonical(&mut px);
+        assert_eq!(px, [199, 100, 50, 128, 0, 0, 0, 0, 1, 2, 3, 255, 255, 255, 255, 1]);
+        for a in 0..=255u8 {
+            let mut once: Vec<u8> = (0..=255u8).flat_map(|c| [c, c, c, a]).collect();
+            canonical(&mut once);
+            let mut twice = once.clone();
+            canonical(&mut twice);
+            assert_eq!(once, twice, "alpha {a}");
+        }
+        // What macOS's decoder gives is so already.
+        if cfg!(target_os = "macos") {
+            let (_, _, rgba) = decode(&png()).expect("decoded");
+            let mut again = rgba.clone();
+            canonical(&mut again);
+            assert_eq!(again, rgba);
+        }
     }
 }

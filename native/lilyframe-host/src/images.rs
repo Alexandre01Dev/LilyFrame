@@ -73,15 +73,7 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
         || ((lower_head.starts_with("<?xml") || lower_head.starts_with("<!doctype")) && lower_head.contains("<svg"));
     let entry = if looks_svg {
         let text = lilyframe_compiler::site::decode_text(&bytes);
-        if !crate::svg::is_svg_text(&text) {
-            return None;
-        }
-        let (w, h) = match crate::svg::natural_size(&text) {
-            Some(size) => size,
-            None if crate::svg::is_svg(&text) => (300.0, 150.0),
-            None => return None,
-        };
-        let size = ((if w > 0.0 { w } else { 32.0 }).ceil() as u32, (if h > 0.0 { h } else { 32.0 }).ceil() as u32);
+        let size = svg_shown_size(&text)?;
         let byte_len = text.len();
         WebImageEntry { size, svg: Some(Arc::from(text.as_str())), bytes: None, byte_len }
     } else {
@@ -116,6 +108,46 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
     Some(size)
 }
 
+/// The size an SVG image's text shows at: its natural size (300 by 150 with neither size nor ratio, a side of 0 made
+/// 32), whole pixels up; None for text that is no SVG.
+fn svg_shown_size(text: &str) -> Option<(u32, u32)> {
+    if !crate::svg::is_svg_text(text) {
+        return None;
+    }
+    let (w, h) = match crate::svg::natural_size(text) {
+        Some(size) => size,
+        None if crate::svg::is_svg(text) => (300.0, 150.0),
+        None => return None,
+    };
+    Some(((if w > 0.0 { w } else { 32.0 }).ceil() as u32, (if h > 0.0 { h } else { 32.0 }).ceil() as u32))
+}
+
+/// An image file's size as it shows, for the bridge's `image.size` (its img's naturalWidth and naturalHeight before
+/// its canvases decode it): "[w,h]" for a raster, its head's size turned by its EXIF orientation (decode.rs, the rules
+/// a canvas draws it by); "[w,h,1]" for an SVG, sized as `put_web_image` sizes one; None for no file, or no image.
+pub fn file_image_size(path: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok().filter(|m| m.is_file())?.len();
+    let mut head = Vec::new();
+    (&mut file).take(crate::decode::HEAD_BYTES as u64).read_to_end(&mut head).ok()?;
+    if crate::decode::format(&head).is_some() {
+        let size = crate::decode::size_of_head(&head, length, &mut |at, count| {
+            let mut part = Vec::new();
+            file.seek(SeekFrom::Start(at)).ok()?;
+            (&mut file).take(count as u64).read_to_end(&mut part).ok()?;
+            Some(part)
+        })?;
+        let (w, h) = crate::decode::turned(size, crate::decode::orientation(&head));
+        return Some(format!("[{w},{h}]"));
+    }
+    if length > lilyframe_compiler::site::MAX_IMAGE_BYTES {
+        return None;
+    }
+    let (w, h) = svg_shown_size(&lilyframe_compiler::site::decode_text(&std::fs::read(path).ok()?))?;
+    Some(format!("[{w},{h},1]"))
+}
+
 pub fn has_web_image(address: &str) -> bool {
     web_images().lock().ok().is_some_and(|s| s.entries.contains_key(address.trim()))
 }
@@ -140,7 +172,8 @@ fn web_image_raster_size(address: &str) -> Option<(u32, u32)> {
     entry.bytes.is_some().then_some(entry.size)
 }
 
-fn web_image_bytes(address: &str) -> Option<Arc<[u8]>> {
+/// The bytes `put_web_image` keeps for an address (a raster's), while it keeps them: the bridge's `image.bytes`.
+pub fn web_image_bytes(address: &str) -> Option<Arc<[u8]>> {
     let store = web_images().lock().ok()?;
     store.entries.get(address)?.bytes.clone()
 }

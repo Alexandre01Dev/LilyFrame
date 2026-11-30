@@ -549,6 +549,14 @@ pub fn fetch_path(path: &str) -> String {
                 Some("html" | "htm") => "text/html",
                 Some("svg") => "image/svg+xml",
                 Some("png") => "image/png",
+                // (The image types Chromium's file: and net::GetWellKnownMimeTypeFromExtension give: a blob of a
+                // fetched JPEG is image/jpeg, not octet-stream.)
+                Some("jpg" | "jpeg" | "jfif" | "pjpeg" | "pjp") => "image/jpeg",
+                Some("gif") => "image/gif",
+                Some("webp") => "image/webp",
+                Some("bmp") => "image/bmp",
+                Some("ico") => "image/x-icon",
+                Some("avif") => "image/avif",
                 Some("wasm") => "application/wasm",
                 _ => "application/octet-stream",
             };
