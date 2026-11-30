@@ -23,10 +23,16 @@
 //!
 //! A message is at most `MAX_MESSAGE` bytes. The host writes the token to a file only its user can read (`write_info`),
 //! where the bridge finds it.
+//!
+//! `AgentClient` is the other end, for the inspector in a window of its own: another process shows the UI and passes
+//! its requests to the inspected page's host over this endpoint, as an agent would.
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The protocol's path.
 pub const PATH: &str = "/inspector";
@@ -205,6 +211,15 @@ impl AgentServer {
         c.queue(&encode_frame(OP_TEXT, text.as_bytes(), None));
         c.flush();
         true
+    }
+
+    /// Closes agent `id`'s connection (a normal close, 1000): it is dropped once that is written, and `poll` says it left.
+    pub fn close(&mut self, id: u64) {
+        if let Some(c) = self.conns.iter_mut().find(|c| c.id == id && c.open && !c.closing && !c.dead) {
+            c.queue(&encode_frame(OP_CLOSE, &1000u16.to_be_bytes(), None));
+            c.closing = true;
+            c.flush();
+        }
     }
 
     /// Sends a text message to every agent connected (an event).
@@ -612,7 +627,12 @@ pub fn encode_frame(opcode: u8, payload: &[u8], mask: Option<[u8; 4]>) -> Vec<u8
 
 /// A new token: 128 random bits, as hex.
 pub fn new_token() -> String {
-    let mut bytes = [0u8; 16];
+    random_bytes::<16>().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `N` random bytes from the system's source (the standard library's hasher keys where /dev/urandom is missing).
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
     let from_os = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok();
     if !from_os {
         // Elsewhere, the standard library's hasher keys, which it draws from the system's random source.
@@ -621,10 +641,11 @@ pub fn new_token() -> String {
             let mut h = std::collections::hash_map::RandomState::new().build_hasher();
             h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
             h.write_u32(std::process::id());
-            half.copy_from_slice(&h.finish().to_le_bytes());
+            let k = h.finish().to_le_bytes();
+            half.copy_from_slice(&k[..half.len()]);
         }
     }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes
 }
 
 /// SHA-1 (only for the handshake's accept key, as RFC 6455 asks; nothing here relies on its strength).
@@ -701,6 +722,158 @@ fn base64_decoded_len(s: &str) -> Option<usize> {
         return None;
     }
     Some(b.len() / 4 * 3 - pad)
+}
+
+/// A client of an `AgentServer`: what a detached inspector window (another process) talks to the inspected page's host
+/// with. A thread of its own reads; the writes are the caller's (and the reader's pongs), one frame at a time.
+pub struct AgentClient {
+    writer: Arc<Mutex<TcpStream>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl AgentClient {
+    /// Connects to `url` (`ws://127.0.0.1:<port>/inspector?token=…&name=…`, a loopback address only) and does the
+    /// handshake before it returns. Then `on_message` runs on the reading thread with each text message, and once with
+    /// None when the link is closed (by either end, or broken).
+    pub fn connect(url: &str, mut on_message: impl FnMut(Option<String>) + Send + 'static) -> io::Result<AgentClient> {
+        let bad = |why: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{why}: {url}"));
+        let rest = url.strip_prefix("ws://").ok_or_else(|| bad("not a ws:// address"))?;
+        let (authority, target) = rest.split_at(rest.find('/').ok_or_else(|| bad("no path"))?);
+        let (host, port) = authority.rsplit_once(':').ok_or_else(|| bad("no port"))?;
+        let port: u16 = port.parse().map_err(|_| bad("not a port"))?;
+        if !matches!(host, "127.0.0.1" | "localhost") {
+            return Err(bad("not the loopback interface"));
+        }
+        let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(3))?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let key = base64(&random_bytes::<16>());
+        let request = format!(
+            "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes())?;
+        // The answer's head, and whatever came after it (the first frames).
+        let mut got = Vec::new();
+        let end = loop {
+            if let Some(i) = find(&got, b"\r\n\r\n") {
+                break i;
+            }
+            if got.len() > MAX_HANDSHAKE {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "the handshake's answer is too long"));
+            }
+            let mut chunk = [0u8; 1024];
+            let n = stream.read(&mut chunk)?;
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed during the handshake"));
+            }
+            got.extend_from_slice(&chunk[..n]);
+        };
+        let head = String::from_utf8_lossy(&got[..end]).into_owned();
+        let status = head.lines().next().unwrap_or("");
+        if !status.starts_with("HTTP/1.1 101") {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refused: {status}")));
+        }
+        let accept = head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case("sec-websocket-accept").then(|| v.trim().to_string())
+        });
+        if accept.as_deref() != Some(accept_key(&key).as_str()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the handshake's accept key is wrong"));
+        }
+        stream.set_read_timeout(None)?;
+        let leftover = got[end + 4..].to_vec();
+        let writer = Arc::new(Mutex::new(stream.try_clone()?));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (w, c) = (writer.clone(), closed.clone());
+        std::thread::Builder::new().name("inspector-link".into()).spawn(move || {
+            read_frames(stream, leftover, &w, &mut on_message);
+            c.store(true, Ordering::SeqCst);
+            on_message(None);
+        })?;
+        Ok(AgentClient { writer, closed })
+    }
+
+    /// Sends one text message.
+    pub fn send(&self, text: &str) -> io::Result<()> {
+        if self.is_closed() {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "the link is closed"));
+        }
+        let frame = encode_frame(OP_TEXT, text.as_bytes(), Some(random_bytes::<4>()));
+        self.writer.lock().map_err(|_| io::Error::other("poisoned"))?.write_all(&frame)
+    }
+
+    /// Whether the link is closed (the reading thread has ended).
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Closes the link (a close frame, then the socket shut): the reading thread ends.
+    pub fn close(&self) {
+        if let Ok(mut s) = self.writer.lock() {
+            let _ = s.write_all(&encode_frame(OP_CLOSE, &1000u16.to_be_bytes(), Some(random_bytes::<4>())));
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+impl Drop for AgentClient {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// The client's reading: text messages (fragmented or not) to `on_message`, pings answered, until a close or an error.
+fn read_frames(mut stream: TcpStream, mut buf: Vec<u8>, writer: &Mutex<TcpStream>, on_message: &mut dyn FnMut(Option<String>)) {
+    let mut message: Option<Vec<u8>> = None;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        loop {
+            let (frame, used) = match decode_frame(&buf, false) {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(_) => return,
+            };
+            buf.drain(..used);
+            match frame.opcode {
+                OP_TEXT => {
+                    if frame.fin {
+                        on_message(Some(String::from_utf8_lossy(&frame.payload).into_owned()));
+                    } else {
+                        message = Some(frame.payload);
+                    }
+                }
+                OP_CONTINUATION => {
+                    let Some(m) = message.as_mut() else { return };
+                    m.extend_from_slice(&frame.payload);
+                    if m.len() > MAX_MESSAGE {
+                        return;
+                    }
+                    if frame.fin {
+                        let m = message.take().unwrap();
+                        on_message(Some(String::from_utf8_lossy(&m).into_owned()));
+                    }
+                }
+                OP_PING => {
+                    if let Ok(mut w) = writer.lock() {
+                        let _ = w.write_all(&encode_frame(OP_PONG, &frame.payload, Some(random_bytes::<4>())));
+                    }
+                }
+                OP_CLOSE => {
+                    if let Ok(mut w) = writer.lock() {
+                        let _ = w.write_all(&encode_frame(OP_CLOSE, &frame.payload.get(..2).unwrap_or(&[]), Some(random_bytes::<4>())));
+                        let _ = w.shutdown(std::net::Shutdown::Both);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
 }
 
 #[cfg(test)]

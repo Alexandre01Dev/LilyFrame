@@ -306,3 +306,103 @@ fn the_info_file_is_private_and_goes_with_the_server() {
     assert!(!path.exists(), "removed with the server");
     let _ = std::fs::remove_dir(&dir);
 }
+
+// The client (a detached inspector window's end), against the server.
+
+/// Connects a client on its own thread (its handshake waits for the server, which answers only when polled), its
+/// messages into a channel; returns it with the connection's id.
+fn client(server: &mut AgentServer, url: String) -> (AgentClient, u64, std::sync::mpsc::Receiver<Option<String>>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || AgentClient::connect(&url, move |m| drop(tx.send(m))));
+    let seen = poll_until(server, |e| matches!(e, AgentEvent::Connected { .. }));
+    let id = seen.iter().find_map(|e| if let AgentEvent::Connected { id, .. } = e { Some(*id) } else { None }).unwrap();
+    (t.join().unwrap().expect("connected"), id, rx)
+}
+
+/// What the client hears next, the server polled meanwhile (it writes only then).
+fn hear(server: &mut AgentServer, rx: &std::sync::mpsc::Receiver<Option<String>>) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        server.poll();
+        if let Ok(m) = rx.recv_timeout(Duration::from_millis(5)) {
+            return m;
+        }
+    }
+    panic!("the client heard nothing");
+}
+
+#[test]
+fn a_client_and_the_server_talk_both_ways_until_one_closes() {
+    let mut server = AgentServer::bind(0).unwrap();
+    let url = format!("{}&name=window", server.url());
+    let (c, id, rx) = client(&mut server, url);
+    assert_eq!(server.name_of(id), Some("window"));
+    // The client's requests reach the server whole, short and long (a 64-bit length).
+    c.send(r#"[{"id":1,"op":"hello"}]"#).unwrap();
+    let seen = poll_until(&mut server, |e| matches!(e, AgentEvent::Request { .. }));
+    assert!(seen.contains(&AgentEvent::Request { id, text: r#"[{"id":1,"op":"hello"}]"#.into() }));
+    let big = "é".repeat(100_000);
+    c.send(&big).unwrap();
+    let seen = poll_until(&mut server, |e| matches!(e, AgentEvent::Request { .. }));
+    assert!(seen.iter().any(|e| matches!(e, AgentEvent::Request { text, .. } if *text == big)));
+    // The server's answers and events reach the client.
+    assert!(server.send(id, "[{\"id\":1,\"result\":{}}]"));
+    assert_eq!(hear(&mut server, &rx).as_deref(), Some("[{\"id\":1,\"result\":{}}]"));
+    server.broadcast(&big);
+    assert_eq!(hear(&mut server, &rx).as_deref(), Some(big.as_str()));
+    // The server gone: the client hears the end and sends no more.
+    drop(server);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(None) => break,
+            Ok(Some(_)) => {}
+            Err(_) => assert!(Instant::now() < deadline, "the end was not heard"),
+        }
+    }
+    assert!(c.is_closed());
+    assert!(c.send("late").is_err());
+}
+
+#[test]
+fn a_client_that_closes_leaves_the_server() {
+    let mut server = AgentServer::bind(0).unwrap();
+    let url = server.url();
+    let (c, id, _rx) = client(&mut server, url);
+    c.close();
+    let seen = poll_until(&mut server, |e| matches!(e, AgentEvent::Left { .. }));
+    assert!(seen.iter().any(|e| matches!(e, AgentEvent::Left { id: left, .. } if *left == id)));
+    assert_eq!(server.connected(), 0);
+}
+
+#[test]
+fn the_server_closes_one_client_and_keeps_the_others() {
+    let mut server = AgentServer::bind(0).unwrap();
+    let url = format!("{}&name=window", server.url());
+    let (a, a_id, a_rx) = client(&mut server, url);
+    let url = server.url();
+    let (b, b_id, b_rx) = client(&mut server, url);
+    server.close(a_id);
+    let seen = poll_until(&mut server, |e| matches!(e, AgentEvent::Left { .. }));
+    assert!(seen.iter().any(|e| matches!(e, AgentEvent::Left { id, .. } if *id == a_id)));
+    assert_eq!(hear(&mut server, &a_rx), None, "the closed one hears the end");
+    assert!(a.is_closed() && !b.is_closed());
+    assert!(server.send(b_id, "still here"));
+    assert_eq!(hear(&mut server, &b_rx).as_deref(), Some("still here"));
+}
+
+#[test]
+fn a_client_needs_the_token_and_the_loopback_interface() {
+    let mut server = AgentServer::bind(0).unwrap();
+    let url = format!("ws://127.0.0.1:{}{PATH}?token=wrong", server.port());
+    let t = std::thread::spawn(move || AgentClient::connect(&url, |_| {}).err().map(|e| e.kind()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !t.is_finished() && Instant::now() < deadline {
+        server.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(t.join().unwrap(), Some(io::ErrorKind::PermissionDenied));
+    for url in ["http://127.0.0.1:1/inspector", "ws://10.0.0.1:80/inspector", "ws://127.0.0.1/inspector", "ws://127.0.0.1:80"] {
+        assert_eq!(AgentClient::connect(url, |_| {}).err().map(|e| e.kind()), Some(io::ErrorKind::InvalidInput), "{url}");
+    }
+}

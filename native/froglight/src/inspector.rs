@@ -7,16 +7,25 @@
 //! Cmd+Shift+C (Ctrl+Shift+C) turns pick mode on: the pointer over the page highlights what is under it and a click
 //! selects it, the page hearing neither. Escape leaves pick mode. The panel's edge is dragged to resize it.
 //!
+//! "Dock side: separate window" (the UI's dock menu, Cmd+Shift+D) puts it in a window of its own, as DevTools' undocked
+//! window: this executable started again with `--inspector-window` shows the UI as its page and passes its requests to
+//! this process over the agent endpoint (lilyframe-host's `inspect_agent`, a loopback WebSocket with a token given in
+//! its environment). The inspector's state (the selection, the changes, the settings) stays here with the page, and the
+//! overlay and pick mode stay on this window. Closing that window closes the inspector; docking it again closes it.
+//!
 //! A page without scripts keeps no site of its own (FrogLight compiles it again from its file when a resize needs it);
 //! the inspector opens one when it is first shown, which changes go to and the page is compiled again from.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::grants::Grants;
 use lilyframe_host::inspect::{HostInfo, Inspector, Target};
+use lilyframe_host::inspect_agent::{AgentClient, AgentEvent, AgentServer};
 use lilyframe_host::live::LiveSite;
 use lilyframe_host::scripts::{JsWorld, Scripts};
 use lilyframe_host::view::{CursorShape, Host, View, ViewOptions};
@@ -40,6 +49,10 @@ const CURSOR_COL_RESIZE: u8 = 20;
 const CURSOR_ROW_RESIZE: u8 = 21;
 /// How many times a frame the UI's requests are taken: an answer's continuation often asks again at once.
 const PUMPS: usize = 8;
+/// How often the agent endpoint is looked at while it is open (it has no thread to wake the loop).
+const POLL_EVERY: Duration = Duration::from_millis(25);
+/// How long the inspector's window may take to connect before it is given up (docked again).
+const WINDOW_START: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dock {
@@ -106,6 +119,53 @@ pub struct Panel {
     virtual_clock: bool,
     /// Said once: no JS bridge, so no UI.
     said_no_bridge: bool,
+    /// LILY_INSPECT_DOCK=window: it opens in a window of its own.
+    start_detached: bool,
+    /// The UI's settings were read (once a run).
+    prefs_loaded: bool,
+    /// The agent endpoint: the inspector's own window comes through it.
+    server: Option<AgentServer>,
+    /// The inspector in a window of its own, while it is.
+    window_ui: Option<WindowUi>,
+    /// Its window failed to open this run: it is not tried again on its own (the settings asked for it).
+    window_failed: bool,
+    /// Requests that came over the endpoint between frames (connection, text), answered at the next one.
+    asked: Vec<(u64, String)>,
+}
+
+/// The inspector in a window of its own: the process showing it, and its connection once its UI connected.
+struct WindowUi {
+    child: Option<std::process::Child>,
+    conn: Option<u64>,
+    since: Instant,
+    /// Its UI just connected: told it is docked in a window.
+    greet: bool,
+    /// Its window was closed (the inspector with it, as DevTools' window).
+    gone: bool,
+    /// Its process ended before its UI connected, or took too long.
+    failed: bool,
+}
+
+impl Drop for WindowUi {
+    fn drop(&mut self) {
+        // Its link closed, its FrogLight ends: reaped on a thread, and killed if it is still there after 3 s.
+        if let Some(mut child) = self.child.take() {
+            std::thread::spawn(move || {
+                let until = Instant::now() + Duration::from_secs(3);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) | Err(_) => return,
+                        Ok(None) if Instant::now() >= until => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return;
+                        }
+                        Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                }
+            });
+        }
+    }
 }
 
 impl Panel {
@@ -141,7 +201,18 @@ impl Panel {
             frames: VecDeque::new(),
             virtual_clock,
             said_no_bridge: false,
+            start_detached: std::env::var("LILY_INSPECT_DOCK").as_deref() == Ok("window"),
+            prefs_loaded: false,
+            server: None,
+            window_ui: None,
+            window_failed: false,
+            asked: Vec::new(),
         }
+    }
+
+    /// Whether the inspector is in a window of its own.
+    pub fn detached(&self) -> bool {
+        self.window_ui.is_some()
     }
 
     pub fn is_open(&self) -> bool {
@@ -162,6 +233,9 @@ impl Panel {
             self.pages = None;
             self.resizing = None;
             self.over_edge = false;
+            self.window_ui = None;
+            self.asked.clear();
+            self.server = None;
         }
         self.settle = 3;
         println!("inspector: {}", if open { "open" } else { "closed" });
@@ -170,7 +244,7 @@ impl Panel {
     /// The window's bounds (`bounds`, the page's when the panel is closed) split: the page's part. The panel's is kept.
     pub fn split(&mut self, bounds: Rect) -> Rect {
         self.window = bounds;
-        if !self.open {
+        if !self.open || self.window_ui.is_some() {
             self.place = Rect::new(0.0, 0.0, 0.0, 0.0);
             return bounds;
         }
@@ -410,9 +484,10 @@ impl Panel {
     // Frames.
 
     /// Whether the panel wants a frame now: opened or closed, its UI's timers and changes, an exchange to settle.
-    pub fn wants_frame(&self, now: Instant) -> bool {
-        self.settle > 0
-            || self.open && self.pages.is_none() && !self.said_no_bridge
+    pub fn wants_frame(&mut self, now: Instant) -> bool {
+        self.poll_endpoint()
+            || self.settle > 0
+            || self.open && self.pages.is_none() && self.window_ui.is_none() && !self.said_no_bridge
             || self.inspector.recompile
             || self.open && self.inspector.overlay_moving()
             || self.pages.as_ref().is_some_and(|p| p.wants_frame(now))
@@ -420,7 +495,92 @@ impl Panel {
 
     /// When the UI wants its next frame (its timers), for the loop's sleep.
     pub fn wake_at(&self) -> Option<Instant> {
-        self.pages.as_ref().and_then(|p| p.wake_at())
+        let poll = self.server.as_ref().map(|_| Instant::now() + POLL_EVERY);
+        [self.pages.as_ref().and_then(|p| p.wake_at()), poll].into_iter().flatten().min()
+    }
+
+    /// What came over the endpoint: the inspector's window connecting or leaving, requests (kept for the next frame).
+    /// True when a frame is wanted for it.
+    fn poll_endpoint(&mut self) -> bool {
+        let Some(server) = self.server.as_mut() else { return false };
+        let mut wanted = false;
+        for event in server.poll() {
+            match event {
+                AgentEvent::Connected { id, name } => {
+                    if let Some(w) = self.window_ui.as_mut()
+                        && w.conn.is_none()
+                        && name == "window"
+                    {
+                        w.conn = Some(id);
+                        w.greet = true;
+                        wanted = true;
+                    }
+                }
+                AgentEvent::Request { id, text } => {
+                    self.asked.push((id, text));
+                    wanted = true;
+                }
+                AgentEvent::Left { id, .. } => {
+                    if let Some(w) = self.window_ui.as_mut()
+                        && w.conn == Some(id)
+                    {
+                        w.gone = true;
+                        wanted = true;
+                    }
+                }
+            }
+        }
+        if let Some(w) = self.window_ui.as_mut()
+            && w.conn.is_none()
+            && !w.failed
+        {
+            let ended = w.child.as_mut().is_some_and(|c| c.try_wait().map_or(true, |s| s.is_some()));
+            if ended || w.since.elapsed() > WINDOW_START {
+                w.failed = true;
+                wanted = true;
+            }
+        }
+        wanted
+    }
+
+    /// Puts the inspector in a window of its own: another FrogLight shows the UI; the panel's page is dropped and the
+    /// page has the whole window back.
+    fn detach(&mut self) -> Result<(), String> {
+        if self.server.is_none() {
+            self.server = Some(AgentServer::bind(0).map_err(|e| format!("no agent endpoint: {e}"))?);
+        }
+        let url = format!("{}&name=window", self.server.as_ref().unwrap().url());
+        let (w, h) = (self.width.max(440.0).round() as i32, self.window.h.max(560.0).round() as i32);
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut command = std::process::Command::new(exe);
+        command.arg("--inspector-window").arg("--size").arg(format!("{w}x{h}"));
+        // Its scripted steps, for a check with nobody at the screen.
+        if let Ok(extra) = std::env::var("LILY_INSPECTOR_WINDOW_ARGS") {
+            command.args(extra.split_whitespace());
+        }
+        // The token in its environment, which only this user can read, not on its command line, which anyone can.
+        command.env("LILY_INSPECTOR_REMOTE", url).stdin(std::process::Stdio::null());
+        let child = command.spawn().map_err(|e| format!("FrogLight could not be started: {e}"))?;
+        self.window_ui = Some(WindowUi { child: Some(child), conn: None, since: Instant::now(), greet: false, gone: false, failed: false });
+        self.pages = None;
+        self.resizing = None;
+        self.over_edge = false;
+        self.settle = 3;
+        println!("inspector: in a window of its own");
+        Ok(())
+    }
+
+    /// Docks it again at `dock`: its window closes (its connection closed, its process ends) and the panel's page opens
+    /// again at the next frame.
+    fn attach(&mut self, dock: Dock) {
+        if let Some(w) = self.window_ui.take()
+            && let (Some(id), Some(server)) = (w.conn, self.server.as_mut())
+        {
+            server.close(id);
+        }
+        self.dock = dock;
+        self.settle = 3;
+        println!("inspector: docked at the {}", dock.name());
     }
 
     /// The panel's frame, after the inspected page's (drawn in `list`): the UI opened if it was asked, its requests
@@ -436,41 +596,92 @@ impl Panel {
             return;
         }
         let Inspected { view, mut scripts, site, mut info } = page;
-        if self.pages.is_none() && !self.start(host, view, scripts.is_some(), site) {
+        if self.pages.is_none() && self.window_ui.is_none() && !self.start(host, view, scripts.is_some(), site) {
             return;
         }
         info.fps = self.frames.len() as f64;
-        // The UI's scripts' turn (its timers, the pointer's last move), then its requests, answered against the page as
-        // it was just drawn (what painted a point is read from this frame's list).
-        let pages = self.pages.as_mut().unwrap();
-        pages.layout(&[Placement { id: PAGE, bounds: self.place, clip: self.place, visible: true, background: BACKGROUND }]);
-        pages.before_frame(host);
+        self.poll_endpoint();
         {
             let page_scripts = scripts.as_mut().map(|(s, w)| (&mut **s, &mut **w as &mut dyn JsWorld));
             let mut target = Target { view: &mut *view, scripts: page_scripts, live: self.site.as_mut(), list: Some(&*list), info };
-            for _ in 0..PUMPS {
-                let Some(asked) = pages.call_function(PAGE, "__lilyInspectorOutbox", "") else { break };
-                let mut out = if asked.is_empty() { Vec::new() } else { self.inspector.handle_batch(&asked, &mut target) };
-                out.extend(self.inspector.take_events());
-                if out.is_empty() {
-                    break;
+            // The events of this frame, for the endpoint's connections too.
+            let mut events = Vec::new();
+            // The panel's page: its scripts' turn (its timers, the pointer's last move), then its requests, answered
+            // against the page as it was just drawn (what painted a point is read from this frame's list).
+            if let Some(pages) = self.pages.as_mut() {
+                pages.layout(&[Placement { id: PAGE, bounds: self.place, clip: self.place, visible: true, background: BACKGROUND }]);
+                pages.before_frame(host);
+                for _ in 0..PUMPS {
+                    let Some(asked) = pages.call_function(PAGE, "__lilyInspectorOutbox", "") else { break };
+                    let mut out = if asked.is_empty() { Vec::new() } else { self.inspector.handle_batch(&asked, &mut target) };
+                    let news = self.inspector.take_events();
+                    out.extend(news.iter().cloned());
+                    events.extend(news);
+                    if out.is_empty() {
+                        break;
+                    }
+                    pages.call_function(PAGE, "__lilyInspectorReceive", &format!("[{}]", out.join(",")));
+                    self.settle = 3;
                 }
-                pages.call_function(PAGE, "__lilyInspectorReceive", &format!("[{}]", out.join(",")));
-                self.settle = 3;
+            }
+            // The endpoint's: the inspector's window (told where it is when it connects), each answered alone, and the
+            // events to every one of them (and to the panel's page, those their requests raised).
+            if let Some(server) = self.server.as_mut() {
+                if let Some(w) = self.window_ui.as_mut()
+                    && std::mem::take(&mut w.greet)
+                {
+                    self.inspector.docked("window");
+                }
+                for (id, text) in std::mem::take(&mut self.asked) {
+                    let answers = self.inspector.handle_batch(&text, &mut target);
+                    if !answers.is_empty() {
+                        server.send(id, &format!("[{}]", answers.join(",")));
+                    }
+                    self.settle = 3;
+                }
+                let news = self.inspector.take_events();
+                if !news.is_empty()
+                    && let Some(pages) = self.pages.as_mut()
+                {
+                    pages.call_function(PAGE, "__lilyInspectorReceive", &format!("[{}]", news.join(",")));
+                }
+                events.extend(news);
+                if !events.is_empty() {
+                    server.broadcast(&format!("[{}]", events.join(",")));
+                }
             }
         }
         if let Some(prefs) = self.inspector.take_prefs() {
             self.save_prefs(&prefs);
         }
-        // What the UI asked of the host itself.
+        // What the UI asked of the host itself: another side, a window of its own, to close.
         if let Some(side) = self.inspector.dock_request.take() {
-            self.dock = if side == "bottom" { Dock::Bottom } else { Dock::Right };
-            self.inspector.docked(self.dock.name());
+            if side == "window" {
+                if self.window_ui.is_none()
+                    && let Err(e) = self.detach()
+                {
+                    eprintln!("inspector: its window could not be opened ({e}): it stays docked");
+                    self.inspector.docked(self.dock.name());
+                }
+            } else {
+                let dock = if side == "bottom" { Dock::Bottom } else { Dock::Right };
+                if self.window_ui.is_some() {
+                    self.attach(dock);
+                } else {
+                    self.dock = dock;
+                    self.inspector.docked(dock.name());
+                }
+            }
             self.settle = 3;
         }
-        if std::mem::take(&mut self.inspector.close_request) {
+        if std::mem::take(&mut self.inspector.close_request) || self.window_ui.as_ref().is_some_and(|w| w.gone) {
             self.set_open(false);
             return;
+        }
+        if self.window_ui.as_ref().is_some_and(|w| w.failed) {
+            eprintln!("inspector: its window did not open: docked again");
+            self.window_failed = true;
+            self.attach(self.dock);
         }
         // The overlay over the page, clipped to it; then the UI beside it.
         // (Its tag names an element as the DOM does: the scripts' DOM, or the site's; the view's own names its boxes.)
@@ -481,8 +692,9 @@ impl Panel {
         list.push_clip(view.bounds);
         self.inspector.draw_overlay(view, host, list, dom);
         list.pop_clip();
-        let pages = self.pages.as_mut().unwrap();
-        pages.frame(host, list, scale);
+        if let Some(pages) = self.pages.as_mut() {
+            pages.frame(host, list, scale);
+        }
     }
 
     /// The UI drawn as it is at its place (a live resize's frame, drawn while the events are polled): nothing asked or
@@ -523,7 +735,21 @@ impl Panel {
             return false;
         }
         self.folder = Some(folder.clone());
-        self.load_prefs();
+        if !std::mem::replace(&mut self.prefs_loaded, true) {
+            self.load_prefs();
+        }
+        self.open_site(view, has_scripts, site);
+        // Left in a window of its own last time: opened there again (unless that failed this run).
+        let left_there = std::env::var_os("LILY_INSPECT_DOCK").is_none() && self.inspector.pref("dock").and_then(|d| d.str()) == Some("window");
+        if !self.window_failed && (self.start_detached || left_there) {
+            match self.detach() {
+                Ok(()) => return true,
+                Err(e) => {
+                    eprintln!("inspector: its window could not be opened ({e}): docked");
+                    self.window_failed = true;
+                }
+            }
+        }
         let mut pages = ViewPages::new(self.worlds.clone(), Grants::none(), self.options.clone());
         pages.virtual_clock = self.virtual_clock;
         let size = (self.place.w.max(1.0) as f64, self.place.h.max(1.0) as f64);
@@ -534,7 +760,12 @@ impl Panel {
         }
         pages.focus(Some(PAGE));
         self.pages = Some(pages);
-        // A page without scripts: its site, which the changes go to and the page is compiled again from.
+        self.inspector.docked(self.dock.name());
+        true
+    }
+
+    /// A page without scripts: its site opened, which the changes go to and the page is compiled again from.
+    fn open_site(&mut self, view: &mut View, has_scripts: bool, site: Option<(&str, &str)>) {
         if !has_scripts
             && self.site.is_none()
             && let Some((folder, page)) = site
@@ -548,8 +779,6 @@ impl Panel {
                 Err(e) => eprintln!("inspector: the page's site could not be opened ({e}): it is shown, not changed"),
             }
         }
-        self.inspector.docked(self.dock.name());
-        true
     }
 
     /// The UI's remembered settings (its panel, tab, splitter, dock side), from the file the last session saved, and
@@ -586,6 +815,62 @@ impl Panel {
     /// The settings' file, beside the UI's files in the inspector's own folder (the user's alone, private_dir.rs).
     fn prefs_path(&self) -> Option<std::path::PathBuf> {
         self.folder.as_ref().map(|f| f.join("prefs.json"))
+    }
+}
+
+/// The other end (`--inspector-window`): this FrogLight shows the inspector's UI as its page, and its requests go to
+/// the inspected page's FrogLight over its agent endpoint (`LILY_INSPECTOR_REMOTE`); the answers and events come back.
+/// A thread reads the link and wakes the loop; the loop hands what came to the page at its next frame.
+pub struct RemoteUi {
+    client: AgentClient,
+    heard: Arc<Mutex<VecDeque<String>>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl RemoteUi {
+    pub fn connect(url: &str) -> std::io::Result<RemoteUi> {
+        let heard = Arc::new(Mutex::new(VecDeque::new()));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (h, c) = (heard.clone(), closed.clone());
+        let client = AgentClient::connect(url, move |message| {
+            match message {
+                Some(text) => h.lock().unwrap_or_else(|p| p.into_inner()).push_back(text),
+                None => c.store(true, Ordering::SeqCst),
+            }
+            crate::js::wake();
+        })?;
+        Ok(RemoteUi { client, heard, closed })
+    }
+
+    /// Something came (or the link closed): a frame is wanted.
+    pub fn pending(&self) -> bool {
+        self.closed() || !self.heard.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
+    /// The inspected page's FrogLight closed the link (it docked the inspector again, closed it, or ended).
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// The UI's turn, before its page's frame: what it asks sent, what came handed to it. `call` runs one of its page's
+    /// functions (None: its scripts have not started, and what came waits). True when anything went either way.
+    pub fn pump(&mut self, call: &mut dyn FnMut(&str, &str) -> Option<String>) -> bool {
+        let mut exchanged = false;
+        for _ in 0..PUMPS {
+            let Some(asked) = call("__lilyInspectorOutbox", "") else { break };
+            if !asked.is_empty() && self.client.send(&asked).is_err() {
+                self.closed.store(true, Ordering::SeqCst);
+            }
+            let heard: Vec<String> = self.heard.lock().unwrap_or_else(|p| p.into_inner()).drain(..).collect();
+            for text in &heard {
+                call("__lilyInspectorReceive", text);
+            }
+            if heard.is_empty() && asked.is_empty() {
+                break;
+            }
+            exchanged = true;
+        }
+        exchanged
     }
 }
 
@@ -628,6 +913,171 @@ mod tests {
         let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
         assert_eq!(p.split(window), window);
         assert!(!p.hit(1100.0, 400.0));
+    }
+
+    /// A window of its own that no process shows (the tests' stand-in for the started FrogLight).
+    fn window_ui() -> WindowUi {
+        WindowUi { child: None, conn: None, since: Instant::now(), greet: false, gone: false, failed: false }
+    }
+
+    /// Connects an agent client to the panel's endpoint as `name` (on a thread: the handshake needs the endpoint
+    /// polled), the panel polled meanwhile.
+    fn connect(p: &mut Panel, name: &str) -> (AgentClient, std::sync::mpsc::Receiver<Option<String>>) {
+        let url = format!("{}&name={name}", p.server.as_ref().unwrap().url());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let joined = std::thread::spawn(move || AgentClient::connect(&url, move |m| drop(tx.send(m))));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !joined.is_finished() {
+            assert!(Instant::now() < until, "connected");
+            p.poll_endpoint();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        (joined.join().unwrap().expect("connected"), rx)
+    }
+
+    fn poll_until(p: &mut Panel, what: &str, done: impl Fn(&Panel) -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !done(p) {
+            assert!(Instant::now() < until, "{what}");
+            p.poll_endpoint();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn in_a_window_of_its_own_the_page_has_the_whole_window() {
+        let mut p = panel(true);
+        let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        p.window_ui = Some(window_ui());
+        assert!(p.detached());
+        assert_eq!(p.split(window), window);
+        assert!(!p.hit(1100.0, 400.0) && !p.on_edge(740.0, 300.0));
+        // Closed, the window and the endpoint go with it; docked again, the panel has its side back.
+        p.server = Some(AgentServer::bind(0).unwrap());
+        p.set_open(false);
+        assert!(!p.detached() && p.server.is_none());
+        p.set_open(true);
+        assert_eq!(p.split(window), Rect::new(0.0, 0.0, 740.0, 800.0));
+    }
+
+    #[test]
+    fn its_window_connects_asks_and_leaves_through_the_endpoint() {
+        let mut p = panel(true);
+        p.server = Some(AgentServer::bind(0).unwrap());
+        p.window_ui = Some(window_ui());
+        // Another agent first: not taken for the window.
+        let (_agent, _) = connect(&mut p, "agent");
+        assert_eq!(p.window_ui.as_ref().unwrap().conn, None);
+        let (client, heard) = connect(&mut p, "window");
+        poll_until(&mut p, "the window's connection seen", |p| p.window_ui.as_ref().unwrap().conn.is_some());
+        assert!(p.window_ui.as_ref().unwrap().greet, "told where it is at the next frame");
+        // Its requests wait for the next frame, as the panel's page's do.
+        client.send(r#"[{"id":1,"op":"hello"}]"#).unwrap();
+        poll_until(&mut p, "its request kept", |p| !p.asked.is_empty());
+        let (id, text) = p.asked[0].clone();
+        assert_eq!(Some(id), p.window_ui.as_ref().unwrap().conn);
+        assert!(text.contains("hello"));
+        // What the endpoint sends reaches it.
+        assert!(p.server.as_mut().unwrap().send(id, "[1]"));
+        assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("[1]"));
+        // Its window closed: the inspector closes with it, at the next frame.
+        drop(client);
+        poll_until(&mut p, "its leaving seen", |p| p.window_ui.as_ref().unwrap().gone);
+        // Docked again from there instead: its connection closed by the endpoint, and the panel is no longer detached.
+        let mut q = panel(true);
+        q.server = Some(AgentServer::bind(0).unwrap());
+        q.window_ui = Some(window_ui());
+        let (_client, heard) = connect(&mut q, "window");
+        poll_until(&mut q, "connected", |q| q.window_ui.as_ref().unwrap().conn.is_some());
+        q.attach(Dock::Bottom);
+        assert!(!q.detached() && q.dock == Dock::Bottom);
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < until, "the window told to close");
+            if let Ok(None) = heard.recv_timeout(Duration::from_millis(20)) {
+                break;
+            }
+            q.poll_endpoint();
+        }
+    }
+
+    #[test]
+    fn a_window_that_never_connects_is_given_up() {
+        let mut p = panel(true);
+        p.server = Some(AgentServer::bind(0).unwrap());
+        let mut w = window_ui();
+        w.since = Instant::now() - WINDOW_START - Duration::from_secs(1);
+        p.window_ui = Some(w);
+        assert!(p.poll_endpoint(), "a frame wanted to dock it again");
+        assert!(p.window_ui.as_ref().unwrap().failed);
+        // A process that ended before connecting is given up at once.
+        let mut q = panel(true);
+        q.server = Some(AgentServer::bind(0).unwrap());
+        let mut w = window_ui();
+        w.child = std::process::Command::new("/usr/bin/true").spawn().ok();
+        q.window_ui = Some(w);
+        poll_until(&mut q, "its end seen", |q| q.window_ui.as_ref().unwrap().failed);
+        // While it is detached, the endpoint is looked at often.
+        assert!(q.wake_at().is_some_and(|t| t <= Instant::now() + POLL_EVERY));
+    }
+
+    #[test]
+    fn the_remote_ui_hands_what_came_to_its_page_and_sends_what_it_asks() {
+        let mut server = AgentServer::bind(0).unwrap();
+        let url = format!("{}&name=window", server.url());
+        let joined = std::thread::spawn(move || RemoteUi::connect(&url));
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut conn = None;
+        while conn.is_none() || !joined.is_finished() {
+            assert!(Instant::now() < until, "connected");
+            for e in server.poll() {
+                if let AgentEvent::Connected { id, .. } = e {
+                    conn = Some(id);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut remote = joined.join().unwrap().expect("connected");
+        let conn = conn.unwrap();
+        assert!(server.send(conn, r#"[{"event":"docked","side":"window"}]"#));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !remote.pending() {
+            assert!(Instant::now() < until, "heard");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Its page's scripts not started yet: what came waits.
+        assert!(!remote.pump(&mut |_, _| None));
+        assert!(remote.pending());
+        // Started: what came is handed over, what it asks goes out (once), and the turn ends when nothing moves.
+        let mut calls: Vec<(String, String)> = Vec::new();
+        let mut outbox = vec![r#"[{"id":1,"op":"hello"}]"#.to_owned()];
+        assert!(remote.pump(&mut |name, arg| {
+            calls.push((name.to_owned(), arg.to_owned()));
+            Some(if name == "__lilyInspectorOutbox" { outbox.pop().unwrap_or_default() } else { String::new() })
+        }));
+        assert!(calls.iter().any(|(n, a)| n == "__lilyInspectorReceive" && a.contains("docked")));
+        assert!(!remote.pending());
+        let until = Instant::now() + Duration::from_secs(5);
+        let asked = loop {
+            assert!(Instant::now() < until, "its request reached the endpoint");
+            if let Some(text) = server.poll().into_iter().find_map(|e| match e {
+                AgentEvent::Request { text, .. } => Some(text),
+                _ => None,
+            }) {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(asked.contains("hello"));
+        // The endpoint lets it go: it says so, and the window ends.
+        server.close(conn);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !remote.closed() {
+            assert!(Instant::now() < until, "closed");
+            server.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(remote.pending(), "a frame wanted to end");
     }
 
     #[test]

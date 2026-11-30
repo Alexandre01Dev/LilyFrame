@@ -328,6 +328,9 @@ struct Args {
     grant: lilyframe_host::grants::Grants,
     /// --inspect: the inspector open from the start (inspector.rs, docs/inspector.md); F12 opens it at any time.
     inspect: bool,
+    /// --inspector-window: this FrogLight is another's inspector in a window of its own (inspector.rs's `RemoteUi`),
+    /// started by it with its endpoint in LILY_INSPECTOR_REMOTE.
+    inspector_window: bool,
     self_test: bool,
     exit_after: Option<f64>,
     bench: Option<(BenchKind, usize)>,
@@ -584,6 +587,7 @@ fn parse() -> Result<Args, String> {
         net: None,
         grant: lilyframe_host::grants::Grants::none(),
         inspect: false,
+        inspector_window: false,
         self_test: false,
         exit_after: None,
         bench: None,
@@ -803,6 +807,7 @@ fn parse() -> Result<Args, String> {
             "--steps-after" => a.steps_after = value(&mut i)?.parse().map_err(|_| "--steps-after ms")?,
             "--hidden" => a.hidden = true,
             "--inspect" => a.inspect = true,
+            "--inspector-window" => a.inspector_window = true,
             "--resident" => a.resident = true,
             "--quit-resident" => a.quit_resident = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
@@ -865,6 +870,25 @@ fn parse() -> Result<Args, String> {
 /// are the bridge's, as a renderer's are Chromium's. `--net` words: `capabilities` makes them one `capability net` line.
 const ELECTRON_NET: &str = "*,localNetwork=true,maxResponseBytes=17179869184,idleTimeoutMs=3600000";
 
+/// `--inspector-window`: the inspector's UI written to its folder and shown as this FrogLight's site, connected to the
+/// inspected FrogLight's endpoint (LILY_INSPECTOR_REMOTE, which that FrogLight set: a loopback address and its token,
+/// kept out of the command line). The UI reaches no network and is not kept resident.
+fn inspector_window(args: &mut Args) -> Result<inspector::RemoteUi, String> {
+    let url = std::env::var("LILY_INSPECTOR_REMOTE").map_err(|_| "LILY_INSPECTOR_REMOTE is not set (the inspected FrogLight sets it)")?;
+    let folder = snapshot::inspector_folder().ok_or("no folder of the user's own for the inspector's UI (LILYFRAME_CACHE)")?;
+    lilyframe_host::inspect::write_ui(&folder, &lilyframe_host::inspect::plugin_dirs())
+        .map_err(|e| format!("its UI could not be written to {}: {e}", folder.display()))?;
+    let remote = inspector::RemoteUi::connect(&url).map_err(|e| format!("the inspected window could not be reached: {e}"))?;
+    args.site = Some(folder.to_string_lossy().into_owned());
+    args.bundle = None;
+    args.page = "index.html".to_owned();
+    args.net = Some("off".to_owned());
+    args.inspect = false;
+    args.resident = false;
+    args.app = false;
+    Ok(remote)
+}
+
 /// The options that script a run (its steps, its capture, its measures) rather than choose the app: a window the page
 /// opens (`open_window`) is the user's, started without them (its steps replayed there would open it again).
 const SCRIPTED_OPTIONS: &[&str] = &[
@@ -914,7 +938,7 @@ fn main() {
             }
         }
     }
-    let args = match parse() {
+    let mut args = match parse() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("froglight: {e}");
@@ -930,6 +954,18 @@ fn main() {
             std::process::exit(1);
         }
         std::process::exit(0);
+    }
+    // Another FrogLight's inspector in a window of its own: the inspector's UI is the site, its requests go to that
+    // FrogLight and the answers come back (inspector.rs's RemoteUi). Nothing of the network, no snapshot, no resident.
+    let mut remote_ui = None;
+    if args.inspector_window {
+        match inspector_window(&mut args) {
+            Ok(r) => remote_ui = Some(r),
+            Err(e) => {
+                eprintln!("froglight: --inspector-window: {e}");
+                std::process::exit(1);
+            }
+        }
     }
     let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
         eprintln!(
@@ -952,7 +988,7 @@ fn main() {
             eprintln!("froglight: another FrogLight is starting for {bundle}: not kept");
         }
     }
-    let res = run(args, &bundle);
+    let res = run(args, &bundle, remote_ui);
     lilyframe_host::plugins::shutdown_all();
     if let Err(e) = res {
         eprintln!("froglight: {e}");
@@ -1217,7 +1253,7 @@ fn trace(stage: &str) {
     }
 }
 
-fn run(args: Args, bundle: &str) -> Result<(), String> {
+fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> Result<(), String> {
     let started = Instant::now();
     // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
     cpuprof::start();
@@ -1634,7 +1670,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // the page while its scripts build it.
     let snapshot_for = |w: i32, h: i32| -> Option<std::path::PathBuf> {
         let site = args.site.as_deref()?;
-        if capture.is_some() || !snapshot::enabled() {
+        if capture.is_some() || !snapshot::enabled() || args.inspector_window {
             return None;
         }
         snapshot::path(site, &args.page, w, h)
@@ -2344,7 +2380,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || script_wake.is_some_and(|t| now >= t)
             || scripts.as_ref().is_some_and(|s| s.io_pending())
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
-            || inspector.wants_frame(now);
+            || inspector.wants_frame(now)
+            || remote_ui.as_ref().is_some_and(|r| r.pending());
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -2699,6 +2736,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         list.clear();
         let frame_started = Instant::now();
+        // The inspector's window: what its FrogLight said handed to its UI, what the UI asks sent there; and when that
+        // FrogLight closed the link (it docked the inspector again, closed it or ended), this window closes.
+        if let Some(r) = remote_ui.as_mut() {
+            if r.closed() {
+                println!("inspector window: the inspected window let go of it");
+                break;
+            }
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                r.pump(&mut |name, arg| Some(s.call_function(w, &mut view, name, arg)));
+            }
+        }
         // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
         if let Some(dark) = theme.changed() {
             view.set_color_scheme(dark);
