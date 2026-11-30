@@ -1,10 +1,10 @@
-//! Iframes showing a page of the site, or their `srcdoc`, natively (the C# host's LilyFrameView.Iframes): each page
-//! compiled in the process by the Rust compiler and laid out by the core in a document of its own, drawn by a view of
-//! its own (nested) in the iframe's content box, in the page's painting order (it scrolls and clips with the page), with
-//! its own scrolling and scrollbar. The pointer over an iframe goes to its page (the wheel too, back to the page around
-//! it when the frame cannot scroll that way), and the keys while the iframe has the focus (a press in it gives it the
-//! focus). An iframe with `data-lily-webview`, or at a web address without a page of ours, is the host's
-//! (`Host::frame_texture`, the web view module).
+//! Iframes showing a page of the site, their `srcdoc` or the HTML of a `data:` src, natively (the C# host's
+//! LilyFrameView.Iframes): each page compiled in the process by the Rust compiler and laid out by the core in a
+//! document of its own, drawn by a view of its own (nested) in the iframe's content box, in the page's painting order
+//! (it scrolls and clips with the page), with its own scrolling and scrollbar. The pointer over an iframe goes to its
+//! page (the wheel too, back to the page around it when the frame cannot scroll that way), and the keys while the
+//! iframe has the focus (a press in it gives it the focus). An iframe with `data-lily-webview`, or at a web address
+//! without a page of ours, is the host's (`Host::frame_texture`, the web view module).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -81,7 +81,7 @@ impl Drop for Frame {
 
 impl Frame {
     pub(crate) fn new(iframe: Iframe) -> Frame {
-        let opaque = iframe.opaque;
+        let opaque = opaque_of(&iframe);
         Frame {
             iframe,
             painted_in: u64::MAX,
@@ -106,10 +106,48 @@ impl Frame {
     }
 }
 
-/// Whether an iframe shows a page of ours (its srcdoc, a file of the site, or, in a page from the web of an Electron
-/// app, a page of the web the main process loads: `web_address`), not the web view's.
+/// Whether an iframe shows a page of ours (its srcdoc, a file of the site, the HTML of a `data:` src, or, in a page
+/// from the web of an Electron app, a page of the web the main process loads: `web_address`), not the web view's.
 pub fn is_native(iframe: &Iframe) -> bool {
-    !iframe.webview && (iframe.srcdoc.is_some() || iframe.file.is_some() || web_address(iframe).is_some())
+    !iframe.webview
+        && (iframe.srcdoc.is_some() || iframe.file.is_some() || data_kind(iframe).is_some() || web_address(iframe).is_some())
+}
+
+/// Whether an iframe shows the document of a `data:` URL (`src="data:text/html,…"`), when nothing else gives it a page
+/// (no srcdoc, no file, no address): Some(true) for XHTML (`application/xhtml+xml`, read as XML), Some(false) for HTML,
+/// None for anything else (an image, a text: Chromium shows those, here nothing yet). Only its media type is read.
+pub fn data_kind(iframe: &Iframe) -> Option<bool> {
+    if iframe.webview || iframe.srcdoc.is_some() || iframe.file.is_some() || iframe.url.is_some() {
+        return None;
+    }
+    let source = data_url(iframe.source.as_deref()?)?;
+    let header = &source[5..source.find(',')?];
+    let mime = header.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    match mime.as_str() {
+        "text/html" => Some(false),
+        "application/xhtml+xml" => Some(true),
+        _ => None,
+    }
+}
+
+/// A `data:` src without its fragment, which the URL parser sets aside before the data is read (a `#` in the page's
+/// text is written `%23`, as in Chromium).
+fn data_url(source: &str) -> Option<&str> {
+    source.get(..5).filter(|s| s.eq_ignore_ascii_case("data:"))?;
+    Some(source.split('#').next().unwrap_or(source))
+}
+
+/// The text of a `data:` iframe's document (`data_kind`): its data decoded (base64, or percent-encoded), then read as
+/// text (a BOM's encoding, else UTF-8).
+fn data_document(iframe: &Iframe) -> Option<String> {
+    let bytes = lilyframe_compiler::site::read_image(data_url(iframe.source.as_deref()?)?)?;
+    Some(lilyframe_compiler::site::decode_text(&bytes))
+}
+
+/// Whether an iframe's page has an opaque origin: a `data:` URL's document always (HTML §7.1.1: it is given a new
+/// opaque origin, never its embedder's), else as its record says (`Iframe::opaque`).
+fn opaque_of(iframe: &Iframe) -> Option<bool> {
+    if data_kind(iframe).is_some() { Some(true) } else { iframe.opaque }
 }
 
 /// The address of the web an iframe of a page from the web shows (`electron::network_page`), which the main process
@@ -171,7 +209,7 @@ impl View {
         }
         let opaque = match self.iframes.get(&n) {
             Some(f) => f.opaque,
-            None => self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).and_then(|i| i.opaque),
+            None => self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).and_then(opaque_of),
         };
         if opaque == Some(false) { self.origin.clone() } else { String::new() }
     }
@@ -392,6 +430,21 @@ impl View {
                 lilyframe_compiler::site::set_scheme_site(&web.root, &web.base);
                 crate::live::LiveSite::open_web_frame(&web.root, &web.file, &web.frame.url, iframe.no_scrolling, w, h, Some(budget.clone())).map(Some)
             }
+            // A data: URL's document: its text, at its own address (Chromium's opaque origin, `opaque_of`).
+            None if data_kind(iframe).is_some() => match data_document(iframe) {
+                Some(text) => Ok(Some(crate::live::LiveSite::open_data_frame(
+                    &site.root,
+                    &site.directory,
+                    &text,
+                    data_kind(iframe) == Some(true),
+                    iframe.source.as_deref().unwrap_or_default(),
+                    iframe.no_scrolling,
+                    w,
+                    h,
+                    Some(budget.clone()),
+                ))),
+                None => Err("its data: URL could not be decoded".to_string()),
+            },
             None => crate::live::LiveSite::open_frame(
                 &site.root,
                 &site.directory,
@@ -418,8 +471,9 @@ impl View {
             Ok(opened) => {
                 let mut view = opened.view;
                 view.nested = true;
-                // Its origin: an opaque one in a sandbox without allow-same-origin (or when its record does not say);
-                // this page's for a srcdoc (about:), as a browser's; else its own address's (a file's: "null").
+                // Its origin: an opaque one in a sandbox without allow-same-origin (or when its record does not say) and
+                // for a data: URL's document; this page's for a srcdoc (about:), as a browser's; else its own address's
+                // (a file's: "null").
                 let about = opened.dom.as_ref().is_none_or(|d| d.href.starts_with("about:"));
                 if f.opaque != Some(false) {
                     view.origin = String::new();
@@ -822,6 +876,45 @@ mod withholds_tests {
         assert!(super::withholds(false, Some(true)));
         assert!(super::withholds(false, None), "an older record, which does not say: closed");
         assert!(super::withholds(true, Some(false)), "within a frame told nothing");
+    }
+}
+
+#[cfg(test)]
+mod data_tests {
+    use super::{data_document, data_kind, is_native, opaque_of};
+    use crate::page::Iframe;
+
+    fn of(src: &str) -> Iframe {
+        Iframe { source: Some(src.into()), opaque: Some(false), ..Default::default() }
+    }
+
+    #[test]
+    fn a_data_src_of_html_is_a_page_of_ours_of_an_opaque_origin() {
+        for (src, kind) in [
+            ("data:text/html,<p>hi", Some(false)),
+            ("DATA:Text/HTML;charset=utf-8,<p>hi", Some(false)),
+            ("data:text/html;base64,PHA+aGk=", Some(false)),
+            ("data:application/xhtml+xml,<p xmlns='http://www.w3.org/1999/xhtml'>hi</p>", Some(true)),
+            ("data:,hi", None),
+            ("data:text/plain,hi", None),
+            ("data:image/png;base64,AA", None),
+            ("data:text/html", None),
+            ("about:blank", None),
+        ] {
+            assert_eq!(data_kind(&of(src)), kind, "{src}");
+            assert_eq!(is_native(&of(src)), kind.is_some(), "{src}");
+        }
+        assert_eq!(opaque_of(&of("data:text/html,x")), Some(true), "whatever its sandbox says");
+        assert_eq!(opaque_of(&of("frame.html")), Some(false));
+        // A srcdoc, a file or an address wins over the data: src; a web view's is the host's.
+        assert_eq!(data_kind(&Iframe { srcdoc: Some("x".into()), ..of("data:text/html,y") }), None);
+        assert_eq!(data_kind(&Iframe { webview: true, ..of("data:text/html,y") }), None);
+    }
+
+    #[test]
+    fn a_data_documents_text_is_decoded_without_its_fragment() {
+        assert_eq!(data_document(&of("data:text/html,<p>a%20b%23c</p>#frag")).as_deref(), Some("<p>a b#c</p>"));
+        assert_eq!(data_document(&of("data:text/html;base64,PHA+aGk8L3A+")).as_deref(), Some("<p>hi</p>"));
     }
 }
 
