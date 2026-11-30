@@ -757,6 +757,23 @@ impl View {
         }
     }
 
+    // A box's outline colour after a change (`before`: as it was drawn, None without an outline), over its transition
+    // (`Transitions::intercept_outline`): the colour of this moment drawn while one runs. An outline that appears or goes
+    // (its style none, or 0 wide) has no colour to move from or to (its colour is the target's at once), nor do the
+    // inset, outset, groove and ridge styles, whose sides' shades the compiler gives (not interpolated).
+    fn intercept_outline(&mut self, now: f64, n: usize, before: Option<u32>) {
+        let node = &self.page.nodes[n];
+        let after = node.outline.as_deref().filter(|o| o.sides.is_none()).map(|o| o.rgba);
+        let specs = match (before, after) {
+            (Some(_), Some(_)) if node.text.is_none() => node.motion.as_ref().and_then(|m| m.transitions.clone()),
+            _ => None,
+        };
+        let shown = self.transitions.intercept_outline(now, n, specs.as_deref(), before.unwrap_or(0), after.unwrap_or(0));
+        if let (Some(rgba), Some(outline)) = (shown.filter(|_| after.is_some()), self.page.nodes[n].outline.as_deref_mut()) {
+            outline.rgba = rgba;
+        }
+    }
+
     // An element's group opacity going from `current` to what it has now, over its opacity transition; the paint order
     // planned again when it gains or loses one.
     fn intercept_opacity(&mut self, now: f64, n: usize, current: Option<f64>) {
@@ -1073,6 +1090,7 @@ impl View {
             let mut before = c.before;
             self.intercept_visibility(now, n, &mut before, c.before_visibility);
             self.intercept_shadows(now, n, c.before_shadows.as_deref().map(Vec::as_slice));
+            self.intercept_outline(now, n, c.before_outline);
             let c = &crate::page::Changed { before, ..c.clone() };
             // Its group opacity (a state fading it) over its opacity transition.
             if let Some(was) = c.opacity {

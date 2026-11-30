@@ -137,6 +137,10 @@ const VISIBILITY: u8 = 254;
 /// A box's box-shadow (its node's `shadows`, which the host paints), which a transition moves as Blink's
 /// `ShadowListInterpolationType` does (`lilyframe_compiler::motion::mix_shadows`): its lists on its `Running::shadows`.
 const SHADOW: u8 = 253;
+/// A box's outline colour (its node's `outline`, which the host paints at its `PAINT_OUTLINE` command), which a
+/// transition moves as Blink's `CSSColorInterpolationType` does (`mix`, premultiplied): its outline's other values (its
+/// width, offset and style, not interpolated here) are its target's at once.
+const OUTLINE: u8 = 252;
 
 type Shadows = Vec<lilyframe_compiler::node::Shadow>;
 
@@ -306,6 +310,9 @@ fn properties_of(kind: u8, property: &str) -> Vec<String> {
     }
     if kind == SHADOW {
         return vec!["box-shadow".into()];
+    }
+    if kind == OUTLINE && property != "opacity" {
+        return vec!["outline-color".into()];
     }
     if is_length(kind) {
         return vec![length_property(kind).to_string()];
@@ -571,7 +578,7 @@ impl Transitions {
     ) -> Values {
         let mut shown = *target;
         let Some(specs) = specs.filter(|s| !s.is_empty()) else {
-            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds && !matches!(r.kind, VISIBILITY | SHADOW));
+            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds && !matches!(r.kind, VISIBILITY | SHADOW | OUTLINE));
             return shown;
         };
         for kind in KINDS {
@@ -771,6 +778,33 @@ impl Transitions {
         r.shadows_at(now)
     }
 
+    /// A box's outline colour changed from `before` (as drawn) to `after` (CSS Transitions 1 §3): the colour to draw it
+    /// with now when a transition of it runs, where its element's transitions name `outline-color`, `outline` (or all;
+    /// `opacity` too, which its compiler folds into it, as a border's) for longer than 0 with their delay; None to draw
+    /// `after`. One running to `after` already goes on; one going back to where it started is shortened (§3.1).
+    pub fn intercept_outline(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, before: u32, after: u32) -> Option<u32> {
+        let old = self.find(node, OUTLINE);
+        let (from, to) = (Value { rgba: before, ..NONE }, Value { rgba: after, ..NONE });
+        if let Some(i) = old
+            && self.running[i].to == to
+        {
+            return Some(self.running[i].at(now).rgba);
+        }
+        let names = ["outline-color", "outline", "opacity"];
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| names.iter().any(|&p| s.covers(p)));
+        let (Some(spec), true) = (spec, before != after) else {
+            self.remove(now, node, OUTLINE);
+            return None;
+        };
+        let timing = self.timing(now, old, spec, from, to)?;
+        self.remove(now, node, OUTLINE);
+        if timing.0 + timing.1 <= 0.0 {
+            return None;
+        }
+        self.begin(now, node, OUTLINE, from, to, timing, spec, node);
+        Some(before)
+    }
+
     /// A box's group opacity going from `current` to `target` (None: none, 1): the opacity to give it now, where its
     /// opacity transition is at this moment when its element's transitions name `opacity`; the target otherwise. The node
     /// keeps a group opacity while one moves (the C# `InterceptOpacity`).
@@ -820,6 +854,11 @@ impl Transitions {
                     // Its box-shadow of this moment, which the host paints (nothing for the core).
                     if let Some(list) = r.shadows_at(now) {
                         page.nodes[node].shadows = (!list.is_empty()).then(|| Box::new(list));
+                    }
+                } else if kind == OUTLINE {
+                    // Its outline's colour of this moment, which the host paints (nothing for the core).
+                    if let Some(outline) = page.nodes[node].outline.as_deref_mut() {
+                        outline.rgba = value.rgba;
                     }
                 } else if kind == VISIBILITY {
                     // Its visibility of this moment, or the one it computes once over: drawn by its page's compilation
@@ -1617,6 +1656,47 @@ mod tests {
         a.restyle(600.0, 0, None);
         a.advance(600.0, &mut page);
         assert_eq!(page.nodes[0].shadows, None);
+    }
+
+    #[test]
+    fn an_outline_colour_transitions_as_blink_draws_it() {
+        use lilyframe_compiler::node::{BorderLine, Outline};
+        // A box outlined in red (its compiled record carries its outline to the page), focused: blue.
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.outline = Some(Box::new(Outline { width: 2.0, offset: 0.0, rgba: 0xFF00_00FF, auto: false, line: BorderLine::Solid, sides: None }));
+        let id = tree.add_node(node);
+        let record = lilyframe_compiler::record::record(&tree, id, &HashMap::from([(id, 0)]));
+        let mut page = Page::from_bundle(&crate::bundle::Bundle { nodes: vec![(-1, record)], ..Default::default() }).expect("the page");
+        let (red, blue) = (0xFF00_00FFu32, 0x0000_FFFFu32);
+        assert_eq!(page.nodes[0].outline.as_ref().map(|o| o.rgba), Some(red));
+        let spec = TransitionSpec { property: "outline-color".into(), duration: 1000.0, delay: 0.0, easing: Easing::linear() };
+        let mut t = Transitions::default();
+        let drawn = |page: &Page| page.nodes[0].outline.as_ref().map(|o| o.rgba);
+        // Drawn red at its start, half way (premultiplied, as Blink's CSSColorInterpolationType) at its middle, blue at
+        // its end.
+        assert_eq!(t.intercept_outline(0.0, 0, Some(std::slice::from_ref(&spec)), red, blue), Some(red));
+        t.advance(500.0, &mut page);
+        assert_eq!(drawn(&page), Some(mix(red, blue, 0.5)));
+        let mut events = Vec::new();
+        t.advance(1000.0, &mut page);
+        events.extend(t.events.take().into_iter().map(|e| (e.kind, e.name)));
+        assert_eq!(drawn(&page), Some(blue));
+        assert!(!t.active());
+        assert!(events.contains(&("transitionend", "outline-color".to_string())));
+        // Back to red a quarter of the way: shortened to the time it ran (§3.1).
+        t.intercept_outline(2000.0, 0, Some(std::slice::from_ref(&spec)), blue, red);
+        t.advance(2250.0, &mut page);
+        let now = drawn(&page).unwrap();
+        assert_eq!(t.intercept_outline(2250.0, 0, Some(std::slice::from_ref(&spec)), now, blue), Some(now));
+        t.advance(2500.0, &mut page);
+        assert_eq!(drawn(&page), Some(blue), "back where it started after 250 ms, not 1 s");
+        // `outline` and `opacity` (folded into it) name it too; what does not, does not.
+        for (property, moves) in [("outline", true), ("opacity", true), ("border-color", false)] {
+            let named = TransitionSpec { property: property.into(), ..spec.clone() };
+            let mut t = Transitions::default();
+            assert_eq!(t.intercept_outline(0.0, 0, Some(std::slice::from_ref(&named)), red, blue).is_some(), moves, "{property}");
+        }
     }
 
     #[test]
