@@ -82,11 +82,19 @@ runs it.
   - It is checked twice: by the host, and natively by the bridge (`trust.rs`), as `pty`.
   - It is as strong as `pty`: a Node program does whatever its user can (files, programs, the network). The approval
     says so.
-- **Not yet:**
-  - A page's programs are not stopped when the page reloads or navigates (`pty`'s shells are not either);
-    `node::stop_all` exists for it.
-  - The program's `fs`, `net` and `child_process` are not confined to the page's granted folders. The runtime's system
-    calls are one place where that could be done.
+- **A program is its page's.**
+  - Only the page that started it reaches it. Another view of the process, or the next page in the same view, gets
+    `false` from `write`/`send`/`end` for its id, and `kill` does nothing.
+  - Only that page hears from it: each page's scripts have their own token (`node::new_owner`), and the host hands a
+    page its own programs' events only.
+  - The programs end with their page. When its scripts are dropped (`lfh_view_destroy`, a page replaced in its view),
+    `node::stop_owned` forgets them and stops them, and what they give afterwards reaches nobody, as a renderer's work
+    ends with its tab.
+  - FrogLight starts itself again on a navigation or a reload, so its programs end with the old process.
+  - lilyframe-host's tests/abi_node.rs checks this through the C ABI with two views. Each program beats into a file;
+    destroying a view stops its program's heartbeat, and the other view's goes on.
+- **Not yet:** the program's `fs`, `net` and `child_process` are not confined to the page's granted folders. The
+  runtime's system calls are one place where that could be done.
 
 ## What the extension host takes from Node, and how the isolate gives it
 

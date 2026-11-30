@@ -165,6 +165,8 @@ struct HostData {
     /// When the user last gave this world's page a gesture (process milliseconds; 0 never): HTML's transient
     /// activation is the page's own, not the process's (another view's gesture does not count).
     activated: u64,
+    /// The page's token for its Node programs (`node.rs`): only it reaches and hears them, and they end with it.
+    node_owner: crate::node::Owner,
 }
 
 /// A system dialog a page asked for (`lilyframe.dialog`).
@@ -508,7 +510,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 return None;
             }
             let site = data.site_root.as_deref().map(|r| std::path::PathBuf::from(lilyframe_compiler::site::os_path(r).into_owned()));
-            crate::node::operate(op, arg, site.as_deref())
+            crate::node::operate(op, arg, site.as_deref(), data.node_owner)
         }
         // Native host plugins (`--plugin <name>=<library>`, `lilyframe.plugins`): requires `plugin` and main page realm.
         op if op.starts_with("plugin.") => {
@@ -865,6 +867,20 @@ pub struct Scripts {
     viewport: (f64, f64, f64),
 }
 
+/// A page's Node programs end with it (its view destroyed, the page replaced): a back-end is its page's, as a renderer's
+/// is in a browser, never left running for nobody.
+impl Drop for Scripts {
+    fn drop(&mut self) {
+        let (granted, owner) = {
+            let data = self.data.borrow();
+            (data.grants.node, data.node_owner)
+        };
+        if granted {
+            crate::node::stop_owned(owner);
+        }
+    }
+}
+
 /// A text nothing collapses or trims: no white space but single spaces between words.
 fn simple(text: &str) -> bool {
     !text.is_empty()
@@ -1018,6 +1034,7 @@ impl Scripts {
                 paste_gesture: false,
                 copy_gesture: false,
                 activated: 0,
+                node_owner: crate::node::new_owner(),
             })),
             text_parent,
             styles,
@@ -1161,12 +1178,15 @@ impl Scripts {
         // when it was pumped first, the terminal's output and the extension host's messages lost with it.
         let (pty, node, plugin) = {
             let data = self.data.borrow();
-            (data.grants.pty && !data.frame, data.grants.node && !data.frame, data.grants.plugin && !data.frame)
+            (data.grants.pty && !data.frame, (data.grants.node && !data.frame).then_some(data.node_owner), data.grants.plugin && !data.frame)
         };
         if pty && let Some(events) = crate::pty::take_events() {
             self.call(world, view, "__lily_pty", &events);
         }
-        if node && let Some(events) = crate::node::take_events() {
+        // (Its own programs' only: another view's, the page before it in this view, are not its.)
+        if let Some(owner) = node
+            && let Some(events) = crate::node::take_events(owner)
+        {
             self.call(world, view, "__lily_node", &events);
         }
         if plugin && let Some(events) = crate::plugins::take_events() {
@@ -1255,7 +1275,7 @@ impl Scripts {
     /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
     pub fn io_pending(&self) -> bool {
         crate::pty::pending()
-            || crate::node::pending()
+            || crate::node::pending(self.data.borrow().node_owner)
             || crate::plugins::pending()
             || worker_news() != self.seen_news.get()
             || (!self.data.borrow().frame && ((crate::desktop::clicks_pending() && !crate::electron::active()) || !self.data.borrow().dialogs.is_empty()))

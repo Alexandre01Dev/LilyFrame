@@ -16,12 +16,27 @@
 //! What the programs give back is kept until the host takes it (`take_events`, at its next frame; the host's loop is
 //! woken for it as for a shell's output): `[[id,"o",base64],[id,"e",base64],[id,"m",JSON],[id,"d"],[id,"x",code],…]`,
 //! in the order each program gave them. `LF_TRACE_NODE=1` prints each start and each batch given to the page.
+//!
+//! A program is its page's (`Owner`, one per page's scripts: `new_owner`): only that page reaches it and hears from
+//! it (another view of the process, the next page of the same view, is told there is no such program), and it ends
+//! with that page (`stop_owned`, when the page's scripts are dropped: the view destroyed, the page replaced).
 
 use crate::files::{base64_decode, base64_encode};
 use crate::json;
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The page a program is for (its scripts' token, `new_owner`).
+pub type Owner = u64;
+
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+
+/// A token of its own for a page's scripts: the programs it starts are its.
+pub fn new_owner() -> Owner {
+    NEXT_OWNER.fetch_add(1, Ordering::Relaxed)
+}
 
 /// What a program gave, for the page.
 enum Item {
@@ -32,11 +47,17 @@ enum Item {
     Exited(i32),
 }
 
-/// What the programs gave since the host last took it, in order, and the programs that run.
+/// What the programs gave since their pages last took it, in order, and the programs that run, each with its page.
 #[derive(Default)]
 struct Queue {
-    items: Vec<(u32, Item)>,
-    running: Vec<u32>,
+    items: Vec<(Owner, u32, Item)>,
+    running: Vec<(u32, Owner)>,
+}
+
+impl Queue {
+    fn owner_of(&self, id: u32) -> Option<Owner> {
+        self.running.iter().find(|r| r.0 == id).map(|r| r.1)
+    }
 }
 
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
@@ -68,56 +89,66 @@ unsafe extern "C" fn on_output(_: *mut c_void, id: u32, kind: i32, bytes: *const
             OUT_DISCONNECT => Item::Disconnected,
             _ => return,
         };
-        with_queue(|q| {
+        let kept = with_queue(|q| {
+            // A program whose page is gone (stopped, its end coming) gives nobody anything.
+            let Some(owner) = q.owner_of(id) else { return false };
             // Bytes written in many small writes reach the page as one chunk.
-            if let Some((last, prev)) = q.items.last_mut()
+            if let Some((_, last, prev)) = q.items.last_mut()
                 && *last == id
             {
                 match (prev, &item) {
                     (Item::Stdout(p), Item::Stdout(more)) | (Item::Stderr(p), Item::Stderr(more)) => {
                         p.extend_from_slice(more);
-                        return;
+                        return true;
                     }
                     _ => {}
                 }
             }
-            q.items.push((id, item));
+            q.items.push((owner, id, item));
+            true
         });
-        crate::pty::wake_host_loop();
+        if kept {
+            crate::pty::wake_host_loop();
+        }
     });
 }
 
 /// A program's end, on its own thread.
 unsafe extern "C" fn on_exit(_: *mut c_void, id: u32, code: i32) {
     let _ = std::panic::catch_unwind(|| {
-        with_queue(|q| {
-            q.running.retain(|r| *r != id);
-            q.items.push((id, Item::Exited(code)));
+        let kept = with_queue(|q| {
+            let owner = q.owner_of(id)?;
+            q.running.retain(|r| r.0 != id);
+            q.items.push((owner, id, Item::Exited(code)));
+            Some(())
         });
-        crate::pty::wake_host_loop();
+        if kept.is_some() {
+            crate::pty::wake_host_loop();
+        }
     });
 }
 
-/// A host operation `node.*` (`site`: the page's site folder, for relative paths); None for one it does not know.
-pub fn operate(op: &str, arg: &str, site: Option<&Path>) -> Option<String> {
+/// A host operation `node.*` of page `owner` (`site`: the page's site folder, for relative paths); None for one it
+/// does not know.
+pub fn operate(op: &str, arg: &str, site: Option<&Path>, owner: Owner) -> Option<String> {
     match op {
         "node.available" => Some(format!("{{\"available\":{}}}", crate::jsbridge::node_pipes().is_some())),
-        "node.start" => Some(start(arg, site).unwrap_or_else(|e| format!("{{\"e\":{}}}", json::quote(&e)))),
+        "node.start" => Some(start(arg, site, owner).unwrap_or_else(|e| format!("{{\"e\":{}}}", json::quote(&e)))),
         "node.write" => {
             let (id, data) = arg.split_once(' ')?;
-            Some(give(id.parse().ok()?, IN_STDIN, &base64_decode(data)?).to_string())
+            Some(give(owner, id.parse().ok()?, IN_STDIN, &base64_decode(data)?).to_string())
         }
-        "node.end" => Some(give(arg.trim().parse().ok()?, IN_STDIN_END, &[]).to_string()),
+        "node.end" => Some(give(owner, arg.trim().parse().ok()?, IN_STDIN_END, &[]).to_string()),
         "node.send" => {
             let (id, message) = arg.split_once(' ')?;
             // Only JSON reaches the program (its `process.on('message')` parses it).
             json::parse(message)?;
-            Some(give(id.parse().ok()?, IN_MESSAGE, message.as_bytes()).to_string())
+            Some(give(owner, id.parse().ok()?, IN_MESSAGE, message.as_bytes()).to_string())
         }
-        "node.disconnect" => Some(give(arg.trim().parse().ok()?, IN_DISCONNECT, &[]).to_string()),
+        "node.disconnect" => Some(give(owner, arg.trim().parse().ok()?, IN_DISCONNECT, &[]).to_string()),
         "node.kill" => {
             let id: u32 = arg.trim().parse().ok()?;
-            if with_queue(|q| q.running.contains(&id))
+            if with_queue(|q| q.owner_of(id) == Some(owner))
                 && let Some(pipes) = crate::jsbridge::node_pipes()
             {
                 // SAFETY: an id of the bridge's (an ended one is ignored).
@@ -129,17 +160,17 @@ pub fn operate(op: &str, arg: &str, site: Option<&Path>) -> Option<String> {
     }
 }
 
-/// Gives program `id` an input; whether it took it (1) or no such program of the page's runs (0).
-fn give(id: u32, kind: i32, bytes: &[u8]) -> u8 {
+/// Gives program `id` of page `owner` an input; whether it took it (1) or no such program of the page's runs (0).
+fn give(owner: Owner, id: u32, kind: i32, bytes: &[u8]) -> u8 {
     let Some(pipes) = crate::jsbridge::node_pipes() else { return 0 };
-    if !with_queue(|q| q.running.contains(&id)) {
+    if with_queue(|q| q.owner_of(id)) != Some(owner) {
         return 0;
     }
     // SAFETY: the bytes are alive for the call; the bridge copies them.
     (unsafe { (pipes.input)(id, kind, bytes.as_ptr(), bytes.len()) } == 1) as u8
 }
 
-fn start(arg: &str, site: Option<&Path>) -> Result<String, String> {
+fn start(arg: &str, site: Option<&Path>, owner: Owner) -> Result<String, String> {
     let pipes = crate::jsbridge::node_pipes().ok_or("this JS bridge has no Node runtime")?;
     let a = json::parse(arg).ok_or("bad arguments")?;
     let main = a.get("main").and_then(|v| v.str()).filter(|m| !m.is_empty()).ok_or("no main")?;
@@ -186,27 +217,29 @@ fn start(arg: &str, site: Option<&Path>) -> Result<String, String> {
     if id == 0 {
         return Err("the Node runtime could not start the program".into());
     }
-    let q = guard.get_or_insert_with(Queue::default);
-    if !q.items.iter().any(|(i, item)| *i == id && matches!(item, Item::Exited(_))) {
-        q.running.push(id);
-    }
+    // (Its callbacks wait for the lock, so nothing of it came yet: it is recorded before it can give or end.)
+    guard.get_or_insert_with(Queue::default).running.push((id, owner));
     Ok(format!("{{\"id\":{id}}}"))
 }
 
-/// Whether a program has something for the page: the host takes it at its next frame.
-pub fn pending() -> bool {
-    with_queue(|q| !q.items.is_empty())
+/// Whether a program of page `owner` has something for it: the host takes it at its next frame.
+pub fn pending(owner: Owner) -> bool {
+    with_queue(|q| q.items.iter().any(|i| i.0 == owner))
 }
 
-/// What the programs gave since the last call, as the page's `__lily_node` reads it; None when there is nothing.
-pub fn take_events() -> Option<String> {
-    let items = with_queue(|q| std::mem::take(&mut q.items));
+/// What page `owner`'s programs gave since the last call, as its `__lily_node` reads it; None when there is nothing.
+pub fn take_events(owner: Owner) -> Option<String> {
+    let items: Vec<(Owner, u32, Item)> = with_queue(|q| {
+        let (mine, others) = std::mem::take(&mut q.items).into_iter().partition(|i| i.0 == owner);
+        q.items = others;
+        mine
+    });
     if items.is_empty() {
         return None;
     }
     let out: Vec<String> = items
         .into_iter()
-        .map(|(id, item)| match item {
+        .map(|(_, id, item)| match item {
             Item::Stdout(b) => format!("[{id},\"o\",\"{}\"]", base64_encode(&b)),
             Item::Stderr(b) => format!("[{id},\"e\",\"{}\"]", base64_encode(&b)),
             Item::Message(m) => format!("[{id},\"m\",{}]", json::quote(&m)),
@@ -220,12 +253,25 @@ pub fn take_events() -> Option<String> {
     Some(format!("[{}]", out.join(",")))
 }
 
-/// Ends every program the pages started (the host's end, a page replaced).
-pub fn stop_all() {
-    let running = with_queue(|q| q.running.clone());
+/// Ends page `owner`'s programs, when its scripts are dropped (its view destroyed, the page replaced): forgotten at
+/// once (what they gave and give, their ends, reach nobody), then stopped. Their ids answer 0 to any page afterwards.
+pub fn stop_owned(owner: Owner) {
+    let ids: Vec<u32> = with_queue(|q| {
+        q.items.retain(|i| i.0 != owner);
+        let ids = q.running.iter().filter(|r| r.1 == owner).map(|r| r.0).collect();
+        q.running.retain(|r| r.1 != owner);
+        ids
+    });
+    if ids.is_empty() {
+        return;
+    }
+    if std::env::var_os("LF_TRACE_NODE").is_some() {
+        eprintln!("node: page {owner} gone, its programs stopped: {ids:?}");
+    }
+    // (Outside the lock: a program ending calls back into it.)
     if let Some(pipes) = crate::jsbridge::node_pipes() {
-        for id in running {
-            // SAFETY: ids of the bridge's.
+        for id in ids {
+            // SAFETY: ids of the bridge's (an ended one is ignored).
             unsafe { (pipes.stop)(id) };
         }
     }
@@ -241,40 +287,68 @@ mod tests {
         if crate::jsbridge::node_pipes().is_some() {
             return;
         }
-        assert_eq!(operate("node.available", "", None).as_deref(), Some(r#"{"available":false}"#));
-        let refused = operate("node.start", r#"{"main":"a.js"}"#, None).unwrap();
+        let page = new_owner();
+        assert_eq!(operate("node.available", "", None, page).as_deref(), Some(r#"{"available":false}"#));
+        let refused = operate("node.start", r#"{"main":"a.js"}"#, None, page).unwrap();
         assert!(refused.contains("no Node runtime"), "{refused}");
-        assert_eq!(operate("node.write", "7 aGk=", None).as_deref(), Some("0"));
-        assert_eq!(operate("node.send", "7 {}", None).as_deref(), Some("0"));
-        assert_eq!(operate("node.kill", "7", None).as_deref(), Some("1"));
-        assert_eq!(operate("node.other", "", None), None);
+        assert_eq!(operate("node.write", "7 aGk=", None, page).as_deref(), Some("0"));
+        assert_eq!(operate("node.send", "7 {}", None, page).as_deref(), Some("0"));
+        assert_eq!(operate("node.kill", "7", None, page).as_deref(), Some("1"));
+        assert_eq!(operate("node.other", "", None, page), None);
     }
 
     /// Arguments that are not what an operation takes are refused (None: the page's call answers nothing).
     #[test]
     fn malformed_arguments_are_refused() {
-        assert_eq!(operate("node.write", "7", None), None, "no bytes");
-        assert_eq!(operate("node.write", "x aGk=", None), None, "no id");
-        assert_eq!(operate("node.write", "7 not*base64", None), None);
-        assert_eq!(operate("node.send", "7 {not json", None), None, "only JSON reaches a program");
-        assert_eq!(operate("node.end", "-1", None), None);
-        assert_eq!(operate("node.kill", "", None), None);
+        let page = new_owner();
+        assert_eq!(operate("node.write", "7", None, page), None, "no bytes");
+        assert_eq!(operate("node.write", "x aGk=", None, page), None, "no id");
+        assert_eq!(operate("node.write", "7 not*base64", None, page), None);
+        assert_eq!(operate("node.send", "7 {not json", None, page), None, "only JSON reaches a program");
+        assert_eq!(operate("node.end", "-1", None, page), None);
+        assert_eq!(operate("node.kill", "", None, page), None);
     }
 
     /// The batch the page reads: kinds by letter, bytes as base64, messages as JSON strings, in order.
     #[test]
     fn the_page_is_given_each_programs_events_in_order() {
+        let page = new_owner();
         with_queue(|q| {
-            q.items.clear();
-            q.items.push((3, Item::Stdout(b"hi".to_vec())));
-            q.items.push((3, Item::Message("{\"a\":1}".into())));
-            q.items.push((4, Item::Stderr(vec![0xff])));
-            q.items.push((3, Item::Disconnected));
-            q.items.push((3, Item::Exited(2)));
+            q.items.push((page, 3, Item::Stdout(b"hi".to_vec())));
+            q.items.push((page, 3, Item::Message("{\"a\":1}".into())));
+            q.items.push((page, 4, Item::Stderr(vec![0xff])));
+            q.items.push((page, 3, Item::Disconnected));
+            q.items.push((page, 3, Item::Exited(2)));
         });
-        assert!(pending());
-        assert_eq!(take_events().unwrap(), r#"[[3,"o","aGk="],[3,"m","{\"a\":1}"],[4,"e","/w=="],[3,"d"],[3,"x",2]]"#);
-        assert!(!pending());
-        assert_eq!(take_events(), None);
+        assert!(pending(page));
+        assert_eq!(take_events(page).unwrap(), r#"[[3,"o","aGk="],[3,"m","{\"a\":1}"],[4,"e","/w=="],[3,"d"],[3,"x",2]]"#);
+        assert!(!pending(page));
+        assert_eq!(take_events(page), None);
+    }
+
+    /// Each page hears its own programs only, reaches its own only, and forgets them when it goes: another view of the
+    /// process, or the next page of the same view, finds nothing of them.
+    #[test]
+    fn a_page_hears_and_reaches_its_own_programs_only_and_they_go_with_it() {
+        let (a, b) = (new_owner(), new_owner());
+        with_queue(|q| {
+            q.running.push((901, a));
+            q.running.push((902, b));
+            q.items.push((a, 901, Item::Stdout(b"a".to_vec())));
+            q.items.push((b, 902, Item::Stdout(b"b".to_vec())));
+        });
+        assert_eq!(take_events(b).unwrap(), r#"[[902,"o","Yg=="]]"#);
+        assert!(pending(a), "b took its own, a's are kept");
+        // (Without a bridge, `give` answers 0 before it looks: who owns what is checked through kill's lookup.)
+        assert!(with_queue(|q| q.owner_of(901)) == Some(a) && with_queue(|q| q.owner_of(902)) == Some(b));
+        stop_owned(a);
+        assert!(!pending(a), "what a's programs gave is forgotten with it");
+        assert_eq!(with_queue(|q| q.owner_of(901)), None, "its programs are no one's");
+        assert_eq!(with_queue(|q| q.owner_of(902)), Some(b), "b's are b's still");
+        // A gone program's late output and end reach nobody.
+        unsafe { on_output(std::ptr::null_mut(), 901, OUT_STDOUT, b"late".as_ptr(), 4) };
+        unsafe { on_exit(std::ptr::null_mut(), 901, 143) };
+        assert!(!pending(a) && !pending(b));
+        stop_owned(b);
     }
 }
