@@ -689,10 +689,35 @@ main process is the page's network, as Chromium's network service is a renderer'
   (`//cdn/x.js`) names resolve against it.
 - **Its files and fetches** are asked of the main process by address, through the same session: classic scripts,
   modules (their imports read against the module's own address), style sheets (another origin's sheet has its `url()`s
-  made absolute), images, fonts (another origin's not tested), `fetch` and `XMLHttpRequest`. A page's fetch gives its credentials
+  made absolute), images, fonts (another origin's CORS-checked, as Blink fetches a font: `css_font_face_src_value.cc`),
+  `fetch` and `XMLHttpRequest`. A page's fetch gives its credentials
   and mode: another origin's answer is CORS's to let through (refused without `Access-Control-Allow-Origin`, a preflight
   `OPTIONS` for a non-simple request, only the exposed headers kept, `no-cors` opaque), and `Response.url`,
   `redirected` and `type` are the network's.
+- **What its requests carry is Chromium's network stack's** (`network.cjs`'s `fetchMetadata`, `acceptEncoding`,
+  `send`; test `request-headers`):
+  - Fetch Metadata (`services/network/sec_header_helpers.cc`), only to a potentially trustworthy address (https,
+    loopback, `localhost`): `Sec-Fetch-Mode` `navigate` and `Sec-Fetch-Dest` `document` (`iframe` for a subframe) for a
+    navigation; `no-cors` with `script`, `style` or `image` for those files; `cors` and `font` for a font; `cors` (or
+    the page's mode) and `empty` for a page's fetch and XHR. `Sec-Fetch-Site` is `none` for the app's own `loadURL`,
+    and otherwise the furthest of `same-origin`, `same-site`, `cross-site` between the initiator and every address of
+    the redirect chain. A redirect to an address that is not potentially trustworthy drops the `Sec-` headers;
+  - `Accept-Encoding: gzip, deflate, br, zstd` over https and to this machine, `gzip, deflate` otherwise, `identity`
+    with a `Range` (`net/http/http_request_headers.cc`); each is decoded, and a body that does not decode fails with
+    `-330` (`ERR_CONTENT_DECODING_FAILED`);
+  - a reload validates its cache: `reload()`, the page's `location.reload()` and a navigation that posts send
+    `Cache-Control: max-age=0`; `reloadIgnoringCache()` sends `Pragma: no-cache` and `Cache-Control: no-cache`
+    (`navigation_request.cc`'s `CalculateCacheLoadFlags`, `http_network_transaction.cc`). The page's reload has the page
+    as its initiator and its referrer, as Blink's (`local_frame.cc`); the app's reload repeats the navigation's own;
+  - a navigation that posts sends its initiator's `Origin` (`null` for the app's own);
+  - the requests go out with exactly these headers, through Node's `http`, `https` and `http2` (`send`). TLS offers
+    ALPN `h2, http/1.1`; when the server picks h2, one connection per origin carries its requests, else HTTP/1.1
+    connections are kept alive. Node's fetch (undici), used before, overwrites `Sec-Fetch-Mode` with `cors` or
+    `no-cors` and refuses the mode `navigate`, so it cannot send a navigation's headers;
+  - kept from before: redirects (by protocol.cjs), cookies, the session's `webRequest` listeners (they see the headers
+    above, as Electron's `proxying_url_loader_factory.cc` passes them the network's), `protocol.handle('https')`,
+    the 28 s timeout, certificate errors named by Chromium's codes. A request has no abort of its own, a body is sent
+    and received whole, and `setCertificateVerifyProc` and proxies are not applied, as before.
 - **Cookies are one store**: the session's (`session.cookies`: `get`, `set`, `remove`, `flushStore`, the `changed`
   event; those with an expiry kept in `unbound-cookies.json` under `userData` for the default session and a `persist:`
   partition, everything in memory for the others). The servers' `Set-Cookie` goes there, `document.cookie` reads and
@@ -752,6 +777,21 @@ What is not done, and what differs from Chromium:
 - **Missing from the network**: an HTTP cache (each address is fetched once per page: the spool), the preflight cache,
   `SameSite` (cookies are sent cross-site), the public suffix list (a `Domain` cookie is refused only for a bare
   top-level name), authentication prompts (`login`), client certificates, proxies.
+- **What the requests do not carry, or carry approximately**:
+  - Chromium's TLS: Node's OpenSSL makes the connection, with its own cipher list, extensions and order. Nothing here
+    imitates BoringSSL's handshake;
+  - client hints (`Sec-CH-UA`, `-Mobile`, `-Platform`): the engine has no `navigator.userAgentData` that they would
+    agree with, so none is sent;
+  - `Upgrade-Insecure-Requests`: Chromium sends it on navigations because Blink honours the CSP directive
+    `upgrade-insecure-requests`. The engine does not honour it, so the header is not sent;
+  - `Sec-Fetch-User`: sent only for a navigation with user activation, which the page's messages do not carry yet, so
+    it is never sent;
+  - `Sec-Fetch-Site` takes a host's last two labels as its site (no public suffix list: `a.co.uk` and `b.co.uk` count
+    as same-site);
+  - a file whose type the page does not say (`other`: a manifest, a worker, media) gets no Fetch Metadata rather than a
+    wrong one; `Sec-Fetch-Storage-Access` is never sent;
+  - header order is ours (Host, Connection, Content-Length, the cache's, then the request's), not necessarily
+    Chromium's.
 - **Another origin's iframe** runs in its page's process (no site isolation, above). `SameSite` is not applied, so
   it gets its cookies as a first-party frame would.
 - **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
@@ -1244,6 +1284,16 @@ free, and fails when the disk has less):
   its own navigation to the next page (`will-navigate`, the preload there again); and a main-process probe of
   subframes: two hosts, the frame events and their arguments, `webRequest`'s `subFrame` and `details.frame`, the frame
   tree and its lookups, each frame's cookies (a forged address included), detaching;
+- `request-headers`: what a page's requests carry against local servers, each request kind recorded: Fetch Metadata
+  (the app's `loadURL` `none`/`navigate`/`document`; the page's reload `same-origin` with `Cache-Control: max-age=0`
+  and the page as its referrer; `reloadIgnoringCache`'s `Pragma` and `Cache-Control: no-cache`; another site's iframe
+  `cross-site`/`navigate`/`iframe`; a script, a style sheet, an image `no-cors`; another origin's font `cors`, its
+  `Origin` sent and refused without CORS; a page's fetch `cors`/`empty`; a redirect chain's furthest relation; none
+  for a file whose type says nothing, nor over plain http to another machine), `Accept-Encoding` (with `br, zstd`,
+  `identity` for a `Range`), the reload's initiator and cache in `windows.cjs`; and `send` over TLS with a certificate
+  made for the test: HTTP/2 picked by ALPN on one connection per origin, HTTP/1.1 kept alive, ALPN offering
+  `h2,http/1.1`, no header added to the request's own, gzip, deflate (zlib or raw), br, zstd and two encodings
+  decoded, an unknown one left as it is, a broken body `-330`, a wrong name `-200`;
 - `cross-origin-frame`: live, a page from 127.0.0.1 whose iframe is from `localhost` (`test/fixtures/cross-origin-frame`),
   in a window, in a `WebContentsView`, and in a view in the fallback. The iframe's document, script and cookies are its
   own origin's; it reaches its parent only as a cross-origin window (`SecurityError` for `parent.document` and

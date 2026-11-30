@@ -253,11 +253,22 @@ class WebContents extends EventEmitter {
   loadFile(file, options) {
     return this._win.loadFile(file, options);
   }
+  /**
+   * The page loaded again, as Electron's reload (NavigationController::Reload): the same request as the navigation
+   * that loaded it (its initiator and referrer), its cache validated (`Cache-Control: max-age=0`,
+   * http_network_transaction.cc's LOAD_VALIDATE_CACHE), or bypassed by reloadIgnoringCache (`Pragma` and
+   * `Cache-Control: no-cache`, LOAD_BYPASS_CACHE).
+   */
   reload() {
-    if (this._url) this._win._navigate(this._url, true).catch(() => {});
+    this._reload('validate');
   }
   reloadIgnoringCache() {
-    this.reload();
+    this._reload('bypass');
+  }
+  _reload(cache) {
+    if (!this._url) return;
+    const entry = this._entry || {};
+    this._win._navigate(this._url, true, entry.referrer ? { httpReferrer: entry.referrer } : {}, { initiator: entry.initiator, cache }).catch(() => {});
   }
   stop() {}
   getURL() {
@@ -736,10 +747,14 @@ class BrowserWindow extends EventEmitter {
   loadURL(url, options) {
     return this._navigate(String(url), false, options);
   }
-  async _navigate(url, reload, options = {}) {
+  /**
+   * `how`: what the network is told of the navigation (a page from the web's): { initiator (the address of the
+   * document that started it; none for the app's own loadURL), cache ('validate' or 'bypass': a reload's) }.
+   */
+  async _navigate(url, reload, options = {}, how = {}) {
     if (this._destroyed) throw new Error('unbound-electron: the window was destroyed');
     // (A page from the web: the main process is its network, lib/electron/network.cjs.)
-    if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {});
+    if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {}, { ...how, cache: reload ? how.cache || 'validate' : how.cache });
     this._navigation = (this._navigation || 0) + 1;
     const wc = this.webContents;
     const resolved = await resolvePage(url, { webContents: wc, resourceType: 'mainFrame' });
@@ -777,7 +792,7 @@ class BrowserWindow extends EventEmitter {
    * Chromium's code, and the promise rejected as Electron's (`ERR_NAME_NOT_RESOLVED (-105) loading '…'`).
    * `options` are loadURL's: httpReferrer, extraHeaders, postData (`[{ type: 'rawData', bytes }]`), userAgent.
    */
-  async _navigateRemote(url, options) {
+  async _navigateRemote(url, options, how = {}) {
     const wc = this.webContents;
     const navigation = (this._navigation = (this._navigation || 0) + 1);
     const frame = wc.mainFrame;
@@ -793,14 +808,17 @@ class BrowserWindow extends EventEmitter {
     if (options.userAgent) headers['User-Agent'] = String(options.userAgent);
     const posted = Array.isArray(options.postData) ? Buffer.concat(options.postData.filter((d) => d && d.bytes).map((d) => Buffer.from(d.bytes))) : null;
     const httpReferrer = typeof options.httpReferrer === 'string' ? options.httpReferrer : options.httpReferrer && options.httpReferrer.url;
+    // (A navigation that posts validates the cache too (navigation_request.cc, CalculateCacheLoadFlags).)
+    const cache = how.cache || (posted ? 'validate' : null);
     const loaded = await lazy.protocol.loadPage(
       url,
-      { webContents: wc },
+      { webContents: wc, ...(how.initiator ? { initiator: how.initiator } : {}) },
       {
         method: posted ? 'POST' : 'GET',
         body: posted,
         headers,
         referrer: httpReferrer || '',
+        cache,
         onRedirect: (to) => {
           if (navigation !== this._navigation) return false;
           const e = Object.assign(cancelable(), navigationDetails(to));
@@ -827,6 +845,8 @@ class BrowserWindow extends EventEmitter {
     }
     const resolved = remoteSite(loaded);
     wc._url = loaded.url;
+    // (What a reload asks again: the navigation's initiator and referrer, as Chromium's NavigationEntry keeps them.)
+    wc._entry = { initiator: how.initiator, referrer: httpReferrer || '' };
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
     wc.emit('did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
@@ -1263,7 +1283,12 @@ class BrowserWindow extends EventEmitter {
   _pageNavigation(msg) {
     const wc = this.webContents;
     if (msg.reload) {
-      wc.reload();
+      // (location.reload(): the page's own navigation, its address the initiator and the referrer, the cache
+      // validated (local_frame.cc, LocalFrame::Reload: ResourceRequestForReload, kClientRedirect, kValidateCache).)
+      if (!wc._url) return;
+      this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate' }).catch((err) => {
+        if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
+      });
       return;
     }
     let url;
@@ -1279,7 +1304,7 @@ class BrowserWindow extends EventEmitter {
     const e = Object.assign(cancelable(), details);
     wc.emit('will-navigate', e, url, false, true, frame.processId, frame.routingId);
     if (frameEvent.defaultPrevented || e.defaultPrevented) return;
-    this._navigate(url, false, { httpReferrer: wc._url }).catch((err) => {
+    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url }).catch((err) => {
       if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
     });
   }
