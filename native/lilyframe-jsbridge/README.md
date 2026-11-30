@@ -199,6 +199,26 @@ A module's code cache file is keyed by the text V8 compiles (escaped or not), so
 do not, sharing one folder, keep files of their own. Otherwise V8 refuses the other's file, which is then written
 again: a cache refused every other launch.
 
+## The pages V8 gives back (macOS)
+
+V8 frees a page of its cage by making it inaccessible and then asking the system to drop it: `mprotect(PROT_NONE)`,
+then `madvise(MADV_FREE_REUSABLE)`. macOS refuses that `madvise` for a page that is no longer writable, and V8's
+fallback (`MADV_DONTNEED`) drops nothing there. So the page stays in memory, dirty: out of the footprint while it is
+resident, back in it once the system compresses it, for as long as the process lives. Chromium's V8 is not affected:
+PartitionAlloc drops a page before it protects it.
+
+The bridge links V8 in, so V8's `madvise` is the bridge's (`src/page_discard.rs`). It passes every call on. For that
+refusal only, on pages that are all V8's (by their tag) and all inaccessible, it drops them as V8 asked:
+- it makes them writable;
+- it reads each page still held once (`mincore`), because the protection change took it out of the page tables, where
+  the system's discard looks;
+- it calls `MADV_FREE_REUSABLE`, then makes the pages inaccessible again.
+
+The mapping is kept (the code range's is MAP_JIT). A world that let go of 40 MB of arrays kept 41 MB of dirty
+inaccessible pages before, and 0 now (`the_pages_v8_gives_back_are_dropped`). `LFJS_PAGE_DISCARD=0` turns it off. The
+same defect is in Electron's Node, which the bridge does not reach (unbound-electron's docs/electron-compat.md,
+"Memory").
+
 For measuring: `LFJS_TRACE_HEAP=1` prints each world's heap at each trim (physical size before and after, each space);
 `LFJS_V8_FLAGS` passes V8's own flags; `LFJS_TRACE_CODE_CACHE=1` also says which sources were mapped or written.
 `lfjs_heap_stats(js, &length)` (optional; FrogLight's `FROGLIGHT_STATS` asks for it every two seconds, for

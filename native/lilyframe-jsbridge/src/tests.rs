@@ -630,46 +630,66 @@ fn v8_keeps_its_heaps_in_one_pointer_compression_cage() {
     assert!(crate::v8world::POINTER_COMPRESSION);
     let w = World::new();
     assert_eq!(w.eval("var keep = []; for (let i = 0; i < 400; i++) keep.push(new Array(12500).fill(i + 0.5)); keep.length"), "400");
-    #[repr(C)]
-    #[derive(Default)]
-    struct Extended {
-        protection: i32,
-        user_tag: u32,
-        pages_resident: u32,
-        pages_shared_now_private: u32,
-        pages_swapped_out: u32,
-        pages_dirtied: u32,
-        ref_count: u32,
-        shadow_depth: u16,
-        external_pager: u8,
-        share_mode: u8,
-        pages_reusable: u32,
-    }
-    unsafe extern "C" {
-        static mach_task_self_: u32;
-        fn mach_vm_region(task: u32, address: *mut u64, size: *mut u64, flavor: i32, info: *mut Extended, count: *mut u32, object: *mut u32) -> i32;
-    }
-    // (VM_MAKE_TAG(255), V8's tag for its memory on Darwin; the extended flavor of mach_vm_region's information.)
-    const V8_TAG: u32 = 255;
-    const VM_REGION_EXTENDED_INFO: i32 = 13;
     // V8's written bytes in each 4 GB span.
     let mut spans = std::collections::HashMap::<u64, usize>::new();
     let mut address = 0u64;
-    loop {
-        let (mut size, mut info, mut object) = (0u64, Extended::default(), 0u32);
-        let mut count = (std::mem::size_of::<Extended>() / 4) as u32;
-        let status = unsafe { mach_vm_region(mach_task_self_, &mut address, &mut size, VM_REGION_EXTENDED_INFO, &mut info, &mut count, &mut object) };
-        if status != 0 {
-            break;
+    while let Some((start, size, info)) = crate::page_discard::region_from(address) {
+        if info.user_tag == crate::page_discard::V8_TAG && info.pages_dirtied > 0 {
+            *spans.entry(start >> 32).or_default() += info.pages_dirtied as usize * 16384;
         }
-        if info.user_tag == V8_TAG && info.pages_dirtied > 0 {
-            *spans.entry(address >> 32).or_default() += info.pages_dirtied as usize * 16384;
-        }
-        address += size;
+        address = start + size;
     }
     let (span, written) = spans.iter().max_by_key(|e| *e.1).map(|(s, n)| (*s, *n)).expect("no page of V8's");
     assert!(written >= 40 << 20, "{} MB of V8's written pages in its fullest 4 GB span ({span:#x}), over {} spans", written >> 20, spans.len());
     drop(w);
+}
+
+/// What V8's inaccessible pages hold, in bytes: the pages its heap gave back that the system would keep, dirty or
+/// compressed already (those dropped are neither: the system takes them back instead of compressing them).
+#[cfg(all(target_os = "macos", feature = "v8"))]
+fn v8s_inaccessible_pages_hold() -> usize {
+    let (mut held, mut address) = (0, 0u64);
+    while let Some((start, size, info)) = crate::page_discard::region_from(address) {
+        if info.user_tag == crate::page_discard::V8_TAG && info.protection == libc::PROT_NONE && info.pages_resident + info.pages_swapped_out > 0 {
+            held += crate::page_discard::kept_bytes(start as usize, size as usize);
+        }
+        address = start + size;
+    }
+    held
+}
+
+/// The pages V8's heap gives back are dropped (page_discard.rs). A world makes some 40 MB of arrays, lets go of them and is
+/// trimmed: V8's inaccessible pages then hold hardly more than before (pages dirty or compressed: what the system keeps
+/// and counts once it compresses them). With LFJS_PAGE_DISCARD=0 they hold most of the 40 MB, as they did before
+/// page_discard.rs: macOS refuses V8's MADV_FREE_REUSABLE once it has made a page inaccessible. This test binary is run
+/// again for each, one test alone, so that no other world frees pages meanwhile.
+#[cfg(all(target_os = "macos", feature = "v8"))]
+#[test]
+fn the_pages_v8_gives_back_are_dropped() {
+    const CHILD: &str = "LFJS_TEST_PAGE_DISCARD_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let w = World::new();
+        assert_eq!(w.eval("var keep = []; for (let i = 0; i < 400; i++) keep.push(new Array(12500).fill(i + 0.5)); keep.length"), "400");
+        let before = v8s_inaccessible_pages_hold();
+        assert_eq!(w.eval("keep = null; 'let go'"), "let go");
+        unsafe { lfjs_trim(w.js) };
+        println!("given back, held {}", v8s_inaccessible_pages_hold().saturating_sub(before));
+        return;
+    }
+    let held = |discard: &str| {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::the_pages_v8_gives_back_are_dropped", "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env("LFJS_PAGE_DISCARD", discard)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        let held = text.split("given back, held ").nth(1).and_then(|t| t.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok());
+        held.unwrap_or_else(|| panic!("LFJS_PAGE_DISCARD={discard}: {text}"))
+    };
+    let (dropped, kept) = (held("1"), held("0"));
+    assert!(dropped < 4 << 20, "V8's inaccessible pages hold {} MB more after the world let go of 40 MB", dropped >> 20);
+    assert!(kept > 24 << 20, "with LFJS_PAGE_DISCARD=0 they hold only {} MB more: does macOS drop them by itself now?", kept >> 20);
 }
 
 /// The cache files of a source in the tests' cache folder (its FNV, length and kind in their names).

@@ -75,6 +75,9 @@ pub static DOM_SOURCE: &str = concat!(
 // The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.
 #[cfg(feature = "v8")]
 mod jsprof;
+// V8's pages given back dropped on macOS, as V8 asks (its madvise refused for an inaccessible page).
+#[cfg(all(target_os = "macos", feature = "v8"))]
+pub(crate) mod page_discard;
 #[cfg(feature = "v8")]
 mod v8world;
 #[cfg(feature = "v8")]
