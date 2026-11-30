@@ -41,6 +41,18 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## Written: `z-index` from a math function, Rust only (no ABI change)
+
+`paint::z_index` reads `z-index` as Blink does (longhands_custom.cc's ZIndex::ParseSingleValue takes
+css_parsing_utils::ConsumeInteger, a math function of the number type included): an integer literal as before, or a
+`calc()`, `min()`, `max()` or `clamp()` that `values::resolve_math` reduces to a number, rounded to the nearest integer
+(CSSMathFunctionValue::ComputeInteger) and held in an i32. One with a length or a percentage is no integer. Before, only
+the literal was read: Tailwind's `-z-[1]` (`z-index: calc(1 * -1)`) left the box at auto, so the layer a button keeps
+its fill in under its label (claude.ai's cookie banner, `isolate` buttons) was painted over the label. Tests:
+`tests/z_index_math.rs`, and the host's `negative_z_under_content.rs` (the paint order of a negative layer in each kind
+of stacking context, and out of a positioned box that is none). Not done: the C# compiler's copy; `opacity` and the
+other number properties of `apply_paint` still read a literal only.
+
 ## Written: document ABI 49, Rust only (`lily/fix-filter-input-overflow`: the core, the Rust host, this compiler, the C# interop's constant and `UiContain.Compressible`)
 
 No size changes: the style's `contain` word's bit 8, `LF_UI_CONTAIN_COMPRESSIBLE` (no CSS value), is a form control

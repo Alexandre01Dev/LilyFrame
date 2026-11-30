@@ -223,9 +223,7 @@ impl Compilation {
                 if wide || value == "auto" {
                     c.z_index = if inherit { parent.z_index } else { None };
                 } else {
-                    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
-                    let z = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) { value.parse::<i32>().ok() } else { None };
-                    match z {
+                    match z_index(value) {
                         Some(z) => c.z_index = Some(z),
                         None => self.invalid(property, value),
                     }
@@ -1448,6 +1446,26 @@ fn stacking_reason(property: &str, value: &str) -> Option<u16> {
             Some(set)
         }
     }
+}
+
+/// `z-index` other than auto, as Blink reads it (longhands_custom.cc's ZIndex::ParseSingleValue:
+/// css_parsing_utils::ConsumeInteger, which takes a math function of the number type as well as an integer literal): a
+/// sign and digits, or a `calc()`, `min()`, `max()` or `clamp()` that is a number (`calc(1 * -1)`, what Tailwind
+/// writes for `-z-[1]`), rounded to the nearest integer and held in an int as its computed value is
+/// (CSSMathFunctionValue::ComputeInteger; CSS Values 4: a math function where only an integer is taken rounds to the
+/// nearest one). A math function with a length or a percentage in it is no integer. Before, only the literal was read:
+/// `calc(1 * -1)` left z-index auto, and a box meant to go under its context's content was painted over it.
+fn z_index(value: &str) -> Option<i32> {
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return value.parse::<i32>().ok();
+    }
+    if !["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
+        return None;
+    }
+    // (resolve_math writes a number without a unit, pixels with px and a percentage with %; only the first is one.)
+    let n = crate::number::parse_double(&resolve_math(value)).filter(|n| n.is_finite())?;
+    Some((n + 0.5).floor().clamp(i32::MIN as f64, i32::MAX as f64) as i32)
 }
 
 /// A CSS integer from 1 (`+` allowed, no fraction or exponent), clamped to 65 535.
