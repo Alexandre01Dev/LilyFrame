@@ -94,9 +94,10 @@ pub struct Outcome {
     pub views: Vec<String>,
 }
 
-/// Whether a window command is for the pages of its WebContentsViews (`viewPage`, `viewPageDrop`, `viewLayout`).
+/// Whether a window command is for the pages of its WebContentsViews (`viewPage`, `viewRemote`, `viewPageDrop`,
+/// `viewLayout`).
 pub fn is_view_command(op: &str) -> bool {
-    matches!(op, "viewPage" | "viewPageDrop" | "viewLayout")
+    matches!(op, "viewPage" | "viewRemote" | "viewPageDrop" | "viewLayout")
 }
 
 /// The Electron side of one FrogLight window.
@@ -128,6 +129,9 @@ pub struct ElectronWindow {
     #[cfg(target_os = "macos")]
     full: window_motion::FullScreen,
     warned: std::collections::HashSet<&'static str>,
+    /// A WebContentsView's page host (view_out.rs): focused as its view's window says (the window focused and the
+    /// view's page the focused one), its own window never being; None for a window.
+    pub focus_override: Option<bool>,
 }
 
 /// The options the window starts with, from the main process's INIT.
@@ -271,6 +275,7 @@ impl ElectronWindow {
             #[cfg(target_os = "macos")]
             full: window_motion::FullScreen::new(std::time::Instant::now()),
             warned: Default::default(),
+            focus_override: None,
         }
     }
 
@@ -330,7 +335,7 @@ impl ElectronWindow {
 
     fn state(&self, e: &Engine, window: i32) -> Seen {
         // SAFETY: live windows.
-        let focused = unsafe { (e.window_is_focused)(window) } != 0;
+        let focused = self.focus_override.unwrap_or_else(|| unsafe { (e.window_is_focused)(window) } != 0);
         let maximized = window_motion::maximized(
             self.full_screen_phase(),
             || e.optional.window_is_maximized.is_some_and(|f| unsafe { f(window) } != 0),
@@ -808,7 +813,9 @@ mod tests {
     /// was never opened in its window).
     #[test]
     fn the_views_commands_are_the_view_pages() {
-        for op in ["viewPage", "viewPageDrop", "viewLayout"] {
+        // (viewRemote: a view's page in a page host of its own, which the window shows; before, the window dropped it
+        // as no command of its, and the view stayed empty.)
+        for op in ["viewPage", "viewRemote", "viewPageDrop", "viewLayout"] {
             assert!(is_view_command(op), "{op}");
         }
         for op in ["setTitle", "destroy", "view", ""] {

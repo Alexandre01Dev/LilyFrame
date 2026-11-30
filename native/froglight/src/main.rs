@@ -36,6 +36,10 @@ mod resident;
 mod private_dir;
 mod snapshot;
 mod sys;
+#[cfg(target_os = "macos")]
+mod view_out;
+#[cfg(target_os = "macos")]
+mod view_surface;
 mod window_motion;
 mod window_stats;
 
@@ -342,6 +346,9 @@ struct Args {
     /// its main process over that link (electron.rs; the token in UNBOUND_ELECTRON_TOKEN).
     electron: Option<String>,
     electron_window: u64,
+    /// `--view-out <socket>` (macOS): this window is a WebContentsView's page host, its page shown by the window its view
+    /// is in, which connects to that socket (view_out.rs); its own window is never shown.
+    view_out: Option<String>,
 }
 
 /// A `--key` / `--chord` value (`enter`, `ctrl+backquote`, `cmd+p`): its key and modifiers. Every part must be a
@@ -590,6 +597,7 @@ fn parse() -> Result<Args, String> {
         batch: None,
         electron: None,
         electron_window: 0,
+        view_out: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -664,6 +672,7 @@ fn parse() -> Result<Args, String> {
                 a.grant.plugin = true;
             }
             "--electron-window" => a.electron_window = value(&mut i)?.parse().map_err(|_| "--electron-window <id>")?,
+            "--view-out" => a.view_out = Some(value(&mut i)?),
             // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
             "--allow-clipboard-read" => a.grant.clipboard_read = true,
             "--project" => a.project = Some(value(&mut i)?),
@@ -849,6 +858,12 @@ fn parse() -> Result<Args, String> {
     // An Electron window's page is an Electron renderer: the network as Chromium gives it (`--net` says otherwise).
     if a.electron.is_some() && a.net.is_none() {
         a.net = Some(ELECTRON_NET.to_owned());
+    }
+    // A page host draws its frames with OpenGL, into surfaces its view's window shows (view_surface.rs), and is never
+    // shown itself.
+    if a.view_out.is_some() {
+        a.renderer = Some(0);
+        a.hidden = true;
     }
     Ok(a)
 }
@@ -1242,6 +1257,22 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // (The pages of an Electron window's WebContentsViews are laid out as its page is.)
     let view_page_options = options.clone();
     trace("engine loaded");
+    // A WebContentsView's page host (`--view-out`): its socket listened at before its main process hears of it (which
+    // then has the view's window connect to it).
+    #[cfg(target_os = "macos")]
+    let mut view_out = match (&args.view_out, &args.electron) {
+        (Some(path), Some(_)) => {
+            let token = std::env::var("UNBOUND_ELECTRON_TOKEN").unwrap_or_default();
+            match view_out::ViewOut::bind(path, &token, args.electron_window) {
+                Ok(v) => Some(v),
+                Err(why) => {
+                    eprintln!("froglight: --view-out: {why}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // An Electron app's BrowserWindow (`--electron`): its main process's link first, the window's options from it (shown
     // or not, its title, its menu), before the window exists.
     let electron_start = match &args.electron {
@@ -1544,6 +1575,27 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     });
     let mut renderer = renderer::Renderer::new(e, window)?;
     trace("renderer created");
+    // A page host draws into surfaces with OpenGL: without it (another renderer asked by FROG_RENDERER), its socket is
+    // closed, and its view's window, which cannot connect, draws the page itself.
+    #[cfg(target_os = "macos")]
+    if view_out.is_some() && !view_surface::gl_current() {
+        eprintln!("froglight: --view-out: the renderer is not OpenGL: the view's page is left to its window");
+        view_out = None;
+    }
+    // An Electron window: its views' pages that run in page hosts shown over its page, from the surfaces they share with
+    // it (view_surface.rs), when its content view has a layer to put them on.
+    #[cfg(target_os = "macos")]
+    let mut compositor = if electron_start.is_some() && args.view_out.is_none() {
+        match view_surface::Rendezvous::check_in() {
+            Ok(r) => view_surface::Compositor::new(unsafe { (e.window_get_glfw_handle)(window) } as *mut std::ffi::c_void, r),
+            Err(why) => {
+                eprintln!("froglight: the views' page hosts cannot be shown: {why}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     // A frame drawn anyway every half second at rest, for anything that changes without saying so; presented only if
     // it changed the picture (`shown`).
     let heartbeat_every = Duration::from_millis(500);
@@ -1589,6 +1641,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         });
         let mut pages = lilyframe_host::view_pages::ViewPages::new(worlds, grants.clone(), view_page_options.clone());
         pages.virtual_clock = capture.is_some();
+        // (A view's `-webkit-app-region: drag` moves a window without the system's title bar, as its page's does.)
+        pages.drag_regions = electron_title_bar.is_some();
+        #[cfg(target_os = "macos")]
+        if let Some(c) = compositor.as_ref() {
+            let token = std::env::var("UNBOUND_ELECTRON_TOKEN").unwrap_or_default();
+            pages.set_remote_identity(&token, args.electron_window, Some(c.rendezvous.name.clone()));
+        }
         pages
     });
     // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
@@ -1885,6 +1944,46 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             w.menu_clicks();
             w.page_title(view.document_title.as_deref());
         }
+        // A page host: what its view's window said (its layout, the input over the view), the input given to the page as
+        // its own window's (in the view's points).
+        #[cfg(target_os = "macos")]
+        if let Some(vo) = view_out.as_mut() {
+            let polled = vo.poll();
+            if polled.changed || polled.unstarved {
+                electron_redraw = true;
+                shown = None;
+            }
+            for input in polled.inputs {
+                use lilyframe_host::view_link::Input as Given;
+                match input {
+                    Given::Move { x, y } => push(Event::Move(x, y)),
+                    Given::Button { button, action, mods } => push(Event::Button(button, action, mods)),
+                    Given::Scroll { dx, dy, mods } => {
+                        held_mods = mods;
+                        push(Event::Scroll(dx, dy));
+                    }
+                    Given::Precise { dx, dy, phase, momentum, mods } => {
+                        held_mods = mods;
+                        push(Event::Precise(dx, dy, phase, momentum));
+                    }
+                    Given::Pinch { magnification, x, y, phase, mods } => {
+                        held_mods = mods;
+                        push(Event::Pinch(magnification, x, y, phase));
+                    }
+                    Given::Key { key, action, mods, typed } => {
+                        push(Event::Key(key, action, mods));
+                        if let Some(c) = typed {
+                            push(Event::Char(c));
+                        }
+                    }
+                    Given::Char { codepoint } => push(Event::Char(codepoint)),
+                    Given::Leave => push(Event::Leave),
+                }
+            }
+            if let Some(w) = electron_window.as_mut() {
+                w.focus_override = Some(vo.focused().unwrap_or(false));
+            }
+        }
         if resident::active() {
             if resident::take_quit() {
                 break;
@@ -1930,6 +2029,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty() || electron_redraw;
+        // (The zoom keys zoom the page: its main process told, which zooms the pages of the same origin with it.)
+        let zoom_before = view.zoom();
         let input_started = Instant::now();
         times.events += events.len();
         let traced: Vec<String> = if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
@@ -2057,6 +2158,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
                             view.pointer_left();
                         }
+                        // A press on a view's draggable region (`-webkit-app-region: drag`, the window without the
+                        // system's title bar): the window's drag, from this event, as its page's title bar's; the page
+                        // hears neither the press nor its release.
+                        if route.drag {
+                            swallow_release = true;
+                            if let Some(drag) = e.optional.window_begin_drag {
+                                unsafe { drag(window) };
+                            }
+                            index += 1;
+                            continue;
+                        }
                         if route.taken {
                             index += 1;
                             continue;
@@ -2103,12 +2215,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         dy += ny;
                         index += 1;
                     }
-                    // Over a WebContentsView's page: its wheel (down; sideways is not given to a view's page yet).
-                    if let Some(v) = view_pages.as_mut().filter(|v| v.hit(pointer.0, pointer.1).is_some()) {
-                        if dy != 0.0 {
-                            let shift = held_mods & keys::MOD_SHIFT != 0;
-                            v.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: pointer.0, y: pointer.1, button: 0, notches: -dy as f32, shift }, held_mods);
-                        }
+                    // Over a WebContentsView's page: its wheel, sideways too (its scripts hear it first, as the window's
+                    // page's do).
+                    if view_pages.as_mut().is_some_and(|v| v.wheel(&mut host, pointer, (dx, dy), held_mods)) {
                         index += 1;
                         continue;
                     }
@@ -2199,9 +2308,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             index += 1;
                         }
                     }
-                    // (Over a WebContentsView's page: not the window's page's to magnify, and a view's page is not
-                    // pinched yet.)
-                    if view_pages.as_ref().is_some_and(|v| v.hit(x as f32, y as f32).is_some()) {
+                    // (Begun over a WebContentsView's page: that page's, to the end of the pinch, not the window's page's to
+                    // magnify.)
+                    if view_pages.as_mut().is_some_and(|v| v.pinch((x as f32, y as f32), magnification, phase, held_mods)) {
                         index += 1;
                         continue;
                     }
@@ -2246,7 +2355,33 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
             );
         }
+        if electron_start.is_some() && view.zoom() != zoom_before {
+            let level = (view.zoom() as f64).ln() / 1.2f64.ln();
+            lilyframe_host::electron::send_event(&format!("{{\"ev\":\"zoom-level\",\"level\":{}}}", (level * 1e6).round() / 1e6));
+        }
+        // The views' page hosts: their frames shown over the window's page (whether the window draws a frame or not),
+        // told the window's scale and focus.
+        #[cfg(target_os = "macos")]
+        if let (Some(c), Some(v)) = (compositor.as_mut(), view_pages.as_mut()) {
+            let (mut fw, mut fh, mut ww, mut wh) = (0, 0, 0, 0);
+            unsafe {
+                (e.window_get_framebuffer_size)(window, &mut fw, &mut fh);
+                (e.window_get_size)(window, &mut ww, &mut wh);
+            }
+            let px = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 };
+            v.set_window(px, unsafe { (e.window_is_focused)(window) } != 0);
+            let news = v.poll_remotes();
+            c.update(v, news, (ww as f32, wh as f32), px);
+        }
         let cursor_now = view_pages.as_ref().and_then(|v| v.cursor()).unwrap_or(view.cursor);
+        // (A page host's: its view's window shows it.)
+        #[cfg(target_os = "macos")]
+        if let Some(vo) = view_out.as_mut() {
+            vo.cursor(match cursor_now {
+                CursorShape::Default => 0,
+                CursorShape::Keyword(k) => k as i32 + 1,
+            });
+        }
         if cursor_now != cursor_shown {
             cursor_shown = cursor_now;
             let keyword = match cursor_shown {
@@ -2300,8 +2435,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // loop, nothing presented to wait on), only for what the page's scripts are due to do or were given.
         // Once trimmed at rest (>= 2 s idle), slow the silent-change poll from 500 ms to 5 s so DrawList is not rebuilt at 2 Hz.
         let active_heartbeat = if trimmed { Duration::from_secs(5) } else { heartbeat_every };
-        let heartbeat = now.duration_since(last_frame) >= active_heartbeat && !hidden_window;
-        let asked = if hidden_window {
+        // A page host whose view no window shows: laid out for its scripts, not drawn, as a hidden window.
+        #[cfg(target_os = "macos")]
+        let unseen = view_out.as_ref().is_some_and(|v| v.showing().is_none());
+        #[cfg(not(target_os = "macos"))]
+        let unseen = false;
+        let heartbeat = now.duration_since(last_frame) >= active_heartbeat && !hidden_window && !unseen;
+        let asked = if hidden_window || unseen {
             woken || dirty || step_due
         } else {
             capture.is_some()
@@ -2381,6 +2521,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         unsafe {
             (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
             (e.window_get_size)(window, &mut win_w, &mut win_h);
+        }
+        // A page host: laid out at its view's size, in its window's pixels.
+        #[cfg(target_os = "macos")]
+        if let Some(l) = view_out.as_ref().and_then(|v| v.layout).filter(|l| l.width > 0.0 && l.height > 0.0) {
+            (fb_w, fb_h) = l.pixels();
+            (win_w, win_h) = ((fb_w as f32 / l.scale).round() as i32, (fb_h as f32 / l.scale).round() as i32);
         }
         if fb_w <= 0 || fb_h <= 0 {
             wait_for_input(e, 50);
@@ -2821,7 +2967,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // textures is the same picture. What is captured, benched or tested still draws every frame.
         let picture = picture_key(&list, fb_w, fb_h, draw_scale);
         // Hidden: laid out for its scripts, not drawn.
-        if hidden_window {
+        if hidden_window || unseen {
             last_frame = Instant::now();
             skipped += 1;
             frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, None);
@@ -2855,8 +3001,25 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
             presented_list = Some(list.clone());
         }
+        // A page host: drawn into a surface its view's window shows, on the view's colour (none free, every one on screen
+        // or on its way: drawn when one is given back).
+        #[cfg(target_os = "macos")]
+        let (out_fbo, clear) = match view_out.as_mut() {
+            Some(vo) => match vo.begin(fb_w, fb_h) {
+                Some(fbo) => (Some(fbo), view_out::premultiplied(vo.layout.map_or(0xFFFF_FFFF, |l| l.background))),
+                None => {
+                    last_frame = Instant::now();
+                    skipped += 1;
+                    frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, None);
+                    continue;
+                }
+            },
+            None => (None, 0xFFFF_FFFF),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (out_fbo, clear): (Option<u32>, u32) = (None, 0xFFFF_FFFF);
         unsafe {
-            match target {
+            match out_fbo.or(target) {
                 Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),
                 None => {
                     // The window's frame started: its swap chain follows the window's size (see the live resize).
@@ -2866,7 +3029,22 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         let draw_started = Instant::now();
-        renderer.draw(e, &list, fb_w, fb_h, draw_scale, 0xFFFFFFFF);
+        renderer.draw(e, &list, fb_w, fb_h, draw_scale, clear);
+        // The frame whole in its surface, said to the window with the page's draggable regions (the view's points).
+        #[cfg(target_os = "macos")]
+        if out_fbo.is_some()
+            && let Some(vo) = view_out.as_mut()
+        {
+            let z = view.zoom();
+            let regions = view
+                .app_regions()
+                .iter()
+                .map(|t| lilyframe_host::view_link::Region { x: t.rect.x * z, y: t.rect.y * z, w: t.rect.w * z, h: t.rect.h * z, kind: t.kind })
+                .collect();
+            vo.regions(regions);
+            vo.end();
+            unsafe { (e.engine_bind_window_framebuffer)(window) };
+        }
         times.draw += ms_since(draw_started, Instant::now());
         if let Some(b) = bench.as_mut()
             && b.started
@@ -2912,6 +3090,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         if let Some(shot) = pending_shot.take() {
             let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
+            #[cfg(target_os = "macos")]
+            if ok {
+                composite_views(compositor.as_ref(), &shot, fb_w, win_w);
+            }
             println!("shot: {}", if ok { shot.as_str() } else { "not captured" });
         }
         if let Some(shots) = frame_shots.as_mut()
@@ -2928,6 +3110,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     let name = rest.split(' ').next().unwrap_or("step");
                     let shot = format!("{prefix}-{name}.bmp");
                     let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
+                    #[cfg(target_os = "macos")]
+                    if ok {
+                        composite_views(compositor.as_ref(), &shot, fb_w, win_w);
+                    }
                     println!("step {name}: {} ({} compiles)", if ok { shot.as_str() } else { "not captured" }, s.compiles);
                 }
             }
@@ -2970,6 +3156,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         println!("selected: {:?}", view.selected_text());
                     }
                     let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
+                    #[cfg(target_os = "macos")]
+                    if ok {
+                        composite_views(compositor.as_ref(), shot, fb_w, win_w);
+                    }
                     cpuprof::report();
                     heapprof::report();
                     unsafe { (e.window_destroy)(window) };
@@ -2979,7 +3169,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         let present_started = Instant::now();
-        unsafe { (e.render_swap_buffers)(window) };
+        // (A page host's frame is in its surface: its own window shows nothing.)
+        if out_fbo.is_none() {
+            unsafe { (e.render_swap_buffers)(window) };
+        }
         presented_frames += 1;
         if slow_presents.presented(Instant::now()) {
             spares_due = true;
@@ -3096,6 +3289,16 @@ impl FrameTimes {
         );
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
         *self = FrameTimes::default();
+    }
+}
+
+/// A capture of a window whose views' pages run in page hosts: their frames drawn into it where the screen shows them.
+#[cfg(target_os = "macos")]
+fn composite_views(compositor: Option<&view_surface::Compositor>, shot: &str, fb_w: i32, win_w: i32) {
+    let Some(c) = compositor else { return };
+    let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+    if let Err(why) = view_surface::composite_into_bmp(shot, scale, &c.shown()) {
+        eprintln!("froglight: the views' frames not drawn into {shot}: {why}");
     }
 }
 
