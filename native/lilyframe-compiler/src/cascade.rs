@@ -15,6 +15,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+#[path = "cascade_inspect.rs"]
+mod inspect;
+pub use inspect::{set_edits, DeclarationEdit, EditKey, MatchedDeclaration, MatchedRule};
+
 /// Where a stylesheet comes from, the first criterion of the cascade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -1019,7 +1023,10 @@ impl Cascade {
     /// element go to `pseudo`, lowest precedence first too.
     pub fn cascade(&mut self, dom: &Dom, element: ElementId, inline_style: Option<&str>, pseudo: &mut Vec<(String, Cascaded)>) -> Vec<Cascaded> {
         let cur_state = selector::state();
+        // An inspector's edits (`set_edits`): applied, and nothing cached while they are set.
+        let edits = inspect::edits();
         if !cur_state.any_state
+            && edits.is_none()
             && let Some((st, cached_found, cached_pseudo)) = self.matched_rules.get(&element)
             && *st == cur_state
         {
@@ -1096,7 +1103,13 @@ impl Cascade {
                 self.unsupported.insert(text);
                 continue;
             }
-            for (i, declaration) in entry.declarations.iter().enumerate() {
+            let edited = edits.as_deref().map(|t| inspect::applied(&entry.declarations, Some(t), entry.order, &entry.selectors, &entry.sheet));
+            let count = edited.as_ref().map_or(entry.declarations.len(), Vec::len);
+            for k in 0..count {
+                let (i, declaration) = match &edited {
+                    Some(list) => (list[k].0 as usize, &list[k].1),
+                    None => (k, &entry.declarations[k]),
+                };
                 let value = Cascaded { declaration: declaration.clone(), source: entry.sheet.clone() };
                 let rank = if entry.origin == Origin::UserAgent {
                     if declaration.important { 5 } else { 0 }
@@ -1123,7 +1136,7 @@ impl Cascade {
         }
         generated.sort_by(|a, b| precedence(&a.1, &b.1));
         let pseudo_sorted: Vec<(String, Cascaded)> = generated.into_iter().map(|(n, f)| (n, f.value)).collect();
-        if !exhausted && !cur_state.any_state {
+        if !exhausted && !cur_state.any_state && edits.is_none() {
             found.sort_by(precedence);
             let sheet_found: Rc<[Found]> = found.clone().into();
             let sheet_pseudo: Rc<[(String, Cascaded)]> = pseudo_sorted.clone().into();
