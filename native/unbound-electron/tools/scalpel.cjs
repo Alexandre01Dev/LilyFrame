@@ -169,11 +169,16 @@ function heapFolderOf(environments, pids) {
 
 /**
  * collect's sample without blocking: `footprint` still one call per process, several at a time. `heapFolder` left out:
- * the one the tree's environment names, if any.
+ * the one the tree's environment names, if any. `options` (or the concurrency alone): `hardware` true for what each
+ * process takes of the machine beyond memory (tools/scalpel-hardware.cjs: CPU, GPU, energy, disk, network, threads),
+ * read before and after the footprint calls, a second apart at least.
  */
-async function collectAsync(pid, heapFolder, concurrency = 4) {
+async function collectAsync(pid, heapFolder, options = 4) {
+  const { concurrency = 4, hardware = false } = typeof options === 'number' ? { concurrency: options } : options || {};
   const [table, environments] = await Promise.all([runAsync('/bin/ps', PS_TREE), runAsync('/bin/ps', PS_ENVIRONMENTS)]);
   const list = tree(table, pid, environments);
+  const hw = hardware ? require('./scalpel-hardware.cjs') : null;
+  const before = hw ? await hw.read(list.map((p) => p.pid)) : null;
   const byPid = new Map();
   const queue = list.map((p) => p.pid);
   const worker = async () => {
@@ -184,7 +189,8 @@ async function collectAsync(pid, heapFolder, concurrency = 4) {
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
   const folder = heapFolder === undefined ? heapFolderOf(environments, list.map((p) => p.pid)) : heapFolder;
-  return dissect(list, byPid, readHeaps(folder));
+  const sample = dissect(list, byPid, readHeaps(folder));
+  return hw ? hw.attach(sample, before) : sample;
 }
 
 /** The processes of a tree (role, label, pid) with their footprints (parseFootprint's, by pid) and heaps. */

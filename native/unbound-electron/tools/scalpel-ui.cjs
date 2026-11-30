@@ -12,14 +12,21 @@
 //   - a tree, as spark shows a profile: the whole footprint, then by role, process, group and category, and for
 //     unbound's isolates the JS heap by isolate and V8 space, each line with its MB, its share of the tree and a bar;
 //     or by group first (who holds the JS heap). Above it, the role table and the groups' bar;
-//   - one process's categories, all of them, biggest first, with their groups; the V8 heaps;
+//   - beyond memory (tools/scalpel-hardware.cjs), the same tree sized by another measure, a tab each: CPU (on the
+//     performance and the efficiency cores), GPU time, GPU memory, energy, disk, network, threads; the machine;
+//   - one process's categories, all of them, biggest first, with their groups, and what it takes of the machine; the
+//     V8 heaps;
 //   - a mark: a sample kept, and every line's difference against it, until the next mark;
-//   - two trees side by side; a sample again, or every few seconds; the JSON saved (--json's shape).
+//   - two trees side by side, memory and every other measure; a sample again, or every few seconds; the JSON saved
+//     (--json's shape, with what each process took of the machine);
+//   - FrogLight said as what it runs (native, or unbound-electron's) and whether the JS bridge is in it; and, marked
+//     experimental, an Electron app started again on unbound-electron beside itself (tools/scalpel-unbound.cjs).
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const scalpel = require('./scalpel.cjs');
+const hw = require('./scalpel-hardware.cjs');
 
 const MIB = 1048576;
 const EVERY = [1, 2, 5, 10, 30, 60];
@@ -34,6 +41,8 @@ const WRAPPER = /^(\S*\/)?(sh|bash|zsh|env)(\s|$)/;
 const VSCODE = /Visual Studio Code|VSCodium|Code - OSS|Code - Insiders|\/MacOS\/Code(\s|$)/;
 
 const MB = (bytes) => bytes / MIB;
+const MEASURE_KEYS = hw.MEASURES.map((m) => m.key);
+const measureOf = (key) => hw.MEASURES.find((m) => m.key === key) || hw.MEASURES[0];
 const shortPath = (p) => String(p || '').split('/').filter(Boolean).slice(-2).join('/');
 
 // ---- the trees running now ----
@@ -179,7 +188,7 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     const native = kind === 'froglight' ? nativeFrogLight(command) : null;
     const bundle = kind === 'electron' || kind === 'chromium' || kind === 'vscode' ? bundleOf(command) : null;
     const froglights = list.filter((r) => /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
-    trees.push({ pid, kind, name: treeName(kind, command, pid, native !== false), label: treeLabel(kind, command), processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, froglights, jsBridge: null });
+    trees.push({ pid, kind, name: treeName(kind, command, pid, native !== false), label: treeLabel(kind, command), processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, froglights, jsBridge: null, pids: list.map((r) => r.pid), cpu: null });
   }
   return trees.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
 }
@@ -245,7 +254,8 @@ function processNode(base, p, heaps, label = `${p.pid} ${p.label}`) {
  * The ids say the path, so that a node keeps its id from one sample to the next (and against a mark). `froglight`:
  * what FrogLight's processes are called (frogLightAs), their command's name otherwise.
  */
-function buildTree(sample, pivot = 'role', name = 'tree', { froglight = null } = {}) {
+function buildTree(sample, pivot = 'role', name = 'tree', { froglight = null, measure = 'memory' } = {}) {
+  if (measure !== 'memory') return measureTree(sample, measure, pivot, name, froglight);
   const { processes, heaps = [] } = sample;
   const total = processes.reduce((s, p) => s + p.footprint, 0);
   const root = { id: '', label: name, note: `${processes.length} process${processes.length === 1 ? '' : 'es'}`, kind: 'tree', bytes: total, children: [] };
@@ -303,6 +313,153 @@ function buildTree(sample, pivot = 'role', name = 'tree', { froglight = null } =
     }
   }
   root.children.sort(byBytes);
+  const valued = (n) => {
+    n.value = n.bytes;
+    n.children.forEach(valued);
+  };
+  valued(root);
+  return root;
+}
+
+// ---- the same tree sized by what it takes of the machine beyond memory ----
+
+const byValue = (a, b) => b.value - a.value || (a.label < b.label ? -1 : 1);
+
+/**
+ * What a process takes of a measure, in tools/scalpel-hardware.cjs's units (bytes, cores busy, the GPU's share, watts,
+ * bytes per second, threads); null where it was not measured or macOS would not say.
+ */
+function valueOf(measure, p) {
+  const h = p.hardware;
+  switch (measure) {
+    case 'memory':
+      return p.footprint;
+    case 'vram':
+      return hw.gpuMemoryOf(p).bytes;
+    case 'cpu':
+      return h ? h.cpu : null;
+    case 'gpu':
+      return h ? h.gpu : null;
+    case 'energy':
+      return h ? h.energy : null;
+    case 'disk':
+      return h && h.diskRead !== null ? h.diskRead + h.diskWrite : null;
+    case 'network':
+      return h && h.netIn !== null ? h.netIn + h.netOut : null;
+    case 'threads':
+      return h ? h.threads : null;
+    default:
+      return null;
+  }
+}
+
+/** A process's parts of a measure, { key, label, value }: none for the GPU's time, which is one. */
+function partsOf(measure, p) {
+  const h = p.hardware;
+  switch (measure) {
+    case 'vram':
+      return hw.gpuMemoryOf(p).parts.map((c) => ({ key: c.category, label: scalpel.nameOf(c.category), value: c.dirty }));
+    case 'cpu':
+      return h && h.cpu !== null && h.cpuP !== null ? [{ key: 'p', label: 'performance cores', value: h.cpuP }, { key: 'e', label: 'efficiency cores', value: Math.max(0, h.cpu - h.cpuP) }] : [];
+    case 'energy':
+      return h && h.energy !== null && h.energyP !== null ? [{ key: 'p', label: 'on the performance cores', value: h.energyP }, { key: 'e', label: 'on the efficiency cores', value: Math.max(0, h.energy - h.energyP) }] : [];
+    case 'disk':
+      return h && h.diskRead !== null ? [{ key: 'read', label: 'read', value: h.diskRead }, { key: 'write', label: 'written', value: h.diskWrite }] : [];
+    case 'network':
+      return h && h.netIn !== null ? [{ key: 'in', label: 'received', value: h.netIn }, { key: 'out', label: 'sent', value: h.netOut }] : [];
+    case 'threads':
+      return h && h.threads !== null ? [{ key: 'running', label: 'running', value: h.running || 0 }, { key: 'waiting', label: 'waiting', value: Math.max(0, h.threads - (h.running || 0)) }] : [];
+    default:
+      return [];
+  }
+}
+
+/** What a process's line says beside its value. */
+function noteOf(measure, p) {
+  const h = p.hardware;
+  if (measure === 'vram') return '';
+  if (!h) return 'not measured';
+  const unreadable = 'macOS gives it only for your own processes';
+  switch (measure) {
+    case 'cpu':
+      return h.cpu === null ? unreadable : [`${h.threads} threads`, h.wakeups !== null ? `${Math.round(h.wakeups)} wakeups/s` : null, h.ipc ? `IPC ${h.ipc.toFixed(2)}` : null].filter(Boolean).join(' · ');
+    case 'gpu':
+      return h.totals.gpu ? `${h.totals.gpu.toFixed(1)} s of GPU so far` : 'no GPU work';
+    case 'energy':
+      return h.energy === null ? unreadable : `${h.totals.energy.toFixed(1)} J so far`;
+    case 'disk':
+      return h.diskRead === null ? unreadable : `${hw.bytesText(h.totals.diskRead)} read, ${hw.bytesText(h.totals.diskWrite)} written so far`;
+    case 'network':
+      return `${hw.bytesText(h.totals.netIn)} in, ${hw.bytesText(h.totals.netOut)} out on its open sockets`;
+    case 'threads':
+      return h.threads === null ? unreadable : '';
+    default:
+      return '';
+  }
+}
+
+/** Whether a sample says anything of a measure (one of its processes measured in it). */
+const measuredIn = (sample, measure) => sample.processes.some((p) => valueOf(measure, p) !== null);
+
+/** What the whole tree's line says, for a measure: the machine around it. */
+function rootNote(sample, measure, total) {
+  const n = `${sample.processes.length} process${sample.processes.length === 1 ? '' : 'es'}`;
+  const h = sample.hardware || {};
+  const m = h.machine || {};
+  if (measure === 'cpu' && m.cores) return `${n} · ${((total / m.cores) * 100).toFixed(1)}% of the machine's ${m.cores} cores`;
+  if (measure === 'gpu' && h.gpuBusy !== null && h.gpuBusy !== undefined) return `${n} · the GPU ${Math.round(h.gpuBusy * 100)}% busy, every app`;
+  if (measure === 'vram' && h.gpuInUse) return `${n} · ${hw.bytesText(h.gpuInUse)} in use by the GPU, every app`;
+  return n;
+}
+
+/**
+ * The tree sized by `measure`: by role, the tree, its roles, their processes and each one's parts (CPU on each kind of
+ * core, disk read and written…); by part (pivot 'group'), the parts first and the processes in each, or the processes
+ * alone for a measure in one part. The ids are the memory tree's, so that what is open stays open from one to another.
+ */
+function measureTree(sample, measure, pivot, name, froglight) {
+  const { processes } = sample;
+  const v = (p) => valueOf(measure, p) || 0;
+  const total = processes.reduce((sum, p) => sum + v(p), 0);
+  const root = { id: '', label: name, note: rootNote(sample, measure, total), kind: 'tree', value: total, children: [] };
+  const parts = (id, p) => partsOf(measure, p).filter((x) => x.value > 0).map((x) => ({ id: `${id}/x:${x.key}`, label: x.label, kind: 'part', pid: p.pid, value: x.value, children: [] })).sort(byValue);
+  if (pivot === 'group') {
+    const byPart = new Map();
+    const whole = [];
+    for (const p of processes) {
+      const list = partsOf(measure, p);
+      if (!list.length) whole.push(p);
+      for (const x of list) {
+        if (!byPart.has(x.key)) byPart.set(x.key, { label: x.label, holders: [] });
+        byPart.get(x.key).holders.push({ p, value: x.value });
+      }
+    }
+    const holder = (base, p, value) => ({ id: `${base}/p:${p.pid}`, label: `${p.role} · ${p.pid} ${labelOf(p, froglight)}`, note: noteOf(measure, p), kind: 'process', pid: p.pid, value, children: [] });
+    for (const [key, { label, holders }] of byPart) {
+      const id = `x:${key}`;
+      root.children.push({ id, label, kind: 'part', value: holders.reduce((sum, h) => sum + h.value, 0), children: holders.map((h) => holder(id, h.p, h.value)).sort(byValue) });
+    }
+    if (byPart.size === 0) root.children.push(...whole.map((p) => holder('', p, v(p))));
+    else if (whole.some((p) => v(p) > 0)) root.children.push({ id: 'x:', label: 'not split', kind: 'part', value: whole.reduce((sum, p) => sum + v(p), 0), children: whole.filter((p) => v(p) > 0).map((p) => holder('x:', p, v(p))).sort(byValue) });
+  } else {
+    const roles = new Map();
+    for (const p of processes) {
+      if (!roles.has(p.role)) roles.set(p.role, []);
+      roles.get(p.role).push(p);
+    }
+    for (const [role, list] of roles) {
+      const rid = `r:${role}`;
+      root.children.push({
+        id: rid,
+        label: role,
+        note: list.length > 1 ? `${list.length} processes` : '',
+        kind: 'role',
+        value: list.reduce((sum, p) => sum + v(p), 0),
+        children: list.map((p) => ({ id: `${rid}/p:${p.pid}`, label: `${p.pid} ${labelOf(p, froglight)}`, note: noteOf(measure, p), kind: 'process', pid: p.pid, value: v(p), children: parts(`${rid}/p:${p.pid}`, p) })).sort(byValue),
+      });
+    }
+  }
+  root.children.sort(byValue);
   return root;
 }
 
@@ -324,6 +481,17 @@ function bytesById(root) {
   const out = new Map();
   const walk = (n) => {
     out.set(n.id, n.bytes);
+    n.children.forEach(walk);
+  };
+  walk(root);
+  return out;
+}
+
+/** Every node's value by id (its measure's), for the difference against a mark. */
+function valuesById(root) {
+  const out = new Map();
+  const walk = (n) => {
+    out.set(n.id, n.value);
     n.children.forEach(walk);
   };
   walk(root);
@@ -368,6 +536,7 @@ function initial(options = {}) {
     b: null,
     mark: null,
     pivot: 'role',
+    measure: 'memory',
     open: [''],
     tables: true,
     busy: 0,
@@ -452,8 +621,32 @@ function save(s) {
     commands[s.b.name] = `the tree below ${s.b.pid}, at ${clock(s.b.at)}`;
   }
   const result = { ...scalpel.resultOf(samples, commands, { top: s.top }), taken: new Date(s.a.at).toISOString() };
+  for (const [name, [one]] of Object.entries(samples)) result.cases[name].hardware = hardwareSummary(one);
+  result.hardwareUnits = HARDWARE_UNITS;
   const file = s.json || `scalpel-${s.a.name.replace(/[^\w.-]+/g, '-')}-${stamp(s.a.at)}.json`;
   return ask(s, { kind: 'save', file, result });
+}
+
+/** A measure's value said with its unit where the number alone does not say it (MB). */
+const withUnit = (key, v) => `${hw.format(key, v)}${measureOf(key).unit === 'MB' && v !== null && v !== undefined ? ' MB' : ''}`;
+
+/** A sample's total of a measure, over its processes (one not measured counts as nothing). */
+const totalOf = (sample, measure) => sample.processes.reduce((sum, p) => sum + (valueOf(measure, p) || 0), 0);
+
+const HARDWARE_UNITS = { cpu: 'cores busy (1 is one core, 100% in the interface)', cpuP: 'cores busy, on the performance cores', gpu: "share of the GPU's time", vram: 'bytes', energy: "watts, the CPU's (rusage's energy)", disk: 'bytes per second', network: 'bytes per second, on open sockets', threads: 'threads', totals: 'since the process started: seconds, joules, bytes' };
+
+/** What each process of a sample took of the machine (tools/scalpel-hardware.cjs), for the JSON; null if not measured. */
+function hardwareSummary(sample) {
+  if (!sample || !sample.hardware) return null;
+  const { seconds, machine, gpuBusy, gpuInUse } = sample.hardware;
+  return {
+    seconds,
+    machine,
+    gpuBusy,
+    gpuInUse,
+    totals: Object.fromEntries(hw.MEASURES.filter((m) => m.key !== 'memory').map((m) => [m.key, measuredIn(sample, m.key) ? totalOf(sample, m.key) : null])),
+    processes: sample.processes.map((p) => ({ pid: p.pid, role: p.role, label: p.label, vram: hw.gpuMemoryOf(p).bytes, ...(p.hardware || {}) })),
+  };
 }
 
 // ---- the experimental unbound option: an Electron app started again on unbound-electron, beside itself ----
@@ -635,7 +828,7 @@ function treesKey(s, key) {
 
 function treeOf(s, slot = 'a') {
   const x = s[slot];
-  return x && x.sample ? buildTree(x.sample, s.pivot, x.name, { froglight: frogLightAs(x) }) : null;
+  return x && x.sample ? buildTree(x.sample, s.pivot, x.name, { froglight: frogLightAs(x), measure: s.measure }) : null;
 }
 
 function treeKey(s, key) {
@@ -677,6 +870,11 @@ function treeKey(s, key) {
       return { ...s, open: openedAll(s.open, row.node) };
     case 'g':
       return patchHere({ ...s, pivot: s.pivot === 'role' ? 'group' : 'role', open: [''] }, { sel: '' });
+    case 'v':
+    case 'V': {
+      const i = MEASURE_KEYS.indexOf(s.measure);
+      return { ...s, measure: MEASURE_KEYS[(i + (key === 'v' ? 1 : MEASURE_KEYS.length - 1)) % MEASURE_KEYS.length], message: null };
+    }
     case 't':
       return { ...s, tables: !s.tables };
     case 'h':
@@ -791,6 +989,8 @@ function onEvent(s, e) {
     }
     case 'process':
       return here(s).name === 'tree' && s.a && s.a.sample ? push(s, { name: 'process', pid: e.pid, sel: 0 }) : s;
+    case 'measure':
+      return MEASURE_KEYS.includes(e.key) ? { ...s, measure: e.key } : s;
     case 'back': {
       // (A breadcrumb: back to that screen.)
       let next = s;
@@ -867,10 +1067,11 @@ function keysOf(s) {
         ['←', 'close'],
         ['e', 'open all'],
         ['1-9', 'open #'],
-        ['g', s.pivot === 'role' ? 'by group' : 'by role'],
+        ['v V', `size by ${measureOf(MEASURE_KEYS[(MEASURE_KEYS.indexOf(s.measure) + 1) % MEASURE_KEYS.length]).label}`],
+        ['g', s.pivot === 'role' ? (s.measure === 'memory' ? 'by group' : 'by part') : 'by role'],
         ['i', 'process'],
         ['h', 'V8 heaps'],
-        ['t', s.tables ? 'hide tables' : 'tables'],
+        ...(s.measure === 'memory' ? [['t', s.tables ? 'hide tables' : 'tables']] : []),
         ['c', 'compare'],
         ...(unboundOffered(s.a) && !s.a.gone ? [['x', 'unbound (experimental)']] : []),
         ...sampling,
@@ -909,8 +1110,10 @@ function treesView(s) {
       label: t.label,
       processes: t.processes,
       rss: MB(t.rss),
+      cpu: t.cpu ?? null,
       selected: screen.sel === index,
     })),
+    cpu: choices(s).some((t) => t.cpu !== null && t.cpu !== undefined),
     promptSelected: screen.sel === choices(s).length,
   };
 }
@@ -934,9 +1137,12 @@ function treeView(s) {
   const screen = here(s);
   const a = s.a;
   if (!a || !a.sample) return { name: a ? a.name : '', loading: true };
-  const root = buildTree(a.sample, s.pivot, a.name, { froglight: frogLightAs(a) });
+  const measure = s.measure;
+  const memory = measure === 'memory';
+  const root = buildTree(a.sample, s.pivot, a.name, { froglight: frogLightAs(a), measure });
   const rows = flatten(root, s.open);
-  const mark = s.mark ? bytesById(buildTree(s.mark.sample, s.pivot, a.name)) : null;
+  const mark = s.mark ? valuesById(buildTree(s.mark.sample, s.pivot, a.name, { measure })) : null;
+  const was = (id) => (mark ? mark.get(id) || 0 : 0);
   const sel = Math.max(0, rows.findIndex((r) => r.node.id === screen.sel));
   const summary = scalpel.summarize([a.sample], s.top);
   const out = {
@@ -948,7 +1154,14 @@ function treeView(s) {
     label: a.label,
     gone: a.gone,
     pivot: s.pivot,
-    total: MB(root.bytes),
+    measure,
+    unit: measureOf(measure).unit,
+    about: measureOf(measure).about,
+    measured: measuredIn(a.sample, measure),
+    measures: hw.MEASURES.map((m) => ({ key: m.key, label: m.label, text: measuredIn(a.sample, m.key) ? withUnit(m.key, totalOf(a.sample, m.key)) : '–', selected: m.key === measure, measured: measuredIn(a.sample, m.key) })),
+    machine: a.sample.hardware ? hw.machineText(a.sample.hardware.machine, a.sample.hardware.gpuBusy) : null,
+    total: memory ? MB(root.bytes) : root.value,
+    totalText: hw.format(measure, root.value),
     processes: a.sample.processes.length,
     groups: groupsOf(summary),
     tables: s.tables,
@@ -963,9 +1176,12 @@ function treeView(s) {
       kind: r.node.kind,
       group: r.node.group || null,
       pid: r.node.pid || null,
-      mb: MB(r.node.bytes),
-      share: root.bytes ? r.node.bytes / root.bytes : 0,
-      delta: mark ? MB(r.node.bytes - (mark.get(r.node.id) || 0)) : null,
+      mb: memory ? MB(r.node.bytes) : null,
+      value: r.node.value,
+      text: hw.format(measure, r.node.value),
+      share: root.value ? r.node.value / root.value : 0,
+      delta: mark ? (memory ? MB(r.node.value - was(r.node.id)) : r.node.value - was(r.node.id)) : null,
+      deltaText: mark ? (mark.has(r.node.id) ? hw.formatDelta(measure, r.node.value - was(r.node.id)) : 'new') : null,
       isNew: mark ? !mark.has(r.node.id) : false,
       open: r.open,
       leaf: r.node.children.length === 0,
@@ -1035,8 +1251,51 @@ function processView(s) {
       selected: i === screen.sel,
     })),
     heaps: heapIsolates(heaps, roleOfPid),
+    hardware: processHardware(p),
+    columns: CATEGORY_ABOUT.map(([key, about]) => ({ key, about })),
   };
 }
+
+/** What a process takes of the machine beyond memory, a line each: { key, label, text }. */
+function processHardware(p) {
+  const h = p.hardware;
+  const f = hw.format;
+  const vram = { key: 'vram', label: 'GPU memory', text: `${hw.bytesText(hw.gpuMemoryOf(p).bytes)}, footprint's GPU categories`, about: HARDWARE_ABOUT.vram };
+  if (!h) return [vram];
+  const lines = [];
+  if (h.cpu === null) lines.push({ key: 'note', label: 'not yours', text: 'macOS gives its CPU, threads, energy and disk only for your own processes' });
+  else lines.push({ key: 'cpu', label: 'CPU', text: [f('cpu', h.cpu), h.cpuP !== null ? `performance cores ${f('cpu', h.cpuP)}, efficiency cores ${f('cpu', Math.max(0, h.cpu - h.cpuP))}` : null, `${h.totals.cpu.toFixed(1)} s so far`].filter(Boolean).join(' · ') });
+  if (h.threads !== null) lines.push({ key: 'threads', label: 'Threads', text: [`${h.threads}, ${h.running} running`, h.wakeups !== null ? `${Math.round(h.wakeups)} wakeups/s` : null, h.ipc ? `IPC ${h.ipc.toFixed(2)} (instructions per cycle)` : null].filter(Boolean).join(' · ') });
+  lines.push({ key: 'gpu', label: 'GPU', text: `${f('gpu', h.gpu)} of its time · ${h.totals.gpu.toFixed(1)} s so far` });
+  lines.push(vram);
+  if (h.energy !== null) lines.push({ key: 'energy', label: 'Energy', text: [`${f('energy', h.energy)}, its CPU's`, h.energyP !== null ? `${f('energy', h.energyP)} on the performance cores` : null, `${h.totals.energy.toFixed(1)} J so far`].filter(Boolean).join(' · ') });
+  if (h.diskRead !== null) lines.push({ key: 'disk', label: 'Disk', text: `read ${hw.perSecond(h.diskRead)}, written ${hw.perSecond(h.diskWrite)} · ${hw.bytesText(h.totals.diskRead)} read, ${hw.bytesText(h.totals.diskWrite)} written so far` });
+  lines.push({ key: 'network', label: 'Network', text: `in ${hw.perSecond(h.netIn)}, out ${hw.perSecond(h.netOut)} · ${hw.bytesText(h.totals.netIn)} in, ${hw.bytesText(h.totals.netOut)} out on its open sockets` });
+  if (h.neural) lines.push({ key: 'neural', label: 'Neural Engine', text: `${hw.bytesText(h.neural)} of its memory` });
+  for (const line of lines) line.about = line.about || HARDWARE_ABOUT[line.key] || '';
+  return lines;
+}
+
+/** What each line of a process's hardware is, in words. */
+const HARDWARE_ABOUT = {
+  note: '',
+  cpu: 'How busy it kept the CPU over the last second: 100% is one core fully busy, so it can pass 100%. Performance and efficiency cores are the two kinds of core of Apple silicon. So far: its CPU time since it started.',
+  threads: 'Running: on a core at that instant. Wakeups: times per second something (a timer, an event) woke the CPU for it; many keep the CPU from resting. IPC: instructions done per CPU cycle, higher is more work for the same time.',
+  gpu: "The share of the GPU's time spent on its work over the last second. So far: its GPU time since it started.",
+  vram: 'Memory it holds for the GPU: textures, buffers, surfaces. On Apple silicon it is the same RAM, already counted in its footprint.',
+  energy: 'The power its CPU work drew over the last second, as macOS estimates it; the GPU and the screen are not in it. So far: joules since it started.',
+  disk: 'Real storage work: bytes read from and written to the disk, per second and since it started. Reads the cache answered are not in it.',
+  network: 'Bytes received and sent on its sockets that are open now, per second and in all; closed sockets are no longer counted.',
+  neural: "Memory it holds on the Neural Engine, Apple silicon's machine-learning unit.",
+};
+
+/** What the columns of a process's categories are, in words (the window shows them, the terminal too). */
+const CATEGORY_ABOUT = [
+  ['dirty', 'pages it wrote: only it holds them, so they are its footprint (with the compressed and swapped ones). The number that matters.'],
+  ['clean', 'pages read from a file (code, mapped files) and left as they were: the system can drop them and read them again, so they cost nothing.'],
+  ['reclaimable', 'pages it marked purgeable: the system may take them back when memory runs short.'],
+  ['regions', 'how many separate memory ranges of that kind it has mapped: a count, not a size.'],
+];
 
 function heapsView(s) {
   const a = s.a;
@@ -1074,14 +1333,22 @@ function compareView(s) {
   const roles = [...new Set([...Object.keys(ra.roles), ...Object.keys(rb.roles)])]
     .map((role) => row(role, ra.roles[role] ? ra.roles[role].footprint : 0, rb.roles[role] ? rb.roles[role].footprint : 0))
     .sort((x, y) => Math.max(y.a, y.b) - Math.max(x.a, x.b));
+  const hardware = hw.MEASURES.filter((m) => m.key !== 'memory').map((m) => {
+    const [x, y] = [totalOf(a.sample, m.key), totalOf(b.sample, m.key)];
+    const [mx, my] = [measuredIn(a.sample, m.key), measuredIn(b.sample, m.key)];
+    return { key: m.key, label: m.label, about: m.about, a: mx ? x : null, b: my ? y : null, aText: mx ? withUnit(m.key, x) : '–', bText: my ? withUnit(m.key, y) : '–', ratio: mx && my && x > 0 ? y / x : null };
+  });
+  const width = Math.max(14, a.name.length, b.name.length) + 2;
+  const hardwareLines = ['beyond memory, at the last samples (ratio: the second over the first):', `  ${''.padEnd(12)} ${a.name.padStart(width)} ${b.name.padStart(width)} ${'ratio'.padStart(8)}`, ...hardware.map((h) => `  ${h.label.padEnd(12)} ${h.aText.padStart(width)} ${h.bText.padStart(width)} ${(h.ratio === null ? '' : `${h.ratio.toFixed(2)}×`).padStart(8)}`)];
   return {
     names: [a.name, b.name],
     processes: [ra.processes, rb.processes],
     rows,
     roles,
     total: row('total', ra.footprint, rb.footprint),
+    hardware,
     unbound,
-    lines: [...scalpel.renderCase(a.name, ra).split('\n'), '', ...scalpel.renderCase(b.name, rb).split('\n'), '', ...scalpel.renderSideBySide({ [a.name]: ra, [b.name]: rb }).split('\n')],
+    lines: [...scalpel.renderCase(a.name, ra).split('\n'), '', ...scalpel.renderCase(b.name, rb).split('\n'), '', ...scalpel.renderSideBySide({ [a.name]: ra, [b.name]: rb }).split('\n'), '', ...hardwareLines],
   };
 }
 
@@ -1163,6 +1430,27 @@ function statusText(st, screen) {
   return bits.join(' · ');
 }
 
+/** Words to lines no wider than the width. */
+function wrapWords(text, width) {
+  const lines = [''];
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    const last = lines.length - 1;
+    if (lines[last] && lines[last].length + 1 + word.length > width) lines.push(word);
+    else lines[last] = lines[last] ? `${lines[last]} ${word}` : word;
+  }
+  return lines;
+}
+
+/** Parts joined by ' · ', a new line where the next one would pass the width. */
+function wrapParts(parts, width) {
+  const lines = [];
+  for (const part of parts) {
+    if (lines.length && lines[lines.length - 1].length + 3 + part.length <= width) lines[lines.length - 1] += ` · ${part}`;
+    else lines.push(part);
+  }
+  return lines.map((l) => `  ${l}`);
+}
+
 function wrapKeys(keys, width) {
   const lines = [];
   let line = '';
@@ -1184,39 +1472,57 @@ function treesBody(t) {
   const body = [];
   let selected = -1;
   if (t.forCompare !== null) body.push(`compare ${t.forCompare} with:`, '');
-  body.push(`     ${'kind'.padEnd(KIND)} ${'pid'.padStart(6)} ${'procs'.padStart(5)} ${'RSS MB'.padStart(8)}   what`);
+  const cpu = (text) => (t.cpu ? ` ${text.padStart(6)}` : '');
+  body.push(`     ${'kind'.padEnd(KIND)} ${'pid'.padStart(6)} ${'procs'.padStart(5)} ${'RSS MB'.padStart(8)}${cpu('CPU %')}   what`);
   for (const item of t.items) {
     if (item.selected) selected = body.length;
     const tags = item.tags.length ? `[${item.tags.join(', ')}]` : '';
     // (An app's name says what it is; unbound-electron's or FrogLight's would only say the kind again.)
     const name = item.name.replace(new RegExp(` ${item.pid}$`), '');
     const what = [tags, [item.kind === 'electron' || item.kind === 'chromium' ? name : '', item.label].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
-    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}   ${what}${item.unbound ? '   (x: unbound)' : ''}`));
+    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? '   (x: unbound)' : ''}`));
   }
   if (!t.items.length) body.push(t.listed ? '   nothing running worth dissecting (unbound-electron, VS Code, FrogLight, Electron, Chromium): type a pid' : '   listing…');
   if (t.promptSelected) selected = body.length;
   body.push(mark(t.promptSelected, t.typing !== null ? ` … pid: ${t.typing}▏` : ' … type a pid'));
   body.push('', '   RSS counts shared pages in each process: a quick guide; the footprint is read when a tree is opened.');
+  if (t.cpu) body.push("   CPU %: ps's, a recent average over the tree's processes (100% is one core).");
   return { body, selected };
 }
+
+const measureLabel = (key) => measureOf(key).label;
 
 function treeBody(t, cols) {
   if (t.loading) return { body: [`  sampling ${t.name}…`], selected: -1 };
   const body = [];
-  if (t.tables) {
+  const memory = t.measure === 'memory';
+  // (The measures, as tabs: the one the tree is sized by in brackets, each with the tree's total.)
+  body.push(...wrapKeys(t.measures.map((m) => [m.selected ? `[${m.label}]` : m.label, m.text]), (cols || 120) - 4));
+  if (t.about) body.push(...wrapWords(t.about, (cols || 120) - 4).map((l) => `  ${l}`));
+  body.push('');
+  if (memory && t.tables) {
     body.push(...t.caseLines, '');
     body.push(...wrapKeys(t.groups.map((g) => [g.label, `${mb1(g.mb)} (${pct(g.share)})`]), (cols || 120) - 4), '');
     if (t.since) body.push(...t.since.lines, '');
   }
-  const label = Math.max(24, Math.min(LABEL, (cols || 120) - 2 - 1 - 9 - 7 - 2 - BAR - (t.since ? 9 : 0) - 1));
-  body.push(`  ${fit(`${t.pivot === 'role' ? 'by role' : 'by group'}: what`, label)} ${'MB'.padStart(9)} ${'share'.padStart(6)}  ${''.padEnd(BAR)}${t.since ? '  Δ mark'.padStart(9) : ''}`);
+  if (!memory) {
+    // (The machine, cut where its parts meet when the window is narrow.)
+    if (t.machine) body.push(...wrapParts(t.machine.split(' · '), (cols || 120) - 4));
+    if (!t.measured) body.push(`  ${measureLabel(t.measure)}: not measured in this sample (macOS only, and only for your own processes)`);
+    body.push('');
+  }
+  const width = memory ? 9 : 11;
+  const marked = t.rows.some((r) => r.deltaText !== null);
+  const label = Math.max(24, Math.min(LABEL, (cols || 120) - 2 - 1 - width - 7 - 2 - BAR - (marked ? 11 : 0) - 1));
+  const by = t.pivot === 'role' ? 'by role' : memory ? 'by group' : 'by part';
+  body.push(`  ${fit(`${by}: what`, label)} ${(memory ? 'MB' : t.unit).padStart(width)} ${'share'.padStart(6)}  ${''.padEnd(BAR)}${marked ? '  Δ mark'.padStart(memory ? 9 : 11) : ''}`);
   let selected = -1;
   for (const r of t.rows) {
     if (r.selected) selected = body.length;
     const twisty = r.leaf ? ' ' : r.open ? '▾' : '▸';
     const text = `${'  '.repeat(r.depth)}${twisty} ${r.shortcut && r.shortcut <= 9 ? `${r.shortcut} ` : ''}${r.label}${r.note ? `  ${r.note}` : ''}`;
-    const delta = t.since ? (r.isNew ? 'new' : Math.abs(r.delta) < 0.05 ? '·' : `${r.delta > 0 ? '+' : '−'}${Math.abs(r.delta).toFixed(1)}`).padStart(9) : '';
-    body.push(mark(r.selected, `${fit(text, label)} ${mb1(r.mb).padStart(9)} ${pct(r.share).padStart(6)}  ${bar(r.share)}${delta}`));
+    const delta = !marked ? '' : memory ? (r.isNew ? 'new' : Math.abs(r.delta) < 0.05 ? '·' : `${r.delta > 0 ? '+' : '−'}${Math.abs(r.delta).toFixed(1)}`).padStart(9) : (r.deltaText || '').padStart(11);
+    body.push(mark(r.selected, `${fit(text, label)} ${(memory ? mb1(r.mb) : r.text).padStart(width)} ${pct(r.share).padStart(6)}  ${bar(r.share)}${delta}`));
   }
   if (t.gone) body.push('', '  this tree is gone: its last sample is shown');
   return { body, selected };
@@ -1256,10 +1562,20 @@ function runLines(u, cols) {
   ];
 }
 
-function processBody(p) {
+function processBody(p, cols) {
   if (p.gone) return { body: [`  pid ${p.pid} is not in the last sample any more`], selected: -1 };
+  const width = (cols || 120) - 4;
+  // (A line and the words saying what it is under it, indented to its text.)
+  const explained = (label, text, about, pad) => {
+    const words = about ? wrapWords(about, width - pad - 3) : [];
+    // (No text: the words start on the label's line.)
+    const lines = text ? [text, ...words] : words;
+    return lines.map((l, i) => `    ${(i ? '' : label).padEnd(pad)} ${l}`);
+  };
   const body = [`${p.pid} ${p.label} (${p.role}): ${mb1(p.footprint)} MB footprint, ${p.rows.length} categories`, `  ${p.groups.map((g) => `${g.label} ${mb1(g.mb)}`).join(' · ')}`, ''];
-  body.push(`  ${'category'.padEnd(40)} ${'group'.padEnd(12)} ${'dirty'.padStart(8)} ${'share'.padStart(6)} ${'clean'.padStart(8)} ${'reclaim'.padStart(8)} ${'regions'.padStart(7)}${p.marked ? '  Δ mark'.padStart(9) : ''}`);
+  if (p.hardware && p.hardware.length) body.push('  beyond memory, over the last second:', ...p.hardware.flatMap((h) => explained(h.label, h.text, h.about, 14)), '');
+  body.push('  its categories: the kinds of memory macOS tags, in MB but regions', ...p.columns.flatMap((c) => explained(c.key, '', c.about, 12)), '');
+  body.push(`  ${'category'.padEnd(40)} ${'group'.padEnd(12)} ${'dirty MB'.padStart(8)} ${'share'.padStart(6)} ${'clean MB'.padStart(8)} ${'reclaim'.padStart(8)} ${'regions'.padStart(7)}${p.marked ? '  Δ mark'.padStart(9) : ''}`);
   let selected = -1;
   for (const r of p.rows) {
     if (r.selected) selected = body.length;
@@ -1301,7 +1617,7 @@ function renderText(v, { height = 0, cols = 0 } = {}) {
   let part = { body: [], selected: -1 };
   if (v.trees) part = treesBody(v.trees);
   else if (v.tree) part = treeBody(v.tree, cols);
-  else if (v.process) part = processBody(v.process);
+  else if (v.process) part = processBody(v.process, cols);
   else if (v.heaps) part = heapsBody(v.heaps);
   else if (v.compare) part = { body: [...(v.compare.unbound ? runLines(v.compare.unbound, cols) : []), ...(v.compare.loading ? [`  ${v.compare.waiting}`] : v.compare.lines)], selected: -1 };
   else if (v.unbound) part = unboundBody(v.unbound, cols);
@@ -1323,9 +1639,21 @@ const runAsync = (file, args) =>
     execFile(file, args, { encoding: 'utf8', maxBuffer: 1 << 26 }, (error, stdout) => resolve(typeof stdout === 'string' ? stdout : ''));
   });
 
+/** The trees with their CPU now: ps's %CPU (a recent average, 100 is one core) summed over their processes. */
+function withCpu(trees, text) {
+  const byPid = new Map();
+  for (const line of String(text || '').split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(\d+(?:[.,]\d+)?)$/);
+    if (m) byPid.set(Number(m[1]), Number(m[2].replace(',', '.')));
+  }
+  if (!byPid.size) return trees;
+  return trees.map((t) => ({ ...t, cpu: (t.pids || []).reduce((sum, pid) => sum + (byPid.get(pid) || 0), 0) }));
+}
+
 /** The trees running now (findTrees), each told whether its FrogLight windows map the JS bridge (one lsof for all). */
 async function listTrees(self = 0) {
-  const trees = findTrees(await runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']), self);
+  const [table, cpu] = await Promise.all([runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']), runAsync('/bin/ps', ['-axo', 'pid=,%cpu='])]);
+  const trees = withCpu(findTrees(table, self), cpu);
   const pids = trees.flatMap((t) => t.froglights);
   if (!pids.length) return trees;
   return withBridges(trees, bridgeMapped(await runAsync('/usr/sbin/lsof', ['-a', '-p', pids.join(','), '-d', 'txt', '-Fpn'])));
@@ -1342,7 +1670,7 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
       listTrees(self).then((trees) => dispatch({ type: 'trees', trees }), failed('list'));
       break;
     case 'sample':
-      scalpel.collectAsync(effect.pid).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
+      scalpel.collectAsync(effect.pid, undefined, { hardware: true }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
       break;
     case 'save': {
       const text = `${JSON.stringify(effect.result, null, 2)}\n`;
@@ -1380,7 +1708,7 @@ function keyName(str, key = {}) {
 
 /** Options of the interface: --menu (the terminal) or --window, --pid, --every, --json, --top. */
 function parseMenu(argv) {
-  const o = { window: null, pid: null, every: 5, json: null, top: 4 };
+  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--menu') o.window = false;
@@ -1392,7 +1720,11 @@ function parseMenu(argv) {
     } else if (a === '--json') {
       if (i + 1 >= argv.length) throw new Error('--json needs a file');
       o.json = argv[++i];
-    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top)`);
+    } else if (a === '--theme') {
+      const theme = argv[++i];
+      if (!['auto', 'light', 'dark'].includes(theme)) throw new Error('--theme takes auto, light or dark');
+      o.theme = theme;
+    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top, --theme)`);
   }
   return o;
 }
@@ -1486,6 +1818,9 @@ function windowMissing() {
 
 module.exports = {
   EVERY,
+  HARDWARE_ABOUT,
+  CATEGORY_ABOUT,
+  wrapWords,
   UNBOUND,
   findTrees,
   bundleOf,
@@ -1495,6 +1830,10 @@ module.exports = {
   buildTree,
   flatten,
   bytesById,
+  valuesById,
+  valueOf,
+  withCpu,
+  hardwareSummary,
   initial,
   update,
   view,

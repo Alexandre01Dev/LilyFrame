@@ -12,7 +12,7 @@
 // shots (UNBOUND_ELECTRON_FROGLIGHT_ARGS).
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeTheme } = require('electron');
 const ui = require('../scalpel-ui.cjs');
 
 const TEST = process.env.SCALPEL_WINDOW_TEST ? JSON.parse(process.env.SCALPEL_WINDOW_TEST) : null;
@@ -23,6 +23,37 @@ try {
   process.stderr.write(`scalpel: ${error.message}\n`);
   process.exit(2);
 }
+
+// (The theme: --theme, else the one chosen last (kept in the app's data folder; a test's run neither reads nor
+// writes it), else auto, the system's.)
+const THEMES = ['auto', 'light', 'dark'];
+const themeFile = () => path.join(app.getPath('userData'), 'theme.json');
+function savedTheme() {
+  if (TEST) return 'auto';
+  try {
+    const { theme } = JSON.parse(fs.readFileSync(themeFile(), 'utf8'));
+    return THEMES.includes(theme) ? theme : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+let theme = options.theme || savedTheme();
+const systemTheme = () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
+const darkNow = () => (theme === 'auto' ? systemTheme() : theme) === 'dark';
+function sendTheme() {
+  if (win && !win.isDestroyed()) win.webContents.send('theme', { theme, system: systemTheme() });
+}
+ipcMain.on('theme', (_event, name) => {
+  if (!THEMES.includes(name)) return;
+  theme = name;
+  if (!TEST && !options.theme) {
+    try {
+      fs.mkdirSync(path.dirname(themeFile()), { recursive: true });
+      fs.writeFileSync(themeFile(), `${JSON.stringify({ theme })}\n`);
+    } catch {}
+  }
+  sendTheme();
+});
 
 let state = ui.initial({ every: options.every, json: options.json, top: options.top, now: Date.now() });
 let win = null;
@@ -69,6 +100,7 @@ function dispatch(input) {
 ipcMain.on('input', (_event, input) => dispatch(input));
 ipcMain.on('ready', () => {
   if (TEST && win) win.webContents.send('test');
+  sendTheme();
   shown = '';
   send();
 });
@@ -116,7 +148,7 @@ app.whenReady().then(() => {
     height: 820,
     show: false,
     title: 'scalpel',
-    backgroundColor: '#f5f6f8',
+    backgroundColor: darkNow() ? '#14161b' : '#f5f6f8',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true },
   });
   win.once('ready-to-show', () => win.show());

@@ -9,4 +9,6 @@ contextBridge.exposeInMainWorld('scalpel', {
   onView: (fn) => ipcRenderer.on('view', (_event, view) => fn(view)),
   report: (what) => ipcRenderer.send('report', what),
   onTest: (fn) => ipcRenderer.on('test', () => fn()),
+  theme: (name) => ipcRenderer.send('theme', name),
+  onTheme: (fn) => ipcRenderer.on('theme', (_event, t) => fn(t)),
 });

@@ -38,8 +38,42 @@
     --k-pid: #5f6f86;
     --mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
   }
+  /* the dark theme: chosen (data-theme, set by the page from the window's choice), or the system's before one arrives */
+  :root[data-theme="dark"] {
+      --bg: #14161b;
+      --panel: #1c1f26;
+      --panel-2: #20242c;
+      --text: #e6e9ef;
+      --muted: #9aa3b5;
+      --faint: #6d7586;
+      --line: #2d323c;
+      --line-2: #262a33;
+      --accent: #7b9bff;
+      --accent-soft: #263255;
+      --sel: #2a3557;
+      --track: #262a33;
+      --up: #ff8a73;
+      --down: #5fd08f;
+      --warn-bg: #3a2f14;
+      --warn: #f3c86b;
+      --g-js: #f5a524;
+      --g-dom: #a585ff;
+      --g-native: #64a0ff;
+      --g-graphics: #3fd0a4;
+      --g-code: #93a3bb;
+      --g-files: #3cc4e2;
+      --g-stacks: #ff74aa;
+      --g-tables: #a6d64a;
+      --g-other: #737b8a;
+      --k-unbound: #7b9bff;
+      --k-vscode: #4fa8f0;
+      --k-froglight: #3fd0a4;
+      --k-electron: #a585ff;
+      --k-chromium: #f0894a;
+      --k-pid: #93a3bb;
+  }
   @media (prefers-color-scheme: dark) {
-    :root {
+    :root:not([data-theme]) {
       --bg: #14161b;
       --panel: #1c1f26;
       --panel-2: #20242c;
@@ -85,6 +119,11 @@
   }
   button { font: inherit; color: inherit; }
 
+  :root { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  /* (On the dark theme the badges' colours are light: their text dark.) */
+  :root[data-theme="dark"] .badge { color: #10131a; }
+
   /* ---- the bar on top ---- */
   header {
     flex: none;
@@ -102,6 +141,12 @@
   .crumbs .crumb.last:hover { background: none; }
   .crumbs .sep { color: var(--faint); }
   .status { display: flex; gap: 6px; align-items: center; flex: none; }
+  .seg.theme { height: 24px; margin-left: 6px; }
+  .seg.theme button { padding: 0 9px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+  .seg.theme button.on { color: var(--accent); }
+  .seg.theme .disc { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; }
+  .seg.theme [data-theme="auto"] .disc { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+  .seg.theme [data-theme="dark"] .disc { background: currentColor; }
   .pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--line-2); color: var(--muted); white-space: nowrap; }
   .pill.live { background: var(--accent-soft); color: var(--accent); }
   .pill.mark { background: var(--warn-bg); color: var(--warn); }
@@ -204,6 +249,29 @@
   .track { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
   .fill { height: 100%; border-radius: 4px; background: var(--accent); min-width: 1px; }
 
+  /* the measures: what the tree is sized by */
+  .measures { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .measure { flex: 1 1 0; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 5px 11px 6px; cursor: pointer; text-align: left; min-width: 92px; }
+  .measure:hover { border-color: var(--faint); }
+  .measure.on { background: var(--accent-soft); border-color: var(--accent); }
+  .measure .ml { display: block; font-size: 11.5px; color: var(--muted); }
+  .measure.on .ml { color: var(--accent); font-weight: 600; }
+  .measure .mv { display: block; font: 600 13px var(--mono); margin-top: 1px; }
+  .measure.off .mv { color: var(--faint); font-weight: 400; }
+  .machine { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .about { color: var(--muted); margin: -4px 2px 12px; max-width: 900px; }
+  .about b { color: var(--text); font-weight: 600; }
+  .hwlist .why { color: var(--faint); font-size: 12px; margin-top: 1px; max-width: 860px; }
+  .columns { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0 0 10px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font-size: 12px; }
+  .columns dt { font-weight: 600; }
+  .columns dd { margin: 0; color: var(--muted); }
+  td .why { display: block; color: var(--faint); font-size: 11.5px; max-width: 520px; white-space: normal; }
+  .hwlist { display: grid; grid-template-columns: max-content 1fr; gap: 6px 22px; align-items: baseline; }
+  .hwlist dt { color: var(--muted); }
+  .hwlist dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .hwlist dd.note { font-family: inherit; color: var(--warn); }
+  .col-val { width: 92px; flex: none; }
+
   /* the trees running */
   .list .item { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
   .list .item:hover { background: var(--panel-2); }
@@ -222,6 +290,7 @@
   .list .num { width: 96px; flex: none; }
   .list .procs { width: 110px; flex: none; text-align: right; color: var(--muted); }
   .list .procs .num { width: auto; font-weight: 600; color: var(--text); margin-right: 3px; }
+  .list .cpu { width: 64px; flex: none; color: var(--muted); }
   .pidrow { display: flex; gap: 8px; align-items: center; padding: 12px 14px; }
   .pidrow input {
     font: 13px var(--mono);
@@ -269,6 +338,7 @@
     <div class="brand"><span class="blade"></span>scalpel</div>
     <div class="crumbs" id="crumbs"></div>
     <div class="status" id="status"></div>
+    <div class="seg theme" id="theme" title="The window's theme (d)"><button data-theme="auto"><span class="disc"></span>Auto</button><button data-theme="light"><span class="disc"></span>Light</button><button data-theme="dark"><span class="disc"></span>Dark</button></div>
   </div>
   <div class="tools" id="tools"></div>
 </header>
@@ -297,6 +367,16 @@ function delta(v, isNew) {
   return `<span class="delta ${v > 0 ? 'up' : 'down'}">${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}</span>`;
 }
 
+// (A non-memory measure's difference: its text, red when it grew, green when it shrank.)
+function deltaOf(r) {
+  if (r.deltaText === null || r.deltaText === undefined) return '';
+  if (r.isNew) return '<span class="delta up">new</span>';
+  if (r.deltaText === '·') return '<span class="faint">·</span>';
+  return `<span class="delta ${r.delta > 0 ? 'up' : 'down'}">${esc(r.deltaText)}</span>`;
+}
+// (The colours of a measure's parts, the tree's first level, in turn.)
+const PARTS = ['native', 'js', 'dom', 'graphics', 'files', 'stacks', 'tables', 'code', 'other'];
+
 // ---- the bar on top ----
 function drawHeader(v) {
   $('crumbs').innerHTML = v.crumbs
@@ -314,7 +394,7 @@ function drawHeader(v) {
   // (The toolbar's buttons show their own keys: the footer keeps the others, moving through the screen.)
   const onToolbar = new Set([...document.querySelectorAll('#tools [data-key]')].map((b) => b.dataset.key));
   const keys = v.keys.filter(([k]) => !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one)));
-  $('keys').innerHTML = keys.map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
+  $('keys').innerHTML = [...keys, ['d', 'theme']].map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
 }
 
 const tool = (key, label, { on = false, disabled = false } = {}) => `<button class="tool${on ? ' on' : ''}" data-key="${esc(key)}"${disabled ? ' disabled' : ''}>${label}<kbd>${esc(key)}</kbd></button>`;
@@ -348,8 +428,8 @@ function drawTools(v) {
     t.push(tool('s', 'Save JSON'));
     if (v.screen === 'tree' && v.tree && !v.tree.loading) {
       t.push('<span class="gap"></span>');
-      t.push(`<div class="seg"><button data-key="${v.tree.pivot === 'role' ? '' : 'g'}" class="${v.tree.pivot === 'role' ? 'on' : ''}">By role</button><button data-key="${v.tree.pivot === 'group' ? '' : 'g'}" class="${v.tree.pivot === 'group' ? 'on' : ''}">By group</button></div>`);
-      t.push(tool('t', 'Tables', { on: v.tree.tables }));
+      t.push(`<div class="seg"><button data-key="${v.tree.pivot === 'role' ? '' : 'g'}" class="${v.tree.pivot === 'role' ? 'on' : ''}">By role</button><button data-key="${v.tree.pivot === 'group' ? '' : 'g'}" class="${v.tree.pivot === 'group' ? 'on' : ''}">${v.tree.measure === 'memory' ? 'By group' : 'By part'}</button></div>`);
+      if (v.tree.measure === 'memory') t.push(tool('t', 'Tables', { on: v.tree.tables }));
     }
   }
   $('tools').innerHTML = t.join('');
@@ -365,6 +445,7 @@ function drawTrees(t) {
         <span class="name">${esc(it.name)}</span>
         <span class="label">${esc(it.label)}</span>
         <span class="procs"><b class="num">${it.processes}</b> process${it.processes === 1 ? '' : 'es'}</span>
+        ${t.cpu ? `<span class="num cpu">${it.cpu === null ? '–' : `${it.cpu.toFixed(1)}%`}</span>` : ''}
         <span class="num">${mb(it.rss)} MB</span>
         <span class="go">${it.unbound ? `<button class="tool mini" data-unbound="${it.index}" title="Start it again on unbound-electron, beside itself (experimental)">Unbound<span class="tag exp">exp</span></button>` : ''}</span>
       </div>`,
@@ -372,7 +453,7 @@ function drawTrees(t) {
     .join('');
   const none = t.listed ? 'Nothing running worth dissecting: no unbound-electron, VS Code, FrogLight or Electron app. Type a pid below.' : 'Listing the processes…';
   return `<div class="card">
-    <div class="title">${t.forCompare !== null ? `Compare ${esc(t.forCompare)} with…` : 'Running trees'}<span class="sub">RSS, a quick guide: the footprint is read when a tree is opened</span></div>
+    <div class="title">${t.forCompare !== null ? `Compare ${esc(t.forCompare)} with…` : 'Running trees'}<span class="sub">RSS, a quick guide: the footprint is read when a tree is opened${t.cpu ? " · CPU: ps's recent average, 100% is one core" : ''}</span></div>
     <div class="body" style="padding:8px 0 0"><div class="list">${items || `<div class="empty">${none}</div>`}</div>
     <div class="pidrow${t.promptSelected ? ' sel' : ''}"><span class="muted">Or a pid:</span><input id="pid" inputmode="numeric" placeholder="12345" value="${esc(t.typing || '')}"><button class="tool" id="pidgo">Open</button></div></div>
   </div>`;
@@ -409,27 +490,58 @@ function sinceCard(since) {
     <span><b style="margin-left:0">total ${delta(since.total)}</b> MB</span>${chips || '<span class="muted">no group moved by 0.05 MB or more</span>'}</div></div></div>`;
 }
 
+// (The measures as tabs, each with the tree's total: a click sizes the tree by it.)
+const measuresBar = (t) =>
+  `<div class="measures">${t.measures
+    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}" data-measure="${esc(m.key)}" title="${m.measured ? `Size the tree by ${esc(m.label.toLowerCase())}` : 'Not measured in this sample: macOS only, and only for your own processes'}"><span class="ml">${esc(m.label)}</span><span class="mv">${esc(m.text)}</span></button>`)
+    .join('')}</div>${t.about ? `<div class="about"><b>${esc(t.measures.find((m) => m.selected).label)}</b>: ${esc(t.about)}</div>` : ''}`;
+
+// (A measure other than memory: its total, the machine, the first level as a stacked bar.)
+function measureCard(t, what) {
+  const top = t.rows.filter((r) => r.depth === 1);
+  const colorOf = (i) => `var(--g-${PARTS[i % PARTS.length]})`;
+  const stack = top.map((r, i) => `<div style="width:${(r.share * 100).toFixed(3)}%;background:${colorOf(i)}" title="${esc(r.label)}"></div>`).join('');
+  const legend = top.map((r, i) => `<span><span class="sw" style="background:${colorOf(i)}"></span>${esc(r.label)}<b>${esc(r.text)}</b><i>${pct(r.share)}</i></span>`).join('');
+  const unmeasured = t.measured ? '' : '<div class="machine">Not measured in this sample: macOS gives it only for your own processes, and only on macOS.</div>';
+  return `<div class="card"><div class="summary">
+    <div class="total"><div class="big">${esc(t.totalText)}${t.unit === 'MB' ? '<small>MB</small>' : ''}</div><div class="what">${what}</div></div>
+    <div class="stack-wrap"><div class="stack">${stack}</div><div class="legend">${legend}</div>${t.machine ? `<div class="machine">${esc(t.machine)}</div>` : ''}${unmeasured}</div>
+  </div></div>`;
+}
+
 function drawTree(t) {
   if (t.loading) return `<div class="card"><div class="empty">Sampling ${esc(t.name)}: one footprint call per process…</div></div>`;
   const parts = [];
+  const memory = t.measure === 'memory';
   const kind = t.tags && t.tags.length ? `<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap"><span class="badge" style="background:${kindColor(t.kind === 'froglight' && !t.tags.includes('native') ? 'unbound-electron' : t.kind)}">${esc(t.kindLabel)}</span>${tags(t.tags)}</div>` : '';
-  parts.push(summaryCard(t.name, t.total, `${t.processes} process${t.processes === 1 ? '' : 'es'}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`, t.groups));
-  if (t.since) parts.push(sinceCard(t.since));
-  if (t.tables) parts.push(roleTableCard(t.table));
+  const what = `${memory ? 'footprint of ' : ''}${t.processes} process${t.processes === 1 ? '' : 'es'}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
+  parts.push(measuresBar(t));
+  if (memory) {
+    parts.push(summaryCard(t.name, t.total, what, t.groups));
+    if (t.since) parts.push(sinceCard(t.since));
+    if (t.tables) parts.push(roleTableCard(t.table));
+  } else {
+    parts.push(measureCard(t, what));
+  }
+  const marked = t.rows.some((r) => r.deltaText !== null && r.deltaText !== undefined);
+  const PALETTE = new Map(t.rows.filter((r) => r.depth === 1).map((r, i) => [r.id, `var(--g-${PARTS[i % PARTS.length]})`]));
+  // (Memory's bars wear their group's colour; another measure's, the colour of the first-level row they are under.)
+  const barColor = (r) => (memory ? color(r.group) : PALETTE.get(r.id) || PALETTE.get(r.id.split('/')[0]) || 'var(--accent)');
   const rows = t.rows
     .map((r) => {
       const twisty = r.leaf ? '' : r.open ? '▾' : '▸';
       return `<div class="row k-${r.kind}${r.selected ? ' sel' : ''}" data-id="${esc(r.id)}" data-pid="${r.pid || ''}">
         <span class="what" style="padding-left:${r.depth * 18}px"><span class="twisty">${twisty}</span>${r.shortcut && r.shortcut <= 9 ? `<span class="key">${r.shortcut}</span>` : ''}<span class="label">${esc(r.label)}</span>${r.note ? `<span class="note">${esc(r.note)}</span>` : ''}</span>
-        <span class="num col-mb">${mb1(r.mb)}</span>
+        <span class="num ${memory ? 'col-mb' : 'col-val'}">${memory ? mb1(r.mb) : esc(r.text)}</span>
         <span class="num col-share">${pct(r.share)}</span>
-        <span class="col-bar"><div class="track"><div class="fill" style="width:${(r.share * 100).toFixed(2)}%;background:${color(r.group)}"></div></div></span>
-        ${t.since ? `<span class="num col-delta">${delta(r.delta, r.isNew)}</span>` : ''}
+        <span class="col-bar"><div class="track"><div class="fill" style="width:${(r.share * 100).toFixed(2)}%;background:${barColor(r)}"></div></div></span>
+        ${marked ? `<span class="num ${memory ? 'col-delta' : 'col-val'}">${memory ? delta(r.delta, r.isNew) : deltaOf(r)}</span>` : ''}
       </div>`;
     })
     .join('');
+  const heading = memory ? (t.pivot === 'role' ? 'By role, process, group and category' : 'By group, category and process') : t.pivot === 'role' ? 'By role, process and part' : 'By part and process';
   parts.push(`<div class="card" id="spark">
-    <div class="tree-head"><span style="flex:1">${t.pivot === 'role' ? 'By role, process, group and category' : 'By group, category and process'}</span><span class="num col-mb">MB</span><span class="num col-share">share</span><span class="col-bar"></span>${t.since ? '<span class="num col-delta">Δ mark</span>' : ''}</div>
+    <div class="tree-head"><span style="flex:1">${heading}</span><span class="num ${memory ? 'col-mb' : 'col-val'}">${esc(memory ? 'MB' : t.unit)}</span><span class="num col-share">share</span><span class="col-bar"></span>${marked ? `<span class="num ${memory ? 'col-delta' : 'col-val'}">Δ mark</span>` : ''}</div>
     ${rows}
   </div>`);
   if (t.gone) parts.push('<div class="card"><div class="empty">This tree is gone: its last sample is shown.</div></div>');
@@ -452,7 +564,7 @@ function heapsTable(isolates, sel = -1) {
 
 function drawProcess(p) {
   if (p.gone) return `<div class="card"><div class="empty">pid ${p.pid} is not in the last sample any more.</div></div>`;
-  const parts = [summaryCard('', p.footprint, `${esc(p.role)} · pid ${p.pid} · ${esc(p.label)}`, p.groups)];
+  const parts = [summaryCard('', p.footprint, `footprint · ${esc(p.role)} · pid ${p.pid} · ${esc(p.label)}`, p.groups)];
   const rows = p.rows
     .map(
       (r) => `<tr class="${r.selected ? 'sel' : ''}">
@@ -464,8 +576,13 @@ function drawProcess(p) {
       ${p.marked ? `<td class="num">${delta(r.delta)}</td>` : ''}</tr>`,
     )
     .join('');
-  parts.push(`<div class="card"><div class="title">Its ${p.rows.length} categories<span class="sub">MB, as footprint charges them: dirty, compressed and swapped pages</span></div><div class="body"><table>
-    <tr><th class="l">category</th><th class="l">group</th><th>dirty</th><th></th><th>clean</th><th>reclaimable</th><th>regions</th>${p.marked ? '<th>Δ mark</th>' : ''}</tr>${rows}</table></div></div>`);
+  const columns = (p.columns || []).map((c) => `<dt>${esc(c.key)}</dt><dd>${esc(c.about)}</dd>`).join('');
+  parts.push(`<div class="card"><div class="title">Its ${p.rows.length} categories<span class="sub">the kinds of memory macOS tags, biggest first · MB, but regions</span></div><div class="body">${columns ? `<dl class="columns">${columns}</dl>` : ''}<table>
+    <tr><th class="l">category</th><th class="l">group</th><th>dirty MB</th><th class="l">share of its footprint</th><th>clean MB</th><th>reclaimable MB</th><th>regions</th>${p.marked ? '<th>Δ mark MB</th>' : ''}</tr>${rows}</table></div></div>`);
+  if (p.hardware && p.hardware.length) {
+    const lines = p.hardware.map((h) => `<dt>${esc(h.label)}</dt><dd class="${h.key === 'note' ? 'note' : ''}"><div>${esc(h.text)}</div>${h.about ? `<div class="why">${esc(h.about)}</div>` : ''}</dd>`).join('');
+    parts.splice(1, 0, `<div class="card"><div class="title">Beyond memory<span class="sub">what it takes of the machine, between two reads a second apart</span></div><div class="body"><dl class="hwlist" style="margin:0">${lines}</dl></div></div>`);
+  }
   if (p.heaps.length) parts.push(`<div class="card"><div class="title">Its V8 heaps<span class="sub">UNBOUND_ELECTRON_HEAP_STATS</span></div><div class="body">${heapsTable(p.heaps)}</div></div>`);
   return parts.join('');
 }
@@ -514,7 +631,23 @@ function drawCompare(c) {
     return `<table>${head(what)}${rows.map((r) => line(r)).join('')}${total ? line(total, 'all') : ''}</table>`;
   };
   return `${runCard(c.unbound)}<div class="card"><div class="title">Side by side<span class="sub">MB · ${c.processes[0]} and ${c.processes[1]} processes · the difference is the second less the first</span></div><div class="body">${table('group', c.rows, c.total)}</div></div>
-  <div class="card"><div class="title">By role<span class="sub">MB</span></div><div class="body">${table('role', c.roles, null)}</div></div>`;
+  <div class="card"><div class="title">By role<span class="sub">MB</span></div><div class="body">${table('role', c.roles, null)}</div></div>
+  ${hardwareCompare(c)}`;
+}
+
+// (Both trees on every measure beyond memory, at their last samples.)
+function hardwareCompare(c) {
+  if (!c.hardware || !c.hardware.length) return '';
+  const rows = c.hardware
+    .map((h) => {
+      const max = Math.max(h.a || 0, h.b || 0, 1e-9);
+      const bar = (v, second) => `<td style="width:140px"><div class="track"><div class="fill" style="width:${v === null ? 0 : ((v / max) * 100).toFixed(2)}%;background:${second ? 'var(--accent)' : 'var(--faint)'}"></div></div></td>`;
+      const r = h.ratio === null ? '' : `${h.ratio.toFixed(2)}×`;
+      return `<tr><td class="l">${esc(h.label)}${h.about ? `<span class="why">${esc(h.about)}</span>` : ''}</td><td class="num">${esc(h.aText)}</td>${bar(h.a, false)}<td class="num">${esc(h.bText)}</td>${bar(h.b, true)}<td class="num muted">${r}</td></tr>`;
+    })
+    .join('');
+  return `<div class="card"><div class="title">Beyond memory<span class="sub">CPU, GPU, energy, disk, network and threads at the last samples · – is not measured</span></div><div class="body"><table>
+    <tr><th class="l">measure</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>second / first</th></tr>${rows}</table></div></div>`;
 }
 
 // ---- drawing a view, keeping the selected line in sight ----
@@ -567,8 +700,34 @@ function report(v) {
     start: Boolean(document.querySelector('.actions [data-key="enter"]')),
     run: v.compare && v.compare.unbound ? { phase: v.compare.unbound.phase, pid: v.compare.unbound.pid, dir: v.compare.unbound.dir, log: v.compare.unbound.lines } : null,
     compared: v.compare && !v.compare.loading ? v.compare.processes : null,
+    measure: v.tree && !v.tree.loading ? v.tree.measure : null,
+    theme: document.documentElement.dataset.theme,
+    themeChosen: theme.theme,
+    background: getComputedStyle(document.body).backgroundColor,
+    about: (document.querySelector('.about') || {}).textContent || null,
+    columns: [...document.querySelectorAll('.columns dt')].map((d) => d.textContent),
+    measures: [...document.querySelectorAll('.measure')].map((m) => m.querySelector('.ml').textContent),
+    valueHead: (document.querySelector('.tree-head .col-val, .tree-head .col-mb') || {}).textContent || null,
+    hardware: [...document.querySelectorAll('.hwlist dt')].map((d) => d.textContent),
+    hardwareCompared: document.querySelectorAll('main .card:last-child table tr').length,
   });
 }
+
+// ---- the theme: auto (the system's), light or dark; the window keeps the choice ----
+let theme = { theme: 'auto', system: 'light' };
+const THEMES = ['auto', 'light', 'dark'];
+function applyTheme() {
+  document.documentElement.dataset.theme = theme.theme === 'auto' ? theme.system : theme.theme;
+  for (const b of document.querySelectorAll('#theme button')) b.classList.toggle('on', b.dataset.theme === theme.theme);
+}
+function chooseTheme(name) {
+  theme = { ...theme, theme: name };
+  applyTheme();
+  if (window.scalpel.theme) window.scalpel.theme(name);
+}
+applyTheme();
+// (Told before the first view: a test's first report already carries it.)
+if (window.scalpel.onTheme) window.scalpel.onTheme((t) => { theme = t; applyTheme(); });
 
 // ---- input: keys and clicks to the model ----
 const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'enter', Escape: 'escape', ' ': 'space', PageUp: 'pageup', PageDown: 'pagedown', Home: 'home', End: 'end', Backspace: 'backspace' };
@@ -582,6 +741,11 @@ document.addEventListener('keydown', (e) => {
     } else if (e.key === 'Escape') {
       target.blur();
     }
+    return;
+  }
+  if (e.key === 'd') {
+    e.preventDefault();
+    chooseTheme(THEMES[(THEMES.indexOf(theme.theme) + 1) % THEMES.length]);
     return;
   }
   if (e.key === 'p' && current && current.screen === 'trees' && $('pid')) {
@@ -601,7 +765,11 @@ function openPid() {
 document.addEventListener('click', (e) => {
   const at = (sel) => e.target.closest && e.target.closest(sel);
   let el;
-  if ((el = at('[data-unbound]'))) {
+  if ((el = at('#theme [data-theme]'))) {
+    chooseTheme(el.dataset.theme);
+  } else if ((el = at('[data-measure]'))) {
+    send({ type: 'measure', key: el.dataset.measure });
+  } else if ((el = at('[data-unbound]'))) {
     send({ type: 'unbound', index: Number(el.dataset.unbound) });
   } else if ((el = at('[data-key]'))) {
     if (el.dataset.key && !el.disabled) send(el.dataset.key);
