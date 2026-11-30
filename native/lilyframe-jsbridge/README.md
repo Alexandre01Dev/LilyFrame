@@ -255,13 +255,16 @@ arena frees each detached subtree that script cannot reach (`Dom::reclaim`): no 
 shadow host, no streaming parse is open. A wrapper is held strongly while its node is in a document; a detached subtree
 that only its wrappers keep has them held weakly from the next pass on (`WeakRef`, as one group: script holding one of
 its nodes keeps the whole subtree, with every wrapper's expandos and listeners), and the pass after the engine collected
-them (`FinalizationRegistry`) frees it. What script gets for a node (childNodes, style, dataset, classList, attributes,
-live collections, a StaticRange) holds its wrapper; a live range's boundaries and the focused or hovered element keep
-their subtree pass by pass; a change to a subtree held weakly makes it strong first. Every realm then forgets what it
-kept by the freed ids. A freed id waits out a 5 s quarantine before a new node gets it, so a task queued with a raw id
-finds the node gone (`__dom.kind` 0) rather than another one. `LILYFRAME_KEEP_NODES=1` frees nothing;
-`LILYFRAME_TRACE_RECLAIM=1` prints each pass (nodes freed, in use, in the arena). An engine without WeakRef or
-FinalizationRegistry keeps every wrapper strong: a detached node script reached stays.
+them (`FinalizationRegistry`) frees it. Engines clear weak references in full collections only, which V8 may not run for
+minutes on a busy page: once the nodes waiting for one pass 2048 (or half the live ones), the pass asks for it (V8:
+moderate memory pressure, an incremental marking; QuickJS: its cycle collection). What script gets for a node
+(childNodes, style, dataset, classList, attributes, live collections, a StaticRange) holds its wrapper; a live range's
+boundaries and the focused or hovered element keep their subtree pass by pass; a change to a subtree held weakly makes
+it strong first. Every realm then forgets what it kept by the freed ids. A freed id waits out a 5 s quarantine before a
+new node gets it, so a task queued with a raw id finds the node gone (`__dom.kind` 0) rather than another one.
+`LILYFRAME_KEEP_NODES=1` frees nothing; `LILYFRAME_TRACE_RECLAIM=1` prints each pass (nodes freed, in use, in the
+arena). An engine without WeakRef or FinalizationRegistry keeps every wrapper strong: a detached node script reached
+stays.
 
 Measured: the same todo app in Preact 10, React 18, Vue 3, Alpine 3, jQuery 3, Lit 3 and Solid 1.9, driven as a user
 would (`tests/frameworks`), equals Edge 158's serialization at each of its 9 steps: 63 of 63 (1 of 45 for the first

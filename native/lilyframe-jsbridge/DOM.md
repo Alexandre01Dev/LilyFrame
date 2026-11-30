@@ -99,17 +99,22 @@ node keeps its subtree for that pass only (`__dom.keep`). A detached subtree kep
 (`__dom.held`) and marked WEAK: its wrappers are held weakly from then on (`WeakRef`), and as one group, each keeping
 the others, so that script holding any of its nodes keeps the whole subtree and what every wrapper carries (expandos,
 listeners, the cached childNodes or style). Once the engine collects the group (`FinalizationRegistry`), the next pass
-unholds its nodes (`__dom.unhold`) and frees the subtree. A change to a WEAK subtree (an insertion, a removal, a shadow
-root, a range set in it) makes it strong first (`__dom.promoted`, read after each native mutator, and `__dom.promote`),
-before any script runs; the next pass weakens what is still detached. What script gets for a node (childNodes,
-children, style, dataset, classList, attributes and Attr nodes, live collections, a sheet, a StaticRange) holds its
-wrapper (`pins`) and is cached by it in WeakMaps; a task about to fire at a node (an image's load or error, a details
-toggle, a dialog's close) holds it until then; observers do not hold their targets, as in a browser. Every realm forgets
-what it kept by the freed ids, and the ids wait out a 5 s quarantine before new nodes get them (a task queued with a raw
-id finds its node gone, never another). quickjs-ng holds a FinalizationRegistry's unregister token strongly: the token is
-the WeakRef, never the wrapper (which would never be collected). Left: a document script made once it reached one of its
-nodes, and a detached shadow host's subtree, stay for the world's life; without WeakRef or FinalizationRegistry every
-wrapper stays strong. Strings are interned per world (tag and attribute names, class names, common values).
+unholds its nodes (`__dom.unhold`) and frees the subtree. Engines clear weak references in full collections only, which
+V8 may not run for minutes on a busy page (Scalpel's window reached 14,000 nodes in use between two, 769 after each):
+once the nodes made WEAK since the last one pass 2048, or half the live ones, the pass asks the engine for one
+(`__dom.collect`: V8's moderate memory pressure, which starts an incremental marking; QuickJS's cycle collection), and
+the same window then stays between 1,400 and 3,500 nodes in use, its arena flat at 4,942. A change to a WEAK subtree (an
+insertion, a removal, a shadow root, a range set in it) makes it strong first (`__dom.promoted`, read after each native
+mutator, and `__dom.promote`), before any script runs; the next pass weakens what is still detached. What script gets
+for a node (childNodes, children, style, dataset, classList, attributes and Attr nodes, live collections, a sheet, a
+StaticRange) holds its wrapper (`pins`) and is cached by it in WeakMaps; a task about to fire at a node (an image's load
+or error, a details toggle, a dialog's close) holds it until then; observers do not hold their targets, as in a browser.
+Every realm forgets what it kept by the freed ids, and the ids wait out a 5 s quarantine before new nodes get them (a
+task queued with a raw id finds its node gone, never another). quickjs-ng holds a FinalizationRegistry's unregister
+token strongly: the token is the WeakRef, never the wrapper (which would never be collected). Left: a document script
+made once it reached one of its nodes, and a detached shadow host's subtree, stay for the world's life; without WeakRef
+or FinalizationRegistry every wrapper stays strong. Strings are interned per world (tag and attribute names, class
+names, common values).
 
 ## The host
 
