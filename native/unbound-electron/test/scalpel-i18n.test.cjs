@@ -169,7 +169,7 @@ const PS = [
 const SLACK = { pid: 500, kind: 'electron', name: 'Slack 500', label: '', processes: 3, rss: 400 * MB, native: null, bundle: '/Applications/Slack.app', froglights: [], jsBridge: null };
 const TREES = [
   { pid: 100, kind: 'unbound-electron', name: 'unbound-electron 100', label: 'examples/hello', processes: 2, rss: 300 * MB, native: null, bundle: null, froglights: [36884], jsBridge: true, cpu: 0.4 },
-  { pid: 400, kind: 'vscode', name: 'VS Code 400', label: 'data tmp/u', processes: 9, rss: 900 * MB, native: null, bundle: null, froglights: [], jsBridge: null },
+  { pid: 400, kind: 'electron', vscode: true, name: 'VS Code 400', label: 'data tmp/u', processes: 9, rss: 900 * MB, native: null, bundle: null, froglights: [], jsBridge: null },
   SLACK,
 ];
 const PROBE = { kind: 'asar', path: '/Applications/Slack.app/Contents/Resources/app.asar', resources: '/Applications/Slack.app/Contents/Resources', files: 1234, bytes: 96 * MB, free: 4000 * MB, problem: null };

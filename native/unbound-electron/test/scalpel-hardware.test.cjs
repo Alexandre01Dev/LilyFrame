@@ -183,7 +183,7 @@ function sampleOf({ cpu = [0.25, 0.6], hardware = true } = {}) {
 }
 const TREES = [
   { pid: 100, kind: 'unbound-electron', name: 'unbound-electron 100', label: 'examples/hello', processes: 2, rss: 300 * MB, pids: [100, 36884] },
-  { pid: 400, kind: 'vscode', name: 'VS Code 400', label: 'data', processes: 2, rss: 900 * MB, pids: [400, 401] },
+  { pid: 400, kind: 'electron', vscode: true, name: 'VS Code 400', label: 'data', processes: 2, rss: 900 * MB, pids: [400, 401] },
 ];
 const AT = new Date(2026, 10, 30, 14, 5, 9).getTime();
 function run(state, ...inputs) {

@@ -33,7 +33,6 @@
     --g-tables: #6a9a12;
     --g-other: #a0a7b4;
     --k-unbound: #3d63dd;
-    --k-vscode: #1f7fd0;
     --k-froglight: #12a07a;
     --k-electron: #7c4ddb;
     --k-chromium: #c2560f;
@@ -69,7 +68,6 @@
       --g-tables: #a6d64a;
       --g-other: #737b8a;
       --k-unbound: #7b9bff;
-      --k-vscode: #4fa8f0;
       --k-froglight: #3fd0a4;
       --k-electron: #a585ff;
       --k-chromium: #f0894a;
@@ -104,7 +102,6 @@
       --g-tables: #a6d64a;
       --g-other: #737b8a;
       --k-unbound: #7b9bff;
-      --k-vscode: #4fa8f0;
       --k-froglight: #3fd0a4;
       --k-electron: #a585ff;
       --k-chromium: #f0894a;
@@ -589,7 +586,7 @@ function drawTools(v) {
       t.push(tool('h', tr('V8 heaps'), { disabled: !v.tree.heaps }));
       if (v.tree.framesOffered) t.push(tool('f', tr('Frames')));
       t.push(tool('c', tr('Compare')));
-      if (v.tree.kind === 'electron') t.push(unboundTool(!st.gone));
+      if (v.tree.unbound) t.push(unboundTool(!st.gone));
     }
     t.push(tool('s', tr('Save JSON')));
     if (v.screen === 'tree' && v.tree && !v.tree.loading) {

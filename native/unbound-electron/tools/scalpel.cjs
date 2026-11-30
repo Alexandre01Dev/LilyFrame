@@ -28,12 +28,13 @@
 //
 // The cases take turns run after run (as measure-tree's do), and what is reported is the median over all samples. The
 // collection (collect, dissect, summarize, resultOf) returns plain data, the same that --json writes, for other front
-// ends. The interface is one: it lists the trees running now (unbound-electron's, VS Code's, FrogLight's, other
-// Electron and Chromium apps'), samples the one picked, and opens it as spark opens a profile: the tree, its roles, processes,
-// groups, categories and V8 spaces, each with its share; it marks a sample and shows the difference against it,
-// compares two trees, refreshes on a timer and saves the JSON. With no argument it opens in a LilyFrame window
-// (tools/scalpel-window, an app on unbound-electron) when there is a terminal to start from, and in the terminal with
-// --menu or when FrogLight is not built. Without a terminal, or with the other options, nothing changes. macOS only.
+// ends. The interface is one: it lists the trees running now (unbound-electron's, FrogLight's, Electron apps' with VS
+// Code's among them, Chromium apps'), samples the one picked, and opens it as spark opens a profile: the tree, its
+// roles, processes, groups, categories and V8 spaces, each with its share; it marks a sample and shows the difference
+// against it, compares two trees, refreshes on a timer and saves the JSON. With no argument it opens in a LilyFrame
+// window (tools/scalpel-window, an app on unbound-electron) when there is a terminal to start from, and in the
+// terminal with --menu or when FrogLight is not built. Without a terminal, or with the other options, nothing changes.
+// macOS only.
 // The interface speaks English, French, Spanish, German or Portuguese (--lang en|fr|es|de|pt, L to change it, the
 // window's picker, which the window remembers); this printout and the JSON stay in English.
 
