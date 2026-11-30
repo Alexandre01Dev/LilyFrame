@@ -1,0 +1,41 @@
+# //lilyframe/net: lfnet.h, LilyFrame's C ABI over Chromium's //net, as one shared library.
+#
+# DRAFT, NOT RUN YET: written against the build files of Chrome stable's tag 159.0.8154.34, read through Gitiles; it
+# has not been through `gn gen`. This directory goes at src/lilyframe/net in a sparse checkout of that tag, and no file
+# of Chromium's tree is patched (README.md has the commands, docs/cronet.md "The trusted build path" the sources).
+
+import("//build/util/process_version.gni")
+
+# LFNET_CHROMIUM_VERSION, from the tag's //chrome/VERSION (lfnet_chromium_version()).
+process_version("lfnet_version") {
+  template_file = "lfnet_version.h.in"
+  sources = [ "//chrome/VERSION" ]
+  output = "$target_gen_dir/lfnet_version.h"
+}
+
+shared_library("lfnet") {
+  public = [ "lfnet.h" ]
+  sources = [ "lfnet.cc" ]
+
+  # LFNET_EXPORT is dllexport on Windows while building the library.
+  defines = [ "LFNET_IMPLEMENTATION" ]
+
+  deps = [
+    ":lfnet_version",
+    "//base",
+    "//net",
+    "//url",
+  ]
+
+  # Only lfnet_* leaves the library. Chromium's //base, //net, BoringSSL, libc++ and Rust code stay inside, so they
+  # never meet another copy in the host process (an Electron app's own Chromium, an OpenSSL). Chromium already builds
+  # with hidden visibility; the lists make it a link-time fact rather than a default. On Windows only what
+  # LFNET_EXPORT marks is exported.
+  if (is_apple) {
+    inputs = [ "lfnet.exports" ]
+    ldflags = [ "-Wl,-exported_symbols_list," + rebase_path("lfnet.exports", root_build_dir) ]
+  } else if (is_linux || is_chromeos) {
+    inputs = [ "lfnet.lds" ]
+    ldflags = [ "-Wl,--version-script=" + rebase_path("lfnet.lds", root_build_dir) ]
+  }
+}

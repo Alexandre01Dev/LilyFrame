@@ -1,0 +1,17 @@
+# The symbols liblfnet.dylib exports: lfnet.h's functions, in its order, nothing of Chromium's (BUILD.gn).
+# tests/abi.rs checks that this list and lfnet.h name the same functions.
+_lfnet_abi_version
+_lfnet_chromium_version
+_lfnet_error_name
+_lfnet_engine_create
+_lfnet_engine_destroy
+_lfnet_request_start
+_lfnet_request_wait_head
+_lfnet_request_endpoint
+_lfnet_request_resume
+_lfnet_request_upload_progress
+_lfnet_request_head
+_lfnet_request_read
+_lfnet_request_buffered
+_lfnet_request_cancel
+_lfnet_request_destroy

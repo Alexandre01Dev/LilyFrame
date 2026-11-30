@@ -165,9 +165,10 @@ typedef struct lfnet_request_options {
   size_t header_count;
   const void* body;  /* copied before lfnet_request_start returns */
   size_t body_len;
-  /* Called on the library's network thread each time the request has news (connected, upload progress, head, data,
-   * end, error), so that an asynchronous consumer can wait on its own terms. It must return quickly and call no
-   * lfnet_* function. Not called once lfnet_request_destroy has returned, nor while it runs. NULL: none. */
+  /* Called each time the request has news (connected, upload progress, head, data, end, error), so that an
+   * asynchronous consumer can wait on its own terms: on the library's network thread, or on the thread that calls
+   * lfnet_request_cancel. It must return quickly, take no lock that thread may hold, and call no lfnet_* function.
+   * Not called once lfnet_request_destroy has returned, nor while it runs. NULL: none. */
   void (*notify)(void* context);
   void* notify_context;
 } lfnet_request_options;

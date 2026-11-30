@@ -176,6 +176,38 @@ fn the_rust_mirror_matches_the_header() {
     assert_eq!(defined, compared, "lfnet.h's constants, in order, against those tests/c/layout.c prints");
 }
 
+/// The functions a file marks `LFNET_EXPORT`, in order: `LFNET_EXPORT <type> lfnet_x(`.
+fn exported(source: &str) -> Vec<String> {
+    let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.split("LFNET_EXPORT ")
+        .skip(1)
+        .filter_map(|after| {
+            let signature = &after[..after.find('(')?];
+            let name = signature.rsplit([' ', '*']).next()?;
+            name.starts_with("lfnet_").then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// Until Chromium's build runs (docs/cronet.md), the draft library is held to the header this way: lfnet.cc defines
+/// each function lfnet.h declares, and the export lists name exactly those.
+#[test]
+fn the_library_and_its_export_lists_cover_the_header() {
+    let read = |file: &str| std::fs::read_to_string(crate_dir().join("lfnet").join(file)).unwrap();
+    let declared = exported(&read("lfnet.h"));
+    assert_eq!(declared.len(), 15, "{declared:?}");
+    assert_eq!(exported(&read("lfnet.cc")), declared, "lfnet.cc's definitions, in the header's order");
+    let listed: Vec<String> = read("lfnet.exports")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.strip_prefix('_').unwrap_or_else(|| panic!("{l}: Mach-O names start with _")).to_string())
+        .collect();
+    assert_eq!(listed, declared, "lfnet.exports (macOS)");
+    let script: String = read("lfnet.lds").split_whitespace().collect();
+    assert!(script.contains("global:lfnet_*;local:*;"), "lfnet.lds (Linux) exports lfnet_* only: {script}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_consumer_in_c() {
