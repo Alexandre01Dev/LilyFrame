@@ -2799,6 +2799,16 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     // An Electron window's preload (its main process's runtime and the app's own) runs before the page's
                     // scripts, the page's DOM there.
                     let preload = electron_window.as_ref().and_then(|_| lilyframe_host::electron::preload());
+                    // The inspector open with the page (--inspect): its network recorder goes first, so that the requests
+                    // of the page's loading are seen too (inspect_panels.rs); opened later, it records from then on.
+                    let preload = match (args.inspect, preload) {
+                        (false, preload) => preload.map(|p| ("unbound-electron-preload.js", p)),
+                        (true, None) => Some((lilyframe_host::inspect::panels::PANELS_FILE, lilyframe_host::inspect::panels::PANELS.to_string())),
+                        (true, Some(p)) => Some((
+                            "unbound-electron-preload.js",
+                            format!("try {{\n{}\n}} catch (e) {{ console.error('inspector: ' + e); }}\n{p}", lilyframe_host::inspect::panels::PANELS),
+                        )),
+                    };
                     let s = lilyframe_host::scripts::Scripts::start_with_preload(
                         w,
                         &mut view,
@@ -2808,7 +2818,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         live.take(),
                         "",
                         grants.clone(),
-                        preload.as_deref().map(|p| ("unbound-electron-preload.js", p)),
+                        preload.as_ref().map(|(name, p)| (*name, p.as_str())),
                     );
                     if let Some(ew) = electron_window.as_mut() {
                         ew.page_loaded();

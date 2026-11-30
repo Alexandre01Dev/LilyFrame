@@ -1008,6 +1008,11 @@ impl LiveSite {
         &self.root
     }
 
+    /// The page's address (its scripts' `location.href`).
+    pub fn href(&self) -> &str {
+        &self.href
+    }
+
     /// Whether the page is compiled for a dark colour scheme (`prefers-color-scheme`): its options' choice, else the
     /// system's, as the compiler answers its media queries.
     pub fn color_scheme_dark(&self) -> bool {

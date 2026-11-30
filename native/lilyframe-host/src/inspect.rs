@@ -25,6 +25,9 @@ use std::collections::{BTreeMap, HashMap};
 pub mod device;
 use device::Device;
 
+#[path = "inspect_panels.rs"]
+pub mod panels;
+
 /// A node as the protocol names it: `e<id>`, an element (or text) of the page's DOM by its index there, the same
 /// across the page's compilations; `n<index>`, a core node of a page without a DOM (a bundle), by its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -133,6 +136,9 @@ pub struct Inspector {
     pub offers_device: bool,
     /// The device bar's menu is open: the host gives the bar the room under it, over the page, until it closes.
     pub device_menu: bool,
+    /// The Network panel's log (inspect_panels.rs), and whether the panels' helpers are in the page's world.
+    net: panels::NetLog,
+    panels: bool,
 }
 
 /// The overlay's box on its way from one node to the next (`Inspector::motion`).
@@ -774,6 +780,13 @@ impl Inspector {
                 }
                 Ok(self.device.to_json())
             }
+            "network.list" => self.network_list(t, r),
+            "network.body" => self.network_body(t, r),
+            "network.clear" => self.network_clear(t),
+            "network.record" => self.network_record(t, r),
+            "storage.list" | "storage.usage" | "storage.set" | "storage.remove" | "storage.clear" | "idb.start" | "idb.result" => self.storage(t, op, r),
+            "sources.list" => self.sources_list(t),
+            "sources.read" => self.sources_read(t, r),
             _ => Err(format!("unknown request {op}")),
         }
     }
@@ -789,8 +802,15 @@ impl Inspector {
             features.extend(["edit", "hide", "remove", "undo"]);
         }
         if t.scripts.is_some() {
-            features.push("console");
+            features.extend(["console", "storage"]);
         }
+        if dom || t.scripts.is_some() {
+            features.push("network");
+        }
+        if Self::site_of(t).is_some() || dom {
+            features.push("sources");
+        }
+        features.push("performance");
         if self.offers_device {
             features.push("device");
         }
