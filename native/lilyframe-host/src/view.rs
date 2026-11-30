@@ -144,6 +144,13 @@ pub trait Host: Textures {
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
     fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
+    /// The images of another page drawn now (an Electron WebContentsView's, `view_pages.rs`, of a site of its own):
+    /// swapped with the host's own, and swapped back once it is drawn. False for a host that keeps no images of its own.
+    fn swap_images(&mut self, _images: &mut crate::images::ImageStore) -> bool {
+        false
+    }
+    /// A page's images that no page draws any more (a view's page gone): their textures given back.
+    fn drop_images(&mut self, _images: crate::images::ImageStore) {}
 }
 
 /// The pointer's look a view asks for: the arrow, or a CSS keyword (LilyFrame's numbering: 0 auto … 35 zoom-out).
