@@ -23,6 +23,7 @@ const BRIDGE_FEATURES = [
   { what: 'Web Animations: Element.animate, Animation, KeyframeEffect, document.timeline', since: 'b4ab2e63', file: '0867-animations.js', text: 'function animateElement(element, keyframes, options) {' },
   { what: 'document.startViewTransition as a skipped view transition (ViewTransition, its promises)', since: 'fd6af6d3', file: '0867-animations.js', text: "v.ready.reject(new DOMException('Transition was skipped', 'AbortError'));" },
   { what: 'CSSAnimation and CSSTransition in getAnimations, controlled by script', since: '0175053f', file: '0867-animations.js', text: 'function cssAnimationsOf(root, subtree, scope) {' },
+  { what: "the console as V8 writes it, running nothing of the page's (LFJS_CONSOLE_DETAIL for the detailed text)", since: '064eb6a8', file: '07-window.js', text: "else say('info', 'console.trace');" },
 ];
 
 const known = new Map();
