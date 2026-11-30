@@ -160,10 +160,23 @@ function send(p) {
   trace(`view ${seq} sent to pane ${p.id} (${v.screen})`);
 }
 
+/**
+ * The tree each drop of a pane onto another would make, by "pane target side": the page lays it out at once while a
+ * pane is carried there, and lays out the tree it will get back when it is let go (`tilesInput`'s place).
+ */
+const SIDES = ['center', 'left', 'right', 'top', 'bottom'];
+function placesOf(tree) {
+  const list = tiles.ids(tree);
+  const out = {};
+  if (list.length < 2 || list.length > 12) return out;
+  for (const id of list) for (const target of list) if (id !== target) for (const side of SIDES) out[`${id} ${target} ${side}`] = tiles.move(tree, id, target, side);
+  return out;
+}
+
 /** The panes' tree sent to the page: it lays them out, and gives the keys to the focused one. */
 function sendTiles() {
   if (!win || win.isDestroyed() || !layout) return;
-  win.webContents.send('tiles', { tree: layout, shape: tiles.shape(layout), focused, panes: tiles.ids(layout) });
+  win.webContents.send('tiles', { tree: layout, shape: tiles.shape(layout), focused, panes: tiles.ids(layout), places: placesOf(layout) });
   trace(`tiles ${tiles.shape(layout)}, pane ${focused} focused`);
 }
 

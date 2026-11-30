@@ -659,8 +659,8 @@
   .zone.short .about, .zone.short .measure .spark { display: none; }
   body.drag-row, body.drag-row * { cursor: col-resize; }
   body.drag-column, body.drag-column * { cursor: row-resize; }
-  /* (A pane being moved: lifted, faded where it was; where it would go drawn over the pane under the pointer, half of
-     it on the side it would take, all of it for a swap, in the ring's colours, saying which.) */
+  /* (A pane being moved: where it would land drawn in the layout its drop would make, in the ring's colours, saying
+     what the drop does.) */
   :root { --drop-bg: rgba(26, 167, 236, 0.13); --drop-edge: rgba(26, 167, 236, 0.32); }
   :root[data-theme="dark"] { --drop-bg: rgba(51, 204, 255, 0.14); --drop-edge: rgba(51, 204, 255, 0.35); }
   @media (prefers-color-scheme: dark) {
@@ -668,13 +668,22 @@
   }
   body.multi.ctrl .zone, body.multi.ctrl .zone * { cursor: grab; }
   body.moving, body.moving * { cursor: grabbing; user-select: none; }
-  .zone.lifted { opacity: 0.45; }
+  /* (A pane carried: over the others, following the pointer without delay, shrunk around where it was taken as it is
+     picked up; let go, growing back into its place.) */
+  .zone.lifted, .zone.landing-from { z-index: 30; transition: none; pointer-events: none; }
+  /* (Landing, it grows from its top left corner, where it was carried: its box moves and grows as its scale does.) */
+  .zone.landing-from, .zone.landing { transform-origin: 0 0; }
+  body.multi .zone.lifted { box-shadow: 0 22px 60px rgba(0, 0, 0, 0.38); }
+  .zone.lifted.lifting { transition: transform 0.17s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .zone.landing { z-index: 30; transition: left 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), top 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), width 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), height 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), transform 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03); }
   #drop { position: absolute; z-index: 6; display: none; align-items: center; justify-content: center; box-sizing: border-box; border: 2px solid var(--ring-a); border-radius: 12px; background: var(--drop-bg); box-shadow: 0 0 0 4px var(--drop-edge), 0 10px 30px var(--ring-shadow); pointer-events: none; }
   #drop.on { display: flex; }
+  #drop.at-top { align-items: flex-start; padding-top: 12px; }
+  #drop.at-bottom { align-items: flex-end; padding-bottom: 12px; }
   #drop { transition: left 0.14s ease-out, top 0.14s ease-out, width 0.14s ease-out, height 0.14s ease-out; }
   #drop.snap { transition: none; }
   @media (prefers-reduced-motion: reduce) {
-    .zone, #drop { transition: none; }
+    .zone, #drop, .zone.lifted.lifting, .zone.landing { transition: none; }
     .zone.entering, .zone.leaving { animation: none; }
   }
   #drop .chip { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--text); font-size: 12.5px; font-weight: 600; box-shadow: 0 4px 14px var(--ring-shadow); white-space: nowrap; }
@@ -1563,6 +1572,8 @@ function applyTiles(t) {
   const changed = tiling.shape !== t.shape || JSON.stringify(tiling.tree) !== JSON.stringify(t.tree);
   tiling = t;
   single = t.panes.length <= 1;
+  // (The panes changed under a pane carried, one closed by itself: the move given up, its layouts no longer true.)
+  if (moving && moving.started && changed) moveEnd(true);
   for (const [id, z] of [...zones]) {
     if (t.panes.includes(id)) continue;
     if (z.el && z.el.parentNode) popOut(z);
@@ -1661,6 +1672,10 @@ function layoutTiles(only = null) {
     finish();
     return;
   }
+  // (A pane carried: the panes laid out as its drop would leave them, the carried one left where it floats, its place
+  // in that layout kept for its slot.)
+  const carried = moving && moving.started ? moving.pane : null;
+  const tree = (carried !== null && moving.preview) || tiling.tree;
   const iw = W - 2 * GAP_OUT;
   const ih = H - 2 * GAP_OUT;
   const E = 1e-6;
@@ -1675,7 +1690,12 @@ function layoutTiles(only = null) {
       const t = Math.round(Y(b.y) + (b.y > E ? GAP_IN / 2 : 0));
       const r = Math.round(X(b.x + b.w) - (b.x + b.w < 1 - E ? GAP_IN / 2 : 0));
       const btm = Math.round(Y(b.y + b.h) - (b.y + b.h < 1 - E ? GAP_IN / 2 : 0));
+      if (node.pane === carried) {
+        moving.slot = [l, t, r - l, btm - t];
+        return;
+      }
       z.rect = [l, t, r - l, btm - t];
+      if (node.pane === landing) return;
       if (only && !only.has(z.id)) return;
       setStyle(z.el, `left:${l}px;top:${t}px;width:${r - l}px;height:${btm - t}px`);
       sizeClasses(z.el, r - l, btm - t);
@@ -1701,7 +1721,7 @@ function layoutTiles(only = null) {
     setStyle(g, style);
     if (!g.parentNode) box.appendChild(g);
   };
-  place(tiling.tree, { x: 0, y: 0, w: 1, h: 1 }, '');
+  place(tree, { x: 0, y: 0, w: 1, h: 1 }, '');
   finish();
 }
 
@@ -1836,51 +1856,180 @@ function dropEl() {
   }
   return el;
 }
+// (The pane carried follows the pointer, made smaller around the point it was taken by, over the others; they make
+// room for it at once as they would once it is let go there (the main process sends, with each tree, the tree each
+// drop would make), and its place in that layout is drawn where it would land. The pane under the pointer is found
+// in the layout from before the move: the panes making room do not move what is under the pointer. Let go, it flies
+// to its place, or back to its own.)
+const CARRY_W = 320;
+const CARRY_H = 240;
+const CARRY_MAX = 0.6;
+const LIFT = 170;
+const LAND = 300;
 function moveStart(z, x, y) {
-  moving = { pane: z.id, x, y, started: false, target: null, side: null, shown: '' };
+  moving = { pane: z.id, x, y, started: false, target: null, side: null, shown: '', preview: null, slot: null, at: null, frame: 0 };
+}
+function carriedStyle(m) {
+  const [l, t, w, h] = m.from;
+  return `left:${l}px;top:${t}px;width:${w}px;height:${h}px;transform-origin:${m.gx}px ${m.gy}px;transform:translate(${Math.round(m.px - l - m.gx)}px,${Math.round(m.py - t - m.gy)}px) scale(${m.scale})`;
 }
 function moveTo(x, y) {
   if (!moving.started) {
     if (Math.hypot(x - moving.x, y - moving.y) < MOVE_SLOP) return;
-    moving.started = true;
-    document.body.classList.add('moving');
     const z = zones.get(moving.pane);
-    if (z && z.el) z.el.classList.add('lifted');
+    if (!z || !z.el || !z.rect) return;
+    const o = tilingOrigin();
+    const [l, t, w, h] = z.rect;
+    // (Taken again while it lands: from its place.)
+    if (landing === z.id) {
+      landing = null;
+      z.el.classList.remove('landing-from', 'landing');
+      layoutTiles();
+    }
+    moving.started = true;
+    moving.from = z.rect;
+    moving.rects = new Map([...zones.values()].filter((x) => x.el && x.rect).map((x) => [x.id, x.rect]));
+    moving.gx = Math.min(w, Math.max(0, moving.x - o.left - l));
+    moving.gy = Math.min(h, Math.max(0, moving.y - o.top - t));
+    moving.scale = Math.round(Math.min(CARRY_MAX, CARRY_W / w, CARRY_H / h) * 1000) / 1000;
+    document.body.classList.add('moving');
+    z.el.classList.add('lifted', 'lifting');
+    const el = z.el;
+    setTimeout(() => el.classList.remove('lifting'), LIFT);
   }
+  moving.at = { x, y };
+  if (moving.frame) return;
+  moving.frame = nextFrame(() => {
+    if (!moving) return;
+    moving.frame = 0;
+    carry();
+  });
+}
+// (The pointer's last place applied: the pane carried there; the pane under it and the side, and if they changed, the
+// panes laid out as that drop would leave them.)
+function carry() {
+  const m = moving;
+  if (!m || !m.started || !m.at) return;
   const o = tilingOrigin();
-  const px = x - o.left;
-  const py = y - o.top;
-  const under = [...zones.values()].find((z) => z.el && z.rect && z.id !== moving.pane && px >= z.rect[0] && py >= z.rect[1] && px < z.rect[0] + z.rect[2] && py < z.rect[1] + z.rect[3]);
-  moving.target = under ? under.id : null;
-  moving.side = under ? dropSide(under.rect, px, py) : null;
+  m.px = m.at.x - o.left;
+  m.py = m.at.y - o.top;
+  const z = zones.get(m.pane);
+  if (z && z.el) z.el.setAttribute('style', carriedStyle(m));
+  let target = null;
+  for (const [id, r] of m.rects) if (id !== m.pane && zones.has(id) && m.px >= r[0] && m.py >= r[1] && m.px < r[0] + r[2] && m.py < r[1] + r[3]) target = id;
+  m.target = target;
+  m.side = target === null ? null : dropSide(m.rects.get(target), m.px, m.py);
+  const key = target === null ? '' : `${target} ${m.side}`;
+  if (key === m.shown) {
+    placeChip(m);
+    return;
+  }
+  m.shown = key;
+  m.preview = target === null ? null : (tiling.places && tiling.places[`${m.pane} ${key}`]) || null;
+  m.slot = null;
+  layoutTiles();
   const el = dropEl();
-  const key = under ? `${under.id} ${moving.side}` : '';
-  if (key === moving.shown) return;
-  moving.shown = key;
-  if (!under) {
+  if (target === null) {
     el.className = '';
     return;
   }
   const appearing = !el.classList.contains('on');
   if (appearing) el.className = 'on snap';
-  const [l, t, w, h] = dropBox(under.rect, moving.side);
+  // (Where it would land: its place in the layout shown, or, from a main process that sends no layouts, half or all of
+  // the pane under the pointer.)
+  const [l, t, w, h] = m.slot ? [m.slot[0] + 2, m.slot[1] + 2, m.slot[2] - 4, m.slot[3] - 4] : dropBox(m.rects.get(target), m.side);
+  m.box = [l, t, w, h];
+  m.chipAt = '';
   el.setAttribute('style', `left:${l}px;top:${t}px;width:${w}px;height:${h}px`);
   if (appearing) nextFrame(() => nextFrame(() => el.classList.remove('snap')));
-  const icon = moving.side === 'center' ? SWAP_ICON : `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${PLACE_ICON[moving.side]}"/></svg>`;
-  el.innerHTML = `<span class="chip">${icon}${esc(tr(moving.side === 'center' ? 'Swap the two panes' : 'Move the pane here'))}</span>`;
-  if (!appearing) el.className = 'on';
+  const icon = m.side === 'center' ? SWAP_ICON : `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${PLACE_ICON[m.side]}"/></svg>`;
+  el.innerHTML = `<span class="chip">${icon}${esc(tr(m.side === 'center' ? 'Swap the two panes' : 'Move the pane here'))}</span>`;
+  el.className = appearing ? 'on snap' : 'on';
+  placeChip(m);
+}
+// (What the drop says, never under the pane carried: in the middle of where it would land, or else at its top or its
+// bottom, whichever the pane covers least.)
+const CHIP_W = 230;
+const CHIP_H = 32;
+function placeChip(m) {
+  const el = $('drop');
+  if (!el || !m.box) return;
+  const [l, t, w, h] = m.box;
+  const s = m.scale;
+  const card = [m.px - s * m.gx, m.py - s * m.gy, s * m.from[2], s * m.from[3]];
+  const cw = Math.min(CHIP_W, w - 16);
+  const cl = l + (w - cw) / 2;
+  const over = (top) => {
+    const x = Math.max(0, Math.min(cl + cw, card[0] + card[2]) - Math.max(cl, card[0]));
+    const y = Math.max(0, Math.min(top + CHIP_H, card[1] + card[3]) - Math.max(top, card[1]));
+    return x * y;
+  };
+  const spots = [['', t + (h - CHIP_H) / 2], ['at-top', t + 14], ['at-bottom', t + h - 14 - CHIP_H]];
+  let best = spots[0];
+  if (over(best[1]) > 0) for (const spot of spots.slice(1)) if (over(spot[1]) < over(best[1])) best = spot;
+  m.chipOver = Math.round(over(best[1]));
+  if (best[0] === m.chipAt) return;
+  m.chipAt = best[0];
+  el.classList.toggle('at-top', best[0] === 'at-top');
+  el.classList.toggle('at-bottom', best[0] === 'at-bottom');
 }
 function moveEnd(cancel = false) {
   const m = moving;
+  if (m && m.frame) {
+    cancelFrame(m.frame);
+    m.frame = 0;
+  }
+  if (m && m.started && m.at) carry();
   moving = null;
   document.body.classList.remove('moving');
-  for (const z of zones.values()) if (z.el) z.el.classList.remove('lifted');
   const el = $('drop');
   if (el) el.className = '';
   if (!m || !m.started) return;
   swallowClick = true;
-  if (!cancel && m.target !== null && m.side) sendTiles({ op: 'place', pane: m.pane, target: m.target, side: m.side });
+  const placed = !cancel && m.target !== null && m.side;
+  if (placed) {
+    sendTiles({ op: 'place', pane: m.pane, target: m.target, side: m.side });
+    // (The tree the main process will send, laid out now: nothing jumps when it comes.)
+    if (m.preview) tiling = { ...tiling, tree: m.preview, focused: m.pane };
+  }
+  land(m);
   scheduleFlush(10);
+}
+// (The pane let go: from where it was carried, at its size there, to its place, growing back; the others to theirs.
+// Until its motion starts, a frame later, no layout moves it: the main process's tree, come meanwhile, would have it
+// jump to its full size first.)
+let landing = null;
+function land(m) {
+  const z = zones.get(m.pane);
+  if (!z || !z.el || m.px === undefined) {
+    if (z && z.el) z.el.classList.remove('lifted', 'lifting');
+    layoutTiles();
+    return;
+  }
+  const el = z.el;
+  const [, , w, h] = m.from;
+  el.classList.remove('lifting');
+  el.classList.add('landing-from');
+  el.setAttribute('style', `left:${Math.round(m.px - m.scale * m.gx)}px;top:${Math.round(m.py - m.scale * m.gy)}px;width:${w}px;height:${h}px;transform-origin:0 0;transform:scale(${m.scale})`);
+  el.classList.remove('lifted');
+  landing = m.pane;
+  layoutTiles();
+  for (const x of zones.values()) if (x.el) x.el.classList.toggle('focused', !single && x.id === tiling.focused);
+  settle();
+  let gone = false;
+  const go = () => {
+    if (gone) return;
+    gone = true;
+    if (landing !== m.pane) return;
+    landing = null;
+    el.classList.remove('landing-from');
+    el.classList.add('landing');
+    layoutTiles();
+    setTimeout(() => el.classList.remove('landing'), LAND);
+  };
+  // (Two frames, or a moment for a window that draws none.)
+  nextFrame(() => nextFrame(go));
+  setTimeout(go, 80);
 }
 // (⌃ held over the panes: the pointer says they can be taken.)
 let ctrlShown = false;
@@ -2002,7 +2151,7 @@ function report(z, v) {
       })(tiling.tree, '', []),
       leaving: document.querySelectorAll('#tiling .zone.leaving').length,
       grips: document.querySelectorAll('#tiling [data-zgrip]').length,
-      drop: moving && moving.started ? { pane: moving.pane, target: moving.target, side: moving.side, chip: ($('drop') && $('drop').textContent) || '', box: $('drop') && $('drop').classList.contains('on') ? $('drop').getAttribute('style') : null } : null,
+      drop: moving && moving.started ? { pane: moving.pane, target: moving.target, side: moving.side, chip: ($('drop') && $('drop').textContent) || '', chipAt: moving.chipAt || 'middle', chipUnder: moving.chipOver || 0, box: $('drop') && $('drop').classList.contains('on') ? $('drop').getAttribute('style') : null } : null,
       zones: [...zones.values()].filter((x) => x.el).map((x) => ({
         id: x.id,
         screen: x.view ? x.view.screen : null,
@@ -2010,6 +2159,8 @@ function report(z, v) {
         focused: x.el.classList.contains('focused'),
         head: Boolean(x.r.crumbs.textContent),
         rect: x.rect,
+        // (Carried: following the pointer, at that scale.)
+        carried: x.el.classList.contains('lifted') ? (/scale\(([\d.]+)\)/.exec(x.el.getAttribute('style') || '') || [])[1] || true : false,
         // (How it fits its box: its size classes; how far its screen is scrolled, and how much wider than the pane it
         // is (nothing, the tables scrolling in their cards); its tools' lines; its last crumb cut short or not.)
         sizes: ['narrow', 'compact', 'tiny', 'short'].filter((c) => x.el.classList.contains(c)),
@@ -2298,6 +2449,12 @@ function testMove({ pane, target, at, release = true }) {
   focusZone(z.id);
   moveStart(z, x0, y0);
   moveTo(o.left + to.rect[0] + to.rect[2] * at[0], o.top + to.rect[1] + to.rect[3] * at[1]);
+  // (Carried there at once, not at the next frame: a hidden window may draw none.)
+  if (moving && moving.frame) {
+    cancelFrame(moving.frame);
+    moving.frame = 0;
+  }
+  if (moving) carry();
   if (release) moveEnd();
 }
 // { drag: { path, to, ms, release } } drags the divider at `path` to the ratio `to` over `ms` milliseconds, the pointer

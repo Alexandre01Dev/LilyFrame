@@ -746,7 +746,8 @@ measures this process busy for 400 ms and read 7 % while every file ran at once,
   is built, the LilyFrame window itself on a live tree, run hidden through `SCALPEL_WINDOW_TEST` (its steps, then one
   report a screen), and tiled: split side by side and one above the other, a divider let go, dragged as a hand would
   (the pointer every 8 ms, the share kept by the main process) and moved from the keyboard, the keys from pane to pane,
-  a pane dragged by its grip to the middle of another (the drop shown, saying it swaps; let go, the two swapped) then
+  a pane dragged by its grip to the middle of another (carried shrunk, the other making room at once in its place, the
+  drop drawn where it will land, saying it swaps; let go, the two swapped and nothing carried any more) then
   near another's edge (put beside it), panes closed back to one, each pane's box measured in pixels, its size classes
   as wide and high as it is, nothing in it wider than it, a new pane at its top, a narrow one's last crumb whole and its
   tools on three lines at most; and the window's bar, a press on it dragging the window but on what does something,
@@ -1141,9 +1142,11 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   its windows: gaps around and between them, rounded, a ring round each, the one with the keys in a gradient. A click
   in a pane, or ⌥ and an arrow, gives it the keys; the dividers in the gaps are dragged to share the space again,
   double-clicked to share it evenly, or moved with ⌥⇧ and an arrow. A pane is moved by the grip at the left of its head,
-  or pressed anywhere in it with ⌃ held, and dragged: over another pane, where it would go is drawn, half of that pane
-  on the side nearest the pointer (let go, the two share that place, the moved one on that side) or all of it in its
-  middle (let go, the two swap); Esc, or letting go elsewhere, leaves things as they were. A press on the window's bar
+  or pressed anywhere in it with ⌃ held, and dragged: it lifts and follows the pointer, shrunk round the point it was
+  taken by (to a third of the window or less), and over another pane the others make room at once, laid out as letting
+  go would leave them, with where it would go drawn, half of that pane on the side nearest the pointer (let go, the two
+  share that place, the moved one on that side) or all of it in its middle (let go, the two swap). Let go, it flies to
+  its place, growing back; Esc, or letting go elsewhere, flies it back where it was. A press on the window's bar
   drags the window, but on its buttons, its fields and a crumb that goes back. A pane's × closes it, or `q` from its
   list: what was beside it takes its place and the keys, the app quitting with the last one; closing stops what the
   pane ran (an experimental run). One pane alone fills the window unframed, as before. Every change of the panes is

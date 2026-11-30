@@ -788,7 +788,17 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     assert.deepEqual(lifted.drop && [lifted.drop.pane, lifted.drop.target, lifted.drop.side], [1, 3, 'center'], JSON.stringify(lifted));
     assert.equal(lifted.drop.chip, 'Swap the two panes');
     assert.ok(lifted.drop.box, 'the drop drawn');
+    assert.equal(lifted.drop.chipUnder, 0, `what the drop says, never under the pane carried (${lifted.drop.chipAt})`);
     assert.equal(lifted.shape, 'row(1,column(2,3))');
+    // (1 carried: following the pointer, smaller; the others laid out at once as the drop would leave them, 3 in 1's
+    // place; where 1 would land drawn in 3's.)
+    assert.ok(Number(zone(lifted, 1).carried) > 0 && Number(zone(lifted, 1).carried) < 1, JSON.stringify(zone(lifted, 1)));
+    assert.equal(zone(lifted, 3).carried, false);
+    assert.deepEqual(zone(lifted, 3).rect, zone(moved, 1).rect, '3 makes room at once, in 1\'s place');
+    const was3 = zone(moved, 3).rect;
+    const slot = /left:(-?\d+)px;top:(-?\d+)px;width:(\d+)px;height:(\d+)px/.exec(lifted.drop.box).slice(1).map(Number);
+    assert.deepEqual(slot, [was3[0] + 2, was3[1] + 2, was3[2] - 4, was3[3] - 4], "1's place, in 3's");
+    assert.equal(zone(swapped, 1).carried, false, 'let go');
     assert.equal(swapped.shape, 'row(3,column(2,1))', JSON.stringify(swapped));
     assert.equal(swapped.drop, null);
     assert.equal(swapped.focused, 1);
