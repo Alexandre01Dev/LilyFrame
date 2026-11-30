@@ -652,7 +652,7 @@ structured clone (`serialization: 'advanced'`).
 | --- | --- |
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
-| `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`). Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
+| `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |
 | `UNBOUND_ELECTRON_UTILITY_THREADS` | Utility processes run as threads of the main process (`worker_threads`) instead of processes of their own: `1` for all, or service names separated by commas (`extensionHost,shared-process,fileWatcher`). A name also stands for the numbered ones VS Code gives (`extensionHost-1`). Off by default ([Memory](#memory)) |
 | `UNBOUND_ELECTRON_FROGLIGHT` | The FrogLight executable. Default: the package's own once installed, else this repository's release build, then the main LillyFrame checkout's |
 | `FROG_ENGINE` | The engine library. Default: the package's own once installed, else FrogEngine-CPP's `cmake-build-release` on macOS |
@@ -687,7 +687,8 @@ structured clone (`serialization: 'advanced'`).
 - `utility`: a utility process, its parent port, a port given to it, its exit; the same as a thread
   (`UNBOUND_ELECTRON_UTILITY_THREADS`: which service names, its execArgv as resourceLimits, its pid, its exit code);
 - `js-flags`: Electron's `--js-flags` split into V8's flags, unbound-electron's own before the app's, a utility process
-  started with them (its young generation's size checked), the main process started again in place with them;
+  started with them (its young generation's size checked), the main process started again in place with them, the
+  app's forks of this Node given the ones they lack (every call shape of `fork`, an ES module's import included);
 - `hello`: the example app end to end in a real FrogLight window (`UNBOUND_ELECTRON_TEST_DIALOG`). It checks 12 things
   in the page, a menu click and a clean exit.
 - `package`:
@@ -996,9 +997,20 @@ By role (median footprint, MB; "pc" is pointer compression):
   - on the Electron's Node, about the same time (1.32 → 1.33 s, within the noise), and 36% smaller (246 → 158 MB).
 
   It stays on by default. `UNBOUND_ELECTRON_JS_FLAGS=` turns it off.
-- **The language servers do not get it.** Extensions fork them with an `execArgv` of their own, so only `NODE_OPTIONS`
-  would reach them. `NODE_OPTIONS` would also reach every Node run from the terminal and every program debugged, so
-  it is not set. Electron does not pass its V8 flags to those processes either.
+- **The language servers get it now, and nothing else does.** Extensions fork them with an `execArgv` of their own,
+  so the main process's flags never reached them. `NODE_OPTIONS` would, but it would also reach every Node run from
+  the terminal and every program debugged. Instead, unbound-electron's `child_process.fork` (`lib/js-flags.cjs`'s
+  `forkOptions`, installed in the main process and in each utility process or thread) gives a fork of its own Node
+  (`process.execPath`, which Electron runs as Node) the runtime's flags it is not given already, before its own: a
+  flag in its execArgv or its NODE_OPTIONS stays the child's. A fork of another executable and every spawn are left
+  alone, so the terminal's and the debugger's Node, the user's own, never get it. A server that forks in turn, as
+  tsserver forks its typings installer, does so from its own Node, without this module: that one is left as it is.
+
+  VsCompiled desktop, two runs at 50 s on 2026-11-30 (load 4-8), against five without (ptrcomp bridge):
+  - the two TypeScript servers 85 + 83 → 65 + 67 MB (about −36 MB);
+  - the JSON language server 58-61 → 33-34 MB (about −27 MB);
+  - the typings installer, forked by tsserver, unchanged (33-35 MB);
+  - the same errors in the log; the TypeScript check took the same time on the Electron's Node (above).
 
 #### Series 2: utility processes as threads
 
@@ -1116,7 +1128,9 @@ unbound's isolates' heaps (physical, live in parentheses), in its main process:
 | The shared process (thread 3) | 11.7 MB (10.8) | old 7.7 |
 
 What is left, biggest first:
-- **The JS heap** is more than half of either tree. TypeScript's servers alone hold 126 MB of V8 pages on unbound.
+- **The JS heap** is more than half of either tree. TypeScript's servers alone held 126 MB of V8 pages on unbound,
+  before they got the runtime's young generation flag (their footprint 168 → 132 MB: series 1, "The language servers
+  get it now").
 - **The main process's V8 pages** come to 109 MB, while its four heaps hold 72 MB. Of the 37 MB beyond the heaps:
   - **About 30 MB are pages V8 has given back, never dropped.** V8 frees a page of its cage by making it inaccessible
     first, then asking the system to drop it (`MADV_FREE_REUSABLE`). macOS refuses that for a page that is no longer
@@ -1175,7 +1189,7 @@ before the main process is counted.
 | Merge `lily/vscompiled-web-memory` (layer targets, the bridge's pointer compression, its sources) | Measured: 358 MB (1076 → 718) | The user's go-ahead: it is another session's branch. It merges without a conflict |
 | A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
 | Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
-| The young generation's flag in the language servers | About a third of each: 36% for the TypeScript check | Only `NODE_OPTIONS` reaches them, and it would reach the terminal's and debugged programs' Node too. Not done |
+| The young generation's flag in the language servers | Measured: about 63 MB (TypeScript's servers 168 → 132 MB, JSON's 60 → 33 MB) | Done: unbound-electron's `child_process.fork` gives a fork of its Node the runtime's flags it lacks; the terminal's and the debugger's Node are not touched |
 | The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest); the workers' scripts read once (269 → 250 MB with the ptrcomp bridge). Left: Malloc Small's 91 MB, textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
 **60% is out of reach in this scenario.** The best measured is 29% less than VS Code:

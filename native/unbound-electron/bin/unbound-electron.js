@@ -78,6 +78,8 @@ process.argv = require('../lib/register.cjs').packaged() ? [process.execPath, ..
 require('../lib/register.cjs').register({ kind: 'main' });
 // (UNBOUND_ELECTRON_HEAP_STATS: the main process's heap, space by space, for tools/scalpel.cjs.)
 require('../lib/heap-stats.cjs').start('main');
+// (The app's forks of this Node, a language server, with unbound-electron's V8 flags: lib/js-flags.cjs's forkOptions.)
+require('../lib/js-flags.cjs').installForkFlags();
 const { app } = require('../lib/electron/app.cjs');
 app._setAppPath(appPath);
 
