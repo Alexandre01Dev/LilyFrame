@@ -285,6 +285,49 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
     `a_box_shadow_transitions_as_blink_draws_it`, `a_keyframe_animation_moves_box_shadows`,
     `an_overshooting_easing_keeps_opacity_within_0_and_1`, `an_outline_colour_transitions_as_blink_draws_it`.
 
+## Web Animations (`Element.animate`), as Chromium runs them (the Rust host and the JS bridge; checked on V8)
+
+- How it is split: the timing state machine is the bridge's (`lilyframe-jsbridge/src/dom/js/0867-animations.js`, after
+  Blink's `animation.cc`, `keyframe_effect.cc`, `effect_input.cc`, `timing_input.cc`); the interpolation is the host's
+  alone. The bridge sends `anim` records (`set`: keyframes, timing, time state; `state`: start time, hold time, rate;
+  `cancel`). The host compiles the keyframes for the element's node with the `@keyframes` builder
+  (`CompiledPage::script_effect`) and runs them after the CSS animations, in creation order (Blink's composite order).
+- Now as Blink:
+  - `Animation`, `KeyframeEffect`, `AnimationEffect`, `AnimationTimeline`, `DocumentTimeline`,
+    `AnimationPlaybackEvent`: both keyframe forms, offsets, per-keyframe easing, the timing dictionary in WebIDL order
+    with Chromium's errors; play, pause, reverse, finish, cancel, updatePlaybackRate, currentTime and startTime,
+    playState, pending, ready and finished (AbortError on cancel), the finish, cancel and remove events, replaceState,
+    persist, commitStyles; `getAnimations()` on elements (`{subtree}`), shadow roots and the document;
+    `document.timeline`.
+  - Web Animations 1 §4.6 to §4.10 timing (`Animation::sample`): iterationStart, endDelay, the effect easing with the
+    before flag. An overshooting easing interpolates past the first and last keyframes.
+  - A property the runner cannot interpolate is applied discretely, never dropped: flipped at the eased half of its
+    interval, through the cascade's animations origin (`CompiledPage::animate_declarations`: over normal declarations,
+    under important ones; layout and `var()` follow).
+  - A transition skips a property an animation writes, and no transition starts on an animated property
+    (css-transitions-1 §3, Blink's `CalculateTransitionActiveInterpolations`).
+  - Events are dispatched in enqueue order (Chromium's), after a microtask checkpoint, before the rAF callbacks.
+  - `document.startViewTransition` is a skipped transition: the callback runs as a task, `ready` rejects with an
+    AbortError (marked handled), `updateCallbackDone` and `finished` follow the callback.
+- Not yet, documented rather than faked:
+  - `getAnimations()` returns script animations only: no `CSSAnimation` or `CSSTransition` wrappers yet (the host's
+    `anim.list` op and their control are not written).
+  - `composite: 'add'` and `'accumulate'` are read and given back, but drawn as `'replace'`.
+  - No real view transition (no capture, no `::view-transition` pseudo-elements). No scroll or view timelines.
+  - A `pseudoElement` target is kept but not drawn.
+  - Properties Blink interpolates that the runner does not (`filter`, `text-shadow`, `font-weight`, `z-index`,
+    `clip-path`, `background-position`, ...) are discrete.
+  - Keyframe values are read back as given, not re-serialised.
+  - `commitStyles` commits this animation's values only (not the effect stack under it). Between keyframes, a
+    transform is given as `matrix()` and a property the runner neither interpolates nor serialises as the discrete
+    flip's keyframe text.
+  - Replacement compares property names as written, not their longhands.
+  - The end of a running animation is found by a timer at its expected end, not by a frame at vsync.
+  - Pages without a compilation in the process (bundles) draw no script animation.
+- Tests: `tests/web_animations.rs` here; `lilyframe-host/tests/script_animations.rs` (a fake world, and the real
+  bridge with `LFH_JSBRIDGE`); `lilyframe_host::motion`'s script animation tests; `lilyframe-jsbridge`'s
+  `src/tests/web_animations.rs`.
+
 ## Checked (document ABIs 41 and 43 sent, with the C# host's `lf-lily-hosts-abi43` 007a6bb4)
 
 - Written here first, then the C# (H4: compiler-rs is the implementation, the C# its copy): `values::box_length` /
