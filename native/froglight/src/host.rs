@@ -501,6 +501,21 @@ impl Host for EngineHost<'_> {
         result
     }
 
+    /// A WebContentsView's page drawn in this window (lilyframe-host's view_pages.rs) brings its own images (its own
+    /// site's): they are the host's while it is drawn, the window's page's put back after.
+    fn swap_images(&mut self, images: &mut ImageStore) -> bool {
+        std::mem::swap(&mut self.images, images);
+        true
+    }
+
+    /// A view's page gone: the textures of its images deleted.
+    fn drop_images(&mut self, mut images: ImageStore) {
+        for texture in images.take_textures().into_iter().chain(images.take_dropped()) {
+            // SAFETY: a texture this host uploaded for that page, which is drawn no more.
+            unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
+    }
+
     fn image_size(&self, key: &str) -> Option<(u32, u32)> {
         self.images.size(key)
     }

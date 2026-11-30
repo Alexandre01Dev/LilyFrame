@@ -89,6 +89,14 @@ pub struct Outcome {
     pub window_changed: bool,
     /// Something changed what the window shows: draw a frame.
     pub redraw: bool,
+    /// The commands for the pages of the window's WebContentsViews (`is_view_command`), in their order: the window's
+    /// `ViewPages` (lilyframe-host's view_pages.rs) opens, drops and lays them out.
+    pub views: Vec<String>,
+}
+
+/// Whether a window command is for the pages of its WebContentsViews (`viewPage`, `viewPageDrop`, `viewLayout`).
+pub fn is_view_command(op: &str) -> bool {
+    matches!(op, "viewPage" | "viewPageDrop" | "viewLayout")
 }
 
 /// The Electron side of one FrogLight window.
@@ -583,6 +591,7 @@ impl ElectronWindow {
             // SAFETY (each engine and GLFW call below): a live window on its own thread.
             match op {
                 "destroy" => out.close = true,
+                op if is_view_command(op) => out.views.push(text),
                 "setTitle" => {
                     if let Some(t) = cmd.get("title").and_then(Json::str) {
                         unsafe { (e.window_set_title)(window, c(t).as_ptr()) };
@@ -789,12 +798,24 @@ fn bounds_command(cmd: &Json) -> (Asked, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Overlay, StartOptions, TitleBar, bounds_command};
+    use super::{Overlay, StartOptions, TitleBar, bounds_command, is_view_command};
     use crate::window_motion::Asked;
     use lilyframe_host::app_window::{AppManifest, AppWindow, Controls};
     use lilyframe_host::json;
 
     /// unbound-electron's setBounds command: the sides given (rounded), Electron's animate only when true.
+    /// The views' commands are passed on (before, each was "no window command" and dropped: a WebContentsView's page
+    /// was never opened in its window).
+    #[test]
+    fn the_views_commands_are_the_view_pages() {
+        for op in ["viewPage", "viewPageDrop", "viewLayout"] {
+            assert!(is_view_command(op), "{op}");
+        }
+        for op in ["setTitle", "destroy", "view", ""] {
+            assert!(!is_view_command(op), "{op}");
+        }
+    }
+
     #[test]
     fn a_bounds_command_says_its_sides_and_whether_it_animates() {
         let read = |text: &str| bounds_command(&json::parse(text).unwrap());
