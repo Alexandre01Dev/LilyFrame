@@ -1117,8 +1117,18 @@ unbound's isolates' heaps (physical, live in parentheses), in its main process:
 
 What is left, biggest first:
 - **The JS heap** is more than half of either tree. TypeScript's servers alone hold 126 MB of V8 pages on unbound.
-- **The main process's V8 pages** come to 109 MB, while its four heaps hold 72 MB: about 37 MB of V8's pages are
-  beyond the heaps (pages V8 has reserved or not yet given back). Not studied further yet.
+- **The main process's V8 pages** come to 109 MB, while its four heaps hold 72 MB. Of the 37 MB beyond the heaps:
+  - **About 30 MB are pages V8 has given back, never dropped.** V8 frees a page of its cage by making it inaccessible
+    first, then asking the system to drop it (`MADV_FREE_REUSABLE`). macOS refuses that for a page that is no longer
+    writable, and V8's fallback (`MADV_DONTNEED`) drops nothing on macOS. So the page stays dirty: out of the footprint
+    while it is resident, back in it once the system compresses it, for the process's life. Chromium's V8 frees through
+    PartitionAlloc, which drops a page before protecting it.
+  - **About 7 MB are ArrayBuffers** alive in the heaps, whose bytes are outside them.
+
+  The bridge now drops those pages in the window and its workers (lilyframe-jsbridge's README, "The pages V8 gives
+  back (macOS)"; a test: 41 MB kept → 0). The main process and the language servers run on Electron's Node, whose V8
+  this repository does not build. The same remedy there needs the package's own Node: V8's `platform-posix.cc` dropping
+  before protecting, or the bridge's `madvise` linked in.
 - **The window's Malloc Small, 91 MB**, against the 105 MB of the renderer's PartitionAlloc.
 - **The window's V8, 112 MB.** The window now gives its heaps too (`<pid>-window.json`, FrogLight's
   `FROGLIGHT_STATS`, from the bridge's `lfjs_heap_stats`): the page's world and each worker's, space by space. Reading
@@ -1127,8 +1137,25 @@ What is left, biggest first:
   the ptrcomp library and its binding (lilyframe-jsbridge's README, "Pointer compression"), one run at 50 s on
   2026-11-30 (load 9-19): window footprint 276 → 269 MB, V8's pages (Tag 16) about 110 → 101 MB, page tables 3 → 1.2 MB.
   Of those 101 MB the heaps hold 80: the page 57 MB (old space 38.5, code 7.5, trusted 10), `editorWorkerService`
-  10.5 MB and `TextMateWorker` 11.8 MB. Each worker keeps about 6.7 MB in its large object space, likely its script's
-  source as a string (the page's sources are mapped outside the heap; the workers' are not yet).
+  10.5 MB and `TextMateWorker` 11.8 MB. All 101 MB are accounted for (vmmap's regions grouped by reservation):
+  - the cage, 73.4 MB: the heaps but their code;
+  - the code range, 8.0 MB;
+  - two WebAssembly memories, 18.8 MB (16 MB committed and 2 GB reserved each, mostly compressed at 50 s): VS Code's
+    oniguruma, the TextMate grammars' regular expressions, in the page and in its TextMate worker. VS Code's own JS;
+  - about 1.5 MB of smaller regions.
+
+  V8's memory pool is not involved (`--no-memory-pool`: 102 MB either way). The pages given back and kept were 0.9 MB
+  at 50 s, and 0 since the bridge drops them: the saving grows with a session's garbage collections.
+
+  Each worker kept its script's text for its life (6.6 and 6.9 MB of large objects, plus the bridge's copy), and wrote
+  it to the code cache's folder again at each start. Now its scope reads it once and compiles it from its mapped file
+  (lilyframe-jsbridge's README, "Sources in V8's memory"). One run at 50 s on 2026-11-30, warm cache (load 6-9):
+  - window footprint 269 → 250 MB, V8's pages 102 → 89 MB;
+  - the workers' heaps 10.4 and 11.7 → 4.5 and 5.8 MB, their large objects 0.0 and 0.3 MB;
+  - Malloc Large 3.5 MB → none (the bridge's copies);
+  - no file added to the code cache's folder by a second launch (5 → 5).
+
+  The TextMate worker still colours the code (a capture).
 - **The window's graphics, 88 MB.** Given back at rest already: 19 MB of the IOSurface (56 → 37 MB, with and without
   FrogLight's `--trim`, the same night). Then most of the unmapped graphics memory: VS Code's editor part rounds the
   same box twice (7 then 8 pixels), which FrogLight masked at each caret blink, six layers of nearly the editor's size
@@ -1149,7 +1176,7 @@ before the main process is counted.
 | A Node built with pointer compression, in place of the Electron's | Measured through the Electron's Node: 620 MB (1666 → 1046) | About 8 GB of free disk for `build-node.sh --pointer-compression`, then `make-package --node`. Native modules built on V8's C++ API (NAN) must be rebuilt against it |
 | Utility processes as threads | Measured: 40 MB | Opt-in (`UNBOUND_ELECTRON_UTILITY_THREADS`): isolation goes |
 | The young generation's flag in the language servers | About a third of each: 36% for the TypeScript check | Only `NODE_OPTIONS` reaches them, and it would reach the terminal's and debugged programs' Node too. Not done |
-| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest). Left: Malloc Small's 91 MB, textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
+| The window's remaining malloc and graphics | Some tens of MB | Work in FrogLight. Done: the spare drawables given back once frames are rare (19 MB); no more editor-sized mask layers at each caret blink (window 327 → 276 MB at rest); the workers' scripts read once (269 → 250 MB with the ptrcomp bridge). Left: Malloc Small's 91 MB, textures released at rest ([What the memory is made of](#what-the-memory-is-made-of-toolsscalpelcjs)) |
 
 **60% is out of reach in this scenario.** The best measured is 29% less than VS Code:
 - **The language servers alone** take more than half the budget, at Electron's density.

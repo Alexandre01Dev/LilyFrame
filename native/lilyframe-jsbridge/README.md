@@ -194,6 +194,15 @@ things keep that copy small (measured on VsCompiled web, whose workbench bundle 
   used. Files are only ever replaced whole (renamed over) and count in the folder's quota. The workbench bundle
   (28.8 MB) and the DOM's 1 MB in every world and realm are read so. `LFJS_MAP_SOURCES=0` turns it off; without a cache
   folder, or on Windows, the text is copied into the heap.
+- **A worker's script, read once** (`workers.rs`'s `without_source`, `v8world.rs`'s `big_source`). A worker's options
+  reach its thread without its script's text. Its scope takes the text from the bridge once (`lily.worker.source`), and
+  a big one is compiled from its mapped file, as the page's sources are. Before, the options carried the text, and so:
+  - its scope kept it in its heap for the worker's life (the parsed options), in the large object space;
+  - the bridge kept the options' line for the thread's life (a `malloc`ed copy);
+  - that line, unique to each start (its port, its clock), was written to the code cache's folder as a source of its
+    own at each start. The shared folder held 24 such files, 40 MB of its 248 MB, pushing real caches out of the quota.
+
+  VsCompiled's two workers (1.7 MB scripts each), at 50 s: their large object spaces 6.6 and 6.9 → 0.0 and 0.3 MB.
 
 A module's code cache file is keyed by the text V8 compiles (escaped or not), so bridges that escape and bridges that
 do not, sharing one folder, keep files of their own. Otherwise V8 refuses the other's file, which is then written

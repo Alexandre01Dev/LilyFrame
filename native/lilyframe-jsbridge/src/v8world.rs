@@ -780,12 +780,30 @@ fn base64_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     }
 }
 
+/// A big script's text given as a string (a worker's, `importScripts`'): compiled as the page's own sources are
+/// (source_text: one byte a character, from its mapped file), so that V8 keeps no copy of it in the heap for as long as
+/// the script lives, and the caller's string can go. VS Code's editor and TextMate workers held their sources as 6.6 and
+/// 6.9 MB of large objects. As it is when it is smaller than code_cache::MIN_MAPPED, external already, or holds a lone
+/// surrogate (which UTF-8, source_text's input, cannot carry).
+fn big_source<'s>(scope: &v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>) -> v8::Local<'s, v8::String> {
+    if code.length() < crate::code_cache::MIN_MAPPED || code.is_external() {
+        return code;
+    }
+    let mut units = vec![0u16; code.length()];
+    code.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
+    match String::from_utf16(&units) {
+        Ok(text) => source_text(scope, text.as_bytes()).0,
+        Err(_) => code,
+    }
+}
+
 fn eval_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     if args.length() < 1 {
         throw_error(scope, "__lily_eval(code, filename, module): no code");
         return;
     }
     let Some(code) = args.get(0).to_string(scope) else { return };
+    let code = big_source(scope, code);
     let name = if args.length() > 1 && !args.get(1).is_undefined() { args.get(1).to_rust_string_lossy(scope) } else { "<script>".into() };
     let module = args.length() > 2 && args.get(2).boolean_value(scope);
     if let Some(value) = evaluate(scope, code, &name, module) {

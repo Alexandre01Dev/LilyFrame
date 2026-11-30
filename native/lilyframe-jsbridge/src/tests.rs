@@ -2641,6 +2641,82 @@ fn a_workers_label_is_its_name_else_its_scripts_file() {
     assert_eq!(label(&format!(r#"{{"name":"{}"}}"#, "é".repeat(100))).chars().count(), 80);
 }
 
+/// A worker's options without its script's text (workers.rs's `without_source`): the text apart and the rest as it was;
+/// options with no text, a text that is not a string, or options that are not JSON, as they are.
+#[test]
+fn a_workers_script_is_kept_apart_from_its_options() {
+    let split = |options: &str| crate::workers::without_source(options, crate::json::Json::parse(options).ok().as_ref());
+    let (rest, source) = split(r#"{"href":"blob:x","source":"postMessage('é🐸')","type":"classic"}"#);
+    assert_eq!(source.as_deref(), Some("postMessage('é🐸')"));
+    let rest = crate::json::Json::parse(&rest).unwrap();
+    assert!(rest.get("source").is_none(), "no text in the options");
+    assert_eq!(rest.get("href").and_then(|h| h.str()), Some("blob:x"));
+    assert_eq!(rest.get("type").and_then(|t| t.str()), Some("classic"));
+    assert_eq!(split(r#"{"href":"a"}"#), (r#"{"href":"a"}"#.to_string(), None));
+    assert_eq!(split(r#"{"source":null}"#), (r#"{"source":null}"#.to_string(), None));
+    assert_eq!(split("not json"), ("not json".to_string(), None));
+}
+
+/// The `-t.bin` files of the test code cache's folder that hold `marker`: the big sources mapped from there.
+fn mapped_sources_holding(marker: &str) -> usize {
+    let Ok(entries) = std::fs::read_dir(test_code_cache()) else { return 0 };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with("-t.bin"))
+        .filter(|e| std::fs::read(e.path()).is_ok_and(|bytes| bytes.windows(marker.len()).any(|w| w == marker.as_bytes())))
+        .count()
+}
+
+/// A worker's big script (workers.rs's `without_source`, v8world.rs's `big_source`) runs as written, characters beyond
+/// Latin-1 included. Under V8 its scope compiles it from its mapped file and keeps no copy of it: two workers of the same
+/// script add one file to the code cache's folder between them (not one a start), give it as an external source, and
+/// their heaps' large objects stay well under its size once they are at rest (the script is mostly a comment: nothing of
+/// it is live but its text).
+#[test]
+fn a_workers_big_script_runs_with_no_copy_of_it_kept() {
+    let marker = format!("lily-big-script-{}", std::process::id());
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(&format!(
+        r#"globalThis.got = [];
+        const script = "/* " + 'x'.repeat(600000) + " */ const mark = '{marker}';"
+          + " onmessage = () => postMessage(mark + ' 🐸ā');";
+        for (const name of ['big one', 'big two']) {{
+          const wk = new Worker(URL.createObjectURL(new Blob([script])), {{ name }});
+          wk.onmessage = (e) => got.push(e.data);
+          wk.postMessage('?');
+          globalThis[name] = wk;
+        }}"#
+    ));
+    pump_until(&w, "got.length === 2");
+    let answer = format!("{marker} 🐸ā");
+    assert_eq!(w.eval("got[0]"), answer);
+    assert_eq!(w.eval("got[1]"), answer);
+    if cfg!(feature = "v8") {
+        assert_eq!(mapped_sources_holding(&marker), 1, "one mapped file for the two starts");
+        let num = |world: &crate::json::Json, path: &[&str]| {
+            let mut at = world;
+            for k in path {
+                at = at.get(k).unwrap_or_else(|| panic!("{path:?}"));
+            }
+            at.num().unwrap_or_else(|| panic!("{path:?}"))
+        };
+        let large = |world: &crate::json::Json| {
+            let spaces = world.get("spaces").unwrap().array();
+            let space = spaces.iter().find(|s| s.get("name").and_then(|n| n.str()) == Some("large_object_space")).expect("large objects");
+            space.get("physical").and_then(|p| p.num()).unwrap()
+        };
+        wait_for(15, "both workers at rest, their large objects well under the script", || {
+            let stats = heap_stats(&w);
+            let workers: Vec<_> = stats.get("worlds").unwrap().array().iter().filter(|x| x.get("world").and_then(|k| k.str()) == Some("worker")).cloned().collect();
+            workers.len() == 2 && workers.iter().all(|x| large(x) < 300_000.0 && num(x, &["code", "sources"]) >= 600_000.0)
+        });
+    }
+    w.eval("globalThis['big one'].terminate(); globalThis['big two'].terminate()");
+    wait_for(10, "the workers ended", || live_workers(&w) == 0);
+}
+
 /// X2: what the host answers a worker's request reaches the worker (kept for it while the world that made it serves the
 /// request): a script it imports runs in it.
 #[test]

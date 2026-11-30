@@ -659,7 +659,9 @@
           try { postNative(o.port, null, undefined, { message: String(e && e.message || e), filename: o.href }); } catch { /* gone */ }
         };
         try {
-          const r = evalScript(o.source, o.href, o.type === 'module');
+          // Its script's text, taken once from the bridge (workers.rs's without_source: never in the options this
+          // scope keeps) and held by nothing here once it runs: V8 compiles a big one from its mapped file.
+          const r = evalScript(hostCall('lily.worker.source'), o.href, o.type === 'module');
           if (r && typeof r.then === 'function') r.then(undefined, failed);
         } catch (e) {
           failed(e);
