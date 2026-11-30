@@ -201,6 +201,14 @@ again: a cache refused every other launch.
 
 For measuring: `LFJS_TRACE_HEAP=1` prints each world's heap at each trim (physical size before and after, each space);
 `LFJS_V8_FLAGS` passes V8's own flags; `LFJS_TRACE_CODE_CACHE=1` also says which sources were mapped or written.
+`lfjs_heap_stats(js, &length)` (optional; FrogLight's `FROGLIGHT_STATS` asks for it every two seconds, for
+unbound-electron's scalpel) gives one JSON object: `{"engine", "at", "worlds": [...]}`, the world's own first
+(`"world": "page"`), then each of its workers' and their own workers' (`"world": "worker"`, `"label"`: its name, else
+its script's file, a blob's or a data URL's scheme), never another world's. Each has `heap` (`total`, `used`,
+`physical`, `malloced`, `external`, `limit`, `contexts`, `detached`, in bytes, the keys of unbound-electron's
+`lib/heap-stats.cjs`), `code` (`code`, `bytecode`, `sources`) and each of `spaces` (`name`, `size`, `used`,
+`physical`); QuickJS gives `heap.used` only. A worker gives its heap from its thread at each rest, and every two
+seconds while it runs once the stats were asked for; the text is the calling thread's until its next call.
 
 ## Pointer compression
 
@@ -210,6 +218,11 @@ the crate's build downloads as it does the other one, or which `RUSTY_V8_ARCHIVE
 on disk). V8's tagged fields are then 32 bits instead of 64, and every heap is in one cage of 4 GB. On VsCompiled web
 (froglight and node, the same machine, two rounds each): 329 to 337 MB at rest at 120 s went to 293 MB, and 505 to
 537 MB after use to 462 to 484 MB.
+
+Name both files, or neither. `RUSTY_V8_ARCHIVE` alone, pointed at a full-pointer `librusty_v8.a` (a checkout's
+`target/release/gn_out/obj`, which notes once gave), links a bridge that runs but has no cage:
+`v8_keeps_its_heaps_in_one_pointer_compression_cage` fails on it. unbound-electron's advice to build a bridge again
+(`lib/bridge-check.cjs`) names the ptrcomp pair on this target, when it is on disk.
 
 The other targets keep full pointers. rusty_v8 152.2.0 publishes no ptrcomp prebuilt for Windows (x64 or ARM64) or for
 Linux on ARM64; macOS on x86_64 and Linux on x86_64 have one, not measured yet.

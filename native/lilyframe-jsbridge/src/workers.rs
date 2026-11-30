@@ -375,10 +375,12 @@ fn spawn(world: &World, realm: i32, options: &str) -> Result<String, String> {
     let id = fresh_worker_id(&workers.children.borrow());
     let thread_link = link.clone();
     let thread_hub = hub.clone();
+    // What it is called by in the window's heap stats (`lfjs_heap_stats`): its name, else its script's file.
+    let label = worker_label(parsed.as_ref());
     let spawned = std::thread::Builder::new()
         .name("lily-worker".to_string())
         .stack_size(THREAD_STACK)
-        .spawn(move || run(thread_link, thread_hub, prelude, clock, memory_limit, stack_size, port));
+        .spawn(move || run(thread_link, thread_hub, prelude, clock, memory_limit, stack_size, port, label));
     match spawned {
         Ok(_) => {
             if tracing() {
@@ -393,6 +395,20 @@ fn spawn(world: &World, realm: i32, options: &str) -> Result<String, String> {
             refused(format!("NotSupportedError: the worker's thread could not start ({e})"))
         }
     }
+}
+
+/// A worker's name in its options, else the last part of its script's address (a blob's or a data URL's: its scheme),
+/// at most 80 characters.
+pub(crate) fn worker_label(options: Option<&crate::json::Json>) -> String {
+    let get = |key: &str| options.and_then(|o| o.get(key).and_then(|v| v.str()).map(str::to_string)).filter(|v| !v.is_empty());
+    let label = get("name").unwrap_or_else(|| {
+        let href = get("href").unwrap_or_default();
+        match href.split_once(':') {
+            Some((scheme @ ("blob" | "data"), _)) => format!("{scheme}:"),
+            _ => href.split(['?', '#']).next().unwrap_or("").rsplit('/').find(|p| !p.is_empty()).unwrap_or("").to_string(),
+        }
+    });
+    label.chars().take(80).collect()
 }
 
 /// Calls an entry point of a world, its text back (None when it threw).
@@ -412,7 +428,8 @@ fn call(js: *mut Lfjs, name: &std::ffi::CStr, arg: &str) -> Option<String> {
 }
 
 /// The worker's thread: its world made, its scope started, its event loop run until it is stopped or closes itself.
-fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limit: usize, stack_size: usize, port: Option<u64>) {
+#[allow(clippy::too_many_arguments)]
+fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limit: usize, stack_size: usize, port: Option<u64>, label: String) {
     let user = Arc::into_raw(link.clone()) as *mut c_void;
     let waker: Waker = {
         let l = link.clone();
@@ -438,6 +455,7 @@ fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limi
         }
         let mut lowered = false;
         let mut dirty_since_trim = true;
+        let mut heap_given = None;
         while !link.stopped() && !link.closing.load(Ordering::SeqCst) {
             if !lowered && link.lowered.load(Ordering::SeqCst) {
                 lowered = true;
@@ -450,15 +468,18 @@ fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limi
                 break;
             }
             let wait_ms = due.map(|d| (d - now()).clamp(0.0, 3_600_000.0));
-            if dirty_since_trim && wait_ms.is_none_or(|ms| ms >= 2000.0) {
+            let rests = dirty_since_trim && wait_ms.is_none_or(|ms| ms >= 2000.0);
+            if rests {
                 dirty_since_trim = false;
                 unsafe { crate::lfjs_trim(js) };
             }
+            crate::record_heap(js, crate::hub_key(&hub), &label, rests, &mut heap_given);
             // Asleep until its next task is due, or a message, a request of its own workers or a stop wakes it.
             link.sleep(wait_ms.map(|ms| Duration::from_secs_f64(ms / 1000.0)));
             dirty_since_trim = true;
         }
         *link.engine.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        crate::forget_heap(js);
         // SAFETY: made above on this thread, not used again (its own workers are stopped by it).
         unsafe { crate::lfjs_free(js) };
         hub.forget_world(world_id);

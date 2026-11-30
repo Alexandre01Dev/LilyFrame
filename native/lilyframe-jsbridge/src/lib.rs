@@ -149,6 +149,94 @@ pub unsafe extern "C" fn lfjs_trim(js: *mut Lfjs) {
     }
 }
 
+/// What the world's JS engine holds, and its workers' (each on its thread, a JS engine of its own), as one JSON object
+/// in UTF-8: `{"engine", "at" (ms since 1970), "worlds": [the world's own first ("world": "page"), then each worker's
+/// ("world": "worker", "label": its name or script), its own workers' too]}`, each with its heap's totals and spaces in
+/// bytes as unbound-electron's heap stats give a Node isolate's (lib/heap-stats.cjs; V8's code and bytecode besides). A
+/// worker's is the one it gave last: at each rest (`lfjs_trim`), and every two seconds while it runs once this was asked
+/// for. Only this world's workers are given, not those of another world of the process.
+/// The text is the thread's until its next call; `length` (when not null) gets its length.
+///
+/// # Safety
+/// `js` is a live world, called on its owning thread outside a host callback; `length` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_heap_stats(js: *mut Lfjs, length: *mut usize) -> *const c_char {
+    HEAPS_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut worlds = vec![unsafe { heap_json(js, "page", "") }];
+    // Its workers share its hub (workers.rs `run`): theirs and their own workers', none of another world's.
+    if let Some(hub) = world::World::of(js).and_then(|w| w.slot_if_made::<ports::Ports>()).map(|p| hub_key(&p.hub)) {
+        worlds.extend(HEAPS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|h| h.hub == hub && h.js != js as usize).map(|h| h.json.clone()));
+    }
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let engine = if cfg!(feature = "v8") { "v8" } else { "quickjs" };
+    let text = format!("{{\"engine\":\"{engine}\",\"at\":{at},\"worlds\":[{}]}}\0", worlds.join(","));
+    HEAP_TEXT.with(|t| {
+        let mut t = t.borrow_mut();
+        *t = text.into_bytes();
+        if !length.is_null() {
+            unsafe { *length = t.len() - 1 };
+        }
+        t.as_ptr().cast()
+    })
+}
+
+/// The last heap each worker gave (`record_heap`): what `lfjs_heap_stats` gives besides the world's own.
+static HEAPS: std::sync::Mutex<Vec<GivenHeap>> = std::sync::Mutex::new(Vec::new());
+
+/// A worker's heap as it last gave it: its world, the hub it shares with the page that made it, and the JSON.
+struct GivenHeap {
+    hub: usize,
+    js: usize,
+    json: String,
+}
+
+/// A hub by its address: what a page and its workers share.
+pub(crate) fn hub_key(hub: &std::sync::Arc<ports::Hub>) -> usize {
+    std::sync::Arc::as_ptr(hub) as usize
+}
+/// Whether `lfjs_heap_stats` was asked for: a running worker then gives its heap every two seconds too, not only at
+/// its rests.
+static HEAPS_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// The text the last `lfjs_heap_stats` of this thread gave.
+    static HEAP_TEXT: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One world's heap as JSON (`lfjs_heap_stats`); an engine that cannot say more gives what it uses.
+unsafe fn heap_json(js: *mut Lfjs, world: &str, label: &str) -> String {
+    #[cfg(feature = "v8")]
+    return unsafe { lilyjs_heap_json(js, world, label) };
+    #[cfg(not(feature = "v8"))]
+    return format!(
+        "{{\"world\":{},\"label\":{},\"heap\":{{\"used\":{}}}}}",
+        json::quote(world),
+        json::quote(label),
+        unsafe { lilyjs_memory_used(js) }
+    );
+}
+
+/// A worker's heap given from its thread (`lfjs_heap_stats`), now when `at_rest`, else when it was asked for and two
+/// seconds have gone since the last; `hub` is its page's (`hub_key`), `last` when it last gave it.
+pub(crate) fn record_heap(js: *mut Lfjs, hub: usize, label: &str, at_rest: bool, last: &mut Option<std::time::Instant>) {
+    let due = at_rest || (HEAPS_WANTED.load(std::sync::atomic::Ordering::Relaxed) && last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2)));
+    if !due {
+        return;
+    }
+    *last = Some(std::time::Instant::now());
+    let json = unsafe { heap_json(js, "worker", label) };
+    let mut heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    match heaps.iter_mut().find(|h| h.js == js as usize) {
+        Some(h) => h.json = json,
+        None => heaps.push(GivenHeap { hub, js: js as usize, json }),
+    }
+}
+
+/// A worker's world freed: its heap no longer given.
+pub(crate) fn forget_heap(js: *mut Lfjs) {
+    HEAPS.lock().unwrap_or_else(|e| e.into_inner()).retain(|h| h.js != js as usize);
+}
+
 pub const LFJS_BAD_BYTECODE: c_int = 4;
 pub const LFJS_BYTECODE_MODULE: u32 = 1;
 pub const LFJS_BYTECODE_STRIP: u32 = 2;

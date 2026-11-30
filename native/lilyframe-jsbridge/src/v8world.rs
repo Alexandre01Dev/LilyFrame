@@ -2439,6 +2439,57 @@ fn heap_report(isolate: &mut v8::Isolate, id: usize, before: usize) -> String {
     line
 }
 
+/// A world's heap as one JSON object, for `lfjs_heap_stats`: `world` (what it is: "page", "worker") and `label` (a
+/// worker's name or script), then the keys unbound-electron's heap stats give a Node isolate (lib/heap-stats.cjs:
+/// `heap` totals, each of `spaces`, in bytes), and `code` (compiled code, bytecode, script sources outside the heap).
+pub unsafe fn lilyjs_heap_json(js: *mut Lfjs, world: &str, label: &str) -> String {
+    let w = unsafe { &mut *(js as *mut World) };
+    let outer = w.depth == 0;
+    let isolate = isolate_of(w);
+    let s = isolate.get_heap_statistics();
+    let mut json = format!(
+        "{{\"world\":{},\"label\":{},\"heap\":{{\"total\":{},\"used\":{},\"physical\":{},\"malloced\":{},\"external\":{},\"limit\":{},\"contexts\":{},\"detached\":{}}}",
+        crate::json::quote(world),
+        crate::json::quote(label),
+        s.total_heap_size(),
+        s.used_heap_size(),
+        s.total_physical_size(),
+        s.malloced_memory(),
+        s.external_memory(),
+        s.heap_size_limit(),
+        s.number_of_native_contexts(),
+        s.number_of_detached_contexts()
+    );
+    if let Some(c) = isolate.get_heap_code_and_metadata_statistics() {
+        json += &format!(
+            ",\"code\":{{\"code\":{},\"bytecode\":{},\"sources\":{}}}",
+            c.code_and_metadata_size(),
+            c.bytecode_and_metadata_size(),
+            c.external_script_source_size()
+        );
+    }
+    json += ",\"spaces\":[";
+    for i in 0..isolate.number_of_heap_spaces() {
+        if let Some(space) = isolate.get_heap_space_statistics(i) {
+            if i > 0 {
+                json.push(',');
+            }
+            json += &format!(
+                "{{\"name\":{},\"size\":{},\"used\":{},\"physical\":{}}}",
+                crate::json::quote(&space.space_name().to_string_lossy()),
+                space.space_size(),
+                space.space_used_size(),
+                space.physical_space_size()
+            );
+        }
+    }
+    json += "]}";
+    if outer {
+        w.locker = None;
+    }
+    json
+}
+
 /// Runs `f` in the world's main context under a TryCatch, as an entry point from the host.
 fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> c_int) -> c_int {
     let w = unsafe { &mut *(js as *mut World) };

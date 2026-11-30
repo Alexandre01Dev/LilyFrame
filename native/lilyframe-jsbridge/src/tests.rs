@@ -2526,6 +2526,101 @@ fn a_worker_is_named_only_by_the_realm_that_made_it() {
     wait_for(5, "the worker ended, named by its own realm", || live_workers(&w) == 0);
 }
 
+/// What `lfjs_heap_stats` gives of a world, parsed.
+fn heap_stats(w: &World) -> crate::json::Json {
+    let mut length = 0usize;
+    let text = unsafe { lfjs_heap_stats(w.js, &mut length) };
+    let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), length) };
+    let text = std::str::from_utf8(bytes).expect("UTF-8");
+    crate::json::Json::parse(text).unwrap_or_else(|e| panic!("{e}: {text}"))
+}
+
+/// The labels of the workers a world's heap stats give, sorted.
+fn heap_labels(stats: &crate::json::Json) -> Vec<String> {
+    let worlds = stats.get("worlds").map_or(&[][..], |w| w.array());
+    let mut labels: Vec<String> = worlds
+        .iter()
+        .filter(|w| w.get("world").and_then(|x| x.str()) == Some("worker"))
+        .map(|w| w.get("label").and_then(|x| x.str()).unwrap_or("?").to_string())
+        .collect();
+    labels.sort();
+    labels
+}
+
+/// A window's heap stats (`lfjs_heap_stats`, what unbound-electron's scalpel reads of a FrogLight window): the page's
+/// world first, with its heap's totals and (V8) its spaces, then each of its running workers under its name or its
+/// script's scheme; never another world's workers; a worker terminated is no longer given.
+#[test]
+fn heap_stats_give_the_pages_world_then_its_own_running_workers() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let other = World::granted("");
+    other.call("__lily_load", PAGE);
+    other.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        globalThis.counter = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(1)'])), { name: 'counter' });
+        globalThis.plain = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(2)'])));
+        counter.onmessage = plain.onmessage = (e) => got.push(e.data);
+        counter.postMessage('?'); plain.postMessage('?');"#,
+    );
+    other.eval("globalThis.k = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(3)'])), { name: 'another page' }); k.onmessage = () => { globalThis.done = true }; k.postMessage('?');");
+    pump_until(&w, "got.length === 2");
+    pump_until(&other, "globalThis.done === true");
+
+    // The workers give their heaps at rest (and every two seconds once asked): both of this page's, only them.
+    wait_for(10, "both workers' heaps given", || heap_labels(&heap_stats(&w)) == ["blob:", "counter"]);
+    let stats = heap_stats(&w);
+    assert_eq!(stats.get("engine").and_then(|e| e.str()), Some(if cfg!(feature = "v8") { "v8" } else { "quickjs" }));
+    assert!(stats.get("at").and_then(|a| a.num()).is_some_and(|at| at > 1.7e12), "a time in ms since 1970");
+    let worlds = stats.get("worlds").unwrap().array();
+    let page = &worlds[0];
+    assert_eq!(page.get("world").and_then(|x| x.str()), Some("page"));
+    let used = |w: &crate::json::Json| w.get("heap").and_then(|h| h.get("used")).and_then(|u| u.num()).unwrap_or(0.0);
+    assert!(used(page) > 100_000.0, "the page's heap: {}", used(page));
+    for worker in &worlds[1..] {
+        assert!(used(worker) > 10_000.0, "a worker's heap: {}", used(worker));
+    }
+    if cfg!(feature = "v8") {
+        let heap = page.get("heap").unwrap();
+        let num = |k: &str| heap.get(k).and_then(|x| x.num()).unwrap_or_else(|| panic!("heap.{k}"));
+        assert!(num("total") >= num("used") && num("physical") > 0.0 && num("limit") > num("total"), "page heap totals");
+        assert!(num("contexts") >= 1.0);
+        let spaces = page.get("spaces").unwrap().array();
+        let names: Vec<&str> = spaces.iter().filter_map(|s| s.get("name").and_then(|n| n.str())).collect();
+        assert!(names.contains(&"old_space") && names.contains(&"new_space"), "V8's spaces: {names:?}");
+        let in_spaces: f64 = spaces.iter().filter_map(|s| s.get("used").and_then(|u| u.num())).sum();
+        assert!((in_spaces - num("used")).abs() <= num("used") * 0.05, "the spaces add up to the heap: {in_spaces} vs {}", num("used"));
+        assert!(page.get("code").and_then(|c| c.get("bytecode")).and_then(|b| b.num()).is_some_and(|b| b > 0.0), "bytecode");
+    }
+    // (Its worker gives its heap once it has answered: the page may hear the answer first.)
+    wait_for(10, "another world's stats give its own worker only", || heap_labels(&heap_stats(&other)) == ["another page"]);
+
+    // A worker ended is no longer given.
+    w.eval("counter.terminate()");
+    wait_for(10, "the terminated worker's heap no longer given", || heap_labels(&heap_stats(&w)) == ["blob:"]);
+    w.eval("plain.terminate()");
+    other.eval("k.terminate()");
+    wait_for(10, "the workers ended", || live_workers(&w) == 0 && live_workers(&other) == 0);
+    assert_eq!(heap_stats(&w).get("worlds").unwrap().array().len(), 1, "the page alone");
+}
+
+/// What a worker is called by in its window's heap stats: its name, else its script's file, a blob's or a data URL's
+/// scheme; at most 80 characters.
+#[test]
+fn a_workers_label_is_its_name_else_its_scripts_file() {
+    let label = |options: &str| crate::workers::worker_label(crate::json::Json::parse(options).ok().as_ref());
+    assert_eq!(label(r#"{"name":"tsserver","href":"https://a.test/w.js"}"#), "tsserver");
+    assert_eq!(label(r#"{"name":"","href":"https://a.test/out/vs/worker.js?v=2#x"}"#), "worker.js");
+    assert_eq!(label(r#"{"href":"https://a.test/out/vs/"}"#), "vs");
+    assert_eq!(label(r#"{"href":"blob:https://a.test/0d9c"}"#), "blob:");
+    assert_eq!(label(r#"{"href":"data:text/javascript,postMessage(1)"}"#), "data:");
+    assert_eq!(label("{}"), "");
+    assert_eq!(label("not json"), "");
+    assert_eq!(label(&format!(r#"{{"name":"{}"}}"#, "é".repeat(100))).chars().count(), 80);
+}
+
 /// X2: what the host answers a worker's request reaches the worker (kept for it while the world that made it serves the
 /// request): a script it imports runs in it.
 #[test]
