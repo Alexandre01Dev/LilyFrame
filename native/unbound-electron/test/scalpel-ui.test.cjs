@@ -1,0 +1,488 @@
+'use strict';
+// tools/scalpel-ui.cjs, scalpel's interface, without a terminal or a window: the running trees found in a `ps` table,
+// a sample as spark's tree (by role and by group, the isolates' V8 spaces), the model driven key by key (the list, a
+// tree opened, drilled into, a process, the V8 heaps, a mark and the difference against it, two trees compared, a save,
+// auto refresh, back and quit, a pid that is gone, a tree that goes), the terminal's lines. Then, when FrogLight, the
+// engine and the JS bridge are built (macOS), the LilyFrame window itself on a live tree, driven by its test steps.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const scalpel = require('../tools/scalpel.cjs');
+const ui = require('../tools/scalpel-ui.cjs');
+
+const ROOT = path.join(__dirname, '..');
+const MB = 1048576;
+const fixture = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', name), 'utf8');
+
+/** A tree's sample: a FrogLight window (the fixture) and its main process, which grows by `grow` MB of JS heap. */
+function sampleOf({ grow = 0, heaps = true } = {}) {
+  const [window] = scalpel.parseFootprint(fixture('footprint-window.txt'));
+  const main = {
+    name: 'node',
+    pid: 100,
+    footprint: (40 + grow) * MB,
+    categories: [
+      { category: 'App-Specific Tag 16', dirty: (30 + grow) * MB, clean: 0, reclaimable: 0, regions: 4 },
+      { category: 'Malloc Small', dirty: 10 * MB, clean: 0, reclaimable: 0, regions: 2 },
+    ],
+  };
+  const isolates = [
+    { pid: 100, thread: 0, what: 'main', heap: { physical: 20 * MB, used: 15 * MB }, spaces: [{ name: 'old_space', size: 16 * MB, used: 12 * MB, physical: 16 * MB }, { name: 'new_space', size: 4 * MB, used: 3 * MB, physical: 4 * MB }, { name: 'map_space', size: 0, used: 0, physical: 0 }] },
+    { pid: 100, thread: 3, what: 'vs/workbench/api/node/extensionHostProcess', heap: { physical: 8 * MB, used: 6 * MB }, spaces: [{ name: 'code_space', size: 8 * MB, used: 6 * MB, physical: 8 * MB }] },
+  ];
+  const list = [
+    { pid: 100, role: 'main', label: 'node' },
+    { pid: 36884, role: 'window', label: 'froglight' },
+  ];
+  return scalpel.dissect(list, new Map([[100, main], [36884, window]]), heaps ? isolates : []);
+}
+const EMPTY = { processes: [], heaps: [] };
+const TREES = [
+  { pid: 100, kind: 'unbound-electron', name: 'unbound-electron 100', label: 'examples/hello', processes: 2, rss: 300 * MB },
+  { pid: 400, kind: 'vscode', name: 'VS Code 400', label: 'data tmp/u', processes: 9, rss: 900 * MB },
+];
+const AT = new Date(2026, 10, 30, 14, 5, 9).getTime();
+
+/** Inputs applied one after the other; the effects asked for on the way kept in `asked`. */
+function run(state, ...inputs) {
+  const asked = [];
+  for (const input of inputs) {
+    state = ui.update(state, input);
+    asked.push(...state.effects);
+    state = { ...state, effects: [] };
+  }
+  return { state, asked };
+}
+
+/** The interface on the list, the first tree opened and sampled. */
+function opened(options = {}) {
+  const { state } = run(ui.initial({ trees: TREES, now: AT, ...options }), 'enter', { type: 'sample', slot: 'a', pid: 100, sample: sampleOf(), at: AT });
+  return state;
+}
+const rowsOf = (state) => ui.view(state).tree.rows;
+const selected = (state) => rowsOf(state).find((r) => r.selected);
+
+test('the running trees in a ps table: unbound, VS Code, FrogLight, Electron and Chromium apps; nothing inside another, no launchd, not itself', () => {
+  const table = [
+    '    1     0  1000 /sbin/launchd',
+    '  200     1  5000 /opt/node /x/bin/unbound-electron.js /apps/foo/myapp --flag',
+    '  201   200  3000 /x/froglight --site /a/b/site --page index.html',
+    '  202   200  2000 /opt/node /x/lib/utility-child.cjs',
+    '  203   200   100 /bin/sh -c sleep 5',
+    '  300     1  8000 /x/froglight --site /s/web --page app.html?x=1',
+    '  400     1 10000 /Applications/Visual Studio Code.app/Contents/MacOS/Electron --user-data-dir /tmp/s/u',
+    '  401   400  4000 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer) --type=renderer',
+    '  500     1  7000 /Applications/Slack.app/Contents/MacOS/Slack',
+    '  501   500  2000 /Applications/Slack.app/Contents/Frameworks/Slack Helper.app/Contents/MacOS/Slack Helper --type=gpu-process',
+    '  600     1  9000 /Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    '  601   600  1000 /Applications/Brave Browser.app/Contents/Frameworks/Brave Helper.app/Contents/MacOS/Brave Helper --type=renderer',
+    '  700     1   100 /usr/bin/login -pf me',
+    '  701   700   100 /Applications/Other.app/Contents/Frameworks/Other Helper.app/Contents/MacOS/Other Helper --type=renderer',
+    '  801     1   100 /Applications/Stray.app/Contents/Frameworks/Stray Helper --type=utility',
+    '  900     1  4000 /opt/node /y/bin/unbound-electron.js /x/tools/scalpel-window',
+    '  901   900  4000 /x/froglight --site /x/tools/scalpel-window',
+    'not a row',
+  ].join('\n');
+  const trees = ui.findTrees(table, 900, (bundle) => bundle.includes('Slack'));
+  assert.deepEqual(
+    trees.map((t) => [t.kind, t.name, t.label, t.processes, t.rss / 1024]),
+    [
+      ['unbound-electron', 'unbound-electron 200', 'foo/myapp', 3, 10000],
+      ['vscode', 'VS Code 400', 'data s/u', 2, 14000],
+      ['froglight', 'FrogLight 300', 's/web · app.html', 1, 8000],
+      ['electron', 'Slack 500', '', 2, 9000],
+      ['chromium', 'Brave Browser 600', '', 2, 10000],
+    ],
+  );
+  assert.equal(ui.bundleOf('/Applications/Visual Studio Code.app/Contents/MacOS/Electron --inspect'), '/Applications/Visual Studio Code.app');
+  assert.equal(ui.bundleOf('/opt/bin/thing --x'), '/opt/bin');
+});
+
+test("a sample as spark's tree, by role: roles, processes, groups, categories, and the V8 pages' isolates and spaces", () => {
+  const root = ui.buildTree(sampleOf(), 'role', 'mine');
+  assert.equal(root.label, 'mine');
+  assert.equal(root.bytes, 338690048 + 40 * MB);
+  assert.deepEqual(root.children.map((n) => [n.id, n.label]), [['r:window', 'window'], ['r:main', 'main']]);
+  const main = root.children[1].children[0];
+  assert.equal(main.id, 'r:main/p:100');
+  assert.deepEqual(main.children.map((n) => [n.label, n.bytes / MB]), [['JS heap', 30], ['native heap', 10]]);
+  const v8 = main.children[0].children[0];
+  assert.equal(v8.id, 'r:main/p:100/g:js/c:App-Specific Tag 16');
+  // (28 MB in the isolates' heaps, 30 MB of V8 pages: 2 MB no heap holds.)
+  assert.deepEqual(v8.children.map((n) => [n.label, n.bytes / MB, n.note]), [
+    ['main', 20, '15.0 live'],
+    ['extensionHostProcess (thread 3)', 8, '6.0 live'],
+    ['V8 pages no heap holds', 2, 'reserved, or not given back yet'],
+  ]);
+  assert.deepEqual(v8.children[0].children.map((n) => [n.id.split('/').pop(), n.label]), [['s:old_space', 'old'], ['s:new_space', 'new']], 'an empty space left out');
+  // (Every level biggest first, and what a node holds is its children's sum.)
+  const window = root.children[0].children[0];
+  const sizes = window.children.map((n) => n.bytes);
+  assert.deepEqual(sizes, [...sizes].sort((x, y) => y - x));
+  assert.equal(sizes.reduce((s, b) => s + b, 0), window.bytes);
+  // (Opening a role with one process opens the process too.)
+  const rows = ui.flatten(root, ['', 'r:window', 'r:window/p:36884']);
+  assert.deepEqual(rows.slice(0, 3).map((r) => [r.depth, r.node.id, r.open]), [[0, '', true], [1, 'r:window', true], [2, 'r:window/p:36884', true]]);
+  assert.equal(rows.filter((r) => r.depth === 3).length, window.children.length);
+});
+
+test('by group: the groups, their categories, the processes holding each, the isolates under their V8 pages', () => {
+  const root = ui.buildTree(sampleOf(), 'group');
+  assert.equal(root.children[0].id, 'g:js');
+  assert.equal(root.children[0].bytes, 116391936 + 30 * MB);
+  const v8 = root.children[0].children[0];
+  assert.deepEqual(v8.children.map((n) => [n.id, n.label]), [
+    ['g:js/c:App-Specific Tag 16/p:36884', 'window · 36884 froglight'],
+    ['g:js/c:App-Specific Tag 16/p:100', 'main · 100 node'],
+  ]);
+  assert.equal(v8.children[1].children.length, 3);
+  assert.equal(root.children.reduce((s, g) => s + g.bytes, 0), root.bytes);
+  const ids = ui.bytesById(root);
+  assert.equal(ids.get('g:js/c:App-Specific Tag 16/p:100/i:3'), 8 * MB);
+});
+
+test('the list: listed, moved through, opened by Enter or by its number; a tree sampled, its tree on screen', () => {
+  let { state, asked } = run(ui.initial({ now: AT }), 'r');
+  assert.deepEqual(asked, [{ kind: 'list' }]);
+  assert.equal(ui.view(state).trees.listed, false);
+  ({ state } = run(state, { type: 'trees', trees: TREES }, 'down', 'down', 'down'));
+  let v = ui.view(state).trees;
+  assert.deepEqual(v.items.map((i) => [i.n, i.name, i.rss, i.selected]), [[1, 'unbound-electron 100', 300, false], [2, 'VS Code 400', 900, false]]);
+  assert.equal(v.promptSelected, true, 'below the trees: type a pid');
+  ({ state, asked } = run(state, 'up', 'up', 'enter'));
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'a', pid: 100 }]);
+  v = ui.view(state);
+  assert.equal(v.screen, 'tree');
+  assert.deepEqual(v.crumbs, ['running trees', 'unbound-electron 100']);
+  assert.equal(v.status.busy, true);
+  assert.equal(v.tree.loading, true);
+  ({ state } = run(state, { type: 'sample', slot: 'a', pid: 100, sample: sampleOf(), at: AT }));
+  v = ui.view(state);
+  assert.equal(v.status.busy, false);
+  assert.equal(v.status.at, '14:05:09');
+  assert.equal(v.tree.processes, 2);
+  assert.equal(v.tree.total.toFixed(1), '363.0');
+  assert.deepEqual(v.tree.rows.map((r) => [r.depth, r.label, r.open, r.shortcut]), [[0, 'unbound-electron 100', true, null], [1, 'window', false, 1], [2 - 1, 'main', false, 2]]);
+  assert.equal(v.tree.rows[0].selected, true);
+  assert.equal(v.tree.rows[1].share.toFixed(3), (338690048 / (338690048 + 40 * MB)).toFixed(3));
+  assert.deepEqual(v.tree.table.rows.map((r) => r.role), ['window', 'main']);
+  assert.equal(v.tree.groups[0].key, 'js');
+  // (By its number: the second tree, straight away.)
+  ({ state, asked } = run(ui.initial({ trees: TREES }), '2'));
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'a', pid: 400 }]);
+});
+
+test("drilled into: a role by its number, a line opened and closed, back to its parent, all of it opened, the pivot", () => {
+  let state = opened();
+  ({ state } = run(state, '2'));
+  assert.equal(selected(state).id, 'r:main');
+  assert.deepEqual(rowsOf(state).map((r) => r.id).slice(2, 5), ['r:main', 'r:main/p:100', 'r:main/p:100/g:js'], 'one process: opened with its role');
+  ({ state } = run(state, 'down', 'down', 'right'));
+  assert.equal(selected(state).id, 'r:main/p:100/g:js');
+  // (Its one category opened with it, down to the isolates.)
+  const isolates = (st) => rowsOf(st).filter((r) => r.depth === 5).map((r) => r.label);
+  assert.deepEqual(isolates(state), ['main', 'extensionHostProcess (thread 3)', 'V8 pages no heap holds']);
+  ({ state } = run(state, 'right'));
+  assert.equal(selected(state).id, 'r:main/p:100/g:js/c:App-Specific Tag 16', 'right on an open line: its first child');
+  ({ state } = run(state, 'enter'));
+  assert.deepEqual(isolates(state), [], 'Enter closes it');
+  ({ state } = run(state, 'enter', 'left'));
+  assert.deepEqual(isolates(state), [], 'left on an open line closes it');
+  assert.equal(selected(state).id, 'r:main/p:100/g:js/c:App-Specific Tag 16');
+  ({ state } = run(state, 'left'));
+  assert.equal(selected(state).id, 'r:main/p:100/g:js', 'left on a closed line: its parent');
+  ({ state } = run(state, 'left'));
+  assert.ok(!rowsOf(state).some((r) => r.id.startsWith('r:main/p:100/g:js/')));
+  ({ state } = run(state, 'home', 'e'));
+  assert.ok(rowsOf(state).some((r) => r.id.endsWith('/i:0/s:old_space')), 'e opens everything below');
+  ({ state } = run(state, 'end', 'pageup', 'up', 'k', 'j'));
+  assert.equal(rowsOf(state).filter((r) => r.selected).length, 1);
+  ({ state } = run(state, { type: 'toggle', id: 'r:window' }));
+  assert.equal(selected(state).id, 'r:window');
+  assert.equal(rowsOf(state).find((r) => r.id === 'r:window').open, false, 'a click toggles a line');
+  ({ state } = run(state, 'g'));
+  assert.equal(ui.view(state).tree.pivot, 'group');
+  assert.deepEqual(rowsOf(state).slice(1, 3).map((r) => r.id), ['g:js', 'g:native']);
+  ({ state } = run(state, 't'));
+  assert.equal(ui.view(state).tree.tables, false);
+});
+
+test("a process's categories, all of them biggest first, with their heaps; back with q, then the list, then quit", () => {
+  let { state } = run(opened(), 'down', 'i');
+  assert.equal(ui.view(state).screen, 'process', 'i on a role with one process: that process');
+  let p = ui.view(state).process;
+  assert.equal(p.pid, 36884);
+  assert.equal(p.rows.length, 20);
+  assert.deepEqual(p.rows.slice(0, 2).map((r) => [r.name, r.groupLabel]), [['V8 heap [tag 16]', 'JS heap'], ['Malloc Small', 'native heap']]);
+  assert.deepEqual(p.rows.map((r) => r.dirty), [...p.rows.map((r) => r.dirty)].sort((x, y) => y - x));
+  assert.equal(p.rows[0].selected, true);
+  ({ state } = run(state, 'down', 'down', 'end'));
+  assert.equal(ui.view(state).process.rows[19].selected, true);
+  ({ state } = run(state, 'q', 'down', 'down', 'i'));
+  p = ui.view(state).process;
+  assert.equal(p.pid, 100);
+  assert.equal(p.heaps.length, 2);
+  assert.deepEqual(ui.view(state).crumbs, ['running trees', 'unbound-electron 100', 'main 100']);
+  // (i on the tree's top line: no process.)
+  ({ state } = run(state, 'q', 'home', 'i'));
+  assert.equal(ui.view(state).screen, 'tree');
+  assert.match(ui.view(state).message, /select one/);
+  let asked;
+  ({ state, asked } = run(state, 'q'));
+  assert.equal(ui.view(state).screen, 'trees');
+  assert.equal(state.quit, false);
+  ({ state, asked } = run(state, 'q'));
+  assert.equal(state.quit, true);
+  assert.deepEqual(asked, [{ kind: 'quit' }]);
+  // (Ctrl-C from anywhere; Esc too; a breadcrumb goes back to its screen.)
+  assert.equal(run(opened(), 'down', 'i', 'ctrl-c').state.quit, true);
+  assert.equal(run(opened(), 'escape').state.screens.length, 1);
+  assert.equal(run(opened(), 'down', 'i', { type: 'back', depth: 0 }).state.screens.length, 1);
+  assert.equal(run(opened(), 'down', 'i', { type: 'back', depth: 1 }).state.screens.at(-1).name, 'tree');
+});
+
+test('the V8 heaps: each isolate and its spaces; without them, how to get them', () => {
+  let { state } = run(opened(), 'h');
+  let h = ui.view(state).heaps;
+  assert.equal(h.hint, null);
+  assert.deepEqual(h.isolates.map((i) => [i.who, i.name, i.physical, i.spaces.length]), [['main 100', 'main', 20, 2], ['main 100', 'extensionHostProcess (thread 3)', 8, 1]]);
+  ({ state } = run(state, 'down', 'down', 'down', 'down', 'down'));
+  assert.equal(ui.view(state).heaps.sel, 4, 'five lines: two isolates, three spaces');
+  ({ state } = run(ui.initial({ trees: TREES }), 'enter', { type: 'sample', slot: 'a', pid: 100, sample: sampleOf({ heaps: false }), at: AT }, 'h'));
+  h = ui.view(state).heaps;
+  assert.match(h.hint, /UNBOUND_ELECTRON_HEAP_STATS/);
+  assert.equal(ui.view(state.screens.length ? run(state, 'q').state : state).tree.heaps, 0);
+});
+
+test('a mark: every line its difference against it, a line that was not there new, the groups since; then cleared', () => {
+  let { state } = run(opened(), 'm');
+  assert.match(ui.view(state).message, /marked at 14:05:09/);
+  assert.equal(ui.view(state).status.mark, '14:05:09');
+  let asked;
+  ({ state, asked } = run(state, 'r'));
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'a', pid: 100 }]);
+  assert.deepEqual(run(state, 'r').asked, [], 'no second sample while one is running');
+  const grown = sampleOf({ grow: 5 });
+  grown.processes[0].categories.push({ category: 'IOAccelerator', dirty: 3 * MB, clean: 0, reclaimable: 0, regions: 1 });
+  grown.processes[0].groups = scalpel.groupBytes(grown.processes[0].categories);
+  grown.processes[0].footprint += 3 * MB;
+  ({ state } = run(state, { type: 'sample', slot: 'a', pid: 100, sample: grown, at: AT + 7000 }, '2'));
+  const t = ui.view(state).tree;
+  const row = (id) => t.rows.find((r) => r.id === id);
+  assert.equal(row('').delta.toFixed(1), '8.0');
+  assert.equal(row('r:main').delta.toFixed(1), '8.0');
+  assert.equal(row('r:window').delta, 0);
+  assert.equal(row('r:main/p:100/g:graphics').isNew, true);
+  assert.equal(row('r:main/p:100/g:js').isNew, false);
+  assert.equal(t.since.at, '14:05:09');
+  assert.equal(t.since.total.toFixed(1), '8.0');
+  assert.deepEqual(t.since.groups.filter((g) => g.delta).map((g) => [g.key, g.delta]), [['js', 5], ['graphics', 3]]);
+  assert.match(t.since.lines[0], /^since the mark \(14:05:09\), MB:$/);
+  assert.ok(t.since.lines.some((l) => /total\s+363\s+371\s+\+8/.test(l)), t.since.lines.join('\n'));
+  // (The process screen shows the difference too.)
+  const p = ui.view(run(state, 'down', 'i').state).process;
+  assert.equal(p.marked, true);
+  assert.equal(p.rows.find((r) => r.category === 'App-Specific Tag 16').delta, 5);
+  assert.equal(p.rows.find((r) => r.category === 'IOAccelerator').delta, 3);
+  ({ state } = run(state, 'u'));
+  assert.equal(ui.view(state).tree.since, null);
+  assert.equal(ui.view(state).tree.rows[0].delta, null);
+});
+
+test('a pid typed that is gone: back to the list, said, the list asked for again', () => {
+  let { state, asked } = run(ui.initial({ trees: TREES }), 'p', '4', 'x', '2', 'backspace', '2', 'enter');
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'a', pid: 42 }]);
+  assert.deepEqual(ui.view(state).crumbs, ['running trees', 'pid 42']);
+  ({ state, asked } = run(state, { type: 'sample', slot: 'a', pid: 42, sample: EMPTY, at: AT }));
+  const v = ui.view(state);
+  assert.equal(v.screen, 'trees');
+  assert.equal(v.trees.typing, null);
+  assert.match(v.message, /^pid 42: nothing to read/);
+  assert.deepEqual(asked, [{ kind: 'list' }]);
+  assert.equal(state.a, null);
+  // (Esc leaves the typing; a pid sent by the window opens straight away.)
+  assert.equal(ui.view(run(ui.initial({ trees: TREES }), 'p', '7', 'escape').state).trees.typing, null);
+  assert.deepEqual(run(ui.initial(), { type: 'open', pid: 77 }).asked, [{ kind: 'sample', slot: 'a', pid: 77 }]);
+  assert.deepEqual(run(ui.initial(), { type: 'open', pid: -1 }).asked, []);
+});
+
+test('auto refresh: a sample when it is due and none is running; a tree that goes keeps its last sample, auto off', () => {
+  let { state } = run(opened(), '+', 'a');
+  assert.equal(state.every, 10);
+  assert.equal(ui.view(state).status.auto, true);
+  let asked;
+  ({ asked } = run(state, { type: 'tick', now: AT + 9000 }));
+  assert.deepEqual(asked, [], 'not due yet');
+  ({ state, asked } = run(state, { type: 'tick', now: AT + 10000 }));
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'a', pid: 100 }]);
+  ({ asked } = run(state, { type: 'tick', now: AT + 30000 }));
+  assert.deepEqual(asked, [], 'one sample at a time');
+  ({ state } = run(state, { type: 'sample', slot: 'a', pid: 100, sample: EMPTY, at: AT + 11000 }));
+  const v = ui.view(state);
+  assert.equal(v.screen, 'tree');
+  assert.equal(v.status.gone, true);
+  assert.equal(v.status.auto, false);
+  assert.match(v.message, /unbound-electron 100 is gone: its last sample \(14:05:09\) is shown/);
+  assert.equal(v.tree.processes, 2);
+  assert.match(ui.view(run(state, 'a').state).message, /nothing to refresh/);
+  assert.deepEqual(run(state, { type: 'tick', now: AT + 99000 }).asked, []);
+  // (The interval's steps, at both ends.)
+  assert.equal(run(opened(), '-', '-', '-', '-').state.every, 1);
+  assert.equal(run(opened(), '=', '+', '+', '+', '+').state.every, 60);
+  // (A sample that failed: said, and no longer running.)
+  ({ state } = run(opened(), 'r', { type: 'error', effect: 'sample', message: 'sample: footprint failed' }));
+  assert.equal(state.busy, 0);
+  assert.equal(ui.view(state).message, 'sample: footprint failed');
+});
+
+test('two trees compared: the other one picked from a list without the first, both sampled, side by side', () => {
+  let { state, asked } = run(opened(), 'c');
+  assert.deepEqual(asked, [{ kind: 'list' }]);
+  assert.deepEqual(ui.view(state).crumbs, ['running trees', 'unbound-electron 100', 'compare unbound-electron 100 with…']);
+  ({ state } = run(state, { type: 'trees', trees: TREES }));
+  const items = ui.view(state).trees.items;
+  assert.deepEqual(items.map((i) => i.pid), [400], 'the first tree is not offered');
+  assert.equal(ui.view(state).trees.forCompare, 'unbound-electron 100');
+  ({ state, asked } = run(state, 'enter'));
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'b', pid: 400 }]);
+  assert.equal(ui.view(state).compare.loading, true);
+  const other = sampleOf({ grow: 20 });
+  ({ state } = run(state, { type: 'sample', slot: 'b', pid: 400, sample: other, at: AT }));
+  const c = ui.view(state).compare;
+  assert.deepEqual(c.names, ['unbound-electron 100', 'VS Code 400']);
+  assert.equal(c.total.delta.toFixed(1), '20.0');
+  assert.equal(c.rows.find((r) => r.key === 'js').delta.toFixed(1), '20.0');
+  assert.deepEqual(c.roles.map((r) => r.label), ['window', 'main']);
+  assert.ok(c.lines.some((l) => /side by side/.test(l)));
+  ({ asked } = run(state, 'r'));
+  assert.deepEqual(asked, [{ kind: 'sample', slot: 'a', pid: 100 }, { kind: 'sample', slot: 'b', pid: 400 }]);
+  // (Saved here: both trees.)
+  ({ asked } = run(state, 's'));
+  assert.deepEqual(Object.keys(asked[0].result.cases), ['unbound-electron 100', 'VS Code 400']);
+  ({ state } = run(state, 'q'));
+  assert.equal(ui.view(state).screen, 'tree');
+  assert.equal(state.b, null);
+  // (A second tree that is gone: said, and back to the first.)
+  ({ state } = run(opened(), 'c', { type: 'trees', trees: TREES }, 'enter', { type: 'sample', slot: 'b', pid: 400, sample: EMPTY, at: AT }));
+  assert.equal(ui.view(state).screen, 'tree');
+  assert.match(ui.view(state).message, /^pid 400: nothing to read/);
+});
+
+test("saved: --json's shape, the mark beside the sample, the file named after the tree and the time, or --json's", () => {
+  let { asked } = run(opened(), 'm', 's');
+  const [effect] = asked;
+  assert.equal(effect.kind, 'save');
+  assert.equal(effect.file, 'scalpel-unbound-electron-100-20261130-140509.json');
+  assert.deepEqual(Object.keys(effect.result.cases), ['unbound-electron 100', 'unbound-electron 100 at the mark']);
+  assert.equal(effect.result.cases['unbound-electron 100'].processes, 2);
+  assert.equal(effect.result.cases['unbound-electron 100'].command, 'the tree below 100, at 14:05:09');
+  assert.equal(effect.result.taken, new Date(AT).toISOString());
+  assert.ok(effect.result.groups.length > 0);
+  ({ asked } = run(opened({ json: 'out.json' }), 's'));
+  assert.equal(asked[0].file, 'out.json');
+  assert.deepEqual(run(ui.initial({ trees: TREES }), 's').asked, [], 'nothing to save on the list');
+});
+
+test('a save done: the file written where the driver says, and said', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scalpel-ui-'));
+  try {
+    const seen = [];
+    const done = new Promise((resolve) => ui.perform({ kind: 'save', file: 'a.json', result: { at: 1 } }, (e) => resolve(seen.push(e)), { cwd: dir }));
+    await done;
+    assert.deepEqual(seen, [{ type: 'saved', file: path.join(dir, 'a.json') }]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'a.json'), 'utf8')), { at: 1 });
+    // (The window's dialog cancelled: nothing said.)
+    const quiet = [];
+    ui.perform({ kind: 'save', file: 'b.json', result: {} }, (e) => quiet.push(e), { cwd: dir, write: async () => false });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(quiet, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the terminal's lines: a title with the status, the selected line marked, cut to the height around it and to the width", () => {
+  let state = run(opened(), 'e', 'end').state;
+  const all = ui.renderText(ui.view(state));
+  assert.match(all[0], /^scalpel › running trees › unbound-electron 100   sampled 14:05:09$/);
+  assert.ok(all.some((l) => /^unbound-electron 100: 2 processes, 363 MB footprint/.test(l)), 'the role table');
+  const marked = all.filter((l) => l.startsWith('› '));
+  assert.equal(marked.length, 1);
+  assert.match(marked[0], /^›\s+Malloc Small\s+10\.0\s+2\.8%\s+▌\s*$/, "the last line: the main process's native heap");
+  const cut = ui.renderText(ui.view(state), { height: 14, cols: 72 });
+  assert.equal(cut.length, 14);
+  assert.ok(cut.every((l) => l.length < 72), cut.find((l) => l.length >= 72));
+  assert.equal(cut.filter((l) => l.startsWith('› ')).length, 1, 'the selected line kept');
+  const list = ui.renderText(ui.view(ui.initial({ trees: TREES })), { cols: 120 });
+  assert.match(list.find((l) => l.startsWith('› ')), /^›\s+1 unbound-electron\s+100\s+2\s+300\.0\s+examples\/hello$/);
+  assert.ok(list.some((l) => /type a pid/.test(l)));
+  const tree = ui.renderText(ui.view(state), { cols: 120 }).find((l) => /^\s+▾ 1 window/.test(l));
+  assert.ok(tree, 'a role with its number');
+  assert.match(tree, /\d+\.\d%\s+█+/);
+  assert.equal(ui.bar(0.5, 8), '████    ');
+  assert.equal(ui.bar(1 / 16, 2), '▏ ');
+});
+
+test('keys from readline, and the options of the interface', () => {
+  assert.equal(ui.keyName('\u0003', { name: 'c', ctrl: true }), 'ctrl-c');
+  assert.equal(ui.keyName('\r', { name: 'return' }), 'enter');
+  assert.equal(ui.keyName(undefined, { name: 'up' }), 'up');
+  assert.equal(ui.keyName('\u001b', { name: 'escape' }), 'escape');
+  assert.equal(ui.keyName('q', { name: 'q' }), 'q');
+  assert.equal(ui.keyName('+', { name: undefined }), '+');
+  assert.deepEqual(ui.parseMenu([]), { window: null, pid: null, every: 5, json: null, top: 4 });
+  assert.deepEqual(ui.parseMenu(['--menu', '--pid', '42', '--every', '2.5', '--json', 'o.json', '--top', '6']), { window: false, pid: 42, every: 2.5, json: 'o.json', top: 6 });
+  assert.equal(ui.parseMenu(['--window']).window, true);
+  assert.throws(() => ui.parseMenu(['--pid', 'x']), /--pid needs a positive number/);
+  assert.throws(() => ui.parseMenu(['--json']), /--json needs a file/);
+  assert.throws(() => ui.parseMenu(['--case', 'a']), /unknown option --case/);
+});
+
+const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
+const missing = [process.platform !== 'darwin' && 'macOS (footprint)', !froglightPath() && 'FrogLight', process.platform === 'darwin' && !enginePath() && 'the engine', !bridgePath() && 'the JS bridge'].filter(Boolean);
+
+test('the LilyFrame window on a live tree: the list drawn, a tree opened by pid, drilled into, marked, a process', { skip: missing.length ? `${missing.join(', ')} not built` : false, timeout: 90000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scalpel-window-'));
+  const heaps = path.join(dir, 'heaps');
+  fs.mkdirSync(heaps);
+  // (A tree to dissect: a Node process holding 40 MB of numbers in its V8 heap, the heap written to the folder.)
+  const target = spawn(process.execPath, ['-e', "globalThis.k = new Array(5e6).fill(0.5); require(process.argv[1]).start('target'); setInterval(() => {}, 1000)", path.join(ROOT, 'lib', 'heap-stats.cjs')], {
+    env: { ...process.env, UNBOUND_ELECTRON_HEAP_STATS: heaps },
+    stdio: 'ignore',
+  });
+  try {
+    // (Sampled once it holds what it holds: its first heap file written.)
+    for (let i = 0; i < 200 && !fs.readdirSync(heaps).some((f) => f.endsWith('.json')); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    // (The page reports each view it has drawn once it is settled; each step is sent after the one before it.)
+    const steps = [{ inputs: ['1'] }, { inputs: ['down', 'down', 'enter', 'm'] }, { inputs: ['i'] }];
+    const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(ROOT, 'tools', 'scalpel-window'), '--pid', String(target.pid)], {
+      env: { ...process.env, SCALPEL_WINDOW_TEST: JSON.stringify(steps), UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    const code = await new Promise((resolve) => child.on('exit', resolve));
+    const line = stdout.split('\n').find((l) => l.startsWith('SCALPEL-WINDOW '));
+    assert.ok(line, `no report; stdout:\n${stdout}\nstderr:\n${stderr}`);
+    const reports = JSON.parse(line.slice('SCALPEL-WINDOW '.length));
+    assert.equal(reports.length, 4, line);
+    const [first, role, marked, proc] = reports;
+    assert.equal(first.screen, 'tree', JSON.stringify(first));
+    assert.deepEqual(first.crumbs, ['running trees', `pid ${target.pid}`]);
+    assert.ok(parseFloat(first.total) > 30, `${first.total} MB`);
+    assert.ok(first.rows >= 2, 'the tree and its roles');
+    assert.ok(role.rows > first.rows, `a role opened: ${role.labels}`);
+    assert.ok(marked.deltas >= marked.rows, `the mark: a difference on each line (${marked.deltas} for ${marked.rows})`);
+    assert.equal(proc.screen, 'process', JSON.stringify(proc));
+    assert.ok(proc.categories > 5, `${proc.categories} categories`);
+    assert.equal(code, 0, stderr);
+  } finally {
+    target.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
