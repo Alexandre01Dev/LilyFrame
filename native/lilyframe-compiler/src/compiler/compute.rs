@@ -102,9 +102,12 @@ impl Compilation {
                 .map(|t| self.options.text_width.as_ref().and_then(|tw| tw(&face, c.font_size, t)).unwrap_or(0.0))
                 .fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.max(w))))
                 .unwrap_or(0.0);
+            let across = s.padding.left.value + s.padding.right.value + s.border.left + s.border.right;
+            let total = (widest + across).ceil();
             if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points((widest + s.padding.left.value + s.padding.right.value + s.border.left + s.border.right).ceil());
+                s.width = UiLength::Points(total);
             }
+            super::build::intrinsic_inline_size(s, total - across);
             return None;
         }
         let input = super::build::input_type(&self.dom, element);

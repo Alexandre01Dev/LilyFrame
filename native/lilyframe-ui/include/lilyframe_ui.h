@@ -456,10 +456,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * align_self, align_content, justify_content; justify_content and align_content 7 and 8 (baseline, last baseline);
  * wrap's bits 16 to 31 flex-line-count; float_side's bits 8 to 31 initial-letter (LF_UI_INITIAL_LETTER_*). All but
  * text-align-last are decoded and kept: the layouts read them as they land. Document ABIs 1 to 47 are refused.
+ * Document ABI 49: no size changes; contain's bit 8 (LF_UI_CONTAIN_COMPRESSIBLE) is no CSS value but a form control
+ * whose inline size does not come from its content (Blink's text fields, text areas and menu lists): with a
+ * percentage in its width, its min-content width is nothing and its min-content contribution its border and padding
+ * (CSS Sizing 3 section 5.2.2; its max-content sizes and a percentage max-width are unchanged). A compiler gives such a
+ * control inline-size containment and its intrinsic width as contain_intrinsic_width too. Document ABIs 1 to 48 are
+ * refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 48u
+#define LF_UI_DOCUMENT_ABI_VERSION 49u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -758,6 +764,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTAIN_INLINE_SIZE (1u << 0)
 #define LF_UI_CONTAIN_BLOCK_SIZE (1u << 1)
 #define LF_UI_CONTAIN_SIZE 3u
+/* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
+#define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)
 #define LF_UI_TEXT_DIRECTION_LTR 0u
 #define LF_UI_TEXT_DIRECTION_RTL 1u
 #define LF_UI_WRITING_MODE_HORIZONTAL_TB 0u
@@ -1020,7 +1028,7 @@ typedef struct lf_ui_style {
     uint32_t float_side;        /* offset 776: LF_UI_FLOAT_* */
     uint32_t clear;             /* offset 780: LF_UI_CLEAR_* */
     /* ABI 29, FIELD_DISPLAY */
-    uint32_t contain;           /* offset 784: LF_UI_CONTAIN_* bits */
+    uint32_t contain;           /* offset 784: LF_UI_CONTAIN_* bits (COMPRESSIBLE: ABI 49) */
     uint32_t line_clamp;        /* offset 788: lines, 0 for none (ABI 32, FIELD_DISPLAY) */
     lf_ui_length contain_intrinsic_width;  /* offset 792: POINTS, or AUTO for none */
     lf_ui_length contain_intrinsic_height; /* offset 808 */

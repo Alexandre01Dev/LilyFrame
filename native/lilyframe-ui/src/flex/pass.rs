@@ -3548,12 +3548,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let extra = extra_of(&style, row, self.edge_basis(node, cb_width));
         // A replaced box with a percentage width or maximum width contributes as if they resolved against zero to a
-        // min-content width (CSS Sizing 3 §5.2.2, compressible replaced elements; Edge 158).
+        // min-content width (CSS Sizing 3 §5.2.2, compressible replaced elements; Edge 158); a compressible form
+        // control with a percentage width alone (`Style::compressible`: Chromium 158 keeps the width of an
+        // `<input style="max-width: 100%">`, and of a `<select>` too).
         let compressible = row
             && minimum
-            && self.source.is_replaced(self.source_of(node))
-            && (style.width.has_percent()
-                || style.max_width.has_percent());
+            && ((self.source.is_replaced(self.source_of(node))
+                && (style.width.has_percent() || style.max_width.has_percent()))
+                || (style.compressible && style.width.has_percent()));
         let reference = if compressible {
             Some(0.0)
         } else if row {
@@ -3793,6 +3795,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         known_height: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(node);
+        // A compressible form control with a percentage width has no min-content width of its own, whatever its
+        // `contain-intrinsic-width` (Blink: the minimum of a text field's, a text area's or a menu list's intrinsic
+        // widths is 0 then): a flex item's content size suggestion is its border and padding.
+        if row && minimum && style.compressible && style.width.has_percent() {
+            return Ok(0.0);
+        }
         // Size containment: the content is as if there were none (or as `contain-intrinsic-size` says).
         if let Some(size) = contained(&style, row) {
             return Ok(size);

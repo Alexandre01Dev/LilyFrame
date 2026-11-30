@@ -41,6 +41,25 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## Written: document ABI 49, Rust only (`lily/fix-filter-input-overflow`: the core, the Rust host, this compiler, the C# interop's constant and `UiContain.Compressible`)
+
+No size changes: the style's `contain` word's bit 8, `LF_UI_CONTAIN_COMPRESSIBLE` (no CSS value), is a form control
+whose inline size does not come from its content (`flex::Style::compressible`): with a percentage in its width, its
+min-content width is nothing and its min-content contribution its border and padding (CSS Sizing 3 §5.2.2; Blink
+`LayoutTextControl::ComputeIntrinsicLogicalWidths`, whose minimum is 0 for a percentage or calc width, and
+`LayoutMenuList`). Its max-content sizes and a percentage maximum width are unchanged (unlike a replaced element's).
+
+- `build::intrinsic_inline_size`: a text field (`field_of`: text, password, email, search, url, tel, number), a text
+  area and a menu list (`compute::replaced`, not a list box) get `contain: inline-size` with their intrinsic content
+  width as `contain-intrinsic-width` (the field's `size`, the text area's `cols` and scrollbar, the menu list's widest
+  option; unless the page contains that axis itself) and the flag. Their value, placeholder or option no longer size
+  them: VS Code's Problems filter (`<input style="width: 100%">` in `flex: 1` boxes) kept its placeholder's width as
+  its automatic minimum and ran under the panel's icons. Horizontal controls only; buttons and list boxes untouched.
+- Tests: `tests/compressible_controls.rs` (here and the host's, the latter laid out by the real core against Chromium
+  158's widths), the core's `flex::tests::a_compressible_*` and `the_compressible_flag_round_trips_through_the_abi`.
+- Not ported to the C# compiler (FrogEngine-Csharp's `HtmlCssCompiler.FieldOf` and the menu list's sizing): a C# page
+  compiles as before (no flag, its text sizing its fields), which the core takes at 49 unchanged.
+
 ## Written: document ABI 48 (compiler-rs on `lily/compilers-abi48`, the C# on `lf-lily-compilers-abi48`; the core's `lily/core-abi48` 8f87d8c)
 
 No size changes: each field in free bits of an existing word, 0 keeping its meaning. Bundle format 15 (the host's

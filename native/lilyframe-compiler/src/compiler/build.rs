@@ -1133,14 +1133,15 @@ impl Compilation {
         let font_size = c.font_size;
         let across = |st: &UiStyle| points(st.padding.left) + points(st.padding.right) + st.border.left + st.border.right;
         let down = |st: &UiStyle| points(st.padding.top) + points(st.padding.bottom) + st.border.top + st.border.bottom;
+        let content = if area {
+            (number("cols", 20) as f64 * font_size * 0.55).ceil() + self.options.scrollbar_width
+        } else {
+            (round(font_size * 0.525) * number("size", 20) as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525)
+        };
         if s.width.unit == UiLengthUnit::Auto {
-            let content = if area {
-                (number("cols", 20) as f64 * font_size * 0.55).ceil() + self.options.scrollbar_width
-            } else {
-                (round(font_size * 0.525) * number("size", 20) as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525)
-            };
             s.width = UiLength::Points(content + if s.box_sizing == UiBoxSizing::BorderBox { across(s) } else { 0.0 });
         }
+        intrinsic_inline_size(s, content);
         if area && s.height.unit == UiLengthUnit::Auto {
             let line = match c.line_height_kind {
                 LineHeightKind::Number => c.line_height * font_size,
@@ -1401,6 +1402,24 @@ pub fn align_of(text_align: &str, direction: &str) -> UiTextAlign {
         "justify" => UiTextAlign::Justify,
         _ => UiTextAlign::Start,
     }
+}
+
+/// A form control's own inline size, `content` wide (its content box), whatever its value, placeholder or selected
+/// option: Blink sizes a text field by its `size`, a text area by its `cols` and a menu list by its widest option, and
+/// its min-content width is nothing with a percentage width (`LayoutTextControl::ComputeIntrinsicLogicalWidths`,
+/// `LayoutMenuList`). Its text is not what sizes it: an `<input style="width: 100%">` with a long placeholder in a
+/// `flex: 1` item of a 100 px row leaves the item 100 wide in Chromium 158 (VS Code's Problems filter). Sent as
+/// inline-size containment with that width as its `contain-intrinsic-width` (unless the page contains that axis
+/// itself), and `LF_UI_CONTAIN_COMPRESSIBLE` (document ABI 49) for the percentage. Horizontal controls only.
+pub(crate) fn intrinsic_inline_size(s: &mut UiStyle, content: f64) {
+    if s.writing_mode != UiWritingMode::HorizontalTb {
+        return;
+    }
+    if !s.contain.has(UiContain::InlineSize) {
+        s.contain |= UiContain::InlineSize;
+        s.contain_intrinsic_width = UiLength::Points(content.max(0.0));
+    }
+    s.contain |= UiContain::Compressible;
 }
 
 /// An element whose content is not laid out as boxes: an atomic leaf on a line.

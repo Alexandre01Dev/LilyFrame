@@ -4948,3 +4948,96 @@ fn content_baselines_pack_a_flex_container_s_lines_at_the_start() {
         }
     }
 }
+
+// ───────────────────────────── compressible form controls (document ABI 49) ─────────────────────────────
+
+/// A text field as the compiler sends one: inline-size containment of its intrinsic width (300 here, whatever its
+/// placeholder), compressible, 1 px of border and 3 px of padding on each side (8 across), 20 high.
+fn field(width: Length, compressible: bool) -> Style {
+    Style {
+        width,
+        height: p(20.0),
+        border: Edges::all(1.0),
+        padding: EdgeLengths { left: p(3.0), right: p(3.0), ..EdgeLengths::all(p(0.0)) },
+        contain: contain::INLINE_SIZE,
+        contain_intrinsic_width: p(300.0),
+        compressible,
+        ..Style::default()
+    }
+}
+
+/// `flex: 1` (a basis of 0%).
+fn flex_one(extra: Style) -> Style {
+    Style { grow: 1.0, shrink: 1.0, basis: Length::Percent(0.0), ..extra }
+}
+
+/// A 100 wide row around a `flex: 1` block item holding `child`; the item's and the child's widths.
+fn in_flex_one_item(child: Style) -> (f64, f64) {
+    let mut tree = FlexTree::new(container(100.0, 50.0));
+    let item = tree.add(NodeId::ROOT, flex_one(Style { display: Display::Block, ..Style::default() })).unwrap();
+    let child = tree.add(item, child).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    (bounds(&layout, item).width, bounds(&layout, child).width)
+}
+
+/// VS Code's Problems filter: an `<input style="width: 100%">` in a `flex: 1` box of a row too narrow for its
+/// intrinsic width. Its min-content contribution is its border and padding, so the item's automatic minimum leaves
+/// it the row's 100 (Chromium 158: 100, the input 100 border-box and 108 content-box). A box contained alike but no
+/// form control keeps its `contain-intrinsic-width` as its minimum (Chromium: 150 for a 150 one), and so did the field
+/// before (its placeholder's width before the compiler contained it).
+#[test]
+fn a_compressible_field_s_percentage_width_resolves_against_zero_in_a_min_content_width() {
+    let border_box = |compressible| Style { box_sizing: BoxSizing::BorderBox, ..field(Length::Percent(100.0), compressible) };
+    assert_eq!(in_flex_one_item(border_box(true)), (100.0, 100.0));
+    assert_eq!(in_flex_one_item(field(Length::Percent(100.0), true)), (100.0, 108.0));
+    // Not a control: its contained width is its minimum.
+    assert_eq!(in_flex_one_item(border_box(false)), (308.0, 308.0));
+    assert_eq!(in_flex_one_item(field(Length::Percent(100.0), false)), (308.0, 316.0));
+    // Half: 50 of the 100, and its border and padding.
+    assert_eq!(in_flex_one_item(field(Length::Percent(50.0), true)), (100.0, 58.0));
+}
+
+/// Its minimum width still counts (Chromium 158: `width: 100%; min-width: 120px` in the row's `flex: 1` item: the item
+/// 128, the input 136), and a fixed width is not compressed (the item keeps it).
+#[test]
+fn a_compressible_field_keeps_its_minimum_and_its_fixed_width() {
+    let minimum = Style { min_width: p(120.0), ..field(Length::Percent(100.0), true) };
+    assert_eq!(in_flex_one_item(minimum), (128.0, 136.0));
+    assert_eq!(in_flex_one_item(field(p(300.0), true)), (308.0, 308.0));
+}
+
+/// A percentage maximum width alone does not compress a control, unlike an image's (Chromium 158: a `<select
+/// style="max-width: 100%">` keeps its widest option's width in a 100 px row's `flex: 1` item; `max-width: 100%` on a
+/// 300 wide canvas there is 100).
+#[test]
+fn a_percentage_maximum_width_alone_does_not_compress_a_field() {
+    let capped = Style { max_width: Length::Percent(100.0), ..field(p(300.0), true) };
+    assert_eq!(in_flex_one_item(capped), (308.0, 308.0));
+}
+
+/// Its max-content contribution is its intrinsic width: a shrink-to-fit box around a `width: 50%` field is 308 wide
+/// and the field 50% of it (Chromium 158: a float around an `<input style="width: 100%">` is the input's intrinsic
+/// width, whatever its value).
+#[test]
+fn a_compressible_field_s_max_content_width_is_its_intrinsic_width() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        align_items: Align::FlexStart,
+        ..container(800.0, 100.0)
+    });
+    let shrink = tree.add(NodeId::ROOT, Style { display: Display::Block, ..Style::default() }).unwrap();
+    let child = tree.add(shrink, field(Length::Percent(50.0), true)).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!((bounds(&layout, shrink).width, bounds(&layout, child).width), (308.0, 162.0));
+}
+
+/// The field as the flex item itself: its content size suggestion is nothing, so `width: 100%` in a 100 wide row
+/// shrinks to the row (the 108 its percentage gives, less 8); a field that is no control keeps its contained 300 and
+/// overflows at 108.
+#[test]
+fn a_compressible_flex_item_s_content_size_suggestion_is_nothing() {
+    for (compressible, width) in [(true, 100.0), (false, 108.0)] {
+        let (layout, ids) = flex(container(100.0, 50.0), &[field(Length::Percent(100.0), compressible)]);
+        assert_eq!(bounds(&layout, ids[0]).width, width, "compressible: {compressible}");
+    }
+}

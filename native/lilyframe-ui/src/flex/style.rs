@@ -880,6 +880,15 @@ pub struct Style {
     /// A replaced element (an image, a canvas, an iframe): measured content sized as CSS sizes replaced boxes (its
     /// natural size, not its line, the other side from its ratio), unlike host-measured text.
     pub replaced: bool,
+    /// A form control whose inline size does not come from its content (Blink's text fields, text areas and menu
+    /// lists; document ABI 49, `LF_UI_CONTAIN_COMPRESSIBLE`): with a percentage in its `width`, its min-content
+    /// width is nothing, and its min-content contribution is its border and padding, the percentage resolving
+    /// against zero (CSS Sizing 3 §5.2.2, compressible replaced elements; Blink
+    /// `LayoutTextControl::ComputeIntrinsicLogicalWidths`, whose minimum is 0 for a percentage or calc width;
+    /// Chromium 158: an `<input style="width: 100%">` in a `flex: 1` item of a 100 px row leaves the item 100 wide
+    /// whatever its placeholder). Its max-content sizes are unchanged, and so is a percentage maximum width, unlike a
+    /// replaced element's. The compiler gives such a control `contain: inline-size` with its intrinsic width too.
+    pub compressible: bool,
     /// CSS Fragmentation 3 §3.3 `orphans` and `widows` of a block container: the fewest of its lines a column ends
     /// with before a break between them (`orphans`) and starts with after one (`widows`), when the columns can keep
     /// them; 2 initially, 0 taken as 1.
@@ -1017,6 +1026,7 @@ impl Style {
         contain_intrinsic_height: Length::Auto,
         line_clamp: 0,
         replaced: false,
+        compressible: false,
         orphans: 2,
         widows: 2,
         inline_baseline: InlineBaseline {

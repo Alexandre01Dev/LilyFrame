@@ -277,6 +277,7 @@ impl UiContain {
     pub const InlineSize: Self = Self(1);
     pub const BlockSize: Self = Self(2);
     pub const Size: Self = Self(3);
+    pub const Compressible: Self = Self(256);
 }
 impl core::ops::BitOr for UiContain { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
 impl core::ops::BitOrAssign for UiContain { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }

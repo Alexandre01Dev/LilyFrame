@@ -343,7 +343,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 48);
+    assert_eq!(lf_ui_document_abi_version(), 49);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -358,10 +358,10 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // shorter, 38 styles 8 bytes shorter, 39 no font size of 0, 40 no `calc()` lengths, 41 no MathML (operations 64 bytes shorter), 42 the identity
     // transformation none and no outlines, 43 operations 32 bytes shorter (no columns), 44 styles 8 bytes shorter (no
     // `orphans`, `widows` or baseline flags), 45 boxes 32 bytes shorter (no drawn box), 46 the core's lot of 45 before its audit's
-    // follow-ups, 47 no text-align-last, overflow-y or the lot of fields of 48.
+    // follow-ups, 47 no text-align-last, overflow-y or the lot of fields of 48, 48 no compressible form controls.
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -1793,6 +1793,35 @@ fn orphans_widows_and_baselines_round_trip_through_the_abi() {
         assert!(decode_style(&raw, 0, 0).is_none(), "{raw:?}");
         assert!(decode_style(&raw, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_none(), "{raw:?}");
     }
+}
+
+/// The `contain` word's `LF_UI_CONTAIN_COMPRESSIBLE` (document ABI 49, bit 8) decodes under the display's mask into
+/// `compressible`, beside the size containment bits it leaves as they are, and encodes back; the bits between them and
+/// past it stay malformed, and so does the flag outside that mask.
+#[test]
+fn the_compressible_flag_round_trips_through_the_abi() {
+    use crate::flex::contain;
+    assert_eq!(CONTAIN_COMPRESSIBLE, 0x100);
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (word, bits, compressible) in [
+        (0, 0, false),
+        (CONTAIN_COMPRESSIBLE, 0, true),
+        (CONTAIN_COMPRESSIBLE | 1, contain::INLINE_SIZE, true),
+        (CONTAIN_COMPRESSIBLE | 3, contain::SIZE, true),
+        (2, contain::BLOCK_SIZE, false),
+    ] {
+        let raw = RawStyle { contain: word, ..base };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!((style.layout.contain, style.layout.compressible), (bits, compressible), "{word:#x}");
+        assert_eq!(raw_style(&style).contain, word);
+    }
+    for word in [4, 0x80, 0x200, CONTAIN_COMPRESSIBLE | 4, 1 << 31, u32::MAX] {
+        let raw = RawStyle { contain: word, ..base };
+        assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{word:#x}");
+    }
+    let raw = RawStyle { contain: CONTAIN_COMPRESSIBLE, ..RawStyle::default() };
+    assert!(decode_style(&raw, 0, 0).is_none());
+    assert!(decode_style(&raw, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_none());
 }
 
 /// A text's `font-kerning` decodes under the content mask and encodes back (document ABI 39); an unknown value or a
