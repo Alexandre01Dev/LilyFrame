@@ -429,6 +429,10 @@
   .tool.mini { height: 22px; padding: 1px 7px; font-size: 12px; gap: 5px; }
   .list .label { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .list .num { width: 96px; flex: none; }
+  .list .mem { width: 140px; flex: none; display: flex; align-items: baseline; white-space: nowrap; }
+  .list .mem .v { width: 74px; text-align: right; }
+  .list .mem .whole, .list .mem .rss { margin-left: 5px; }
+  .list .mem .rss { color: var(--faint); font-size: 11px; }
   .list .procs { width: 110px; flex: none; text-align: right; color: var(--muted); }
   .list .procs .num { width: auto; font-weight: 600; color: var(--text); margin-right: 3px; }
   .list .cpu { width: 64px; flex: none; color: var(--muted); }
@@ -606,6 +610,7 @@
   .zone.narrow .list .label { flex: 1 1 0; margin-left: 30px; font-size: 12px; }
   .zone.narrow .list .procs, .zone.narrow .list .cpu { width: auto; font-size: 12px; }
   .zone.narrow .list .item > .num:not(.cpu) { width: auto; }
+  .zone.narrow .list .mem .v { width: auto; }
   /* (A pane narrower still, a third of the window or less: what can be left out is, what must stay keeps its room.
      Its head on one line, the last crumb (q goes back), the status's pills short; the tools without their keys (the
      foot says them); the summary's figure, bar and history one under the other; a table wider than the pane scrolls
@@ -681,6 +686,18 @@
     :root:not([data-theme]) { --drop-bg: rgba(51, 204, 255, 0.14); --drop-edge: rgba(51, 204, 255, 0.35); }
   }
   body.multi.ctrl .zone, body.multi.ctrl .zone * { cursor: grab; }
+  /* (The whole of a memory, the GPU's included, beside what it is without it: gold, in parentheses.) */
+  :root { --whole: #a35f00; }
+  :root[data-theme="dark"] { --whole: #f2b13a; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { --whole: #f2b13a; }
+  }
+  .whole { color: var(--whole); font-weight: 500; }
+  .big .whole { font-size: 0.5em; font-weight: 600; letter-spacing: 0; margin-left: 7px; }
+  .measure .mv .whole { font-weight: 500; font-size: 11.5px; margin-left: 4px; }
+  /* (The memory tile, its whole beside it: wider; where it is still too narrow, the whole goes under, whole.) */
+  .measure.with-whole { flex-grow: 1.6; }
+  .measure.with-whole .mv .nw, .measure.with-whole .mv .whole { display: inline-block; white-space: nowrap; }
   body.moving, body.moving * { cursor: grabbing; user-select: none; }
   /* (A pane carried: over the others, following the pointer without delay, shrunk around where it was taken as it is
      picked up; let go, growing back into its place.) */
@@ -952,6 +969,13 @@ function drawTools(z, v) {
 }
 
 // ---- the screens ----
+// (A tree's memory on the list: its footprint without the GPU's, the whole in gold beside it; its RSS, said so, until
+// the first read.)
+function memoryCell(it) {
+  if (it.ram === null || it.ram === undefined) return `<span class="v">${mb(it.rss)} MB</span><span class="rss">RSS</span>`;
+  return `<span class="v">${mb(it.ram)} MB</span><span class="whole" title="${esc(tr('With GPU memory'))}">(${mb(it.total)})</span>`;
+}
+
 function drawTrees(t) {
   const items = t.items
     .map(
@@ -962,14 +986,14 @@ function drawTrees(t) {
         <span class="label">${esc(it.label)}</span>
         <span class="procs">${trn(it.processes, '{n} process', '{n} processes', { n: `<b class="num">${it.processes}</b>` })}</span>
         ${t.cpu ? `<span class="num cpu">${it.cpu === null ? '–' : `${it.cpu.toFixed(1)}%`}</span>` : ''}
-        <span class="num">${mb(it.rss)} MB</span>
+        <span class="num mem">${memoryCell(it)}</span>
         <span class="go">${it.unbound ? `<button class="tool mini" data-unbound="${it.index}" title="${esc(tr('Start it again on unbound-electron, beside itself (experimental)'))}">${tr('Unbound')}<span class="tag exp">${tr('exp')}</span></button>` : ''}</span>
       </div>`,
     )
     .join('');
   const none = t.listed ? tr('Nothing running worth dissecting: no unbound-electron, VS Code, FrogLight or Electron app. Type a pid below.') : tr('Listing the processes…');
   return `<div class="card">
-    <div class="title">${t.forCompare !== null ? tr('Compare {name} with…', { name: esc(t.forCompare) }) : tr('Running trees')}<span class="sub">${tr('RSS, a quick guide: the footprint is read when a tree is opened')}${t.cpu ? ` · ${tr("CPU: ps's recent average, 100% is one core")}` : ''}</span></div>
+    <div class="title">${t.forCompare !== null ? tr('Compare {name} with…', { name: esc(t.forCompare) }) : tr('Running trees')}<span class="sub">${tr('Memory: the footprint without GPU memory; in gold, with it (the same RAM on a Mac)')}${t.cpu ? ` · ${tr("CPU: ps's recent average, 100% is one core")}` : ''}</span></div>
     <div class="body" style="padding:8px 0 0"><div class="list">${items || `<div class="empty">${none}</div>`}</div>
     <div class="pidrow${t.promptSelected ? ' sel' : ''}"><span class="muted">${tr('Or a pid:')}</span><input id="pid" inputmode="numeric" placeholder="12345" value="${esc(t.typing || '')}"><button class="tool" id="pidgo">${tr('Open')}</button></div></div>
   </div>`;
@@ -1011,14 +1035,17 @@ function drawPick(p) {
 // (A FrogLight tree's tags: scalpel's own (self), native, and whether its windows run on the JS bridge.)
 const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : t === 'self' ? 'self' : /bridge/.test(t) ? 'bridge' : ''}">${esc(tr(t))}</span>`).join('');
 
-function summaryCard(title, totalMB, what, groups, trend = null, trendLabel = '') {
+// (A whole beside the figure it is the rest of: in gold, in parentheses; nothing when there is none.)
+const wholeOf = (mbValue) => (mbValue === null || mbValue === undefined ? '' : `<span class="whole" title="${esc(tr('With GPU memory'))}">(${mb1(mbValue)})</span>`);
+
+function summaryCard(title, totalMB, what, groups, trend = null, trendLabel = '', wholeMB = null) {
   const stack = groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('');
   const legend = [...groups]
     .sort((a, b) => b.mb - a.mb)
     .map((g) => `<span><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)}<b>${mb1(g.mb)}</b><i>${pct(g.share)}</i></span>`)
     .join('');
   return `<div class="card"><div class="summary">
-    <div class="total"><div class="big">${mb1(totalMB)}<small>MB</small></div><div class="what">${what}</div></div>
+    <div class="total"><div class="big">${mb1(totalMB)}<small>MB</small>${wholeOf(wholeMB)}</div><div class="what">${what}</div></div>
     <div class="stack-wrap"><div class="stack">${stack}</div><div class="legend">${legend}</div></div>
     ${trendCol(trend, trendLabel)}
   </div></div>`;
@@ -1043,7 +1070,7 @@ function sinceCard(since) {
 // (The measures as tabs, each with the tree's total: a click sizes the tree by it.)
 const measuresBar = (t) =>
   `<div class="measures">${t.measures
-    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}" data-measure="${esc(m.key)}" title="${esc(m.measured ? tr('Size the tree by {measure}', { measure: lang.lang === 'de' ? m.label : m.label.toLowerCase() }) : tr('Not measured in this sample: macOS only, and only for your own processes'))}"><span class="ml">${esc(m.label)}</span><span class="mv">${esc(m.text)}</span>${spark(m.spark)}</button>`)
+    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}${m.whole ? ' with-whole' : ''}" data-measure="${esc(m.key)}" title="${esc(m.measured ? tr('Size the tree by {measure}', { measure: lang.lang === 'de' ? m.label : m.label.toLowerCase() }) : tr('Not measured in this sample: macOS only, and only for your own processes'))}"><span class="ml">${esc(m.label)}</span><span class="mv">${m.whole ? `<span class="nw">${esc(m.text)}</span><span class="whole">(${esc(m.whole)})</span>` : esc(m.text)}</span>${spark(m.spark)}</button>`)
     .join('')}</div>${t.about ? `<div class="about"><b>${esc(t.measures.find((m) => m.selected).label)}</b>${colon()}${esc(t.about)}</div>` : ''}`;
 
 // (A measure other than memory: its total, the machine, the first level as a stacked bar.)
@@ -1066,10 +1093,11 @@ function drawTree(t) {
   const memory = t.measure === 'memory';
   const kind = t.tags && t.tags.length ? `<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap"><span class="badge" style="background:${kindColor(t.kind === 'froglight' && !t.tags.includes('native') && !t.tags.includes('self') ? 'unbound-electron' : t.kind)}">${esc(t.kindLabel)}</span>${tags(t.tags)}</div>` : '';
   const procs = trn(t.processes, '{n} process', '{n} processes');
-  const what = `${memory ? tr('footprint of {procs}', { procs }) : procs}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
+  const footprint = t.whole === null ? tr('footprint of {procs}', { procs }) : tr('footprint of {procs} without GPU memory; in gold, with it', { procs });
+  const what = `${memory ? footprint : procs}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
   parts.push(measuresBar(t));
   if (memory) {
-    parts.push(summaryCard(t.name, t.total, what, t.groups, t.trend));
+    parts.push(summaryCard(t.name, t.ram, what, t.groups, t.trend, '', t.whole));
     if (t.since) parts.push(sinceCard(t.since));
     if (t.tables) parts.push(roleTableCard(t.table));
   } else {
@@ -1338,7 +1366,7 @@ function drawPane(p) {
   if (t.loading) return `${open}<div class="pane-head" data-pane="${p.slot}">${side}<div class="who"><div class="name">${esc(t.name)}</div></div></div><div class="empty">${tr('Sampling {name}: one footprint call per process…', { name: esc(t.name) })}</div></section>`;
   const memory = t.measure === 'memory';
   const procs = trn(t.processes, '{n} process', '{n} processes');
-  const big = memory ? `${mb1(t.total)}<small>MB</small>` : `${esc(t.totalText)}${t.unit === 'MB' ? '<small>MB</small>' : ''}`;
+  const big = memory ? `${mb1(t.ram)}<small>MB</small>${wholeOf(t.whole)}` : `${esc(t.totalText)}${t.unit === 'MB' ? '<small>MB</small>' : ''}`;
   const head = `<div class="pane-head" data-pane="${p.slot}">${side}<div class="who"><div class="name">${esc(t.name)}</div><div class="what">${esc(t.kindLabel)} · ${procs}${t.label ? ` · ${esc(t.label)}` : ''}</div></div><div class="big">${big}</div></div>`;
   const top = t.rows.filter((r) => r.depth === 1);
   const PALETTE = new Map(top.map((r, i) => [r.id, `var(--g-${PARTS[i % PARTS.length]})`]));

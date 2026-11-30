@@ -8,7 +8,8 @@
 //
 // What it shows (tools/scalpel.cjs for the groups):
 //   - the trees running now worth dissecting: unbound-electron's main processes, FrogLight windows, Electron apps (VS
-//     Code among them) and Chromium apps, each with its processes and RSS (cheap: `ps`); or a pid typed;
+//     Code among them) and Chromium apps, each with its processes (`ps`) and its footprint without its GPU memory,
+//     and with it (top's MEM, footprint for the processes the GPU's is in, every 10 s at most); or a pid typed;
 //   - a tree, as spark shows a profile: the whole footprint, then by role, process, group and category, and for
 //     unbound's isolates the JS heap by isolate and V8 space, each line with its MB, its share of the tree and a bar;
 //     or by group first (who holds the JS heap). Above it, the role table and the groups' bar;
@@ -159,7 +160,9 @@ function treeLabel(kind, command) {
  * sample leaves out; so is an app scalpel started on unbound-electron, x, out of scalpel's). `isElectron(bundle)` tells
  * Electron's bundles from Chromium's.
  * A FrogLight tree says whether it is `native`; an app's tree carries its `bundle` (the experimental unbound option);
- * each its FrogLight processes' pids (`froglights`), and `jsBridge` null until withBridges says whether they run on it.
+ * each its FrogLight processes' pids (`froglights`), and `jsBridge` null until withBridges says whether they run on it;
+ * `gpuPids` the processes its GPU memory is in: its main process, Chromium's GPU process, its FrogLight windows (a
+ * renderer, a utility process hold next to none: under 0.1 MB in every app measured, readMemory's footprint left out).
  */
 function findTrees(table, self = 0, isElectron = electronBundle) {
   const rows = [];
@@ -241,12 +244,50 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     const bundle = kind === 'electron' || kind === 'chromium' ? bundleOf(command) : null;
     const vscode = kind === 'electron' && VSCODE.test(command);
     const froglights = list.filter((r) => /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
+    const gpuPids = list.filter((r) => r.pid === pid || /\s--type=gpu-process(\s|$)/.test(r.command) || froglights.includes(r.pid)).map((r) => r.pid);
     const name = mine ? `Scalpel ${pid}` : treeName(kind, command, pid, native !== false);
     const label = mine ? treeLabel('unbound-electron', byPid.get(self).command) : treeLabel(kind, command);
-    trees.push({ pid, kind, name, label, processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, vscode, froglights, jsBridge: null, pids: list.map((r) => r.pid), cpu: null, ...(mine ? { self: true } : {}), ...(cut.length ? { except: cut.sort((a, b) => a - b) } : {}) });
+    trees.push({ pid, kind, name, label, processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, vscode, froglights, gpuPids, jsBridge: null, pids: list.map((r) => r.pid), cpu: null, ...(mine ? { self: true } : {}), ...(cut.length ? { except: cut.sort((a, b) => a - b) } : {}) });
   }
   return trees.sort((a, b) => Boolean(a.self) - Boolean(b.self) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
 }
+
+// ---- the running trees' memory: their footprint, without the GPU's and with it ----
+
+/**
+ * How often the list reads its trees' footprints, at most, in seconds: one rusage read for all their processes (about
+ * 0.15 s of CPU for 150 of them; top's MEM column, the same figure, costs 1.5 s).
+ */
+const MEMORY_EVERY = 10;
+
+/**
+ * How often it reads again what of them is the GPU's, in seconds: one footprint call per process that holds GPU memory
+ * (about 0.08 s of CPU each, 17 of them for 9 apps); a process the last read did not have is read with the next.
+ */
+const GPU_EVERY = 30;
+
+/**
+ * A tree's memory, from the last read (readMemory's, in `memory`): `total` its footprint, `gpu` what of it is the GPU's
+ * (footprint's GPU categories, as the GPU memory measure counts them), `ram` the rest, all in bytes; null before any
+ * read, or when the read knows none of its processes (one started since counts once the next read has it).
+ */
+function memoryOf(t, memory) {
+  if (!memory || !t) return null;
+  const known = (t.pids || []).filter((pid) => memory.footprint[pid] !== undefined);
+  if (!known.length) return null;
+  const total = known.reduce((sum, pid) => sum + memory.footprint[pid], 0);
+  const gpu = Math.min(total, (t.gpuPids || []).reduce((sum, pid) => sum + (memory.gpu[pid] || 0), 0));
+  return { total, gpu, ram: total - gpu };
+}
+
+/** The trees in findTrees' order, the biggest first by their memory without the GPU's once read (by RSS until then). */
+const byMemory = (trees, memory) => {
+  const size = (t) => {
+    const m = memoryOf(t, memory);
+    return m ? m.ram : t.rss;
+  };
+  return [...trees].sort((a, b) => Boolean(a.self) - Boolean(b.self) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || size(b) - size(a));
+};
 
 /**
  * Where scalpel's own tree starts, its main process `self` given (a row of `byPid`, pid → { ppid, command }): the
@@ -524,6 +565,16 @@ function noteOf(measure, p) {
   }
 }
 
+/**
+ * A sample's memory: `whole` its processes' footprint, `gpu` what of it is the GPU's (their footprint's GPU categories,
+ * the GPU memory measure's; null when no process has them: off a Mac, or nothing for the GPU), `ram` the rest, in bytes.
+ */
+function heldBy(sample) {
+  const whole = sample.processes.reduce((sum, p) => sum + (p.footprint || 0), 0);
+  const gpu = sample.processes.some((p) => (p.categories || []).length) ? Math.min(whole, totalOf(sample, 'vram')) : null;
+  return { whole, gpu, ram: whole - (gpu || 0) };
+}
+
 /** Whether a sample says anything of a measure (one of its processes measured in it). */
 const measuredIn = (sample, measure) => sample.processes.some((p) => valueOf(measure, p) !== null);
 
@@ -663,6 +714,11 @@ function initial(options = {}) {
     userAgent: typeof options.userAgent === 'string' ? options.userAgent : null,
     trees: options.trees || [],
     listed: Boolean(options.trees),
+    // (The trees' memory, read apart from the list, MEMORY_EVERY seconds at most: { footprint, gpu, at, gpuAt }, bytes
+    // by pid, `at` the clock when it came, `gpuAt` when the GPU's parts were all read; `memoryAsked` while it is read:
+    // 'all', or 'new' when only the GPU processes not read yet are.)
+    memory: options.memory || null,
+    memoryAsked: false,
     // (The running trees list themselves again on their own, each `every` seconds, two at least, while they are shown:
     // `listing` while ps runs, `listedAt` the clock at the last list.)
     listing: false,
@@ -1416,16 +1472,36 @@ function onSample(s, e) {
   return { ...next, [e.slot]: { ...x, name, sample: got, at: e.at, gone: false, history: [...(x.history || []), pointOf(got, e.at)].slice(-HISTORY) } };
 }
 
+/** `next`, whose trees came in another order, its list's selection still on the tree it was on (in `s`). */
+function keepSelection(s, next) {
+  const screen = here(next);
+  if (screen.name !== 'trees') return next;
+  const was = s.listed ? choices(s)[here(s).sel] : null;
+  const again = was ? choices(next).findIndex((t) => t.pid === was.pid) : -1;
+  return patchHere(next, { sel: again >= 0 ? again : clamp(screen.sel, 0, choices(next).length) });
+}
+
 function onEvent(s, e) {
   switch (e.type) {
     case 'trees': {
-      const next = { ...s, trees: e.trees, listed: true, listing: false, listedAt: s.now };
-      const screen = here(next);
-      if (screen.name !== 'trees') return next;
-      // (The selection stays on its tree, though a new list has another order: the trees sorted by their RSS.)
-      const was = s.listed ? choices(s)[screen.sel] : null;
-      const again = was ? choices(next).findIndex((t) => t.pid === was.pid) : -1;
-      return patchHere(next, { sel: again >= 0 ? again : clamp(screen.sel, 0, choices(next).length) });
+      const listed = { ...s, trees: byMemory(e.trees, s.memory), listed: true, listing: false, listedAt: s.now };
+      // (Their memory read again with them, once MEMORY_EVERY seconds passed since the last read; their GPU's part each
+      // GPU_EVERY seconds, the processes the last read did not have in between.)
+      const due = !s.memoryAsked && e.trees.length && !(s.memory && s.now - s.memory.at < MEMORY_EVERY * 1000);
+      if (!due) return keepSelection(s, listed);
+      const all = !(s.memory && s.now - s.memory.gpuAt < GPU_EVERY * 1000);
+      const gpuPids = [...new Set(e.trees.flatMap((t) => t.gpuPids || [t.pid]))];
+      const gpu = all ? gpuPids : gpuPids.filter((pid) => s.memory.gpu[pid] === undefined);
+      const next = { ...ask(listed, { kind: 'memory', trees: e.trees.map((t) => ({ pids: t.pids || [t.pid], gpuPids: t.gpuPids || [t.pid] })), gpu }), memoryAsked: all ? 'all' : 'new' };
+      return keepSelection(s, next);
+    }
+    case 'memory': {
+      // (The GPU's parts read before kept for the processes still there, unless all were read again.)
+      const footprint = e.footprint || {};
+      const all = s.memoryAsked !== 'new' || !s.memory;
+      const kept = all ? {} : Object.fromEntries(Object.entries(s.memory.gpu).filter(([pid]) => footprint[pid] !== undefined));
+      const memory = { footprint, gpu: { ...kept, ...(e.gpu || {}) }, at: s.now, gpuAt: all ? s.now : s.memory.gpuAt };
+      return keepSelection(s, { ...s, memory, memoryAsked: false, trees: byMemory(s.trees, memory) });
     }
     case 'sample':
       return onSample(s, e);
@@ -1456,6 +1532,7 @@ function onEvent(s, e) {
     case 'saved':
       return { ...s, message: tr('saved {file}', { file: e.file }) };
     case 'error':
+      if (e.effect === 'memory') return { ...s, memoryAsked: false, memory: { footprint: {}, gpu: {}, gpuAt: s.now, ...(s.memory || {}), at: s.now }, message: e.message };
       return { ...s, busy: e.effect === 'sample' ? Math.max(0, s.busy - 1) : s.busy, listing: e.effect === 'list' ? false : s.listing, message: e.message };
     case 'open':
       return Number.isInteger(e.pid) && e.pid > 0 ? openTree({ ...s, screens: s.screens.map((sc) => (sc.name === 'trees' ? { ...sc, typing: null } : sc)) }, treeForPid(s, e.pid)) : s;
@@ -1659,6 +1736,9 @@ function treesView(s) {
       label: t.label,
       processes: t.processes,
       rss: MB(t.rss),
+      // (Its footprint without the GPU's memory, and with it: null until the first read, the RSS shown meanwhile.)
+      ram: memoryOf(t, s.memory) ? MB(memoryOf(t, s.memory).ram) : null,
+      total: memoryOf(t, s.memory) ? MB(memoryOf(t, s.memory).total) : null,
       cpu: t.cpu ?? null,
       selected: screen.sel === index,
     })),
@@ -1713,6 +1793,7 @@ function treeView(s) {
   const was = (id) => (mark ? mark.get(id) || 0 : 0);
   const sel = Math.max(0, rows.findIndex((r) => r.node.id === screen.sel));
   const summary = scalpel.summarize([a.sample], s.top);
+  const held = heldBy(a.sample);
   const out = {
     name: a.name,
     pid: a.pid,
@@ -1727,11 +1808,21 @@ function treeView(s) {
     unit: unitText(measure),
     about: tr(measureOf(measure).about),
     measured: measuredIn(a.sample, measure),
-    measures: hw.MEASURES.map((m) => ({ key: m.key, label: tr(m.label), text: measuredIn(a.sample, m.key) ? withUnit(m.key, totalOf(a.sample, m.key)) : '–', selected: m.key === measure, measured: measuredIn(a.sample, m.key), spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])) })),
+    measures: hw.MEASURES.map((m) => ({
+      key: m.key,
+      label: tr(m.label),
+      text: !measuredIn(a.sample, m.key) ? '–' : m.key === 'memory' ? withUnit('memory', held.ram) : withUnit(m.key, totalOf(a.sample, m.key)),
+      whole: m.key === 'memory' && held.gpu !== null ? hw.format('memory', held.whole) : null,
+      selected: m.key === measure,
+      measured: measuredIn(a.sample, m.key),
+      spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])),
+    })),
     trend: trendOf(a, measure),
     machine: a.sample.hardware ? hw.machineText(a.sample.hardware.machine, a.sample.hardware.gpuBusy) : null,
     total: memory ? MB(root.bytes) : root.value,
     totalText: hw.format(measure, root.value),
+    ram: MB(held.ram),
+    whole: held.gpu === null ? null : MB(held.whole),
     processes: a.sample.processes.length,
     groups: groupsOf(summary),
     tables: s.tables,
@@ -2429,19 +2520,22 @@ function treesBody(t) {
   let selected = -1;
   if (t.forCompare !== null) body.push(tr('compare {name} with:', { name: t.forCompare }), '');
   const cpu = (text) => (t.cpu ? ` ${text.padStart(6)}` : '');
-  body.push(`     ${tr('kind').padEnd(KIND)} ${'pid'.padStart(6)} ${tr('procs').padStart(5)} ${'RSS MB'.padStart(8)}${cpu('CPU %')}   ${tr('what')}`);
+  // (Its memory: without the GPU's, then with it in parentheses; the RSS, marked so, until the first read.)
+  const memory = (item) => (item.ram !== null && item.ram !== undefined ? `${mb1(item.ram)} (${mb1(item.total)})` : `${mb1(item.rss)} RSS`);
+  const MEM = Math.max(15, ...t.items.map((item) => memory(item).length));
+  body.push(`     ${tr('kind').padEnd(KIND)} ${'pid'.padStart(6)} ${tr('procs').padStart(5)} ${'MB'.padStart(MEM)}${cpu('CPU %')}   ${tr('what')}`);
   for (const item of t.items) {
     if (item.selected) selected = body.length;
     const tags = item.tags.length ? `[${item.tags.map((x) => tr(x)).join(', ')}]` : '';
     // (An app's name says what it is, and Scalpel's; unbound-electron's or FrogLight's would only say the kind again.)
     const name = item.name.replace(new RegExp(` ${item.pid}$`), '');
     const what = [tags, [item.kind === 'electron' || item.kind === 'chromium' || item.self ? name : '', item.label].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
-    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? `   (${tr('x: unbound')})` : ''}`));
+    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${memory(item).padStart(MEM)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? `   (${tr('x: unbound')})` : ''}`));
   }
   if (!t.items.length) body.push(`   ${t.listed ? tr('nothing running worth dissecting (unbound-electron, VS Code, FrogLight, Electron, Chromium): type a pid') : tr('listing…')}`);
   if (t.promptSelected) selected = body.length;
   body.push(mark(t.promptSelected, t.typing !== null ? ` … pid${colon()}${t.typing}▏` : ` … ${tr('type a pid')}`));
-  body.push('', `   ${tr('RSS counts shared pages in each process: a quick guide; the footprint is read when a tree is opened.')}`);
+  body.push('', `   ${tr("MB: each tree's footprint without GPU memory; in parentheses, with it (the same RAM on a Mac).")}`, `   ${tr('Read every 10 s; RSS until the first read.')}`);
   if (t.cpu) body.push(`   ${tr("CPU %: ps's, a recent average over the tree's processes (100% is one core).")}`);
   return { body, selected };
 }
@@ -2475,7 +2569,7 @@ function treeBody(t, cols) {
   const body = [];
   const memory = t.measure === 'memory';
   // (The measures, as tabs: the one the tree is sized by in brackets, each with the tree's total.)
-  body.push(...wrapKeys(t.measures.map((m) => [m.selected ? `[${m.label}]` : m.label, m.text]), (cols || 120) - 4));
+  body.push(...wrapKeys(t.measures.map((m) => [m.selected ? `[${m.label}]` : m.label, m.whole ? `${m.text} (${m.whole})` : m.text]), (cols || 120) - 4));
   if (t.about) body.push(...wrapWords(t.about, (cols || 120) - 4).map((l) => `  ${l}`));
   body.push('');
   body.push(...trendLine(t.trend, cols), '');
@@ -2810,6 +2904,37 @@ function withCpu(trees, text) {
   return trees.map((t) => ({ ...t, cpu: (t.pids || []).reduce((sum, pid) => sum + (byPid.get(pid) || 0), 0) }));
 }
 
+/**
+ * The memory of the trees' processes (`trees`: each its `pids` and `gpuPids`): `footprint` every process's (rusage's
+ * physical footprint, one osascript for all), `gpu` what of it is the GPU's in the processes that hold it (`gpu`, all
+ * the trees' `gpuPids` if not given: their footprint's GPU categories, one footprint each, three at a time), both in
+ * bytes by pid. A process footprint cannot read counts as holding none.
+ */
+async function readMemory(trees, { gpu: gpuPids = null, concurrency = 3 } = {}) {
+  // (rusage and footprint are macOS's: elsewhere the list keeps its RSS.)
+  if (process.platform !== 'darwin') return { footprint: {}, gpu: {} };
+  const wanted = [...new Set(trees.flatMap((t) => t.pids))];
+  const footprint = {};
+  const gpu = {};
+  if (!wanted.length) return { footprint, gpu };
+  const { byPid } = hw.parseCounters(await runAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', hw.JXA, ...wanted.map(String)]));
+  for (const [pid, c] of byPid) if (c.footprint !== null) footprint[pid] = c.footprint;
+  const queue = [...new Set(gpuPids || trees.flatMap((t) => t.gpuPids))].filter((pid) => footprint[pid] !== undefined);
+  const worker = async () => {
+    for (let pid = queue.shift(); pid !== undefined; pid = queue.shift()) {
+      try {
+        const [p] = scalpel.parseFootprint(await runAsync('/usr/bin/footprint', ['-f', 'bytes', '-p', String(pid)]));
+        gpu[pid] = p ? Math.min(footprint[pid], hw.gpuMemoryOf(p).bytes) : 0;
+      } catch {
+        // (Gone since, or not one of the user's: none, until all are read again.)
+        gpu[pid] = 0;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+  return { footprint, gpu };
+}
+
 /** The trees running now (findTrees), each told whether its FrogLight windows map the JS bridge (one lsof for all). */
 async function listTrees(self = 0) {
   const [table, cpu] = await Promise.all([runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']), runAsync('/bin/ps', ['-axo', 'pid=,%cpu='])]);
@@ -2828,6 +2953,9 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
   switch (effect.kind) {
     case 'list':
       listTrees(self).then((trees) => dispatch({ type: 'trees', trees }), failed('list'));
+      break;
+    case 'memory':
+      readMemory(effect.trees, { gpu: effect.gpu }).then((m) => dispatch({ type: 'memory', ...m }), failed('memory'));
       break;
     case 'sample':
       scalpel.collectAsync(effect.pids || effect.pid, undefined, { hardware: true, except: effect.except }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
@@ -3052,6 +3180,11 @@ module.exports = {
   valuesById,
   valueOf,
   withCpu,
+  MEMORY_EVERY,
+  GPU_EVERY,
+  memoryOf,
+  byMemory,
+  readMemory,
   hardwareSummary,
   initial,
   update,

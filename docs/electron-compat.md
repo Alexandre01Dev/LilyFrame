@@ -1116,7 +1116,16 @@ both: `update(state, input)` takes a key, a click or what an effect brought back
 whatever touches the machine (`ps`, a sample, a file) is only asked for, so the tests drive it on fixtures.
 - **The trees running now**: unbound-electron's, FrogLight's (said as what they run, native or unbound-electron's, and
   whether the JS bridge is in them), Electron apps (VS Code one of them, named after its bundle like the others) and
-  Chromium apps, each with its processes and RSS. ↑↓ and ⏎ or `1`–`9` open one, `p` takes a pid (the tree is then named after its program), `s` picks processes
+  Chromium apps, each with its processes and its memory: its footprint without the GPU's memory first, then, in
+  parentheses (gold in the window), the whole with it, which on Apple silicon is the same RAM. One osascript reads every
+  process's footprint from its rusage (`ri_phys_footprint`, top's MEM: about 0.15 s of CPU for 150 processes, where
+  `top -l 1` costs 1.5 s), every 10 s at most, beside the list, never holding it up. `footprint -p` reads the GPU's
+  part, in the processes that hold it: the main process, Chromium's GPU process and the FrogLights (measured on eight
+  apps, every other process held 0.1 MB of it at most), about 0.08 s of CPU each, so every 30 s, a new one with the
+  next read. With nine apps open that is about 5% of one core while the list is shown. Until the first read, and off a
+  Mac, the list shows RSS, said so: it leaves out compressed and swapped pages (an app idle for long can show 131 MB of
+  RSS for a 929 MB footprint). The biggest comes first, by the memory without the GPU's. A tree's screen says the same
+  on its Memory tab and its headline: without the GPU's memory, the whole in gold beside it. ↑↓ and ⏎ or `1`–`9` open one, `p` takes a pid (the tree is then named after its program), `s` picks processes
   by hand. The list lists itself again at the trees' interval (5 s, 2 s at least; not while a pid is being typed), the
   selection staying on its tree, which may have moved. Scalpel itself comes last, a FrogLight tree tagged *self*: from
   `node tools/scalpel.cjs` (its `launcher`) down to its window, without the `ps`, `lsof` and `footprint` it runs to read

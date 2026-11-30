@@ -103,6 +103,93 @@ test('the running trees in a ps table: unbound, FrogLight, Electron apps (VS Cod
   assert.equal(trees[2].bundle, '/Applications/Visual Studio Code.app');
   assert.equal(ui.bundleOf('/Applications/Visual Studio Code.app/Contents/MacOS/Electron --inspect'), '/Applications/Visual Studio Code.app');
   assert.equal(ui.bundleOf('/opt/bin/thing --x'), '/opt/bin');
+  // (Where each tree's GPU memory is: its main process, Chromium's GPU process, its FrogLights; the others hold none.)
+  assert.deepEqual(trees.map((t) => [t.pid, t.gpuPids]), [[200, [200, 201]], [300, [300]], [400, [400]], [500, [500, 501]], [600, [600]], [900, [900, 901]]]);
+});
+
+test("a tree's memory: its known processes' footprint, the GPU's part of it from its GPU processes, the rest; none before a read", () => {
+  const tree = { pid: 1, pids: [1, 2, 3], gpuPids: [1, 2] };
+  const memory = { footprint: { 1: 500 * MB, 2: 300 * MB, 3: 100 * MB }, gpu: { 1: 80 * MB, 2: 20 * MB, 3: 999 * MB }, at: AT };
+  assert.deepEqual(ui.memoryOf(tree, memory), { total: 900 * MB, gpu: 100 * MB, ram: 800 * MB }, "3 is no GPU process: what it says is not the tree's GPU memory");
+  assert.equal(ui.memoryOf(tree, null), null, 'not read yet');
+  assert.equal(ui.memoryOf({ pid: 7, pids: [7], gpuPids: [7] }, memory), null, 'none of its processes known');
+  // (A process gone since the read: the others counted; the GPU's part never more than the whole.)
+  assert.deepEqual(ui.memoryOf({ pid: 2, pids: [2, 9], gpuPids: [2, 9] }, { footprint: { 2: 10 * MB }, gpu: { 2: 30 * MB } }), { total: 10 * MB, gpu: 10 * MB, ram: 0 });
+});
+
+test("the list reads its trees' memory: asked with the list, every MEMORY_EVERY seconds at most, the GPU's part every GPU_EVERY; each tree without the GPU's first, the whole beside it, the biggest first", () => {
+  const trees = [
+    { pid: 10, kind: 'electron', name: 'Spotify 10', label: '', processes: 3, rss: 131 * MB, pids: [10, 11, 12], gpuPids: [10, 11] },
+    { pid: 20, kind: 'electron', name: 'Slack 20', label: '', processes: 2, rss: 120 * MB, pids: [20, 21], gpuPids: [20] },
+  ];
+  let state = ui.initial({ now: AT });
+  let asked;
+  ({ state, asked } = run(state, { type: 'trees', trees }));
+  assert.deepEqual(asked.filter((e) => e.kind === 'memory'), [{ kind: 'memory', trees: [{ pids: [10, 11, 12], gpuPids: [10, 11] }, { pids: [20, 21], gpuPids: [20] }], gpu: [10, 11, 20] }]);
+  // (Before the read: RSS, said so, in ps's order.)
+  let v = ui.view(state).trees;
+  assert.deepEqual(v.items.map((i) => [i.pid, i.ram, i.total]), [[10, null, null], [20, null, null]]);
+  let text = ui.renderText(ui.view(state), { cols: 120, rows: 20 }).join('\n');
+  assert.match(text, /131\.0 RSS/);
+  assert.match(text, /Read every 10 s; RSS until the first read\./);
+  // (A list again while the read runs: no second read.)
+  ({ state, asked } = run(state, { type: 'trees', trees }));
+  assert.deepEqual(asked.filter((e) => e.kind === 'memory'), []);
+  // (Read: Spotify's footprint is mostly the GPU's, Slack's is not; Slack goes first, the selection stays on Spotify.)
+  ({ state } = run(state, { type: 'memory', footprint: { 10: 700 * MB, 11: 228.9 * MB, 12: 0, 20: 400 * MB, 21: 100 * MB }, gpu: { 10: 600 * MB, 11: 28.9 * MB, 20: 10 * MB } }));
+  v = ui.view(state).trees;
+  assert.deepEqual(v.items.map((i) => [i.pid, Number(i.ram.toFixed(1)), Number(i.total.toFixed(1)), i.selected]), [[20, 490, 500, false], [10, 300, 928.9, true]]);
+  text = ui.renderText(ui.view(state), { cols: 120, rows: 20 }).join('\n');
+  assert.match(text, /^ +1 Electron +20 +2 +490\.0 \(500\.0\) +Slack$/m);
+  assert.match(text, /^› +2 Electron +10 +3 +300\.0 \(928\.9\) +Spotify$/m);
+  assert.match(text, /MB: each tree's footprint without GPU memory; in parentheses, with it \(the same RAM on a Mac\)\./);
+  // (The next list before MEMORY_EVERY seconds: no read; after, one.)
+  ({ state, asked } = run(state, { type: 'tick', now: AT + (ui.MEMORY_EVERY - 1) * 1000 }, { type: 'trees', trees }));
+  assert.deepEqual(asked.filter((e) => e.kind === 'memory'), []);
+  assert.deepEqual(ui.view(state).trees.items.map((i) => i.pid), [20, 10], 'the new list sorted by the last read');
+  // (After, one: the footprints, and the GPU's part of none, all three read less than GPU_EVERY seconds ago.)
+  ({ state, asked } = run(state, { type: 'tick', now: AT + ui.MEMORY_EVERY * 1000 }, { type: 'trees', trees }));
+  assert.deepEqual(asked.filter((e) => e.kind === 'memory').map((e) => e.gpu), [[]]);
+  // (A GPU process new since: its part read, the others' kept; one gone: forgotten.)
+  const grown = [{ ...trees[0], pids: [10, 11, 12, 13], gpuPids: [10, 11, 13] }, trees[1]];
+  ({ state } = run(state, { type: 'memory', footprint: { 10: 700 * MB, 11: 228.9 * MB, 12: 0, 20: 400 * MB } }));
+  ({ state, asked } = run(state, { type: 'tick', now: AT + 2 * ui.MEMORY_EVERY * 1000 }, { type: 'trees', trees: grown }));
+  assert.deepEqual(asked.filter((e) => e.kind === 'memory').map((e) => e.gpu), [[13]]);
+  ({ state } = run(state, { type: 'memory', footprint: { 10: 700 * MB, 12: 0, 13: 50 * MB, 20: 400 * MB }, gpu: { 13: 40 * MB } }));
+  assert.deepEqual(state.memory.gpu, { 10: 600 * MB, 13: 40 * MB, 20: 10 * MB }, '11 gone (not in the read): its part forgotten');
+  assert.equal(state.memory.gpuAt, AT, 'not all read again');
+  assert.deepEqual(ui.view(state).trees.items.map((i) => [i.pid, Number(i.ram.toFixed(1)), Number(i.total.toFixed(1))]), [[20, 390, 400], [10, 110, 750]]);
+  // (GPU_EVERY seconds after the last whole read: every GPU process read again.)
+  ({ state, asked } = run(state, { type: 'tick', now: AT + ui.GPU_EVERY * 1000 }, { type: 'trees', trees: grown }));
+  assert.deepEqual(asked.filter((e) => e.kind === 'memory').map((e) => e.gpu), [[10, 11, 13, 20]]);
+  ({ state } = run(state, { type: 'memory', footprint: { 10: 700 * MB, 11: 228.9 * MB, 12: 0, 13: 50 * MB, 20: 400 * MB, 21: 100 * MB }, gpu: { 10: 1 * MB, 20: 2 * MB } }));
+  assert.deepEqual(state.memory.gpu, { 10: 1 * MB, 20: 2 * MB }, 'a whole read replaces the parts');
+  assert.equal(state.memory.gpuAt, AT + ui.GPU_EVERY * 1000);
+  ({ state, asked } = run(state, { type: 'tick', now: AT + (ui.GPU_EVERY + ui.MEMORY_EVERY) * 1000 }, { type: 'trees', trees: grown }));
+  // (A read that failed: said, the last one kept, the next one MEMORY_EVERY seconds later.)
+  ({ state } = run(state, { type: 'error', effect: 'memory', message: 'memory: osascript failed' }));
+  assert.equal(ui.view(state).message, 'memory: osascript failed');
+  assert.deepEqual(ui.view(state).trees.items.map((i) => [i.pid, Number(i.ram.toFixed(1))]), [[10, 977.9], [20, 498]], 'the last read kept');
+  ({ state, asked } = run(state, { type: 'trees', trees }));
+  assert.deepEqual(asked.filter((e) => e.kind === 'memory'), [], 'not again at once');
+  // (A list with no trees: nothing to read.)
+  assert.deepEqual(run(ui.initial({ now: AT }), { type: 'trees', trees: [] }).asked.filter((e) => e.kind === 'memory'), []);
+  // (The first read failed: the next asks every GPU process, MEMORY_EVERY seconds later.)
+  ({ state } = run(ui.initial({ now: AT }), { type: 'trees', trees }, { type: 'error', effect: 'memory', message: 'memory: no' }));
+  assert.deepEqual(run(state, { type: 'trees', trees }).asked.filter((e) => e.kind === 'memory'), []);
+  ({ state, asked } = run(state, { type: 'tick', now: AT + ui.MEMORY_EVERY * 1000 }, { type: 'trees', trees }));
+  assert.deepEqual(asked.filter((e) => e.kind === 'memory').map((e) => e.gpu), [[10, 11, 20]]);
+});
+
+test("the memory read, for real: this process's footprint from rusage, its GPU memory from footprint", { skip: process.platform !== 'darwin' }, async () => {
+  const m = await ui.readMemory([{ pids: [process.pid, 999999], gpuPids: [process.pid, 999999] }]);
+  assert.ok(m.footprint[process.pid] > MB, JSON.stringify(m));
+  assert.equal(m.footprint[999999], undefined, 'no such process');
+  assert.equal(typeof m.gpu[process.pid], 'number');
+  assert.ok(m.gpu[process.pid] <= m.footprint[process.pid]);
+  assert.deepEqual(Object.keys(m.gpu), [String(process.pid)], 'footprint asked only for the processes rusage knows');
+  // (Only the GPU processes asked for.)
+  assert.deepEqual((await ui.readMemory([{ pids: [process.pid], gpuPids: [process.pid] }], { gpu: [] })).gpu, {});
 });
 
 test("scalpel's own tree: from its launcher down to its window, listed last as FrogLight (self), cut out of the app whose terminal started it; an app it started on unbound-electron listed apart", () => {
@@ -146,7 +233,7 @@ test("scalpel's own tree: from its launcher down to its window, listed last as F
   const item = ui.view(state).trees.items[2];
   assert.deepEqual([item.kindLabel, item.tags, item.native, item.self], ['FrogLight', ['self', 'JS bridge'], true, true]);
   assert.equal(ui.view(state).trees.items[1].self, false);
-  assert.match(ui.renderText(ui.view(state), { width: 120, height: 30 }).join('\n'), /3 FrogLight +730 +3 +152\.3 +\[self, JS bridge\] Scalpel · tools\/scalpel-window\n/);
+  assert.match(ui.renderText(ui.view(state), { width: 120, height: 30 }).join('\n'), /3 FrogLight +730 +3 +152\.3 RSS +\[self, JS bridge\] Scalpel · tools\/scalpel-window\n/);
   assert.equal(ui.frogLightAs(ui.withBridges(trees, new Set([741]))[2]), 'FrogLight · self · JS bridge');
   // (Opened, each tree's sample leaves out the trees counted apart below it.)
   assert.deepEqual(run(state, '2').asked, [{ kind: 'sample', slot: 'a', pid: 710, except: [730] }]);
@@ -412,10 +499,11 @@ test('the running trees list themselves again on their own: each `every` seconds
   ({ state, asked } = run(state, { type: 'tick', now: AT + 5000 }));
   assert.deepEqual(asked, [{ kind: 'list' }]);
   assert.deepEqual(run(state, { type: 'tick', now: AT + 9000 }).asked, [], 'one list at a time');
-  // (The second tree selected; the new list has it first: the selection follows it.)
+  // (The second tree selected; the new list has it first, as the memory read next would sort it: the selection follows it.)
   ({ state } = run(state, 'down'));
   const second = TREES[1];
-  ({ state } = run(state, { type: 'trees', trees: [second, ...TREES.filter((t) => t !== second)] }));
+  const swapped = TREES.map((t) => (t === second ? { ...t, kind: TREES[0].kind, rss: TREES[0].rss + 1 } : t));
+  ({ state } = run(state, { type: 'trees', trees: [swapped[1], ...swapped.filter((t) => t.pid !== second.pid)] }));
   assert.equal(ui.view(state).trees.items.findIndex((it) => it.selected), 0, 'the selection stays on its tree');
   assert.equal(ui.view(state).trees.items[0].pid, second.pid);
   // (The next list `every` seconds after the last one came, by the clock then: 5 s, 10 s.)
@@ -631,7 +719,7 @@ test("the terminal's lines: a title with the status, the selected line marked, c
   assert.ok(cut.every((l) => l.length < 72), cut.find((l) => l.length >= 72));
   assert.equal(cut.filter((l) => l.startsWith('› ')).length, 1, 'the selected line kept');
   const list = ui.renderText(ui.view(ui.initial({ trees: TREES })), { cols: 120 });
-  assert.match(list.find((l) => l.startsWith('› ')), /^›\s+1 unbound-electron \(FrogLight\)\s+100\s+2\s+300\.0\s+examples\/hello$/);
+  assert.match(list.find((l) => l.startsWith('› ')), /^›\s+1 unbound-electron \(FrogLight\)\s+100\s+2\s+300\.0 RSS\s+examples\/hello$/);
   assert.ok(list.some((l) => /type a pid/.test(l)));
   const tree = ui.renderText(ui.view(state), { cols: 120 }).find((l) => /^\s+▾ 1 window/.test(l));
   assert.ok(tree, 'a role with its number');
