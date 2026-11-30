@@ -1,6 +1,5 @@
-//! The binding over `testing`'s stand-in of Cronet's C API, against a local server. One test, its scenarios in
-//! sequence, so that the objects alive at the end can be counted: every buffer, request, callback and provider the
-//! binding made is destroyed.
+//! The binding over `testing`'s stand-in of `lfnet.h`, against a local server. One test, its scenarios in sequence,
+//! so that the requests alive at the end can be counted: every request the binding started is destroyed.
 
 mod common;
 
@@ -28,7 +27,7 @@ fn read_all(call: &mut lilyframe_cronet::Call) -> Result<Vec<u8>, lilyframe_cron
 fn no_progress(_: u64, _: u64) {}
 
 #[test]
-fn the_binding_over_cronets_c_api() {
+fn the_binding_over_lfnet() {
     let engine = testing::engine();
     let before = testing::live();
     let scenarios: &[(&str, fn(&'static Engine))] = &[
@@ -38,7 +37,8 @@ fn the_binding_over_cronets_c_api() {
         ("a POST's body goes through the provider", a_post),
         ("a redirect is a head, not followed", a_redirect),
         ("a refused connection is Chromium's -102", connection_refused),
-        ("an empty header value is refused before Cronet", empty_header_value),
+        ("an empty header value goes out; a broken header is refused before anything is sent", header_values),
+        ("the address connected to is checked before anything is sent", the_connection_is_checked),
         ("a large body, read late, is held within bounds", back_pressure),
         ("cancelling while the body arrives", cancel_mid_body),
         ("dropping a call while the body arrives", drop_mid_body),
@@ -49,20 +49,21 @@ fn the_binding_over_cronets_c_api() {
         eprintln!("scenario: {name}");
         scenario(engine);
     }
-    // Every object is destroyed, once the executor ran what was queued.
+    // Every request is destroyed.
     let deadline = Instant::now() + Duration::from_secs(5);
     while testing::live() != before && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(testing::live(), before, "objects leaked");
+    assert_eq!(testing::live(), before, "requests leaked");
 }
 
 fn engine_parameters(engine: &'static Engine) {
     assert_eq!(engine.version(), testing::VERSION);
-    let params = testing::started_with().expect("the engine started");
+    // Every default: Chromium's protocols and encodings on, the system's proxy, no cache.
+    let options = testing::created_with().expect("the engine started");
     assert_eq!(
-        params,
-        testing::EngineParams { check_result: false, quic: true, http2: true, brotli: true, cache_mode: 0 }
+        options,
+        testing::EngineOptions { size: size_of::<lilyframe_cronet::api::lfnet_engine_options>() as u32, flags: 0, proxy_mode: 0, cache_mode: 0 }
     );
 }
 
@@ -75,6 +76,7 @@ fn a_get(engine: &'static Engine) {
     assert_eq!(head.url, server.url("/hello?x=1"));
     assert_eq!(head.protocol, "http/1.1");
     assert_eq!(head.location, None);
+    assert_eq!(head.remote, Some(format!("127.0.0.1:{}", server.port).parse().unwrap()), "where it came from");
     // Names in their case, Set-Cookie kept: what a consumer shows or hides is its own business.
     assert!(head.headers.contains(&("X-Test".to_string(), "a".to_string())), "{:?}", head.headers);
     assert!(head.headers.contains(&("Set-Cookie".to_string(), "s=1".to_string())));
@@ -97,7 +99,7 @@ fn only_the_callers_headers(engine: &'static Engine) {
     read_all(&mut call).unwrap();
     let seen = &server.seen()[0];
     assert_eq!(seen.header("accept"), Some("text/html"));
-    // No user agent from the binding (Chromium adds its own transport headers, the stand-in only Host).
+    // No user agent from the binding (Chromium adds its own transport headers, the stand-in Host and Connection).
     assert_eq!(seen.header("user-agent"), None);
     let mut ua = get(&server.url("/"));
     ua.headers = vec![("User-Agent".into(), "the caller's own".into())];
@@ -145,20 +147,56 @@ fn connection_refused(engine: &'static Engine) {
     assert_eq!(call.read(&mut [0; 8]).unwrap_err().net, -102);
 }
 
-fn empty_header_value(engine: &'static Engine) {
-    let mut req = get("http://127.0.0.1:1/");
-    req.headers = vec![("X-Empty".into(), String::new())];
-    let e = engine.start(req).err().expect("refused");
-    assert_eq!(e.net, -4);
-    assert!(e.message.contains("X-Empty") && e.message.contains("empty value"), "{}", e.message);
-    let mut nul = get("http://127.0.0.1:1/\0");
-    nul.method = "GET".into();
-    assert!(engine.start(nul).err().unwrap().message.contains("NUL"));
-    // A header Cronet itself refuses: its result, named.
+fn header_values(engine: &'static Engine) {
+    let server = serve(|_| ok(b"", ""));
+    // HTTP allows an empty value (Cronet's C API did not): it goes out as given.
+    let mut req = get(&server.url("/"));
+    req.headers = vec![("X-Empty".into(), String::new()), ("X-After".into(), "1".into())];
+    let mut call = engine.start(req).unwrap();
+    call.head(&mut no_progress).unwrap();
+    read_all(&mut call).unwrap();
+    assert_eq!(server.seen()[0].header("x-empty"), Some(""));
+    assert_eq!(server.seen()[0].header("x-after"), Some("1"));
+    // A NUL cannot cross the C ABI in a URL: the binding refuses it.
+    assert!(engine.start(get("http://127.0.0.1:1/\0")).err().unwrap().message.contains("NUL"));
+    // What the library refuses, with Chromium's number and the reason.
     let mut bad = get("http://127.0.0.1:1/");
     bad.headers = vec![("Bad Name".into(), "x".into())];
-    let e = engine.start(bad).err().expect("refused by Cronet");
-    assert!(e.message.contains("INVALID_HTTP_HEADER"), "{}", e.message);
+    let e = engine.start(bad).err().expect("refused");
+    assert_eq!(e.net, -4);
+    assert!(e.message.contains("Bad Name"), "{}", e.message);
+    let mut split = get("http://127.0.0.1:1/");
+    split.headers = vec![("X-Split".into(), "a\r\nX-Injected: 1".into())];
+    assert_eq!(engine.start(split).err().expect("refused").net, -4);
+    assert_eq!(engine.start(get("ftp://127.0.0.1/")).err().expect("refused").net, -301);
+    assert_eq!(engine.start(get("not a url")).err().expect("refused").net, -300);
+    let mut method = get("http://127.0.0.1:1/");
+    method.method = "GET /x".into();
+    assert_eq!(engine.start(method).err().expect("refused").net, -4);
+}
+
+fn the_connection_is_checked(engine: &'static Engine) {
+    let server = serve(|_| ok(b"reached", ""));
+    let mut asked = Vec::new();
+    let mut call = engine.start(get(&server.url("/no"))).unwrap();
+    let e = call
+        .head_checked(&mut no_progress, &mut |addr| {
+            asked.push(addr);
+            false
+        })
+        .unwrap_err();
+    assert_eq!(e.net, lilyframe_cronet::ERR_BLOCKED_BY_CLIENT);
+    assert_eq!(e.message, "net::ERR_BLOCKED_BY_CLIENT");
+    let at: std::net::SocketAddr = format!("127.0.0.1:{}", server.port).parse().unwrap();
+    assert_eq!(asked, vec![at]);
+    drop(call);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(server.seen().is_empty(), "nothing was sent to a refused address");
+
+    let mut call = engine.start(get(&server.url("/yes"))).unwrap();
+    let head = call.head_checked(&mut no_progress, &mut |addr| addr == at).unwrap();
+    assert_eq!(head.remote, Some(at));
+    assert_eq!(read_all(&mut call).unwrap(), b"reached");
 }
 
 fn back_pressure(engine: &'static Engine) {
@@ -172,8 +210,8 @@ fn back_pressure(engine: &'static Engine) {
     let mut call = engine.start(get(&server.url("/big"))).unwrap();
     call.head(&mut no_progress).unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    // The reader is behind: the binding stops asking Cronet for more past its high water mark (1 MiB, plus the
-    // chunk in flight).
+    // The reader is behind: the library stops reading the network past its high water mark (1 MiB, plus the chunk
+    // in flight).
     assert!(call.buffered() <= (1 << 20) + (64 << 10), "{} bytes held", call.buffered());
     let all = read_all(&mut call).unwrap();
     assert_eq!(all.len(), total);

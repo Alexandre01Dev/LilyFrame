@@ -9,8 +9,9 @@
 //!
 //! The service answers:
 //! - first, once: `{"op":"ready","version":"<Chromium's>","n":0}`, or `{"op":"fatal","message":"…","n":0}` and exits;
-//! - per request, in order: `head` `{status, statusText, url, protocol, cached, location, headers}` (location: a
-//!   redirect's absolute target, or null), then `data` with `n` bytes, as many as there are, then `end`; or `error`
+//! - per request, in order: `head` `{status, statusText, url, protocol, cached, location, remote, headers}`
+//!   (location: a redirect's absolute target, or null; remote: the address the response came from, `ip:port` or
+//!   `[ip]:port`, or null), then `data` with `n` bytes, as many as there are, then `end`; or `error`
 //!   `{net, name, message}` at any point. Nothing follows `end` or `error`.
 //!
 //! Header names and values are byte strings both ways: each character up to U+00FF is one byte.
@@ -31,7 +32,7 @@ type Calls = Arc<Mutex<HashMap<u64, Option<Canceller>>>>;
 pub fn serve(engine: &'static Engine, mut input: impl BufRead, output: Box<dyn Write + Send>) {
     let output: Output = Arc::new(Mutex::new(output));
     send(&output, format!("{{\"op\":\"ready\",\"version\":{},\"n\":0}}", quote(engine.version())), &[]);
-    // A request's entry exists from its "send" (None until Cronet has it) to its last message; a "cancel" that finds
+    // A request's entry exists from its "send" (None until the library has it) to its last message; a "cancel" that finds
     // None removes the entry, and the request, once started, sees it gone and cancels itself.
     let calls: Calls = Arc::new(Mutex::new(HashMap::new()));
     let mut threads = Vec::new();
@@ -150,13 +151,14 @@ fn run(engine: &Engine, id: u64, request: Request, output: &Output, calls: &Call
 
 pub fn head_message(id: u64, head: &crate::Head) -> String {
     let mut m = format!(
-        "{{\"id\":{id},\"op\":\"head\",\"status\":{},\"statusText\":{},\"url\":{},\"protocol\":{},\"cached\":{},\"location\":{},\"headers\":[",
+        "{{\"id\":{id},\"op\":\"head\",\"status\":{},\"statusText\":{},\"url\":{},\"protocol\":{},\"cached\":{},\"location\":{},\"remote\":{},\"headers\":[",
         head.status,
         quote(&head.status_text),
         quote(&head.url),
         quote(&head.protocol),
         head.cached,
         head.location.as_deref().map_or("null".to_string(), quote),
+        head.remote.map_or("null".to_string(), |r| quote(&r.to_string())),
     );
     for (i, (name, value)) in head.headers.iter().enumerate() {
         if i > 0 {

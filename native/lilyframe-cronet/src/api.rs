@@ -1,35 +1,188 @@
-//! Cronet's C API (`cronet.idl_c.h`, the same from Chromium 119 to 145): the functions the binding calls, resolved
-//! from Chromium's library at run time. Nothing links against it at build time.
+//! `lfnet.h` (native/lilyframe-cronet/lfnet/lfnet.h), LilyFrame's C ABI over Chromium's `//net`: its types and the
+//! functions the binding calls, resolved from the library at run time. Nothing links against it at build time.
 //!
 //! The list is also the contract of `testing`: the macro builds the table from the library's symbols, or from the
-//! testing module's functions of the same names, so the stand-in cannot miss one.
+//! testing module's functions of the same names, so the stand-in cannot miss one. tests/abi.rs checks these types
+//! against the header, compiled by the system's C compiler.
 //!
-//! Absent on purpose: `Cronet_EngineParams_user_agent_set`. The engine never chooses a user agent; each request
-//! carries the caller's own `User-Agent` header, or none.
+//! There is no user agent anywhere in the ABI: each request carries the caller's own `User-Agent` header, or none.
 
-#![allow(non_snake_case)]
+#![allow(non_camel_case_types)]
 
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 
-/// Every Cronet object is an opaque pointer.
 pub type P = *mut c_void;
-/// Cronet's strings: UTF-8 (or bytes), NUL-terminated, owned by the object that returned them.
 pub type Str = *const c_char;
 
-pub type ExecuteFn = unsafe extern "C" fn(P, P);
-pub type OnRedirectFn = unsafe extern "C" fn(P, P, P, Str);
-pub type OnStartedFn = unsafe extern "C" fn(P, P, P);
-pub type OnReadFn = unsafe extern "C" fn(P, P, P, P, u64);
-pub type OnSucceededFn = unsafe extern "C" fn(P, P, P);
-pub type OnFailedFn = unsafe extern "C" fn(P, P, P, P);
-pub type OnCanceledFn = unsafe extern "C" fn(P, P, P);
-pub type GetLengthFn = unsafe extern "C" fn(P) -> i64;
-pub type UploadReadFn = unsafe extern "C" fn(P, P, P);
-pub type RewindFn = unsafe extern "C" fn(P, P);
-pub type CloseFn = unsafe extern "C" fn(P);
+pub const LFNET_ABI_VERSION: u32 = 1;
 
-macro_rules! cronet_api {
+pub const LFNET_OK: c_int = 0;
+pub const LFNET_PENDING: c_int = 1;
+pub const LFNET_CONNECTED: c_int = 2;
+pub const LFNET_UPLOAD_PROGRESS: c_int = 3;
+pub const LFNET_BUSY: c_int = 4;
+
+pub const LFNET_WAIT_FOREVER: u32 = 0xFFFF_FFFF;
+
+pub const LFNET_ENGINE_NO_HTTP2: u32 = 0x1;
+pub const LFNET_ENGINE_NO_QUIC: u32 = 0x2;
+pub const LFNET_ENGINE_NO_BROTLI: u32 = 0x4;
+pub const LFNET_ENGINE_NO_ZSTD: u32 = 0x8;
+
+pub const LFNET_PROXY_SYSTEM: u32 = 0;
+pub const LFNET_PROXY_DIRECT: u32 = 1;
+pub const LFNET_PROXY_FIXED: u32 = 2;
+pub const LFNET_PROXY_PAC: u32 = 3;
+
+pub const LFNET_CACHE_NONE: u32 = 0;
+pub const LFNET_CACHE_MEMORY: u32 = 1;
+pub const LFNET_CACHE_DISK: u32 = 2;
+
+pub const LFNET_REQUEST_PAUSE_ON_CONNECT: u32 = 0x1;
+pub const LFNET_REQUEST_BYPASS_CACHE: u32 = 0x2;
+
+/// Opaque.
+#[repr(C)]
+pub struct lfnet_engine {
+    _private: [u8; 0],
+}
+
+/// Opaque.
+#[repr(C)]
+pub struct lfnet_request {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct lfnet_engine_options {
+    pub size: u32,
+    pub flags: u32,
+    pub proxy_mode: u32,
+    pub cache_mode: u32,
+    pub proxy_rules: Str,
+    pub proxy_bypass: Str,
+    pub pac_url: Str,
+    pub storage_path: Str,
+    pub cache_max_bytes: u64,
+}
+
+impl Default for lfnet_engine_options {
+    /// Every default: Chromium's protocols and encodings, the system's proxy, no cache, no storage.
+    fn default() -> Self {
+        let null = std::ptr::null();
+        lfnet_engine_options {
+            size: size_of::<lfnet_engine_options>() as u32,
+            flags: 0,
+            proxy_mode: LFNET_PROXY_SYSTEM,
+            cache_mode: LFNET_CACHE_NONE,
+            proxy_rules: null,
+            proxy_bypass: null,
+            pac_url: null,
+            storage_path: null,
+            cache_max_bytes: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct lfnet_header {
+    pub name: *const c_char,
+    pub name_len: usize,
+    pub value: *const c_char,
+    pub value_len: usize,
+}
+
+pub type NotifyFn = unsafe extern "C" fn(P);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct lfnet_request_options {
+    pub size: u32,
+    pub flags: u32,
+    pub url: Str,
+    pub method: Str,
+    pub headers: *const lfnet_header,
+    pub header_count: usize,
+    pub body: *const c_void,
+    pub body_len: usize,
+    pub notify: Option<NotifyFn>,
+    pub notify_context: P,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct lfnet_endpoint {
+    pub family: u8,
+    pub reserved: u8,
+    pub port: u16,
+    pub address: [u8; 16],
+}
+
+impl lfnet_endpoint {
+    pub fn socket_addr(&self) -> Option<std::net::SocketAddr> {
+        let ip: std::net::IpAddr = match self.family {
+            4 => std::net::Ipv4Addr::new(self.address[0], self.address[1], self.address[2], self.address[3]).into(),
+            6 => std::net::Ipv6Addr::from(self.address).into(),
+            _ => return None,
+        };
+        Some(std::net::SocketAddr::new(ip, self.port))
+    }
+
+    pub fn of(addr: std::net::SocketAddr) -> lfnet_endpoint {
+        let mut e = lfnet_endpoint { port: addr.port(), ..Default::default() };
+        match addr.ip() {
+            std::net::IpAddr::V4(v4) => {
+                e.family = 4;
+                e.address[..4].copy_from_slice(&v4.octets());
+            }
+            std::net::IpAddr::V6(v6) => {
+                e.family = 6;
+                e.address = v6.octets();
+            }
+        }
+        e
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct lfnet_bytes {
+    pub data: *const c_char,
+    pub len: usize,
+}
+
+impl lfnet_bytes {
+    /// The bytes, or None for a null `data`.
+    ///
+    /// # Safety
+    /// `data` is null or points to `len` bytes that stay valid while the result is used.
+    pub unsafe fn get<'a>(&self) -> Option<&'a [u8]> {
+        if self.data.is_null() {
+            None
+        } else {
+            Some(unsafe { std::slice::from_raw_parts(self.data as *const u8, self.len) })
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct lfnet_head {
+    pub status: i32,
+    pub was_cached: i32,
+    pub status_text: lfnet_bytes,
+    pub url: lfnet_bytes,
+    pub protocol: lfnet_bytes,
+    pub location: lfnet_bytes,
+    pub headers: *const lfnet_header,
+    pub header_count: usize,
+    pub remote: lfnet_endpoint,
+}
+
+macro_rules! lfnet_api {
     ($( fn $name:ident ( $($ty:ty),* ) $(-> $ret:ty)? ; )*) => {
         /// The functions, resolved once and kept for the life of the process.
         pub struct Api {
@@ -44,7 +197,7 @@ macro_rules! cronet_api {
                 Ok(Api {
                     $( $name: {
                         let f = lib.symbol(stringify!($name))?;
-                        // SAFETY: the symbol is the function of that name in Cronet's C API, with this signature.
+                        // SAFETY: the symbol is the function of that name in lfnet.h, with this signature.
                         unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($ty),*) $(-> $ret)?>(f) }
                     }, )*
                 })
@@ -58,82 +211,24 @@ macro_rules! cronet_api {
     };
 }
 
-cronet_api! {
-    fn Cronet_Buffer_Create() -> P;
-    fn Cronet_Buffer_Destroy(P);
-    fn Cronet_Buffer_InitWithAlloc(P, u64);
-    fn Cronet_Buffer_GetSize(P) -> u64;
-    fn Cronet_Buffer_GetData(P) -> P;
+lfnet_api! {
+    fn lfnet_abi_version() -> u32;
+    fn lfnet_chromium_version() -> Str;
+    fn lfnet_error_name(c_int) -> Str;
 
-    fn Cronet_Runnable_Run(P);
-    fn Cronet_Runnable_Destroy(P);
+    fn lfnet_engine_create(*const lfnet_engine_options, *mut *mut lfnet_engine, *mut c_char, usize) -> c_int;
+    fn lfnet_engine_destroy(*mut lfnet_engine) -> c_int;
 
-    fn Cronet_Executor_CreateWith(ExecuteFn) -> P;
-    fn Cronet_Executor_Destroy(P);
-    fn Cronet_Executor_SetClientContext(P, P);
-    fn Cronet_Executor_GetClientContext(P) -> P;
-
-    fn Cronet_Engine_Create() -> P;
-    fn Cronet_Engine_Destroy(P);
-    fn Cronet_Engine_StartWithParams(P, P) -> i32;
-    fn Cronet_Engine_GetVersionString(P) -> Str;
-
-    fn Cronet_EngineParams_Create() -> P;
-    fn Cronet_EngineParams_Destroy(P);
-    fn Cronet_EngineParams_enable_check_result_set(P, bool);
-    fn Cronet_EngineParams_enable_quic_set(P, bool);
-    fn Cronet_EngineParams_enable_http2_set(P, bool);
-    fn Cronet_EngineParams_enable_brotli_set(P, bool);
-    fn Cronet_EngineParams_http_cache_mode_set(P, i32);
-
-    fn Cronet_UrlRequest_Create() -> P;
-    fn Cronet_UrlRequest_Destroy(P);
-    fn Cronet_UrlRequest_InitWithParams(P, P, Str, P, P, P) -> i32;
-    fn Cronet_UrlRequest_Start(P) -> i32;
-    fn Cronet_UrlRequest_Read(P, P) -> i32;
-    fn Cronet_UrlRequest_Cancel(P);
-
-    fn Cronet_UrlRequestParams_Create() -> P;
-    fn Cronet_UrlRequestParams_Destroy(P);
-    fn Cronet_UrlRequestParams_http_method_set(P, Str);
-    fn Cronet_UrlRequestParams_request_headers_add(P, P);
-    fn Cronet_UrlRequestParams_disable_cache_set(P, bool);
-    fn Cronet_UrlRequestParams_upload_data_provider_set(P, P);
-    fn Cronet_UrlRequestParams_upload_data_provider_executor_set(P, P);
-
-    fn Cronet_HttpHeader_Create() -> P;
-    fn Cronet_HttpHeader_Destroy(P);
-    fn Cronet_HttpHeader_name_set(P, Str);
-    fn Cronet_HttpHeader_value_set(P, Str);
-    fn Cronet_HttpHeader_name_get(P) -> Str;
-    fn Cronet_HttpHeader_value_get(P) -> Str;
-
-    fn Cronet_UrlRequestCallback_CreateWith(OnRedirectFn, OnStartedFn, OnReadFn, OnSucceededFn, OnFailedFn, OnCanceledFn) -> P;
-    fn Cronet_UrlRequestCallback_Destroy(P);
-    fn Cronet_UrlRequestCallback_SetClientContext(P, P);
-    fn Cronet_UrlRequestCallback_GetClientContext(P) -> P;
-
-    fn Cronet_UrlResponseInfo_url_get(P) -> Str;
-    fn Cronet_UrlResponseInfo_http_status_code_get(P) -> i32;
-    fn Cronet_UrlResponseInfo_http_status_text_get(P) -> Str;
-    fn Cronet_UrlResponseInfo_all_headers_list_size(P) -> u32;
-    fn Cronet_UrlResponseInfo_all_headers_list_at(P, u32) -> P;
-    fn Cronet_UrlResponseInfo_was_cached_get(P) -> bool;
-    fn Cronet_UrlResponseInfo_negotiated_protocol_get(P) -> Str;
-
-    fn Cronet_Error_error_code_get(P) -> i32;
-    fn Cronet_Error_message_get(P) -> Str;
-    fn Cronet_Error_internal_error_code_get(P) -> i32;
-
-    fn Cronet_UploadDataProvider_CreateWith(GetLengthFn, UploadReadFn, RewindFn, CloseFn) -> P;
-    fn Cronet_UploadDataProvider_Destroy(P);
-    fn Cronet_UploadDataProvider_SetClientContext(P, P);
-    fn Cronet_UploadDataProvider_GetClientContext(P) -> P;
-
-    fn Cronet_UploadDataSink_OnReadSucceeded(P, u64, bool);
-    fn Cronet_UploadDataSink_OnReadError(P, Str);
-    fn Cronet_UploadDataSink_OnRewindSucceeded(P);
-    fn Cronet_UploadDataSink_OnRewindError(P, Str);
+    fn lfnet_request_start(*mut lfnet_engine, *const lfnet_request_options, *mut *mut lfnet_request, *mut c_char, usize) -> c_int;
+    fn lfnet_request_wait_head(*mut lfnet_request, u32) -> c_int;
+    fn lfnet_request_endpoint(*mut lfnet_request, *mut lfnet_endpoint) -> c_int;
+    fn lfnet_request_resume(*mut lfnet_request, c_int) -> c_int;
+    fn lfnet_request_upload_progress(*mut lfnet_request, *mut u64, *mut u64) -> c_int;
+    fn lfnet_request_head(*mut lfnet_request) -> *const lfnet_head;
+    fn lfnet_request_read(*mut lfnet_request, *mut c_void, usize, *mut usize, u32) -> c_int;
+    fn lfnet_request_buffered(*mut lfnet_request) -> usize;
+    fn lfnet_request_cancel(*mut lfnet_request);
+    fn lfnet_request_destroy(*mut lfnet_request);
 }
 
 /// Loads Chromium's library and resolves every function. The library is never unloaded: the engine and its threads
@@ -145,7 +240,8 @@ pub fn load(path: &Path) -> Result<&'static Api, String> {
     Ok(Box::leak(Box::new(api)))
 }
 
-/// A string Cronet returned: lossless for UTF-8, each byte as one character otherwise (Latin-1, as HTTP's bytes).
+/// A string the library returned: lossless for UTF-8, each byte as one character otherwise (Latin-1, as HTTP's
+/// bytes).
 ///
 /// # Safety
 /// `s` is null or a NUL-terminated string that stays valid during the call.
@@ -154,6 +250,14 @@ pub unsafe fn string(s: Str) -> String {
         return String::new();
     }
     let bytes = unsafe { CStr::from_ptr(s) }.to_bytes();
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => latin1(bytes),
+    }
+}
+
+/// UTF-8 when it is, each byte as one character otherwise.
+pub fn text(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
         Err(_) => latin1(bytes),
@@ -177,6 +281,12 @@ pub fn byte_string(s: &str) -> Vec<u8> {
 /// A NUL-terminated copy, refusing an inner NUL (C strings cannot carry it).
 pub fn c_string(bytes: Vec<u8>, what: &str) -> Result<CString, String> {
     CString::new(bytes).map_err(|_| format!("{what} contains a NUL character"))
+}
+
+/// What a library wrote into an error buffer, up to its NUL.
+pub fn written(buffer: &[u8]) -> String {
+    let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
+    text(&buffer[..end])
 }
 
 /// Chromium's shared library, opened once.
@@ -247,7 +357,7 @@ impl Library {
         #[cfg(windows)]
         let f = unsafe { dl::GetProcAddress(self.0, c.as_ptr()) };
         if f.is_null() {
-            return Err(format!("not Cronet's C API: the library has no function {name}"));
+            return Err(format!("not LilyFrame's network library (lfnet.h): it has no function {name}"));
         }
         Ok(f)
     }

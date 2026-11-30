@@ -86,6 +86,7 @@ fn the_service_speaks_its_protocol() {
     write!(input, "{{\"id\":1,\"op\":\"send\",\"url\":{:?},\"method\":\"GET\",\"headers\":[[\"Accept\",\"*/*\"]],\"n\":0}}\n", server.url("/")).unwrap();
     let (messages, body) = until_done(&rx, 1);
     assert!(messages[0].has("\"op\":\"head\"") && messages[0].has("\"status\":200") && messages[0].has("\"location\":null"), "{}", messages[0].line);
+    assert!(messages[0].has(&format!("\"remote\":\"127.0.0.1:{}\"", server.port)), "the address it came from: {}", messages[0].line);
     assert!(messages.last().unwrap().has("\"op\":\"end\""));
     assert_eq!(body, b"hello");
 
@@ -109,10 +110,10 @@ fn the_service_speaks_its_protocol() {
     let (messages, _) = until_done(&rx, 4);
     assert!(messages[0].has("\"net\":-102") && messages[0].has("ERR_CONNECTION_REFUSED"), "{}", messages[0].line);
 
-    // A request refused before Cronet sees it.
-    write!(input, "{{\"id\":5,\"op\":\"send\",\"url\":\"http://127.0.0.1:1/\",\"headers\":[[\"X-Empty\",\"\"]],\"n\":0}}\n").unwrap();
+    // A request refused before anything is sent: a header name that is not one.
+    write!(input, "{{\"id\":5,\"op\":\"send\",\"url\":\"http://127.0.0.1:1/\",\"headers\":[[\"Bad Name\",\"x\"]],\"n\":0}}\n").unwrap();
     let (messages, _) = until_done(&rx, 5);
-    assert!(messages[0].has("\"op\":\"error\"") && messages[0].has("X-Empty"), "{}", messages[0].line);
+    assert!(messages[0].has("\"op\":\"error\"") && messages[0].has("\"net\":-4") && messages[0].has("Bad Name"), "{}", messages[0].line);
 
     // A cancellation while the body arrives.
     write!(input, "{{\"id\":6,\"op\":\"send\",\"url\":{:?},\"n\":0}}\n", server.url("/slow")).unwrap();

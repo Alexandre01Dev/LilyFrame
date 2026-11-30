@@ -30,6 +30,7 @@ fn a_hop_through_chromium() {
     let head = call.head(&mut |_, _| {}).unwrap();
     assert_eq!(head.status, 200);
     assert_eq!(head.protocol, "http/1.1");
+    assert_eq!(head.remote, Some(format!("127.0.0.1:{}", server.port).parse().unwrap()), "GetResponseRemoteEndpoint()");
     assert!(head.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("x-test") && v == "a"), "{:?}", head.headers);
     let mut body = vec![0; 100];
     let n = call.read(&mut body).unwrap();
@@ -47,4 +48,12 @@ fn a_hop_through_chromium() {
 
     let mut call = engine.start(get(&format!("http://127.0.0.1:{}/", closed_port()))).unwrap();
     assert_eq!(call.head(&mut |_, _| {}).unwrap_err().net, -102);
+
+    // OnConnected: refused before anything is sent.
+    let before = server.seen().len();
+    let mut call = engine.start(get(&server.url("/refused"))).unwrap();
+    assert_eq!(call.head_checked(&mut |_, _| {}, &mut |_| false).unwrap_err().net, lilyframe_cronet::ERR_BLOCKED_BY_CLIENT);
+    drop(call);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(server.seen().len(), before, "nothing reached the refused address");
 }

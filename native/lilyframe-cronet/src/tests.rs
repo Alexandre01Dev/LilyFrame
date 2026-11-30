@@ -1,4 +1,5 @@
-//! The binding's pure parts. The engine over the stand-in: tests/engine.rs; the service: tests/service.rs.
+//! The binding's pure parts. The engine over the stand-in: tests/engine.rs; the service: tests/service.rs; the ABI
+//! from C and through a shared library: tests/abi.rs.
 
 use crate::api::{byte_string, latin1, NAMES};
 use crate::select::{choose, wanted, Network, Wanted};
@@ -7,10 +8,31 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 #[test]
-fn the_engine_cannot_set_a_user_agent() {
-    // The table is what the binding can call: no user agent setter is in it.
-    assert!(NAMES.iter().all(|n| !n.to_ascii_lowercase().contains("user_agent")), "{NAMES:?}");
-    assert!(NAMES.contains(&"Cronet_EngineParams_enable_check_result_set"));
+fn the_abi_has_no_user_agent() {
+    // The table is what the binding can call, the header what any consumer can: neither has a user agent.
+    assert!(NAMES.iter().all(|n| !n.to_ascii_lowercase().contains("agent")), "{NAMES:?}");
+    let header = include_str!("../lfnet/lfnet.h");
+    let code: String = header.split("/*").map(|part| part.split_once("*/").map_or(part, |(_, after)| after)).collect();
+    assert!(!code.to_ascii_lowercase().contains("agent"), "a user agent in lfnet.h's declarations");
+    assert!(header.contains("no option to set one"), "the header says so in words");
+}
+
+#[test]
+fn the_table_is_the_headers() {
+    // Every function the binding resolves is declared in lfnet.h, and every one lfnet.h declares is resolved.
+    let header = include_str!("../lfnet/lfnet.h");
+    let declared: Vec<&str> = header
+        .lines()
+        .filter_map(|l| l.strip_prefix("LFNET_EXPORT "))
+        .filter_map(|d| d.split('(').next()?.split_whitespace().last().map(|n| n.trim_start_matches('*')))
+        .collect();
+    let mut a = declared.clone();
+    let mut b = NAMES.to_vec();
+    a.sort();
+    b.sort();
+    assert_eq!(a, b);
+    assert!(header.contains("#define LFNET_ABI_VERSION 1u"));
+    assert_eq!(crate::api::LFNET_ABI_VERSION, 1);
 }
 
 #[test]
@@ -34,9 +56,7 @@ fn errors_keep_chromium_numbers() {
     assert!(!Error::new(-105, "").is_tls());
     assert!(Error::new(-118, "").is_timeout());
     assert!(Error::aborted().is_aborted());
-    let refused = Error::result(-105, "the request");
-    assert_eq!(refused.net, -4);
-    assert!(refused.message.contains("Cronet_RESULT_ILLEGAL_ARGUMENT_INVALID_HTTP_HEADER"), "{}", refused.message);
+    assert_eq!(Error::invalid("x").net, -4);
 }
 
 #[test]
@@ -54,11 +74,11 @@ fn the_environment_chooses() {
 
 #[test]
 fn an_unusable_library_falls_back_only_when_allowed() {
-    let broken = |_: &std::path::Path| Err::<crate::Engine, _>("not Cronet's C API".to_string());
+    let broken = |_: &std::path::Path| Err::<crate::Engine, _>("not LilyFrame's network library".to_string());
     let path = PathBuf::from("/x/libcronet.dylib");
     assert!(matches!(choose(Ok(Wanted::Cronet { path: path.clone(), required: false }), broken).0, Network::System));
     match choose(Ok(Wanted::Cronet { path, required: true }), broken).0 {
-        Network::Unavailable(why) => assert!(why.contains("not Cronet")),
+        Network::Unavailable(why) => assert!(why.contains("not LilyFrame's")),
         _ => panic!("a required library that fails must not fall back"),
     }
     assert!(matches!(choose(Ok(Wanted::System), |_: &std::path::Path| panic!("nothing to open")).0, Network::System));
@@ -72,15 +92,15 @@ fn a_missing_library_is_named() {
 }
 
 #[test]
-fn a_library_that_is_not_cronet_is_refused() {
+fn a_library_that_is_not_lfnet_is_refused() {
     #[cfg(target_vendor = "apple")]
     let system = "/usr/lib/libSystem.B.dylib";
     #[cfg(all(unix, not(target_vendor = "apple")))]
     let system = "libc.so.6";
     #[cfg(windows)]
     let system = "kernel32.dll";
-    let e = crate::api::load(std::path::Path::new(system)).err().expect("the system's library has no Cronet");
-    assert!(e.contains("no function Cronet_Buffer_Create"), "{e}");
+    let e = crate::api::load(std::path::Path::new(system)).err().expect("the system's library has no lfnet");
+    assert!(e.contains("not LilyFrame's network library (lfnet.h): it has no function lfnet_abi_version"), "{e}");
 }
 
 #[test]
@@ -110,11 +130,13 @@ fn a_head_message_carries_everything() {
         protocol: "h2".into(),
         cached: false,
         location: Some("https://a.test/b".into()),
+        remote: Some("[2001:db8::1]:443".parse().unwrap()),
     };
     let m = crate::service::head_message(3, &head);
     let parsed = crate::json::Json::parse(&m).unwrap();
     assert_eq!(parsed.get("status").and_then(|s| s.num()), Some(302.0));
     assert_eq!(parsed.get("location").and_then(|s| s.str()), Some("https://a.test/b"));
+    assert_eq!(parsed.get("remote").and_then(|s| s.str()), Some("[2001:db8::1]:443"));
     assert_eq!(parsed.get("headers").map(|h| h.array().len()), Some(2));
     assert_eq!(parsed.get("headers").unwrap().array()[1].array()[1].str(), Some("\u{e9}"));
     assert_eq!(parsed.get("n").and_then(|s| s.num()), Some(0.0));

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// A request that failed, or that the binding or Cronet refused before it started.
+/// A request that failed, or that the binding or the library refused before it started.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Error {
     /// Chromium's net error (`net/base/net_error_list.h`): `-3` aborted, `-102` connection refused, `-105` name not
@@ -21,15 +21,9 @@ impl Error {
         Error::new(ERR_ABORTED, "net::ERR_ABORTED")
     }
 
-    /// Something the binding refuses before Cronet sees it (an empty header value, a NUL in the URL…).
+    /// Something the binding refuses before the library sees it (a NUL in the URL or the method).
     pub fn invalid(message: impl Into<String>) -> Error {
         Error::new(ERR_INVALID_ARGUMENT, message)
-    }
-
-    /// A `Cronet_RESULT` other than success, from a call that refused its arguments or its state.
-    pub fn result(code: i32, what: &str) -> Error {
-        let net = if (-199..=-100).contains(&code) { ERR_INVALID_ARGUMENT } else { ERR_FAILED };
-        Error::new(net, format!("Cronet refused {what}: {}", result_name(code)))
     }
 
     /// `ERR_CONNECTION_REFUSED` for `-102`, `ERR_<number>` for a number not in the table.
@@ -168,43 +162,4 @@ pub fn net_error_name(net: i32) -> Option<&'static str> {
         -802 => "ERR_DNS_TIMED_OUT",
         _ => return None,
     })
-}
-
-/// `Cronet_RESULT`'s names (`cronet.idl_c.h`).
-pub fn result_name(code: i32) -> String {
-    let name = match code {
-        0 => "SUCCESS",
-        -100 => "ILLEGAL_ARGUMENT",
-        -101 => "ILLEGAL_ARGUMENT_STORAGE_PATH_MUST_EXIST",
-        -102 => "ILLEGAL_ARGUMENT_INVALID_PIN",
-        -103 => "ILLEGAL_ARGUMENT_INVALID_HOSTNAME",
-        -104 => "ILLEGAL_ARGUMENT_INVALID_HTTP_METHOD",
-        -105 => "ILLEGAL_ARGUMENT_INVALID_HTTP_HEADER",
-        -200 => "ILLEGAL_STATE",
-        -201 => "ILLEGAL_STATE_STORAGE_PATH_IN_USE",
-        -202 => "ILLEGAL_STATE_CANNOT_SHUTDOWN_ENGINE_FROM_NETWORK_THREAD",
-        -203 => "ILLEGAL_STATE_ENGINE_ALREADY_STARTED",
-        -204 => "ILLEGAL_STATE_REQUEST_ALREADY_STARTED",
-        -205 => "ILLEGAL_STATE_REQUEST_NOT_INITIALIZED",
-        -206 => "ILLEGAL_STATE_REQUEST_ALREADY_INITIALIZED",
-        -207 => "ILLEGAL_STATE_REQUEST_NOT_STARTED",
-        -208 => "ILLEGAL_STATE_UNEXPECTED_REDIRECT",
-        -209 => "ILLEGAL_STATE_UNEXPECTED_READ",
-        -210 => "ILLEGAL_STATE_READ_FAILED",
-        -300 => "NULL_POINTER",
-        -301 => "NULL_POINTER_HOSTNAME",
-        -302 => "NULL_POINTER_SHA256_PINS",
-        -303 => "NULL_POINTER_EXPIRATION_DATE",
-        -304 => "NULL_POINTER_ENGINE",
-        -305 => "NULL_POINTER_URL",
-        -306 => "NULL_POINTER_CALLBACK",
-        -307 => "NULL_POINTER_EXECUTOR",
-        -308 => "NULL_POINTER_METHOD",
-        -309 => "NULL_POINTER_HEADER_NAME",
-        -310 => "NULL_POINTER_HEADER_VALUE",
-        -311 => "NULL_POINTER_PARAMS",
-        -312 => "NULL_POINTER_REQUEST_FINISHED_INFO_LISTENER_EXECUTOR",
-        _ => return format!("Cronet_RESULT {code}"),
-    };
-    format!("Cronet_RESULT_{name}")
 }
