@@ -33,6 +33,7 @@ mod resident;
 mod private_dir;
 mod snapshot;
 mod sys;
+mod window_stats;
 
 /// The profilers read Windows' stacks and PDBs (cpuprof.rs: x64 only): elsewhere they are absent, and asking for one
 /// says so instead of linking kernel32 and dbghelp, which a Mac or a Linux machine does not have.
@@ -1654,6 +1655,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let trace_times = std::env::var_os("FROGLIGHT_TRACE_TIMES").is_some();
     let (trace_menu, mut menu_checked, mut menu_printed) = (std::env::var_os("FROGLIGHT_TRACE_MENU").is_some(), Instant::now(), String::new());
     let mut times = FrameTimes::default();
+    // FROGLIGHT_STATS=<folder>: the window's frames, drops, GPU and JS heaps, written there every two seconds for
+    // unbound-electron's scalpel (window_stats.rs).
+    let mut window_stats = window_stats::WindowStats::from_env(started);
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
@@ -2075,6 +2079,22 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let now = Instant::now();
         times.input += ms_since(input_started, now);
+        if let Some(stats) = window_stats.as_mut().filter(|s| s.due(now)) {
+            let (layer_targets, layer_target_bytes) = renderer.target_stats();
+            let gpu = window_stats::Gpu {
+                layer_targets,
+                layer_target_bytes,
+                images: host.images.textures,
+                image_bytes: host.images.texture_bytes,
+                glyph_faces: host.fonts.len(),
+                glyphs: host.glyphs.len() + host.offset_glyphs.len() + host.gray_glyphs.len(),
+            };
+            let js = world.as_mut().and_then(|w| w.heap_stats());
+            let (resident, footprint) = sys::memory();
+            if let Err(err) = stats.write(now, (win_w, win_h, scale), &gpu, (footprint, resident), js.as_deref()) {
+                eprintln!("froglight: FROGLIGHT_STATS {}: {err}", stats.file().display());
+            }
+        }
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
         // (A shell's output wakes the loop itself: its reading thread posts this thread a message.)
         let woken = view.wake_at().is_some_and(|t| now >= t)
@@ -2154,6 +2174,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
+            // (The window's stats are written on time while it rests.)
+            let until = window_stats.as_ref().map_or(until, |s| until.min(s.until_due(now)));
             let waiting = Instant::now();
             wait_for_input(e, until.as_millis().clamp(1, 5000) as u32);
             times.waited += ms_since(waiting, Instant::now());
@@ -2589,9 +2611,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if hidden_window {
             last_frame = Instant::now();
             skipped += 1;
-            if trace_times {
-                times.report(view.frames, started, None);
-            }
+            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, None);
             continue;
         }
         let drawn_anyway = capture.is_some()
@@ -2605,6 +2625,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             last_frame = Instant::now();
             skipped += 1;
             unchanged_frames += 1;
+            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, None);
             if !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
                 eprintln!("frame {}: the picture on screen, not drawn again", view.frames);
             }
@@ -2745,9 +2766,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if slow_presents.presented(Instant::now()) {
             spares_due = true;
         }
-        if trace_times {
-            times.report(view.frames, started, Some(ms_since(present_started, Instant::now())));
-        }
+        frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, Some(ms_since(present_started, Instant::now())));
         shown = Some(picture);
         if let Some(w) = electron_window.as_mut() {
             w.frame_drawn(e, window);
@@ -2788,6 +2807,21 @@ struct FrameTimes {
     scripts: f64,
     view: f64,
     draw: f64,
+}
+
+/// A frame done (`present`: None for one not drawn): told to FROGLIGHT_STATS's file and FROGLIGHT_TRACE_TIMES's line, its
+/// times then counted from zero again.
+fn frame_done(times: &mut FrameTimes, stats: &mut Option<window_stats::WindowStats>, trace: bool, frame: u64, started: Instant, present: Option<f64>) {
+    if let Some(s) = stats.as_mut() {
+        let t = &*times;
+        let sample = window_stats::Frame { number: frame, events: t.events, input: t.input, steps: t.steps, scripts: t.scripts, view: t.view, draw: t.draw, present };
+        s.frame(&sample, Instant::now());
+    }
+    if trace {
+        times.report(frame, started, present);
+    } else if stats.is_some() {
+        *times = FrameTimes::default();
+    }
 }
 
 impl FrameTimes {

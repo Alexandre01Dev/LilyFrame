@@ -659,7 +659,7 @@ structured clone (`serialization: 'advanced'`).
 | `FROG_JSBRIDGE` | The JS bridge. Default: the package's own once installed, else this repository's V8 build (`lilyframe-jsbridge` built with `--features v8 --target-dir target/v8`), then the main checkout's V8 build, then QuickJS's. VS Code needs V8's (WebAssembly) and a bridge with the fixes listed under M2 |
 | `UNBOUND_ELECTRON_FROGLIGHT_ARGS` | More FrogLight arguments for every window: `--wait 20000 --capture shot.bmp`, `--stats`… |
 | `UNBOUND_ELECTRON_QUIET=1` | Only the windows' errors in the output |
-| `UNBOUND_ELECTRON_HEAP_STATS` | A folder: each isolate (the main process's, each utility process's or thread's) writes its V8 heap there, space by space, every two seconds (`lib/heap-stats.cjs`), for `tools/scalpel.cjs`, which sets it ([Memory](#memory)). Not set: nothing runs |
+| `UNBOUND_ELECTRON_HEAP_STATS` | A folder: each isolate (the main process's, each utility process's or thread's) writes its V8 heap there, space by space, every two seconds (`lib/heap-stats.cjs`), and each window its frames, drops, GPU and JS heaps, its workers' included (`<pid>-window.json`: FrogLight's `FROGLIGHT_STATS`, [froglight.md](froglight.md)), for `tools/scalpel.cjs`, which sets it ([Memory](#memory)). Not set: nothing runs |
 | `UNBOUND_ELECTRON_SITE` | The folder the windows serve |
 | `UNBOUND_ELECTRON_MAIN` | The main script of an app folder, instead of its `package.json`'s |
 | `UNBOUND_ELECTRON_PACKAGED=1` | Runs the app as a packaged app: the app out of `process.argv`, `app.isPackaged` true, no `process.defaultApp` (`vscode-desktop.sh run --min` sets it) |
@@ -1120,8 +1120,15 @@ What is left, biggest first:
 - **The main process's V8 pages** come to 109 MB, while its four heaps hold 72 MB: about 37 MB of V8's pages are
   beyond the heaps (pages V8 has reserved or not yet given back). Not studied further yet.
 - **The window's Malloc Small, 91 MB**, against the 105 MB of the renderer's PartitionAlloc.
-- **The window's V8, 112 MB.** The bridge's isolate is not one of unbound-electron's, so `scalpel` does not read its
-  spaces: `LFJS_TRACE_HEAP=1` prints them.
+- **The window's V8, 112 MB.** The window now gives its heaps too (`<pid>-window.json`, FrogLight's
+  `FROGLIGHT_STATS`, from the bridge's `lfjs_heap_stats`): the page's world and each worker's, space by space. Reading
+  them showed the bridge measured here was not the one this branch means: built with `RUSTY_V8_ARCHIVE` pointed at a
+  full-pointer `librusty_v8.a`, as this branch's notes said, it ran without pointer compression (no cage). Built with
+  the ptrcomp library and its binding (lilyframe-jsbridge's README, "Pointer compression"), one run at 50 s on
+  2026-11-30 (load 9-19): window footprint 276 → 269 MB, V8's pages (Tag 16) about 110 → 101 MB, page tables 3 → 1.2 MB.
+  Of those 101 MB the heaps hold 80: the page 57 MB (old space 38.5, code 7.5, trusted 10), `editorWorkerService`
+  10.5 MB and `TextMateWorker` 11.8 MB. Each worker keeps about 6.7 MB in its large object space, likely its script's
+  source as a string (the page's sources are mapped outside the heap; the workers' are not yet).
 - **The window's graphics, 88 MB.** Given back at rest already: 19 MB of the IOSurface (56 → 37 MB, with and without
   FrogLight's `--trim`, the same night). Then most of the unmapped graphics memory: VS Code's editor part rounds the
   same box twice (7 then 8 pixels), which FrogLight masked at each caret blink, six layers of nearly the editor's size

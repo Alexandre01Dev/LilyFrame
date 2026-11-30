@@ -236,6 +236,11 @@ impl JsBridge {
     pub fn trim(&mut self) {
         self.0.trim();
     }
+
+    /// The bridge's heaps (`lfjs_heap_stats`): the page's world and its workers', as JSON. None from an older bridge.
+    pub fn heap_stats(&mut self) -> Option<String> {
+        self.0.heap_stats()
+    }
 }
 
 impl JsWorld for JsBridge {
