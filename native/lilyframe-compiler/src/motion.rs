@@ -400,6 +400,8 @@ pub mod field {
     /// Its visibility (`Keyframe::visibility`; record ANIMATION_VISIBILITY): an element's drawn visibility, held by
     /// its compilation while the animation gives it (`CompiledPage::animate_visibility`).
     pub const VISIBILITY: u32 = 128;
+    /// Its box-shadow (`Keyframe::shadows`; record ANIMATION_SHADOWS), which the host paints.
+    pub const SHADOW: u32 = 256;
 }
 
 /// The kinds of a transition that are not lengths, numbered as the C# `LilyTransitionRunner.Kind` numbers them since
@@ -630,6 +632,7 @@ pub fn fields_of(property: &str) -> u32 {
         "opacity" => field::OPACITY,
         "font-size" | "letter-spacing" | "line-height" => field::TEXT,
         "visibility" => field::VISIBILITY,
+        "box-shadow" => field::SHADOW,
         _ => field::NONE,
         }
 }
@@ -671,6 +674,8 @@ pub struct Keyframe {
     /// Its visibility (`node::VISIBLE`, `HIDDEN`, `COLLAPSE`). Where the animation names visibility its colours are
     /// those of a visible element, which its runner fades out where it draws the element not visible.
     pub visibility: u8,
+    /// Its box-shadow (colours resolved), where the animation names box-shadow; None otherwise.
+    pub shadows: Option<Vec<crate::node::Shadow>>,
 }
 
 /// Between two visibilities at an eased progress, as Blink's `CSSVisibilityInterpolationType` interpolates them
@@ -849,6 +854,11 @@ impl Animation {
                     },
                     transform_source: None,
                     visibility: mix_visibility(a.visibility, b.visibility, e),
+                    // (Lists that do not interpolate, a pair one inset and one not: the first before halfway.)
+                    shadows: match (&a.shadows, &b.shadows) {
+                        (Some(x), Some(y)) => Some(mix_shadows(x, y, e).unwrap_or_else(|| if e < 0.5 { x.clone() } else { y.clone() })),
+                        _ => None,
+                    },
                 };
             }
         }

@@ -951,6 +951,11 @@ struct Held {
     own_strut: [f64; 3],
     written_strut: [f64; 3],
     strut: [f64; 3],
+    // Its box-shadow, once an animation moves it: its own, what this last wrote, this frame's.
+    shadows: bool,
+    own_shadows: Option<Box<Shadows>>,
+    written_shadows: Option<Box<Shadows>>,
+    now_shadows: Option<Box<Shadows>>,
 }
 
 /// What an advance gathers: the nodes written to this frame (in order), the opacity of each element whose opacity an
@@ -1027,6 +1032,12 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
             }
         }
         h.now = h.own;
+        if h.shadows {
+            if !h.has_written || node.shadows != h.written_shadows {
+                h.own_shadows = node.shadows.clone();
+            }
+            h.now_shadows = h.own_shadows.clone();
+        }
     }
     h
 }
@@ -1055,6 +1066,19 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
         }
         if a.fields & afield::TRANSFORM != 0 {
             h.now.transform = canonical(raw(&k.transform));
+        }
+    }
+    // Its box-shadow: none drawn where the animation draws the element not visible.
+    if a.fields & afield::SHADOW != 0 {
+        if !h.shadows {
+            let own = page.nodes[p.node].shadows.clone();
+            (h.own_shadows, h.written_shadows, h.now_shadows, h.shadows) = (own.clone(), own.clone(), own, true);
+        }
+        if let Some(k) = at
+            && let Some(list) = &k.shadows
+        {
+            let hidden = names_visibility && k.visibility != lilyframe_compiler::node::VISIBLE;
+            h.now_shadows = (!list.is_empty() && !hidden).then(|| Box::new(list.clone()));
         }
     }
     if let Some(kinds) = &a.lengths {
@@ -1394,6 +1418,13 @@ impl Animations {
             if h.lengths {
                 h.written.lengths = h.now.lengths;
             }
+            // Its box-shadow, which the host paints (nothing for the core).
+            if h.shadows {
+                if node.shadows != h.now_shadows {
+                    node.shadows = h.now_shadows.clone();
+                }
+                h.written_shadows = h.now_shadows.clone();
+            }
             (h.written.rgba, h.written.border_rgba, h.written.transform, h.has_written) = (h.now.rgba, h.now.border_rgba, h.now.transform, true);
             if f != 0 {
                 changed.push((n, f, toggled));
@@ -1452,6 +1483,7 @@ mod tests {
                 font: None,
                 transform_source: None,
                 visibility: lilyframe_compiler::node::VISIBLE,
+                shadows: None,
             }
         };
         Animation {
@@ -1563,6 +1595,28 @@ mod tests {
         let opacity = TransitionSpec { property: "opacity".into(), ..spec.clone() };
         assert_eq!(t.intercept_shadows(3000.0, 0, Some(std::slice::from_ref(&opacity)), &[], &lifted), None);
         assert!(!t.active());
+    }
+
+    #[test]
+    fn a_keyframe_animation_moves_box_shadows() {
+        use lilyframe_compiler::node::Shadow;
+        let ring = |spread: f64, rgba: u32| Shadow { x: 0.0, y: 0.0, blur: 0.0, spread, rgba: Some(rgba), inset: false };
+        let mut pulse = widening();
+        pulse.fields = af::SHADOW;
+        pulse.lengths = None;
+        (pulse.frames[0].shadows, pulse.frames[1].shadows) = (Some(vec![]), Some(vec![ring(10.0, 0xFF00_00FF)]));
+        let mut page = page(Some(NodeMotion { transitions: None, animations: Some(vec![pulse]), animated_opacity: None }));
+        // (The record carried them to the page: ANIMATION_SHADOWS.)
+        let read = page.nodes[0].motion.as_ref().and_then(|m| m.animations.as_ref()).expect("its animation");
+        assert_eq!(read[0].frames[1].shadows, Some(vec![ring(10.0, 0xFF00_00FF)]));
+        let mut a = Animations::default();
+        a.start(0.0, &page);
+        a.advance(500.0, &mut page);
+        assert_eq!(page.nodes[0].shadows.as_deref(), Some(&vec![ring(5.0, 0xFF00_0080)]));
+        // Taken away by a state: its own shadows (none) again.
+        a.restyle(600.0, 0, None);
+        a.advance(600.0, &mut page);
+        assert_eq!(page.nodes[0].shadows, None);
     }
 
     #[test]

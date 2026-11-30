@@ -2136,6 +2136,7 @@ impl Compilation {
                     }),
                     transform_source: transform_source.map(Box::new),
                     visibility,
+                    shadows: Some(shadows_of(&k).unwrap_or_default()),
                 }
             };
             let mut frames: Vec<Keyframe> = Vec::new();
@@ -2159,6 +2160,13 @@ impl Compilation {
             if fields & field::VISIBILITY == 0 {
                 for f in frames.iter_mut().filter(|f| f.visibility != crate::node::VISIBLE) {
                     (f.rgba, f.border_rgba, f.text_rgba) = (fade(f.rgba, 0.0), fade(f.border_rgba, 0.0), fade(f.text_rgba, 0.0));
+                    f.shadows = Some(Vec::new());
+                }
+            }
+            // The shadows only matter to an animation that moves them.
+            if fields & field::SHADOW == 0 {
+                for f in &mut frames {
+                    f.shadows = None;
                 }
             }
             // The functions only matter to an animation that moves the transformation.

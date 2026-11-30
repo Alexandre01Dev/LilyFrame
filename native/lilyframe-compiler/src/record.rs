@@ -88,6 +88,11 @@ pub mod prop {
     /// (`Keyframe::visibility`), an i32, the animations' count, then for each its keyframes' count (i32) and a byte per
     /// keyframe (format 14 too: an older reader skips it, the element's visibility then not animated).
     pub const ANIMATION_VISIBILITY: u16 = 56;
+    /// After ANIMATIONS, when one of them names box-shadow (`motion::field::SHADOW`): each keyframe's shadows
+    /// (`Keyframe::shadows`), an i32, the animations' count, then for each its keyframes' count (i32) and for each
+    /// keyframe the count of its shadows (i32, -1 for none known) and each shadow as BOX_SHADOW lays one out (format 14
+    /// too: an older reader skips it, the shadows then not animated).
+    pub const ANIMATION_SHADOWS: u16 = 57;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
@@ -125,6 +130,17 @@ pub mod prop {
     /// A box's columns (document ABI 44): the core's `lf_ui_multicol`, 32 bytes (see the node's `multicol`), skipped by
     /// older readers. 50 is BOX_SHADOW (H4.2).
     pub const MULTICOL: u16 = 51;
+}
+
+/// A shadow as BOX_SHADOW and ANIMATION_SHADOWS lay it out: its offsets, blur and spread (doubles), its colour (u32)
+/// and a byte, 1 for inset.
+fn shadow(b: &mut Writer, s: &crate::node::Shadow) {
+    b.f64(s.x);
+    b.f64(s.y);
+    b.f64(s.blur);
+    b.f64(s.spread);
+    b.u32(s.rgba.unwrap_or(0));
+    b.u8(s.inset as u8);
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -647,6 +663,25 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
                 }
             });
         }
+        if animations.iter().any(|a| a.fields & crate::motion::field::SHADOW != 0) {
+            add(prop::ANIMATION_SHADOWS, &|b| {
+                b.i32(animations.len() as i32);
+                for a in animations {
+                    b.i32(a.frames.len() as i32);
+                    for k in &a.frames {
+                        let Some(shadows) = &k.shadows else {
+                            b.i32(-1);
+                            continue;
+                        };
+                        let count = shadows.len().min(255);
+                        b.i32(count as i32);
+                        for s in &shadows[..count] {
+                            shadow(b, s);
+                        }
+                    }
+                }
+            });
+        }
         if animations.iter().any(|a| a.fields & crate::motion::field::VISIBILITY != 0) {
             add(prop::ANIMATION_VISIBILITY, &|b| {
                 b.i32(animations.len() as i32);
@@ -692,12 +727,7 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
             let count = shadows.len().min(255);
             b.u8(count as u8);
             for s in &shadows[..count] {
-                b.f64(s.x);
-                b.f64(s.y);
-                b.f64(s.blur);
-                b.f64(s.spread);
-                b.u32(s.rgba.unwrap_or(0));
-                b.u8(s.inset as u8);
+                shadow(b, s);
             }
         });
     }

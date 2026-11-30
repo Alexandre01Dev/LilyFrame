@@ -432,6 +432,9 @@ pub mod prop {
     /// After ANIMATIONS, when one names visibility: each keyframe's visibility, an i32 count of animations, then for
     /// each an i32 count of keyframes and a byte each (format 14 too).
     pub const ANIMATION_VISIBILITY: u16 = 56;
+    /// After ANIMATIONS, when one names box-shadow: each keyframe's shadows, an i32 count of animations, then for each
+    /// an i32 count of keyframes and for each an i32 count of shadows (-1: none known) laid out as BOX_SHADOW's.
+    pub const ANIMATION_SHADOWS: u16 = 57;
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix: twelve floats (format 13 too; an older reader skips it).
     pub const FILTER: u16 = 37;
@@ -487,6 +490,13 @@ fn filter_steps(r: &mut Reader) -> Option<lilyframe_compiler::filter::NodeFilter
 }
 
 /// A timing function as the bundle writes it: 0 linear (its points), 1 cubic-bezier, 2 steps.
+/// A shadow as BOX_SHADOW and ANIMATION_SHADOWS lay it out.
+fn shadow(r: &mut Reader) -> Option<lilyframe_compiler::node::Shadow> {
+    let (x, y, blur, spread) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?);
+    let (rgba, inset) = (r.u32()?, r.u8()? != 0);
+    Some(lilyframe_compiler::node::Shadow { x, y, blur, spread, rgba: Some(rgba), inset })
+}
+
 fn easing(r: &mut Reader) -> Option<lilyframe_compiler::motion::Easing> {
     use lilyframe_compiler::motion::{Easing, StepPosition};
     Some(match r.u8()? {
@@ -867,6 +877,45 @@ impl Node {
                     }
                 }
             }
+            prop::ANIMATION_SHADOWS => {
+                // Read whole first (a record that does not is refused); given to the keyframes of the animations read
+                // before it when they are as many.
+                type Shadows = Option<Vec<lilyframe_compiler::node::Shadow>>;
+                let count = r.i32()?;
+                if !(0..=64).contains(&count) {
+                    return None;
+                }
+                let mut all: Vec<Vec<Shadows>> = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let frames = r.i32()?;
+                    if !(0..=1024).contains(&frames) {
+                        return None;
+                    }
+                    let mut lists = Vec::with_capacity(frames as usize);
+                    for _ in 0..frames {
+                        let n = r.i32()?;
+                        if !(-1..=255).contains(&n) {
+                            return None;
+                        }
+                        let mut list = (n >= 0).then(|| Vec::with_capacity(n as usize));
+                        for _ in 0..n.max(0) {
+                            list.as_mut()?.push(shadow(&mut r)?);
+                        }
+                        lists.push(list);
+                    }
+                    all.push(lists);
+                }
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                    && animations.iter().zip(&all).all(|(a, l)| a.frames.len() == l.len())
+                {
+                    for (a, lists) in animations.iter_mut().zip(all) {
+                        for (k, list) in a.frames.iter_mut().zip(lists) {
+                            k.shadows = list;
+                        }
+                    }
+                }
+            }
             prop::ANIMATION_VISIBILITY => {
                 // Read whole first (a record that does not is refused); given to the keyframes of the animations read
                 // before it when they are as many.
@@ -1001,9 +1050,7 @@ impl Node {
                 let count = r.u8()?;
                 let mut shadows = Vec::with_capacity(count as usize);
                 for _ in 0..count {
-                    let (x, y, blur, spread) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?);
-                    let (rgba, inset) = (r.u32()?, r.u8()? != 0);
-                    shadows.push(lilyframe_compiler::node::Shadow { x, y, blur, spread, rgba: Some(rgba), inset });
+                    shadows.push(shadow(&mut r)?);
                 }
                 self.shadows = (!shadows.is_empty()).then(|| Box::new(shadows));
             }
@@ -1096,6 +1143,7 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
                 font,
                 transform_source: None,
                 visibility: lilyframe_compiler::node::VISIBLE,
+                shadows: None,
             });
         }
         if frames.is_empty() {
@@ -1161,7 +1209,9 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
-            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY => self.motion = from.motion.clone(),
+            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS => {
+                self.motion = from.motion.clone()
+            }
             prop::TRANSFORM_SOURCE => self.transform_source = from.transform_source.clone(),
             prop::VISIBILITY => self.visibility = from.visibility,
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
@@ -2052,6 +2102,7 @@ mod animation_record_tests {
             font: Some(lilyframe_compiler::motion::KeyframeFont { size: 16.0, line_height: 1.25, letter_spacing: 0.5 }),
             transform_source: None,
             visibility: lilyframe_compiler::node::VISIBLE,
+            shadows: None,
         }
     }
 

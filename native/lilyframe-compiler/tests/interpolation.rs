@@ -57,3 +57,43 @@ fn box_shadow_lists_interpolate_as_blink_does() {
     // An inset shadow from none: padded with a neutral inset one.
     assert!(mix_shadows(&[], &[shadow(0.0, 2.0, 4.0, 0.0, 0x0000_00FF, true)], 0.5).is_some_and(|l| l[0].inset));
 }
+
+#[test]
+fn a_keyframe_animation_moves_box_shadows_as_blink_does() {
+    use lilyframe_compiler::motion::field;
+    use lilyframe_compiler::record::{prop, record};
+    let p = page(
+        "@keyframes pulse { 50% { box-shadow: 0 0 0 10px rgba(255, 0, 0, 1) } }
+         @keyframes flip { to { box-shadow: inset 0 0 4px #000 } }
+         .box { width: 10px; height: 10px; box-shadow: 0 2px 4px #000; animation: pulse 1s linear }
+         .flip { width: 10px; height: 10px; box-shadow: 0 2px 4px #000; animation: flip 1s linear }",
+        "<div id=box class=box></div><div id=flip class=flip></div>",
+    );
+    let n = named(&p, "box");
+    let a = animation(&p, n);
+    assert_ne!(a.fields & field::SHADOW, 0);
+    let own = shadow(0.0, 2.0, 4.0, 0.0, 0x0000_00FF, false);
+    assert_eq!(a.frames.iter().map(|k| k.shadows.clone()).collect::<Vec<_>>(), vec![
+        Some(vec![own.clone()]),
+        Some(vec![shadow(0.0, 0.0, 0.0, 10.0, 0xFF00_00FF, false)]),
+        Some(vec![own.clone()]),
+    ]);
+    // A quarter through: half way to the pulse's.
+    let quarter = a.at(0.25).shadows.expect("its shadows");
+    assert_eq!((quarter[0].y, quarter[0].blur, quarter[0].spread), (1.0, 2.0, 5.0));
+    assert_eq!(quarter[0].rgba, Some(0x8000_00FF));
+    // The record carries them (an older reader skips the tag).
+    let index: std::collections::HashMap<NodeId, i32> =
+        p.tree.descendants_and_self(p.root.unwrap()).into_iter().enumerate().map(|(i, n)| (n, i as i32)).collect();
+    let bytes = record(&p.tree, n, &index);
+    let (mut at, mut tags) = (2usize, Vec::new());
+    for _ in 0..u16::from_le_bytes([bytes[0], bytes[1]]) {
+        tags.push(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+        at += 6 + u32::from_le_bytes(bytes[at + 2..at + 6].try_into().unwrap()) as usize;
+    }
+    assert!(tags.contains(&prop::ANIMATION_SHADOWS));
+    // An outer shadow to an inset one: not interpolable, the first before halfway, the second from it.
+    let f = animation(&p, named(&p, "flip"));
+    assert_eq!(f.at(0.49).shadows, Some(vec![own]));
+    assert!(f.at(0.5).shadows.is_some_and(|l| l[0].inset));
+}
