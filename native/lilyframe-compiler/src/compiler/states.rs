@@ -1274,6 +1274,22 @@ impl CompiledPage {
         (count, patched)
     }
 
+    /// A script's keyframe effect on the element whose node is `node` (`Element.animate`, `new KeyframeEffect`), compiled
+    /// as its CSS animations' keyframes are (`Compilation::script_effect`), the page left as it was. Err without a
+    /// compilation, or when the node is no element's.
+    pub fn script_effect(
+        &mut self,
+        node: NodeId,
+        keyframes: &[crate::motion::ScriptKeyframe],
+        timing: &crate::motion::ScriptTiming,
+    ) -> Result<crate::motion::ScriptEffect, String> {
+        self.with_compilation("script animation", |c| {
+            let element = c.element_of.get(&node).copied().ok_or_else(|| "no element's node".to_string())?;
+            c.script_effect(element, keyframes, timing)
+        })
+        .unwrap_or_else(|| Err("the page has no compilation".into()))
+    }
+
     /// Whether a change that makes an element compute another visibility holds the one drawn while a transition of it
     /// runs (`Compilation::compute_visibility`): a live page's, whose host runs the transitions (false by default: a
     /// bundle's states are compiled in no time).

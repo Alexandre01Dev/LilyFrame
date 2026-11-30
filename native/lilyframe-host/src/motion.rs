@@ -1536,6 +1536,9 @@ mod tests {
             paused: false,
             fields: af::LENGTH,
             lengths: Some(vec![length::WIDTH]),
+            iteration_start: 0.0,
+            end_delay: 0.0,
+            easing: Easing::linear(),
         }
     }
 

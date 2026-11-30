@@ -1149,7 +1149,21 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
         if frames.is_empty() {
             continue;
         }
-        animations.push(Animation { name, frames, duration, delay, iterations, direction, fill, paused, fields, lengths: kinds });
+        animations.push(Animation {
+            name,
+            frames,
+            duration,
+            delay,
+            iterations,
+            direction,
+            fill,
+            paused,
+            fields,
+            lengths: kinds,
+            iteration_start: 0.0,
+            end_delay: 0.0,
+            easing: lilyframe_compiler::motion::Easing::linear(),
+        });
     }
     r.at_end().then_some((animations, animated_opacity))
 }
@@ -2122,6 +2136,9 @@ mod animation_record_tests {
             paused: true,
             fields: lilyframe_compiler::motion::field::LENGTH,
             lengths: Some(vec![length::WIDTH]),
+            iteration_start: 0.0,
+            end_delay: 0.0,
+            easing: lilyframe_compiler::motion::Easing::linear(),
         }
     }
 
