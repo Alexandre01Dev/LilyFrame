@@ -251,13 +251,20 @@ const systemPreferences = Object.assign(new EventEmitter(), {
 // clipboard
 // ---------------------------------------------------------------------------------------------------------------
 
-const held = { html: '', rtf: '', bookmark: null, findText: '', buffers: new Map(), image: null };
+// UNBOUND_ELECTRON_CLIPBOARD=process keeps the plain text in this process too, the system's clipboard untouched (tests).
+const held = { text: '', html: '', rtf: '', bookmark: null, findText: '', buffers: new Map(), image: null };
+const ownClipboard = () => process.env.UNBOUND_ELECTRON_CLIPBOARD === 'process';
 function readSystemText() {
+  if (ownClipboard()) return held.text;
   if (MAC) return run('/usr/bin/pbpaste', []) ?? '';
   if (WIN) return (run('powershell.exe', ['-NoProfile', '-Command', 'Get-Clipboard -Raw']) ?? '').replace(/\r?\n$/, '');
   return run('wl-paste', ['--no-newline']) ?? run('xclip', ['-selection', 'clipboard', '-o']) ?? '';
 }
 function writeSystemText(text) {
+  if (ownClipboard()) {
+    held.text = text;
+    return true;
+  }
   if (MAC) return run('/usr/bin/pbcopy', [], text) !== null;
   if (WIN) return run('powershell.exe', ['-NoProfile', '-Command', '$input | Set-Clipboard'], text) !== null;
   return run('wl-copy', [], text) !== null || run('xclip', ['-selection', 'clipboard'], text) !== null;
@@ -294,13 +301,21 @@ const clipboard = {
     held.buffers.clear();
   },
   availableFormats: () => ['text/plain', ...(held.html ? ['text/html'] : [])],
-  has: (format) => format === 'text/plain' || held.buffers.has(format),
-  read: (format) => (format === 'text/plain' ? readSystemText() : held.buffers.has(format) ? held.buffers.get(format).toString('utf8') : ''),
+  // (A boolean, as before Electron 44; an app of Electron 44 awaits the promise its `has` returns, and awaiting a
+  // boolean gives it the same answer.)
+  has: (format) => (format === 'text/plain' ? readSystemText() !== '' : heldTypes().has(format)),
+  /** `read(format)`: the format's text (Electron ≤ 43); `read()`: a promise of the clipboard's ClipboardItems (44). */
+  read: (format) => {
+    if (format === undefined) return readItems();
+    return format === 'text/plain' ? readSystemText() : held.buffers.has(format) ? held.buffers.get(format).toString('utf8') : '';
+  },
   readBuffer: (format) => held.buffers.get(format) || Buffer.alloc(0),
   writeBuffer: (format, buffer) => {
     held.buffers.set(format, Buffer.from(buffer));
   },
+  /** `write(items)`: ClipboardItems, a promise (Electron 44); `write(data)`: { text, html, rtf, image, bookmark } (≤ 43). */
   write: (data) => {
+    if (Array.isArray(data)) return writeItems(data);
     if (data.text != null) clipboard.writeText(data.text);
     if (data.html != null) clipboard.writeHTML(data.html);
     if (data.rtf != null) clipboard.writeRTF(data.rtf);
@@ -308,6 +323,110 @@ const clipboard = {
     if (data.bookmark) clipboard.writeBookmark(data.bookmark, data.text || '');
   },
 };
+
+// Electron 44's clipboard, aligned with the W3C Clipboard API: ClipboardItem, whose payloads are keyed by MIME type,
+// and `clipboard.read()` / `clipboard.write(items)`, which return promises. The forms of Electron 43 and before stay
+// (`read(format)`, `write(data)`): the argument tells them apart, a format string or an object against nothing or an
+// array. The plain text is the system's clipboard; the rest is held in this process, as the older forms hold it.
+const BOOKMARK_MIME = 'electron application/bookmark';
+const FINDTEXT_MIME = 'electron application/findtext';
+const READ_SIDE = Symbol('a ClipboardItem read from the clipboard');
+
+class ClipboardItem {
+  #data = null;
+  #read = null;
+  /** `items`: { [mime]: string | Blob | Promise<string | Blob> }, or a { title, url } for `electron application/bookmark`. */
+  constructor(items, read) {
+    if (items === READ_SIDE && read instanceof Map) {
+      this.#read = read;
+      return;
+    }
+    if (arguments.length === 0) throw new TypeError("Failed to construct 'ClipboardItem': 1 argument required, but only 0 present.");
+    if (!items || typeof items !== 'object' || Array.isArray(items) || !Object.keys(items).length) {
+      throw new TypeError("Failed to construct 'ClipboardItem': at least one MIME type is required.");
+    }
+    for (const [type, value] of Object.entries(items)) checkPayload(type, value);
+    this.#data = { ...items };
+  }
+  /** The MIME types it holds: those it was made with, or those the clipboard offered when it was read. */
+  get types() {
+    return Object.freeze(this.#read ? [...this.#read.keys()] : Object.keys(this.#data));
+  }
+  /** A promise of the payload of `type` as a Blob (a { title, url } for a bookmark); rejected when it has none. */
+  async getType(type) {
+    const has = this.#read ? this.#read.has(type) : Object.prototype.hasOwnProperty.call(this.#data, type);
+    if (!has) throw new Error(`The type '${type}' was not found in the ClipboardItem`);
+    const value = this.#read ? this.#read.get(type) : await this.#data[type];
+    if (type === BOOKMARK_MIME) return { title: String(value.title), url: String(value.url) };
+    if (value instanceof Blob) return value.type === type ? value : new Blob([value], { type });
+    return new Blob([typeof value === 'string' ? Buffer.from(value, 'utf8') : value], { type });
+  }
+  /** What a write puts on the clipboard: { [mime]: Buffer | { title, url } }, its promises and Blobs resolved. */
+  static async payloads(item) {
+    if (!(item instanceof ClipboardItem)) throw new TypeError('clipboard.write expects an array of ClipboardItem');
+    if (item.#read) throw new TypeError('clipboard.write cannot accept a ClipboardItem returned from clipboard.read(); construct a new ClipboardItem to write.');
+    const out = {};
+    for (const [type, pending] of Object.entries(item.#data)) {
+      const value = await pending;
+      checkPayload(type, value, true);
+      out[type] = type === BOOKMARK_MIME ? { title: String(value.title), url: String(value.url) } : value instanceof Blob ? Buffer.from(await value.arrayBuffer()) : Buffer.from(String(value), 'utf8');
+    }
+    return out;
+  }
+}
+
+function checkPayload(type, value, resolved = false) {
+  if (type === BOOKMARK_MIME) {
+    if (!resolved && value instanceof Promise) return;
+    if (!value || typeof value !== 'object' || typeof value.title !== 'string' || typeof value.url !== 'string') {
+      throw new TypeError(`ClipboardItem payload for \`${BOOKMARK_MIME}\` must be an object with \`title\` and \`url\` properties`);
+    }
+    return;
+  }
+  if (typeof value === 'string' || value instanceof Blob || (!resolved && value instanceof Promise)) return;
+  throw new TypeError('ClipboardItem payload values must be a string or a Blob');
+}
+
+/** The MIME types held in this process (the plain text aside, which is the system's). */
+function heldTypes() {
+  const types = new Map();
+  if (held.html) types.set('text/html', Buffer.from(held.html, 'utf8'));
+  if (held.rtf) types.set('text/rtf', Buffer.from(held.rtf, 'utf8'));
+  if (held.image && !held.image.isEmpty()) types.set('image/png', held.image.toPNG());
+  if (held.bookmark) types.set(BOOKMARK_MIME, { ...held.bookmark });
+  if (MAC && held.findText) types.set(FINDTEXT_MIME, Buffer.from(held.findText, 'utf8'));
+  for (const [format, buffer] of held.buffers) if (!types.has(format)) types.set(format, Buffer.from(buffer));
+  return types;
+}
+
+/** `clipboard.read()`: what the clipboard holds, as one ClipboardItem (none when it is empty). */
+async function readItems() {
+  const types = new Map();
+  const text = readSystemText();
+  if (text) types.set('text/plain', Buffer.from(text, 'utf8'));
+  for (const [type, value] of heldTypes()) types.set(type, value);
+  return types.size ? [new ClipboardItem(READ_SIDE, types)] : [];
+}
+
+/** `clipboard.write(items)`: the clipboard replaced by the items' payloads, all at once once every one is resolved. */
+async function writeItems(items) {
+  if (!items.every((item) => item instanceof ClipboardItem)) throw new TypeError('clipboard.write expects an array of ClipboardItem');
+  const all = {};
+  for (const item of items) Object.assign(all, await ClipboardItem.payloads(item));
+  held.html = held.rtf = held.findText = '';
+  held.image = held.bookmark = null;
+  held.buffers.clear();
+  for (const [type, value] of Object.entries(all)) {
+    if (type === 'text/plain') continue;
+    if (type === 'text/html') held.html = value.toString('utf8');
+    else if (type === 'text/rtf') held.rtf = value.toString('utf8');
+    else if (type === 'image/png') held.image = nativeImage.createFromBuffer(value);
+    else if (type === BOOKMARK_MIME) held.bookmark = value;
+    else if (type === FINDTEXT_MIME) held.findText = value.toString('utf8');
+    else held.buffers.set(type, value);
+  }
+  writeSystemText(all['text/plain'] ? all['text/plain'].toString('utf8') : '');
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // nativeImage
@@ -725,6 +844,26 @@ class ImageView extends View {
   setImage() {}
 }
 
+/**
+ * A service worker of a session. Electron makes them (`session.serviceWorkers.getWorkerFromVersionID`) and never lets
+ * an app construct one; unbound-electron's windows run no service workers, so none is ever made.
+ */
+class ServiceWorkerMain extends EventEmitter {
+  constructor() {
+    super();
+    throw new TypeError('ServiceWorkerMain cannot be constructed: a session gives it (unbound-electron runs no service workers)');
+  }
+}
+
+/** Shared GPU textures across processes (Electron's offscreen rendering): FrogLight has none to give. */
+const noSharedTexture = () => new Error('unbound-electron: sharedTexture is not supported (docs/electron-compat.md)');
+const sharedTexture = {
+  importSharedTexture() {
+    throw noSharedTexture();
+  },
+  sendSharedTexture: () => Promise.reject(noSharedTexture()),
+};
+
 const inAppPurchase = Object.assign(new EventEmitter(), {
   purchaseProduct: () => Promise.resolve(false),
   getProducts: () => Promise.resolve([]),
@@ -745,6 +884,7 @@ module.exports = {
   nativeTheme,
   systemPreferences,
   clipboard,
+  ClipboardItem,
   nativeImage,
   NativeImage,
   net,
@@ -765,4 +905,6 @@ module.exports = {
   ImageView,
   inAppPurchase,
   pushNotifications,
+  ServiceWorkerMain,
+  sharedTexture,
 };
