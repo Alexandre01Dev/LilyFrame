@@ -169,9 +169,15 @@ class WebContents extends EventEmitter {
       get top() {
         return self.mainFrame;
       },
-      frames: [],
-      framesInSubtree: [],
-      // (One frame a page: its WebContents's id names it, in webFrameMain.fromId(processId, routingId) too.)
+      // (Its iframes, as the window's page loads them: subframe(); every frame of the page is in its process, as in
+      // Chromium without site isolation.)
+      get frames() {
+        return self._subframes.filter((f) => f.parent === self.mainFrame);
+      },
+      get framesInSubtree() {
+        return [self.mainFrame, ...self._subframes];
+      },
+      // (The page's main frame: its WebContents's id names it, in webFrameMain.fromId(processId, routingId) too.)
       routingId: this.id,
       frameTreeNodeId: this.id,
       frameToken: require('node:crypto').randomUUID(),
@@ -190,7 +196,19 @@ class WebContents extends EventEmitter {
       isDestroyed: () => self._destroyed,
       reload: () => self.reload(),
     };
+    // The page's iframes the window loaded through this process (`frame-load`), in the order they were made.
+    this._subframes = [];
     contents.set(this.id, this);
+  }
+
+  /** The page's iframe whose routing id is `id`, or null (one gone, or of a page before this one). */
+  _subframe(id) {
+    return this._subframes.find((f) => f.routingId === Number(id)) || null;
+  }
+  /** The page's iframes gone with it (another page loaded, the contents destroyed): each WebFrameMain detached. */
+  _dropSubframes() {
+    for (const f of this._subframes) f._detach();
+    this._subframes = [];
   }
 
   // ---- Messages to the page ----
@@ -593,6 +611,7 @@ class WebContents extends EventEmitter {
     this._destroyed = true;
     for (const p of this._execs.values()) p.reject(new Error('unbound-electron: the window closed'));
     this._execs.clear();
+    this._dropSubframes();
     contents.delete(this.id);
     this.emit('destroyed');
   }
@@ -733,6 +752,8 @@ class BrowserWindow extends EventEmitter {
       throw e;
     }
     wc._url = url;
+    // (The page before it is gone, its iframes with it.)
+    wc._dropSubframes();
     wc._loading = true;
     wc.emit('did-start-loading');
     wc.emit('did-start-navigation', { url, isSameDocument: false, isMainFrame: true, frame: wc.mainFrame, initiator: undefined }, url, false, true);
@@ -806,7 +827,10 @@ class BrowserWindow extends EventEmitter {
     }
     const resolved = remoteSite(loaded);
     wc._url = loaded.url;
+    // (The page before it is gone, its iframes with it.)
+    wc._dropSubframes();
     wc.emit('did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
+    wc.emit('did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, true, frame.processId, frame.routingId);
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
     const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
     if (this._child || this._hostWindow) {
@@ -1124,28 +1148,37 @@ class BrowserWindow extends EventEmitter {
     }
   }
   _request(msg, answer) {
+    const wc = this.webContents;
+    // (Asked by an iframe the window loaded through this process (`frame-load`): as that frame's, its address the
+    // initiator, its origin its cookies', as each frame asks Chromium's network as itself.)
+    const frame = msg && msg.frame ? wc._subframe(msg.frame) : null;
+    const initiator = frame ? frame.url : wc._url;
+    const by = frame ? { frame } : {};
     switch (msg && msg.t) {
       case 'sendSync':
-        this.webContents._sendSync(msg, answer);
+        wc._sendSync(msg, answer);
         break;
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
-        resolvePage(String(msg.url), { webContents: this.webContents, resourceType: resourceTypeOf(String(msg.url)), initiator: this.webContents._url }).then(
+        resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, ...by }).then(
           (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
         break;
       case 'protocol-fetch':
         // (A page's fetch() of the app's scheme: the handler's answer, its method, headers and body passed on.)
-        protocolFetch(msg.request || {}, { webContents: this.webContents, resourceType: 'xhr', initiator: this.webContents._url, fromPage: true }).then(answer, (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
+        protocolFetch(msg.request || {}, { webContents: wc, resourceType: 'xhr', initiator, fromPage: true, ...by }).then(answer, (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
         break;
       case 'cookie-get':
         // (A page from the web reading document.cookie: its session's cookies for its address, HttpOnly ones left out.)
-        answer(JSON.stringify(this.webContents.session.cookies.header(pageCookieURL(this.webContents, msg.url), { http: false })));
+        answer(JSON.stringify(wc.session.cookies.header(pageCookieURL(wc, msg.url, frame), { http: false })));
         break;
       case 'cookie-set':
-        this.webContents.session.cookies.setFromHeader(pageCookieURL(this.webContents, msg.url), String(msg.cookie || ''), { http: false });
+        wc.session.cookies.setFromHeader(pageCookieURL(wc, msg.url, frame), String(msg.cookie || ''), { http: false });
         answer('1');
+        break;
+      case 'frame-load':
+        this._frameLoad(msg, answer);
         break;
       case 'navigate':
         answer('1');
@@ -1154,6 +1187,74 @@ class BrowserWindow extends EventEmitter {
       default:
         answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
     }
+  }
+  /**
+   * An iframe of the window's page from the web (`msg`: its address, its name, the frame it is in, 0 for the main frame)
+   * loaded as Chromium loads a subframe's document: a WebFrameMain made for it in the page's frame tree
+   * (`frame-created`), its navigation started (`did-start-navigation`, isMainFrame false), its document asked through
+   * the window's session as a request of type `subFrame` (its webRequest listeners, its cookies, `details.frame` the
+   * frame), its redirects followed (`will-redirect`, `did-redirect-navigation`), then `did-frame-navigate` with its
+   * HTTP status, or `did-fail-load` with the network's error. The answer is what the window shows it from: the frame's
+   * routing id, the address it ended at, the file its body was kept in and the folder that stands for its origin.
+   */
+  async _frameLoad(msg, answer) {
+    const wc = this.webContents;
+    const reply = (value) => answer(JSON.stringify(value));
+    let url;
+    try {
+      url = new URL(String(msg.url || '')).href;
+    } catch {
+      reply({ error: 'not an address' });
+      return;
+    }
+    if (!/^https?:$/.test(new URL(url).protocol)) {
+      reply({ error: 'not an address of the web' });
+      return;
+    }
+    const parent = (msg.parent && wc._subframe(msg.parent)) || wc.mainFrame;
+    const navigation = this._navigation;
+    const frame = subframe(wc, parent, String(msg.name || ''), url);
+    wc._subframes.push(frame);
+    wc.emit('frame-created', cancelable(), { frame });
+    const details = (to) => ({ url: to, isSameDocument: false, isMainFrame: false, frame, initiator: parent });
+    wc.emit('did-start-navigation', details(url), url, false, false, frame.processId, frame.routingId);
+    const gone = () => frame.detached || navigation !== this._navigation || wc._destroyed;
+    const loaded = await lazy.protocol.loadPage(
+      url,
+      { webContents: wc, frame, initiator: parent.url },
+      {
+        resourceType: 'subFrame',
+        onRedirect: (to) => {
+          if (gone()) return false;
+          const e = Object.assign(cancelable(), details(to));
+          wc.emit('will-redirect', e, to, false, false, frame.processId, frame.routingId);
+          if (e.defaultPrevented) return false;
+          frame._url = to;
+          wc.emit('did-redirect-navigation', Object.assign(cancelable(), details(to)), to, false, false, frame.processId, frame.routingId);
+          return true;
+        },
+      },
+    );
+    if (gone() || loaded.failed) {
+      const { errno, code } = gone() ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
+      if (!wc._destroyed) wc.emit('did-fail-load', cancelable(), errno, code, url, false, frame.processId, frame.routingId);
+      wc._subframes = wc._subframes.filter((f) => f !== frame);
+      frame._detach();
+      reply({ error: `${code} (${errno})` });
+      return;
+    }
+    frame._url = loaded.url;
+    // (The folder that stands for its origin in the spool, as a page from the web's: its relative addresses its own.)
+    const mirror = lazy.protocol.spoolSite(loaded.url);
+    let root, base;
+    if (mirror && isInside(loaded.file, mirror.root)) {
+      ({ root, base } = mirror);
+    } else {
+      root = path.dirname(loaded.file);
+      base = new URL('.', loaded.url).href.replace(/\/$/, '');
+    }
+    wc.emit('did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, status: loaded.status });
   }
   /**
    * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
@@ -1193,7 +1294,7 @@ class BrowserWindow extends EventEmitter {
         if (this._viewsOnly) break;
         wc._loading = false;
         wc.emit('dom-ready', cancelable());
-        wc.emit('did-frame-finish-load', cancelable(), true, 1, 1);
+        wc.emit('did-frame-finish-load', cancelable(), true, wc.mainFrame.processId, wc.mainFrame.routingId);
         wc.emit('did-finish-load', cancelable());
         wc.emit('did-stop-loading');
         if (this._navigating) {
@@ -1204,6 +1305,21 @@ class BrowserWindow extends EventEmitter {
       case 'ready-to-show':
         this.emit('ready-to-show');
         break;
+      case 'frame-loaded': {
+        // (An iframe the window loaded through this process has its document up: Electron's did-frame-finish-load.)
+        const frame = wc._subframe(msg.frame);
+        if (frame && !frame.detached) wc.emit('did-frame-finish-load', cancelable(), false, frame.processId, frame.routingId);
+        break;
+      }
+      case 'frame-gone': {
+        // (Its iframe taken out of the page, or the page gone: the WebFrameMain detached, with those inside it.)
+        const frame = wc._subframe(msg.frame);
+        if (!frame) break;
+        const gone = new Set(frame.framesInSubtree);
+        for (const f of gone) f._detach();
+        wc._subframes = wc._subframes.filter((f) => !gone.has(f));
+        break;
+      }
       case 'page-title-updated': {
         if (this._viewsOnly) break;
         const e = cancelable();
@@ -1937,12 +2053,73 @@ function frameOrigin(url) {
   return u.origin;
 }
 
-/** The address a page's document.cookie is for: the one it says when it is of its window's origin, else its window's. */
-function pageCookieURL(wc, url) {
+/**
+ * The address a page's document.cookie is for: the one it says when it is of its frame's origin, else its frame's (an
+ * iframe's own when `frame` is one of its subframes, the window's page's otherwise).
+ */
+function pageCookieURL(wc, url, frame = null) {
+  const own = frame ? frame.url : wc._url;
   try {
-    if (url && new URL(String(url)).origin === new URL(wc._url).origin) return String(url);
+    if (url && new URL(String(url)).origin === new URL(own).origin) return String(url);
   } catch {}
-  return wc._url;
+  return own;
+}
+
+/** Routing ids of subframes: after every WebContents' id (a main frame's routing id is its WebContents' id). */
+let nextSubframeId = 1 << 20;
+
+/**
+ * An iframe of `wc`'s page, as Electron's WebFrameMain gives it (shell/browser/api/electron_api_web_frame_main.cc):
+ * its url, name, origin, parent and top, its frames, its routing id, token and process (its page's: Chromium without
+ * site isolation keeps an iframe in its page's process, as LilyFrame does). It has no preload (Electron runs a preload in
+ * a subframe only with nodeIntegrationInSubFrames), so what is sent to it has no listener there; and running a script
+ * in it (executeJavaScript) is not supported: the promise is rejected.
+ */
+function subframe(wc, parent, name, url) {
+  const routingId = nextSubframeId++;
+  const frame = {
+    _url: url,
+    get url() {
+      return frame._url;
+    },
+    name,
+    get origin() {
+      return frameOrigin(frame._url);
+    },
+    parent,
+    get top() {
+      return wc.mainFrame;
+    },
+    get frames() {
+      return wc._subframes.filter((f) => f.parent === frame);
+    },
+    get framesInSubtree() {
+      const out = [frame];
+      for (let i = 0; i < out.length; i++) out.push(...wc._subframes.filter((f) => f.parent === out[i]));
+      return out;
+    },
+    routingId,
+    frameTreeNodeId: routingId,
+    frameToken: require('node:crypto').randomUUID(),
+    get processId() {
+      return wc.getProcessId();
+    },
+    get osProcessId() {
+      return wc.getOSProcessId();
+    },
+    visibilityState: 'visible',
+    detached: false,
+    send() {},
+    postMessage() {},
+    executeJavaScript: () => Promise.reject(new Error('unbound-electron: executeJavaScript in a subframe is not supported')),
+    ipc: new IpcMain(),
+    isDestroyed: () => frame.detached || wc._destroyed,
+    reload: () => false,
+    _detach() {
+      frame.detached = true;
+    },
+  };
+  return frame;
 }
 
 /**
@@ -1995,17 +2172,20 @@ const webContentsModule = {
     return w ? w.webContents : null;
   },
   fromId: (id) => contents.get(id) || null,
-  fromFrame: (frame) => [...contents.values()].find((wc) => wc.mainFrame === frame),
+  fromFrame: (frame) => [...contents.values()].find((wc) => wc.mainFrame === frame || wc._subframes.includes(frame)),
   fromDevToolsTargetId: () => null,
   create: () => {
     throw new Error('unbound-electron: webContents.create is not supported (a window is needed)');
   },
 };
 
-/** webFrameMain: a page's frame, by its process and routing ids or its token (each page here is one frame). */
+/** Every frame of every page: each page's main frame and the iframes its window loaded. */
+const allFrames = () => [...contents.values()].flatMap((wc) => [wc.mainFrame, ...wc._subframes]);
+
+/** webFrameMain: a page's frame (its main frame or an iframe of it), by its process and routing ids or its token. */
 const webFrameMainModule = {
-  fromId: (processId, routingId) => [...contents.values()].map((wc) => wc.mainFrame).find((f) => f.processId === processId && f.routingId === routingId),
-  fromFrameToken: (processId, frameToken) => [...contents.values()].map((wc) => wc.mainFrame).find((f) => f.processId === processId && f.frameToken === frameToken) || null,
+  fromId: (processId, routingId) => allFrames().find((f) => f.processId === processId && f.routingId === routingId),
+  fromFrameToken: (processId, frameToken) => allFrames().find((f) => f.processId === processId && f.frameToken === frameToken) || null,
 };
 
 module.exports = { BrowserWindow, WebContents, webContents: webContentsModule, webFrameMain: webFrameMainModule, resolvePage, resourceTypeOf, protocolFetch, ensureServer, viewWebContents, viewWindow, viewsChanged, _windows: windows, _pageHosts: pageHosts };

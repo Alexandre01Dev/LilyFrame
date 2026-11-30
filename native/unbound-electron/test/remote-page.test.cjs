@@ -387,6 +387,82 @@ test("a page from the web is kept where the spool mirrors its address, at the ad
   assert.deepEqual(out.prevented, ['/app/other'], "will-navigate is told the address, read against the page's");
 });
 
+test("an iframe of a page from the web is a subframe as Electron has it: its events, mainFrame.frames, webRequest's subFrame, its own cookies", () => {
+  const out = probe(`
+    const fs = require('node:fs');
+    const { BrowserWindow, session, webFrameMain, webContents } = require('electron');
+    const page = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>page</p>'); });
+    // (The frame's site another host, localhost: cookies are a host's whatever its port, RFC 6265 §8.5 and Chromium's
+    // cookie store, so a server on another port of 127.0.0.1 would share the page's.)
+    const other = await new Promise((resolve) => {
+      const server = http.createServer((req, res) => {
+        if (req.url === '/start') { res.writeHead(302, { location: '/frame' }); res.end(); return; }
+        res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'frameSide=2; Path=/' });
+        res.end('<p>frame</p>');
+      });
+      server.listen(0, '::', () => { server.unref(); resolve('http://localhost:' + server.address().port); });
+    });
+    const strip = (u) => String(u).split(page).join('PAGE').split(other).join('OTHER');
+    const win = new BrowserWindow({ show: false });
+    const wc = win.webContents;
+    wc._url = page + '/index.html';
+    await session.defaultSession.cookies.set({ url: page + '/', name: 'pageSide', value: '1' });
+    const events = [];
+    wc.on('frame-created', (e, d) => events.push(['frame-created', strip(d.frame.url), d.frame.name, d.frame.parent === wc.mainFrame]));
+    wc.on('did-start-navigation', (d, url, inPlace, isMainFrame) => events.push(['did-start-navigation', strip(url), isMainFrame]));
+    wc.on('did-redirect-navigation', (d, url, inPlace, isMainFrame) => events.push(['did-redirect-navigation', strip(url), isMainFrame]));
+    wc.on('did-frame-navigate', (e, url, code, text, isMainFrame, pid, rid) => events.push(['did-frame-navigate', strip(url), code, text, isMainFrame, pid === wc.getProcessId(), rid === (wc.mainFrame.frames[0] || {}).routingId]));
+    wc.on('did-frame-finish-load', (e, isMainFrame, pid, rid) => events.push(['did-frame-finish-load', isMainFrame, rid === (wc.mainFrame.frames[0] || {}).routingId]));
+    const requests = [];
+    session.defaultSession.webRequest.onBeforeRequest((d, cb) => { requests.push([strip(d.url), d.resourceType, d.frame === (wc.mainFrame.frames[0] || null)]); cb({}); });
+    const ask = (msg) => new Promise((resolve) => win._request(msg, (a) => resolve(JSON.parse(a))));
+    const answer = await ask({ t: 'frame-load', url: other + '/start', name: 'challenge', parent: 0 });
+    const frame = wc.mainFrame.frames[0];
+    win._windowEvent({ ev: 'frame-loaded', frame: answer.frame });
+    const tree = {
+      frames: wc.mainFrame.frames.length,
+      subtree: wc.mainFrame.framesInSubtree.map((f) => strip(f.url)),
+      frame: { url: strip(frame.url), origin: strip(frame.origin), name: frame.name, top: frame.top === wc.mainFrame, parent: frame.parent === wc.mainFrame },
+      byId: webFrameMain.fromId(frame.processId, frame.routingId) === frame,
+      byToken: webFrameMain.fromFrameToken(frame.processId, frame.frameToken) === frame,
+      contents: webContents.fromFrame(frame) === wc,
+    };
+    const cookies = {
+      frame: await ask({ t: 'cookie-get', url: answer.url, frame: answer.frame }),
+      page: await ask({ t: 'cookie-get', url: wc._url }),
+      // (A frame names another origin's address: its own origin's cookies all the same.)
+      forged: await ask({ t: 'cookie-get', url: page + '/', frame: answer.frame }),
+    };
+    win._windowEvent({ ev: 'frame-gone', frame: answer.frame });
+    return {
+      answer: { frame: answer.frame === frame.routingId, url: strip(answer.url), status: answer.status, text: fs.readFileSync(answer.file, 'utf8'), base: strip(answer.base), inRoot: answer.file.startsWith(answer.root) },
+      events, requests, tree, cookies,
+      gone: { frames: wc.mainFrame.frames.length, detached: frame.detached, byId: webFrameMain.fromId(frame.processId, frame.routingId) || null },
+      refused: await ask({ t: 'frame-load', url: 'file:///etc/hosts', name: '', parent: 0 }),
+    };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.answer, { frame: true, url: 'OTHER/frame', status: 200, text: '<p>frame</p>', base: 'OTHER', inRoot: true });
+  assert.deepEqual(out.events, [
+    ['frame-created', 'OTHER/start', 'challenge', true],
+    ['did-start-navigation', 'OTHER/start', false],
+    ['did-redirect-navigation', 'OTHER/frame', false],
+    ['did-frame-navigate', 'OTHER/frame', 200, 'OK', false, true, true],
+    ['did-frame-finish-load', false, true],
+  ]);
+  assert.deepEqual(out.requests, [['OTHER/start', 'subFrame', true], ['OTHER/frame', 'subFrame', true]]);
+  assert.deepEqual(out.tree, {
+    frames: 1,
+    subtree: ['PAGE/index.html', 'OTHER/frame'],
+    frame: { url: 'OTHER/frame', origin: 'OTHER', name: 'challenge', top: true, parent: true },
+    byId: true,
+    byToken: true,
+    contents: true,
+  });
+  assert.deepEqual(out.cookies, { frame: 'frameSide=2', page: 'pageSide=1', forged: 'frameSide=2' });
+  assert.deepEqual(out.gone, { frames: 0, detached: true, byId: null });
+  assert.deepEqual(out.refused, { error: 'not an address of the web' });
+});
+
 // ---- The live test: a page from the web in a FrogLight window ----
 
 const built = (() => {

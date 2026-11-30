@@ -577,7 +577,8 @@ const WEB = new Set(['http', 'https']);
  * first); http and https by the requester's session's handler (`protocol.handle('https')`) when it has one, else by the
  * network (lib/electron/network.cjs), its cookies the session's.
  *
- * `context` is the requester: { webContents, resourceType, initiator (the page's address), fromPage (a page's own
+ * `context` is the requester: { webContents, frame (an iframe's WebFrameMain: `details.frame`; its page's main frame
+ * without one), resourceType, initiator (the page's address), fromPage (a page's own
  * fetch: the headers it may not set left out), onRedirect(url, status) (false cancels) }; the webContents's session's
  * webRequest listeners see the request first, as Electron's do. A page's fetch also gives `credentials` ('omit',
  * 'same-origin', 'include') and `mode` ('cors', 'no-cors', 'same-origin', 'navigate'): another origin's answer is
@@ -683,7 +684,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     referrer,
     timestamp: Date.now(),
     resourceType,
-    ...(wc ? { webContentsId: wc.id, webContents: wc, frame: wc.mainFrame } : {}),
+    // (The frame it is for: an iframe's own WebFrameMain when one asks, its page's main frame otherwise.)
+    ...(wc ? { webContentsId: wc.id, webContents: wc, frame: (context && context.frame) || wc.mainFrame } : {}),
     ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.from(String(body)) }] } : {}),
   };
   const fail = () => {
@@ -827,7 +829,8 @@ async function resolveToFile(url, context = null) {
  * session: its webRequest listeners, its interception of the scheme, its cookies), its redirects followed, its body
  * written where the spool mirrors its address. { file, url (the address it ended at), status, statusText }, or
  * { failed: { errno, code } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105). An answer of any status is the page, as
- * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status) }.
+ * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status),
+ * resourceType ('mainFrame', or 'subFrame' for an iframe's document, whose WebFrameMain is the context's `frame`) }.
  */
 async function loadPage(url, context = {}, options = {}) {
   let answer;
@@ -837,7 +840,8 @@ async function loadPage(url, context = {}, options = {}) {
       headers: options.headers || {},
       body: options.body == null ? null : options.body,
       referrer: options.referrer || '',
-      context: { ...context, resourceType: 'mainFrame', onRedirect: options.onRedirect },
+      // (A window's page, or an iframe's document: `subFrame`, its frame in the context.)
+      context: { ...context, resourceType: options.resourceType || 'mainFrame', onRedirect: options.onRedirect },
     });
   } catch (e) {
     process.stderr.write(`unbound-electron: loading ${url}: ${e && e.stack ? e.stack : e}\n`);
