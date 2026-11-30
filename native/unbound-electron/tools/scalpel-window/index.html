@@ -553,13 +553,15 @@
   body.multi header > .tools, body.multi header .crumbs, body.multi header .status { display: none; }
   body.multi .topgap { display: block; flex: 1; }
   /* (The dividers: in the gaps, pressed and dragged to share the space again, double-clicked to share it evenly; a
-     handle in the ring's colour where the pointer is.) */
+     handle in the ring's colour where the pointer is. Their direction is split-row or split-column, never row: the
+     tree's .row would give a divider its padding (twice as wide, off the gap's middle), its bottom border (a line
+     under the panes) and its hover (a band over the gap and the next pane's edge).) */
   .gutter { position: absolute; z-index: 5; }
-  .gutter.row { cursor: col-resize; }
-  .gutter.column { cursor: row-resize; }
+  .gutter.split-row { cursor: col-resize; }
+  .gutter.split-column { cursor: row-resize; }
   .gutter::after { content: ""; position: absolute; left: 50%; top: 50%; border-radius: 3px; background: var(--ring-a); opacity: 0; transition: opacity 0.15s ease; }
-  .gutter.row::after { width: 4px; height: 40px; margin: -20px 0 0 -2px; }
-  .gutter.column::after { width: 40px; height: 4px; margin: -2px 0 0 -20px; }
+  .gutter.split-row::after { width: 4px; height: 40px; margin: -20px 0 0 -2px; }
+  .gutter.split-column::after { width: 40px; height: 4px; margin: -2px 0 0 -20px; }
   .gutter:hover::after, .gutter.dragging::after { opacity: 1; }
   body.dragging * { user-select: none; }
   /* (The panes move as Hyprland's windows do: to their new place and size in a quarter of a second, eased out with a
@@ -1709,7 +1711,7 @@ function layoutTiles(only = null) {
     place(node.b, c, `${path}b`);
     const g = kept.get(path) || document.createElement('div');
     used.add(path);
-    const cls = `gutter ${row ? 'row' : 'column'}${drag && drag.path === path ? ' dragging' : ''}`;
+    const cls = `gutter ${row ? 'split-row' : 'split-column'}${drag && drag.path === path ? ' dragging' : ''}`;
     if (g.className !== cls) g.className = cls;
     setAttr(g, 'data-path', path);
     // (The split's whole box, in pixels: where a drag's pointer is read from.)
@@ -1799,7 +1801,7 @@ function dragToSoon(e) {
 }
 function dragStart(g) {
   const [x, y, w, h] = g.getAttribute('data-box').split(',').map(Number);
-  drag = { path: g.getAttribute('data-path'), row: g.classList.contains('row'), x, y, w, h, ratio: null };
+  drag = { path: g.getAttribute('data-path'), row: g.classList.contains('split-row'), x, y, w, h, ratio: null };
   dragAt = null;
   g.classList.add('dragging');
   document.body.classList.add('dragging');
@@ -2140,6 +2142,8 @@ function report(z, v) {
       focused: tiling.focused,
       single,
       gutters: document.querySelectorAll('#tiling .gutter').length,
+      // (Each divider's box and bottom border, as laid out: no tree row's padding or border on it.)
+      dividers: [...document.querySelectorAll('#tiling .gutter')].map((g) => ({ left: g.offsetLeft, width: g.offsetWidth, line: getComputedStyle(g).borderBottomWidth })),
       // (Each split's share, by its path, as the tree the page lays out has it.)
       ratios: (function ratios(node, path, out) {
         if (node && node.ratio !== undefined) {
@@ -2469,7 +2473,7 @@ function testDrag({ path = '', to, ms = 500, release = true }) {
   if (!g || from === null) return;
   const [x, y, w, h] = g.getAttribute('data-box').split(',').map(Number);
   const o = tilingOrigin();
-  const row = g.classList.contains('row');
+  const row = g.classList.contains('split-row');
   dragStart(g);
   const t0 = Date.now();
   const step = () => {

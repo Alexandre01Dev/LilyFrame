@@ -759,6 +759,11 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     assert.ok(zone(sides, 1).head && zone(sides, 2).head, 'each pane its own head');
     assert.deepEqual(zone(sides, 1).rect.slice(0, 2), [8, 8], 'the gap around');
     assert.equal(zone(sides, 2).rect[0] - right(zone(sides, 1).rect), 8, 'the gap between');
+    // (The divider: 14 pixels wide, in the gap's middle, with no line under it: the tree's .row rules are not its own.)
+    const [divider] = sides.dividers;
+    assert.equal(divider.width, 14, JSON.stringify(sides.dividers));
+    assert.ok(Math.abs(divider.left + divider.width / 2 - (right(zone(sides, 1).rect) + zone(sides, 2).rect[0]) / 2) <= 1, JSON.stringify(sides.dividers));
+    assert.equal(divider.line, '0px', JSON.stringify(sides.dividers));
     assert.ok(Math.abs(zone(sides, 1).rect[2] - zone(sides, 2).rect[2]) <= 1, 'half each');
     assert.ok(['another pane', '⌥⇧←↑↓→size', '⌃drag to move'].every((hint) => reports[1].keys.some((k) => k.includes(hint))), reports[1].keys.join(' / '));
     // (The pane with the keys split one above the other: the new one under it.)
