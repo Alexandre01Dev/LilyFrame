@@ -1,0 +1,135 @@
+# The inspector: one protocol, three hosts
+
+LilyFrame draws pages in three places: FrogLight (HTML, CSS and JS through `lilyframe-host`), lilyframe-ui documents
+(the core's own tree, a bundle or a retained document), and FrogEngine's C# UI (FrogUI and the Studio). The inspector
+is one tool for all three, in the spirit of a browser's "Inspect element". You pick an element on screen and see its
+tree, its rules, its boxes and what painted each pixel. You switch a declaration off, edit it, hide or remove the
+element, and undo all of it.
+
+This note is the design. [froglight.md](froglight.md#the-inspector) says how to use it.
+
+## Pieces
+
+```
+ inspected host                                          inspector UI (one web app)
+ ┌──────────────────────────────┐   JSON messages   ┌──────────────────────────────┐
+ │ provider: tree, styles,      │ ◀──────────────── │ tree · styles · computed ·   │
+ │ boxes, paint, mutations      │ ────────────────▶ │ box model · paint · console  │
+ │ overlay: drawn by the host   │                   │ (lilyframe-host/inspector/)  │
+ └──────────────────────────────┘                   └──────────────────────────────┘
+```
+
+- **The UI** is a small web app (`native/lilyframe-host/inspector/`: `index.html`, `inspector.css`,
+  `inspector.js`). LilyFrame draws it like any other page, so the tool is built with the engine it inspects. It holds
+  no host knowledge. It sends requests and draws the answers.
+- **A provider** answers the requests for one host. `lilyframe_host::inspect` has the page provider, for pages
+  compiled in the process (the DOM, the cascade, the core's boxes, the draw list), and the core provider, for bundles
+  and lilyframe-ui documents (the core's nodes and their styles, with no DOM and no rules). FrogUI's provider is C#.
+- **The overlay** (the boxes of the element under the pointer, its size tag) is drawn by the inspected host over its
+  own frame, after the page and before the inspector, so it never changes the page.
+- **The transport** carries the same JSON both ways:
+  - *In the process* (FrogLight). The UI is a page in a `ViewPages` of its own, docked beside the inspected page or in
+    its own window. It queues its requests in `__lilyInspectorOutbox`. Each frame, the host takes them with
+    `ViewPages::call_function`, answers them with full access to the view, the scripts and the last frame's draw list,
+    and hands the answers back through `__lilyInspectorReceive`. The UI page gets no grant: it cannot reach files, the
+    network or the plugins. The inspected page sees nothing of it, and no page can drive the inspector.
+  - *Over a WebSocket* (FrogUI and the Studio, or any host in another process). The host serves
+    `ws://127.0.0.1:<port>/inspector`. `froglight --inspect-remote ws://…` opens the same UI alone, connected to it.
+
+## Protocol
+
+Every request is `{"id": n, "op": "…", …}`. Every answer is `{"id": n, "result": …}` or `{"id": n, "error": "…"}`.
+The host also pushes events, `{"event": "…", …}`, with no id. Nodes are named by strings that stay valid across
+recompilations wherever the host can keep them so:
+
+- `e<id>`: a DOM node, by the id the JS bridge gives it (`LiveSite::js_id`);
+- `n<index>`: a core node, by its index in the page (a bundle, a lilyframe-ui document);
+- `f<id>`: a FrogUI element.
+
+| Request | Answer |
+|---|---|
+| `hello` | `{host, title, url, kind: "page"/"core"/"frogui", features: […]}`. The UI shows only what `features` lists. |
+| `tree.root` | The root node and its first levels. |
+| `tree.children {node}` | `[{node, kind, tag, id, classes, attrs, text, children, hidden, box}]`, `children` being a count. |
+| `tree.path {node}` | The ancestors' ids, root first, to reveal a picked node. |
+| `overlay.highlight {node, show}` | Draws (or clears) the node's boxes on the inspected screen. |
+| `overlay.pick {on}` | Pick mode: the host follows the pointer, highlights what is under it and swallows the click. Events `hovered {node}` and `picked {node}`. |
+| `node.describe {node}` | `{box, layout, computed, rules, inline, classes}`, as below. |
+| `style.toggle {node, rule, decl, on}` | A declaration of a rule switched off or back on. |
+| `style.set {node, rule, decl, property, value}` | A declaration edited (`decl` -1 adds one). |
+| `inline.set {node, text}` | The element's `style` attribute. |
+| `class.toggle {node, name, on}` | A class added or removed. |
+| `node.hide {node, how}` | `how`: `display`, `visibility` or `opacity`; again to show it. |
+| `node.remove {node}` | The element taken out of the document. |
+| `undo` | The last change undone. Changes are a stack the UI lists. |
+| `paint.at {x, y}` | Every draw item covering the point, topmost first: `{index, kind, rgba, rect, clip, layer, node}`. |
+| `stats` | Frame times, nodes, draw items, layers and masks, textures, memory. |
+| `console.eval {code}` / `console.read {from}` | Runs JS in the inspected page, reads its console. |
+
+`node.describe` gives:
+
+- `box`: the CSSOM boxes (the border box where it is drawn, and its margin, border and padding widths, its client
+  and scroll sizes, its scroll offset), as `getBoundingClientRect` and `getComputedStyle` read them.
+- `layout`: display, position, the flex or grid container's lines, overflow and clip, whether it scrolls, its stacking
+  (z-index, opacity, filter, blend, mask, transform).
+- `rules`: the rules that match, highest precedence first. Each is `{rule, selectors, sheet, origin, layer, media,
+  specificity, pseudo, declarations: [{property, value, important, overridden, disabled}]}`. A declaration that
+  another one beats is `overridden`, as DevTools strikes it through.
+- `computed`: each property's value. The used value where the layout has one (sizes, margins), otherwise the value
+  that won the cascade, with the rule it came from.
+
+### Changes
+
+A change goes where a script's change would go, so the page, its scripts and the next recompilation all agree:
+
+- **On a page with scripts**, the host installs a small helper in the page's world (`world.eval`, once) and calls it
+  with `Scripts::call_function`. It finds the element by its path of child indexes, which the host computes from the
+  compiler's DOM, the same tree as the bridge's, and checks the tag. It sets an attribute, takes the element out (kept
+  to be put back) or evaluates the console's code. The DOM's changes then come back as any script's do.
+- **On a page without scripts**, the host keeps the page's `LiveSite` while the inspector is open, applies the same
+  changes to its DOM as mutation records (`LiveSite::apply`) and compiles it again.
+- **A rule's declaration** is switched off or edited in the cascade. The compiler keeps a table of edits, keyed by
+  the rule's order and the declaration's index (`lilyframe_compiler::cascade::set_edits`). `Cascade::cascade` applies
+  it when it collects what matches, and the page is compiled again. The style sheets' text is never rewritten: the
+  compiler keeps no spans, and a sheet loaded from a file stays untouched.
+- **Hide** sets `display: none !important` (or `visibility`, or `opacity`) in the element's own style, so it wins
+  over any rule. Undo restores the attribute as it was.
+- **A bundle** (no DOM) is read-only. The UI says so and offers no edits.
+
+Undo is a stack of inverse changes: the attribute's previous value, the removed element (its parent, the sibling it
+was before) and the edit table's previous entry.
+
+### Paint attribution
+
+`DrawList` keeps owner marks while the inspector is open: `(first item, node)`, pushed by `View::frame` before each
+command it paints. Any other view's items, and the inspector's own, are marked with no owner. `paint.at` walks the
+last frame's items from the top, keeps those whose rectangle (through their matrix and clip) covers the point, and
+names their node. Chrome cannot do this: for any pixel it gives the rectangle, glyph, image or layer that painted it,
+its colour and its clip, and the element that asked for it. It replaces the hand-written probes of the draw list.
+
+## The UI
+
+A dark, dense panel, docked on the right by default (Cmd+Alt+I or F12; `--inspect` opens it at start):
+
+- a header with the pick button, the inspected host's kind and title, the undo button and the dock switch;
+- the **Elements** tree: indented rows with disclosure triangles, tags in one colour, attributes in another, hidden
+  and removed nodes greyed. Hovering a row highlights the element on the page, a click selects it, and a picked
+  element is revealed and scrolled into view. The row's eye button hides it and the cross removes it;
+- the side panels, as tabs: **Styles** (the rules with a checkbox per declaration, values editable in place, the
+  classes as chips you switch), **Computed** (filterable), **Box** (the nested box model with its numbers),
+  **Layout** (display, flex or grid, overflow, stacking), **Paint** (what painted the last picked pixel) and
+  **Console**;
+- a footer with the frame time, the node and draw counts and the memory.
+
+## Milestones
+
+1. **FrogLight** (this branch): this note; owner marks and `paint.at`; the `inspect` module with the page and core
+   providers and the overlay; the compiler's matched rules and edit table; the UI; F12, Cmd+Alt+I and `--inspect`;
+   unit tests for the protocol and the changes; a FrogLight test that shoots it.
+2. **lilyframe-ui**: the core provider serves bundles and documents laid out by lilyframe-ui (read-only: tree, boxes,
+   the core style's values, paint). An app built on lilyframe-ui gets the inspector through FrogLight's
+   `ViewPages`.
+3. **FrogUI and the Studio**: a C# provider over FrogUI's element tree (boxes, layout, its style values, visibility)
+   behind a WebSocket endpoint (`FROG_INSPECT_PORT`). The Studio opens FrogLight's UI with `--inspect-remote`.
+4. **More**: event listeners, a performance timeline over frames, a network panel, and editing a style sheet's text
+   for sheets in the site's folder.
