@@ -254,7 +254,9 @@ fn interpolate(kind: u8, from: Value, to: Value, p: f64) -> Value {
         FONT_SIZE => return points(mix_font_size(from.length.value, to.length.value, p)),
         LETTER_SPACING | LINE_HEIGHT | OPACITY => {
             return if interpolable(&from.length, &to.length) {
-                points(from.length.value + (to.length.value - from.length.value) * p)
+                let v = from.length.value + (to.length.value - from.length.value) * p;
+                // An opacity kept within 0 and 1 when an easing overshoots, as Blink's style builder clamps it.
+                points(if kind == OPACITY { v.clamp(0.0, 1.0) } else { v })
             } else if p < 0.5 {
                 from
             } else {
@@ -1456,6 +1458,15 @@ mod tests {
         t.intercept(0.0, 0, specs, &at_rest, &turned_once, (Some(&still), Some(&round)));
         t.advance(100.0, &mut page);
         assert!(close(drawn(&page), matrix(&source("rotate(90deg)"))), "{:?}", drawn(&page));
+    }
+
+    #[test]
+    fn an_overshooting_easing_keeps_opacity_within_0_and_1() {
+        assert_eq!(interpolate(OPACITY, points(0.0), points(1.0), 1.2).length.value, 1.0);
+        assert_eq!(interpolate(OPACITY, points(1.0), points(0.0), 1.2).length.value, 0.0);
+        assert_eq!(interpolate(OPACITY, points(0.0), points(1.0), 0.25).length.value, 0.25);
+        // (Not a letter spacing, which may be negative.)
+        assert_eq!(interpolate(LETTER_SPACING, points(0.0), points(1.0), -0.5).length.value, -0.5);
     }
 
     #[test]

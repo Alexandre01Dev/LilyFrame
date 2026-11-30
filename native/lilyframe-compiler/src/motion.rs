@@ -789,7 +789,8 @@ impl Animation {
                         (Some(from), Some(to)) => from.interpolate(to, e).map(|m| m.to_ui()).unwrap_or_default(),
                         _ => interpolate_transform(&a.transform, &b.transform, e),
                     },
-                    opacity: a.opacity + (b.opacity - a.opacity) * e,
+                    // (Clamped to 0 to 1 as Blink's style builder clamps opacity, when an easing overshoots.)
+                    opacity: (a.opacity + (b.opacity - a.opacity) * e).clamp(0.0, 1.0),
                     easing: a.easing.clone(),
                     lengths: match (&a.lengths, &b.lengths) {
                         (Some(la), Some(lb)) => {
