@@ -22,6 +22,7 @@ const BRIDGE_FEATURES = [
   { what: "postMessage needs its message, and an undefined message arrives as undefined", since: 'eca8abf0', file: '07-window.js', text: "postMessageArity(arguments.length, 'Window');" },
   { what: 'Web Animations: Element.animate, Animation, KeyframeEffect, document.timeline', since: 'b4ab2e63', file: '0867-animations.js', text: 'function animateElement(element, keyframes, options) {' },
   { what: 'document.startViewTransition as a skipped view transition (ViewTransition, its promises)', since: 'fd6af6d3', file: '0867-animations.js', text: "v.ready.reject(new DOMException('Transition was skipped', 'AbortError'));" },
+  { what: 'CSSAnimation and CSSTransition in getAnimations, controlled by script', since: '0175053f', file: '0867-animations.js', text: 'function cssAnimationsOf(root, subtree, scope) {' },
 ];
 
 const known = new Map();
