@@ -323,6 +323,9 @@ unsafe fn request<'a>(r: *mut lfnet_request) -> &'a FakeRequest {
     unsafe { &*(r as *const FakeRequest) }
 }
 
+/// Headers the transport writes and lfnet.h refuses from the caller: the request's framing is the library's.
+const TRANSPORT_HEADERS: [&str; 9] = ["Host", "Connection", "Content-Length", "Transfer-Encoding", "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Upgrade"];
+
 fn is_token(s: &[u8]) -> bool {
     !s.is_empty() && s.iter().all(|&c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
 }
@@ -409,7 +412,17 @@ pub unsafe extern "C" fn lfnet_request_start(engine: *mut lfnet_engine, options:
         if value.iter().any(|&c| matches!(c, b'\r' | b'\n' | 0)) {
             return refuse(ERR_INVALID_ARGUMENT, format!("header {:?}: the value has a CR, LF or NUL", String::from_utf8_lossy(&name)));
         }
-        headers.push((name, value));
+        if TRANSPORT_HEADERS.iter().any(|t| name.eq_ignore_ascii_case(t.as_bytes())) {
+            return refuse(ERR_INVALID_ARGUMENT, format!("header {:?}: the transport writes it itself", String::from_utf8_lossy(&name)));
+        }
+        // One value per name, as Chromium's HttpRequestHeaders keeps them: a repeated name joins the first.
+        match headers.iter_mut().find(|(n, _): &&mut (Vec<u8>, Vec<u8>)| n.eq_ignore_ascii_case(&name)) {
+            Some((_, first)) => {
+                first.extend_from_slice(if name.eq_ignore_ascii_case(b"cookie") { b"; " } else { b", " });
+                first.extend_from_slice(&value);
+            }
+            None => headers.push((name, value)),
+        }
     }
     let body = if o.body.is_null() || o.body_len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(o.body as *const u8, o.body_len) }.to_vec() };
     let notify = o.notify.map(|f| (f, o.notify_context as usize));

@@ -370,6 +370,12 @@ fn contract(api: &Api, stand_in: bool) {
     o.headers = vec![(b"Bad Name".to_vec(), b"x".to_vec())];
     let (net, why) = start(api, &engine, &mut o, 8).err().expect("refused");
     assert_eq!((net, why.len()), (-4, 7), "cut to the buffer, NUL included: {why:?}");
+    // The request's framing is the library's: a header it writes itself is not taken from the caller.
+    for name in ["Host", "connection", "Content-Length", "Transfer-Encoding", "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Upgrade"] {
+        let (net, why) = refused("http://127.0.0.1:1/", &|o| o.headers = vec![(name.as_bytes().to_vec(), b"x".to_vec())]);
+        assert_eq!(net, -4, "{name}");
+        assert!(why.contains(name), "{name}: {why}");
+    }
 
     // A slow server: the head waits, with or without a limit.
     let server = serve(|seen| match seen.path.as_str() {
@@ -422,6 +428,8 @@ fn contract(api: &Api, stand_in: bool) {
     run("/as-is", vec![]);
     run("/empty-agent", vec![(b"User-Agent".to_vec(), Vec::new())]);
     run("/own-agent", vec![(b"User-Agent".to_vec(), b"lilyframe-contract/1".to_vec())]);
+    let twice = |name: &str, value: &str| (name.as_bytes().to_vec(), value.as_bytes().to_vec());
+    run("/twice", vec![twice("X-Twice", "a"), twice("Cookie", "k=1"), twice("x-twice", "b"), twice("Cookie", "j=2"), twice("X-Once", "")]);
     let seen = server.seen();
     // The test server lowercases names.
     let sent = |path: &str, name: &str| -> Vec<String> {
@@ -433,6 +441,11 @@ fn contract(api: &Api, stand_in: bool) {
     }
     assert_eq!(sent("/empty-agent", "user-agent"), vec![String::new()], "the caller's empty User-Agent, kept");
     assert_eq!(sent("/own-agent", "user-agent"), vec!["lilyframe-contract/1".to_string()], "the caller's, once");
+    // A repeated name goes out once, its values joined in order ("; " for Cookie), where it first came.
+    assert_eq!(sent("/twice", "x-twice"), vec!["a, b".to_string()]);
+    assert_eq!(sent("/twice", "cookie"), vec!["k=1; j=2".to_string()]);
+    let order: Vec<&str> = seen.iter().find(|s| s.path == "/twice").unwrap().headers.iter().map(|(n, _)| n.as_str()).filter(|n| n.starts_with("x-") || *n == "cookie").collect();
+    assert_eq!(order, ["x-twice", "cookie", "x-once"]);
 
     // The upload's progress comes as news before the head.
     let mut o = options(&server.url("/upload"));

@@ -155,8 +155,10 @@ typedef struct lfnet_request_options {
   uint32_t flags;   /* LFNET_REQUEST_* */
   const char* url;  /* absolute http: or https: */
   const char* method;  /* a token; NULL means GET */
-  const lfnet_header* headers;  /* exactly what goes out, beside Chromium's transport headers (Host, Connection,
-                                   Accept-Encoding, Content-Length) */
+  /* What goes out beside Chromium's own transport headers (Host, Connection, Content-Length, Accept-Encoding), in
+   * order. A name given more than once goes out once, where it first came, its values joined by ", " ("; " for
+   * Cookie), as HTTP reads them anyway: Chromium keeps one value per name. */
+  const lfnet_header* headers;
   size_t header_count;
   const void* body;  /* copied before lfnet_request_start returns */
   size_t body_len;
@@ -168,7 +170,9 @@ typedef struct lfnet_request_options {
 } lfnet_request_options;
 
 /* Starts a request. Refused before anything goes out, with a net error and why in `error`: ERR_INVALID_URL (-300),
- * ERR_DISALLOWED_URL_SCHEME (-301), ERR_INVALID_ARGUMENT (-4) for a method or a header that is not one. */
+ * ERR_DISALLOWED_URL_SCHEME (-301), ERR_INVALID_ARGUMENT (-4) for a method or a header that is not one, or for a
+ * header the transport writes itself and would take from the caller (Host, Connection, Content-Length,
+ * Transfer-Encoding, Keep-Alive, Proxy-Connection, TE, Trailer, Upgrade): the request's framing is Chromium's. */
 LFNET_EXPORT int lfnet_request_start(lfnet_engine* engine,
                                      const lfnet_request_options* options,
                                      lfnet_request** request,
