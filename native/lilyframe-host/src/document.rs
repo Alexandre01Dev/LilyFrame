@@ -1526,15 +1526,25 @@ impl Document {
         self.focused().0
     }
 
-    /// Focuses a node (not visibly unless asked), or nothing.
+    /// Whether this document has laid node `n` out: a page compiled again (`View::replace_page`) has a new document,
+    /// which has no boxes before its first layout.
+    pub fn has_laid_out(&self, n: usize) -> bool {
+        n < self.ids.len()
+    }
+
+    /// Focuses a node (not visibly unless asked), or nothing. A node this document has not laid out yet is left as it
+    /// is (`View::focus_for_script` focuses it after the layout).
     pub fn focus(&mut self, page: &Page, n: Option<usize>, visible: bool) {
-        match n.filter(|&n| page.nodes[n].is_focusable()) {
-            Some(n) => self.keys(core::KeyInput {
-                kind: core::KEY_FOCUS_NODE,
-                flags: if visible { core::KEY_INPUT_FOCUS_VISIBLE } else { 0 },
-                node: self.ids[n],
-                ..Default::default()
-            }),
+        match n.filter(|&n| page.nodes.get(n).is_some_and(|node| node.is_focusable())) {
+            Some(n) => {
+                let Some(&node) = self.ids.get(n) else { return };
+                self.keys(core::KeyInput {
+                    kind: core::KEY_FOCUS_NODE,
+                    flags: if visible { core::KEY_INPUT_FOCUS_VISIBLE } else { 0 },
+                    node,
+                    ..Default::default()
+                })
+            }
             None => self.keys(core::KeyInput { kind: core::KEY_BLUR, ..Default::default() }),
         }
     }

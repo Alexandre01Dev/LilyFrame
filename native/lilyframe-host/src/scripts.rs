@@ -939,7 +939,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         "focus" => {
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
-            view.doc.focus(&view.page, Some(node), false);
+            view.focus_for_script(node);
             None
         }
         "active" => {

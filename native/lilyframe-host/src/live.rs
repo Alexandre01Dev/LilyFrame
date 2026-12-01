@@ -779,7 +779,8 @@ pub fn recompile_into(
 ) -> Result<Option<crate::scripts::Dom>, String> {
     live.set_viewport(view.bounds.w as f64, view.bounds.h as f64);
     live.set_gutters(&view.options.scrollbar);
-    let (focused, visible) = view.doc.focused();
+    // (The node still to focus after a layout first: the page compiled again twice before one, its focus goes on.)
+    let (focused, visible) = view.refocus.map_or_else(|| view.doc.focused(), |(n, visible)| (Some(n), visible));
     let focused = focused.and_then(|n| crate::scripts::element_of(&view.page, node_element, n));
     let trace = crate::trace::enabled().then(|| (std::time::Instant::now(), crate::trace::private_mb()));
     let mut bundle = live.compile()?;

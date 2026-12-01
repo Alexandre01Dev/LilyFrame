@@ -807,6 +807,66 @@ test("a run of VS Code: its main process given the portable folder and the three
   }
 });
 
+test("a run's log kept once it stops: scalpel's lines and the app's output, timed, its windows' reports copied; the newest ten runs only", async () => {
+  const dir = tmp('kept-log');
+  const logs = path.join(dir, 'logs');
+  const events = [];
+  try {
+    // (A fake app, its code a folder, that says a line on each stream, writes a window report where its windows write
+    // theirs, and a file that is no report, then ends with code 3.)
+    const code = path.join(dir, 'code');
+    fs.mkdirSync(code);
+    fs.writeFileSync(path.join(code, 'package.json'), JSON.stringify({ name: 'fake-app', main: 'main.js' }));
+    fs.writeFileSync(path.join(code, 'main.js'), [
+      "const fs = require('fs'); const path = require('path');",
+      "fs.writeFileSync(path.join(process.env.FROGLIGHT_STATS, '4242-window.json'), JSON.stringify({ frames: 3 }));",
+      "fs.writeFileSync(path.join(process.env.FROGLIGHT_STATS, 'note.txt'), 'not a report');",
+      "console.log('out: the page said hello'); console.error('err: the frame threw');",
+      'setTimeout(() => process.exit(3), 50);',
+    ].join('\n'));
+    const bundle = fakeBundle(dir, { name: 'Fake App', folder: code });
+    // Eleven older runs' folders, the oldest first, and a folder of something else.
+    fs.mkdirSync(logs);
+    const now = Date.now() / 1000;
+    for (let i = 0; i < 11; i++) {
+      const old = path.join(logs, `Old-20261101-0000${String(i).padStart(2, '0')}-abcd${String(i).padStart(2, '0')}`);
+      fs.mkdirSync(old);
+      fs.utimesSync(old, now - 1000 + i, now - 1000 + i);
+    }
+    fs.mkdirSync(path.join(logs, 'something-else'));
+    await unbound.start({ id: 9, bundle }, (e) => events.push(e), { env: { ...process.env, SCALPEL_LOGS: logs } });
+    const started = events.find((e) => e.type === 'unbound-started');
+    assert.ok(started, JSON.stringify(events));
+    assert.ok(started.log.startsWith(path.join(logs, 'Fake-App-')), started.log);
+    assert.ok(await until(() => events.find((e) => e.type === 'unbound-exit'), 20000), `it ended: ${JSON.stringify(events)}`);
+    assert.ok(await until(() => !fs.existsSync(started.dir), 5000), 'its scratch folder deleted');
+    const text = await until(() => {
+      const t = fs.readFileSync(path.join(started.log, 'run.log'), 'utf8');
+      return /err: the frame threw/.test(t) && /exited:/.test(t) && t;
+    }, 5000);
+    assert.ok(text, 'its output kept');
+    assert.match(text, new RegExp(`^\\d\\d:\\d\\d:\\d\\d\\.\\d{3} its log, kept once it stops: ${started.log.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+    assert.match(text, /^\d\d:\d\d:\d\d\.\d{3} started on unbound-electron: pid \d+/m);
+    assert.match(text, /^\d\d:\d\d:\d\d\.\d{3} out: the page said hello$/m);
+    assert.match(text, /^\d\d:\d\d:\d\d\.\d{3} err: the frame threw$/m);
+    assert.match(text, /^\d\d:\d\d:\d\d\.\d{3} exited: code 3, signal null$/m);
+    // (The window's report, and the V8 heaps its main process wrote itself, `<pid>-<isolate>.json`; not the other file.)
+    const reports = fs.readdirSync(path.join(started.log, 'reports'));
+    assert.ok(reports.includes('4242-window.json'), reports.join(' '));
+    assert.ok(reports.every((n) => /^\d+-(window|\d+)\.json$/.test(n)), reports.join(' '));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(started.log, 'reports', '4242-window.json'), 'utf8')), { frames: 3 });
+    // The newest ten runs kept, this one among them; the folder of something else left as it was.
+    const left = fs.readdirSync(logs).sort();
+    assert.equal(left.filter((n) => n.startsWith('Old-')).length, 9);
+    assert.ok(!left.includes('Old-20261101-000000-abcd00') && !left.includes('Old-20261101-000001-abcd01'), 'the two oldest gone');
+    assert.ok(left.includes('something-else'));
+    assert.ok(left.includes(path.basename(started.log)));
+  } finally {
+    unbound.stopAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('live: a fake Electron app started on unbound-electron, its window on the JS bridge, then stopped and its folder gone', LIVE, async () => {
   const dir = tmp('unbound-live');
   const events = [];

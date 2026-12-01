@@ -335,7 +335,7 @@ pub struct View {
     /// height, in CSS pixels; None: the viewport stands for it.
     pub screen: Option<[f32; 6]>,
     /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
-    /// again), and whether visibly.
+    /// again, or one a script focused before that layout), and whether visibly.
     pub refocus: Option<(usize, bool)>,
     /// How many times the page changed its nodes: replaced by one compiled again (`replace_page`) or its scripts'
     /// changes compiled into it (`rebase`). What a host keeps by node, such as its iframes' web views, is read again
@@ -612,6 +612,19 @@ struct StickyBox {
 }
 
 impl View {
+    /// Focuses a node a script focused (`element.focus()`, not visibly): now, or, on a page compiled again that has not
+    /// been laid out yet (its new document has no boxes before then), right after that layout, as the element focused
+    /// before the page was compiled again is (`refocus`). Chromium lays the page out first (Element::focus updates its
+    /// style and layout). Before, the focus read past the end of the new document's nodes: a panic in Claude's
+    /// claude.ai window.
+    pub fn focus_for_script(&mut self, n: usize) {
+        if self.doc.has_laid_out(n) {
+            self.doc.focus(&self.page, Some(n), false);
+        } else {
+            self.refocus = Some((n, false));
+        }
+    }
+
     /// The page compiled again (its scripts changed its DOM): a new document for it with the same fonts (and the faces
     /// `faces` adds), the window, the scroll and the options kept.
     pub fn replace_page(&mut self, page: Page, faces: &[(String, String)]) -> Result<(), String> {

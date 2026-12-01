@@ -858,8 +858,11 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (refused) return failNetwork(network.failure('FAILED'), refused);
     answer.headers = network.exposedHeaders(answer.headers || {}, credentials);
   } else if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'no-cors') {
-    // (Another origin's answer to a no-cors request: opaque, nothing of it the page's to read.)
-    answer = { status: 0, statusText: '', headers: {}, bytes: Buffer.alloc(0), opaque: true };
+    // (Another origin's answer to a no-cors request: opaque, nothing of it the page's to read. An image's (destination
+    // image: only the JS bridge's img asks so, never a page's fetch) keeps its bytes for the bridge's decoder, as Blink's
+    // renderer decodes another origin's image; the page reads nothing of it, and a canvas it is drawn into is tainted.)
+    const image = destination === 'image' && Buffer.isBuffer(answer.bytes) ? answer.bytes : Buffer.alloc(0);
+    answer = { status: 0, statusText: '', headers: {}, bytes: image, opaque: true };
   }
   web._notify('responseStarted', done);
   web._notify('completed', done);

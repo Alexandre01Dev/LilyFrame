@@ -484,12 +484,16 @@ again from it, once and in place (`process.execve`, the same restart the V8 flag
 **The system's libraries.** Electron's framework links about sixty system libraries and frameworks (AppKit,
 AuthenticationServices, Security, LocalAuthentication…). An addon built with `-undefined dynamic_lookup` can leave
 their symbols to the flat namespace and find them in Electron. In a bare Node, dyld refuses it: Bitwarden's
-`desktop-napi` failed with "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'".
+`desktop-napi` failed with "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'". An addon
+can also ask the Objective-C runtime for a class as it runs (`objc_getClass`, as Rust's objc2 does) without linking
+its framework: in a bare Node it loads and finds nothing. Claude's `@ant/claude-native` aborted the app so when it
+started its sign-in: "class ASWebAuthenticationSession could not be found" (objc2's panic).
 `lib/macos-libraries.cjs` wraps `process.dlopen`:
-- an addon is first loaded with every symbol bound at once (`RTLD_NOW`);
-- when that fails for a flat-namespace symbol, it loads every library Electron's framework links, once, then loads the
-  addon again as asked. The list (67) is the union of what Electron 39.2.6, 44.10.0 and 45.3.3 link;
-- any other error stands, so an addon is never started twice.
+- before the first addon, it loads every library Electron's framework links, once, as Electron has them loaded. The
+  list (67) is the union of what Electron 39.2.6, 44.10.0 and 45.3.3 link;
+- then each addon is loaded as it was asked, and its error stands, so an addon is never started twice;
+- an app with no native addon never loads them. They cost about 40 ms warm and 265 ms cold, once (measured on an
+  M1 Pro), and about 36 MB of resident memory, mostly pages of the system's shared cache.
 
 ### macOS: Cocoa in the main process
 
@@ -759,7 +763,9 @@ main process is the page's network, as Chromium's network service is a renderer'
   (`//cdn/x.js`) names resolve against it.
 - **Its files and fetches** are asked of the main process by address, through the same session: classic scripts,
   modules (their imports read against the module's own address), style sheets (another origin's sheet has its `url()`s
-  made absolute), images, fonts (another origin's CORS-checked, as Blink fetches a font: `css_font_face_src_value.cc`),
+  made absolute), images (an iframe's of another origin asked as an img asks, HTML's "potential-CORS request": `no-cors`
+  with credentials, or `cors` with its `crossorigin` attribute; an opaque answer's bytes go to the decoder only, and a
+  canvas it is drawn into is tainted), fonts (another origin's CORS-checked, as Blink fetches a font: `css_font_face_src_value.cc`),
   `fetch` and `XMLHttpRequest`. A page's fetch gives its credentials
   and mode: another origin's answer is CORS's to let through (refused without `Access-Control-Allow-Origin`, a preflight
   `OPTIONS` for a non-simple request, only the exposed headers kept, `no-cors` opaque), and `Response.url`,
@@ -887,6 +893,20 @@ What is not done, and what differs from Chromium:
 - **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
   charset>` is read). The spool keeps one file per path: two addresses differing by their query share it.
 - **A module script of another origin is not CORS-checked.**
+- **A page's own fetches of another origin are not the session's.** FrogLight grants every Electron page the
+  network (`ELECTRON_NET` in `froglight/src/main.rs`: `*`, the local network too), and the bridge sends a request to
+  another origin over the system's HTTP stack when that grant is there (`076-net.js`), not to the main process. Such
+  a request is not CORS-checked: a `no-cors` fetch reads its answer (`cors`, its bytes), and an img with a
+  `crossorigin` attribute that CORS would refuse loads, its canvas left clean. That reads nothing the page could not
+  already fetch. An iframe of another origin has no grant (lilyframe-jsbridge's `trust.rs`), so its requests and
+  images go through the session, CORS-checked (`test/frame-images.test.cjs`). Found on 2026-12-01; whether
+  `webRequest` and the session's cookies see the page's requests was not looked into.
+- **No Opaque Response Blocking.** A `no-cors` img's answer of another origin reaches the JS bridge whatever its type,
+  for its decoder (where Chromium's ORB keeps HTML, JSON and the like from the renderer); the page reads none of it.
+- **An img of another origin shows nothing in its box.** In a page from the web and in its iframes, an `<img>` whose
+  address is of another origin loads for the page's scripts (its natural size, `complete`, drawn into a canvas), but
+  FrogLight draws nothing in its box; one of the page's own origin is drawn. Seen on 2026-12-01 in a hidden window's
+  capture (page `http://127.0.0.1:P`, image `http://127.0.0.1:Q`, the image fetched twice); not fixed yet.
 
 **The system's web view is something else.** FrogLight shows an iframe at a web address through the platform's web
 view in one case (`froglight/src/webview.rs`, the `lilyframe_webview` module, `native/lilyframe-webview`). That module
@@ -1287,8 +1307,9 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 332 tests (`node --test test/*.test.cjs`; on 2026-11-30, 329 passed and 1
-was skipped, the `frog` loop; under the whole suite's load 2 failed that pass alone, `two-views`' first (its right view
+`cd native/unbound-electron && npm test` runs 342 tests (`node --test test/*.test.cjs`; on 2026-12-01, 340 passed and 2
+were skipped; in a later run that day, with the machine's load average near 170, `scalpel-hardware`'s live CPU read
+failed (7% busy where it asks over 20%), its file passing 21 of 21 alone; on 2026-11-30, of 332, 329 passed and 1 was skipped, the `frog` loop; under the whole suite's load 2 failed that pass alone, `two-views`' first (its right view
 still at the window's size) and one of `web-contents-view`'s (`ENOTEMPTY` removing its temporary folder), each file alone
 passing 2 of 2 and 16 of 16; the live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk
 has less):
@@ -1303,6 +1324,12 @@ has less):
   `read` and `write`; `ServiceWorkerMain` and `sharedTexture` refusing as they should (Fluxer);
 - `frame-origin`: a frame's origin as Chromium serializes it: `file://` for a `file:` page, a standard scheme's own,
   `null` when opaque (Claude);
+- `ipc-sender-frame`: an IPC event's `frameId` is its sender frame's routing id, `webFrameMain.fromId(event.processId,
+  event.frameId)` its `senderFrame`, for every page and not only the first (Claude);
+- `frame-images` (live, skipped when not built): an iframe of another origin in a page from the web, in a window and
+  in a `WebContentsView`, draws a third origin's images as Chromium does: with `crossorigin` and CORS letting them
+  through, loaded and readable from a canvas; without, loaded and tainting it; refused by CORS, their error event;
+  `decode()` and an img in the document; the frame's own `no-cors` fetch still opaque and empty (Claude's challenge);
 - `web-contents-view`: a `WebContentsView` with a WebContents of its own, its page host none of the app's windows
   (`getAllWindows`, `browser-window-created`, `window-all-closed`), `contentView`, views moving between parents
   (Claude). With a FrogLight stand-in (`test/fixtures/fake-froglight.cjs`, which speaks the window's end of the link
@@ -1350,9 +1377,11 @@ has less):
 - `app-bundle`: the bundle's link and `Info.plist`, its identifier, when there is none; and, on macOS, the main process
   started again from it, its arguments and `process.execPath` unchanged (Claude); what a process started from it forks
   (a utility process, a fork of its Node) starts from it too, and nothing else does, units and a live app;
-- `macos-libraries`: an addon failing for a flat-namespace symbol loaded again once the libraries are, any other error
-  left as it is and no addon started twice; on macOS, every library of the list the system's, and a real addon built
-  with `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden);
+- `macos-libraries`: the libraries loaded before the first addon, once, then each addon as asked, its error left as
+  it is and no addon started twice; on macOS, every library of the list the system's, a real addon built with
+  `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden), and one that
+  links only the Objective-C runtime finding `ASWebAuthenticationSession` there when a bare Node's finds nothing
+  (Claude);
 - `cocoa` (macOS, with a compiler): `getNativeWindowHandle()` an `NSView` in a window of the main process over the
   window's bounds, one per window, following it and gone with it; a shown window's anchor on screen (the window
   server's word) at the frame of another process's window, and off it when hidden; a block sent to the main dispatch queue run once
@@ -1391,7 +1420,8 @@ has less):
   `HttpOnly`, expiry; a `Domain` that is a public suffix refused, a private registry's too) and `session.cookies` (its `changed` event, a persistent session's file); a request through the
   session against a local server (a browser's headers, the cookies sent and stored, `webRequest` seeing it), redirects
   (303 to `GET`, `Authorization` dropped, 20 at most), Chromium's error codes, `protocol.handle('http')` in place of
-  the network, CORS (refused, preflighted, headers filtered, `no-cors` opaque), a failed `loadURL`'s events and
+  the network, CORS (refused, preflighted, headers filtered, `no-cors` opaque; an img's opaque answer keeping its bytes
+  for the decoder and its refusal saying so, a page's fetch getting neither), a failed `loadURL`'s events and
   rejection, the spooled page and its window's cookie and navigation requests; and, live, an app whose window, then
   whose `WebContentsView`, loads a page from 127.0.0.1 behind a redirect that sets cookies
   (`test/fixtures/remote-page`): its classic script, module and the module it imports, style sheet, image, fetch, its
@@ -1479,7 +1509,8 @@ has less):
   two trees compared, then split into two trees side by side (each side its own lines, Tab, a click, the pivot and the
   measure shared, both sampled), a tree asked for in a pane of its own and adopted there, auto,
   the JSON saved, back and quit, the terminal given back; an unbound run's home under `/tmp`, short enough for a
-  socket an app makes in its caches (Bitwarden); the hardware's parsers (`proc_pid_rusage` read through
+  socket an app makes in its caches (Bitwarden); an unbound run's log and reports kept once it stops, each line timed,
+  the newest ten runs only; the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
   FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app,
   its settings chosen by key, click and typing, passed to its windows' FrogLight and its main process (the app saying
@@ -1536,6 +1567,8 @@ On the Rust side:
   - `tests/client_area.rs`: a page drawn away from the window's corner hears the pointer in its own client area;
   - `tests/overlay_bars.rs`: macOS's overlay scroll bar held at rest wakes its view when it fades instead of
     animating, and a page with nothing to scroll draws no bar;
+  - `tests/script_focus.rs`: a script's `focus()` on a page compiled again before its layout is given after it, and
+    kept through a second compilation (before, a panic in Claude's claude.ai window);
 - `lilyframe-compiler`'s `site` tests: resolution through an installed scheme authority,
   `a_folder_that_stands_for_a_scheme_asks_its_authority`;
 - `lilyframe-jsbridge`'s tests (V8: `cargo test --release --lib --features v8 --target-dir target/v8`):
@@ -2018,7 +2051,11 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   the split buttons. A screen shown anew starts at its top, and the language's menu opens over the panes. Not in the
   terminal.
 - **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
-  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. VS Code
+  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. What
+  it says (scalpel's lines and the app's output, its pages' console among them) is written as it comes to
+  `<logs>/<app>-<date>-<time>-XXXXXX/run.log`, each line after its time, and its windows' and isolates' reports are
+  copied to `reports/` there as it stops, so a run is read after it, a crash or a stall included. `<logs>` is
+  `SCALPEL_LOGS`, or `scalpel-logs` in the system's temporary folder; the newest ten runs are kept. VS Code
   is kept further apart, as its confirmation says (`vscodeIsolation`): it runs portable (`VSCODE_PORTABLE`), with
   `--user-data-dir`, `--extensions-dir` and `--shared-data-dir`, all in the run's scratch folder, no extension, and
   user settings that turn off its updates, its extensions' and its telemetry; nothing of the user's VS Code is read.
@@ -2280,7 +2317,11 @@ itself does; none is for one app.
 | | | Then, when claude.ai answered `/` with 302 to `/login` instead of the challenge, its view's page host never started and the window stayed blank: on the first page that loads, its `did-navigate` listener calls `navigationHistory.getEntryAtIndex(0)`, which was missing, and the listener's throw ended the navigation before its page host started (a 403 takes another branch of that listener, so the challenge page had loaded) | Electron's whole `navigationHistory`, over the one entry kept; a navigation's and a load's events emitted as Electron's native code emits them (`event_emitter_caller.cc`, `node::MakeCallback`): a listener that throws is an uncaught exception and the navigation goes on | Not run on Claude after the fix: the `navigation-history` test does what its listener does. Before it (2026-11-30, two runs), `/`, `/login`, `/api/desktop/features` and `/api/bootstrap` were all answered 200, no challenge; nothing was signed in to |
 | | | Then, on its login page, "Continue with Google" did not start the desktop app's sign-in: its main process logged no `[Auth]` line. claude.ai takes the desktop flow (its `Auth.doAuthInBrowser` binding, then the app's `claude://` callback) only when `navigator.userAgent` names the app (`/claude(nest|gov)?\/([^ ]+)/i`), and the default user agent had no app token | The default user agent as Electron's `BuildApplicationUserAgent` (`shell/common/application_info.cc`): the app's name and version first, `Claude/<version> LilyFrame/… Electron/…` (`user-agent` test). Claude on macOS does not change the fallback; its Windows MSIX build appends ` MSIX` | Not run on Claude after the fix (a sign-in is the user's). Its next step is in its main process: an `ASWebAuthenticationSession` through its own native add-on, with `BrowserWindow.getNativeWindowHandle()` for its anchor, else the system browser, whose `claude://` callback macOS gives to the installed Claude ("What is left") |
 | | | Then (read in its code, not run) its sign-in: its main process starts an `ASWebAuthenticationSession` from its native add-on, `new AuthRequest().start(url, "claude", hostWindow.getNativeWindowHandle())`, over the handle's window. The handle was eight zero bytes, which the add-on refuses ("null native window handle"), and the main process ran no Cocoa loop; Claude then signs in through the system browser, whose `claude://` callback macOS gives to the installed Claude | On macOS, `getNativeWindowHandle()` is an `NSView` of the main process in a window just above the FrogLight window, and the main process runs Cocoa's run loop once an addon loads ([macOS: Cocoa in the main process](#macos-cocoa-in-the-main-process); `cocoa` test) | Not run on Claude (a sign-in is the user's). An addon signing in as Claude's does, over `getNativeWindowHandle()`, on a page of its own: its callback came back to the process that started the session ([macOS: Cocoa in the main process](#macos-cocoa-in-the-main-process)) |
-| Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
+| | | Then, run by the user (a sign-in is theirs), its claude.ai window's page host panicked: "index out of bounds: the len is 0 but the index is 502" in `lilyframe-host/src/document.rs`, a script's `focus()` on a page compiled again before that page was laid out (its new document has no boxes until then). The user saw its captcha's images blank and its loading never end, the panic the last line of the run's log | A script's focus on a page not laid out yet is given right after the layout, as Chromium focuses an element once its style and layout are up to date (`Element::focus`); a page compiled again twice before a layout keeps it (lilyframe-host's `tests/script_focus.rs`) | Not run here: the sign-in and its challenge are the user's |
+| | | Its claude.ai view's calls to its main process refused: "Incoming "isHostLoopModeEnabled" call on interface "ClaudeVM" from an unconfirmed sender (process 5384, frame 1) did not pass origin validation", and so `ClaudeCode.resolveLocalSettings` and `LocalPlugins.getDownloadedRemotePlugins`. Every IPC event said frame 1, while a page's main frame is named by its WebContents's id, so only the first page's calls were confirmed | An IPC event's `frameId` is its sender frame's routing id: `webFrameMain.fromId(event.processId, event.frameId)` is `event.senderFrame`, as in Electron (`test/ipc-sender-frame.test.cjs`). The renderer's `webFrame.routingId` still says 1 | Not run here: Claude is run by the user |
+| | | Then, run by the user, its sign-in challenge (an iframe of another origin) drew blank pictures, its example and every tile. Each of its images, from a third origin, loaded at 0 x 0: the frame's realm has no network grant, and its img never asked the main process for the bytes, so a canvas drew nothing | An img of another origin in such a realm is asked of the main process as Blink's img asks it (HTML's "potential-CORS request": `no-cors` with credentials, or `cors` with its `crossorigin` attribute, destination `image`); an opaque answer keeps its bytes for the bridge's decoder only (a page's own `no-cors` fetch still gets none), and taints a canvas; one CORS let through leaves it clean; one CORS refused fires its error event (`test/frame-images.test.cjs`, failing before with every image at 0 x 0). Each such image is fetched while the frame's script waits, one at a time | Not run here: the sign-in and its challenge are the user's |
+| | | Then, run by the user, its main process aborted (SIGABRT, its crash report's faulting frames in `claude-native-binding.node`) as its native addon started its sign-in's web authentication session: objc2 asks the Objective-C runtime for the class `ASWebAuthenticationSession` and panics when it is missing ("class ASWebAuthenticationSession could not be found", `src/platform/macos/web_auth.rs:20`). The addon links AppKit, Foundation and Security, not AuthenticationServices, which Electron's framework has loaded; the system libraries were loaded only once an addon failed for a flat-namespace symbol, and this one loads | Electron's system libraries loaded before an app's first native addon, as its framework has them ([macOS](#macos-an-app-bundle-and-the-systems-libraries); `test/macos-libraries.test.cjs`: an addon that links only the Objective-C runtime finds the class in a registered process, failing before). Of the class names in Claude's addon, it was the only class its own links did not bring | Not run here: the sign-in and its challenge are the user's |
+| Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded before an app's first native addon | — |
 | | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
 | | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |
 | | | Then "path must be shorter than SUN_LEN" for its IPC socket: scalpel's scratch home was under the system's long temporary folder (113 bytes, past `sun_path`'s 104) | scalpel gives an unbound run a short home, `/tmp/scalpel-home-XXXXXX` (scalpel's, not the emulation's) | Its login page, drawn ("Se connecter à Bitwarden"); nothing typed into it |
