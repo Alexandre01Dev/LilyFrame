@@ -1517,8 +1517,24 @@
     enumerated(c, 'crossOrigin', 'crossorigin', ['anonymous', 'use-credentials'], null, 'anonymous');
     enumerated(c, 'decoding', 'decoding', ['sync', 'async', 'auto'], 'auto', 'auto');
     enumerated(c, 'loading', 'loading', ['lazy', 'eager'], 'eager', 'eager');
+    // An img's width and height as Blink gives them (HTMLImageElement::width): an img with a box, its content box's
+    // (laid out, untransformed); one without (not in the document, display none), its attribute, else its image's
+    // natural size, else 0 (the HTML Standard: the natural size of an image not being rendered). Before, an img without
+    // a box gave its box's 0: a page sizing a picture by a preloaded `new Image()`'s width and height (an aspect ratio
+    // of 0 / 0) laid it out 0 high. A host that tells no layout: a connected img's box, as before.
     for (const p of ['width', 'height']) Object.defineProperty(c.prototype, p, {
-      get() { const n = parseNonNegative(getA(this[ID], p) ?? ''); return n ?? Math.round(boxOf(this[ID])[p]); },
+      get() {
+        const id = this[ID];
+        const l = layoutOf(id);
+        if (l && !l.none) {
+          const [a, b] = p === 'width' ? [0, 2] : [1, 3];
+          return Math.max(0, Math.round(l[p] - l.border[a] - l.border[b] - l.padding[a] - l.padding[b]));
+        }
+        const n = parseNonNegative(getA(id, p) ?? '');
+        if (n !== null && n !== undefined) return n;
+        if (!l && isConnected(id)) return Math.round(boxOf(id)[p]);
+        return imageNaturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;
+      },
       set(v) { setA(this[ID], p, String(Number(v) >>> 0)); },
       enumerable: true, configurable: true,
     });

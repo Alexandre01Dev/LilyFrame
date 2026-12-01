@@ -1583,6 +1583,41 @@ fn a_site_image_loads_with_its_size_and_draws() {
     }
 }
 
+/// The page with an img that shows (#shown, host id 21: its width and height attributes 100 and 80, laid out 50 x 40 with
+/// a border of 1 and a padding of 4) and one without a box (#none, 22: display none, its width attribute 7).
+const PAGE_WITH_IMGS: &str = r##"{"href":"file:///site/page.html","viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[
+ {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[
+  {"i":21,"t":"img","a":{"id":"shown","width":"100","height":"80"},"c":[]},
+  {"i":22,"t":"img","a":{"id":"none","width":"7"},"c":[]}]}]}]}}"##;
+
+/// An img's width and height as Blink gives them (HTMLImageElement::width): an img not in the document, its image's
+/// natural size once it has one (0 before), its attribute when it has one; an img that shows, its content box as laid out
+/// (its attributes aside); an img without a box, its attribute, else its natural size (0 without an image). Before, an img
+/// without a box gave its box's 0 (a preloaded `new Image()`'s width and height, 0 x 0: a page sizing a picture by them
+/// laid it out 0 high), and one that showed its attributes.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn an_imgs_width_and_height_are_its_natural_size_until_it_shows_then_its_content_box() {
+    let (png, _) = png_4x3();
+    let mut w = World::new();
+    w.host.files.insert("img/a.png".into(), png);
+    w.host.raw_layout.insert("21", "[0,0,50,40,0,0,0,0,0,1,1,1,1,4,4,4,4,48,38,48,38,0,0,-1,0,0]".into());
+    w.host.raw_layout.insert("22", "[]".into());
+    w.call("__lily_load", PAGE_WITH_IMGS);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const before = [new Image().width, new Image().height];
+             const [e, i] = await load('img/a.png'); const loaded = [e, i.width, i.height];
+             i.setAttribute('width', '10'); const attributed = [i.width, i.height];
+             const shown = document.getElementById('shown'), none = document.getElementById('none');
+             return {{ before, loaded, attributed, shown: [shown.width, shown.height], none: [none.width, none.height] }};"
+        ),
+    );
+    assert_eq!(r, r#"{"before":[0,0],"loaded":["load",4,3],"attributed":[10,3],"shown":[40,30],"none":[7,0]}"#);
+}
+
 /// An image's EXIF orientation turns it as Chromium shows it (ImageOrientation, "from-image"): its natural size and its
 /// pixels, a JPEG's Exif APP1 segment and a PNG's eXIf chunk alike; a half transparent pixel reads back as Skia's
 /// premultiplied one gives it ((200, 100, 50, 128) as (199, 100, 50, 128)). (Before: 0 x 0, nothing drawn.)
