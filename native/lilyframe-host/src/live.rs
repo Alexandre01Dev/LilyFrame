@@ -1037,7 +1037,18 @@ impl LiveSite {
         let base_resolve = options.resolve_image.clone();
         let base_size = options.image_size.clone();
         let resolve_image: lilyframe_compiler::compiler::ResolveFn = std::rc::Rc::new(move |src: &str| {
-            base_resolve.as_ref().and_then(|r| r(src)).or_else(|| crate::images::resolve_live_image(src))
+            let address = base_resolve.as_ref().and_then(|r| r(src)).or_else(|| crate::images::resolve_live_image(src));
+            // (The image trace: a picture the page names that the compiler cannot draw, a grey box in its place; the
+            // node names no picture then, so the view's lines never show it.)
+            if address.is_none() {
+                crate::images::trace_image!(
+                    "unresolved",
+                    src,
+                    "{}: named by the page, but no file nor picture for it (its box grey, or its alternative text, in its place)",
+                    crate::images::traced(src)
+                );
+            }
+            address
         });
         let image_size: lilyframe_compiler::compiler::ImageSizeFn = std::rc::Rc::new(move |src: &str| {
             base_size.as_ref().and_then(|s| s(src)).or_else(|| crate::images::live_image_size(src))

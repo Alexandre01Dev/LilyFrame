@@ -2900,6 +2900,10 @@ impl View {
                 Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps }
             }
         };
+        // The image trace's account of each picture a node names (`trace_named`).
+        if crate::images::trace_images() {
+            self.trace_named(&commands, &owners);
+        }
         // text-overflow: ellipsis: each ellipsizing block's line ends, by baseline (the C# host's EllipsisCut, 6453d461).
         self.ellipsis_lines.clear();
         if self.page.nodes.iter().any(|n| n.text_overflow) {
@@ -3896,6 +3900,45 @@ impl View {
 
     pub fn wake_now(&mut self) {
         self.wake = Some(Instant::now());
+    }
+
+    /// The image trace's (`images::trace_images`) account of each picture a node names, a line each time what would draw
+    /// it changes (`named_state`): whether the core gave its box a fill command (what its pictures are drawn at: none for a
+    /// box compiled hidden or faded out), its fill, its opacities, its visibility and its box. A picture a page names that
+    /// the view never asks its store for (no line of the view's own: drawn, unknown, unsized…) shows here why.
+    fn trace_named(&self, commands: &[core::PaintCommand], owners: &[Option<usize>]) {
+        let filled: HashSet<usize> =
+            commands.iter().zip(owners).filter(|(c, _)| c.kind == core::PAINT_FILL).filter_map(|(_, o)| *o).collect();
+        let view = (self.bounds.w, self.bounds.h);
+        for (n, node) in self.page.nodes.iter().enumerate() {
+            let mut named: Vec<&crate::page::Image> = node.background.as_deref().map(|b| b.layers()).unwrap_or_default();
+            named.extend(node.image.as_deref());
+            for image in named {
+                if lilyframe_compiler::gradient::is_gradient(&image.address) {
+                    continue;
+                }
+                let laid = self.doc.box_of(n).map(|b| (b.x, b.y, b.width, b.height));
+                let state = NamedState {
+                    tag: node.tag.as_deref(),
+                    node: n,
+                    filled: filled.contains(&n),
+                    rgba: node.style.rgba(),
+                    alpha: image.alpha,
+                    group: node.group_opacity,
+                    visibility: node.visibility,
+                    size: laid.map(|(_, _, w, h)| (w, h)),
+                    view,
+                }
+                .to_string();
+                let at = laid.map_or_else(String::new, |(x, y, _, _)| format!(" at {x:.0},{y:.0}"));
+                crate::images::trace_image!(
+                    "named",
+                    format!("{} {state}", image.address),
+                    "{}: named by {state}{at}",
+                    crate::images::traced(&image.address)
+                );
+            }
+        }
     }
 
     fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
@@ -5492,6 +5535,93 @@ fn ellipsis_right_to_left(starts: impl Iterator<Item = f32> + Clone, run_start: 
         return (true, None);
     }
     (true, Some(starts.filter(|&x| x >= cut - 0.01).fold(run_end, f32::min) - dots))
+}
+
+/// What the image trace says of a node naming a picture (`View::trace_named`): what would draw it, its place left out
+/// (the line written once each time this changes, not at each step of a box that moves).
+struct NamedState<'a> {
+    tag: Option<&'a str>,
+    node: usize,
+    /// Whether the core paints its box (a fill command): where its pictures are drawn (`paint_fill`).
+    filled: bool,
+    /// Its fill: a colour, transparent, or `FILL_MARKER` (its pictures only).
+    rgba: u32,
+    /// The picture's layer's opacity (0 for an element not visible, as compiled).
+    alpha: f64,
+    group: Option<f64>,
+    visibility: [u8; 2],
+    /// Its box's size, None when the core laid out none.
+    size: Option<(f64, f64)>,
+    /// The size of the view it is in (a frame's, or the window's).
+    view: (f32, f32),
+}
+
+impl std::fmt::Display for NamedState<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = |v: u8| match v {
+            lilyframe_compiler::node::HIDDEN => "hidden",
+            lilyframe_compiler::node::COLLAPSE => "collapse",
+            _ => "visible",
+        };
+        write!(f, "<{}> node {}: ", self.tag.unwrap_or("?"), self.node)?;
+        f.write_str(if self.filled { "a fill command" } else { "no fill command (nothing draws its pictures)" })?;
+        match self.rgba {
+            FILL_MARKER => f.write_str(", filled by its pictures only")?,
+            rgba if rgba & 0xFF == 0 => f.write_str(", fill transparent")?,
+            rgba => write!(f, ", fill #{rgba:08x}")?,
+        }
+        write!(f, ", layer opacity {}", self.alpha)?;
+        if let Some(group) = self.group {
+            write!(f, ", group opacity {group}")?;
+        }
+        let [drawn, computed] = self.visibility;
+        if drawn == computed {
+            write!(f, ", {}", name(drawn))?;
+        } else {
+            write!(f, ", {} as drawn ({} as computed)", name(drawn), name(computed))?;
+        }
+        match self.size {
+            Some((w, h)) => write!(f, ", box {w:.0}x{h:.0}")?,
+            None => f.write_str(", no box (not laid out)")?,
+        }
+        write!(f, " in a view {:.0}x{:.0}", self.view.0, self.view.1)
+    }
+}
+
+#[cfg(test)]
+mod named_trace_tests {
+    use super::{FILL_MARKER, NamedState};
+
+    /// A picture the page names but the view never draws: the image trace says what would draw it, so that a run's log
+    /// tells a box compiled hidden (no fill command) from one drawn in a colour over it, or laid out with no size.
+    #[test]
+    fn the_image_trace_says_what_would_draw_a_picture_a_node_names() {
+        let hidden = NamedState {
+            tag: Some("div"),
+            node: 12,
+            filled: false,
+            rgba: 0,
+            alpha: 0.0,
+            group: None,
+            visibility: [1, 1],
+            size: Some((110.0, 110.0)),
+            view: (400.0, 600.0),
+        };
+        assert_eq!(
+            hidden.to_string(),
+            "<div> node 12: no fill command (nothing draws its pictures), fill transparent, layer opacity 0, hidden, box 110x110 in a view 400x600"
+        );
+        let shown = NamedState { filled: true, rgba: FILL_MARKER, alpha: 1.0, group: Some(0.5), visibility: [0, 1], size: None, ..hidden };
+        assert_eq!(
+            shown.to_string(),
+            "<div> node 12: a fill command, filled by its pictures only, layer opacity 1, group opacity 0.5, visible as drawn (hidden as computed), no box (not laid out) in a view 400x600"
+        );
+        let grey = NamedState { tag: None, filled: true, rgba: 0x5A5A_5AFF, alpha: 1.0, visibility: [0, 0], ..hidden };
+        assert_eq!(
+            grey.to_string(),
+            "<?> node 12: a fill command, fill #5a5a5aff, layer opacity 1, visible, box 110x110 in a view 400x600"
+        );
+    }
 }
 
 #[cfg(test)]
