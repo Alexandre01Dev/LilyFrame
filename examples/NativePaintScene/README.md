@@ -1,10 +1,10 @@
 # Native paint scene — managed producer prototype
 
 An **opt-in C# console example**, not a native runtime or renderer. Its only project reference is
-`LillyFrame.Layout`; it has no GUI, SkiaSharp, FrogEngine, native code or extra packages.
+`LilyFrame.Layout`; it has no GUI, SkiaSharp, FrogEngine, native code or extra packages.
 
 It constructs a real fixed `LayoutNode` tree, calls `LayoutEngine.Calculate`, accumulates parent-relative
-border-box bounds, and writes an ordered rectangle paint-list. **All layout/calculation happens in LillyFrame.**
+border-box bounds, and writes an ordered rectangle paint-list. **All layout/calculation happens in LilyFrame.**
 An external host must only validate the wire data and draw those rectangles using FrogEngine's existing renderer;
 it must not reconstruct the tree, choose panel sizes, run flex layout or introduce a second renderer.
 No host code is included here, and an end-to-end FrogEngine run has not been verified from this repository.
@@ -14,16 +14,7 @@ No host code is included here, and an end-to-end FrogEngine run has not been ver
 From a checkout containing this example (replace the `cd` path if yours differs):
 
 ```sh
-cd /Users/alexandre/RiderProjects/LillyFrame
-OUT="$(mktemp -d)"
-dotnet run --project examples/NativePaintScene/NativePaintScene.csproj -p:UseAppHost=false -- "$OUT/scene.json"
-cat "$OUT/scene.json"
-```
-
-For this isolated implementation branch, the corresponding working-directory command is:
-
-```sh
-cd /Users/alexandre/RiderProjects/lf-wt/lilly-native-paint-producer
+cd path/to/LilyFrame
 OUT="$(mktemp -d)"
 dotnet run --project examples/NativePaintScene/NativePaintScene.csproj -p:UseAppHost=false -- "$OUT/scene.json"
 cat "$OUT/scene.json"
@@ -100,12 +91,12 @@ path to it; the host handles draw only. The copy-paste commands above generate a
 ## Build and tests
 
 ```sh
-cd /Users/alexandre/RiderProjects/LillyFrame
-dotnet build LillyFrame.sln -c Release -p:UseAppHost=false -p:NuGetAudit=false
-dotnet test LillyFrame.sln -c Release -p:UseAppHost=false -p:NuGetAudit=false
+cd path/to/LilyFrame
+dotnet build LilyFrame.sln -c Release -p:UseAppHost=false -p:NuGetAudit=false
+dotnet test LilyFrame.sln -c Release -p:UseAppHost=false -p:NuGetAudit=false
 ```
 
-`tests/LillyFrame.Tests/NativePaintSceneTests.cs` covers actual layout and nested offsets, deterministic bytes under
+`tests/LilyFrame.Tests/NativePaintSceneTests.cs` covers actual layout and nested offsets, deterministic bytes under
 a non-English culture, exact v1 fields/order/colors, alpha and numeric limits, unsupported tree/style/layout rejection,
 output path restrictions, pre-existing/concurrent files and symlinks, and preservation of partial output on failure.
 The tests reference the example with the same pattern as the existing preview examples; no dependency was added.
