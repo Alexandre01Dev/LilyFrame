@@ -3,7 +3,8 @@
 // app's lilyframe_cronet package and its path checks, the service's protocol, and requests through it. No Chromium
 // here: a protocol stand-in (fixtures/fake-cronet-service.cjs, Node's http) plays the service, and, when it was built
 // (`cargo build --example stand-in-service` in native/lilyframe-cronet), the real service's protocol code over the
-// crate's own stand-in of Chromium's library.
+// crate's own stand-in of Chromium's library. With LILYFRAME_CRONET naming Chromium's real library (lfnet, built as
+// native/lilyframe-cronet/lfnet/README.md says), the last test runs the crate's service over it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -17,6 +18,9 @@ const network = require('../lib/electron/network.cjs');
 const FAKE = path.join(__dirname, 'fixtures', 'fake-cronet-service.cjs');
 const STAND_IN = path.join(__dirname, '..', '..', 'lilyframe-cronet', 'target', 'debug', 'examples', `stand-in-service${process.platform === 'win32' ? '.exe' : ''}`);
 const NETWORK = path.join(__dirname, '..', 'lib', 'electron', 'network.cjs');
+/** Chromium's real library, when the environment names one, and the crate's service (`cargo build` in native/lilyframe-cronet). */
+const REAL_LIBRARY = process.env.LILYFRAME_CRONET || '';
+const SERVICE = path.join(__dirname, '..', '..', 'lilyframe-cronet', 'target', 'debug', `lilyframe-cronet-service${process.platform === 'win32' ? '.exe' : ''}`);
 /** A library path nothing loads: the stand-ins never open it. */
 const LIBRARY = path.join(os.tmpdir(), 'no-such-libcronet.dylib');
 
@@ -469,6 +473,49 @@ test('the real service’s protocol, over the crate’s stand-in of Chromium', {
     assert.equal(e.netError.errno, -102);
   } finally {
     service.close();
+    await s.close();
+  }
+});
+
+test('Chromium’s real network: the service over the library, and network.send through it', {
+  skip: (!REAL_LIBRARY && 'LILYFRAME_CRONET names no Chromium library') || (!fs.existsSync(SERVICE) && `${SERVICE} is not built`),
+}, async () => {
+  const s = await server();
+  try {
+    const service = await cronet.Service.start(SERVICE, REAL_LIBRARY);
+    try {
+      assert.match(service.version, /^\d+\.\d+\.\d+\.\d+$/, 'Chromium’s version');
+      const r = await cronet.send(service, `${s.url}/text`, { headers: { Accept: '*/*' } });
+      assert.equal(r.status, 200);
+      assert.equal(r.bytes.toString('utf8'), 'hello');
+      assert.deepEqual(r.setCookies, ['a=1', 'b=2']);
+      const sent = s.seen.at(-1).headers;
+      assert.equal(sent['user-agent'], undefined, 'no user agent');
+      assert.match(sent['accept-encoding'], /gzip/, 'Chromium writes its own Accept-Encoding');
+      const post = await cronet.send(service, `${s.url}/echo`, { method: 'POST', body: 'body' });
+      assert.equal(JSON.parse(post.bytes.toString('utf8')).body, 'body');
+      const hop = await cronet.send(service, `${s.url}/redirect`);
+      assert.equal(hop.status, 302, 'one hop: the caller follows');
+      const big = await cronet.send(service, `${s.url}/big`);
+      assert.equal(big.bytes.length, 300000);
+      assert.equal(big.bytes[299999], (299999 * 7) % 251);
+      const port = await closedPort();
+      const e = await cronet.send(service, `http://127.0.0.1:${port}/`).then(() => null, (x) => x);
+      assert.equal(e.netError.code, 'ERR_CONNECTION_REFUSED');
+      assert.equal(e.netError.errno, -102);
+    } finally {
+      service.close();
+    }
+
+    // network.send in a process of its own, which chooses from its environment as an app's main process does.
+    const env = { LILYFRAME_NETWORK: 'cronet', LILYFRAME_CRONET: REAL_LIBRARY, UNBOUND_ELECTRON_CRONET: SERVICE };
+    const through = await sendInAProcess(`${s.url}/text`, env, { headers: { Accept: '*/*' }, cache: 'validate' });
+    assert.deepEqual(through.result, { status: 200, body: 'hello' });
+    assert.match(through.stderr, /^net: cronet \d+\.\d+\.\d+\.\d+ \(/m);
+    assert.equal(s.seen.at(-1).headers['cache-control'], 'max-age=0', 'a revalidation, as Chromium’s HTTP cache reads it');
+    const streamed = await sendInAProcess(`${s.url}/text`, env, { stream: true });
+    assert.deepEqual(streamed.result, { status: 200, body: 'hello', streamed: 'yes' });
+  } finally {
     await s.close();
   }
 });
