@@ -2204,20 +2204,28 @@ function subframe(wc, parent, name, url) {
  * A window's fetch() or XMLHttpRequest ({ url, method, headers, body, credentials, mode }) of the app's scheme or of
  * the web, answered as the window's fetch reads it ({ status, statusText, headers, body64, url, redirected, type });
  * `null` (the fetch fails: a TypeError) when a webRequest listener cancelled it, the network failed it or CORS refused
- * it. `context` as resolvePage's.
+ * it. With `destination` `image`, the JS bridge's img of another origin (never a page's fetch, whose destination is
+ * `empty`), an opaque answer keeps its bytes for the bridge's decoder, and a refusal is `{ status: 0, failed: true }`.
+ * `context` as resolvePage's.
  */
-async function protocolFetch({ url, method, headers, body, credentials, mode }, context = null) {
-  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: body == null ? null : String(body), context, credentials, mode });
+async function protocolFetch({ url, method, headers, body, credentials, mode, destination }, context = null) {
+  // (`destination` image: the JS bridge's img of another origin, asked as Blink's img asks it, its opaque answer's bytes
+  // kept for its decoder; any other a page's fetch's own, `empty`.)
+  const image = destination === 'image' ? { destination: 'image' } : {};
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: body == null ? null : String(body), context, credentials, mode, ...image });
   const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
+  // (An img's request cancelled or failed: an answer that says so, which the bridge tells from a host that does not
+  // fetch the web, and fires the img's error event for, as Blink's does on CORS's refusal; a fetch's, none: a TypeError.)
+  const refused = image.destination ? JSON.stringify({ status: 0, statusText: '', headers: {}, failed: true }) : 'null';
   if (!r) return notFound;
-  if (r.blocked) return 'null';
+  if (r.blocked) return refused;
   if (r.failed) {
     // (What the console of a browser says: CORS's refusal, the network's error.)
     const wc = context && context.webContents;
     const said = r.console || `Failed to load resource: net::${r.failed.code}`;
     if (wc && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }), 3, said, 0, String(url));
     process.stderr.write(`unbound-electron: ${said}\n`);
-    return 'null';
+    return refused;
   }
   if (r.file) {
     let bytes;

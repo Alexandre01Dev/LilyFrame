@@ -1163,9 +1163,12 @@
     for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return btoaImpl(s);
   }
+  // (`bytes` a Uint8Array, or base64 as the host gave it.)
   function putHostImage(rawKey, bytes) {
-    if (!bytes || !bytes.length || bytes.length > MAX_REMOTE_IMAGE_BYTES) return null;
-    const answer = hostCall('image.put', rawKey + '\n' + encodeImageBase64(bytes));
+    if (!bytes || !bytes.length) return null;
+    const base64 = typeof bytes === 'string';
+    if ((base64 ? Math.floor(bytes.length * 3 / 4) : bytes.length) > MAX_REMOTE_IMAGE_BYTES) return null;
+    const answer = hostCall('image.put', rawKey + '\n' + (base64 ? bytes : encodeImageBase64(bytes)));
     if (!answer || answer === '0') return null;
     try {
       const sz = JSON.parse(answer);
@@ -1220,9 +1223,11 @@
             // page may replace; the host's answer for what the bridge does not decode, an SVG.)
             const info = imageInfoOf(out);
             const sz = putHostImage(rawSrc, out);
-            // (The host keeps a copy: a canvas asks it for its bytes; when it keeps none, the record does.)
-            const rec = info && sz ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: rawSrc, held: 0, shown: true }
-              : info ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes: out, held: out.length, shown: false }
+            // (The host keeps a copy: a canvas asks it for its bytes; when it keeps none, the record does. `cors`: with
+            // 'net' the realm reads another origin's answers as its fetch does (076-net.js), so an img with a
+            // crossorigin attribute leaves a canvas clean.)
+            const rec = info && sz ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: rawSrc, held: 0, shown: true, cors: true }
+              : info ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes: out, held: out.length, shown: false, cors: true }
               : sz ? { url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true } : null;
             remoteImageCache.set(rawSrc, rec);
             resolve(rec);
@@ -1244,8 +1249,9 @@
     return pending;
   }
   // The image at `href` (absolute; `raw`, the URL as written, names the host's own copy of a Blob's bytes), as a
-  // record, or null when there is none. `blob`: a blob: URL's bytes, captured as the request started.
-  function imageRecordAt(href, raw, doc, blob) {
+  // record, or null when there is none. `blob`: a blob: URL's bytes, captured as the request started. `crossOrigin`:
+  // the img's crossorigin attribute, null for none.
+  function imageRecordAt(href, raw, doc, blob, crossOrigin = null) {
     const known = imageResources.get(href);
     if (known) return rememberImage(known);
     if (href.startsWith('blob:')) {
@@ -1265,12 +1271,12 @@
       if (/^data:\s*image\/svg\+xml\s*[;,]/i.test(href)) return rememberImage({ url: href, kind: 'svg', w: 0, h: 0, held: 0 });
       return null;
     }
-    // Another origin's, without 'net': nothing to read it with (it loads; drawn, it draws nothing and taints).
+    // Another origin's, without 'net': the host's, when it fetches the web for the page (otherOriginImage).
     let mine;
     try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
     let origin;
     try { origin = new URL(href).origin; } catch { return null; }
-    if (origin !== mine) return { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
+    if (origin !== mine) return otherOriginImage(href, raw, crossOrigin);
     // A file of the site, an app's or a granted folder's: its size as it shows, the host's answer ("[w,h]", "[w,h,1]"
     // for an SVG, "0": no file, or no image).
     const path = sitePath(href);
@@ -1298,6 +1304,32 @@
     }
     return { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
   }
+  // Another origin's image in a realm without 'net' (an iframe of another origin has none: trust.rs): the host's, when it
+  // fetches the web for the page (an Electron app's main process does, through the page's session, for a page from the
+  // web and its frames), asked as an img asks it (the HTML Standard's "create a potential-CORS request"): no-cors with
+  // credentials, or cors with a crossorigin attribute, destination image, so that an opaque answer still brings its
+  // bytes to the decoder, as Blink's renderer gets them. Its bytes are kept (the host shows them: image.put); `cors`:
+  // CORS let it through (a canvas stays clean, 0864-canvas.js). The host refusing it (an error status, CORS's refusal,
+  // the network's error): broken, its error event. A host that does not answer (none fetches the web): nothing to read
+  // it with, as before (it loads, sized 0 x 0; drawn, it draws nothing and taints). Before, an iframe's images of
+  // another origin all loaded so: Claude's sign-in challenge drew blank pictures. The host is asked while the realm's
+  // script waits, one image at a time.
+  function otherOriginImage(href, raw, crossOrigin) {
+    const unknown = { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
+    const credentials = crossOrigin === null ? 'include' : String(crossOrigin).toLowerCase() === 'use-credentials' ? 'include' : 'same-origin';
+    const fetched = imageFetch(href, { mode: crossOrigin === null ? 'no-cors' : 'cors', credentials, destination: 'image' });
+    if (fetched === undefined) return unknown;
+    if (fetched === null) return null;
+    const bytes = fetched.source;
+    if (typeof bytes !== 'string' || bytes === '') return unknown;
+    const info = imageInfoOf(bytes);
+    const sz = putHostImage(raw, bytes);
+    const cors = crossOrigin !== null && fetched.response === 'cors';
+    if (info && sz) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors });
+    if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors });
+    if (sz) return rememberImage({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors });
+    return null;
+  }
   // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.
   function dataImageSource(href) {
     const m = /^data:([^,]*?)(;\s*base64\s*)?,(.*)$/is.exec(href);
@@ -1305,18 +1337,21 @@
     if (!m[2]) return percentDecodeBytes(m[3]);
     return m[3].includes('%') ? bytesToBinary(percentDecodeBytes(m[3])) : m[3];
   }
-  // The host's answer for a file's bytes: { source: its base64 (or its text's bytes), type }, null when it has none
-  // (an error status), undefined when it does not answer.
-  function imageFetch(href) {
-    const r = hostJson('fetch', { url: href, method: 'GET', headers: {}, body: null });
+  // The host's answer for a file's bytes: { source: its base64 (or its text's bytes), type, response: the answer's type
+  // ('basic', 'cors', 'opaque') }, null when it has none (an error status; `failed`: the request was refused, CORS's
+  // refusal or the network's error, as an Electron app's main process says it for an img's), undefined when it does not
+  // answer. `request`: the request's mode, credentials and destination, when not a fetch's own.
+  function imageFetch(href, request) {
+    const r = hostJson('fetch', { url: href, method: 'GET', headers: {}, body: null, ...request });
     if (!r || typeof r !== 'object') return undefined;
+    if (r.failed === true) return null;
     const status = r.status ?? 200;
     if (status !== 0 && (status < 200 || status > 299)) return null;
     const headers = r.headers || {};
     let type = '';
     for (const k of Object.keys(headers)) if (k.toLowerCase() === 'content-type') type = String(headers[k]);
     const source = typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
-    return { source, type };
+    return { source, type, response: typeof r.type === 'string' ? r.type : 'basic' };
   }
   // An image's bytes when a canvas first draws it (src/dom/js/0864-canvas.js), as N.imageDecode takes them; null when
   // they are not to be had (the host let its copy go, or never kept one).
@@ -1426,7 +1461,7 @@
     }
     queueTask(() => {
       if (imageRequests.get(id) !== n) return;
-      settle(href === '' ? null : imageRecordAt(href, raw, doc, blob));
+      settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));
     });
   }
   {

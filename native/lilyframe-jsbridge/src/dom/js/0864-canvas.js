@@ -414,7 +414,9 @@
       if (isHtml(id, 'img')) {
         // Not yet loaded, or nothing asked for (no src, an empty or unparsable URL): nothing is drawn. Broken (its
         // fetch failed, or what came is no image): an InvalidStateError (image_element_base.cc, the usability check).
-        // (Whether it may be read back: every URL its src and srcset name of the page's origin, whichever was chosen.)
+        // (Whether it may be read back: every URL its src and srcset name of the page's origin, whichever was chosen; or,
+        // asked with a crossorigin attribute, an image CORS let through (its record's `cors`: 03-html.js), as Blink's
+        // CORS-same-origin image.)
         if (imageRequests.has(id)) return null;
         const state = imageStates.get(id);
         if (!state) return null;
@@ -426,7 +428,8 @@
         const urls = [getA(id, 'src'), ...srcsetURLs(getA(id, 'srcset'))].filter((u) => u !== null && u !== '');
         if (urls.length === 0) return null;
         const pixels = imagePixelsOf(rec);
-        return { px: pixels ? pixels.px : null, w: rec.w, h: rec.h, clean: urls.every((u) => urlOriginClean(u, id)), opaque: false };
+        const clean = (rec.cors === true && getA(id, 'crossorigin') !== null) || urls.every((u) => urlOriginClean(u, id));
+        return { px: pixels ? pixels.px : null, w: rec.w, h: rec.h, clean, opaque: false };
       }
       if (isHtml(id, 'video')) {
         const urls = [getA(id, 'src'), ...N.elements(id, 1, 'source').map((sid) => getA(sid, 'src'))].filter((u) => u !== null && u !== '');

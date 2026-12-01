@@ -759,7 +759,9 @@ main process is the page's network, as Chromium's network service is a renderer'
   (`//cdn/x.js`) names resolve against it.
 - **Its files and fetches** are asked of the main process by address, through the same session: classic scripts,
   modules (their imports read against the module's own address), style sheets (another origin's sheet has its `url()`s
-  made absolute), images, fonts (another origin's CORS-checked, as Blink fetches a font: `css_font_face_src_value.cc`),
+  made absolute), images (an iframe's of another origin asked as an img asks, HTML's "potential-CORS request": `no-cors`
+  with credentials, or `cors` with its `crossorigin` attribute; an opaque answer's bytes go to the decoder only, and a
+  canvas it is drawn into is tainted), fonts (another origin's CORS-checked, as Blink fetches a font: `css_font_face_src_value.cc`),
   `fetch` and `XMLHttpRequest`. A page's fetch gives its credentials
   and mode: another origin's answer is CORS's to let through (refused without `Access-Control-Allow-Origin`, a preflight
   `OPTIONS` for a non-simple request, only the exposed headers kept, `no-cors` opaque), and `Response.url`,
@@ -887,6 +889,16 @@ What is not done, and what differs from Chromium:
 - **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
   charset>` is read). The spool keeps one file per path: two addresses differing by their query share it.
 - **A module script of another origin is not CORS-checked.**
+- **A page's own fetches of another origin are not the session's.** FrogLight grants every Electron page the
+  network (`ELECTRON_NET` in `froglight/src/main.rs`: `*`, the local network too), and the bridge sends a request to
+  another origin over the system's HTTP stack when that grant is there (`076-net.js`), not to the main process. Such
+  a request is not CORS-checked: a `no-cors` fetch reads its answer (`cors`, its bytes), and an img with a
+  `crossorigin` attribute that CORS would refuse loads, its canvas left clean. That reads nothing the page could not
+  already fetch. An iframe of another origin has no grant (lilyframe-jsbridge's `trust.rs`), so its requests and
+  images go through the session, CORS-checked (`test/frame-images.test.cjs`). Found on 2026-12-01; whether
+  `webRequest` and the session's cookies see the page's requests was not looked into.
+- **No Opaque Response Blocking.** A `no-cors` img's answer of another origin reaches the JS bridge whatever its type,
+  for its decoder (where Chromium's ORB keeps HTML, JSON and the like from the renderer); the page reads none of it.
 
 **The system's web view is something else.** FrogLight shows an iframe at a web address through the platform's web
 view in one case (`froglight/src/webview.rs`, the `lilyframe_webview` module, `native/lilyframe-webview`). That module
@@ -1287,7 +1299,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 
 ## Tests
 
-`cd native/unbound-electron && npm test` runs 339 tests (`node --test test/*.test.cjs`; on 2026-12-01, 337 passed and 2
+`cd native/unbound-electron && npm test` runs 342 tests (`node --test test/*.test.cjs`; on 2026-12-01, 340 passed and 2
 were skipped; on 2026-11-30, of 332, 329 passed and 1 was skipped, the `frog` loop; under the whole suite's load 2 failed that pass alone, `two-views`' first (its right view
 still at the window's size) and one of `web-contents-view`'s (`ENOTEMPTY` removing its temporary folder), each file alone
 passing 2 of 2 and 16 of 16; the live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk
@@ -1305,6 +1317,10 @@ has less):
   `null` when opaque (Claude);
 - `ipc-sender-frame`: an IPC event's `frameId` is its sender frame's routing id, `webFrameMain.fromId(event.processId,
   event.frameId)` its `senderFrame`, for every page and not only the first (Claude);
+- `frame-images` (live, skipped when not built): an iframe of another origin in a page from the web, in a window and
+  in a `WebContentsView`, draws a third origin's images as Chromium does: with `crossorigin` and CORS letting them
+  through, loaded and readable from a canvas; without, loaded and tainting it; refused by CORS, their error event;
+  `decode()` and an img in the document; the frame's own `no-cors` fetch still opaque and empty (Claude's challenge);
 - `web-contents-view`: a `WebContentsView` with a WebContents of its own, its page host none of the app's windows
   (`getAllWindows`, `browser-window-created`, `window-all-closed`), `contentView`, views moving between parents
   (Claude). With a FrogLight stand-in (`test/fixtures/fake-froglight.cjs`, which speaks the window's end of the link
@@ -1393,7 +1409,8 @@ has less):
   `HttpOnly`, expiry; a `Domain` that is a public suffix refused, a private registry's too) and `session.cookies` (its `changed` event, a persistent session's file); a request through the
   session against a local server (a browser's headers, the cookies sent and stored, `webRequest` seeing it), redirects
   (303 to `GET`, `Authorization` dropped, 20 at most), Chromium's error codes, `protocol.handle('http')` in place of
-  the network, CORS (refused, preflighted, headers filtered, `no-cors` opaque), a failed `loadURL`'s events and
+  the network, CORS (refused, preflighted, headers filtered, `no-cors` opaque; an img's opaque answer keeping its bytes
+  for the decoder and its refusal saying so, a page's fetch getting neither), a failed `loadURL`'s events and
   rejection, the spooled page and its window's cookie and navigation requests; and, live, an app whose window, then
   whose `WebContentsView`, loads a page from 127.0.0.1 behind a redirect that sets cookies
   (`test/fixtures/remote-page`): its classic script, module and the module it imports, style sheet, image, fetch, its
@@ -2275,6 +2292,7 @@ itself does; none is for one app.
 | | | Then (read in its code, not run) its sign-in: its main process starts an `ASWebAuthenticationSession` from its native add-on, `new AuthRequest().start(url, "claude", hostWindow.getNativeWindowHandle())`, over the handle's window. The handle was eight zero bytes, which the add-on refuses ("null native window handle"), and the main process ran no Cocoa loop; Claude then signs in through the system browser, whose `claude://` callback macOS gives to the installed Claude | On macOS, `getNativeWindowHandle()` is an `NSView` of the main process in a window just above the FrogLight window, and the main process runs Cocoa's run loop once an addon loads ([macOS: Cocoa in the main process](#macos-cocoa-in-the-main-process); `cocoa` test) | Not run on Claude (a sign-in is the user's). An addon signing in as Claude's does, over `getNativeWindowHandle()`, on a page of its own: its callback came back to the process that started the session ([macOS: Cocoa in the main process](#macos-cocoa-in-the-main-process)) |
 | | | Then, run by the user (a sign-in is theirs), its claude.ai window's page host panicked: "index out of bounds: the len is 0 but the index is 502" in `lilyframe-host/src/document.rs`, a script's `focus()` on a page compiled again before that page was laid out (its new document has no boxes until then). The user saw its captcha's images blank and its loading never end, the panic the last line of the run's log | A script's focus on a page not laid out yet is given right after the layout, as Chromium focuses an element once its style and layout are up to date (`Element::focus`); a page compiled again twice before a layout keeps it (lilyframe-host's `tests/script_focus.rs`) | Not run here: the sign-in and its challenge are the user's |
 | | | Its claude.ai view's calls to its main process refused: "Incoming "isHostLoopModeEnabled" call on interface "ClaudeVM" from an unconfirmed sender (process 5384, frame 1) did not pass origin validation", and so `ClaudeCode.resolveLocalSettings` and `LocalPlugins.getDownloadedRemotePlugins`. Every IPC event said frame 1, while a page's main frame is named by its WebContents's id, so only the first page's calls were confirmed | An IPC event's `frameId` is its sender frame's routing id: `webFrameMain.fromId(event.processId, event.frameId)` is `event.senderFrame`, as in Electron (`test/ipc-sender-frame.test.cjs`). The renderer's `webFrame.routingId` still says 1 | Not run here: Claude is run by the user |
+| | | Then, run by the user, its sign-in challenge (an iframe of another origin) drew blank pictures, its example and every tile. Each of its images, from a third origin, loaded at 0 x 0: the frame's realm has no network grant, and its img never asked the main process for the bytes, so a canvas drew nothing | An img of another origin in such a realm is asked of the main process as Blink's img asks it (HTML's "potential-CORS request": `no-cors` with credentials, or `cors` with its `crossorigin` attribute, destination `image`); an opaque answer keeps its bytes for the bridge's decoder only (a page's own `no-cors` fetch still gets none), and taints a canvas; one CORS let through leaves it clean; one CORS refused fires its error event (`test/frame-images.test.cjs`, failing before with every image at 0 x 0). Each such image is fetched while the frame's script waits, one at a time | Not run here: the sign-in and its challenge are the user's |
 | Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
 | | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
 | | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |

@@ -23,6 +23,7 @@ const REGISTER = path.join(ROOT, 'lib', 'register.cjs');
 const INTERNAL = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'protocol.cjs'));
 const COOKIES = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'cookies.cjs'));
 const NETWORK = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'network.cjs'));
+const WINDOWS = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'windows.cjs'));
 
 /**
  * `body` run in a main process of its own (no window is loaded, so no FrogLight starts), with `serve(handler)`. Its
@@ -364,6 +365,38 @@ test("a page's fetch of another origin is CORS's: refused without Access-Control
     'PUT /open/put origin=http://localhost:1 cookie=',
     'OPTIONS /closed/put origin=http://localhost:1 cookie=',
   ]);
+});
+
+// An img of another origin in a frame without the network's grant is asked of the main process as Blink's img asks it
+// (the JS bridge's 03-html.js, otherOriginImage): its opaque answer keeps its bytes for the decoder, which a page's own
+// no-cors fetch never gets; CORS's refusal is an answer that says so, for the img's error event, where a fetch's is
+// none (a TypeError). Live: test/frame-images.test.cjs.
+test("an img's no-cors request of another origin keeps its bytes for the decoder, a page's fetch gets none, a refused one says so", () => {
+  const out = probe(`
+    const { session } = require('electron');
+    const internal = require(${INTERNAL});
+    const { protocolFetch } = require(${WINDOWS});
+    const img = await serve((req, res) => { res.writeHead(200, { 'content-type': 'image/png' }); res.end('PNGBYTES'); });
+    const wc = { id: 5, session: session.defaultSession, mainFrame: {}, getUserAgent: () => 'UA', _prefs: {} };
+    const ctx = { webContents: wc, resourceType: 'xhr', initiator: 'http://localhost:1/frame', fromPage: true };
+    const forImg = await internal.respond(img + '/a.png', { context: ctx, mode: 'no-cors', credentials: 'include', destination: 'image' });
+    const forFetch = await internal.respond(img + '/a.png', { context: ctx, mode: 'no-cors' });
+    const answer = (s) => { const j = JSON.parse(s); return j && [j.status, j.type, j.body64 === undefined ? null : Buffer.from(j.body64, 'base64').toString(), j.failed === true]; };
+    return {
+      forImg: [forImg.status, forImg.opaque, forImg.bytes.toString()],
+      forFetch: [forFetch.status, forFetch.opaque, forFetch.bytes.length],
+      imgAnswer: answer(await protocolFetch({ url: img + '/a.png', mode: 'no-cors', credentials: 'include', destination: 'image' }, ctx)),
+      fetchAnswer: answer(await protocolFetch({ url: img + '/a.png', mode: 'no-cors' }, ctx)),
+      refusedImg: answer(await protocolFetch({ url: img + '/a.png', mode: 'cors', credentials: 'same-origin', destination: 'image' }, ctx)),
+      refusedFetch: answer(await protocolFetch({ url: img + '/a.png', mode: 'cors' }, ctx)),
+    };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.forImg, [0, true, 'PNGBYTES'], "an img's opaque answer keeps its bytes for the decoder");
+  assert.deepEqual(out.forFetch, [0, true, 0], "a page's no-cors fetch reads nothing of it");
+  assert.deepEqual(out.imgAnswer, [0, 'opaque', 'PNGBYTES', false]);
+  assert.deepEqual(out.fetchAnswer, [0, 'opaque', '', false]);
+  assert.deepEqual(out.refusedImg, [0, null, null, true], "CORS's refusal of an img: an answer that says so");
+  assert.equal(out.refusedFetch, null, "CORS's refusal of a fetch: none (a TypeError)");
 });
 
 test('loadURL of an address the network cannot reach fails as Electron: did-fail-load and the promise rejected with the code', () => {
