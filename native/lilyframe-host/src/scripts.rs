@@ -176,6 +176,10 @@ struct HostData {
     activated: u64,
     /// The page's token for its Node programs (`node.rs`): only it reaches and hears them, and they end with it.
     node_owner: crate::node::Owner,
+    /// Its realms' requests of the web answered later (`fetch.later`), by ticket, until `fetch.answers` gives their
+    /// answers or `fetch.forget` drops them; and the next ticket.
+    later: HashMap<u64, crate::electron::Later>,
+    next_later: u64,
 }
 
 /// A system dialog a page asked for (`lilyframe.dialog`).
@@ -822,6 +826,49 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
             }
         }
+        "fetch.later" => {
+            // A request a page from the web makes of the web (`fetch`, an asynchronous `XMLHttpRequest`, an image of
+            // another origin), sent to the main process, its network, without waiting for its answer: a ticket, which
+            // `fetch.answers` turns into the answer once it came, the page running meanwhile (its timers, the user's
+            // input, its drawing), as Chromium's renderer does while its network service answers. None for anything
+            // else (the bridge then asks `fetch`, which answers at once from this machine), and for a worker's realm
+            // (its turns poll no ticket).
+            if CALLER.with(|c| c.get()) == REALM_WORKER {
+                return None;
+            }
+            let request = json::parse(arg)?;
+            let url = request.get("url")?.str()?;
+            if url.starts_with("file:") || !crate::electron::answers(url) {
+                return None;
+            }
+            let later = crate::electron::protocol_fetch_later(arg)?;
+            let ticket = data.next_later;
+            data.next_later += 1;
+            data.later.insert(ticket, later);
+            Some(format!("{{\"ticket\":{ticket}}}"))
+        }
+        "fetch.answers" => {
+            // The answers come of the tickets asked (`[1,2]`): `[[1,{answer}]]`, each given once and forgotten; a
+            // request the main process went before answering is answered as `fetch`'s, not found. Those not come yet
+            // are not in it.
+            let asked = json::parse(arg)?;
+            let mut answers = Vec::new();
+            for ticket in asked.array().iter().filter_map(Json::num) {
+                let ticket = ticket as u64;
+                let Some(later) = data.later.get_mut(&ticket) else { continue };
+                let Some(answer) = later.take() else { continue };
+                data.later.remove(&ticket);
+                let answer = answer.unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+                answers.push(format!("[{ticket},{answer}]"));
+            }
+            Some(format!("[{}]", answers.join(",")))
+        }
+        "fetch.forget" => {
+            // A request whose asker no longer wants its answer (aborted, its document gone): its answer is dropped as it
+            // comes.
+            let ticket = arg.trim().parse::<u64>().ok()?;
+            Some(if data.later.remove(&ticket).is_some() { "1" } else { "0" }.into())
+        }
         "open" => {
             // Another window: outside the app, a web or mail address only, on the user's gesture or with the
             // `open-external` capability (the bridge asks for the same); the host hands it to the system. A page of the
@@ -1250,6 +1297,8 @@ impl Scripts {
                 copy_gesture: false,
                 activated: 0,
                 node_owner: crate::node::new_owner(),
+                later: HashMap::new(),
+                next_later: 1,
             })),
             text_parent,
             styles,

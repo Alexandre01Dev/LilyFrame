@@ -27,7 +27,7 @@
 //! is what the app's preload exposes with `contextBridge`.
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -78,8 +78,11 @@ struct State {
     to_page: Vec<String>,
     /// Commands for the window, each a JSON object.
     commands: VecDeque<String>,
-    /// Answers to synchronous requests, by id.
+    /// Answers to synchronous requests, by id, and to requests answered later (`Later`) until they are taken.
     replies: HashMap<u64, String>,
+    /// Requests answered later whose asker went before their answer (`Later` dropped): their answers are dropped as
+    /// they come, never kept.
+    abandoned: HashSet<u64>,
     /// The connection ended (the main process went): the window closes.
     closed: bool,
 }
@@ -605,7 +608,10 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
             COMMAND => state.commands.push_back(String::from_utf8_lossy(&body).into_owned()),
             REPLY if body.len() >= 8 => {
                 let id = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
-                state.replies.insert(id, String::from_utf8_lossy(&body[8..]).into_owned());
+                // (A request answered later whose asker went: its answer is nobody's.)
+                if !state.abandoned.remove(&id) {
+                    state.replies.insert(id, String::from_utf8_lossy(&body[8..]).into_owned());
+                }
                 link.answered.notify_all();
             }
             other => eprintln!("electron: frame of kind {other} ignored"),
@@ -643,13 +649,7 @@ pub fn send_event(json: &str) -> bool {
 /// None when the connection ended or the main process did not answer in time.
 pub fn request(json: &str) -> Option<String> {
     let link = link()?;
-    let id = link.next_request.fetch_add(1, Ordering::Relaxed);
-    let mut body = Vec::with_capacity(8 + json.len());
-    body.extend_from_slice(&id.to_le_bytes());
-    body.extend_from_slice(json.as_bytes());
-    if !send_on(&link, REQUEST, &body) {
-        return None;
-    }
+    let id = send_request(&link, json)?;
     let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
     let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
     loop {
@@ -666,6 +666,65 @@ pub fn request(json: &str) -> Option<String> {
         }
         state = link.answered.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
     }
+}
+
+/// Sends the request `json` on `link`: its id, None when it could not be sent.
+fn send_request(link: &Link, json: &str) -> Option<u64> {
+    let id = link.next_request.fetch_add(1, Ordering::Relaxed);
+    let mut body = Vec::with_capacity(8 + json.len());
+    body.extend_from_slice(&id.to_le_bytes());
+    body.extend_from_slice(json.as_bytes());
+    send_on(link, REQUEST, &body).then_some(id)
+}
+
+/// A request to the main process whose answer is taken later (`take`), the window's thread going on meanwhile (its
+/// timers, its input, its drawing), as Chromium's network service answers a renderer that keeps running: a page's
+/// fetch of the web (`protocol_fetch_later`). Its answer comes in a frame of the link, which wakes the host's loop and
+/// its pages' scripts (`plugins::wake`). Dropped before its answer came, that answer is dropped as it comes.
+pub struct Later {
+    link: Arc<Link>,
+    id: u64,
+    taken: bool,
+}
+
+impl Later {
+    /// Its answer once it came (taken: once), `Some(None)` when it never will be (the main process went, or it was
+    /// taken already), None while it has not come.
+    pub fn take(&mut self) -> Option<Option<String>> {
+        if self.taken {
+            return Some(None);
+        }
+        let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = match state.replies.remove(&self.id) {
+            Some(answer) => Some(Some(answer)),
+            None if state.closed => Some(None),
+            None => None,
+        };
+        self.taken = answer.is_some();
+        answer
+    }
+}
+
+impl Drop for Later {
+    fn drop(&mut self) {
+        if self.taken {
+            return;
+        }
+        let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.replies.remove(&self.id).is_none() && !state.closed {
+            state.abandoned.insert(self.id);
+        }
+    }
+}
+
+/// `protocol_fetch`, its answer taken later (`Later::take`): the request sent at once, the window's thread never
+/// waiting for the network. A page's `fetch` and `XMLHttpRequest`, and its images of another origin, waited for each
+/// answer, the whole window with them: Claude's sign-in challenge (an iframe from the web, its pictures fetched one at a
+/// time) took a click 5 to 10 s later. None when it could not be sent (no link; the connection gone).
+pub fn protocol_fetch_later(request_json: &str) -> Option<Later> {
+    let link = link()?;
+    let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",\"request\":{request_json}{}}}", frame_member()))?;
+    Some(Later { link, id, taken: false })
 }
 
 /// The main process's commands for the window (or the page `with_page` names) since the last call, in order.
@@ -1092,5 +1151,78 @@ mod tests {
         assert_eq!(with_page(9101, || PAGE_PLUGIN.call("send", "{}")), "0");
         assert!(with_page(9101, closed));
         assert_eq!(with_page(9101, || request("{}")), None);
+    }
+
+    /// Requests answered later (`protocol_fetch_later`): three sent at once, the window waiting for none of them (each
+    /// `take` says it has not come, while the main side holds them all); answered in another order than they were
+    /// asked, each answer is its own request's; one dropped before its answer never keeps it (nothing left in the
+    /// link once it came); taken once only; and one the main process went before answering says it never will be.
+    #[cfg(unix)]
+    #[test]
+    fn a_request_answered_later_leaves_the_window_free() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let main = std::thread::spawn(move || {
+            let (kind, _) = read_frame(&mut main).unwrap().unwrap();
+            assert_eq!(kind, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            let mut asked = Vec::new();
+            for _ in 0..3 {
+                let (kind, body) = read_frame(&mut main).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                let text = String::from_utf8(body[8..].to_vec()).unwrap();
+                assert!(text.starts_with(r#"{"t":"protocol-fetch","request":{"url":"https://api.test/"#), "{text}");
+                asked.push((body[..8].to_vec(), text));
+            }
+            // (Held until the window has seen that none of them has come.)
+            gone.recv().unwrap();
+            for i in [2usize, 0, 1] {
+                let (id, text) = &asked[i];
+                let mut reply = id.clone();
+                let name = &text.split("api.test/").nth(1).unwrap()[..2];
+                reply.extend_from_slice(format!(r#"{{"status":200,"for":"{name}"}}"#).as_bytes());
+                write_frame(&mut main, REPLY, &reply).unwrap();
+            }
+            // A fourth, never answered: the main process goes.
+            let (kind, _) = read_frame(&mut main).unwrap().unwrap();
+            assert_eq!(kind, REQUEST);
+        });
+        connect_page_streams(9301, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let ask = |n: u32| with_page(9301, || protocol_fetch_later(&format!(r#"{{"url":"https://api.test/r{n}"}}"#))).expect("sent");
+        let (mut first, second, mut third) = (ask(1), ask(2), ask(3));
+        assert_eq!((first.take(), third.take()), (None, None), "not come yet, and nobody waited");
+        let link = with_page(9301, link).unwrap();
+        // The second's asker goes before its answer.
+        drop(second);
+        assert_eq!(link.state.lock().unwrap().abandoned.len(), 1);
+        go.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (mut a, mut c) = (None, None);
+        while (a.is_none() || c.is_none() || !link.state.lock().unwrap().abandoned.is_empty()) && std::time::Instant::now() < deadline {
+            a = a.or_else(|| first.take());
+            c = c.or_else(|| third.take());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(a, Some(Some(r#"{"status":200,"for":"r1"}"#.to_string())));
+        assert_eq!(c, Some(Some(r#"{"status":200,"for":"r3"}"#.to_string())));
+        {
+            let state = link.state.lock().unwrap();
+            assert!(state.replies.is_empty() && state.abandoned.is_empty(), "the dropped request's answer is nobody's, and is not kept");
+        }
+        assert_eq!(first.take(), Some(None), "taken once only");
+        // The main process goes before answering a fourth.
+        let mut fourth = ask(4);
+        main.join().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut last = None;
+        while last.is_none() && std::time::Instant::now() < deadline {
+            last = fourth.take();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(last, Some(None), "never answered: said so, nobody waiting for ever");
+        drop(fourth);
+        assert!(link.state.lock().unwrap().abandoned.is_empty(), "nothing kept for a request of a link that closed");
+        drop_page(9301);
     }
 }
