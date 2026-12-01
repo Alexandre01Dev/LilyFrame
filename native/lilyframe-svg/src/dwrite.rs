@@ -259,18 +259,23 @@ unsafe fn in_memory_file(dw: &DirectWrite, full: &std::path::Path) -> Option<Com
 
 /// A font file's DirectWrite face, made once.
 fn face(path: &str) -> Option<Com> {
-    static FACES: OnceLock<Mutex<HashMap<String, Option<Com>>>> = OnceLock::new();
+    face_at(path, 0)
+}
+
+/// A face of a font file (its index in a collection, 0 for a file of one), made once.
+fn face_at(path: &str, index: u32) -> Option<Com> {
+    static FACES: OnceLock<Mutex<HashMap<(String, u32), Option<Com>>>> = OnceLock::new();
     let faces = FACES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = faces.lock().ok()?;
-    if let Some(f) = map.get(path) {
+    if let Some(f) = map.get(&(path.to_string(), index)) {
         return *f;
     }
-    let made = make_face(path);
-    map.insert(path.to_string(), made);
+    let made = make_face(path, index);
+    map.insert((path.to_string(), index), made);
     made
 }
 
-fn make_face(path: &str) -> Option<Com> {
+fn make_face(path: &str, index: u32) -> Option<Com> {
     // A file on a local disk only (fonts::local_font_file): not a share's, a device's or a relative one, by its bytes or
     // by its path.
     if !crate::fonts::local_font_file(path) {
@@ -310,7 +315,7 @@ fn make_face(path: &str) -> Option<Com> {
             // IDWriteFactory::CreateFontFace (9).
             let create: unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void, u32, u32, *mut *mut c_void) -> Hresult =
                 dw.factory.method(9);
-            if create(dw.factory.0, face_type, 1, &file.0, 0, 0, &mut face) < 0 {
+            if create(dw.factory.0, face_type, 1, &file.0, index, 0, &mut face) < 0 {
                 face = std::ptr::null_mut();
             }
         }
@@ -434,6 +439,150 @@ fn rasterize(path: &str, size: f32, glyph: u16, quarter: u8, gasp_v1: bool, hint
         analysis.release();
         Some(mask)
     }
+}
+
+// ---- An HTML glyph as the engine draws it, for a host that draws without the engine (FrogLight's CPU renderer). ----
+
+/// A glyph's raw ClearType coverage, three bytes a pixel (red, green, blue), as FrogEngine-CPP's engine_font.cpp
+/// rasterises a glyph of HTML text under its "edge" preset (rasteriseRun: DirectWrite's CLEARTYPE_3x1 texture, kept per
+/// channel): its box from the pen's pixel and the baseline (left, top) and its size.
+pub struct LcdMask {
+    pub left: i32,
+    pub top: i32,
+    pub width: usize,
+    pub height: usize,
+    pub rgb: Vec<u8>,
+}
+
+/// A face named as the compilers name it, "file#index" for a collection's (one to four digits after the last '#'):
+/// its file and index.
+fn split_face(spec: &str) -> (&str, u32) {
+    if let Some(at) = spec.rfind('#') {
+        let digits = &spec[at + 1..];
+        if (1..=4).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return (&spec[..at], digits.parse().unwrap_or(0));
+        }
+    }
+    (spec, 0)
+}
+
+/// Whether a face has a `gasp` table of version 1 or more, and hinting instructions (maxp 1.0's maxSizeOfInstructions),
+/// as engine_font.cpp's chooseDirectWriteMode reads them.
+fn gasp_and_hinting(face: Com) -> (bool, bool) {
+    let be16 = |p: *const u8| unsafe { u16::from_be_bytes([*p, *p.add(1)]) };
+    let tag = |a: u8, b: u8, c: u8, d: u8| u32::from(a) | (u32::from(b) << 8) | (u32::from(c) << 16) | (u32::from(d) << 24);
+    let (mut gasp_v1, mut hinted) = (false, false);
+    // SAFETY: COM calls on a live face; a table's bytes are read within its size and released after.
+    unsafe {
+        // IDWriteFontFace::TryGetFontTable (12), ReleaseFontTable (13).
+        #[allow(clippy::type_complexity)]
+        let get: unsafe extern "system" fn(*mut c_void, u32, *mut *const u8, *mut u32, *mut *mut c_void, *mut i32) -> Hresult =
+            face.method(12);
+        let release: unsafe extern "system" fn(*mut c_void, *mut c_void) = face.method(13);
+        for (name, which) in [(tag(b'g', b'a', b's', b'p'), 0), (tag(b'm', b'a', b'x', b'p'), 1)] {
+            let (mut data, mut bytes, mut context, mut exists) = (std::ptr::null::<u8>(), 0u32, std::ptr::null_mut(), 0i32);
+            if get(face.0, name, &mut data, &mut bytes, &mut context, &mut exists) < 0 || exists == 0 || data.is_null() {
+                continue;
+            }
+            if which == 0 && bytes >= 4 {
+                gasp_v1 = be16(data) >= 1;
+            } else if which == 1 && bytes >= 32 && be16(data) == 1 && be16(data.add(2)) == 0 {
+                hinted = be16(data.add(26)) != 0;
+            }
+            release(face.0, context);
+        }
+    }
+    (gasp_v1, hinted)
+}
+
+/// A character's glyph (or a glyph index, as the engine takes one: a code point from 0x100000 to 0x10FFFD is the glyph
+/// `cp - 0x100000`) of the face `spec` at `size` device pixels, offset by `quarter` quarters of a pixel, as the engine
+/// rasterises it under its "edge" preset: the size as is and DirectWrite's recommended mode (natural symmetric) for a
+/// face with a `gasp` table of version 1, an unhinted one or one over 20 px; the size rounded and the natural mode
+/// otherwise; grid fitting on; ClearType's 3x1 texture. Not kept: the caller keeps what it draws. None where
+/// DirectWrite is not there or does not have the face.
+pub fn lcd_glyph(spec: &str, size: f32, codepoint: u32, quarter: u8) -> Option<LcdMask> {
+    static MODES: OnceLock<Mutex<HashMap<String, (bool, bool)>>> = OnceLock::new();
+    let dw = direct_write()?;
+    let (file, index) = split_face(spec);
+    let face = face_at(file, index)?;
+    let (gasp_v1, hinted) = {
+        let modes = MODES.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut map = modes.lock().ok()?;
+        *map.entry(spec.to_string()).or_insert_with(|| gasp_and_hinting(face))
+    };
+    // SAFETY: COM calls on live objects; the glyph run's arrays are locals that outlive the calls.
+    unsafe {
+        let glyph: u16 = if (0x10_0000..=0x10_FFFD).contains(&codepoint) {
+            (codepoint - 0x10_0000) as u16
+        } else {
+            // IDWriteFontFace::GetGlyphIndices (11).
+            let indices: unsafe extern "system" fn(*mut c_void, *const u32, u32, *mut u16) -> Hresult = face.method(11);
+            let mut g = 0u16;
+            if indices(face.0, &codepoint, 1, &mut g) < 0 {
+                return None;
+            }
+            g
+        };
+        let (em, mode) = if gasp_v1 || size > 20.0 || !hinted {
+            let mut mode = RENDERING_MODE_NATURAL_SYMMETRIC;
+            let recommended: unsafe extern "system" fn(*mut c_void, f32, f32, u32, *mut c_void, *mut u32) -> Hresult = face.method(15);
+            if dw.params.0.is_null() || recommended(face.0, size, 1.0, MEASURING_MODE_NATURAL, dw.params.0, &mut mode) < 0 {
+                mode = RENDERING_MODE_NATURAL_SYMMETRIC;
+            }
+            if mode == RENDERING_MODE_OUTLINE || mode == RENDERING_MODE_DEFAULT {
+                mode = RENDERING_MODE_NATURAL_SYMMETRIC;
+            }
+            (size, mode)
+        } else {
+            ((size + 0.5).floor().max(1.0), RENDERING_MODE_NATURAL)
+        };
+        let advance = 0.0f32;
+        let offset = GlyphOffset { advance_offset: f32::from(quarter & 3) * 0.25, ascender_offset: 0.0 };
+        let run = GlyphRun {
+            font_face: face.0,
+            font_em_size: em,
+            glyph_count: 1,
+            glyph_indices: &glyph,
+            glyph_advances: &advance,
+            glyph_offsets: &offset,
+            is_sideways: 0,
+            bidi_level: 0,
+        };
+        #[allow(clippy::type_complexity)]
+        let analyze: unsafe extern "system" fn(*mut c_void, *const GlyphRun, *const c_void, u32, u32, u32, u32, f32, f32, *mut *mut c_void) -> Hresult =
+            dw.factory.method(30);
+        let mut analysis: *mut c_void = std::ptr::null_mut();
+        if analyze(dw.factory.0, &run, std::ptr::null(), mode, MEASURING_MODE_NATURAL, GRID_FIT_MODE_ENABLED, ANTIALIAS_MODE_CLEARTYPE, 0.0, 0.0, &mut analysis) < 0
+            || analysis.is_null()
+        {
+            return None;
+        }
+        let analysis = Com(analysis);
+        let mut r = Rect::default();
+        let bounds: unsafe extern "system" fn(*mut c_void, u32, *mut Rect) -> Hresult = analysis.method(3);
+        bounds(analysis.0, TEXTURE_CLEARTYPE_3X1, &mut r);
+        let (w, h) = ((r.right - r.left).max(0) as usize, (r.bottom - r.top).max(0) as usize);
+        let mut mask = LcdMask { left: r.left, top: r.top, width: 0, height: 0, rgb: Vec::new() };
+        if w > 0 && h > 0 {
+            let mut texture = vec![0u8; w * h * 3];
+            let create: unsafe extern "system" fn(*mut c_void, u32, *const Rect, *mut u8, u32) -> Hresult = analysis.method(4);
+            if create(analysis.0, TEXTURE_CLEARTYPE_3X1, &r, texture.as_mut_ptr(), texture.len() as u32) < 0 {
+                analysis.release();
+                return None;
+            }
+            (mask.width, mask.height, mask.rgb) = (w, h, texture);
+        }
+        analysis.release();
+        Some(mask)
+    }
+}
+
+/// The engine's eight coverage tables for its "edge" preset (contrast 1, sRGB gamma; coverageTableRows): row `b` serves
+/// a colour channel (subpixel text) or a luminance (grayscale text) in the b-th eighth of 0..255.
+pub fn coverage_rows() -> &'static [[u8; 256]; 8] {
+    static ROWS: OnceLock<[[u8; 256]; 8]> = OnceLock::new();
+    ROWS.get_or_init(|| std::array::from_fn(|row| correcting_table(((row << 5) | (row << 2) | (row >> 1)) as u32, 1.0, 0.0)))
 }
 
 // ---- Skia's coverage tables (SkMaskGamma), as engine_font.cpp builds them. ----

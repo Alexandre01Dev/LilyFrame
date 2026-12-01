@@ -891,6 +891,9 @@ pub struct LiveSite {
     changes: DomChanges,
     /// The nodes the records took out of the tree since the last `reclaim` (some put back since).
     detached: Vec<ElementId>,
+    /// The bridge's ids this side stopped answering to without freeing their element (`take_forgotten`): a text node
+    /// whose element a `textContent` assignment kept for the new text.
+    forgotten: Vec<i32>,
 }
 
 
@@ -1079,6 +1082,7 @@ impl LiveSite {
             compiles: 0,
             changes: DomChanges::default(),
             detached: Vec::new(),
+            forgotten: Vec::new(),
         };
         // Ids in document order, the document 0 (the C# bundle writer's numbering).
         let mut next = 1;
@@ -1211,6 +1215,12 @@ impl LiveSite {
             page.forget_elements(&freed);
         }
         freed_ids
+    }
+
+    /// The bridge's ids this side no longer answers to since the last call, their elements kept for other nodes (the
+    /// host's maps keyed by them let them go, as for `reclaim`'s).
+    pub fn take_forgotten(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.forgotten)
     }
 
     /// How many elements the site's DOM holds in all, freed places included, and how many of them are free.
@@ -1429,6 +1439,25 @@ impl LiveSite {
                 let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
                 self.note_children(e);
                 self.changes.sheets |= self.is_sheet(e);
+                // An element holding one text whose text is set again (a counter, a table's cells rewritten each tick):
+                // that text's element kept, its text the new one and its id the new node's, as a `data` record would
+                // change it. A new element each time left the old one taken out until the page was next compiled,
+                // which a text changed in place never asks for: a page rewriting 1,000 cells four times a second grew
+                // FrogLight by some 75 MB a minute. (The old text node, if its script still holds it and puts it back,
+                // comes back whole, as a node the page does not have.)
+                if let (Some(t), [only]) = (id("t"), self.dom[e].children.as_slice())
+                    && self.dom[*only].is_text()
+                    && !self.by_id.contains_key(&t)
+                {
+                    let only = *only;
+                    if let Some(old) = self.ids.remove(&only) {
+                        self.by_id.remove(&old);
+                        self.forgotten.push(old);
+                    }
+                    self.dom.el(only).text = Some(x.to_string());
+                    self.register(only, t);
+                    return true;
+                }
                 let children = std::mem::take(&mut self.dom.el(e).children);
                 for c in children {
                     self.dom.el(c).parent = None;

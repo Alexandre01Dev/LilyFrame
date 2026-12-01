@@ -39,6 +39,7 @@ mod win {
         pub fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
         pub fn GetProcessHeap() -> *mut c_void;
         pub fn HeapCompact(heap: *mut c_void, flags: u32) -> usize;
+        pub fn HeapSetInformation(heap: *mut c_void, class: u32, information: *const c_void, length: usize) -> i32;
         pub fn K32EnumProcessModules(process: *mut c_void, modules: *mut *mut c_void, cb: u32, needed: *mut u32) -> i32;
         pub fn K32GetModuleInformation(process: *mut c_void, module: *mut c_void, info: *mut ModuleInfo, cb: u32) -> i32;
         pub fn K32GetModuleBaseNameW(process: *mut c_void, module: *mut c_void, name: *mut u16, size: u32) -> u32;
@@ -178,12 +179,28 @@ pub fn modules() -> Vec<(String, usize)> {
     out
 }
 
+/// The name of the module mapped at `base` (its allocation base), if one is.
+#[cfg(windows)]
+pub fn module_name(base: usize) -> Option<String> {
+    // SAFETY: a module handle is its base; a name buffer of 260 units.
+    unsafe {
+        let mut name = [0u16; 260];
+        let n = win::K32GetModuleBaseNameW(win::GetCurrentProcess(), base as *mut std::ffi::c_void, name.as_mut_ptr(), 260) as usize;
+        (n > 0).then(|| String::from_utf16_lossy(&name[..n]))
+    }
+}
+
 /// Gives the pages the process does not touch back to the system (LilyMemory.Trim's working set), and the heap's
 /// free blocks.
 pub fn trim() {
     #[cfg(windows)]
     unsafe {
         win::HeapCompact(win::GetProcessHeap(), 0);
+        // HeapOptimizeResources (3, HEAP_OPTIMIZE_RESOURCES_INFORMATION version 1): the process heap (the Rust
+        // allocator's) gives back its free blocks' pages and its low-fragmentation caches, committed until now. Not
+        // every heap (a null handle): the drivers' own may be made without serialisation and used by their threads.
+        let optimize: [u32; 2] = [1, 0];
+        win::HeapSetInformation(win::GetProcessHeap(), 3, optimize.as_ptr().cast(), 8);
         win::SetProcessWorkingSetSize(win::GetCurrentProcess(), usize::MAX, usize::MAX);
     }
     // macOS keeps no working set to give back; what the allocator holds free is: its free pages go back to the system.
