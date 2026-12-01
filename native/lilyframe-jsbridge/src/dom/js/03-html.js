@@ -1177,6 +1177,18 @@
       return null;
     }
   }
+  // A Blob's image given to the host under its blob: URL as the URL is made (URL.createObjectURL, 07-window.js): a style
+  // may name the URL (a background, a list's marker, a border's image), which no img loads, and the host draws a CSS
+  // image from the bytes it was given only. Blink's style loads a blob: URL's image as any other. Before, such a
+  // background stayed blank: an img of the URL gave the host its bytes, nothing else did. A raster image by its bytes
+  // (its header, natively, whatever the Blob's type says: Blink's decoders sniff it), an SVG by its type
+  // (image/svg+xml, as Blink takes an SVG image), at most MAX_REMOTE_IMAGE_BYTES. A revoked URL's image stays with the
+  // host: what was shown of it stays shown (its FIFO lets it go). `record`: blobData's { bytes, type }.
+  function putBlobImage(url, record) {
+    if (!record || !record.bytes || !record.bytes.length || record.bytes.length > MAX_REMOTE_IMAGE_BYTES) return;
+    if (record.type !== 'image/svg+xml' && !imageInfoOf(record.bytes)) return;
+    putHostImage(url, record.bytes);
+  }
   function rememberRemoteImage(key, value) {
     if (!remoteImageCache.has(key) && remoteImageCache.size >= MAX_REMOTE_IMAGE_CACHE) {
       const oldest = remoteImageCache.keys().next().value;

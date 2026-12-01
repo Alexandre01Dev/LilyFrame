@@ -1629,6 +1629,43 @@ fn blob_and_data_url_images_draw() {
     assert_eq!(r, format!(r#"[["load",2,3,"{shown}"],["load",2,3,"{shown}"]]"#));
 }
 
+/// A Blob's image is given to the host under its blob: URL as the URL is made, for a style that names it (a div's
+/// background: the host draws a CSS image from the bytes it was given only): a raster by its bytes whatever its type
+/// says, an SVG typed image/svg+xml; not a Blob that is no image (a script), nor an SVG's text not typed so. Revoking
+/// the URL takes nothing back. (Before: only an img loading the URL gave the host its bytes, so a background of a
+/// fetched picture's blob: URL stayed blank, as Claude's sign-in challenge's tiles did.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_blob_urls_image_is_given_to_the_host_for_a_style_to_name() {
+    let png = png_oriented_8();
+    let b64 = crate::image::base64(&png);
+    let w = site_with(&[]);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const b64 = '{b64}';
+             const svgText = '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"/>';
+             const png = URL.createObjectURL(new Blob([bytesOf(b64)], {{ type: 'image/png' }}));
+             const untyped = URL.createObjectURL(new Blob([bytesOf(b64)]));
+             const script = URL.createObjectURL(new Blob(['console.log(1)'], {{ type: 'text/javascript' }}));
+             const svg = URL.createObjectURL(new Blob([svgText], {{ type: 'image/svg+xml' }}));
+             const plain = URL.createObjectURL(new Blob([svgText], {{ type: 'text/plain' }}));
+             document.body.style.backgroundImage = 'url(' + png + ')';
+             URL.revokeObjectURL(png);
+             return [png, untyped, script, svg, plain].join(' ');"
+        ),
+    );
+    let urls: Vec<&str> = r.trim_matches('"').split(' ').collect();
+    assert_eq!(urls.len(), 5, "{r}");
+    assert!(urls.iter().all(|u| u.starts_with("blob:")), "{r}");
+    let kept = |url: &str| w.host.kept_images.get(url).and_then(|b| crate::image::unbase64(b.as_bytes()));
+    assert_eq!(kept(urls[0]).as_deref(), Some(&png[..]), "the PNG's, typed: {:?}", w.host.kept_images.keys());
+    assert_eq!(kept(urls[1]).as_deref(), Some(&png[..]), "the PNG's, untyped: {:?}", w.host.kept_images.keys());
+    assert_eq!(kept(urls[2]), None, "a script's");
+    assert!(kept(urls[3]).is_some_and(|b| b.starts_with(b"<svg")), "the SVG's: {:?}", w.host.kept_images.keys());
+    assert_eq!(kept(urls[4]), None, "an SVG's text typed text/plain");
+}
+
 /// createPattern tiles an image's pixels from the user space's origin as its repetition says (null and "" repeat); an
 /// unknown repetition is a SyntaxError, a missing one a TypeError, as Blink's. (Before: a pattern filled nothing.)
 #[cfg(any(target_os = "macos", windows))]
