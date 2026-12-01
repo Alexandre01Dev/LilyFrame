@@ -59,6 +59,9 @@ impl AppChrome {
     pub fn answered(&mut self, hit_test: bool) -> Answer {
         self.system_hit_test = hit_test;
         if hit_test {
+            // The count starts again: a window keeps its overlay for hours and its regions change at every resize, so
+            // refusals spread over a session (a start's, then one now and then) are not an engine that never hit-tests.
+            self.refusals = 0;
             Answer::Hit
         } else if self.refusals < 3 {
             self.refusals += 1;
@@ -254,6 +257,13 @@ mod tests {
         assert!(!never.system_hit_test);
         let mut at_once = AppChrome::default();
         assert_eq!(at_once.answered(true), Answer::Hit);
+        // Three refusals at the start and three later, each run ended by a yes: never given up (a Windows window that
+        // went back to the system's frame after a few resizes, 2026-12-01).
+        let mut now_and_then = AppChrome::default();
+        for _ in 0..3 {
+            let run: Vec<Answer> = [false, false, false, true].into_iter().map(|h| now_and_then.answered(h)).collect();
+            assert_eq!(run, [Answer::AskAgain, Answer::AskAgain, Answer::AskAgain, Answer::Hit]);
+        }
     }
 
     /// macOS: a press is the window's where the page's last region under it is a drag one (a no-drag region over a drag
