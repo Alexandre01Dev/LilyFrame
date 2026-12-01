@@ -66,9 +66,26 @@ pub const MAX_TIMERS: usize = 1024;
 /// The shortest interval of a repeating timer (HTML's clamp of nested timers), so that one cannot spin the host.
 pub const MIN_INTERVAL_MS: f64 = 4.0;
 
-/// What the page's root element's `data-platform` says natively: the web build's runtime says `web desktop` or
-/// `web mobile` (froglet-page.js), so that one page's CSS serves every target.
-pub const PLATFORM: &str = "native desktop";
+/// What the page's root element's `data-platform` says natively: the operating system, named as Froglet's
+/// std.platform `name()` names it (LILYFRAME_MOBILE_PLAN.md §9). The web build's runtime says `web` (froglet-page.js),
+/// so that one page's CSS serves every target ([data-platform=web], [data-platform=macos]).
+pub const PLATFORM: &str = if cfg!(target_os = "windows") {
+    "windows"
+} else if cfg!(target_os = "android") {
+    "android"
+} else if cfg!(target_os = "ios") {
+    "ios"
+} else if cfg!(target_os = "macos") {
+    "macos"
+} else if cfg!(target_os = "linux") {
+    "linux"
+} else {
+    "unknown"
+};
+
+/// What the page's root element's `data-form-factor` says natively: `desktop`, FrogLight's only form today. The web
+/// build's runtime says `mobile`, `tablet` or `desktop`, from media queries.
+pub const FORM_FACTOR: &str = "desktop";
 /// The folder of a site the libraries are in.
 pub const LIBRARY_DIR: &str = ".lily/froglet";
 
@@ -661,10 +678,11 @@ impl FrogletWorld {
             }
         }
         self.next_node = self.next_node.max(highest.saturating_add(1));
-        // The platform the page runs on, as the web build's froglet-page.js says it (`web desktop`, `web mobile`): one
-        // page's CSS serves every target with [data-platform~=native] or [data-platform~=mobile] (FROGLET_SPEC.md §15.3).
+        // Where the page runs, as the web build's froglet-page.js says it (`web`; `mobile`, `tablet`, `desktop`): one
+        // page's CSS serves every target with [data-platform=...] and [data-form-factor=...] (FROGLET_SPEC.md §15.3).
         if let Some(root) = root {
             self.record(&format!("{{\"o\":\"attr\",\"i\":{root},\"n\":\"data-platform\",\"v\":\"{PLATFORM}\"}}"));
+            self.record(&format!("{{\"o\":\"attr\",\"i\":{root},\"n\":\"data-form-factor\",\"v\":\"{FORM_FACTOR}\"}}"));
         }
         Ok(())
     }

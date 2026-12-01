@@ -153,7 +153,7 @@ fn the_native_and_web_builds_of_the_counter_return_the_same_effects() {
 }
 
 #[test]
-fn the_root_says_the_page_runs_natively() {
+fn the_root_says_which_system_and_form_the_page_runs_on() {
     let Some(lib) = library() else {
         eprintln!("LFH_FROGLET_LIB and FROG_CLI not set: skipped");
         return;
@@ -163,8 +163,13 @@ fn the_root_says_the_page_runs_natively() {
     let load = r#"{"document":{"i":0,"t":"root","a":{},"c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"#;
     world.call("__lily_load", load).unwrap();
     let records = world.call("__lily_mutations", "").unwrap();
-    assert!(records.contains(r#"{"o":"attr","i":1,"n":"data-platform","v":"native desktop"}"#), "{records}");
-    assert_eq!(froglet::PLATFORM, "native desktop");
+    // The operating system, as std.platform's name() says it natively; "web" is the browser's.
+    let system = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    assert_eq!(froglet::PLATFORM, system);
+    assert_eq!(froglet::FORM_FACTOR, "desktop");
+    let platform = format!(r#"{{"o":"attr","i":1,"n":"data-platform","v":"{system}"}}"#);
+    assert!(records.contains(&platform), "{records}");
+    assert!(records.contains(r#"{"o":"attr","i":1,"n":"data-form-factor","v":"desktop"}"#), "{records}");
 }
 
 /// A seeded generator (xorshift64*): the same batches at every run.

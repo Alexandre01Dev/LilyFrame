@@ -46,7 +46,10 @@ The same page and logic build to plain HTML, CSS and JavaScript (`frog build --t
 frog build --target web examples/FrogletPageLogic/site -o site-web
 ```
 
-`site-web/` holds `index.html`, `logic.js` (the logic) and `froglet-page.js` (the page runtime). The section "The same
+`site-web/` holds `index.html`, `logic.js` (the logic) and `froglet-page.js` (the page runtime). In both builds the page's
+root says where it runs, for its CSS: `data-platform` is `web` in a browser and the operating system in FrogLight
+(`windows`, `macos`, `linux`). `data-form-factor` is `mobile`, `tablet` or `desktop` in a browser, and `desktop` in
+FrogLight. The section "The same
 logic in a browser" of [docs/froglet-page-logic.md](../../docs/froglet-page-logic.md) has the details.
 
 ## Tests

@@ -204,13 +204,18 @@ frog build --target web examples/FrogletPageLogic/site -o site-web
 - **Structure effects.** They are not in either runtime yet (`lily/scalpel-v2`). `froglet.effects` is the hook a page
   can register them through meanwhile.
 - **Platforms.** One code base for every target:
-  - the logic asks with `std.platform` (`isWeb()`, `isNative()`, `form()` desktop or mobile);
+  - the logic asks with `std.platform`: `isWeb()`, `isNative()`, `name()` (`web`, or the operating system) and
+    `form()` (`mobile`, `tablet` or `desktop`);
   - a module replaces only what differs with `name.web.flet` or `name.native.flet` beside `name.flet`;
-  - the page's root carries `data-platform`, for CSS next to its media queries. The host sets `native desktop`
-    (`froglet::PLATFORM`); the browser runtime sets `web desktop` or `web mobile`.
+  - the page's root carries two attributes, for CSS next to its media queries (LILYFRAME_MOBILE_PLAN.md §9):
+    - `data-platform`: the host sets the operating system (`windows`, `macos`, `linux`; `froglet::PLATFORM`), and
+      the browser runtime sets `web`;
+    - `data-form-factor`: the host sets `desktop` (`froglet::FORM_FACTOR`). The browser runtime sets `mobile` or
+      `tablet` for a coarse pointer that cannot hover (a tablet when the screen's shorter side is at least 600 CSS
+      pixels), else `desktop`.
 - **Size.** For the counter, `froglet-page.js` is 5.0 KB raw, 2.6 KB gzipped, with only the parts the logic uses
   (timers, send). With every part it stays under the 3 KB budget gzipped. `logic.js` is 3.0 KB raw, 1.2 KB gzipped.
-  In total the counter ships 3.8 KB of JavaScript gzipped:
+  In total the counter ships 3.9 KB of JavaScript gzipped:
   - Preact's version ships 5.7 KB;
   - Vue's ships 22.6 KB;
   - Svelte's ships 21.7 KB.
@@ -223,7 +228,7 @@ frog build --target web examples/FrogletPageLogic/site -o site-web
   Node) return the same effects for the same 16 calls;
 - `the_web_page_runtime_takes_and_refuses_the_batches_the_host_does`: `froglet-page.js`'s checks and `parse_effects`
   agree on 50,000 seeded batches, well formed or not;
-- `the_root_says_the_page_runs_natively`: the host's `data-platform`.
+- `the_root_says_which_system_and_form_the_page_runs_on`: the host's `data-platform` and `data-form-factor`.
 
 The tests need `FROG_CLI` (or `LFH_FROGLET_LIB` and `LFH_FROGLET_WEB`) and Node (on PATH, or `LFH_NODE`).
 
