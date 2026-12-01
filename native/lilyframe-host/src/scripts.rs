@@ -567,6 +567,29 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
         }
+        "script.ahead" => {
+            // Scripts the page will load soon (`["/assets/a.js", ...]`, each named as `script.load` is asked: a module's
+            // imports, a `<link rel=modulepreload>`, a deferred script): a page from the web's are asked of the main
+            // process now, all at once (`electron::scheme_file_ahead`), `script.load` then taking each answer, as
+            // Chromium fetches a module graph and a page's preloads at the same time. Before, each was fetched when it
+            // was loaded, one after the other: Claude's sign-in page spent 7 s of a white window on its 174 modules.
+            // Nothing for the page's own files, for anything else, and for a worker's realm.
+            if CALLER.with(|c| c.get()) == REALM_WORKER {
+                return Some("0".into());
+            }
+            let asked = json::parse(arg)?;
+            let mut sent = 0;
+            for src in asked.array().iter().filter_map(Json::str).take(256) {
+                if data.sources.contains_key(src) {
+                    continue;
+                }
+                if let Some(address) = crate::electron::network_address(src) {
+                    crate::electron::scheme_file_ahead(&address);
+                    sent += 1;
+                }
+            }
+            Some(sent.to_string())
+        }
         "textrects" => {
             // A text range's boxes, one for each line it is on (`Range.getClientRects`): the element's id, and the range's
             // start and end in the element's text (the characters of its text leaves in order). [x, y, width, height]
