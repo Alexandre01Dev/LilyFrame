@@ -19,6 +19,9 @@
 //! window: `lfh_view_app`, `lfh_view_title`, `lfh_view_title_regions`, `lfh_view_set_window` (the window controls
 //! overlay and the title bar FrogLight's `--app` shows).
 //!
+//! Part 4 (`ffi_inspect.rs`, docs/inspector.md milestone 2): the inspector of a lilyframe-ui document the host builds
+//! and draws itself, its endpoint answered once a frame and its overlay handed back as draw items.
+//!
 //! Every call on a view is checked before it is touched: a handle this library opened and has not freed (a freed or
 //! forged one is `LFH_INVALID_ARGUMENT`, never read), from the thread that opened it (`LFH_WRONG_THREAD`), not from
 //! inside another call on it, as a host's callback might (`LFH_BUSY`; a destroy then waits for the call's end), and not
@@ -1209,6 +1212,11 @@ pub mod fault {
         }
     }
 }
+
+/// Part 4: the inspector of a document the host draws itself (`lfh_inspect_*`).
+#[path = "ffi_inspect.rs"]
+pub mod inspect;
+pub use inspect::*;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lfh_abi_version() -> u32 {

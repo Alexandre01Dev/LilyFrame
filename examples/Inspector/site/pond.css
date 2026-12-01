@@ -1,0 +1,3 @@
+/* The demo's own stylesheet, as the Network and Sources panels list it. */
+header .logo { width: 26px; height: 26px; }
+.card .value { font-variant-numeric: tabular-nums; }

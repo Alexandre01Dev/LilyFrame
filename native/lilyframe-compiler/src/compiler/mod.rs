@@ -209,6 +209,15 @@ pub struct CompiledPage {
 }
 
 impl CompiledPage {
+    /// The rules that match `element` of its DOM, as an inspector shows them (`Cascade::matched_rules`): none without
+    /// a kept compilation (`CompileOptions::keep_compilation`).
+    pub fn matched_rules(&mut self, element: crate::html::ElementId) -> Vec<crate::cascade::MatchedRule> {
+        let Some(compilation) = self.compilation.as_deref_mut() else { return Vec::new() };
+        let Some(e) = self.dom.nodes.get(element) else { return Vec::new() };
+        let inline = e.attr("style").map(str::to_string);
+        compilation.cascade.matched_rules(&self.dom, element, inline.as_deref())
+    }
+
     /// The page refused (the matching past its budget, `selector::MAX_MATCH_STEPS`): nothing of it drawn, its reason
     /// first among what it could not compile, in place of the rules the matching gave up on past it.
     pub(crate) fn refuse(&mut self, why: String) {

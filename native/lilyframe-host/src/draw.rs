@@ -232,7 +232,28 @@ pub struct DrawList {
     /// Device pixels a pixel of the list's (the view's frame gives it; 1 otherwise): a dashed or dotted shape's centre
     /// line is found on whole device pixels (`rounded::centre_line_corners`). Kept when the list is cleared.
     pub pixel_scale: f32,
+    /// Paint attribution, for the inspector's `paint.at` (docs/inspector.md): from each mark's item on, until the next
+    /// mark, the items were drawn for that node of that view. Recorded only while `track_owners` is set.
+    pub owner_marks: Vec<OwnerMark>,
+    /// Whether `mark_owner` records anything (set by a host while its inspector is open). Kept when the list is cleared.
+    pub track_owners: bool,
+    /// The view drawing now (`View::inspect_id`; 0 for none: the host's own drawing).
+    owner_view: u64,
 }
+
+/// One mark of a list's paint attribution (`DrawList::owner_marks`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnerMark {
+    /// The first item it covers.
+    pub item: u32,
+    /// The view that drew them (`View::inspect_id`), 0 for none.
+    pub view: u64,
+    /// The page node they were drawn for, `NO_OWNER` for none (a view's scroll bar, the host's own drawing).
+    pub node: u32,
+}
+
+/// `OwnerMark::node` for items drawn for no node.
+pub const NO_OWNER: u32 = u32::MAX;
 
 /// The most rounded clips' masks a frame opens (each two layers, each a render target of the renderer's): past them,
 /// what reaches a rounded corner is drawn as it is, its corner square (a page of a thousand rounded cards, or one drawing
@@ -340,6 +361,9 @@ impl DrawList {
             cut_shapes: false,
             round_clips: false,
             pixel_scale: 1.0,
+            owner_marks: Vec::new(),
+            track_owners: false,
+            owner_view: 0,
         }
     }
 
@@ -370,6 +394,46 @@ impl DrawList {
         self.blur_budget = crate::shadow::BLUR_WORK_PER_FRAME;
         self.stand_ins = crate::shadow::STAND_INS_PER_FRAME;
         self.shapes.clear();
+        self.owner_marks.clear();
+        self.owner_view = 0;
+    }
+
+    /// The items drawn from now on are `node`'s (None: no node's) in the view drawing now. Nothing unless
+    /// `track_owners`.
+    pub fn mark_owner(&mut self, node: Option<usize>) {
+        if !self.track_owners {
+            return;
+        }
+        let mark = OwnerMark { item: self.items.len() as u32, view: self.owner_view, node: node.map_or(NO_OWNER, |n| n as u32) };
+        match self.owner_marks.last_mut() {
+            Some(last) if last.item == mark.item => *last = mark,
+            Some(last) if last.view == mark.view && last.node == mark.node => {}
+            _ => self.owner_marks.push(mark),
+        }
+    }
+
+    /// A view starts drawing into the list (`View::frame`): the view that was drawing before is given back, for
+    /// `owner_view_leave`.
+    pub fn owner_view_enter(&mut self, view: u64) -> u64 {
+        let before = self.owner_view;
+        self.owner_view = view;
+        self.mark_owner(None);
+        before
+    }
+
+    /// The view that started drawing last is done: what follows is `before`'s again, no node's until it marks one.
+    pub fn owner_view_leave(&mut self, before: u64) {
+        self.owner_view = before;
+        self.mark_owner(None);
+    }
+
+    /// Who drew the item at `index`: the view and the node (None: the host, or no node), from the marks.
+    pub fn owner_of(&self, index: usize) -> (u64, Option<usize>) {
+        let at = self.owner_marks.partition_point(|m| m.item as usize <= index);
+        match at.checked_sub(1).map(|i| self.owner_marks[i]) {
+            Some(m) => (m.view, (m.node != NO_OWNER).then_some(m.node as usize)),
+            None => (0, None),
+        }
     }
 
     /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function),

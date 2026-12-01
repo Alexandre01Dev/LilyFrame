@@ -1,8 +1,9 @@
 //! H1 of the security audit of 2026-11-25: no panic crosses the C ABI. A panic unwinding out of an `extern "C"`
 //! function aborts the process ("panic in a function that cannot unwind", 0xC0000409): `lfh_view_animating`, outside
 //! any `catch_unwind`, took the host down with all its views on a page's `setTimeout(f, 1e300)`. Every export of
-//! `src/ffi.rs` runs its work in `guard` (LFH_PANIC for a status, the empty value otherwise), and the header declares
-//! exactly these: an export added without it, or merged from another branch without it, fails here.
+//! `src/ffi.rs` (and of `src/ffi_inspect.rs`, Part 4) runs its work in `guard` (LFH_PANIC for a status, the empty value
+//! otherwise), and the header declares exactly these: an export added without it, or merged from another branch
+//! without it, fails here.
 
 /// The exports of `src/ffi.rs` (`extern "C" fn lfh_…`), each with its body.
 fn exports(source: &str) -> Vec<(String, String)> {
@@ -51,8 +52,10 @@ fn declared(header: &str) -> Vec<String> {
 
 #[test]
 fn every_export_of_the_c_abi_runs_its_work_where_a_panic_is_caught() {
+    // The C ABI's exports, Part 4's (the inspector of a document the host draws) in a file of its own.
     let source = include_str!("../src/ffi.rs");
-    let exported = exports(source);
+    let mut exported = exports(source);
+    exported.extend(exports(include_str!("../src/ffi_inspect.rs")));
     assert!(exported.len() >= 17,"the exports were not found: {:?}", exported.iter().map(|e| &e.0).collect::<Vec<_>>());
     for (name, body) in &exported {
         assert!(body.contains("guard("), "{name} runs outside `guard`: a panic in it would abort the host's process");

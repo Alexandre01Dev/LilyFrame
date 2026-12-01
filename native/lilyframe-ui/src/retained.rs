@@ -4260,6 +4260,9 @@ pub use styles::chain_steps as style_chain_steps;
 mod accessibility;
 pub use accessibility::{AccessCounts, AccessNode, AccessSink, AccessTree, access_states};
 
+mod tree;
+pub use tree::{DocumentTree, TreeCounts, TreeNode, TreeSink, tree_flags};
+
 mod focus;
 pub use focus::{
     KeyAction, KeyError, KeyEvent, KeyEventKind, KeyFailure, KeyInput, MAX_KEY_INPUTS,

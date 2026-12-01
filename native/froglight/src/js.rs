@@ -65,6 +65,20 @@ unsafe extern "system" {
     fn GetCurrentThreadId() -> u32;
 }
 
+/// Wakes the loop's wait from any thread (the detached inspector window's link heard something).
+pub fn wake() {
+    #[cfg(windows)]
+    if let Some(&thread) = LOOP_THREAD.get() {
+        // SAFETY: an empty message to a thread id; harmless when the thread is gone.
+        unsafe { PostThreadMessageW(thread, 0, 0, 0) };
+        return;
+    }
+    if let Some(f) = POST_EMPTY_EVENT.get() {
+        // SAFETY: the engine's wake, callable from any thread.
+        unsafe { f() };
+    }
+}
+
 /// Called by the bridge on a worker's thread: news for the page (a message, a request of the host). The page pumps at
 /// the loop's next turn, which this wakes; nothing here touches the world.
 unsafe extern "C" fn wake_loop(_: *mut c_void) {
@@ -194,6 +208,11 @@ fn search() -> Option<std::path::PathBuf> {
         );
     }
     candidates.into_iter().find(|p| p.exists())
+}
+
+/// Whether the bridge can be found and loaded (loading it if it is not yet).
+pub fn available() -> bool {
+    api().is_some()
 }
 
 fn api() -> Option<&'static Api> {

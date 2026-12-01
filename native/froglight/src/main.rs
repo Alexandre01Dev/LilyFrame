@@ -25,6 +25,7 @@ mod frame_shots;
 mod heapprof;
 mod host;
 mod identity;
+mod inspector;
 mod js;
 mod media;
 mod webview;
@@ -330,6 +331,14 @@ struct Args {
     /// `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external`: what the
     /// user grants the page (lilyframe-host's `grants.rs`); nothing by default, whatever the page's path.
     grant: lilyframe_host::grants::Grants,
+    /// --inspect: the inspector open from the start (inspector.rs, docs/inspector.md); F12 opens it at any time.
+    inspect: bool,
+    /// `--inspect-port <port>` (or LILY_INSPECT_PORT): the inspector's protocol served to agents on the loopback
+    /// interface, the inspector open or not (docs/inspector.md, "Plugins and agents"); 0: any free port.
+    inspect_port: Option<u16>,
+    /// --inspector-window: this FrogLight is another's inspector in a window of its own (inspector.rs's `RemoteUi`),
+    /// started by it with its endpoint in LILY_INSPECTOR_REMOTE.
+    inspector_window: bool,
     self_test: bool,
     exit_after: Option<f64>,
     bench: Option<(BenchKind, usize)>,
@@ -646,6 +655,9 @@ fn parse() -> Result<Args, String> {
         scripts: true,
         net: None,
         grant: lilyframe_host::grants::Grants::none(),
+        inspect: false,
+        inspect_port: std::env::var("LILY_INSPECT_PORT").ok().and_then(|p| p.trim().parse().ok()),
+        inspector_window: false,
         self_test: false,
         exit_after: None,
         bench: None,
@@ -875,6 +887,9 @@ fn parse() -> Result<Args, String> {
             "--stats" => a.stats = true,
             "--steps-after" => a.steps_after = value(&mut i)?.parse().map_err(|_| "--steps-after ms")?,
             "--hidden" => a.hidden = true,
+            "--inspect" => a.inspect = true,
+            "--inspect-port" => a.inspect_port = Some(value(&mut i)?.parse().map_err(|_| "--inspect-port <port>")?),
+            "--inspector-window" => a.inspector_window = true,
             "--resident" => a.resident = true,
             "--quit-resident" => a.quit_resident = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
@@ -943,6 +958,26 @@ fn parse() -> Result<Args, String> {
 /// are the bridge's, as a renderer's are Chromium's. `--net` words: `capabilities` makes them one `capability net` line.
 const ELECTRON_NET: &str = "*,localNetwork=true,maxResponseBytes=17179869184,idleTimeoutMs=3600000";
 
+/// `--inspector-window`: the inspector's UI written to its folder and shown as this FrogLight's site, connected to the
+/// inspected FrogLight's endpoint (LILY_INSPECTOR_REMOTE, which that FrogLight set: a loopback address and its token,
+/// kept out of the command line). The UI reaches no network and is not kept resident.
+fn inspector_window(args: &mut Args) -> Result<inspector::RemoteUi, String> {
+    let url = std::env::var("LILY_INSPECTOR_REMOTE").map_err(|_| "LILY_INSPECTOR_REMOTE is not set (the inspected FrogLight sets it)")?;
+    let folder = snapshot::inspector_folder().ok_or("no folder of the user's own for the inspector's UI (LILYFRAME_CACHE)")?;
+    lilyframe_host::inspect::write_ui(&folder, &lilyframe_host::inspect::plugin_dirs())
+        .map_err(|e| format!("its UI could not be written to {}: {e}", folder.display()))?;
+    let remote = inspector::RemoteUi::connect(&url).map_err(|e| format!("the inspected window could not be reached: {e}"))?;
+    args.site = Some(folder.to_string_lossy().into_owned());
+    args.bundle = None;
+    args.page = "index.html".to_owned();
+    args.net = Some("off".to_owned());
+    args.inspect = false;
+    args.inspect_port = None;
+    args.resident = false;
+    args.app = false;
+    Ok(remote)
+}
+
 /// The options that script a run (its steps, its capture, its measures) rather than choose the app: a window the page
 /// opens (`open_window`) is the user's, started without them (its steps replayed there would open it again).
 const SCRIPTED_OPTIONS: &[&str] = &[
@@ -992,7 +1027,7 @@ fn main() {
             }
         }
     }
-    let args = match parse() {
+    let mut args = match parse() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("froglight: {e}");
@@ -1008,6 +1043,18 @@ fn main() {
             std::process::exit(1);
         }
         std::process::exit(0);
+    }
+    // Another FrogLight's inspector in a window of its own: the inspector's UI is the site, its requests go to that
+    // FrogLight and the answers come back (inspector.rs's RemoteUi). Nothing of the network, no snapshot, no resident.
+    let mut remote_ui = None;
+    if args.inspector_window {
+        match inspector_window(&mut args) {
+            Ok(r) => remote_ui = Some(r),
+            Err(e) => {
+                eprintln!("froglight: --inspector-window: {e}");
+                std::process::exit(1);
+            }
+        }
     }
     let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
         eprintln!(
@@ -1030,7 +1077,7 @@ fn main() {
             eprintln!("froglight: another FrogLight is starting for {bundle}: not kept");
         }
     }
-    let res = run(args, &bundle);
+    let res = run(args, &bundle, remote_ui);
     lilyframe_host::plugins::shutdown_all();
     if let Err(e) = res {
         eprintln!("froglight: {e}");
@@ -1295,7 +1342,7 @@ fn trace(stage: &str) {
     }
 }
 
-fn run(args: Args, bundle: &str) -> Result<(), String> {
+fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> Result<(), String> {
     let started = Instant::now();
     // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
     cpuprof::start();
@@ -1724,6 +1771,25 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         pages
     });
+    // The inspector (inspector.rs): its UI a page of its own beside the window's, in a world granted nothing (not the
+    // page's capabilities), whatever --scripts says of the page's own.
+    let inspector_worlds: lilyframe_host::view_pages::PageWorlds = std::rc::Rc::new(|| {
+        js::JsBridge::with_capabilities("").map(|w| (Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>, None))
+    });
+    let mut inspector = inspector::Panel::new(Some(inspector_worlds), view_page_options.clone(), args.inspect, capture.is_some());
+    // Agents (--inspect-port): the endpoint's address printed with its token, which only who started FrogLight sees,
+    // and written to agent.json, where the MCP bridge (scripts/inspector-mcp.py) finds it.
+    if let Some(port) = args.inspect_port {
+        match inspector.serve_agents(port) {
+            Ok((url, info)) => {
+                println!("inspector: agents at {url}");
+                if let Some(info) = info {
+                    println!("inspector: agent endpoint written to {}", info.display());
+                }
+            }
+            Err(e) => eprintln!("froglight: --inspect-port: no agent endpoint ({e})"),
+        }
+    }
     // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
     // (the page laid out, so that scripts asking for boxes get them).
     let mut steps_seen = 0usize;
@@ -1756,7 +1822,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // the page while its scripts build it.
     let snapshot_for = |w: i32, h: i32| -> Option<std::path::PathBuf> {
         let site = args.site.as_deref()?;
-        if capture.is_some() || !snapshot::enabled() {
+        if capture.is_some() || !snapshot::enabled() || args.inspector_window {
             return None;
         }
         snapshot::path(site, &args.page, w, h)
@@ -1938,6 +2004,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     Some((w, h)) => Rect::new(0.0, 0.0, w / z, h / z),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
                 };
+                let bounds = inspector.split(bounds);
                 // The scripts lay the page out for the new size before it is drawn (VS Code sizes its parts in JS).
                 if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                     let size = (bounds.w as f64, bounds.h as f64);
@@ -1948,9 +2015,20 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 list.clear();
                 host.images.begin_frame();
-                if view.frame(&mut host, &mut list, bounds, scale).is_err() {
+                let s = inspector.begin_page(&mut list);
+                if s != 1.0 {
+                    host.set_scale(scale * s);
+                }
+                let page_drawn = view.frame(&mut host, &mut list, bounds, scale * s);
+                inspector.end_page(&mut list);
+                if s != 1.0 {
+                    host.set_scale(scale * view.pinch_raster_scale());
+                }
+                if page_drawn.is_err() {
                     return;
                 }
+                // (The inspector's UI drawn as it is, at its new place: it answers nothing until the next frame.)
+                inspector.redraw(&mut host, &mut list, scale);
                 // The window's frame started (its swap chain resized to the window: otherwise Windows shows the
                 // old size's buffer stretched), then its viewport.
                 unsafe {
@@ -2135,7 +2213,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let ev = events[index];
             if moved && !matches!(ev, Event::Move(..)) {
                 moved = false;
-                script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods));
+                script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods));
             }
             match ev {
                 Event::Key(key, action, mods) => {
@@ -2145,6 +2223,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         Some(&Event::Char(cp)) if action != keys::RELEASE => char::from_u32(cp),
                         _ => None,
                     };
+                    // The inspector's keys (F12, Cmd+Alt+I, Cmd+Shift+C), or its UI's when it is focused.
+                    if let Some(taken) = inspector.key(&mut host, key, action, mods, typed) {
+                        swallow_char = taken && action != keys::RELEASE;
+                        index += 1;
+                        continue;
+                    }
                     // (A WebContentsView's page focused: its key, the window's page hearing nothing of it.)
                     if let Some(taken) = view_pages.as_mut().and_then(|v| v.key(&mut host, key, action, mods, typed)) {
                         swallow_char = taken && action != keys::RELEASE;
@@ -2163,7 +2247,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         index += 1;
                         continue;
                     }
-                    if view_pages.as_mut().is_some_and(|v| v.text(&mut host, cp)) {
+                    if inspector.text(&mut host, cp) || view_pages.as_mut().is_some_and(|v| v.text(&mut host, cp)) {
                         index += 1;
                         continue;
                     }
@@ -2173,12 +2257,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 Event::Button(button, action, mods) => {
                     if std::mem::take(&mut moved) {
-                        if script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods)) {
+                        if script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods)) {
                             view.cancel_selection_drag();
                         }
                         view.pointer(
                             &mut host,
-                            Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                            Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
                         );
                     }
                     held_mods = mods;
@@ -2229,13 +2313,27 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         continue;
                     }
                     let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
+                    // The inspector: its edge, its UI, or the page in pick mode (a press there selects, the page hears
+                    // neither it nor its release).
+                    {
+                        let shift = mods & keys::MOD_SHIFT != 0;
+                        let route = inspector.pointer(&mut host, &view, Pointer { kind, x: pointer.0, y: pointer.1, button: button as u32, notches: 0.0, shift }, mods);
+                        if route.main_left {
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
+                            view.pointer_left();
+                        }
+                        if route.taken {
+                            index += 1;
+                            continue;
+                        }
+                    }
                     // A WebContentsView's page under it (or holding the pointer since its press): its press, at its
                     // own point, the window's page told the pointer left it.
                     if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
                         let shift = mods & keys::MOD_SHIFT != 0;
                         let route = v.pointer(&mut host, Pointer { kind, x: pointer.0, y: pointer.1, button: button as u32, notches: 0.0, shift }, mods);
                         if route.main_left {
-                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                             view.pointer_left();
                         }
                         // A press on a view's draggable region (`-webkit-app-region: drag`, the window without the
@@ -2254,7 +2352,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             continue;
                         }
                     }
-                    let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, pointer, button as u32, mods));
+                    let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, inspector.page_point(pointer), button as u32, mods));
                     // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
                     if cancelled && kind == PointerKind::Down {
                         view.cancel_selection_drag();
@@ -2263,8 +2361,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             &mut host,
                             Pointer {
                                 kind,
-                                x: pointer.0,
-                                y: pointer.1,
+                                x: inspector.page_point(pointer).0,
+                                y: inspector.page_point(pointer).1,
                                 button: button as u32,
                                 notches: 0.0,
                                 shift: mods & keys::MOD_SHIFT != 0,
@@ -2274,11 +2372,24 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 Event::Move(x, y) => {
                     pointer = (x as f32, y as f32);
+                    {
+                        let at = Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false };
+                        let route = inspector.pointer(&mut host, &view, at, held_mods);
+                        if route.main_left {
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
+                            view.pointer_left();
+                        }
+                        if route.taken {
+                            moved = false;
+                            index += 1;
+                            continue;
+                        }
+                    }
                     if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
                         let at = Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false };
                         let route = v.pointer(&mut host, at, held_mods);
                         if route.main_left {
-                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                             view.pointer_left();
                         }
                         if route.taken {
@@ -2295,6 +2406,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         dy += ny;
                         index += 1;
                     }
+                    // Over the inspector: its UI's.
+                    if inspector.wheel(&mut host, pointer, -dy as f32, held_mods) {
+                        index += 1;
+                        continue;
+                    }
                     // Over a WebContentsView's page: its wheel, sideways too (its scripts hear it first, as the window's
                     // page's do).
                     if view_pages.as_mut().is_some_and(|v| v.wheel(&mut host, pointer, (dx, dy), held_mods)) {
@@ -2304,7 +2420,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     // A wheel the page cancelled (VS Code scrolls its lists and editors itself) does not scroll the
                     // view, sideways (a tilting wheel, Shift and the wheel on a Mac) or down.
                     let delta = (-dx * WHEEL_PIXELS, -dy * WHEEL_PIXELS);
-                    if delta != (0.0, 0.0) && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, delta, held_mods)) {
+                    if delta != (0.0, 0.0) && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(inspector.page_point(pointer), delta, held_mods)) {
                         index += 1;
                         continue;
                     }
@@ -2320,8 +2436,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             &mut host,
                             Pointer {
                                 kind: PointerKind::Scroll,
-                                x: pointer.0,
-                                y: pointer.1,
+                                x: inspector.page_point(pointer).0,
+                                y: inspector.page_point(pointer).1,
                                 button: 0,
                                 notches: -dy as f32,
                                 shift: held_mods & keys::MOD_SHIFT != 0,
@@ -2348,7 +2464,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                                     moved = true;
                                     view.pointer(
                                         &mut host,
-                                        Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                                        Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
                                     );
                                     index += 1;
                                 }
@@ -2362,14 +2478,16 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     // below did reach it. A page that cancels it does not scroll the view, as with the notches; the view
                     // is told of the gesture all the same (0 px down), so its phases and its momentum keep their count.
                     // (Over a WebContentsView's page: its scroll.)
-                    if view_pages.as_mut().is_some_and(|v| v.precise_scroll(&mut host, pointer, (dx, dy), phase, momentum, held_mods)) {
+                    if inspector.precise_scroll(&mut host, pointer, (dx, dy), phase, momentum, held_mods)
+                        || view_pages.as_mut().is_some_and(|v| v.precise_scroll(&mut host, pointer, (dx, dy), phase, momentum, held_mods))
+                    {
                         index += 1;
                         continue;
                     }
                     let cancelled = (dx != 0.0 || dy != 0.0)
-                        && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, (dx, dy), held_mods));
+                        && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(inspector.page_point(pointer), (dx, dy), held_mods));
                     let (right, down) = if cancelled { (0.0, 0.0) } else { (dx, dy) };
-                    view.precise_scroll(&mut host, pointer.0, pointer.1, right as f32, down as f32, phase, momentum);
+                    view.precise_scroll(&mut host, inspector.page_point(pointer).0, inspector.page_point(pointer).1, right as f32, down as f32, phase, momentum);
                 }
                 Event::Pinch(mut magnification, mut x, mut y, phase) => {
                     use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
@@ -2388,9 +2506,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             index += 1;
                         }
                     }
-                    // (Begun over a WebContentsView's page: that page's, to the end of the pinch, not the window's page's to
-                    // magnify.)
-                    if view_pages.as_mut().is_some_and(|v| v.pinch((x as f32, y as f32), magnification, phase, held_mods)) {
+                    // (Over the inspector: not the window's page's to magnify. Begun over a WebContentsView's page: that
+                    // page's, to the end of the pinch, not the window's page's to magnify.)
+                    if inspector.hit(x as f32, y as f32) || view_pages.as_mut().is_some_and(|v| v.pinch((x as f32, y as f32), magnification, phase, held_mods)) {
                         index += 1;
                         continue;
                     }
@@ -2412,14 +2530,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     }
                 }
                 Event::Leave => {
-                    // (From over a WebContentsView's page: that page's to hear.)
-                    if view_pages.as_mut().is_some_and(|v| !v.leave(pointer)) {
+                    // (From over the inspector or a WebContentsView's page: that page's to hear.)
+                    if inspector.leave(pointer) || view_pages.as_mut().is_some_and(|v| !v.leave(pointer)) {
                         index += 1;
                         continue;
                     }
                     // The pointer is gone: the page hears of it (VS Code's hover waits on it, a :hover rule holds
                     // until it comes) and the view drops what it hovered.
-                    script_input(&mut world, &mut scripts, &mut view, Input::Leave(pointer, held_mods));
+                    script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                     view.pointer_left();
                 }
                 Event::Resize => {}
@@ -2427,12 +2545,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             index += 1;
         }
         if moved {
-            if script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods)) {
+            if script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods)) {
                 view.cancel_selection_drag();
             }
             view.pointer(
                 &mut host,
-                Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
             );
         }
         if electron_start.is_some() && view.zoom() != zoom_before {
@@ -2453,7 +2571,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let news = v.poll_remotes();
             c.update(v, news, (ww as f32, wh as f32), px);
         }
-        let cursor_now = view_pages.as_ref().and_then(|v| v.cursor()).unwrap_or(view.cursor);
+        // (Over the inspector: its look, then a WebContentsView's page's, then the window's page's.)
+        let cursor_now = inspector.cursor().or_else(|| view_pages.as_ref().and_then(|v| v.cursor())).unwrap_or(view.cursor);
         // (A page host's: its view's window shows it.)
         #[cfg(target_os = "macos")]
         if let Some(vo) = view_out.as_mut() {
@@ -2513,7 +2632,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || script_wake.is_some_and(|t| now >= t)
             || scripts.as_ref().is_some_and(|s| s.io_pending())
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
-            || out_retry.is_some_and(|t| now >= t);
+            || out_retry.is_some_and(|t| now >= t)
+            || inspector.wants_frame(now)
+            || remote_ui.as_ref().is_some_and(|r| r.pending());
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -2593,7 +2714,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
-            let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry].into_iter().flatten().min();
+            let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at()].into_iter().flatten().min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             // (The window's stats are written on time while it rests.)
@@ -2636,6 +2757,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             Some((w, h)) => Rect::new(0.0, 0.0, w / zoom, h / zoom),
             None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
         };
+        // The inspector open: the page has what it leaves of the window.
+        let bounds = inspector.split(bounds);
         let frames = view.frames;
         // The bench: from the fifth frame, the pointer at the window's centre (its :hover follows), then each frame the
         // page scrolled 40 px (back at the bottom and the top) or the window 8 px wider or narrower (700 to 1300 px).
@@ -2731,10 +2854,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 steps_done += 1;
                 // Each step goes as the user's input would: to the page's DOM first, then to the view.
                 match step {
+                    Step::Click(x, y) if inspector.scripted_click(&mut host, &view, (x, y)) => println!("click: the inspector"),
                     Step::Click(x, y) if view_pages.as_mut().is_some_and(|v| v.click(&mut host, (x, y), 0)) => {
                         println!("click: the page of view {}", view_pages.as_ref().and_then(|v| v.focused()).unwrap_or(0));
                     }
                     Step::Click(x, y) => {
+                        let (x, y) = inspector.page_point((x, y));
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                         println!(
                             "click: {}",
@@ -2742,11 +2867,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         );
                     }
                     Step::DoubleClick(x, y) => {
+                        let (x, y) = inspector.page_point((x, y));
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                     }
-                    Step::RightClick(x, y) => scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 1),
+                    Step::RightClick(x, y) => scripted_click(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point((x, y)), 1),
+                    Step::Drag(x0, y0, x1, y1) if inspector.scripted_drag(&mut host, &view, (x0, y0), (x1, y1)) => println!("drag: the inspector"),
                     Step::Drag(x0, y0, x1, y1) => {
+                        let ((x0, y0), (x1, y1)) = (inspector.page_point((x0, y0)), inspector.page_point((x1, y1)));
                         scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x0, y0));
                         if !script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Down, (x0, y0), 0, 0)) {
                             view.pointer(&mut host, Pointer { kind: PointerKind::Down, x: x0, y: y0, button: 0, notches: 0.0, shift: false });
@@ -2758,17 +2886,19 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Up, (x1, y1), 0, 0));
                         view.pointer(&mut host, Pointer { kind: PointerKind::Up, x: x1, y: y1, button: 0, notches: 0.0, shift: false });
                     }
-                    // (Over a WebContentsView's page: that page's, and where the trackpad's next gesture is, as the
-                    // pointer's.)
+                    // (Over the inspector: its UI's. Over a WebContentsView's page: that page's. Either way, where the
+                    // trackpad's next gesture is, as the pointer's.)
+                    Step::Move(x, y) if inspector.scripted_move(&mut host, &view, (x, y)) => pointer = (x, y),
                     Step::Move(x, y) => {
                         pointer = (x, y);
                         let route = view_pages.as_mut().map(|v| {
                             v.pointer(&mut host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false }, 0)
                         });
                         if !route.is_some_and(|r| r.taken) {
-                            scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y));
+                            scripted_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point((x, y)));
                         }
                     }
+                    Step::Wheel(x, y, n) if inspector.wheel(&mut host, (x, y), n, 0) => {}
                     Step::Wheel(x, y, n) if view_pages.as_mut().is_some_and(|v| v.hit(x, y).is_some()) => {
                         pointer = (x, y);
                         if let Some(v) = view_pages.as_mut() {
@@ -2777,6 +2907,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         }
                     }
                     Step::Wheel(x, y, n) => {
+                        let (x, y) = inspector.page_point((x, y));
                         scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y));
                         if !script_input(&mut world, &mut scripts, &mut view, Input::Wheel((x, y), (0.0, n as f64 * WHEEL_PIXELS), 0)) {
                             view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
@@ -2792,9 +2923,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         let typed = (keys::printable(k) && mods & (keys::MOD_CONTROL | keys::MOD_ALT | keys::MOD_SUPER) == 0)
                             .then(|| name.chars().next())
                             .flatten();
-                        match view_pages.as_mut().filter(|v| v.focused().is_some()) {
-                            Some(v) => view_page_key(v, &mut host, k, mods, typed),
-                            None => scripted_key(&mut world, &mut scripts, &mut view, &mut host, k, mods, typed),
+                        if !inspector.scripted_key(&mut host, k, mods, typed) {
+                            match view_pages.as_mut().filter(|v| v.focused().is_some()) {
+                                Some(v) => view_page_key(v, &mut host, k, mods, typed),
+                                None => scripted_key(&mut world, &mut scripts, &mut view, &mut host, k, mods, typed),
+                            }
                         }
                     }
                     Step::Trackpad(px, count, first, momentum, hold) => match e.optional.engine_debug_post_scroll {
@@ -2849,6 +2982,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     Step::Type(text) => {
                         for c in text.chars() {
                             let mods = if c.is_ascii_uppercase() { keys::MOD_SHIFT } else { 0 };
+                            if inspector.scripted_key(&mut host, key_of_char(c), mods, Some(c)) {
+                                continue;
+                            }
                             match view_pages.as_mut().filter(|v| v.focused().is_some()) {
                                 Some(v) => view_page_key(v, &mut host, key_of_char(c), mods, Some(c)),
                                 None => scripted_key(&mut world, &mut scripts, &mut view, &mut host, key_of_char(c), mods, Some(c)),
@@ -2890,6 +3026,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         list.clear();
         let frame_started = Instant::now();
+        // The inspector's window: what its FrogLight said handed to its UI, what the UI asks sent there; and when that
+        // FrogLight closed the link (it docked the inspector again, closed it or ended), this window closes.
+        if let Some(r) = remote_ui.as_mut() {
+            if r.closed() {
+                println!("inspector window: the inspected window let go of it");
+                break;
+            }
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                r.pump(&mut |name, arg| Some(s.call_function(w, &mut view, name, arg)));
+            }
+        }
         // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
         if let Some(dark) = theme.changed() {
             view.set_color_scheme(dark);
@@ -2928,6 +3075,16 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     // An Electron window's preload (its main process's runtime and the app's own) runs before the page's
                     // scripts, the page's DOM there.
                     let preload = electron_window.as_ref().and_then(|_| lilyframe_host::electron::preload());
+                    // The inspector open with the page (--inspect): its network recorder goes first, so that the requests
+                    // of the page's loading are seen too (inspect_panels.rs); opened later, it records from then on.
+                    let preload = match (args.inspect || args.inspect_port.is_some(), preload) {
+                        (false, preload) => preload.map(|p| ("unbound-electron-preload.js", p)),
+                        (true, None) => Some((lilyframe_host::inspect::panels::PANELS_FILE, lilyframe_host::inspect::panels::PANELS.to_string())),
+                        (true, Some(p)) => Some((
+                            "unbound-electron-preload.js",
+                            format!("try {{\n{}\n}} catch (e) {{ console.error('inspector: ' + e); }}\n{p}", lilyframe_host::inspect::panels::PANELS),
+                        )),
+                    };
                     let s = lilyframe_host::scripts::Scripts::start_with_preload(
                         w,
                         &mut view,
@@ -2937,7 +3094,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         live.take(),
                         "",
                         grants.clone(),
-                        preload.as_deref().map(|p| ("unbound-electron-preload.js", p)),
+                        preload.as_ref().map(|(name, p)| (*name, p.as_str())),
                     );
                     if let Some(ew) = electron_window.as_mut() {
                         ew.page_loaded();
@@ -2955,6 +3112,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 None => {}
             }
+        } else if inspector.holds_site() {
+            // (A page without scripts the inspector changes: compiled again from the site it opened.)
+            inspector.recompile(&mut view);
         } else if let Some(r) = reopen.as_mut() {
             r.frame(&mut view);
         }
@@ -2966,7 +3126,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         host.set_scale(scale * view.pinch_raster_scale());
         // The snapshot and the page both drawn: neither gives back the other's faces.
         // (So are the views' pages and the window's page, each drawn in this frame.)
-        host.keep_fonts = splash.is_some() || view_pages.as_ref().is_some_and(|v| !v.is_empty());
+        host.keep_fonts = splash.is_some() || view_pages.as_ref().is_some_and(|v| !v.is_empty()) || inspector.is_open();
         // A menu the page set from another thread, put in place on this one (macOS: AppKit's menus are the main thread's).
         lilyframe_host::desktop::apply_pending_menu();
         // FROGLIGHT_TRACE_MENU=1: the menu bar as the system has it, printed each time it changes (checked twice a second).
@@ -2999,7 +3159,19 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         // (A frame of the host's begins: the raster images' textures drawn in it are kept, N5.)
         host.begin_frame();
-        if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
+        // (The inspector open: each item drawn says which element drew it.)
+        list.track_owners = inspector.is_open() || inspector.serves_agents();
+        // Device mode: the stage under the page, the page at the device's place, its text rasterized at its scale.
+        let device_scale = inspector.begin_page(&mut list);
+        if device_scale != 1.0 {
+            host.set_scale(scale * device_scale);
+        }
+        let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
+        inspector.end_page(&mut list);
+        if device_scale != 1.0 {
+            host.set_scale(scale * view.pinch_raster_scale());
+        }
+        if let Err(err) = page_drawn {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
                 first_error = Some(err.0.clone());
@@ -3041,6 +3213,25 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // page zoomed is not followed by them, docs/electron-compat.md).
         if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
             v.frame(&mut host, &mut list, scale / zoom);
+        }
+        // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
+        {
+            let (_, footprint) = sys::memory();
+            let info = lilyframe_host::inspect::HostInfo {
+                host: "FrogLight".into(),
+                title: view.document_title.clone().unwrap_or_default(),
+                url: args.site.as_ref().map_or_else(|| bundle.to_string(), |s| format!("{s}/{}", args.page)),
+                frame_ms: frame_started.elapsed().as_secs_f64() * 1000.0,
+                fps: 0.0,
+                memory_mb: footprint as f64 / 1048576.0,
+            };
+            let page_scripts = match (scripts.as_mut(), world.as_mut()) {
+                (Some(s), Some(w)) => Some((s, w as &mut dyn lilyframe_host::scripts::JsWorld)),
+                _ => None,
+            };
+            let site = args.site.as_deref().map(|s| (s, args.page.as_str()));
+            let page = inspector::Inspected { view: &mut view, scripts: page_scripts, site, info };
+            inspector.frame(&mut host, &mut list, page, scale);
         }
         if let Some((of, resized)) = snapshot_done {
             println!(
