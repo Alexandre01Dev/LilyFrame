@@ -3211,9 +3211,13 @@ function runTerminal(options = {}) {
  * The interface in a LilyFrame window: tools/scalpel-window on unbound-electron, its output here. Its page needs only
  * IPC and contextBridge, so a JS bridge older than unbound-electron opens it as well: the bridge check is off unless
  * UNBOUND_ELECTRON_BRIDGE_CHECK says otherwise.
+ *
+ * On Windows the window's main process is this one (windowInProcess): a Node started for it would leave this one
+ * waiting, 16 MB of private bytes doing nothing, and on Windows unbound-electron's main process is not started again
+ * for its V8 flags anyway (bin/unbound-electron.js: no process.execve there). Elsewhere it is a Node of its own, which
+ * takes its V8 flags (and on macOS its app bundle) by starting again in place.
  */
 function openWindow(options = {}, argv = []) {
-  const { spawn } = require('node:child_process');
   const launcher = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
   const args = windowArgs(argv);
   const env = { UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', ...process.env };
@@ -3222,8 +3226,23 @@ function openWindow(options = {}, argv = []) {
   const { froglightPath } = require('../lib/froglight.cjs');
   const icons = iconArgs(froglightPath());
   if (icons.length) env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, icons);
-  const child = spawn(process.execPath, [launcher, path.join(__dirname, 'scalpel-window'), ...args], { stdio: 'inherit', env });
+  const windowArgv = [launcher, path.join(__dirname, 'scalpel-window'), ...args];
+  if (windowInProcess()) {
+    // The launcher as `node <launcher> <app> <args>` would run it: its arguments and environment, then the app's main
+    // script, which keeps this process until the window's app quits (and exits it).
+    for (const [name, value] of Object.entries(env)) if (process.env[name] !== value) process.env[name] = value;
+    process.argv = [process.execPath, ...windowArgv];
+    require(launcher);
+    return new Promise(() => {});
+  }
+  const { spawn } = require('node:child_process');
+  const child = spawn(process.execPath, windowArgv, { stdio: 'inherit', env });
   return new Promise((resolve) => child.on('exit', (code) => resolve((process.exitCode = code || 0))));
+}
+
+/** Whether openWindow runs the window's main process in this one: on Windows, unless SCALPEL_WINDOW_SPAWN=1. */
+function windowInProcess(platform = process.platform, env = process.env) {
+  return platform === 'win32' && env.SCALPEL_WINDOW_SPAWN !== '1';
 }
 
 /**
@@ -3311,6 +3330,7 @@ module.exports = {
   listTrees,
   runTerminal,
   openWindow,
+  windowInProcess,
   windowMissing,
   iconArgs,
   withFrogLightArgs,

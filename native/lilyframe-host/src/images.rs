@@ -350,7 +350,7 @@ impl ImageStore {
         }
         let file = crate::files::within_site(self.root.as_deref()?, address).or_else(|| {
             let full = lilyframe_compiler::site::full_path(address);
-            within_granted_image_roots(&full).then_some(full)
+            (within_granted_image_roots(&full) || lilyframe_compiler::site::scheme_answer(&full)).then_some(full)
         })?;
         let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok()?;
         (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
@@ -378,8 +378,10 @@ impl ImageStore {
         self.frame += 1;
     }
 
-    /// The folder of the site the page is compiled from (`open_site`'s): its raster images are read from it, from
-    /// nowhere else (trust's `within_root`).
+    /// The folder of the site the page is compiled from (`open_site`'s): its raster images are read from it (trust's
+    /// `within_root`), from a folder granted to the page, and from the files the authority on addresses named for it
+    /// (`site::scheme_answer`: an Electron app's main process, another origin's pictures for a page from the web), from
+    /// nowhere else.
     pub fn set_site(&mut self, folder: Option<String>) {
         self.site = folder;
         self.rasters.borrow_mut().clear();
@@ -390,7 +392,7 @@ impl ImageStore {
     }
 
     /// The file or data: URL a raster image's address may be read from, for a page compiled in the process only
-    /// (`set_site`): a data: URL, or a file of the site's folder. A bundle's page reads none: its images are its
+    /// (`set_site`): a data: URL, or a file `set_site` allows. A bundle's page reads none: its images are its
     /// writer's, decoded already, and a data: URL a forged bundle names is not given to the system's codecs (M2).
     fn raster_address(&self, address: &str) -> Option<String> {
         self.site.as_deref()?;
@@ -424,8 +426,10 @@ impl ImageStore {
         if address.starts_with("\\\\") || address.starts_with("//") {
             return None;
         }
+        // (Or a file the authority on addresses named for the page: an image of another origin, which an Electron app's
+        // main process keeps in that origin's folder.)
         let full = lilyframe_compiler::site::full_path(address);
-        (lilyframe_compiler::site::within_root(site, &full) || within_granted_image_roots(&full)).then_some(full)
+        (lilyframe_compiler::site::within_root(site, &full) || within_granted_image_roots(&full) || lilyframe_compiler::site::scheme_answer(&full)).then_some(full)
     }
 
     /// A raster image's natural size, read from its file's header the first time (`decode::size`: nothing is decoded
@@ -507,6 +511,7 @@ impl ImageStore {
                     a.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"))
                         || site.as_deref().is_some_and(|s| lilyframe_compiler::site::within_root(s, a))
                         || within_granted_image_roots(a)
+                        || lilyframe_compiler::site::scheme_answer(a)
                 };
                 from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).and_then(|bytes| crate::decode::decode_here(&bytes))
             };

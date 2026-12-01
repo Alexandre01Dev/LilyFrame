@@ -649,14 +649,24 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     let Some(op) = args.get(0).to_string(scope) else { return };
     let op = op.to_rust_string_lossy(scope);
     let a = args.get(1);
-    let arg = if a.is_undefined() || a.is_null() {
-        String::new()
+    let mut arg = if a.is_undefined() || a.is_null() {
+        Vec::new()
     } else {
         match a.to_string(scope) {
-            Some(s) => s.to_rust_string_lossy(scope),
+            Some(s) => s.to_rust_string_lossy(scope).into_bytes(),
             None => return,
         }
     };
+    // `__lily_host(op, head, bytes)`: a typed array's bytes after the text, as they are, never made text (a canvas's
+    // pixels: 09-host.js's 'canvas.rgba'). lilyjs.c's host_call, the same.
+    if args.length() > 2
+        && let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(2))
+    {
+        let at = arg.len();
+        arg.resize(at + view.byte_length(), 0);
+        let copied = view.copy_contents(&mut arg[at..]);
+        arg.truncate(at + copied);
+    }
     // Which realm asks (lilyjs_calling_realm): known by the context the call comes from, not by the script.
     let (id, kind, _) = current_realm(scope);
     let saved = w.result.take();
@@ -1522,6 +1532,7 @@ fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String
         return script.run(scope);
     }
     let m = compile_module(scope, code, name, None)?;
+    ask_ahead(scope, m, name);
     m.instantiate_module(scope, resolve_module)?;
     m.evaluate(scope)
 }
@@ -1728,7 +1739,34 @@ fn load_module<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::L
         return None;
     };
     let (code, latin1) = source_text(scope, source.as_bytes());
-    compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())))
+    let m = compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())))?;
+    ask_ahead(scope, m, name);
+    Some(m)
+}
+
+/// A module's imports, given to the DOM's __lily_module_ahead (its specifiers and its name) as soon as it is compiled
+/// (a page's `<script type=module>`, a module it imports): a page from the web asks its host for all of them at once,
+/// before the graph's loading (one module at a time) reaches each, as Chromium fetches a module graph. Before, each module was fetched when it was reached: Claude's
+/// sign-in page waited for its 174 modules one after the other (7 s of a white window). Nothing it throws is kept.
+fn ask_ahead(scope: &mut v8::PinScope, m: v8::Local<v8::Module>, name: &str) {
+    let Some(ahead) = global_function(scope, "__lily_module_ahead") else { return };
+    let requests = m.get_module_requests();
+    if requests.length() == 0 {
+        return;
+    }
+    v8::tc_scope!(let tc, scope);
+    let mut specifiers: Vec<v8::Local<v8::Value>> = Vec::new();
+    for i in 0..requests.length() {
+        if let Some(r) = requests.get(tc, i)
+            && let Ok(r) = v8::Local::<v8::ModuleRequest>::try_from(r)
+        {
+            specifiers.push(r.get_specifier().into());
+        }
+    }
+    let list = v8::Array::new_with_elements(tc, &specifiers);
+    let base = utf8(tc, name.as_bytes());
+    let undefined = v8::undefined(tc);
+    let _ = ahead.call(tc, undefined.into(), &[list.into(), base.into()]);
 }
 
 fn throw_reference_error(scope: &v8::PinScope, message: &str) {

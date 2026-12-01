@@ -5,7 +5,7 @@
 
 use super::*;
 
-fn unbase64(s: &str) -> Vec<u8> {
+pub(super) fn unbase64(s: &str) -> Vec<u8> {
     let value = |c: u8| match c {
         b'A'..=b'Z' => c - b'A',
         b'a'..=b'z' => c - b'a' + 26,
@@ -317,6 +317,40 @@ fn canvas_sizes_are_bounded() {
     assert!(t.elapsed().as_secs_f64() < 5.0, "a giant canvas allocates nothing ({:?})", t.elapsed());
 }
 
+/// A canvas drawn into is given to the host as its pixels are, after a line ('canvas.rgba': host id, width, height),
+/// never in base64: a canvas the size of a sign-in challenge's (1040 x 1140), drawn each frame, spent most of the frame
+/// making, copying and reading back some 6 MB of base64 text (half of FrogLight's main thread in base64_decode alone).
+/// Every byte arrives as it is, those of 128 and more too (made text, each would be two). A host that does not take them
+/// so (an older one: no answer) is given them in base64 from then on, and the canvas shows all the same.
+#[test]
+fn a_canvas_reaches_the_host_as_its_bytes() {
+    let mut w = World::new();
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    let draw = |w: &World, r: u8| {
+        w.eval(&format!(
+            "{{ const x = document.getElementById('cv').getContext('2d');
+               x.fillStyle = 'rgb({r}, 129, 255)'; x.fillRect(0, 0, 4, 2); x.fillStyle = 'rgb(1, 2, 3)'; x.fillRect(1, 0, 1, 1); }} 0"
+        ));
+        w.call("__lily_mutations", "");
+        let mut want = [r, 129, 255, 255].repeat(8);
+        want[4..8].copy_from_slice(&[1, 2, 3, 255]);
+        want
+    };
+    let want = draw(&w, 200);
+    assert_eq!(w.host.canvases, vec![ShownCanvas { op: "canvas.rgba", id: 20, w: 4, h: 2, rgba: want }]);
+    assert!(!w.host.ops.iter().any(|o| o == "canvas"), "no base64: {:?}", w.host.ops);
+    // An older host: nothing answered to 'canvas.rgba', then base64 for good.
+    w.host.refuse_canvas_bytes = true;
+    w.host.canvases.clear();
+    let want = draw(&w, 150);
+    assert_eq!(w.host.canvases, vec![ShownCanvas { op: "canvas", id: 20, w: 4, h: 2, rgba: want }]);
+    w.host.ops.clear();
+    let want = draw(&w, 140);
+    assert_eq!(w.host.canvases.last(), Some(&ShownCanvas { op: "canvas", id: 20, w: 4, h: 2, rgba: want }));
+    assert!(!w.host.ops.iter().any(|o| o == "canvas.rgba"), "not asked again: {:?}", w.host.ops);
+}
+
 #[test]
 fn an_offscreen_canvas_draws_from_a_worker_into_its_placeholder() {
     let w = World::new();
@@ -345,10 +379,9 @@ fn an_offscreen_canvas_draws_from_a_worker_into_its_placeholder() {
     let (_, _, px) = png_of(&url);
     assert_eq!(&px[..4], &[0, 0, 255, 255]);
     w.call("__lily_mutations", "");
-    let shown = w.host.canvases.iter().rev().find(|a| a.starts_with("20 ")).expect("the host shows the placeholder");
-    let parts: Vec<&str> = shown.split(' ').collect();
-    assert_eq!((parts[1], parts[2]), ("4", "2"));
-    assert_eq!(&unbase64(parts[3])[..4], &[0, 0, 255, 255]);
+    let shown = w.host.canvases.iter().rev().find(|c| c.id == 20).expect("the host shows the placeholder");
+    assert_eq!((shown.w, shown.h), (4, 2));
+    assert_eq!(&shown.rgba[..4], &[0, 0, 255, 255]);
 }
 
 #[test]
@@ -465,8 +498,8 @@ fn what_a_worker_is_given_of_the_canvas_and_of_webassembly_is_its_own() {
     assert_eq!(r, format!(r#"[[0,"undefined",true,true,true,"self","self","self","self","self","1 2 3 4",2,"{wasm}"],2,0,"0 255 0 255","0 0 255 255"]"#));
     // The host was given the worker's frame to show in the placeholder (host id 20).
     w.call("__lily_mutations", "");
-    let shown = w.host.canvases.iter().rev().find(|a| a.starts_with("20 ")).expect("the host shows the placeholder");
-    assert_eq!(&unbase64(shown.split(' ').nth(3).unwrap())[..4], &[0, 255, 0, 255]);
+    let shown = w.host.canvases.iter().rev().find(|c| c.id == 20).expect("the host shows the placeholder");
+    assert_eq!(&shown.rgba[..4], &[0, 255, 0, 255]);
 }
 
 /// The placeholder of an OffscreenCanvas drawn in a worker takes the taint of what the worker drew: the flag comes with

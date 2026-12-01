@@ -761,6 +761,15 @@ test('--user-agent <value>: the runs\' user agent this session, the value as giv
   assert.equal(ui.initial({}).userAgent, null);
 });
 
+test("the window's main process: this one on Windows (no Node left waiting for it), a child elsewhere or when asked", () => {
+  assert.equal(ui.windowInProcess('win32', {}), true);
+  assert.equal(ui.windowInProcess('win32', { SCALPEL_WINDOW_SPAWN: '1' }), false, 'SCALPEL_WINDOW_SPAWN=1: a child, as before');
+  assert.equal(ui.windowInProcess('win32', { SCALPEL_WINDOW_SPAWN: '0' }), true);
+  // (macOS and Linux restart the launcher with its V8 flags by execve: a child keeps them off the interface's process.)
+  assert.equal(ui.windowInProcess('darwin', {}), false);
+  assert.equal(ui.windowInProcess('linux', {}), false);
+});
+
 const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
 const missing = [process.platform !== 'darwin' && 'macOS (footprint)', !froglightPath() && 'FrogLight', process.platform === 'darwin' && !enginePath() && 'the engine', !bridgePath() && 'the JS bridge'].filter(Boolean);
 

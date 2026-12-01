@@ -329,21 +329,28 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 impl View {
+    /// A point of the window as the page has it: magnified by a pinch, then zoomed (the window's corner fixed).
+    pub(crate) fn page_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let (mut x, mut y) = (x, y);
+        let origin = (self.bounds.x * self.zoom, self.bounds.y * self.zoom);
+        if self.pinch.magnified() {
+            let at = self.pinch.unmagnify((x - origin.0, y - origin.1));
+            (x, y) = (origin.0 + at.0, origin.1 + at.1);
+        }
+        if self.zoom != 1.0 {
+            x = self.bounds.x + (x - self.bounds.x * self.zoom) / self.zoom;
+            y = self.bounds.y + (y - self.bounds.y * self.zoom) / self.zoom;
+        }
+        (x, y)
+    }
+
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
         // Magnified by a pinch, then zoomed: the pointer in the page's units (the window's corner fixed). The window's
         // own bars are not magnified: they read where it is before the magnification (`window_pointer`).
         let mut e = e;
-        let origin = (self.bounds.x * self.zoom, self.bounds.y * self.zoom);
         self.window_pointer = (e.x, e.y);
-        if self.pinch.magnified() {
-            let at = self.pinch.unmagnify((e.x - origin.0, e.y - origin.1));
-            (e.x, e.y) = (origin.0 + at.0, origin.1 + at.1);
-        }
-        if self.zoom != 1.0 {
-            e.x = self.bounds.x + (e.x - self.bounds.x * self.zoom) / self.zoom;
-            e.y = self.bounds.y + (e.y - self.bounds.y * self.zoom) / self.zoom;
-        }
+        (e.x, e.y) = self.page_point(e.x, e.y);
         // Ctrl and the wheel: the next zoom level (as Chromium; the page does not scroll).
         if e.kind == PointerKind::Scroll && self.ctrl && self.options.zoom_enabled && self.options.wheel_zoom && e.notches != 0.0 {
             self.zoom_step(if e.notches < 0.0 { 1 } else { -1 });

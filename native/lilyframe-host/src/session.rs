@@ -47,6 +47,28 @@ pub enum Input {
 /// drawn at its view's bounds (`view_pages.rs`).
 pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input: Input) -> bool {
     let client = |at: (f32, f32), view: &View| (at.0 - view.bounds.x, at.1 - view.bounds.y);
+    // Over an iframe showing a page of ours, or pressed in one until the release, the pointer is that page's alone (the
+    // view hands it to the frame, `iframe_pointer`): a browser gives the page around it nothing of it but that the
+    // pointer left it (Chromium routes it to the frame's widget and tells the page's a mouse leave), and the press as
+    // the user's gesture (HTML's activation goes to the frames around the one pressed in). This page heard each move,
+    // press and release in its frame at the frame's element: a challenge in a frame of another origin was clicked in
+    // with the page around it hearing every click, as no browser lets it. (A press this page heard keeps the pointer
+    // its own until the release, over a frame too: the drag of a slider or of a sash.)
+    if let Input::Move(at, mods) | Input::Button(_, at, _, mods) = input {
+        if !view.page_pressed && view.pointer_in_frame(at.0, at.1) {
+            if matches!(input, Input::Button(PointerKind::Down, ..)) {
+                s.activated_by_frame();
+            }
+            if !std::mem::replace(&mut view.pointer_left_for_frame, true) {
+                s.pointer_input(w, view, "leave", None, client(at, view), 0, mods, (0.0, 0.0));
+            }
+            return false;
+        }
+        view.pointer_left_for_frame = false;
+        if let Input::Button(kind, ..) = input {
+            view.page_pressed = kind == PointerKind::Down;
+        }
+    }
     match input {
         Input::Move(at, mods) => {
             let node = view.node_at(at.0, at.1);

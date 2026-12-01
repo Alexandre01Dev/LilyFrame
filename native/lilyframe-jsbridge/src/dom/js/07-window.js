@@ -154,6 +154,8 @@
     if (workers < due) due = workers;
     // The network under way (076-net.js): the host comes back soon to bring its events in.
     if (netActive() && clock + NET_POLL_MS < due) due = clock + NET_POLL_MS;
+    // Requests answered later (hostFetchLater): an answer wakes the host itself; this is only in case a wake is lost.
+    if (laterFetches.size && clock + LATER_POLL_MS < due) due = clock + LATER_POLL_MS;
     if (due === Infinity) return '';
     // Never further than the longest delay (a realm's answer included): a time the host can make a wake of.
     return String(due > clock + MAX_INTERNAL_DELAY ? clock + MAX_INTERNAL_DELAY : due);
@@ -176,6 +178,7 @@
     pumpTurns++;
     if (now > clock) clock = now;
     netPoll();
+    laterFetchPoll();
     portPoll();
     const last = nextTimer;
     const started = Date.now();
@@ -1448,14 +1451,55 @@
       const data = m[2] ? Uint8Array.from(atobImpl(m[3]), (c) => c.charCodeAt(0)) : percentDecodeBytes(m[3]);
       return { status: 200, statusText: 'OK', headers: { 'content-type': m[1] || 'text/plain;charset=US-ASCII' }, bytes: data };
     }
+    return hostAnswer(hostJson('fetch', hostRequest(url, method, headers, bytes, extra)));
+  }
+  function hostRequest(url, method, headers, bytes, extra) {
     const h = {};
     for (const [k, v] of headers) h[k] = v;
     const request = { url, method, headers: h, body: bytes === null ? null : new TextDecoderImpl().decode(bytes) };
     if (extra) Object.assign(request, extra);
-    const r = hostJson('fetch', request);
+    return request;
+  }
+  function hostAnswer(r) {
     if (!r) return null;
     const body = r.body64 !== undefined ? Uint8Array.from(atobImpl(r.body64), (c) => c.charCodeAt(0)) : new TextEncoderImpl().encode(r.body ?? '');
     return { status: r.status ?? 200, statusText: r.statusText ?? '', headers: r.headers || {}, bytes: body, url: r.url, redirected: !!r.redirected, type: r.type };
+  }
+  // A request the host answers later (its fetch.later: a page from the web's request of the web, which an Electron
+  // app's main process answers): sent at once, `done` given the host's answer (as its fetch gives it) in a task of its
+  // own once it came, this thread running meanwhile, as a browser's renderer does while its network answers: fetch, an
+  // asynchronous XMLHttpRequest, an img of another origin (03-html.js). Before, each waited for its answer, and the
+  // window with it. Each turn of the event loop takes the answers come (laterFetchPoll), and an answer wakes the host.
+  // Its ticket, or 0: the host answers such a request at once (its fetch), a blob: or data: address, a worker's realm,
+  // a host without the operation.
+  const laterFetches = new Map(); // ticket -> (answer) => void
+  const LATER_POLL_MS = 100;
+  function hostRequestLater(request, done) {
+    if (request.url.startsWith('blob:') || request.url.startsWith('data:')) return 0;
+    const r = hostJson('fetch.later', request);
+    const ticket = r && r.ticket;
+    if (!(ticket > 0)) return 0;
+    laterFetches.set(ticket, done);
+    return ticket;
+  }
+  // hostFetch's, answered later.
+  function hostFetchLater(url, method, headers, bytes, extra, done) {
+    return hostRequestLater(hostRequest(url, method, headers, bytes, extra), (r) => done(hostAnswer(r)));
+  }
+  // Its answer no longer wanted (aborted, opened again, timed out): dropped as it comes.
+  function forgetLater(ticket) {
+    if (ticket && laterFetches.delete(ticket)) hostCall('fetch.forget', String(ticket));
+  }
+  function laterFetchPoll() {
+    if (!laterFetches.size) return;
+    const answers = hostJson('fetch.answers', [...laterFetches.keys()]);
+    if (!Array.isArray(answers)) return;
+    for (const [ticket, r] of answers) {
+      const done = laterFetches.get(ticket);
+      if (!done) continue;
+      laterFetches.delete(ticket);
+      queueTask(() => done(r));
+    }
   }
   function fetch(input, init) {
     let request;
@@ -1474,12 +1518,22 @@
           netFetch(s, bytes).then(resolve, reject);
           return;
         }
+        if (done) return;
+        // Answered later (a page from the web's request), this thread free meanwhile; aborted, its answer is dropped.
+        const ticket = hostFetchLater(s.url, s.method, s.headers, bytes, extra, (r) => { if (!done) { done = true; settle(r); } });
+        if (ticket) {
+          abortAlgorithms(s.signal).push(() => forgetLater(ticket));
+          return;
+        }
         queueTask(() => fetchFromHost(bytes));
       }, (e) => { if (!done) { done = true; reject(e); } });
+      const extra = { credentials: s.credentials, mode: s.mode };
       const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
-        const r = hostFetch(s.url, s.method, s.headers, bytes, { credentials: s.credentials, mode: s.mode });
+        settle(hostFetch(s.url, s.method, s.headers, bytes, extra));
+      };
+      const settle = (r) => {
         if (!r) { reject(new TypeError(netRefusal(s.url) || 'Failed to fetch')); return; }
         const response = new Response(null, { status: r.status < 200 || r.status > 599 ? 200 : r.status, statusText: r.statusText, headers: r.headers });
         const rs = responseState.get(response);
@@ -1526,6 +1580,7 @@
       // A request under way over the network ends (076-net.js).
       if (this._state.netId) { netAbort(this._state.netId); this._state.netId = 0; }
       if (this._state.netTimer) { timers.delete(this._state.netTimer); this._state.netTimer = 0; }
+      laterXhrStop(this._state);
       Object.assign(this._state, { method: String(method).toUpperCase(), url: new URL(String(url), documentBaseURL(N.main())).href, async: !!async, readyState: 1, headers: new Headers(), response: null, status: 0, sent: false, aborted: false });
       fireEvent(this, new Event('readystatechange'));
     }
@@ -1555,16 +1610,19 @@
         netXhrSend(this, s, b.bytes);
         return;
       }
+      const extra = { credentials: this.withCredentials ? 'include' : 'same-origin', mode: 'cors' };
+      const fault = (type) => {
+        s.readyState = 4;
+        fireEvent(this, new Event('readystatechange'));
+        fireEvent(this, new ProgressEvent(type));
+        fireEvent(this, new ProgressEvent('loadend'));
+      };
       const run = () => {
         if (s.aborted) return;
-        const r = hostFetch(s.url, s.method, s.headers, b.bytes, { credentials: this.withCredentials ? 'include' : 'same-origin', mode: 'cors' });
-        if (!r) {
-          s.readyState = 4;
-          fireEvent(this, new Event('readystatechange'));
-          fireEvent(this, new ProgressEvent('error'));
-          fireEvent(this, new ProgressEvent('loadend'));
-          return;
-        }
+        finish(hostFetch(s.url, s.method, s.headers, b.bytes, extra));
+      };
+      const finish = (r) => {
+        if (!r) { fault('error'); return; }
         Object.assign(s, { status: r.status, statusText: r.statusText, responseHeaders: r.headers, response: r.bytes, readyState: 2, url: r.url || s.url });
         fireEvent(this, new Event('readystatechange'));
         s.readyState = 3;
@@ -1576,12 +1634,33 @@
       };
       if (s.async) {
         fireEvent(this, new ProgressEvent('loadstart'));
+        if (s.aborted) return;
+        // Answered later (a page from the web's request), this thread free meanwhile; aborted, opened again or timed
+        // out, its answer is dropped.
+        const ticket = hostFetchLater(s.url, s.method, s.headers, b.bytes, extra, (r) => {
+          if (s.later !== ticket) return;
+          laterXhrStop(s);
+          if (!s.aborted) finish(r);
+        });
+        if (ticket) {
+          s.later = ticket;
+          if (this.timeout > 0) {
+            s.laterTimer = addInternalTimer(() => {
+              s.laterTimer = 0;
+              if (s.later !== ticket || s.aborted) return;
+              laterXhrStop(s);
+              fault('timeout');
+            }, this.timeout);
+          }
+          return;
+        }
         queueTask(run);
       } else run();
     }
     abort() {
       const s = this._state;
       s.aborted = true;
+      laterXhrStop(s);
       if (s.netId) { netAbort(s.netId); s.netId = 0; }
       if (s.netTimer) { timers.delete(s.netTimer); s.netTimer = 0; }
       if (s.readyState === 1 && s.sent || s.readyState === 2 || s.readyState === 3) {
@@ -1592,6 +1671,11 @@
       }
       s.readyState = 0;
     }
+  }
+  // An XMLHttpRequest's request answered later, ended (its answer dropped if it has not come) with its timeout.
+  function laterXhrStop(s) {
+    if (s.later) { forgetLater(s.later); s.later = 0; }
+    if (s.laterTimer) { timers.delete(s.laterTimer); s.laterTimer = 0; }
   }
   constants(XMLHttpRequest, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 });
   defineHandlers(XMLHttpRequestEventTarget.prototype, ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend']);

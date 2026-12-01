@@ -221,6 +221,38 @@ test("a FrogLight window maps the bridge, as Windows' modules say it (backslashe
 
 // ---- live ----
 
+const windows = process.platform === 'win32';
+
+test("live: a FrogLight that has no reader (here Node, which refuses --scalpel-proc and ends) gives way to the PowerShell, which answers what waited", { skip: !windows && 'the PowerShell reader is Windows only' }, async () => {
+  const reader = new proc.Reader(process.execPath);
+  try {
+    const answer = await reader.ask('machine');
+    assert.equal(reader.kind, 'powershell');
+    assert.match(answer, /\S/, 'an answer from the PowerShell');
+  } finally {
+    if (reader.child) reader.child.kill();
+  }
+});
+
+test("live: FrogLight's own reader (`froglight --scalpel-proc`) answers the process table with this process in it", { skip: !windows && 'Windows only' }, async (t) => {
+  // (No probe of the binary: the compiler matches `--scalpel-proc` as integers, so an older FrogLight is known only by
+  // ending unanswered, and the PowerShell answering in its place.)
+  const exe = require('../lib/froglight.cjs').froglightPath();
+  if (!exe) return t.skip('no FrogLight built');
+  const reader = new proc.Reader(exe);
+  try {
+    const table = await reader.ask('processes');
+    if (reader.kind !== 'froglight') return t.skip(`${exe} has no --scalpel-proc (built before it)`);
+    const rows = proc.parseWindowsProcesses(table);
+    const mine = rows.find((r) => r.pid === process.pid);
+    assert.ok(mine, 'this process in the table');
+    assert.equal(mine.ppid, process.ppid);
+    assert.ok(mine.private > 1048576 && mine.threads >= 1);
+  } finally {
+    if (reader.child) reader.child.kill();
+  }
+});
+
 test('live: this process in the table, its CPU, its footprint and its memory, the machine', { skip: !proc.supported && 'scalpel-proc reads Windows and Linux' }, async () => {
   const table = await proc.table('rss');
   const mine = table.split('\n').find((line) => line.startsWith(`${process.pid} `));

@@ -903,10 +903,22 @@ What is not done, and what differs from Chromium:
   `webRequest` and the session's cookies see the page's requests was not looked into.
 - **No Opaque Response Blocking.** A `no-cors` img's answer of another origin reaches the JS bridge whatever its type,
   for its decoder (where Chromium's ORB keeps HTML, JSON and the like from the renderer); the page reads none of it.
-- **An img of another origin shows nothing in its box.** In a page from the web and in its iframes, an `<img>` whose
-  address is of another origin loads for the page's scripts (its natural size, `complete`, drawn into a canvas), but
-  FrogLight draws nothing in its box; one of the page's own origin is drawn. Seen on 2026-12-01 in a hidden window's
-  capture (page `http://127.0.0.1:P`, image `http://127.0.0.1:Q`, the image fetched twice); not fixed yet.
+- **A picture of another origin is fetched more than once.** In a page from the web and in its iframes, an `<img>`
+  of another origin is asked of the main process for the page's scripts (its record: its size, its bytes for a canvas)
+  and again for the file FrogLight draws (the compiler's `scheme_file`), each a request the main process sends to the
+  network: a probe's picture was fetched up to three times, where Chromium's memory cache fetches it once. Seen on
+  2026-12-01; not fixed yet.
+- **Some requests of a page from the web still wait for their answer.** A page from the web's `fetch`, asynchronous
+  `XMLHttpRequest` and iframe's img of another origin are answered later, the page running meanwhile
+  (`tests/later_fetch.rs`, `test/slow-fetch.test.cjs`). Its scripts are fetched ahead, at the same time (a module's
+  imports as soon as it is compiled, a `<link rel=modulepreload>`, a module or deferred `<script src>`, and its
+  @font-face fonts), but each is still read while the window waits for its own answer (`script.load`): a module graph
+  takes one answer's time a level, not one a module (`test/module-graph.test.cjs`). A classic `<script src>` the parser
+  runs at once, a script a script adds, a style sheet, the page's own origin's images (an img's size and bytes, a style
+  sheet's images) and a canvas's first read of an image whose bytes were not kept still ask the main process when they
+  are needed, the window waiting (the host's `fetch`, `image.size` and `script.load`), one at a time. unbound-electron
+  runs FrogLight without a time budget for a script's call (`LFJS_BUDGET_MS=0`), so these wait as long as the main
+  process takes; under the C ABI's budget (250 ms) a call that waits longer is ended at it, its answer lost.
 
 **The system's web view is something else.** FrogLight shows an iframe at a web address through the platform's web
 view in one case (`froglight/src/webview.rs`, the `lilyframe_webview` module, `native/lilyframe-webview`). That module
@@ -1330,6 +1342,20 @@ has less):
   in a `WebContentsView`, draws a third origin's images as Chromium does: with `crossorigin` and CORS letting them
   through, loaded and readable from a canvas; without, loaded and tainting it; refused by CORS, their error event;
   `decode()` and an img in the document; the frame's own `no-cors` fetch still opaque and empty (Claude's challenge);
+- `slow-fetch` (live, skipped when not built): a page from the web and its iframe of another origin, in a window and in
+  a `WebContentsView`, each with a fetch, an asynchronous `XMLHttpRequest` and an img of the other origin, all answered
+  800 ms later: everything comes at once, in one answer's time, each realm's 20 ms timer keeps its pace, and the server
+  has them under way together (Claude's challenge took each click 5 to 10 s later; before, 3.2 s, the timer standing
+  still all along);
+- `module-graph` (live, skipped when not built): a page from the web whose fifteen modules (four levels deep, three
+  more named by `<link rel=modulepreload>` and imported later) each come 400 ms after their request: every module runs,
+  all of it in about one answer's time a level (1.6 s) with a level's six under way at once; before, one after the
+  other (5.7 s), never two at once (Claude's sign-in page spent 7 s of a white window on its 174 modules);
+- `other-origin-pictures` (live, macOS, skipped when not built): a page from the web and its iframe of another origin,
+  each showing five pictures of a third origin in a row (a background a script sets once the picture is preloaded, as a
+  sign-in challenge's tile; an `<img>`; a canvas it is drawn into; a background the HTML names; an `<img>` of an SVG):
+  each box shows its picture's colour in the window's capture (Claude's challenge drew blank tiles; before, every box
+  stayed white but the canvas's);
 - `web-contents-view`: a `WebContentsView` with a WebContents of its own, its page host none of the app's windows
   (`getAllWindows`, `browser-window-created`, `window-all-closed`), `contentView`, views moving between parents
   (Claude). With a FrogLight stand-in (`test/fixtures/fake-froglight.cjs`, which speaks the window's end of the link
@@ -1585,7 +1611,28 @@ On the Rust side:
     `a_missing_image_is_not_fetched_when_the_host_says_it_has_no_such_file` (a missing image of an app's scheme was
     asked of its handler twice), `an_image_of_another_origin_is_drawn_into_a_canvas_and_taints_it`, and the others the
     bridge's README lists; with lilyframe-host's `tests/canvas_images.rs` (`image.size` as an image shows, turned by its
-    EXIF orientation; `image.bytes`; an image's type in `fetch`).
+    EXIF orientation; `image.bytes`; an image's type in `fetch`);
+  - a canvas's pixels: `a_canvas_reaches_the_host_as_its_bytes` (as they are, `canvas.rgba`; base64 for a host that
+    does not take them), with lilyframe-host's `tests/canvas_bytes.rs` (the bytes as they came, those of 128 and more
+    too) and `tests/canvas_texture_keys.rs` (a page's canvas and its frame's of the same element id each show their own
+    pixels: before, the page's showed its frame's).
+  - an iframe kept: lilyframe-host's `tests/frame_kept.rs` (its page loaded once whatever the page changes of it or
+    around it, its size, attributes, container's class and style, siblings, `scrolling`, `name` and `sandbox`; again
+    only when its src changes; before, a `scrolling` or `name` set loaded it again).
+  - an iframe's pointer: lilyframe-host's `tests/frame_clicks.rs` (a click in a frame in seven layouts reaches its page
+    and not the page around it, a fixed backdrop under the frame's box of a lower z-index among them; the page hears
+    the pointer leave for the frame and nothing more, and keeps a press begun in it until its release over the frame;
+    before, the backdrop took the press, and the page heard each move, press and release in the frame).
+  - requests answered later: lilyframe-host's `tests/later_fetch.rs` (a page whose network is the main process runs
+    while its fetch, `XMLHttpRequest` and img of another origin are under way: its 10 ms timer first, an aborted fetch
+    rejected at once, the three under way together, then a synchronous `XMLHttpRequest` still answered; before, the
+    timer ran 2.4 s late, after the answers, which came one at a time, and the abort came too late) and `electron.rs`'s
+    `a_request_answered_later_leaves_the_window_free` (answers taken in any order, one dropped before it came never
+    kept, one the main process went before answering said so).
+  - files asked ahead: `electron.rs`'s `files_asked_ahead_are_under_way_at_once` (three files asked of the main
+    process before any answer, each once; the one the page asks for waited for alone, the others kept as they come,
+    nothing sent again) and lilyframe-compiler's `tests/fonts_ahead.rs` (a page from the web's @font-face fonts, each
+    face's first source asked before any is read, none of the site's own disk; before, each asked only when read).
 - FrogLight's page hosts (macOS): `view_out`'s `the_window_that_connects_last_takes_the_view` (a view moved to another
   window: the new window's layout and input taken, the old link closed, nothing of it kept),
   `an_empty_layout_keeps_the_size_the_page_had` (before, the page was laid out at its hidden window's 800 by 600 in
@@ -1981,6 +2028,44 @@ group, role, process and category), and compares two measures, pids or saved fil
 `--format json` one document of a fixed shape (`"schema": "scalpel/1"`), with exit codes an agent can act on. Their
 contract is [Scalpel's command line](scalpel-cli.md); `skills/scalpel/` is an agent skill that runs them.
 
+**Scalpel's own memory on Windows.** Measured as private bytes plus GPU memory, at rest, on the same build. The
+window's tree (`scalpel --window`) used to take 251 to 252 MB, more than three times what it measures:
+
+| Process | Before | After |
+| --- | --- | --- |
+| The CLI's Node, left waiting for the window's | 16 MB | gone: the window's main process runs in it |
+| The window's main process (Node) | 29 to 33 MB | 32 to 37 MB |
+| The process reader | PowerShell, 115 to 118 MB | `froglight --scalpel-proc`, 10 to 11 MB |
+| The FrogLight window | 63 MB, and 23 MB of GPU memory | 64 to 73 MB, and 23 MB of GPU memory |
+| Two console hosts | 2.4 MB | 2.4 MB |
+
+The tree now takes 133 to 144 MB. The two changes:
+
+- **The reader.** `tools/scalpel-proc.cjs` keeps FrogLight's own reader open (`froglight --scalpel-proc`, in
+  [froglight.md](froglight.md)) and falls back to the PowerShell for a FrogLight built before it.
+  `SCALPEL_PROC=powershell` forces the PowerShell.
+- **The window's main process.** `openWindow` runs the window's main process in the CLI's Node on Windows, where the
+  launcher does not restart itself with its V8 flags. Elsewhere it stays a child, and on Windows too with
+  `SCALPEL_WINDOW_SPAWN=1`.
+
+The console hosts exist only when no console is inherited. The window is FrogLight's quickjs-ng bridge: the
+`lilyframe_jsbridge.dll` beside `froglight.exe`, unless `bridgePath()` finds a V8 build first.
+
+The window itself is the bulk of what is left: about 41.6 MB of private bytes without scripts. That covers:
+
+- the Direct3D 11 device and driver: about 22 MB, plus 19 MB dedicated and 3 to 4 MB shared GPU memory, of which a
+  15 to 16 MB write-combined block is the driver's;
+- the page's bundle: about 10 MB;
+- the engine and its fonts: a few MB.
+
+The scripts add 30 to 34 MB:
+
+- froglight's Rust heap: about 10 MB (the compiler's computed styles, the UI document and its flex nodes, the host's
+  page nodes);
+- the bridge, QuickJS and the process heap's growth: about 23 MB, of which only 4.7 MB is QuickJS's JS heap.
+
+The main process's V8 holds 11 MB live; the Node floor is about 19 MB, and a 1 MB semi-space saves only about 2 MB.
+
 **Interactive.** With no case, `node tools/scalpel.cjs` opens its interface (`tools/scalpel-ui.cjs`): in a LilyFrame
 window, `tools/scalpel-window`, an app on unbound-electron, when FrogLight is built and there is a terminal to start
 from; in the terminal itself with `--menu`, in raw mode, the terminal given back as it was on quitting. One model draws
@@ -2055,7 +2140,8 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   it says (scalpel's lines and the app's output, its pages' console among them) is written as it comes to
   `<logs>/<app>-<date>-<time>-XXXXXX/run.log`, each line after its time, and its windows' and isolates' reports are
   copied to `reports/` there as it stops, so a run is read after it, a crash or a stall included. `<logs>` is
-  `SCALPEL_LOGS`, or `scalpel-logs` in the system's temporary folder; the newest ten runs are kept. VS Code
+  `SCALPEL_LOGS`, or `scalpel-logs` in the system's temporary folder; the newest ten runs are kept (scalpel's tests
+  keep theirs in a folder of their own, so as not to push out the user's). VS Code
   is kept further apart, as its confirmation says (`vscodeIsolation`): it runs portable (`VSCODE_PORTABLE`), with
   `--user-data-dir`, `--extensions-dir` and `--shared-data-dir`, all in the run's scratch folder, no extension, and
   user settings that turn off its updates, its extensions' and its telemetry; nothing of the user's VS Code is read.
@@ -2321,6 +2407,12 @@ itself does; none is for one app.
 | | | Its claude.ai view's calls to its main process refused: "Incoming "isHostLoopModeEnabled" call on interface "ClaudeVM" from an unconfirmed sender (process 5384, frame 1) did not pass origin validation", and so `ClaudeCode.resolveLocalSettings` and `LocalPlugins.getDownloadedRemotePlugins`. Every IPC event said frame 1, while a page's main frame is named by its WebContents's id, so only the first page's calls were confirmed | An IPC event's `frameId` is its sender frame's routing id: `webFrameMain.fromId(event.processId, event.frameId)` is `event.senderFrame`, as in Electron (`test/ipc-sender-frame.test.cjs`). The renderer's `webFrame.routingId` still says 1 | Not run here: Claude is run by the user |
 | | | Then, run by the user, its sign-in challenge (an iframe of another origin) drew blank pictures, its example and every tile. Each of its images, from a third origin, loaded at 0 x 0: the frame's realm has no network grant, and its img never asked the main process for the bytes, so a canvas drew nothing | An img of another origin in such a realm is asked of the main process as Blink's img asks it (HTML's "potential-CORS request": `no-cors` with credentials, or `cors` with its `crossorigin` attribute, destination `image`); an opaque answer keeps its bytes for the bridge's decoder only (a page's own `no-cors` fetch still gets none), and taints a canvas; one CORS let through leaves it clean; one CORS refused fires its error event (`test/frame-images.test.cjs`, failing before with every image at 0 x 0). Each such image is fetched while the frame's script waits, one at a time | Not run here: the sign-in and its challenge are the user's |
 | | | Then, run by the user, its main process aborted (SIGABRT, its crash report's faulting frames in `claude-native-binding.node`) as its native addon started its sign-in's web authentication session: objc2 asks the Objective-C runtime for the class `ASWebAuthenticationSession` and panics when it is missing ("class ASWebAuthenticationSession could not be found", `src/platform/macos/web_auth.rs:20`). The addon links AppKit, Foundation and Security, not AuthenticationServices, which Electron's framework has loaded; the system libraries were loaded only once an addon failed for a flat-namespace symbol, and this one loads | Electron's system libraries loaded before an app's first native addon, as its framework has them ([macOS](#macos-an-app-bundle-and-the-systems-libraries); `test/macos-libraries.test.cjs`: an addon that links only the Objective-C runtime finds the class in a registered process, failing before). Of the class names in Claude's addon, it was the only class its own links did not bring | Not run here: the sign-in and its challenge are the user's |
+| | | Then, run by the user, its challenge's pictures showed, then went blank as soon as the window was touched, and the window lagged badly. Two causes found in fixtures, not yet in the user's run logs. Each canvas drawn into went to the host after every script call as base64 of its whole bitmap: for a canvas of the challenge's size (1040 x 1140) redrawn each frame, some 6 MB of base64 a frame, and FrogLight's main thread spent about half its time in `base64_decode` (`sample`), some 15% more encoding it and reading its text. And a canvas's texture was keyed by its element's id, which each document numbers from its own start: a page's canvas and its frame's, or two frames', could share one texture, the view that drew last took it, and the other canvas showed its pixels | The pixels go as they are (`canvas.rgba`: the engine's glue appends a typed array's bytes to the operation's text, never made text; base64 still for a host that does not take them). For that canvas, in an iframe of another origin, nine tiles redrawn each frame (a hidden fixture; old and new binaries one after the other at the same load), 27 frames a second before, 59 after (the display's 60). Each canvas picture has a texture key of its own, given back at the next frame once its view goes (a frame navigated or removed); lilyframe-host's `tests/canvas_texture_keys.rs` failed before, the page's canvas showing its frame's pixels. Whether that is what the user saw is for their next run | Not run here: the sign-in and its challenge are the user's |
+| | | Then, run by the user with those two fixes, the pictures still went, with the whole challenge (its iframe) as soon as the window was touched. Its log said nothing (a frame's page lost said nothing then); in its view's report, the frames where the user's input came spent 3 to 7.6 s on the input and up to 11 s in the view's stage, as an iframe's page loaded again and its scripts run anew would. A fixture found one cause: lilyframe-host loaded an iframe's page again whenever its `name`, `scrolling` or `sandbox` changed in the document, taking those for another page. Chromium navigates a frame only when its src or srcdoc changes (or its element is inserted again) | A frame keeps its page for as long as its src, srcdoc and web view do, as Chromium's. `scrolling` taken at once (its page compiled again, its DOM, scripts and scroll kept), `sandbox` with its next navigation (HTML §4.8.5), its new `name` its record's (its scripts' `window.name` stays the one it started with). An iframe's page lost on an error now says so in the log, once (`an iframe's page is shown no more (…)`), and one loaded again says what changed, never the address (`an iframe's page is loaded again: its src's fragment changed`; its query, its src, its srcdoc). A src changed in its fragment alone still loads the page again here, where Chromium only moves to the fragment. lilyframe-host's `tests/frame_kept.rs` (fifteen changes of an iframe or around it, its starts counted after each): before, `scrolling:2 name:3 … navigated:4`; now 1 throughout, and 2 after its src changes. Whether that is what the user saw is for their next run | Not run here: the sign-in and its challenge are the user's |
+| | | Then, run by the user with that fix, the challenge still went as soon as it was clicked in, its pictures not showing this time. Its log said nothing of its frames (none loaded again, none lost). Two divergences from Chromium's pointer found in fixtures. A box fixed in the window was found at a point before anything else, whatever its z-index: a backdrop fixed under a dialog, of a lower z-index than the dialog's absolute or relative box, took every press meant for the dialog, before it in the tree or after it (such a backdrop closes its dialog when pressed). And the page around an iframe of ours heard every move, press and release made in the frame, at the frame's element, before the frame did; Chromium routes them to the frame alone and tells the page only that the pointer left it | A fixed box of z-index auto or above loses the point to a box of the page's scrolled content painted over it (`paints_over`, the order the page is painted in; a fixed box of negative z-index keeps its own rule). Over an iframe showing a page of ours, or pressed in one until the release, the page around it hears nothing but that the pointer left it (the bridge's `leave`: `mouseout` and `mouseleave` of what it hovered) and gets the press as the user's gesture (HTML's activation goes to the frames around the one pressed in); a press the page heard stays its own until the release, over a frame too (a slider's or a sash's drag), as Chromium's. lilyframe-host's `tests/frame_clicks.rs`: a click in a frame at the same point in seven layouts (a fixed backdrop under the frame's box before and after it, a veil over it that lets the pointer through, a container of the page's width, the page scrolled, the box transformed, the box fixed) reaches the frame's page and not the page around it; before, the two backdrops took the press, and the page heard every one at the frame's element. A frame's `window.name` stays the one it started with when its iframe's `name` changes (the HTML standard names a frame with it when the frame is made; whether Chromium renames it is not checked). Whether either is what the user saw, and why the pictures did not show this time, is for their next run | Not run here: the sign-in and its challenge are the user's |
+| | | Then, run by the user with those fixes, the challenge stayed when clicked in, but every click acted 5 to 10 s later, and its next set of pictures did not show. In the window's report, frames of those moments spent up to 24 s in the view's stage (the frames' scripts), nothing drawn meanwhile. Every request of the web that the main process answers for a page from the web (its own origin's `fetch` and `XMLHttpRequest`, all of an iframe's, an iframe's img of another origin) waited for its answer on the window's thread, one at a time, the window with it, its input too: the challenge's pictures are such images, fetched one after the other | Those requests are sent at once and answered later, as Chromium's renderer runs while its network service answers: the link's requests answered later (`electron.rs`'s `Later`), the page's `fetch.later`, `fetch.answers` and `fetch.forget` (lilyframe-host's `scripts.rs`), and the bridge's `fetch`, asynchronous `XMLHttpRequest` (its abort and timeout too) and img of another origin through them, each answer in a task of its own; an answer wakes the window's loop. lilyframe-host's `tests/later_fetch.rs` and the live `test/slow-fetch.test.cjs` (a page and its iframe of another origin, each with a fetch, an `XMLHttpRequest` and an img answered 800 ms later, in a window and in a `WebContentsView`): everything comes in 0.8 s, the 20 ms timer runs every 22 ms, six requests are under way at once; before, 3.2 s, the timer stood still all along, two at once. A synchronous `XMLHttpRequest` still waits, as in Chromium; the page's own origin's images and its scripts still wait for the main process (what is left). Whether this is the delay and the missing pictures the user saw is for their next run | Not run here: the sign-in and its challenge are the user's |
+| | | Then, run by the user with that, the window showed its page, went white for about 10 s, then came back; the challenge's tiles were still blank. In the claude.ai view's report, its second frame spent 7.1 s in scripts: its 174 ES modules fetched one after the other (V8's loader asks for each when it reaches it; `<link rel=modulepreload>` was not acted on), and its 38 fonts one at a time while its style was compiled. Later, after the challenge's frame appeared, 137 more modules came one at a time for 10 s on the same thread, the frame standing still, its pictures asked only after them | The files a page from the web will need are asked of the main process at the same time, each read then waiting only for its own answer, as Chromium fetches a module graph: a module's imports as soon as it is compiled (V8's loader, the bridge's `__lily_module_ahead`), a `<link rel=modulepreload>` (or `preload` `as=script`, parsed or added by a script), a module or deferred `<script src>`, each face's first @font-face source (lilyframe-compiler's `resolve_ahead`); the host's `script.ahead` and `electron::scheme_file_ahead` (at most 64 under way). The live `test/module-graph.test.cjs` (fifteen modules, four levels deep, three of them preloaded, each 400 ms late): 1.6 s with six under way at once; before, 5.7 s, one at a time. Each file is still read while the window waits for it (what is left) | Not run here: the sign-in and its challenge are the user's |
+| | | Its challenge's tiles stayed blank in every run, though their nine JPEGs were fetched each time. A probe of the same shape (a page from the web, an iframe of another origin, pictures of a third origin) drew only a canvas: no `<img>`, no background a script sets, none the HTML names, in the page or in the frame. The main process keeps a file it fetched for a page in its origin's folder of the spool (`<spool>/http/<host>/…`), and FrogLight read a page's pictures from the page's own folder only (`images.rs`'s `within_root`), so another origin's were refused, the canvas drawing the bytes the page's script was given | A file the main process named for an address (lilyframe-compiler's `scheme_file`, remembered by `scheme_answer`) may be read as a picture too, a raster's (its address, and again by the worker that decodes it) and an SVG's, as Chromium's network service gives a renderer the bytes of any origin. The live `test/other-origin-pictures.test.cjs` (five pictures of a third origin in a page from the web and in its iframe: a background a script sets once the picture is preloaded, an `<img>`, a canvas, a background the HTML names, an `<img>` of an SVG): each box drawn its colour in the window's capture; before, every box white but the canvas's. The probe's JPEGs drawn too | Not run here: the sign-in and its challenge are the user's |
 | Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded before an app's first native addon | — |
 | | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
 | | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |

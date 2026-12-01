@@ -3,10 +3,14 @@
 // are not: the same tables and figures, so that the rest of scalpel (its trees, roles, samples, interface) reads them
 // unchanged. macOS keeps its own tools (tools/scalpel.cjs, scalpel-ui.cjs, scalpel-hardware.cjs); nothing here runs there.
 //
-//   Windows  one PowerShell kept open, hidden (a request a line, its answer ended by a marker: the process table in
-//            about 0.15 s, the GPU's memory in 0.02 s, against 0.7 s and 3 s for a PowerShell started for each):
-//            Win32_Process (pid, parent, command line, working set, private bytes, CPU time, threads), the GPU
-//            Process Memory counters (dedicated and shared, by pid), a process's modules (the JS bridge mapped).
+//   Windows  one reader kept open, hidden (a request a line, its answer ended by a marker): FrogLight's own
+//            (`froglight --scalpel-proc`, native/froglight/src/proc_server.rs: the process table in 10 to 15 ms, 10 to
+//            11 MB of private bytes) when a FrogLight that has it is found, else a PowerShell (the table in about 0.15 s,
+//            the GPU's memory in 0.02 s, against 0.7 s and 3 s for a PowerShell started for each, but 100 to 125 MB of
+//            private bytes for as long as scalpel runs, more than the scalpel window and its page together). The same
+//            answers from both: Win32_Process's fields (pid, parent, command line, working set, private bytes, CPU
+//            time, threads), the GPU Process Memory counters (dedicated and shared, by pid), a process's modules (the
+//            JS bridge mapped). SCALPEL_PROC=powershell takes the PowerShell whatever is found.
 //            A command line is said as ps says one: the program's path with forward slashes and without its .exe, its
 //            arguments after it, without quotes (C:/Program Files/Microsoft VS Code/Code --type=renderer …). A parent
 //            started after its child is another process that took a dead parent's pid: the child has none. Another
@@ -81,27 +85,71 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 }
 `;
 
-/** How long a request may take before the PowerShell is taken as stuck (stopped, started again at the next). */
+/** How long a request may take before the reader is taken as stuck (stopped, started again at the next). */
 const PS_TIMEOUT = 20000;
 
-class PowerShell {
-  constructor() {
+/**
+ * The FrogLight whose `--scalpel-proc` reads the processes (lib/froglight.cjs's: UNBOUND_ELECTRON_FROGLIGHT, the
+ * package's, this checkout's build), or null for the PowerShell (SCALPEL_PROC=powershell, or no FrogLight).
+ */
+function nativeReader() {
+  if (process.env.SCALPEL_PROC === 'powershell') return null;
+  try {
+    return require('../lib/froglight.cjs').froglightPath();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The reader kept open: FrogLight's when there is one, else the PowerShell. A FrogLight that ends without having
+ * answered anything (one built before --scalpel-proc: it says its usage and ends) gives way to the PowerShell, which
+ * is asked again what was waiting.
+ */
+class Reader {
+  constructor(native = nativeReader()) {
+    this.native = native;
     this.child = null;
     this.pending = [];
     this.text = '';
     this.next = 1;
+    this.answered = false;
+  }
+
+  /** Which reader runs: 'froglight', 'powershell', or null before the first request. */
+  get kind() {
+    return this.child ? (this.childNative ? 'froglight' : 'powershell') : null;
   }
 
   start() {
-    const encoded = Buffer.from(PS_LOOP, 'utf16le').toString('base64');
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const native = this.native;
+    let child;
+    if (native) {
+      child = spawn(native, ['--scalpel-proc'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    } else {
+      const encoded = Buffer.from(PS_LOOP, 'utf16le').toString('base64');
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    }
     this.child = child;
+    this.childNative = Boolean(native);
+    this.answered = false;
     this.text = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => this.received(chunk));
     const gone = () => {
       if (this.child !== child) return;
       this.child = null;
+      if (native && !this.answered) {
+        // (A FrogLight without the reader, or none that starts: the PowerShell from now on, asked what waits.)
+        this.native = null;
+        const waiting = this.pending.filter((p) => p.request);
+        if (waiting.length) {
+          this.start();
+          for (const p of waiting) this.send(p.request);
+          this.hold();
+        }
+        return;
+      }
       for (const p of this.pending.splice(0)) p.done('');
     };
     child.on('exit', gone);
@@ -109,7 +157,17 @@ class PowerShell {
     child.stdin.on('error', () => {});
   }
 
+  send(request) {
+    try {
+      this.child.stdin.write(request);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   received(chunk) {
+    this.answered = true;
     this.text += chunk;
     for (let m = this.text.match(/^<<end (\d+)>>\r?$/m); m; m = this.text.match(/^<<end (\d+)>>\r?$/m)) {
       const answer = this.text.slice(0, m.index);
@@ -121,7 +179,7 @@ class PowerShell {
     this.hold();
   }
 
-  /** The PowerShell keeps this process alive only while a request waits for it. */
+  /** The reader keeps this process alive only while a request waits for it. */
   hold() {
     if (!this.child) return;
     const on = this.pending.length > 0;
@@ -140,25 +198,25 @@ class PowerShell {
         if (this.child) this.child.kill();
       }, PS_TIMEOUT);
       timer.unref();
+      const request = `${id} ${verb} ${argument}\n`;
       this.pending.push({
         id,
+        request,
         done: (text) => {
           clearTimeout(timer);
           resolve(text);
         },
       });
       this.hold();
-      try {
-        this.child.stdin.write(`${id} ${verb} ${argument}\n`);
-      } catch {
-        resolve('');
-      }
+      if (!this.send(request)) resolve('');
     });
   }
 }
 
-let powershell = null;
-const ask = (verb, argument) => (powershell || (powershell = new PowerShell())).ask(verb, argument);
+let reader = null;
+const ask = (verb, argument) => (reader || (reader = new Reader())).ask(verb, argument);
+/** Which reader answers (for the tests and the window's figures): 'froglight', 'powershell', or null before any. */
+const readerKind = () => (reader ? reader.kind : null);
 
 /** A FILETIME (100 ns since 1601) in ms since 1970; 0 for none. */
 const fileTimeMs = (ft) => (ft > 0 ? ft / 10000 - 11644473600000 : 0);
@@ -189,8 +247,9 @@ function windowsCommand(line, exe = '', name = '') {
 }
 
 /**
- * The PowerShell's process table (Frog-Processes: pid, parent, creation FILETIME, CPU in 100 ns, working set, private
- * bytes, threads, name, executable, command line, tab-separated) as rows: { pid, ppid, created (ms), cpuNs, rss,
+ * The reader's process table (Frog-Processes, proc_server.rs's processes: pid, parent, creation FILETIME, CPU in
+ * 100 ns, working set, private bytes, threads, name, executable, command line, tab-separated) as rows: { pid, ppid,
+ * created (ms), cpuNs, rss,
  * private, threads, name, command }. A parent created after its child took a dead parent's pid: the child has none.
  */
 function parseWindowsProcesses(text) {
@@ -689,4 +748,6 @@ module.exports = {
   linuxCategory,
   cpuShares,
   setProcRoot,
+  readerKind,
+  Reader,
 };

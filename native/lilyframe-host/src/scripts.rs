@@ -176,6 +176,10 @@ struct HostData {
     activated: u64,
     /// The page's token for its Node programs (`node.rs`): only it reaches and hears them, and they end with it.
     node_owner: crate::node::Owner,
+    /// Its realms' requests of the web answered later (`fetch.later`), by ticket, until `fetch.answers` gives their
+    /// answers or `fetch.forget` drops them; and the next ticket.
+    later: HashMap<u64, crate::electron::Later>,
+    next_later: u64,
 }
 
 /// A system dialog a page asked for (`lilyframe.dialog`).
@@ -299,6 +303,49 @@ pub fn host_op_in(realm: i32, op: &str, arg: &str) -> Option<String> {
 /// Whether a call of `Scripts` into a world is in progress on this thread (host operations have a page to answer from).
 pub fn in_call() -> bool {
     HOST.with(|h| h.borrow().is_some())
+}
+
+/// Whether an operation's argument ends with bytes as they are (`__lily_host(op, head, bytes)`), for `host_op_bytes`
+/// and never read as text.
+pub fn takes_bytes(op: &str) -> bool {
+    op == "canvas.rgba"
+}
+
+/// A host operation whose argument ends with bytes as they are (`takes_bytes`), answered from the view being run; None:
+/// no answer (the bridge then asks the text one). 'canvas.rgba': a canvas drawn into, its element's id, its bitmap's
+/// width and height, a line break, then its RGBA pixels, which 'canvas' gives in base64 (09-host.js): the base64 made,
+/// its text copied twice and read back took most of each frame for a canvas the size of a sign-in challenge's.
+pub fn host_op_bytes(op: &str, arg: &[u8]) -> Option<String> {
+    if op != "canvas.rgba" {
+        return None;
+    }
+    let (data, view, _) = HOST.with(|h| h.borrow().clone())?;
+    // SAFETY: as in `host_op`: set only for the duration of a call made by `Scripts` with an exclusive borrow of the view.
+    let view = unsafe { &mut *view };
+    if !asked_by_page() {
+        return None;
+    }
+    let line = arg.iter().position(|&b| b == b'\n')?;
+    let mut parts = std::str::from_utf8(&arg[..line]).ok()?.split(' ');
+    let id = parts.next()?.parse::<i32>().ok()?;
+    let (w, h) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
+    let rgba = &arg[line + 1..];
+    if rgba.len() as u64 != w as u64 * h as u64 * 4 {
+        return Some("0".into());
+    }
+    let node = data.borrow().element_node.get(&id).copied();
+    Some(show_canvas(view, id, node, w, h, rgba.to_vec()))
+}
+
+/// A canvas's pixels shown in its box (`View::set_canvas`): "1", or "0" when they are not its width by its height.
+/// Kept in `view.canvases` even before its DOM node is laid out (`display: none`, or created in this turn before
+/// `__lily_mutations` applies): `remap_canvases` binds `canvas_at` as soon as its box appears.
+fn show_canvas(view: &mut View, id: i32, node: Option<usize>, w: u32, h: u32, rgba: Vec<u8>) -> String {
+    if rgba.len() as u64 != w as u64 * h as u64 * 4 {
+        return "0".into();
+    }
+    view.set_canvas(id, node, w, h, rgba);
+    "1".into()
 }
 
 /// Whether the page's own realm asks (not an iframe's, not a worker's).
@@ -525,6 +572,29 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
         }
+        "script.ahead" => {
+            // Scripts the page will load soon (`["/assets/a.js", ...]`, each named as `script.load` is asked: a module's
+            // imports, a `<link rel=modulepreload>`, a deferred script): a page from the web's are asked of the main
+            // process now, all at once (`electron::scheme_file_ahead`), `script.load` then taking each answer, as
+            // Chromium fetches a module graph and a page's preloads at the same time. Before, each was fetched when it
+            // was loaded, one after the other: Claude's sign-in page spent 7 s of a white window on its 174 modules.
+            // Nothing for the page's own files, for anything else, and for a worker's realm.
+            if CALLER.with(|c| c.get()) == REALM_WORKER {
+                return Some("0".into());
+            }
+            let asked = json::parse(arg)?;
+            let mut sent = 0;
+            for src in asked.array().iter().filter_map(Json::str).take(256) {
+                if data.sources.contains_key(src) {
+                    continue;
+                }
+                if let Some(address) = crate::electron::network_address(src) {
+                    crate::electron::scheme_file_ahead(&address);
+                    sent += 1;
+                }
+            }
+            Some(sent.to_string())
+        }
         "textrects" => {
             // A text range's boxes, one for each line it is on (`Range.getClientRects`): the element's id, and the range's
             // start and end in the element's text (the characters of its text leaves in order). [x, y, width, height]
@@ -695,20 +765,15 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if !page {
                 return None;
             }
-            // A canvas drawn into: its element's id, its bitmap's width and height, its RGBA pixels in base64.
-            // Kept in `view.canvases` even before its DOM node is laid out (`display: none`, or created in this turn
-            // before `__lily_mutations` applies): `remap_canvases` binds `canvas_at` as soon as its box appears, and
-            // returning `"1"` keeps `09-host.js` from disabling `canvasesShown`.
+            // A canvas drawn into: its element's id, its bitmap's width and height, its RGBA pixels in base64 (a bridge
+            // whose host does not take them as they are: `host_op_bytes`). Returning `"1"` keeps `09-host.js` from
+            // disabling `canvasesShown`.
             let mut parts = arg.splitn(4, ' ');
             let id = parts.next()?.parse::<i32>().ok()?;
             let (w, h) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
             let rgba = crate::files::base64_decode(parts.next()?)?;
-            if rgba.len() != w as usize * h as usize * 4 {
-                return Some("0".into());
-            }
             let node = data.element_node.get(&id).copied();
-            view.set_canvas(id, node, w, h, rgba);
-            Some("1".into())
+            Some(show_canvas(view, id, node, w, h, rgba))
         }
         // A page from the web's document.cookie (`cookie.get`: its address) and a cookie its script sets (`cookie.set`:
         // its address, a line, the cookie): its window's session's cookies, which its servers set too, as Chromium's
@@ -788,6 +853,49 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 Some(p) => Some(crate::files::fetch_path(&p)),
                 None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
             }
+        }
+        "fetch.later" => {
+            // A request a page from the web makes of the web (`fetch`, an asynchronous `XMLHttpRequest`, an image of
+            // another origin), sent to the main process, its network, without waiting for its answer: a ticket, which
+            // `fetch.answers` turns into the answer once it came, the page running meanwhile (its timers, the user's
+            // input, its drawing), as Chromium's renderer does while its network service answers. None for anything
+            // else (the bridge then asks `fetch`, which answers at once from this machine), and for a worker's realm
+            // (its turns poll no ticket).
+            if CALLER.with(|c| c.get()) == REALM_WORKER {
+                return None;
+            }
+            let request = json::parse(arg)?;
+            let url = request.get("url")?.str()?;
+            if url.starts_with("file:") || !crate::electron::answers(url) {
+                return None;
+            }
+            let later = crate::electron::protocol_fetch_later(arg)?;
+            let ticket = data.next_later;
+            data.next_later += 1;
+            data.later.insert(ticket, later);
+            Some(format!("{{\"ticket\":{ticket}}}"))
+        }
+        "fetch.answers" => {
+            // The answers come of the tickets asked (`[1,2]`): `[[1,{answer}]]`, each given once and forgotten; a
+            // request the main process went before answering is answered as `fetch`'s, not found. Those not come yet
+            // are not in it.
+            let asked = json::parse(arg)?;
+            let mut answers = Vec::new();
+            for ticket in asked.array().iter().filter_map(Json::num) {
+                let ticket = ticket as u64;
+                let Some(later) = data.later.get_mut(&ticket) else { continue };
+                let Some(answer) = later.take() else { continue };
+                data.later.remove(&ticket);
+                let answer = answer.unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+                answers.push(format!("[{ticket},{answer}]"));
+            }
+            Some(format!("[{}]", answers.join(",")))
+        }
+        "fetch.forget" => {
+            // A request whose asker no longer wants its answer (aborted, its document gone): its answer is dropped as it
+            // comes.
+            let ticket = arg.trim().parse::<u64>().ok()?;
+            Some(if data.later.remove(&ticket).is_some() { "1" } else { "0" }.into())
         }
         "open" => {
             // Another window: outside the app, a web or mail address only, on the user's gesture or with the
@@ -1217,6 +1325,8 @@ impl Scripts {
                 copy_gesture: false,
                 activated: 0,
                 node_owner: crate::node::new_owner(),
+                later: HashMap::new(),
+                next_later: 1,
             })),
             text_parent,
             styles,
@@ -1738,6 +1848,12 @@ impl Scripts {
             delta.1
         );
         self.call(world, view, "__lily_event", &event) == "prevented"
+    }
+
+    /// A press in one of this page's iframes: the user's gesture for this page too (HTML's activation notification gives
+    /// it to the frames around the one pressed in), though the press is the frame's (`script_input`).
+    pub fn activated_by_frame(&mut self) {
+        self.data.borrow_mut().activate();
     }
 
     /// The window resized: the DOM's viewport (media queries and innerWidth in scripts).

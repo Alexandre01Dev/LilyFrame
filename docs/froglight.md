@@ -201,6 +201,17 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 
   Nothing is measured without the variable. With it, `FROGLIGHT_TRACE_TIMES=1`'s lines also count a frame laid out as
   the picture on screen ("not drawn"), where its time went to the next frame drawn before.
+- **Scalpel's reader on Windows** (`proc_server.rs`): `froglight --scalpel-proc` opens no window and no page. It reads
+  requests on stdin, one a line (`<id> processes|gpu|engines|modules <pid>|machine`), and answers each one as the
+  PowerShell of `tools/scalpel-proc.cjs` did, ended by `<<end id>>`. Its sources are NtQuerySystemInformation for
+  the process table and NtQueryInformationProcess for the command lines. PDH's GPU counters give memory and engines
+  by pid. It also reads a process's modules and SetupAPI's display adapters. Scalpel keeps one open in place of the PowerShell: it holds 10 to 11 MB of private bytes
+  (PDH is about 7.5 MB of them) where the PowerShell held 100 to 125 MB, and the table takes 10 to 15 ms instead of
+  about 0.15 s.
+- **The Rust heap at the end of a run**: with `FROG_HEAP_PROFILE=1` (`heapprof.rs`), a `--hidden --exit-after s` run
+  prints the live samples by allocation site as it exits, as a capture does; an Electron window's run does so too, with
+  `UNBOUND_ELECTRON_QUIET=0` so that its stdout is shown. Only froglight's own allocator is sampled: the JS bridge's
+  and QuickJS's allocations are not.
 - **The start-up snapshot** (`snapshot.rs`): a page with scripts (VS Code: 2.6 s of script before its first frame) is
   shown at once as it last was, its DOM compiled into a picture-only bundle once it settled and when the window
   closed, one per site, page (with its query: each folder VS Code opens has its own, a new one none) and window size,

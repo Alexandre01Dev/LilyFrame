@@ -98,15 +98,24 @@
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'prop', i: h, n: name, v: value }));
   };
-  // The canvases drawn into during the call: their pixels to the host, which shows them in their boxes ('canvas':
-  // host id, width, height, the RGBA pixels in base64). A host that does not answer is not asked again.
+  // The canvases drawn into during the call: their pixels to the host, which shows them in their boxes. As they are
+  // ('canvas.rgba': host id, width, height and a line break, then the RGBA bytes); a host that does not take them so (no
+  // answer, or not "1": an engine's glue that left the bytes out) is given them in base64 from then on ('canvas': host
+  // id, width, height, the pixels in base64), which a
+  // canvas the size of a sign-in challenge's (1040 x 1140) paid for with most of each frame: base64 made, its text
+  // copied, then read back, some 6 MB a frame. A host that answers neither is not asked again.
   let canvasesShown = !realmParent;
+  let canvasBytes = true;
   function flushCanvases() {
     if (!canvasesShown) { takeCanvases(); return; }
     for (const { element, px, w, h: height } of takeCanvases()) {
       const id = idOf(element);
       const h = id ? N.hostId(id) : NaN;
       if (h !== h || !px || !w || !height || inDocument(id) !== mainDocument) continue;
+      if (canvasBytes) {
+        if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') continue;
+        canvasBytes = false;
+      }
       let b64;
       if (nativeBase64) {
         b64 = nativeBase64(px);
@@ -1062,6 +1071,34 @@
     if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
     return code;
   };
+  // Scripts a page from the web will load soon, asked of the host now, all at once (`script.ahead`): its Electron main
+  // process fetches them at the same time, each `script.load` then taking its answer, as Chromium fetches a module graph
+  // (a module's imports as soon as it is compiled, __lily_module_ahead) and a page's preloads and deferred scripts.
+  // Before, each was fetched when it was loaded, one after the other: Claude's sign-in page spent 7 s of a white window
+  // on its 174 modules, and its challenge's frame (on the same thread) stood still while 137 more came. Names as
+  // moduleSources is given them (a site path, or a URL). Nothing for a page of this disk or of an app's own scheme.
+  function scriptsAhead(names) {
+    if (!/^https?:/i.test(currentURL())) return;
+    const srcs = [];
+    for (const name of names) {
+      if (typeof name !== 'string' || name === '' || /^(blob|data):/i.test(name)) continue;
+      srcs.push(name.startsWith('/') ? name : sitePath(name));
+    }
+    if (srcs.length) try { hostCall('script.ahead', srcs); } catch { /* a host without it */ }
+  }
+  // An element's script asked ahead: a `<link rel=modulepreload>` (or `rel=preload as=script`), a `<script src>` the
+  // parser runs later (a module, a deferred or async one). Its address as the document's base URL reads it.
+  function elementAhead(id) {
+    let href = null;
+    if (isHtml(id, 'link')) {
+      const rel = (N.getAttr(id, 'rel') || '').toLowerCase().split(/\s+/);
+      if (rel.includes('modulepreload') || (rel.includes('preload') && (N.getAttr(id, 'as') || '').trim().toLowerCase() === 'script')) href = N.getAttr(id, 'href');
+    } else if (isHtml(id, 'script')) href = N.getAttr(id, 'src');
+    if (href === null || href.trim() === '' || inDocument(id) !== mainDocument) return;
+    let url;
+    try { url = new URL(href.trim(), documentBaseURL(mainDocument)).href; } catch { return; }
+    scriptsAhead([url]);
+  }
   function runScriptElement(id, module, errorNow) {
     const previous = currentScript;
     currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
@@ -1187,6 +1224,20 @@
       if (ns === null && (local === 'href' || local === 'rel') && old !== value && isConnected(e)) loadSheet(e);
     };
   }
+  // A `<link rel=modulepreload>` a script adds (Vite's preload helper, before a dynamic import: the modules it will
+  // need), or whose href or rel it changes, has its module asked ahead (elementAhead).
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      if (isHtml(id, 'link')) elementAhead(id);
+    };
+    const previousAttribute = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previousAttribute(e, local, ns, old, value);
+      if (ns === null && (local === 'href' || local === 'rel' || local === 'as') && old !== value && isHtml(e, 'link') && isConnected(e)) elementAhead(e);
+    };
+  }
 
   // The page as the host gives it ({ i, t, a, c | r } for elements, { i, x } for text), put in as a parser would:
   // namespaces inferred (svg, math), SVG's names in their case.
@@ -1255,6 +1306,7 @@
       if (isHtml(id, 'img')) updateImageData(id);
       if (definitions.size || validCustomElementName(N.string(id, 0))) tryUpgrade(id);
       if (isHtml(id, 'iframe')) { loadFrame(id, true); syncFrameIndices(); }
+      if (isHtml(id, 'link')) elementAhead(id);
       if (isHtml(id, 'script')) {
         parserInserted.add(id);
         const kind = scriptKind(id);
@@ -1263,7 +1315,10 @@
         alreadyStarted.add(id);
         if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) continue;
         const external = N.getAttr(id, 'src') !== null;
-        if (kind === 'module' || (external && (N.getAttr(id, 'defer') !== null || N.getAttr(id, 'async') !== null))) later.push([id, kind === 'module']);
+        if (kind === 'module' || (external && (N.getAttr(id, 'defer') !== null || N.getAttr(id, 'async') !== null))) {
+          if (external) elementAhead(id);
+          later.push([id, kind === 'module']);
+        }
         else {
           checkpoint();
           if (runScriptElement(id, false)) fireEvent(wrap(id), new Event('load'));
@@ -1294,6 +1349,7 @@
       if (isHtml(c, 'img')) updateImageData(c);
       if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
       if (isHtml(c, 'iframe')) { loadFrame(c, true); syncFrameIndices(); }
+      if (isHtml(c, 'link')) elementAhead(c);
       if (isHtml(c, 'script')) {
         for (const k of kids) N.insert(c, k, 0);
         // Its text, put in after it as the parser does (observers see it).
@@ -1305,7 +1361,10 @@
         alreadyStarted.add(c);
         if (kind === 'classic' && N.getAttr(c, 'nomodule') !== null) continue;
         const external = N.getAttr(c, 'src') !== null;
-        if (kind === 'module' || (external && (N.getAttr(c, 'defer') !== null || N.getAttr(c, 'async') !== null))) later.push([c, kind === 'module']);
+        if (kind === 'module' || (external && (N.getAttr(c, 'defer') !== null || N.getAttr(c, 'async') !== null))) {
+          if (external) elementAhead(c);
+          later.push([c, kind === 'module']);
+        }
         else {
           // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
           checkpoint();
@@ -2004,6 +2063,15 @@
   };
   hostFunctions.__lily_resolve = resolveModule;
   hostFunctions.__lily_module_source = moduleSources;
+  // A module's imports, from V8's loader as soon as it is compiled (its specifiers, its name): asked ahead.
+  hostFunctions.__lily_module_ahead = (specifiers, base) => {
+    if (!/^https?:/i.test(currentURL())) return;
+    const names = [];
+    for (const s of specifiers) {
+      try { names.push(resolveModule(String(s), base)); } catch { /* the import says so when it is reached */ }
+    }
+    scriptsAhead(names);
+  };
   hostFunctions.__lily_module_url = moduleURL;
   // An exception thrown by one of this realm's microtasks while another realm's checkpoint ran it (the engine keeps one
   // queue of jobs for all the realms of a world): reported here, to this realm's error event, never to the realm that

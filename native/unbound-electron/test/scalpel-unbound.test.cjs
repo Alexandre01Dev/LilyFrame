@@ -20,6 +20,17 @@ const ROOT = path.join(__dirname, '..');
 const MB = 1048576;
 const AT = new Date(2026, 10, 30, 14, 5, 9).getTime();
 const tmp = (what) => fs.mkdtempSync(path.join(os.tmpdir(), `scalpel-${what}-`));
+// The runs these tests start (and the processes they spawn, which inherit it) keep their logs in a folder of their
+// own. scalpel keeps only the newest runs of its logs folder (KEPT_LOGS): in the user's, the tests' runs pushed out the
+// user's own, such as the Claude run they were about to report.
+const TEST_LOGS = tmp('logs');
+process.env.SCALPEL_LOGS = TEST_LOGS;
+test.after(() => fs.rmSync(TEST_LOGS, { recursive: true, force: true }));
+
+test("the tests' runs keep their logs apart from the user's", () => {
+  assert.equal(unbound.logsBase(), TEST_LOGS);
+  assert.notEqual(unbound.logsBase(), path.join(os.tmpdir(), 'scalpel-logs'));
+});
 
 /** An asar archive written as Electron's tooling writes one: `tree` names → text, { text, executable }, { link }, { unpacked } or a folder. */
 function writeAsar(file, tree) {
