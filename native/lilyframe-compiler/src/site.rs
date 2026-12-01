@@ -1388,6 +1388,11 @@ fn read_faces() -> HashMap<String, String> {
         // The user's first: Font Book has the user's face win over the machine's and the system's.
         folders.extend(home.iter().map(|h| format!("{h}/Library/Fonts")));
         folders.extend(["/Library/Fonts", "/System/Library/Fonts/Supplemental", "/System/Library/Fonts"].map(String::from));
+    } else if cfg!(target_os = "android") {
+        // Android keeps every face in one folder (Roboto, Noto, Droid Sans), and an app may bring its own in its files.
+        folders.extend(home.iter().map(|h| format!("{h}/fonts")));
+        folders.push("/system/fonts".to_string());
+        folders.push("/product/fonts".to_string());
     } else {
         folders.extend(home.iter().flat_map(|h| [format!("{h}/.local/share/fonts"), format!("{h}/.fonts")]));
         folders.extend(["/usr/local/share/fonts", "/usr/share/fonts"].map(String::from));
@@ -1405,6 +1410,8 @@ fn read_faces() -> HashMap<String, String> {
 /// macOS without SFNS.ttf. A face the machine has keeps its own file.
 #[cfg(not(windows))]
 pub fn add_stand_ins(faces: &mut HashMap<String, String>) {
+    #[cfg(target_os = "android")]
+    add_android_stand_ins(faces);
     for (family, stand_ins) in [
         ("system-ui", &["helvetica neue", "helvetica", "arial"][..]),
         ("-apple-system", &["system-ui"][..]),
@@ -1419,6 +1426,59 @@ pub fn add_stand_ins(faces: &mut HashMap<String, String>) {
         for style in ["", " bold", " italic", " bold italic"] {
             if let Some(file) = faces.get(&format!("{stand_in}{style}")).cloned() {
                 faces.entry(format!("{family}{style}")).or_insert(file);
+            }
+        }
+    }
+}
+
+/// The faces Android lacks that pages (and the generic families, named after Windows' fonts in `fallback::generic`)
+/// ask for, each style taken from the first stand-in that has it, as Android's own fonts.xml aliases them: the sans
+/// faces from Roboto (whose one file is variable: its default instance is the regular weight) and Droid Sans for the
+/// bold Roboto has no static file for, the serif faces from Noto Serif, the monospace ones from Droid Sans Mono, Comic
+/// Sans from Coming Soon, and the East Asian ones from Noto Sans CJK's collection. A face the device has keeps its own.
+#[cfg(target_os = "android")]
+fn add_android_stand_ins(faces: &mut HashMap<String, String>) {
+    const SANS: &[&str] = &["roboto", "roboto static", "droid sans", "source sans pro"];
+    const SERIF: &[&str] = &["noto serif"];
+    const MONO: &[&str] = &["droid sans mono", "cutive mono"];
+    for (family, stand_ins) in [
+        ("arial", SANS),
+        ("helvetica", SANS),
+        ("helvetica neue", SANS),
+        ("segoe ui", SANS),
+        ("system-ui", SANS),
+        ("-apple-system", SANS),
+        ("blinkmacsystemfont", SANS),
+        ("verdana", SANS),
+        ("tahoma", SANS),
+        ("calibri", SANS),
+        ("times new roman", SERIF),
+        ("times", SERIF),
+        ("georgia", SERIF),
+        ("cambria", SERIF),
+        ("cambria math", SERIF),
+        ("consolas", MONO),
+        ("courier new", MONO),
+        ("courier", MONO),
+        ("menlo", MONO),
+        ("monaco", MONO),
+        ("comic sans ms", &["coming soon"][..]),
+        ("impact", SANS),
+        ("yu gothic", &["noto sans cjk jp"][..]),
+        ("ms gothic", &["noto sans cjk jp"][..]),
+        ("microsoft yahei", &["noto sans cjk sc"][..]),
+        ("simsun", &["noto serif cjk sc", "noto sans cjk sc"][..]),
+        ("nsimsun", &["noto sans cjk sc"][..]),
+        ("microsoft jhenghei", &["noto sans cjk tc"][..]),
+        ("malgun gothic", &["noto sans cjk kr"][..]),
+    ] {
+        for style in ["", " bold", " italic", " bold italic"] {
+            let key = format!("{family}{style}");
+            if faces.contains_key(&key) {
+                continue;
+            }
+            if let Some(file) = stand_ins.iter().find_map(|s| faces.get(&format!("{s}{style}"))).cloned() {
+                faces.insert(key, file);
             }
         }
     }

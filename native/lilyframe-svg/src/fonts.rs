@@ -485,6 +485,27 @@ fn read_faces() -> HashMap<String, String> {
             }
         }
     }
+    // Android names its files otherwise (Roboto-Regular.ttf): the faces SVG text asks for most, from the fonts its own
+    // fonts.xml aliases them to.
+    #[cfg(target_os = "android")]
+    for (face, file) in [
+        ("arial", "Roboto-Regular.ttf"),
+        ("arial bold", "DroidSans-Bold.ttf"),
+        ("helvetica", "Roboto-Regular.ttf"),
+        ("segoe ui", "Roboto-Regular.ttf"),
+        ("verdana", "Roboto-Regular.ttf"),
+        ("times new roman", "NotoSerif-Regular.ttf"),
+        ("times new roman bold", "NotoSerif-Bold.ttf"),
+        ("times new roman italic", "NotoSerif-Italic.ttf"),
+        ("georgia", "NotoSerif-Regular.ttf"),
+        ("courier new", "DroidSansMono.ttf"),
+        ("consolas", "DroidSansMono.ttf"),
+    ] {
+        let path = format!("/system/fonts/{file}");
+        if std::path::Path::new(&path).exists() {
+            faces.entry(face.to_string()).or_insert(path);
+        }
+    }
     faces
 }
 

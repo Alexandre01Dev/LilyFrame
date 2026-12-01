@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="scrollbar" content="mobile">
+<title>Second page</title>
+<style>
+  body { font: 16px/1.45 system-ui, sans-serif; margin: 0; background: #fff8ec; color: #2a1f10; }
+  header { padding: 18px 16px; background: #d9822b; color: #fff; }
+  header h1 { margin: 0; font-size: 22px; }
+  main { padding: 16px; }
+  a { color: #a4500c; }
+</style>
+</head>
+<body>
+<header><h1>The second page</h1></header>
+<main>
+  <p id="arrived">Arrived by a link.</p>
+  <p><a href="index.html">Back to the first page</a></p>
+  <p style="height: 2400px; background: linear-gradient(#fff8ec, #f0c890)">A tall block: this page asks for the mobile scrollbar (meta name="scrollbar").</p>
+</main>
+<script>
+  document.getElementById("arrived").textContent = "Arrived by a link; the script ran here too.";
+  console.log("froglight-test: page2 script ran");
+</script>
+</body>
+</html>

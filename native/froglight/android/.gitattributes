@@ -1,0 +1,2 @@
+# The APK script runs under bash (Git Bash on Windows, a shell elsewhere): kept LF so that autocrlf checkouts do not break it.
+*.sh text eol=lf

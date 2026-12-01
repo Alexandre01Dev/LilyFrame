@@ -277,8 +277,47 @@ impl ScrollbarStyle {
         }
     }
 
+    /// A phone's or a tablet's bar, as a page asks for it (`<meta name="scrollbar" content="mobile">`): drawn over the
+    /// page (no room taken), a thin grey pill along the edge while the page moves, gone 0.6 s after, as Android's and
+    /// iOS's own views show theirs. Not a look the C# host has: a Custom one (its colours never follow the background).
+    pub fn mobile() -> Self {
+        Self {
+            gutter: 0.0,
+            width: 8.0,
+            thumb_width: 3.0,
+            thumb_hover_width: 3.0,
+            thumb_radius: -1.0,
+            centered: false,
+            edge_inset: 2.0,
+            min_thumb: 36.0,
+            thumb: 0x00000059,
+            thumb_hover: 0x00000059,
+            thumb_active: 0x00000080,
+            hide_after: 0.6,
+            ..Self::base(ScrollbarKind::Custom)
+        }
+    }
+
+    /// No window bar at all (`content="none"`): no room kept, nothing drawn, nothing to grab; the page still scrolls
+    /// (touch, wheel, keys). A phone's default (`platform`).
+    pub fn hidden() -> Self {
+        Self {
+            gutter: 0.0,
+            width: 0.0,
+            thumb_width: 0.0,
+            thumb_hover_width: 0.0,
+            min_thumb: 0.0,
+            ..Self::base(ScrollbarKind::Custom)
+        }
+    }
+
+    /// The bar of the system this runs on: macOS's and Linux's looks there, Windows 11's on other desktops; none on a
+    /// phone (Android, iOS), where a page that wants one says so in its code (`<meta name="scrollbar">`,
+    /// `app_window::scrollbar_of`): `mobile`, or a desktop look.
     pub fn platform() -> Self {
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            Self::hidden()
+        } else if cfg!(target_os = "macos") {
             Self::macos()
         } else if cfg!(target_os = "linux") {
             Self::linux()
@@ -295,6 +334,9 @@ impl ScrollbarStyle {
             "macos" | "mac" => Self::macos(),
             "linux" | "gnome" => Self::linux(),
             "custom" => Self::custom(),
+            "mobile" => Self::mobile(),
+            "none" | "hidden" => Self::hidden(),
+            "platform" | "auto" => Self::platform(),
             _ => return None,
         })
     }

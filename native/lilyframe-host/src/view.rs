@@ -229,6 +229,10 @@ pub struct ViewOptions {
     /// Whether the window's scrollbars grow with the page's zoom. Off by default, as Edge: the page is zoomed, its bars
     /// keep their size (the page keeps a gutter of their width over the zoom).
     pub scrollbar_zooms: bool,
+    /// Whether a page's code chooses its window's bar (`<meta name="scrollbar" content="mobile">`,
+    /// `app_window::scrollbar_of`) over `scrollbar`. On by default; off where the user chose one (FrogLight's
+    /// `--scrollbar`).
+    pub page_scrollbar: bool,
 }
 
 impl Default for ViewOptions {
@@ -244,6 +248,7 @@ impl Default for ViewOptions {
             pinch_zoom: true,
             wheel_zoom: true,
             scrollbar_zooms: false,
+            page_scrollbar: true,
         }
     }
 }

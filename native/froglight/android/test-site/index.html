@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2f6fde">
+<title>FrogLight on Android</title>
+<style>
+  body { font: 16px/1.45 system-ui, sans-serif; margin: 0; background: #f4f6f8; color: #1b2230; }
+  header { padding: 18px 16px; background: #2f6fde; color: #fff; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 4px 0 0; font-size: 14px; opacity: .85; }
+  section { margin: 12px 16px; padding: 14px; background: #fff; border: 1px solid #d9dee6; border-radius: 10px; }
+  #count { font-size: 30px; font-weight: 600; margin: 4px 0 10px; }
+  button { font: inherit; padding: 10px 18px; border: 1px solid #2f6fde; border-radius: 8px; background: #2f6fde; color: #fff; }
+  #reset { background: #eef1f5; color: #1b2230; border-color: #b9c0cc; }
+  a { color: #1a57c2; }
+  ol li { padding: 10px 0; border-bottom: 1px solid #e6e9ee; }
+  ol li:nth-child(odd) { color: #3b4456; }
+  .serif { font-family: Georgia, serif; }
+  .mono { font-family: Consolas, monospace; }
+</style>
+</head>
+<body>
+<header>
+  <h1>FrogLight on Android</h1>
+  <p>A LilyFrame page in a FrogEngine window</p>
+</header>
+<section>
+  <div id="count">Taps: 0</div>
+  <button id="add">Add one</button> <button id="reset">Reset</button>
+  <p id="status">Waiting for the script</p>
+</section>
+<section>
+  <p><a id="next" href="page2.html">Open the second page</a></p>
+  <p class="serif">Serif text: Georgia falls back to Noto Serif.</p>
+  <p class="mono">Monospace text: Consolas falls back to Droid Sans Mono.</p>
+  <p>Accents: àéîõü ç ß, and CJK: 漢字 かな 한글.</p>
+</section>
+<section>
+  <h2>A long list to scroll</h2>
+  <ol id="list"></ol>
+</section>
+<script>
+  let taps = 0;
+  const $ = (id) => document.getElementById(id);
+  function show() { $("count").textContent = "Taps: " + taps; }
+  $("add").addEventListener("click", () => { taps++; show(); console.log("froglight-test: taps " + taps); });
+  $("reset").addEventListener("click", () => { taps = 0; show(); console.log("froglight-test: reset"); });
+  const list = $("list");
+  for (let i = 1; i <= 60; i++) {
+    const li = document.createElement("li");
+    li.textContent = "Row " + i + ": built by the page's script";
+    list.appendChild(li);
+  }
+  $("status").textContent = "Script ran: 60 rows built";
+  console.log("froglight-test: script ran");
+</script>
+</body>
+</html>

@@ -213,6 +213,24 @@ pub fn theme_color_of(dom: &Dom, media: lilyframe_compiler::cascade::Media) -> O
     })
 }
 
+/// The window bar a page's code asks for: the first `<meta name="scrollbar" content="…">` in document order whose
+/// `media` the window answers (as `theme_color_of`) and whose content names a look (`ScrollbarStyle::parse`: `none`,
+/// `mobile`, `platform`, `chrome`, `win11`, `win10`, `macos`, `linux`, `custom`). None when the page asks for none:
+/// the host's own (`ScrollbarStyle::platform`, no bar on a phone). Read as the page opens.
+pub fn scrollbar_of(dom: &Dom, media: lilyframe_compiler::cascade::Media) -> Option<crate::scrollbar::ScrollbarStyle> {
+    let queries = lilyframe_compiler::cascade::Cascade::new(media, None);
+    dom.descendants_and_self(0).into_iter().find_map(|id| {
+        let e = &dom[id];
+        if e.tag != "meta" || !e.attr("name")?.trim().eq_ignore_ascii_case("scrollbar") {
+            return None;
+        }
+        if e.attr("media").is_some_and(|m| queries.evaluate(m) != Some(true)) {
+            return None;
+        }
+        crate::scrollbar::ScrollbarStyle::parse(e.attr("content")?.trim())
+    })
+}
+
 /// What a page's `media` attributes are answered for in a viewport `width` by `height` CSS pixels: the colour scheme
 /// `dark` (`site::platform_dark`, or the one the system just changed to), scripting on.
 pub fn viewport_media(width: f64, height: f64, dark: bool) -> lilyframe_compiler::cascade::Media {
@@ -870,5 +888,25 @@ mod tests {
         let id = dom.nodes.len() - 1;
         dom.insert_before(head, id, Some(first));
         assert_eq!(theme_color_of(&dom, light), Some(0x0102_03FF));
+    }
+
+    /// The window bar a page's code asks for: the first `<meta name="scrollbar">` whose media the window answers and
+    /// whose content names a look; none asked, the host's own.
+    #[test]
+    fn the_page_chooses_its_window_bar_with_a_meta() {
+        use crate::scrollbar::ScrollbarStyle;
+        let (narrow, wide) = (viewport_media(400.0, 800.0, false), viewport_media(1200.0, 800.0, false));
+        let page = r#"<!doctype html><html><head>
+            <meta name="scrollbar" content="not a look">
+            <meta name="Scrollbar" media="(max-width: 600px)" content="mobile">
+            <meta name="scrollbar" content="win10">
+            </head><body></body></html>"#;
+        let dom = lilyframe_compiler::html::parse(page, false);
+        assert_eq!(scrollbar_of(&dom, narrow), Some(ScrollbarStyle::mobile()));
+        assert_eq!(scrollbar_of(&dom, wide), Some(ScrollbarStyle::windows10()));
+        let none = lilyframe_compiler::html::parse(r#"<html><head><meta name="scrollbar" content="none"></head></html>"#, false);
+        assert_eq!(scrollbar_of(&none, wide), Some(ScrollbarStyle::hidden()));
+        let silent = lilyframe_compiler::html::parse("<html><head><title>t</title></head></html>", false);
+        assert_eq!(scrollbar_of(&silent, wide), None);
     }
 }

@@ -65,6 +65,8 @@ pub mod view;
 pub use lilyframe_compiler::fallback as font_fallback;
 /// prefers-color-scheme for every page the process compiles or restyles (FrogLight's --color-scheme).
 pub use lilyframe_compiler::site::set_color_scheme;
+/// Whether pages are styled dark (`set_color_scheme`, or the platform's scheme): the host evaluates media queries with it.
+pub use lilyframe_compiler::site::platform_dark;
 pub use input::{Pointer, PointerKind, keys, pinch_phase, scroll_phase};
 
 use std::collections::HashMap;
@@ -99,6 +101,7 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
     let budget = lilyframe_compiler::compiler::MathBudget::new();
     let key = budget.key();
     live.share_math_budget(budget.clone(), key);
+    let options = with_page_scrollbar(&live, width, height, options);
     // The page leaves its window's bar the room the bar's style takes (none for an overlay bar).
     live.set_gutters(&options.as_ref().map_or_else(scrollbar::ScrollbarStyle::platform, |o| o.scrollbar.clone()));
     let bundle = live.compile()?;
@@ -107,6 +110,19 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
     opened.live = Some(live);
     opened.site = Some(folder.to_owned());
     Ok(opened)
+}
+
+/// The options a page opens with, its window's bar the one its code asks for (`app_window::scrollbar_of`) over the
+/// host's, unless the options keep theirs (`page_scrollbar` off: the user chose one).
+fn with_page_scrollbar(live: &live::LiveSite, width: f64, height: f64, options: Option<view::ViewOptions>) -> Option<view::ViewOptions> {
+    if options.as_ref().is_some_and(|o| !o.page_scrollbar) {
+        return options;
+    }
+    let media = app_window::viewport_media(width, height, lilyframe_compiler::site::platform_dark());
+    match app_window::scrollbar_of(live.dom(), media) {
+        Some(bar) => Some(view::ViewOptions { scrollbar: bar, ..options.unwrap_or_default() }),
+        None => options,
+    }
 }
 
 /// `open_site` for a site shown as an installed app (FrogLight's `--app`): its manifest's display mode, and with a
@@ -139,6 +155,7 @@ pub fn open_app_as(
         app
     });
     live.set_titlebar_area(app.as_ref().and_then(|a| a.titlebar_area()));
+    let options = with_page_scrollbar(&live, width, height, options);
     // (As open_site: without it the first compilation kept the default 15 px beside every scrolling box under an
     // overlay bar, until something compiled the page again.)
     live.set_gutters(&options.as_ref().map_or_else(scrollbar::ScrollbarStyle::platform, |o| o.scrollbar.clone()));

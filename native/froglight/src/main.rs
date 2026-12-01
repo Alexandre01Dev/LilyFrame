@@ -4,7 +4,7 @@
 //! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll, Engine.dylib) opens the window and draws.
 //!
 //!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
-//!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom]
+//!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom|mobile|none]
 //!             [--color-scheme light|dark|system]
 //!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
@@ -39,6 +39,9 @@ mod proc_server;
 mod screen;
 mod snapshot;
 mod sys;
+// Android: the activity's arguments and window, and the fingers as the page's pointer, scroll and pinch (android.rs).
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(target_os = "macos")]
 mod view_out;
 #[cfg(target_os = "macos")]
@@ -115,6 +118,16 @@ thread_local! {
 
 fn push(e: Event) {
     EVENTS.with(|q| q.borrow_mut().push(e));
+}
+
+/// The process's arguments, the program's name first: std::env's, or on Android those the activity gave
+/// (android.rs: an app's process has no command line of its own).
+fn process_args() -> Vec<String> {
+    #[cfg(target_os = "android")]
+    if let Some(args) = android::args() {
+        return args;
+    }
+    std::env::args().collect()
 }
 
 unsafe extern "C" fn on_key(_: *mut GlfwWindow, key: i32, _scancode: i32, action: i32, mods: i32) {
@@ -710,7 +723,7 @@ fn parse() -> Result<Args, String> {
         electron_window: 0,
         view_out: None,
     };
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = process_args().into_iter().skip(1).collect();
     let mut i = 0;
     let value = |i: &mut usize| -> Result<String, String> {
         *i += 1;
@@ -839,7 +852,7 @@ fn parse() -> Result<Args, String> {
             }
             "--scrollbar" => {
                 a.scrollbar =
-                    Some(ScrollbarStyle::parse(&value(&mut i)?).ok_or("--scrollbar chrome|win11|win10|macos|linux|custom")?)
+                    Some(ScrollbarStyle::parse(&value(&mut i)?).ok_or("--scrollbar chrome|win11|win10|macos|linux|custom|mobile|none")?)
             }
             "--wheel" => a.wheel = Some(ScrollBehavior::parse(&value(&mut i)?).ok_or("--wheel chromium|instant|<px>|<pct>%")?),
             "--tab" => a.tabs = value(&mut i)?.parse().map_err(|_| "--tab n")?,
@@ -1048,7 +1061,7 @@ fn space_efficient_malloc() {
 fn main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
-    let raw: Vec<String> = std::env::args().collect();
+    let raw: Vec<String> = process_args();
     // scalpel's process reader on Windows (proc_server.rs): nothing of a window, the engine or the page is loaded.
     if raw.get(1).map(String::as_str) == Some("--scalpel-proc") {
         proc_server::run();
@@ -1250,6 +1263,16 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
 fn navigate(url: &str, site_root: Option<&str>) {
     let Some(page) = page_of_site(url, site_root, "navigate") else { return };
     eprintln!("navigate: {page}");
+    // (Android: an app does not start its own process again; the window is closed and FrogLight run again in this one
+    // on the same activity window, android.rs.)
+    #[cfg(target_os = "android")]
+    {
+        let mut args = vec![process_args().first().cloned().unwrap_or_default()];
+        args.extend(again(&page, false));
+        android::restart(args);
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
     match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(again(&page, false)).spawn()) {
         Ok(_) => std::process::exit(0),
         Err(e) => eprintln!("navigate: FrogLight could not be started again: {e}"),
@@ -1261,6 +1284,15 @@ fn navigate(url: &str, site_root: Option<&str>) {
 fn open_window(url: &str, site_root: Option<&str>) {
     let Some(page) = page_of_site(url, site_root, "open") else { return };
     eprintln!("open: a window on {page}");
+    // (Android: one window per activity; the page opens in its place, as a phone's browser opens a tab over the page.)
+    #[cfg(target_os = "android")]
+    {
+        let mut args = vec![process_args().first().cloned().unwrap_or_default()];
+        args.extend(again(&page, true));
+        android::restart(args);
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
     if let Err(e) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(again(&page, true)).spawn()) {
         eprintln!("open: FrogLight could not be started: {e}");
     }
@@ -1295,7 +1327,8 @@ fn page_of_site(url: &str, site_root: Option<&str>, what: &str) -> Option<String
 /// `--quit-resident` dropped) nor a scripted run (`SCRIPTED_OPTIONS` dropped). A folder whose path holds a grant's separators (`,` `;` `|`) is not carried.
 fn again(page: &str, own_window: bool) -> Vec<String> {
     let scripted = SCRIPTED_ARGUMENTS.get();
-    let mut args: Vec<String> = std::env::args()
+    let mut args: Vec<String> = process_args()
+        .into_iter()
         .skip(1)
         .enumerate()
         .filter(|(k, _)| !(own_window && scripted.is_some_and(|s| s.get(*k).copied().unwrap_or(false))))
@@ -1410,8 +1443,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     }
     // `--scrollbar`: a page compiled here leaves its bar the room that style takes (none for macOS's overlay bar), as
     // LilyFrameDesktop compiles with its style's gutter.
+    // (The user's choice, over the one a page's code makes: `<meta name="scrollbar">`.)
     if let Some(bar) = args.scrollbar.clone() {
         options.scrollbar = bar;
+        options.page_scrollbar = false;
     }
     // (The pages of an Electron window's WebContentsViews are laid out as its page is.)
     let view_page_options = options.clone();
@@ -1526,6 +1561,13 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     };
     let mut live = opened.live.take();
     trace("bundle opened");
+    // (On a phone: the strip under the status bar in the page's theme colour, the bars' icons readable over it.)
+    #[cfg(target_os = "android")]
+    android::set_theme(live.as_ref().and_then(|l| {
+        let (w, h) = args.size.unwrap_or((1000, 1000));
+        let media = lilyframe_host::app_window::viewport_media(w as f64, h as f64, lilyframe_host::platform_dark());
+        lilyframe_host::app_window::theme_color_of(l.dom(), media)
+    }));
     if let Some(bar) = args.scrollbar.clone() {
         opened.view.bar_style(bar);
     }
@@ -1704,6 +1746,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     trace("app identity given");
 
     sys::keep_window_while_busy();
+    // (Android: the window is the activity's, its size the screen's; the fingers wired as the pointer, android.rs.)
+    #[cfg(target_os = "android")]
+    let window = android::create_window(e, &title);
+    #[cfg(not(target_os = "android"))]
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
     if window < 0 {
@@ -2079,6 +2125,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
                 };
                 let bounds = inspector.split(bounds);
+                // (On a phone, what the system's bars leave of the window.)
+                #[cfg(target_os = "android")]
+                let bounds = android::page_bounds(bounds, z);
                 // The scripts lay the page out for the new size before it is drawn (VS Code sizes its parts in JS).
                 if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                     let size = (bounds.w as f64, bounds.h as f64);
@@ -2093,7 +2142,11 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 if s != 1.0 {
                     host.set_scale(scale * s);
                 }
+                #[cfg(target_os = "android")]
+                android::begin_page(&mut list);
                 let page_drawn = view.frame(&mut host, &mut list, bounds, scale * s);
+                #[cfg(target_os = "android")]
+                android::end_page(&mut list);
                 inspector.end_page(&mut list);
                 if s != 1.0 {
                     host.set_scale(scale * view.pinch_raster_scale());
@@ -2259,6 +2312,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 settle = 3;
             }
         }
+        // (Android: a fling's next step, as the system's momentum after a trackpad's fingers.)
+        #[cfg(target_os = "android")]
+        android::after_poll();
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty() || electron_redraw;
         // (The zoom keys zoom the page: its main process told, which zooms the pages of the same origin with it.)
@@ -2614,7 +2670,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                     view.pointer_left();
                 }
-                Event::Resize => {}
+                // The window's buffers may be new though its size is not (an Android surface given back after a pause,
+                // whose first frame the system waits for): the picture drawn again, not taken as the one on screen.
+                Event::Resize => shown = None,
             }
             index += 1;
         }
@@ -2789,6 +2847,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
             let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at()].into_iter().flatten().min();
+            #[cfg(target_os = "android")]
+            let wake = wake.into_iter().chain(android::fling_wake()).min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             // (The window's stats are written on time while it rests.)
@@ -2833,6 +2893,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         };
         // The inspector open: the page has what it leaves of the window.
         let bounds = inspector.split(bounds);
+        // On a phone, what the system's bars leave of it (drawn at its place: android::begin_page).
+        #[cfg(target_os = "android")]
+        let bounds = android::page_bounds(bounds, zoom);
         let frames = view.frames;
         // The bench: from the fifth frame, the pointer at the window's centre (its :hover follows), then each frame the
         // page scrolled 40 px (back at the bottom and the top) or the window 8 px wider or narrower (700 to 1300 px).
@@ -3240,7 +3303,11 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         if device_scale != 1.0 {
             host.set_scale(scale * device_scale);
         }
+        #[cfg(target_os = "android")]
+        android::begin_page(&mut list);
         let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
+        #[cfg(target_os = "android")]
+        android::end_page(&mut list);
         inspector.end_page(&mut list);
         if device_scale != 1.0 {
             host.set_scale(scale * view.pinch_raster_scale());
