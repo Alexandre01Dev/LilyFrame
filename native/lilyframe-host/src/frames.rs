@@ -451,7 +451,9 @@ impl View {
             Some(web) => {
                 // (Its folder stands for its origin: its relative addresses are its origin's, asked of the main process.)
                 lilyframe_compiler::site::set_scheme_site(&web.root, &web.base);
-                crate::live::LiveSite::open_web_frame(&web.root, &web.file, &web.frame.url, iframe.no_scrolling, w, h, Some(budget.clone())).map(Some)
+                crate::electron::in_frame(Some(&web.frame), || {
+                    crate::live::LiveSite::open_web_frame(&web.root, &web.file, &web.frame.url, iframe.no_scrolling, w, h, Some(budget.clone())).map(Some)
+                })
             }
             // A data: URL's document: its text, at its own address (Chromium's opaque origin, `opaque_of`).
             None if data_kind(iframe).is_some() => match data_document(iframe) {
@@ -489,7 +491,11 @@ impl View {
             }
         };
         let options = crate::view::ViewOptions { scrollbar: crate::scrollbar::ScrollbarStyle::platform(), ..self.options.clone() };
-        let opened = live.compile().and_then(|bundle| crate::open_bundle(bundle, Some(options)));
+        // (An iframe from the web's files, the pictures its HTML and style sheets name, asked as its frame's: its address
+        // their initiator, as Chromium's subframe asks them. Before, they went as its page's: a server checking the
+        // Referer refused the backgrounds the frame's own script had fetched.)
+        let web = f.web.as_ref().map(|w| w.frame.clone());
+        let opened = crate::electron::in_frame(web.as_ref(), || live.compile().and_then(|bundle| crate::open_bundle(bundle, Some(options))));
         match opened {
             Ok(opened) => {
                 let mut view = opened.view;

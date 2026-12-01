@@ -1402,10 +1402,12 @@ impl Scripts {
         if let Err(e) = jobs {
             eprintln!("script: Uncaught (in promise) {e}");
         }
+        // (An iframe from the web's changes ask for their files as its frame's too, as its scripts' requests do: a
+        // background its script sets is the frame's request, its initiator, Referer and cookies the frame's.)
         if let Ok(records) = changes
             && records.len() > 2
         {
-            self.apply(view, &records);
+            crate::electron::in_frame(web_frame.as_ref(), || self.apply(view, &records));
         }
     }
 
@@ -1441,10 +1443,12 @@ impl Scripts {
         if let Err(e) = jobs {
             eprintln!("script: Uncaught (in promise) {e}");
         }
+        // (An iframe from the web's changes ask for their files as its frame's too, as its scripts' requests do: a
+        // background its script sets is the frame's request, its initiator, Referer and cookies the frame's.)
         if let Ok(records) = changes
             && records.len() > 2
         {
-            self.apply(view, &records);
+            crate::electron::in_frame(web_frame.as_ref(), || self.apply(view, &records));
         }
         // FROG_TRACE_SCRIPTS=1: each call to the JS world over 8 ms, its script's time and its changes' (compiled into
         // the page) apart.
