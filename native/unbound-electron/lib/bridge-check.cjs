@@ -58,6 +58,7 @@ const BRIDGE_FEATURES = [
   { what: "an iframe's img of another origin answered later", since: '6806ad57', file: '03-html.js', text: 'return hostRequestLater(request, (r) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r)))) > 0;' },
   { what: "a page from the web's module imports asked of the host at once, as soon as a module is compiled", since: '2503aebc', file: '09-host.js', text: 'hostFunctions.__lily_module_ahead = (specifiers, base) => {' },
   { what: "a page from the web's modulepreload links and later scripts asked of the host at once", since: '2503aebc', file: '09-host.js', text: "if (isHtml(id, 'link')) elementAhead(id);" },
+  { what: "a blob: URL's image given to the host as the URL is made, for a style that names it", since: '9f5d9691', file: '07-window.js', text: 'putBlobImage(id, blobData.get(blob));' },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */
