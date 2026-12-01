@@ -99,7 +99,10 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
   default). `LILYFRAME_TRACE_IMAGES=1` prints, on stderr and once each, what becomes of every picture a page names:
   its file, size, decode, texture and first draw, or the step it stopped at (`images::trace_image!`; in an Electron
-  app's window also the files and bytes its main process answered: docs/electron-compat.md, "Environment").
+  app's window also the files and bytes its main process answered: docs/electron-compat.md, "Environment"); each
+  node naming a picture, what would draw it, a line each time that changes (`named`: whether its box has a fill
+  command, its fill, opacities, visibility and box); and a picture a live page names that cannot be drawn at all
+  (`unresolved`).
 - **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
   what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
