@@ -318,7 +318,10 @@ instead of reading the machine):
 | A tree | 86 px | the "sampled hh:mm:ss" pill: the clock of each run |
 
 The overlays (`overlay.mjs`) and the masks were looked at; the first comparison found v1's glow behind the bar missing
-from v2, which v2 now draws (two layers, the new colour fading in, as v1).
+from v2, which v2 now draws (two layers, the new colour fading in, as v1). Taken again after merging main (d718833b),
+the same: 0 px on four screens, the pill's clock on the tree. A few captures (four of about thirty) had the window's
+buttons greyed (the title bar draws them so when the window has lost the focus): whether Windows lets the off-screen window keep
+the foreground varies from run to run, and the same screens taken again had them as v1.
 
 ### The same logic on the web
 
