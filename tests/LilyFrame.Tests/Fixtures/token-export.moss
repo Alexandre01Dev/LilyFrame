@@ -1,0 +1,11 @@
+tokens {
+    motion: fade.in 1s
+    family: "fade.in"
+    space: 4px
+}
+@keyframes fade.in { from { opacity: 0 } }
+style x {
+    animation: motion
+    fontFamily: family
+    padding: space
+}

@@ -135,13 +135,44 @@ public static class MossDiagnostics
         "property not allowed in keyframes",
         "`transition` and `animation` describe animations; they cannot be animated themselves.");
 
+    public static readonly MossDiagnosticDescriptor UnknownAppliedStyle = Error("LF1120",
+        "unknown applied style",
+        "Every name in an ordered composition must identify a style in the supplied compilation.");
+
+    public static readonly MossDiagnosticDescriptor ConditionalComposition = Error("LF1121",
+        "conditional composition is not supported",
+        "Compose currently accepts base declarations only. Conditional precedence and nested-value replacement " +
+        "must be specified before conditional styles can be composed faithfully.");
+
+    public static readonly MossDiagnosticDescriptor OverlappingComposition = Error("LF1122",
+        "overlapping CSS effects in composition or keyframes",
+        "Different MOSS properties can write the same CSS longhand, including through shorthands or compound " +
+        "mappings. Registry order is not a style application order.");
+
+    public static readonly MossDiagnosticDescriptor UnreviewedCompositionMapping = Error("LF1123",
+        "unreviewed CSS emission mapping",
+        "Only approved registry mappings can be emitted in styles, compositions or keyframes; unknown mappings " +
+        "might execute unapproved delegates or hide shorthand/longhand conflicts.");
+
+    public static readonly MossDiagnosticDescriptor TokenCssNameCollision = Error("LF1124",
+        "token names collide after CSS normalization",
+        "Typed token names are distinct, but CSS delivery replaces dots with hyphens. Two tokens must not emit " +
+        "the same custom property, because stylesheet order would silently discard one value.");
+
+    public static readonly MossDiagnosticDescriptor CssTokenExport = Error("LF1125",
+        "ambiguous or unsupported CSS token export",
+        "MOSS tokens are untyped. A CSS custom property has one exported token sequence, so context-dependent " +
+        "names and compound property mappings cannot be rewritten or flattened without an explicit valid view.");
+
     public static ImmutableArray<MossDiagnosticDescriptor> All { get; } = ImmutableArray.Create(
         UnexpectedCharacter, UnterminatedString, UnterminatedComment, InvalidHexColor, UnknownUnit, InvalidNumber,
         ExpectedToken,
         UnexpectedTopLevel, MissingValue, InvalidNesting, UnknownState, UnknownProperty, InvalidValue, UnknownToken,
         UnitMismatch, UnitlessLength, DuplicateStyle, UnknownExtends, ExtendsCycle, DuplicateToken, TokenCycle,
         UnknownFunction, UnknownBreakpoint, InvalidBreakpoints, DuplicateProperty, UnknownKeyframes,
-        InvalidKeyframes, InvalidArithmetic, Tier2Property, NotAnimatable);
+        InvalidKeyframes, InvalidArithmetic, Tier2Property, NotAnimatable, UnknownAppliedStyle,
+        ConditionalComposition, OverlappingComposition, UnreviewedCompositionMapping, TokenCssNameCollision,
+        CssTokenExport);
 
     private static MossDiagnosticDescriptor Error(string code, string title, string why) =>
         new MossDiagnosticDescriptor(code, LfSeverity.Error, title, why);

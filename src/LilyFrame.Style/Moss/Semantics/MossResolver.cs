@@ -17,7 +17,10 @@ public static class MossResolver
         ArgumentNullException.ThrowIfNull(diagnostics);
 
         Dictionary<string, ValueExpander.TokenEntry> tokenEntries = CollectTokens(file, diagnostics);
-        ValueExpander expander = new ValueExpander(diagnostics, tokenEntries);
+        TokenCssNames.Validate(tokenEntries.Select(pair => (pair.Key, pair.Value.Declaration.NameSpan)), diagnostics);
+        Dictionary<string, KeyframesNode> keyframeNodes = CollectKeyframes(file, diagnostics);
+        HashSet<string> keyframeNames = keyframeNodes.Keys.ToHashSet(StringComparer.Ordinal);
+        ValueExpander expander = new ValueExpander(diagnostics, tokenEntries, keyframeNames);
         ImmutableArray<ResolvedToken>.Builder tokens = ImmutableArray.CreateBuilder<ResolvedToken>();
         foreach ((string name, ValueExpander.TokenEntry entry) in tokenEntries.OrderBy(pair => pair.Key,
                      StringComparer.Ordinal))
@@ -30,9 +33,7 @@ public static class MossResolver
 
         ImmutableArray<Breakpoint> breakpoints = ResolveBreakpoints(file, expander, diagnostics);
         Dictionary<string, StyleNode> styleNodes = CollectStyles(file, diagnostics);
-        Dictionary<string, KeyframesNode> keyframeNodes = CollectKeyframes(file, diagnostics);
         ImmutableArray<ResolvedKeyframes> keyframes = ResolveKeyframes(keyframeNodes, expander, diagnostics);
-        HashSet<string> keyframeNames = keyframeNodes.Keys.ToHashSet(StringComparer.Ordinal);
 
         Dictionary<string, ResolvedStyle?> resolvedCache = new Dictionary<string, ResolvedStyle?>(
             StringComparer.Ordinal);

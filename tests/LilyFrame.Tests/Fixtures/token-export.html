@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MOSS token export / CSS var animation regression probe</title>
+<link rel="stylesheet" href="token-export.css">
+<link rel="stylesheet" href="token-export-consumer.css">
+<h1>MOSS token export / CSS var animation regression probe</h1>
+<p>The generated stylesheet is snapshot-tested with explicit animation and fontFamily export contexts.</p>
+<div id="consumer" class="uses-token">This node uses only external CSS var references, not generated MOSS classes.</div>
+<pre id="result">Waiting for stylesheets.</pre>
+<script>
+addEventListener('load', () => {
+    const checks = [];
+    function check(name, passed) {
+        checks.push({name, passed: Boolean(passed)});
+    }
+    try {
+        const consumer = document.getElementById('consumer');
+        const computed = getComputedStyle(consumer);
+        const rules = Array.from(document.styleSheets[0].cssRules);
+        const keyframes = rules.filter(rule => rule.type === CSSRule.KEYFRAMES_RULE);
+        const expectedName = 'lf-kf-fade.in';
+        const reference = document.createElement('span').style;
+        reference.animationName = CSS.escape(expectedName);
+        reference.fontFamily = '"fade.in"';
+        check('no generated class can mask a broken var export',
+            !Array.from(consumer.classList).some(name => name.startsWith('lf-')));
+        check('emitted keyframes parsed with the expected name',
+            keyframes.length === 1 && keyframes[0].name === expectedName);
+        check('external animation:var(--lf-motion) resolves to the same name',
+            computed.animationName === reference.animationName);
+        check('animation duration came from the exported complete value', computed.animationDuration === '1s');
+        const animation = consumer.getAnimations().find(item =>
+            item instanceof CSSAnimation && item.animationName === expectedName);
+        check('the var reference actually instantiated the emitted animation', animation);
+        check('the instantiated effect has resolved keyframes', animation && animation.effect.getKeyframes().length > 0);
+        check('the font token retained its literal, non-namespaced meaning', computed.fontFamily === reference.fontFamily);
+        check('an ordinary literal token was unchanged', computed.paddingTop === '4px');
+        const ok = checks.every(item => item.passed);
+        document.getElementById('result').textContent = JSON.stringify({ok, checks}, null, 2);
+        document.documentElement.dataset.result = ok ? 'pass' : 'fail';
+    } catch (error) {
+        document.getElementById('result').textContent = JSON.stringify({ok: false, error: String(error), checks}, null, 2);
+        document.documentElement.dataset.result = 'error';
+    }
+});
+</script>

@@ -128,13 +128,225 @@ syntax, a typed `ResolvedStyleSheet`, and structured diagnostics. Errors are val
 produce informational `LF1118` diagnostics because the native 0.1 renderer does not guarantee their behaviour.
 
 `AtomicCssEmitter.Emit(sheet)` returns deterministic CSS and a sorted style-name-to-class map. Each class represents a
-content-addressed property atom under one condition; identical atoms under the same condition are shared. Tokens become
-`--lf-*` custom properties, states become pseudo-class selectors, breakpoints become media queries, and keyframes are
-emitted in stable order. Call `CssEmission.ClassesFor(styleName)` to get the class tokens for a named style.
-`max-width`/`max-height: auto` is emitted as `none` (CSS has no `auto` maximum). One CSS declaration can come from two
-registry properties (`overflow: hidden` from `overflow` and from `ellipsis: true`); within a condition the shared atom
-is ordered by the later registry property, so `ellipsis` wins over `overflow` in the same block whichever style
-registered the atom first.
+content-addressed property atom under one condition; identical atoms under the same condition are shared. Selected token
+exports become `--lf-*` custom properties under the export contract below; states become pseudo-class selectors,
+breakpoints become media queries, and keyframes are
+emitted in stable order. Call `CssEmission.ClassesFor(styleName)` to get the legacy class tokens for **one** named
+style. Unknown names still return an empty array for compatibility. `max-width`/`max-height: auto` is emitted as
+`none` (CSS has no `auto` maximum). One CSS declaration can come from two registry properties (`overflow: hidden` from
+`overflow` and from `ellipsis: true`); within a condition the shared atom is ordered by the later registry property, so
+`ellipsis` wins over `overflow` in the same block whichever style registered the atom first. The existing preview uses
+one named style per node. Successful simple emission keeps its historical class names, CSS ordering and two-argument `CssEmission`
+constructor/deconstruction. Serialization defects and invalid assets are not compatibility guarantees:
+
+- Check **both** `MossCompilation.IsSuccess` and `CssEmission.IsSuccess`. The latter reports emission checks through
+  `CssEmission.Diagnostics`; it does not reconstruct all parse/resolution errors from a recovered sheet. Emission
+  errors leave both CSS and the style-to-class map empty. Do not ignore them or render a recovered partial result.
+- Token CSS names keep the legacy dot-to-hyphen mapping (`color.accent` → `--lf-color-accent`). Resolution now reports
+  **`LF1124`** if two declared names collide after normalization (for example `color.accent` and `color-accent`), even
+  across token blocks or when tokens are unused. Rename one token and its references. Distinct noncolliding names,
+  including case-distinct CSS custom properties, remain valid. The emitter repeats this check on resolved token
+  arrays, so passing a recovered or hand-built sheet cannot emit two colliding custom properties.
+- Keyframe write sets are checked **per emitted normalized offset**, across all blocks and all selectors of a
+  multi-selector block (`LF1122` / `LF1123`). `from` and `0%` select the same offset, as do `to` and `100%`; numeric
+  offsets that become equal after the existing four-decimal CSS formatting also share a write set. Two different
+  MOSS properties with overlapping effects (for example `overflow` and `ellipsis: true`) at that offset are rejected,
+  even across blocks, with equal CSS values, or in unused/conditional assets. Distinct offsets are independent.
+- Repetition of the **same canonical MOSS property** at one offset is allowed, whether values agree or differ. Its
+  emitted declarations retain normal CSS keyframe-block cascade; omitted compound fragments are not reset or
+  reconstructed. The emitter retains its historical stable ascending-first-offset order (ties retain input order),
+  including multi-selector blocks. Audit does not split, merge, deduplicate or reorder those emitted blocks. It
+  invokes each approved mapping only once, reusing that output for every selected offset and final serialization.
+  This is not a complete animation/native conformance audit or a change to the historical frame ordering policy.
+- Keyframe names use one injective **CSS identifier** serializer in both declarations and animation references,
+  not CSS string quoting or dot-to-hyphen replacement. Simple published names stay identical (`fade-in` →
+  `lf-kf-fade-in`, `fade_in` → `lf-kf-fade_in`); `fade.in` becomes `lf-kf-fade\2e in`, a single identifier whose
+  decoded CSSOM name is `lf-kf-fade.in`. It cannot collide with the hyphen/underscore names. The existing lexer only
+  allows ASCII identifier letters/digits/underscore plus inner dots/hyphens; Unicode syntax is not added here.
+  Valid Unicode scalar names supplied through the trusted public model can be serialized. Empty names, NUL or
+  unpaired surrogates in public keyframe names and missing/nonfinite/out-of-range offsets fail with `LF1116`.
+- Declared tokens retain their existing name-lookup priority. Otherwise a declared keyframe name is recognized as
+  a keyword even when dotted, including in an animation shorthand stored in a token. Unknown dotted references
+  still report `LF1103`. If a token shadows a keyframe name, rename the token to reference that keyframe directly.
+
+### Untyped tokens and explicit CSS export views
+
+A MOSS token is an **untyped atom sequence**, not a CSS property value with a known target. It can be a fragment or be
+reused in different typed properties. MOSS expands it first, then the receiving property's grammar/mapping supplies
+its meaning. The emitter cannot infer the meaning of arbitrary external `var(--lf-name)` uses, including uses in
+another stylesheet. It must not globally replace every matching word with a namespaced animation name.
+
+The existing `Emit(sheet)` and `Compose(compilation, names)` signatures remain. Their default is historical **literal**
+token-sequence export, not a promise that an exported value is equivalent to every property-specific MOSS conversion.
+Lengths, colours and ordinary literal fragments keep their previous serialization. For property-equivalent CSS
+interop, choose a complete property view explicitly. Known namespace-dependent ambiguities now **fail with `LF1125`**:
+any exported literal keyword or string exactly matching a declared keyframe name, including in nested function
+arguments, requires a view or explicit omission. Substrings and function names themselves are not rewritten or treated
+as animation references. This conservative rule applies even to unused tokens and simple names such as `fade`, not
+only dotted names. Compilation and typed MOSS expansion remain valid; default emission no longer exports a silently
+wrong namespaced animation value.
+
+For example, with `tokens { motion: fade.in 1s }` and declared `@keyframes fade.in`, export one animation view:
+
+```csharp
+CssTokenExports exports = CssTokenExports.None.WithProperty("motion", "animation");
+CssEmission atomic = AtomicCssEmitter.Emit(compilation.Styles, exports);
+MossComposition composed = MossStyleComposer.Compose(compilation, node.Styles, exports);
+// Check compilation.IsSuccess and the selected emission result's IsSuccess/Diagnostics before rendering.
+```
+
+This produces `--lf-motion:lf-kf-fade\2e in 1000ms ease 0ms 1 normal none`, referencing the **same** keyframe identifier
+as the generated class. An external stylesheet can then use `animation:var(--lf-motion)`. The unmodified two-argument
+composition and one-argument emission APIs would instead return `LF1125` and empty output for this untyped export.
+
+`CssTokenExports` is immutable. `None` omits all unspecified custom properties; `Default` includes unspecified literal
+exports. `WithProperty(tokenName, propertyName)` adds/replaces one CSS export view using an exact token name and a
+registry property name (canonical or MOSS alias). Use `Default.WithProperty(...)` if other literal exports are desired.
+Unknown token names are `LF1103`; unknown property contexts or unsupported views are `LF1125`. The policy is host
+configuration, not new MOSS syntax; errors without a token source span point to the source start.
+
+Limits and compatibility are deliberate:
+
+- A view parses the **whole resolved token** with the existing property grammar, then uses that registry mapping.
+  The value must emit exactly one CSS declaration. Compound mappings such as `ellipsis`, offset-bearing `outline`
+  and vendor-paired `backdropFilter` are rejected (`LF1125`), not flattened by dropping effects. Invalid property
+  values retain their normal grammar diagnostics. Fragment tokens such as a keyframe name without its duration are
+  not complete animation views; omit their export and export a complete shorthand token instead.
+- One custom property has one view. It is not safe to reuse an animation view as a font-family value. The host chooses
+  which external CSS meaning to expose; the emitter does not parse or type-check external CSS consumers. A font-family
+  view of a token containing `fade.in` exports the literal family `"fade.in"`, **not** `lf-kf-fade.in`. If a value needs
+  multiple incompatible CSS views, provide separately named tokens or omit the shared token's CSS export. Choose one
+  consistent export policy for shared root variables on a page; different policies for the same custom property still
+  participate in the ordinary CSS cascade, not per-node scoping.
+- Export views never alter token expansion or class contents in typed MOSS. The same token can still be reused by an
+  animation style and a font-family style. `CssTokenExports.None` preserves that typed-only path with no custom
+  properties; callers must not expect omitted variables to exist. Internal/alias tokens may also be ambiguous when
+  exported, so `None.WithProperty(...)` is the narrowest policy for exporting only complete intended values.
+- Raw literal export remains literal data, not a universal typed-to-CSS converter or a guarantee about implicit CSS
+  defaults in every consumer. Choose an explicit whole-property view when property-level fidelity is required.
+  No arbitrary identifier occurrence is guessed to be an animation, and no global token typing is inferred.
+- Every export error leaves CSS/classes empty, including in composition. Normalized token-name collisions (`LF1124`)
+  remain errors even if exports are omitted. Stable simple-token output and class identities are otherwise preserved.
+  Empty composition requests retain their empty-output contract; use `AtomicCssEmitter.Emit` for an assets/variables-only
+  stylesheet rather than relying on a composition with no declarations.
+
+The real `var(...)` probe is `tests/LilyFrame.Tests/Fixtures/token-export.html`, alongside its source, generated CSS,
+and `token-export-consumer.css`. Its CSS is snapshot-tested with explicit animation/font-family views. The consumer
+has **no generated MOSS class** and uses external `animation:var(--lf-motion)`; browser checks verify the computed name,
+actual `CSSAnimation` creation against the emitted keyframes, and the unchanged literal font/length values. Serve it
+like the keyframe probe below. It is a manual browser test, not a claimed headless result.
+
+### Public-model and host integration boundaries
+
+Both emission paths check the **reference identity** of each `PropertyDefinition` against `PropertyRegistry` before
+invoking its emission delegate. An unapproved definition, including a cloned record with a replacement delegate,
+produces `LF1123`; that delegate is never called, and no partial CSS/class map is returned. Public-model clients must
+use the actual instances returned by `PropertyRegistry`, not copies. The legacy emitter still treats standard style
+declarations as independent atoms: this guard does not turn it into an ordered composition engine or reject its
+historically valid overlapping style atoms. Keyframe and composer write-set checks remain stricter as described above.
+Every emitted `AnimationValue`, including an explicit token export view, must also name keyframes present in that
+resolved sheet (`LF1115`). This checks the actual resolved model directly and uses its existing source spans; it does
+not recompile synthetic MOSS text to infer missing references. Other model data remains trusted as described below.
+
+Default immutable arrays for sheet collections and nested blocks/declarations/frames are treated as empty at emission.
+Required frame lists/selectors still fail with `LF1116` when empty; an unknown breakpoint in a public style fails with
+`LF1112`. `IsSuccess` treats default diagnostic arrays as empty for `CssEmission`, `MossComposition` and
+`MossCompilation`. These are targeted boundary checks, **not full validation or sandboxing of arbitrary public
+models**. Other model data and `StyleValue` implementations remain trusted application code; reference checks do not
+make deserialized/malicious models or untrusted MOSS generally safe.
+
+**Integration action still pending:** `lilly/safe-moss-preview` independently changes
+`examples/MossPreview/Program.cs`; this branch deliberately leaves that file untouched. During integration, after
+`AtomicCssEmitter.Emit`, render every `emission.Diagnostics` entry and stop on `!emission.IsSuccess` **before**
+`RenderHtml`, creating files, or replacing any existing output. Add a preview regression for an emission-only failure
+(such as overlapping keyframe effects at one offset) and verify existing output stays untouched. Checking compilation
+alone is insufficient. Coordinate this change with that branch rather than considering the bundled preview fixed here.
+
+A manual CSSOM regression probe is supplied at `tests/LilyFrame.Tests/Fixtures/keyframe-contract.html`, with its
+external `.css` and source `.moss` next to it. An xUnit test compares that CSS byte-for-byte with actual compiler/emitter
+output. Serve this directory on localhost and open the HTML in an explicitly authorized browser; it reports `ok` and
+individual assertions for decoded keyframe names, parsed animation references, and retained multi-selector blocks.
+For example, from the worktree run `python3 -m http.server 8765 --bind 127.0.0.1 --directory tests/LilyFrame.Tests/Fixtures`
+and visit `http://127.0.0.1:8765/keyframe-contract.html`. This fixture is not an automatically executed browser test;
+when headless Chromium cannot start, browser verification remains pending rather than counted as a passing test.
+
+### CSS string serialization and delivery boundaries
+
+Decoded font-family strings and token string atoms share one **CSS Syntax string serializer**, used by both emitters
+and by keyframe emission. It quotes the value, escapes backslash and double quote, and uses terminated hexadecimal
+escapes for controls (including CR, LF and FF). Every hexadecimal escape has a whitespace terminator, so a following
+hexadecimal digit or a real space cannot change the decoded value. Unicode scalars, emoji, combining marks and trailing
+backslashes round-trip. As required by CSS Syntax, NUL and lone UTF-16 surrogates become U+FFFD: CSS cannot represent
+those original code units. Empty and numeric font names are quoted rather than emitted as invalid bare identifiers.
+Simple names such as `Inter` and generic families such as `sans-serif` retain their existing output.
+
+This is **CSS escaping, not HTML or JSON escaping**, and is not a claim that arbitrary untrusted MOSS is safe.
+Deliver emitted CSS as an external stylesheet; never insert it into an HTML `<style>` element or a style attribute
+without a separate, context-correct embedding strategy. In particular a literal `</style>` inside a valid CSS string
+still terminates an HTML raw-text element. The MOSS formatter serializes MOSS source, not CSS strings, and deliberately
+uses the MOSS escape grammar instead. Standard CSS pass-through below remains unchanged and is not a sanitizer.
+
+### Checked ordered composition (base-only)
+
+**Do not concatenate `ClassesFor(a)` and `ClassesFor(b)` to implement `Node.Styles`.** HTML class order does not
+participate in the CSS cascade. The legacy emitter sorts shared atoms by property and value, so `a` with red text and
+`b` with blue text can render red for *both* application orders. States add specificity as well: a global `:hover`
+atom can beat a later breakpoint's base atom. Sorting the class attribute or merely reordering emitted atoms cannot
+provide a general composition contract. Legacy conditional emission is retained, not certified as model precedence.
+
+Hosts that apply ordered named styles must use the explicit checked API:
+
+```csharp
+MossCompilation compilation = MossCompiler.Compile(source, "page.moss");
+MossComposition composed = MossStyleComposer.Compose(compilation, node.Styles);
+if (!composed.IsSuccess)
+{
+    // Report composed.Diagnostics and stop this emission; never fall back to ClassesFor concatenation.
+    return;
+}
+// Add composed.Css to the page's external stylesheet.
+// Attach only composed.Classes to this node (HTML-escape attribute values as usual).
+```
+
+Its contract is deliberately restricted and fail-closed:
+
+- Inputs are an **ordered list from one compilation**, not a list of independently emitted classes. Names are
+  case-sensitive; an unknown name is `LF1120`, not a silently empty style. Compilation errors also prevent emission.
+  Unknown-name locations point to the source start because this API has names, not node-reference source spans.
+- `extends` is already flattened by the resolver. Base declarations are merged by canonical registry property name,
+  with later styles winning. CamelCase/kebab-case aliases identify the same property. Repeating a style is allowed.
+- Replacement is whole-property, before CSS emission. For example, later `padding` replaces the whole earlier edge
+  shorthand; `ellipsis: false` removes the earlier `ellipsis: true` group's `overflow: hidden`; an `outline` without
+  an offset does not retain an earlier group's `outline-offset`. Other properties survive unchanged.
+- The remaining CSS write sets are checked, including shorthand longhands and compound mappings. Two **different**
+  MOSS properties with overlapping effects (currently `overflow` and `ellipsis: true`) produce `LF1122`, even within
+  one style, through `extends`, or when values happen to agree. No between-property precedence is invented. Border
+  and corner radius are independent, as are outline and its separately emitted offset within the same property group.
+  Unreviewed/custom registry mappings or unknown CSS output names produce `LF1123` instead of assuming independence.
+  The audit also covers **all emitted keyframe blocks**, not just declarations of selected styles. Invalid assets
+  fail even for empty style lists; tokens are checked for CSS-name collisions and export ambiguity (`LF1124`/`LF1125`).
+  These asset
+  diagnostics propagate from the historical emitter. This is a closed typed-registry audit, not a general CSS
+  shorthand parser or a CSS-native conformance claim.
+- **Any nonempty conditional block is unsupported (`LF1121`)**, including inherited blocks, a single requested style,
+  unrelated conditional properties, and mutually exclusive breakpoints. This API does not silently drop them or
+  evaluate a guessed runtime context. A future conditional contract must settle cross-style base/state/breakpoint
+  precedence, simultaneous states, and shallow replacement of nested values (`spec.md` §4.5); simply merging
+  condition dictionaries or relying on browser specificity is not a solution. Existing syntax remains valid for
+  compilation and legacy single-style emission. This API does not implement Froglet `merge` or runtime style updates.
+- On **any error**, both `Css` and `Classes` are empty. Empty valid style lists/styles succeed with empty output.
+  Successful nonempty output has **one content-addressed class** for the complete winning declaration group. Only
+  that class is attached: losing atoms and compound fragments cannot leak through the cascade.
+- Output is deterministic. Compositions from the **same compilation and CSS token export policy** can coexist in
+  either stylesheet order; hosts may deduplicate identical results. Root custom properties are global assets: do not
+  combine contradictory export views for the same token name and expect stylesheet-order independence. When a node's style list changes, replace its old composition class rather than
+  accumulating classes. Do not mix composition classes and legacy atoms on the same node. Tokens and simple keyframe
+  names retain legacy spelling; cross-compilation namespace isolation is not supplied. Arbitrary external CSS, inline
+  styles, animations and browser defaults retain normal CSS behavior; this is not CSS encapsulation from them.
+
+`MossComposition.Diagnostics` includes the original compilation diagnostics as well as composition diagnostics.
+No automatic host/HTML integration is supplied here; future renderers must check `IsSuccess` and use this contract
+(or implement and test a fuller one), not treat the legacy class map as an ordered composition engine.
 
 ## Native target and styled pages
 
@@ -199,7 +411,9 @@ idempotent.
 - `LilyFrame.Style.Moss.MossCssWebCompiler`, `MossCssWebDocument`, and `MossCssWebProcessing` for explicit CSS
   pass-through
 - `LilyFrame.Style.Moss.Semantics.MossResolver`, `ResolvedStyleSheet`, `ResolvedStyle`, and typed values
-- `LilyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for typed MOSS only
+- `LilyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for legacy typed MOSS emission
+- `LilyFrame.Style.Moss.MossStyleComposer` and `MossComposition` for checked base-only ordered composition
+- `LilyFrame.Style.Moss.CssTokenExports` for explicit whole-property CSS token views or omission of exports
 - `LilyFrame.Style.Page.PageDefaults`, `NodeRoles`, and `PageBaseStylesheet`, shared by both targets
 - `LilyFrame.Style.Native.NativeStyleResolver`, `NativeStyleTree`, `NativeNode`, `NativeStyle`, `NativeLayoutTree`,
   and `NativePropertyMap` (project `LilyFrame.Style.Native`, see [moss-native.md](moss-native.md))
@@ -217,6 +431,12 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 | `LF1001`–`LF1006` | Unexpected character, unterminated string/comment, invalid hex colour/unit, number out of range |
 | `LF1010`–`LF1014` | Expected token, unexpected top-level form, missing value, invalid nesting, unknown state |
 | `LF1101`–`LF1119` | Unknown property, wrong value type, unknown/cyclic token, unit/arithmetic errors, unknown/duplicate style or token, invalid extends/breakpoints/keyframes, duplicate property, unknown function/breakpoint, non-animatable property |
+| `LF1120` | Unknown applied style in checked composition |
+| `LF1121` | Conditional input in base-only composition |
+| `LF1122` | Different MOSS properties have overlapping CSS write sets in a composition or emitted keyframe block |
+| `LF1123` | Custom/unreviewed registry mapping or unknown CSS output in styles, composition or keyframes |
+| `LF1124` | Token names collide after normalization to CSS custom property names |
+| `LF1125` | Ambiguous keyframe-name token export, unknown property context or unsupported multi-declaration export |
 | `LF1201`–`LF1205` | Native mapping (`NativeStyleDiagnostics.All`): web-only property, property on an inline run, flex text node, value without a native equivalent, `ch` without font metrics (`LF1206`, block margins that would collapse, is retired: both native engines now collapse them as CSS does) |
 
 ## Current scope

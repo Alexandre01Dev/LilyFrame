@@ -11,7 +11,7 @@ public sealed record MossCompilation(
     ResolvedStyleSheet Styles,
     ImmutableArray<LfDiagnostic> Diagnostics)
 {
-    public bool IsSuccess => Diagnostics.All(diagnostic => !diagnostic.IsError);
+    public bool IsSuccess => Diagnostics.IsDefaultOrEmpty || Diagnostics.All(diagnostic => !diagnostic.IsError);
 }
 
 /// <summary>Public entry point for parsing and resolving .moss files.</summary>
