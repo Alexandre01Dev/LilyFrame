@@ -134,16 +134,19 @@ are two ways to get the C ABI.
    binding below speaks it through one module (`api.rs`).
 
 Either way, our directory is added beside Chromium's tree, and `//net` is built as Chrome builds it, with **one
-patch of four lines** (`lfnet/patches/0001-macos-takes-the-ios-icu-alternatives.patch`). Without ICU, `//net` and
+small patch** (`lfnet/patches/0001-macos-takes-the-ios-icu-alternatives.patch`). Without ICU, `//net` and
 `//url` need a platform's replacement for it: Chromium has one for Android (Java) and one for iOS (Foundation), and
 none for macOS, where Chrome always ships ICU (gn stops with `ICU alternative is not implemented for platform`). The
 iOS one needs only CoreFoundation and `//base`, which macOS has too, so the patch makes macOS take it: `IDNToASCII`
 accepts ASCII hosts only (the consumers' WHATWG URLs already hold hosts in Punycode), and charsets convert through
-CoreFoundation. Its third line replaces a `strcmp` the macOS build's unsafe-buffers check refuses with the same
-comparison through `std::string_view`. Its fourth renames the iOS file's `ToUpper` to `ToUpperUsingLocale`, the
-name `net_string_util.h` has given it since (no build linked that file with NTLM any more, and NTLM upper-cases the
-user name in its hash). Each patch is listed in the package's
-provenance file ([below](#the-package-and-how-it-is-found)).
+CoreFoundation. It also replaces a `strcmp` the macOS build's unsafe-buffers check refuses with the same comparison
+through `std::string_view`, and renames the iOS file's `ToUpper` to `ToUpperUsingLocale`, the name
+`net_string_util.h` has given it since (no build linked that file with NTLM any more, and NTLM upper-cases the user
+name in its hash). Last, it fills three conversions the iOS file left as stubs (`DCHECK(false)`, then false):
+`//net` normalizes the realm of every Basic or Digest challenge it parses with one of them, so a proxy's 407
+aborted a build with DCHECKs and had its challenge refused without them. They decode as the file's `ConvertToUtf8`
+does, through CoreFoundation, the normalizing one then in NFC as ICU's version is. Each patch is listed in the
+package's provenance file ([below](#the-package-and-how-it-is-found)).
 
 **Build arguments** start from Cronet's own release arguments (`cr_cronet.py gn --release`):
 `is_official_build=true`, `is_component_build=false`, `use_platform_icu_alternatives=true` (no ICU),
@@ -213,9 +216,9 @@ ourselves](#building-it-ourselves)), in a directory of ours added beside Chromiu
   It would still lack what LilyFrame needs (the remote endpoint, WebSocket, the verifier and proxy hooks, empty header
   values). More upkeep for less.
 
-So Chromium's tree takes one four-line patch for macOS ([Building it ourselves](#building-it-ourselves)), and the library is current. The ABI is
+So Chromium's tree takes one small patch for macOS ([Building it ourselves](#building-it-ourselves)), and the library is current. The ABI is
 [`lfnet.h`](../native/lilyframe-cronet/lfnet/lfnet.h) ([The ABI, `lfnet.h`](#the-abi-lfneth)). The binding and every
-consumer already speak it, over a stand-in until the library is built ([Prototype](#prototype)).
+consumer speak it, over a stand-in in their own tests and over the built library when it is named ([Prototype](#prototype)).
 
 ### Sources
 
@@ -318,7 +321,7 @@ Our directory is [`native/lilyframe-cronet/lfnet`](../native/lilyframe-cronet/lf
 `src/lilyframe/net`. It holds `lfnet.h`, `lfnet.cc`, `BUILD.gn`, the version template, the export lists, gn's
 dotfile `lfnet.gn` (Chromium's `//.gn` imports ANGLE's settings and names Chromium's bundled Python), the args in
 `args.gn`, the `gclient_args.gni` gclient would have written, and `fetch-sources.sh`. It defines one target: `//lilyframe/net:lfnet`, the shared library over `//net`, `//base` and `//url`, exporting
-`lfnet_*` only. `lfnet.cc` and `BUILD.gn` are drafts that have never been compiled; the README has the commands. No
+`lfnet_*` only. `lfnet.cc` and `BUILD.gn` build on macOS arm64 at 159 (2026-12-01); the README has the commands. No
 C++ unit test target is planned: the conformance test is the crate's contract run against the built library
 (`LILYFRAME_CRONET=… cargo test --test abi --test real`).
 
@@ -377,7 +380,7 @@ only ([What exists](#what-exists-checked-2026-11-30)), so there is nothing offic
 
 [`native/lilyframe-cronet/lfnet/lfnet.h`](../native/lilyframe-cronet/lfnet/lfnet.h), version 1 (HTTP), is the one
 C ABI every consumer calls. [`lfnet.cc`](../native/lilyframe-cronet/lfnet/lfnet.cc) implements it over
-`net::URLRequest` at Chrome 159. It is a draft that has never been compiled: its
+`net::URLRequest` at Chrome 159. It builds on macOS arm64 and passes the contract: its
 [README](../native/lilyframe-cronet/lfnet/README.md) explains how it works and how it is built and checked.
 
 - **Shape.** An engine is one `URLRequestContext` on its own network thread, and a request is one hop. Calls are
@@ -498,8 +501,8 @@ process, since connection reuse, QUIC sessions and what a server sees should not
    bridge the library's path in `LILYFRAME_CRONET` before the first world. unbound-electron reads the app's
    `froglet.fletproj` the same way.
 3. **`LILYFRAME_CRONET=<path to the library>`** without a project, as `FROG_JSBRIDGE` names the bridge.
-4. **Otherwise the built-in network**: WinHTTP, NSURLSession or none for the bridge; Node's `fetch` for
-   unbound-electron.
+4. **Otherwise the built-in network**: WinHTTP, NSURLSession or none for the bridge; Node's own http, https and
+   http2 for unbound-electron.
 
 The library is loaded and checked before the first request. It must exist, have every function the binding needs,
 report an ABI version the binding knows, and start an engine. **A library named (by the project's package or
@@ -825,53 +828,56 @@ the release, not the security update: in that case the fix ships with the failin
 
 ## Prototype
 
-The binding, the choice and the consumers' paths, written and tested without Chromium. No Chromium library exists on
-this machine yet: the only builds available were third-party binaries, which are not fetched or run
-([What exists](#what-exists-checked-2026-11-30)). So **no request has gone through Chromium's real network yet**; that
-comes with our own build ([The trusted build path](#the-trusted-build-path)).
+The binding, the choice and the consumers' paths were written and tested first without Chromium, over stand-ins: the
+only builds available were third-party binaries, which are not fetched or run
+([What exists](#what-exists-checked-2026-11-30)). Our own build came on 2026-12-01
+([The trusted build path](#the-trusted-build-path)): `liblfnet.dylib` at 159.0.8154.34, macOS arm64, and the tests
+below pass through Chromium's real network.
 
-What exists on `lily/lilyframe-cronet` (2026-11-30):
+What exists on `lily/lilyframe-cronet` (2026-12-01):
 
-- **`lfnet.h`**, the C ABI ([The ABI](#the-abi-lfneth)), with its contract, the export lists, and **`lfnet.cc` and
-  `BUILD.gn` as drafts never compiled**, written against Chromium 159's headers read on Gitiles.
+- **`lfnet.h`**, the C ABI ([The ABI](#the-abi-lfneth)), with its contract and the export lists, and **`lfnet.cc` and
+  `BUILD.gn`**, built at Chromium 159 on macOS arm64 with one small patch to Chromium's tree (the
+  [README](../native/lilyframe-cronet/lfnet/README.md) has the steps and what was checked).
 - **`native/lilyframe-cronet`**, the crate: the loader (`dlopen`, every `lfnet_*` function resolved before use, the
   ABI version checked, refusals with their reason), one-hop requests with back-pressure, upload progress, the pause on
   connect and cancellation from any thread, the process's choice (`select.rs`), the service's protocol
   (`service.rs`, whose head message carries the endpoint and its `via`) and `lilyframe-cronet-service`. Its tests run
   over `testing.rs`, a stand-in exporting the same C functions with plain HTTP/1.1 over local sockets, so the
-  binding's every call is exercised.
+  binding's every call is exercised, and over the built library when `LILYFRAME_CRONET` names it. Its table of
+  Chromium's error names is generated from `net_error_list.h` at 159 and checked against the library's.
 - **The bridge's transport** (`src/net/cronet.rs`, feature `net-cronet`, on by default): chosen once per process;
   a library named that cannot be used, or `LILYFRAME_NETWORK=cronet` without one, refuses every request instead of
-  falling back. It checks the
-  connected address before anything is sent. The bridge's `fetch` tests run through it over the stand-in
-  (`fetch_through_chromiums_network_when_the_process_chose_it`). `WebSocket` stays on the system's transport.
+  falling back. It checks the connected address before anything is sent, and words Chromium's failures as the system
+  transports word theirs ("could not connect (net::ERR_CONNECTION_REFUSED)"). The bridge's `fetch` tests run through
+  it over the stand-in (`fetch_through_chromiums_network_when_the_process_chose_it`) and, with the library named, all
+  of `src/net/tests.rs` through Chromium. `WebSocket` stays on the system's transport.
 - **unbound-electron** (`lib/electron/cronet.cjs`, `network.cjs`): the app's `froglet.fletproj` and the package's
   manifest read with the path checks, the service started on first request and reused, its framing, timeouts,
-  cancellation and death handled, Node's `fetch` kept when nothing chose Chromium. `test/cronet.test.cjs` runs it
-  against a protocol stand-in (`test/fixtures/fake-cronet-service.cjs`) and, once built
-  (`cargo build --example stand-in-service`), against the real service over the crate's stand-in.
+  cancellation and death handled, round 8's `cache`, `signal` and `stream` carried through it, and Node's own http,
+  https and http2 kept when nothing chose Chromium. `test/cronet.test.cjs` runs it against a protocol stand-in
+  (`test/fixtures/fake-cronet-service.cjs`), against the real service over the crate's stand-in once built
+  (`cargo build --example stand-in-service`), and against the real service over Chromium's library when
+  `LILYFRAME_CRONET` names it.
 
-What a real build adds, and the tests above then check through it: Chromium's TLS, HTTP/2 and QUIC, its error
-numbers from a real stack, the contract run against `lfnet.cc`, and the live checks of the test plan.
+Checked through the real library (2026-12-01): the crate's `cargo test` (the contract, the error names, a proxy's
+challenge, a PAC script, a server's challenge), the bridge's `cargo test --lib net::` with `LILYFRAME_NETWORK=cronet`
+(33 of 33), and unbound-electron's `test/cronet.test.cjs` (14 of 14). Not checked yet: HTTP/2 and QUIC on the wire,
+a TLS connection that succeeds (only Chromium's refusal of a self-signed certificate is), the high-water mark over
+Chromium, other platforms, and the live checks of the [Test plan](#test-plan).
 
 ## Next steps
 
-1. **Disk:** at least 6.5 GiB free on this Mac before anything is fetched ([Disk and
-   time](#disk-and-time)).
-2. **Downloads, each approved by the user from its exact list:** the 15 of `fetch-sources.sh` (the sparse
-   `chromium/src` fetch at 159.0.8154.34 with `chrome/VERSION`, the `DEPS` repositories above at their pinned
-   commits, Chromium's clang and Rust toolchains, gn and ninja from CIPD) were approved on 2026-11-30, and so were
-   additions A, B and C, the files gn also reads ([Sources](#sources), "What gn reads besides"), and on 2026-12-01
-   addition D, googletest's `gtest_prod.h` alone.
-3. **`lfnet.cc` built** at that tag on this Mac (`native/lilyframe-cronet/lfnet/README.md`). Fix what the compiler
-   and gn say, starting with the `UNVERIFIED` marks. Check the exports (`nm -gU`), run the contract against the
-   library (`LILYFRAME_CRONET=… cargo test --test abi --test real --test service`), then the bridge's and
-   unbound-electron's tests with `LILYFRAME_NETWORK=cronet`. The high-water mark joins the contract then. CI after.
-4. `lfnet.h` version 2: WebSocket, the certificate verifier hook, proxy authentication, streamed uploads.
-5. The package's build and publication (`make-package.cjs`, `PROVENANCE`, `THIRD_PARTY_NOTICES`, signing) for macOS
+1. **Done (2026-11-30 to 2026-12-01):** the downloads, each approved by the user from its exact list (the 15 of
+   `fetch-sources.sh`, and additions A, B, C and D, [Sources](#sources)); `lfnet.cc` built at 159 on this Mac; the
+   contract, then the bridge's and unbound-electron's tests, passing through it ([Prototype](#prototype)).
+2. **The build, still:** the high-water mark joins the contract; the install name becomes `@rpath/liblfnet.dylib`;
+   HTTP/2 and HTTP/3 checked on the wire against local servers; CI.
+3. `lfnet.h` version 2: WebSocket, the certificate verifier hook, proxy authentication, streamed uploads.
+4. The package's build and publication (`make-package.cjs`, `PROVENANCE`, `THIRD_PARTY_NOTICES`, signing) for macOS
    arm64 and x64, Windows x64 and arm64, Linux x64 and arm64. The daily check of Chrome stable.
-6. FrogLight: `CRONET` in `load_project`, the library given to the bridge.
-7. FrogEngine, on a branch from its `origin/lilyframe/main`: `ChromiumHttpHandler`, `ChromiumNetwork`, the C# host's
+5. FrogLight: `CRONET` in `load_project`, the library given to the bridge.
+6. FrogEngine, on a branch from its `origin/lilyframe/main`: `ChromiumHttpHandler`, `ChromiumNetwork`, the C# host's
    call naming the library to the bridge.
-8. The shared network service for an app's windows, with the HTTP cache.
-9. The live fingerprint check against Chrome of the same version, then Claude desktop.
+7. The shared network service for an app's windows, with the HTTP cache.
+8. The live fingerprint check against Chrome of the same version, then Claude desktop.

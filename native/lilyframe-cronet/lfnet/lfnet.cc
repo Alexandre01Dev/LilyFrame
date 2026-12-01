@@ -1,9 +1,7 @@
 // lfnet.cc: lfnet.h over Chromium's //net (net::URLRequest), at Chrome stable 159.0.8154.34.
 //
-// DRAFT, NOT COMPILED YET. Written against the headers of tag 159.0.8154.34, read through Gitiles; it has not been
-// through `gn gen` or a compiler (the build waits for disk space and for the downloads' approval, docs/cronet.md).
-// Places still to confirm against the compiler are marked "UNVERIFIED". Once built, its conformance test is the
-// crate's contract, run against the library:
+// Built at that tag on macOS arm64 with Chromium's clang and its checks (unsafe buffers, raw_ptr), DCHECKs on
+// (README.md, "Building it"). Its conformance test is the crate's contract, run against the library, which passes:
 //
 //   LILYFRAME_CRONET=out/lfnet/liblfnet.dylib cargo test --test abi --test real
 //

@@ -9,19 +9,21 @@ unbound-electron talks to) and FrogEngine (P/Invoke). Design, sources and limits
 | File | What it is | State |
 | --- | --- | --- |
 | `lfnet.h` | The ABI, version 1 (HTTP) | Tested: compiled as C and C++ against the Rust mirror, and its contract run against the stand-in |
-| `lfnet.cc` | The ABI over `net::URLRequest` | **Draft, never compiled** |
-| `BUILD.gn` | `//lilyframe/net:lfnet`, and the version header | **Draft, never run** |
-| `lfnet_version.h.in` | `LFNET_CHROMIUM_VERSION`, from `//chrome/VERSION` | Draft |
-| `lfnet.gn`, `args.gn`, `gclient_args.gni` | gn's dotfile, the build's args, and the file gclient would generate | **Draft, never run**; checked by `tests/fetch_plan.rs` |
-| `patches/` | Chromium's tree takes one patch, of four lines: macOS uses the iOS replacements for ICU | Applies to the tag |
+| `lfnet.cc` | The ABI over `net::URLRequest` | Built at 159 on macOS arm64; the contract passes against it |
+| `BUILD.gn` | `//lilyframe/net:lfnet`, and the version header | Builds `liblfnet.dylib` |
+| `lfnet_version.h.in` | `LFNET_CHROMIUM_VERSION`, from `//chrome/VERSION` | Gives `159.0.8154.34` |
+| `lfnet.gn`, `args.gn`, `gclient_args.gni` | gn's dotfile, the build's args, and the file gclient would generate | Used by the macOS arm64 build; checked by `tests/fetch_plan.rs` |
+| `patches/` | Chromium's tree takes one patch: macOS uses the iOS replacements for ICU, three of whose stubs it fills | Applies to the tag |
 | `more.txt` | The files `--more` adds at 159 for macOS, found by running gn and ninja | Fetched and built with |
-| `fetch-sources.sh` | Downloads the approved sources and toolchain, and records their provenance; `--more` adds what gn names | Not run yet; its plan and `--more` are checked by `tests/fetch_plan.rs` |
+| `fetch-sources.sh` | Downloads the approved sources and toolchain, and records their provenance; `--more` adds what gn names | Fetched the macOS arm64 build's sources; its plan, `--more` and `--deps` are checked by `tests/fetch_plan.rs` |
 | `lfnet.exports`, `lfnet.lds` | The macOS and Linux export lists (Windows exports what `LFNET_EXPORT` marks) | Checked against `lfnet.h` by `tests/abi.rs` |
 
-`lfnet.cc` and `BUILD.gn` were written against the files of tag `159.0.8154.34`, read on Gitiles. They are still
-drafts because nothing has been downloaded or built yet. The user approved the 15 downloads of
-`fetch-sources.sh` and additions A, B and C (the files gn also reads: docs/cronet.md, "Sources") on 2026-11-30, and
-addition D (googletest's `gtest_prod.h` alone) on 2026-12-01; the build waits for 6.5 GiB of free disk. Places to confirm with the compiler are marked `UNVERIFIED` in `lfnet.cc`.
+`lfnet.cc` and `BUILD.gn` were written against the files of tag `159.0.8154.34`, read on Gitiles, and built at that
+tag on macOS arm64 on 2026-12-01, from what `fetch-sources.sh` fetched: the 15 downloads and additions A, B and C the
+user approved on 2026-11-30, and addition D on 2026-12-01 (docs/cronet.md, "Sources"). The library is 15.2 MB
+(`symbol_level = 0`, DCHECKs on, not an official build), exports the 15 `lfnet_*` functions and nothing else, and links
+only the system's frameworks and libraries. Its install name is `./liblfnet.dylib` for now; the package will set an
+`@rpath` one (docs/cronet.md, "Next steps"). [Checking it](#checking-it) has what passes against it.
 
 ## How `lfnet.cc` works
 
@@ -100,6 +102,9 @@ ln -s "$(xcrun --find nm)" third_party/llvm-build/Release+Asserts/bin/llvm-nm
 - **`patches/0001`** makes macOS build `//net` and `//url` without ICU the way iOS does (`args.gn` turns ICU off,
   as Cronet does). Chromium has no replacement for ICU on macOS, where Chrome always ships it; the iOS one needs only
   CoreFoundation and `//base`. Hosts must then be ASCII, which the consumers' WHATWG URLs already ensure (Punycode).
+  Three of the iOS file's conversions were stubs that abort under DCHECKs (and fail without them); `//net` reaches
+  one with every proxy's Basic or Digest challenge, so the patch fills them, through CoreFoundation as the file's
+  other conversions are.
 - **`LASTCHANGE.committime`** is the other file a gclient sync leaves: `//base` stamps the build with it
   (`build/compute_build_timestamp.py`). gclient's hook runs `build/util/lastchange.py` for it, which writes the
   commit time `git log` gives; we write the same from git, and run no hook.
@@ -120,12 +125,25 @@ ln -s "$(xcrun --find nm)" third_party/llvm-build/Release+Asserts/bin/llvm-nm
 nm -gU out/lfnet/liblfnet.dylib                # only the 15 _lfnet_* symbols
 otool -L out/lfnet/liblfnet.dylib              # only system libraries and frameworks
 cd <LilyFrame>/native/lilyframe-cronet
-LILYFRAME_CRONET=<src>/out/lfnet/liblfnet.dylib cargo test --test abi --test real --test service
+LILYFRAME_CRONET=<src>/out/lfnet/liblfnet.dylib cargo test
+cd ../lilyframe-jsbridge
+LILYFRAME_NETWORK=cronet LILYFRAME_CRONET=<src>/out/lfnet/liblfnet.dylib cargo test --lib net::
+cd ../unbound-electron
+LILYFRAME_CRONET=<src>/out/lfnet/liblfnet.dylib node --test test/cronet.test.cjs
 ```
 
-`the_contract_over_chromium` and `tests/real.rs` run the same checks against Chromium that run against the stand-in
-on every `cargo test`: refusals, timeouts, notify, the headers sent, the upload's progress, cancellation and
-`LFNET_BUSY`. They are this file's conformance test. The high-water mark is only checked over the stand-in for now
-(`tests/engine.rs`), and should join the contract once it can run against Chromium. After that come the consumers' own tests,
-with `LILYFRAME_NETWORK=cronet`: the bridge's `cargo test --lib net::` and unbound-electron's
-`node --test test/cronet.test.cjs`.
+All of it passes at 159.0.8154.34 on macOS arm64 (2026-12-01). In the crate, `the_contract_over_chromium` and
+`tests/real.rs` run against Chromium the checks that run against the stand-in on every `cargo test`: refusals,
+timeouts, notify, the headers sent (no user agent; Chromium's `Accept-Encoding: gzip, deflate, br, zstd`), the
+upload's progress, cancellation, `LFNET_BUSY`, the endpoint connected to and a connection refused before anything is
+sent. They are this file's conformance test. Beside them, `the_crates_error_names_are_the_librarys` checks the crate's
+table of error names against `lfnet_error_name`, and `chromiums_proxy_settings` a fixed proxy's 407 (the head, its
+challenge parsed through `patches/0001`) and a PAC script (fetched and run by the system on macOS). A server's 401
+comes back as the head too (`an_authentication_challenge_is_the_head`). The high-water mark is only checked over the
+stand-in for now (`tests/engine.rs`), and should join the contract.
+
+The bridge's `net::` tests, 33, all pass over Chromium as over the system's transport. Its tests over the crate's
+stand-in give way when the process chose Chromium's library (a process loads one), and the DNS-rebinding test,
+whose names resolve through the test's hooks, gives way to `tests/real.rs`. unbound-electron's
+`test/cronet.test.cjs` runs the crate's service over the library in its last test (14 of 14 with it; that test is
+skipped without one).
