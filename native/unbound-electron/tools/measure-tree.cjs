@@ -52,7 +52,7 @@ const VSCODE_UTILITIES = {
  * what it runs when VS Code says so in its environment, and the main process (`main`, the process the others are below).
  */
 function roleOf(command, isTop, environment = '') {
-  if (/(^|\/)froglight(\s|$)/.test(command)) return 'window';
+  if (/(^|\/)froglight(\s|$)/i.test(command)) return 'window';
   // (scalpel's launcher, above its window's main process, unbound-electron's: that one is the main, wherever it is.)
   if (/(^|[\s/])scalpel\.cjs(\s|$)/.test(command)) return 'launcher';
   if (/(^|\/)unbound-electron\.js(\s|$)/.test(command) && !/utility-child\.cjs/.test(command)) return 'main';
@@ -107,7 +107,8 @@ function tree(table, pid, environments = '', except = []) {
     grew = false;
     for (const r of rows) if (inside.has(r.ppid) && !inside.has(r.pid) && !out.has(r.pid)) inside.add(r.pid), (grew = true);
   }
-  const wrapper = (c) => /^(\S*\/)?(sh|bash|zsh|env)(\s|$)/.test(c);
+  // (Windows' too, as the list leaves them out: cmd and the console host each console program has.)
+  const wrapper = (c) => /^(\S*\/)?(sh|bash|zsh|env|cmd|conhost)(\s|$)/i.test(c);
   return described(rows, rows.filter((r) => inside.has(r.pid) && !wrapper(r.command)), environments);
 }
 

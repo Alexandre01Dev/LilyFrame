@@ -38,7 +38,11 @@
 // terminal with --menu or when FrogLight is not built. Without a terminal, or with the other options, nothing changes.
 // For scripts and AI agents, commands (tools/scalpel-cli.cjs, docs/scalpel-cli.md): `list`, `measure --pid <pid>`,
 // `watch --pid <pid>`, `compare <a> <b>`, `help`, each printing text or one JSON document (--format json).
-// macOS only.
+// macOS reads with its own tools (ps, footprint, lsof, osascript); Windows and Linux through tools/scalpel-proc.cjs,
+// which says the same tables: on Windows a footprint is the private bytes and the GPU's memory, dedicated and shared,
+// not cut further (Windows says no more without reading each region), and no environment is read (no heap folder);
+// on Linux smaps' categories (the heap, named mappings: V8's, PartitionAlloc's; stacks, libraries' data, mapped
+// files, the GPU driver's) and the DRM clients' GPU memory.
 // The interface speaks English, French, Spanish, German or Portuguese (--lang en|fr|es|de|pt, L to change it, the
 // window's picker, which the window remembers); this printout and the JSON stay in English.
 
@@ -47,16 +51,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { tree, picked, stop } = require('./measure-tree.cjs');
+// (Windows' and Linux's reads: nothing runs until asked.)
+const proc = require('./scalpel-proc.cjs');
 // (Its tables in the interface's language when the interface draws them; printed by scalpel itself, English.)
 const { tr, trn, colon } = require('./scalpel-i18n.cjs');
 
 /** What a footprint category is part of, in the order the tables show them. */
 const GROUPS = [
-  { key: 'js', label: 'JS heap', test: (c) => c === 'App-Specific Tag 16' },
+  // (macOS's footprint categories first; then those tools/scalpel-proc.cjs gives on Windows and Linux.)
+  { key: 'js', label: 'JS heap', test: (c) => c === 'App-Specific Tag 16' || c === 'V8 heap' },
   { key: 'dom', label: 'DOM', test: (c) => c === 'App-Specific Tag 13' },
-  { key: 'native', label: 'native heap', test: (c) => /^malloc/i.test(c) || c === 'App-Specific Tag 14' || c === 'App-Specific Tag 15' },
-  { key: 'graphics', label: 'graphics', test: (c) => /graphics|IOSurface|IOAccelerator|CoreAnimation|^CG |CoreGraphics|CoreImage|Image IO|CoreUI|ColorSync/.test(c) },
-  { key: 'code', label: 'code & data', test: (c) => /^__|dyld|^OS Alloc Once$|^Kernel Alloc Once$/.test(c) },
+  { key: 'native', label: 'native heap', test: (c) => /^malloc/i.test(c) || c === 'App-Specific Tag 14' || c === 'App-Specific Tag 15' || c === 'PartitionAlloc' },
+  { key: 'graphics', label: 'graphics', test: (c) => /graphics|IOSurface|IOAccelerator|CoreAnimation|^CG |CoreGraphics|CoreImage|Image IO|CoreUI|ColorSync|^GPU (dedicated|shared) memory$/.test(c) },
+  { key: 'code', label: 'code & data', test: (c) => /^__|dyld|^OS Alloc Once$|^Kernel Alloc Once$|^library data$/.test(c) },
   { key: 'files', label: 'mapped files', test: (c) => c === 'mapped file' },
   { key: 'stacks', label: 'stacks', test: (c) => /^Stack/.test(c) },
   { key: 'tables', label: 'page tables', test: (c) => c === 'page table' },
@@ -221,11 +228,12 @@ function heapFoldersOf(environments, pids) {
  */
 async function collectAsync(pid, heapFolder, options = 4) {
   const { concurrency = 4, hardware = false, except = [] } = typeof options === 'number' ? { concurrency: options } : options || {};
-  const [table, environments] = await Promise.all([runAsync('/bin/ps', PS_TREE), runAsync('/bin/ps', PS_ENVIRONMENTS)]);
+  const elsewhere = process.platform !== 'darwin' && proc.supported;
+  const [table, environments] = elsewhere ? [await proc.table('tree'), await proc.table('environments')] : await Promise.all([runAsync('/bin/ps', PS_TREE), runAsync('/bin/ps', PS_ENVIRONMENTS)]);
   const list = Array.isArray(pid) ? picked(table, pid, environments) : tree(table, pid, environments, except || []);
   const hw = hardware ? require('./scalpel-hardware.cjs') : null;
   const before = hw ? await hw.read(list.map((p) => p.pid)) : null;
-  const byPid = new Map();
+  let byPid = new Map();
   const queue = list.map((p) => p.pid);
   const worker = async () => {
     for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
@@ -233,7 +241,8 @@ async function collectAsync(pid, heapFolder, options = 4) {
       if (p) byPid.set(next, p);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+  if (elsewhere) byPid = await proc.footprints(queue);
+  else await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
   const folders = heapFolder === undefined ? heapFoldersOf(environments, list.map((p) => p.pid)) : [heapFolder];
   const sample = dissect(list, byPid, folders.flatMap((folder) => readHeaps(folder)), folders.flatMap((folder) => readWindows(folder)));
   return hw ? hw.attach(sample, before) : sample;
@@ -512,8 +521,10 @@ async function main() {
   const options = parse(argv);
   const samples = {};
   const commands = {};
+  // (macOS's footprint one process at a time, as always; elsewhere scalpel-proc's reads, which do not block.)
+  const sampleOf = (pid, heapFolder = null) => (process.platform === 'darwin' ? collect(pid, heapFolder) : collectAsync(pid, heapFolder));
   for (const pid of options.pid) {
-    samples[`pid ${pid}`] = [collect(pid)];
+    samples[`pid ${pid}`] = [await sampleOf(pid)];
     commands[`pid ${pid}`] = `the tree below ${pid}`;
   }
   for (const c of options.cases) (samples[c.name] = []), (commands[c.name] = c.command.join(' '));
@@ -525,7 +536,7 @@ async function main() {
       const child = spawn(c.command[0], c.command.slice(1), { stdio: 'ignore', detached: true, env });
       await sleep(options.at);
       for (let s = 0; s < options.samples; s++) {
-        const sample = collect(child.pid, heapFolder);
+        const sample = await sampleOf(child.pid, heapFolder);
         samples[c.name].push(sample);
         process.stderr.write(`${c.name} run ${r + 1} sample ${s + 1}: ${sample.processes.length} processes, ${MB(sample.processes.reduce((t, p) => t + p.footprint, 0)).toFixed(0)} MB\n`);
         if (s < options.samples - 1) await sleep(options.interval);

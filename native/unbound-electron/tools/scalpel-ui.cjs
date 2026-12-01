@@ -38,6 +38,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const scalpel = require('./scalpel.cjs');
 const hw = require('./scalpel-hardware.cjs');
+const proc = require('./scalpel-proc.cjs');
 const i18n = require('./scalpel-i18n.cjs');
 const runSettings = require('./scalpel-run-settings.cjs');
 const { roleOf } = require('./measure-tree.cjs');
@@ -53,11 +54,12 @@ const KIND_LABELS = { 'unbound-electron': ON_FROGLIGHT, froglight: 'FrogLight', 
 const KIND_NAMES = { 'unbound-electron': 'unbound-electron', froglight: 'FrogLight', pid: 'process' };
 const GROUP_LABEL = Object.fromEntries(scalpel.GROUPS.map((g) => [g.key, g.label]));
 const V8_TAG = 'App-Specific Tag 16';
-const WRAPPER = /^(\S*\/)?(sh|bash|zsh|env)(\s|$)/;
-const VSCODE = /Visual Studio Code|VSCodium|Code - OSS|Code - Insiders|\/MacOS\/Code(\s|$)/;
+// (Windows' too: cmd and the console host each console program has.)
+const WRAPPER = /^(\S*\/)?(sh|bash|zsh|env|cmd|conhost)(\s|$)/i;
+const VSCODE = /Visual Studio Code|VSCodium|Code - OSS|Code - Insiders|\/MacOS\/Code(\s|$)|\/Microsoft VS Code( Insiders)?\/Code(\s|$)|^\/(usr\/share|opt)\/code(-insiders)?\/code(\s|$)/;
 // (What scalpel runs to read the machine: ps, lsof, footprint, and the hardware's (tools/scalpel-hardware.cjs); `(ps)`
-// once one has ended and not yet been reaped.)
-const SCALPEL_READS = /^(\S*\/)?\(?(ps|lsof|footprint|ioreg|nettop|osascript|sysctl)(\)|\s|$)/;
+// once one has ended and not yet been reaped; on Windows scalpel-proc's PowerShell.)
+const SCALPEL_READS = /^(\S*\/)?\(?(ps|lsof|footprint|ioreg|nettop|osascript|sysctl|powershell)(\)|\s|$)/i;
 
 const MB = (bytes) => bytes / MIB;
 const MEASURE_KEYS = hw.MEASURES.map((m) => m.key);
@@ -81,8 +83,12 @@ function bundleOf(command) {
   return bundle ? bundle[1] : path.dirname(exe);
 }
 
-/** Whether an .app bundle is Electron's (it carries Electron Framework) rather than another Chromium's. */
+/**
+ * Whether an .app bundle is Electron's (it carries Electron Framework) rather than another Chromium's; on Windows and
+ * Linux, whether the executable's folder is (its resources hold an app.asar, an app folder, Electron's default app).
+ */
 function electronBundle(bundle) {
+  if (!/\.app$/.test(bundle) && process.platform !== 'darwin') return proc.electronFolder(bundle);
   return fs.existsSync(path.join(bundle, 'Contents', 'Frameworks', 'Electron Framework.framework'));
 }
 
@@ -124,7 +130,8 @@ function frogLightAs(t) {
 function bridgeMapped(text) {
   const out = new Set();
   let pid = 0;
-  for (const line of String(text).split('\n')) {
+  // (Windows' PowerShell ends its lines with \r\n.)
+  for (const line of String(text).split(/\r?\n/)) {
     if (line[0] === 'p') pid = Number(line.slice(1));
     else if (line[0] === 'n' && pid && /(^|[/\\])(lib)?lilyframe_jsbridge(_[a-z0-9]+)?\.(dylib|so|dll)$/.test(line)) out.add(pid);
   }
@@ -179,7 +186,7 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
   const kindOf = (r) => {
     if (/utility-child\.cjs/.test(r.command)) return null;
     if (/unbound-electron\.js(\s|$)/.test(r.command)) return 'unbound-electron';
-    if (/(^|\/)froglight(\s|$)/.test(r.command)) return 'froglight';
+    if (/(^|\/)froglight(\s|$)/i.test(r.command)) return 'froglight';
     // (Helpers of its own bundle: launchd and the shells that start apps have helpers below them too.)
     if (r.pid > 1 && !/--type=/.test(r.command)) {
       const bundle = bundleOf(r.command);
@@ -243,7 +250,7 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     const native = kind === 'froglight' && !mine ? nativeFrogLight(command) : null;
     const bundle = kind === 'electron' || kind === 'chromium' ? bundleOf(command) : null;
     const vscode = kind === 'electron' && VSCODE.test(command);
-    const froglights = list.filter((r) => /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
+    const froglights = list.filter((r) => /(^|\/)froglight(\s|$)/i.test(r.command)).map((r) => r.pid);
     const gpuPids = list.filter((r) => r.pid === pid || /\s--type=gpu-process(\s|$)/.test(r.command) || froglights.includes(r.pid)).map((r) => r.pid);
     const name = mine ? `Scalpel ${pid}` : treeName(kind, command, pid, native !== false);
     const label = mine ? treeLabel('unbound-electron', byPid.get(self).command) : treeLabel(kind, command);
@@ -2990,9 +2997,10 @@ function withCpu(trees, text) {
  * bytes by pid. A process footprint cannot read counts as holding none.
  */
 async function readMemory(trees, { gpu: gpuPids = null, concurrency = 3 } = {}) {
-  // (rusage and footprint are macOS's: elsewhere the list keeps its RSS.)
-  if (process.platform !== 'darwin') return { footprint: {}, gpu: {} };
   const wanted = [...new Set(trees.flatMap((t) => t.pids))];
+  // (rusage and footprint are macOS's: Windows and Linux read theirs through scalpel-proc (private bytes and the GPU's
+  // memory; smaps_rollup and the DRM clients'); elsewhere the list keeps its RSS.)
+  if (process.platform !== 'darwin') return proc.supported ? proc.memory(wanted, [...new Set(gpuPids || trees.flatMap((t) => t.gpuPids))]) : { footprint: {}, gpu: {} };
   const footprint = {};
   const gpu = {};
   if (!wanted.length) return { footprint, gpu };
@@ -3016,12 +3024,16 @@ async function readMemory(trees, { gpu: gpuPids = null, concurrency = 3 } = {}) 
 
 /** The trees running now (findTrees), each told whether its FrogLight windows map the JS bridge (one lsof for all). */
 async function listTrees(self = 0) {
-  const [table, cpu] = await Promise.all([runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']), runAsync('/bin/ps', ['-axo', 'pid=,%cpu='])]);
+  const elsewhere = process.platform !== 'darwin' && proc.supported;
+  const [table, cpu] = elsewhere ? [await proc.table('rss'), await proc.cpu()] : await Promise.all([runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']), runAsync('/bin/ps', ['-axo', 'pid=,%cpu='])]);
   const trees = withCpu(findTrees(table, self), cpu);
   const pids = trees.flatMap((t) => t.froglights);
   if (!pids.length) return trees;
-  return withBridges(trees, bridgeMapped(await runAsync('/usr/sbin/lsof', ['-a', '-p', pids.join(','), '-d', 'txt', '-Fpn'])));
+  return withBridges(trees, bridgeMapped(elsewhere ? await proc.bridgeText(pids) : await runAsync('/usr/sbin/lsof', ['-a', '-p', pids.join(','), '-d', 'txt', '-Fpn'])));
 }
+
+/** A `ps -axww -o pid=,ppid=,rss=,command=` table: ps's on macOS, scalpel-proc's on Windows and Linux. */
+const rssTable = () => (process.platform !== 'darwin' && proc.supported ? proc.table('rss') : runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']));
 
 /**
  * Does one effect and dispatches what it brought back. `self` the pid the list leaves out; `write(file, text)` how a
@@ -3040,7 +3052,7 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
       scalpel.collectAsync(effect.pids || effect.pid, undefined, { hardware: true, except: effect.except }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
       break;
     case 'processes':
-      runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']).then((table) => dispatch({ type: 'processes', rows: processRows(table, findTrees(table, self)) }), failed('processes'));
+      rssTable().then((table) => dispatch({ type: 'processes', rows: processRows(table, findTrees(table, self)) }), failed('processes'));
       break;
     case 'save': {
       const text = `${JSON.stringify(effect.result, null, 2)}\n`;

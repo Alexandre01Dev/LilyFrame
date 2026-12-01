@@ -15,9 +15,13 @@
 // Monitor gives it (100% is one core), the GPU as a share of its time, energy in watts, disk and network in bytes per
 // second. GPU memory needs none of this: footprint already charges it (its graphics categories), so it is read from the
 // sample. Everything is plain data, the parsers pure, for the tests; a field macOS does not give (another user's
-// process, an older macOS without RUSAGE_INFO_V6) is null. macOS only: elsewhere every read is empty.
+// process, an older macOS without RUSAGE_INFO_V6) is null.
+// Windows and Linux (tools/scalpel-proc.cjs): CPU time and threads, the disk's bytes (Linux, the user's own
+// processes), the GPU's drawing time (Windows' GPU Engine counters, the 3D engines; Linux's DRM fdinfo), the machine;
+// no energy, wakeups, instructions or network (null, or nothing).
 
 const { execFile } = require('node:child_process');
+const proc = require('./scalpel-proc.cjs');
 const { tr } = require('./scalpel-i18n.cjs');
 
 const MIB = 1048576;
@@ -35,7 +39,7 @@ const MEASURES = [
 ];
 
 /** footprint's categories that are the GPU's memory: what the GPU driver maps, what a process owns unmapped, IOSurfaces. */
-const VRAM = /^(Owned physical footprint \(unmapped\) \(graphics\)|IOAccelerator( \(graphics\))?|IOSurface)$/;
+const VRAM = /^(Owned physical footprint \(unmapped\) \(graphics\)|IOAccelerator( \(graphics\))?|IOSurface|GPU dedicated memory|GPU shared memory|graphics \(GPU driver\))$/;
 
 /** A process's GPU memory, in bytes: its footprint's GPU categories, each (footprint's own, parseFootprint's). */
 function gpuMemoryOf(p) {
@@ -173,6 +177,10 @@ const IOREG = ['-r', '-c', 'IOAccelerator', '-l', '-w0'];
 
 /** The counters of these processes now: { at (ms), counters (parseCounters'), gpu (parseGpu's), net (parseNettop's) }. */
 async function read(pids) {
+  if (process.platform !== 'darwin' && proc.supported && pids.length) {
+    const [counters, gpuNs] = await Promise.all([proc.counters(pids), proc.gpuTime(pids)]);
+    return { at: Date.now(), counters, gpu: { ...parseGpu(''), byPid: gpuNs }, net: new Map() };
+  }
   if (process.platform !== 'darwin' || !pids.length) return { at: Date.now(), counters: parseCounters(''), gpu: parseGpu(''), net: new Map() };
   const [counters, gpu, net] = await Promise.all([
     runAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA, ...pids.map(String)]),
@@ -188,7 +196,9 @@ function machine() {
   if (!machineOnce) {
     machineOnce =
       process.platform !== 'darwin'
-        ? Promise.resolve(parseMachine(''))
+        ? proc.supported
+          ? proc.machine()
+          : Promise.resolve(parseMachine(''))
         : Promise.all([
             runAsync('/usr/sbin/sysctl', ['machdep.cpu.brand_string', 'hw.logicalcpu', 'hw.perflevel0.logicalcpu', 'hw.perflevel1.logicalcpu', 'hw.memsize']),
             runAsync('/usr/sbin/ioreg', ['-r', '-c', 'IOAccelerator', '-d', '1', '-w0']),

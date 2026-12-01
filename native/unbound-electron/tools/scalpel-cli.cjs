@@ -14,9 +14,10 @@
 // Each takes --format text|json (text by default) and --json <file> (the JSON document written there too; `-` prints
 // it on stdout, as --format json). With json, stdout holds that one document and nothing else, an error included
 // ({ schema, command, error: { code, message } }); progress and diagnostics go to stderr. Exit codes: 0 done, 1 it
-// could not be measured (no such process, one gone, not macOS, a file unreadable), 2 the command line is wrong.
+// could not be measured (no such process, one gone, not macOS, Windows or Linux, a file unreadable), 2 the command line is wrong.
 //
-// Scalpel reads, it never touches: ps, lsof, footprint and the hardware's reads (tools/scalpel-hardware.cjs), nothing
+// Scalpel reads, it never touches: ps, lsof, footprint and the hardware's reads (tools/scalpel-hardware.cjs; on Windows
+// and Linux tools/scalpel-proc.cjs's, a hidden PowerShell's CIM and /proc), nothing
 // sent to the processes it measures. Parsing the command line and making each document are pure functions over plain
 // data (what ps said, collect's samples, a saved file's JSON); only `machine` reads the machine. So the command line,
 // its JSON above all, can survive a rewrite of scalpel in Froglet unchanged.
@@ -25,6 +26,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const scalpel = require('./scalpel.cjs');
+const proc = require('./scalpel-proc.cjs');
 
 const SCHEMA = 'scalpel/1';
 const MIB = 1048576;
@@ -33,7 +35,7 @@ const MB = (bytes) => bytes / MIB;
 /** What the numbers of every document are in. */
 const UNITS = {
   memory:
-    "MB (1 MB is 1048576 bytes) of physical footprint, as macOS's footprint charges it: what a process wrote, plus what was compressed or swapped (Activity Monitor's Memory column). Every footprint, group, role, category, change and min/max/start/end is in it",
+    "MB (1 MB is 1048576 bytes) of physical footprint, as macOS's footprint charges it: what a process wrote, plus what was compressed or swapped (Activity Monitor's Memory column); on Windows its private bytes and the GPU memory it holds, on Linux its private dirty pages and swap, by smaps, and its DRM clients' memory. Every footprint, group, role, category, change and min/max/start/end is in it",
   rss: 'MB resident, from ps (list): cheap, read for every process, and not the footprint',
   cpu: "percent of one core, ps's recent average (list): 100 is one core busy",
   t: 'seconds since the first sample',
@@ -52,12 +54,12 @@ class Failure extends Error {
 }
 const usage = (message) => new Failure('usage', message);
 
-const EXIT_CODES = { 0: 'done', 1: 'it could not be measured: no such process, one gone, not macOS, a file unreadable', 2: 'the command line is wrong' };
+const EXIT_CODES = { 0: 'done', 1: 'it could not be measured: no such process, one gone, not macOS, Windows or Linux, a file unreadable', 2: 'the command line is wrong' };
 const ERROR_CODES = {
   usage: 'the command line is wrong (exit 2)',
   'no-process': 'no process with that pid, or none footprint could read (another user’s needs sudo)',
   gone: 'the process ended while it was watched',
-  unsupported: 'not on macOS: footprint, which scalpel reads, is macOS’s',
+  unsupported: 'not on macOS, Windows or Linux: scalpel reads their own accounts of memory',
   file: 'a file to compare could not be read, or has no such case',
   failed: 'anything else',
 };
@@ -474,7 +476,7 @@ function helpDoc(only = null, now = Date.now()) {
     durations: '500ms, 5s, 2m, 1h, or a number of seconds',
     exitCodes: EXIT_CODES,
     errorCodes: ERROR_CODES,
-    macOS: 'measure, watch and compare read footprint, macOS’s; list works wherever ps does',
+    macOS: 'measure, watch and compare read footprint on macOS, private bytes and GPU memory on Windows, smaps on Linux; list works wherever ps does',
   });
 }
 
@@ -547,7 +549,7 @@ function compareText(doc) {
 }
 
 function helpText(doc) {
-  const lines = [`scalpel: what a macOS process tree's memory is made of. ${doc.usage}`, ''];
+  const lines = [`scalpel: what a process tree's memory is made of (macOS, Windows, Linux). ${doc.usage}`, ''];
   for (const c of doc.commands) {
     lines.push(c.usage, `    ${c.about}`);
     for (const o of c.options) lines.push(`    ${`${o.flag}${o.value ? ` <${o.value}>` : ''}`.padEnd(24)} ${o.about}${'default' in o ? ` (${o.default})` : ''}`);
@@ -568,12 +570,15 @@ const runAsync = (file, args) =>
     execFile(file, args, { encoding: 'utf8', maxBuffer: 1 << 26 }, (error, stdout) => resolve(typeof stdout === 'string' ? stdout : ''));
   });
 
+const elsewhere = process.platform !== 'darwin' && proc.supported;
+
 /** What the commands read of the machine; apart from them, so the tests (and a port) can give another. */
 const machine = {
   trees: () => require('./scalpel-ui.cjs').listTrees(0),
-  table: () => runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']),
-  cpu: () => runAsync('/bin/ps', ['-axo', 'pid=,%cpu=']),
-  running: async (pid) => (await runAsync('/bin/ps', ['-o', 'pid=', '-p', String(pid)])).trim() === String(pid),
+  // (Windows and Linux: scalpel-proc's tables, in ps's shape.)
+  table: () => (elsewhere ? proc.table('rss') : runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command='])),
+  cpu: () => (elsewhere ? proc.cpu() : runAsync('/bin/ps', ['-axo', 'pid=,%cpu='])),
+  running: async (pid) => (elsewhere ? proc.running(pid) : (await runAsync('/bin/ps', ['-o', 'pid=', '-p', String(pid)])).trim() === String(pid)),
   // (Scalpel's own process left out of a tree it runs inside, with what it runs: ps, footprint.)
   sample: (pids, picked, hardware) => scalpel.collectAsync(picked ? pids : pids[0], undefined, { hardware, except: [process.pid] }),
   hardwareOf: (sample) => require('./scalpel-ui.cjs').hardwareSummary(sample),
@@ -583,8 +588,10 @@ const machine = {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
+const MEASURED_ON = ['darwin', 'win32', 'linux'];
+
 function mustMeasure(m) {
-  if (m.platform !== 'darwin') throw new Failure('unsupported', `scalpel reads footprint, which is macOS's (here: ${m.platform}); list works, measure, watch and compare do not`);
+  if (!MEASURED_ON.includes(m.platform)) throw new Failure('unsupported', `scalpel reads macOS's footprint, Windows' private bytes or Linux's smaps (here: ${m.platform}); list works, measure, watch and compare do not`);
 }
 
 /** A sample of each case, or a Failure saying which process is not there. */

@@ -352,7 +352,7 @@ test('main: exit 2 for the command line, 1 for what cannot be measured, the erro
   const none = await run(['measure', '--pid', '7', '--format', 'json']);
   assert.equal(none.code, 1);
   assert.deepEqual(JSON.parse(none.stdout).error, { code: 'no-process', message: 'no process 7' });
-  const elsewhere = await run(['watch', '--pid', '100', '--format', 'json'], fakeMachine([], { platform: 'linux' }));
+  const elsewhere = await run(['watch', '--pid', '100', '--format', 'json'], fakeMachine([], { platform: 'freebsd' }));
   assert.equal(elsewhere.code, 1);
   assert.equal(JSON.parse(elsewhere.stdout).error.code, 'unsupported');
   const missing = await run(['compare', '/no/such.json', '100', '--format', 'json']);
