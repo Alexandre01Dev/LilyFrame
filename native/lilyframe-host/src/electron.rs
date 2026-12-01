@@ -586,11 +586,27 @@ fn file_of(answer: &str) -> Option<String> {
 }
 
 fn remember_file(link: &Link, url: &str, file: Option<String>) {
+    if crate::images::trace_images() && !not_a_picture(url) {
+        let frame = current_frame().map_or_else(|| "the page".to_owned(), |f| format!("frame {}", f.id));
+        match &file {
+            Some(f) => crate::images::trace_image!("answered", url, "{url}: the main process answered a file for {frame}: {}", crate::images::traced(f)),
+            None => crate::images::trace_image!("answered", url, "{url}: the main process answered no file for {frame} (not found, refused, or not its)"),
+        }
+    }
     let mut cache = link.files.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= 65536 {
         cache.clear();
     }
     cache.insert(url.to_owned(), file);
+}
+
+/// Whether an address names a script, a style sheet, a font or data (by its path's extension): what the image trace
+/// (`images::trace_images`) leaves out of the files the main process answers.
+fn not_a_picture(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    [".js", ".mjs", ".cjs", ".css", ".woff", ".woff2", ".ttf", ".otf", ".json", ".map", ".wasm", ".html", ".htm"]
+        .iter()
+        .any(|e| path.ends_with(e))
 }
 
 /// The most requests for files sent ahead (`scheme_file_ahead`) whose answer was not taken yet, for a page.
@@ -766,6 +782,8 @@ pub struct Later {
     link: Arc<Link>,
     id: u64,
     taken: bool,
+    /// The address asked, kept when tracing images (`images::trace_images`) for the answer's line.
+    pub traced: Option<String>,
 }
 
 impl Later {
@@ -805,7 +823,7 @@ impl Drop for Later {
 pub fn protocol_fetch_later(request_json: &str) -> Option<Later> {
     let link = link()?;
     let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",\"request\":{request_json}{}}}", frame_member()))?;
-    Some(Later { link, id, taken: false })
+    Some(Later { link, id, taken: false, traced: None })
 }
 
 /// The main process's commands for the window (or the page `with_page` names) since the last call, in order.

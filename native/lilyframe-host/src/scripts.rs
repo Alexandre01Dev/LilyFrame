@@ -706,9 +706,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             let (url, b64) = arg.split_once('\n')?;
             let bytes = crate::files::base64_decode(b64)?;
+            let length = bytes.len();
             let Some((w, h)) = crate::images::put_web_image(url, bytes) else {
+                crate::images::trace_image!("put", url, "{}: {length} bytes given by a script, not an image", crate::images::traced(url));
                 return Some("0".into());
             };
+            crate::images::trace_image!("put", url, "{}: {length} bytes given by a script, {w}x{h}", crate::images::traced(url));
             view.wake_now();
             Some(format!("[{w},{h}]"))
         }
@@ -864,7 +867,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if url.starts_with("file:") || !crate::electron::answers(url) {
                 return None;
             }
-            let later = crate::electron::protocol_fetch_later(arg)?;
+            let mut later = crate::electron::protocol_fetch_later(arg)?;
+            if crate::images::trace_images() && request.get("destination").and_then(Json::str) == Some("image") {
+                crate::images::trace_image!("asked", url, "{url}: an image of another origin asked of the network");
+                later.traced = Some(url.to_owned());
+            }
             let ticket = data.next_later;
             data.next_later += 1;
             data.later.insert(ticket, later);
@@ -880,8 +887,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 let ticket = ticket as u64;
                 let Some(later) = data.later.get_mut(&ticket) else { continue };
                 let Some(answer) = later.take() else { continue };
+                let traced = later.traced.take();
                 data.later.remove(&ticket);
                 let answer = answer.unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+                if let Some(url) = traced {
+                    trace_network_image(&url, &answer);
+                }
                 answers.push(format!("[{ticket},{answer}]"));
             }
             Some(format!("[{}]", answers.join(",")))
@@ -1055,6 +1066,24 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             element_of(&view.page, &data.node_element, focused?).map(|e| e.to_string())
         }
         _ => None,
+    }
+}
+
+/// The image trace's line (`images::trace_images`) for the main process's answer to an image of another origin a
+/// realm asked of the network (`fetch.later`): its status, type and length, or that it failed.
+fn trace_network_image(url: &str, answer: &str) {
+    let parsed = json::parse(answer);
+    let status = parsed.as_ref().and_then(|a| a.get("status")).and_then(Json::num).unwrap_or(0.0);
+    let failed = parsed.as_ref().and_then(|a| a.get("failed")).and_then(Json::boolean).unwrap_or(false);
+    let kind = parsed.as_ref().and_then(|a| a.get("headers")).and_then(|h| h.get("content-type")).and_then(Json::str).unwrap_or("no type");
+    // (Its response's type: `opaque` for a no-cors request of another origin, its headers kept from the page.)
+    let response = parsed.as_ref().and_then(|a| a.get("type")).and_then(Json::str).unwrap_or("basic");
+    // (Base64's length: three bytes for four characters.)
+    let length = parsed.as_ref().and_then(|a| a.get("body64")).and_then(Json::str).map_or(0, |b| b.trim_end_matches('=').len() * 3 / 4);
+    if failed {
+        crate::images::trace_image!("came", url, "{url}: the network failed it (refused, or its connection lost)");
+    } else {
+        crate::images::trace_image!("came", url, "{url}: answered {status} ({response}), {kind}, {length} bytes");
     }
 }
 

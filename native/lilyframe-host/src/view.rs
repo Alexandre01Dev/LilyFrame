@@ -3948,6 +3948,11 @@ impl View {
                 continue;
             }
             if image.alpha <= 0.0 || (gradient.is_none() && !host.has_image(&image.address)) {
+                if gradient.is_none() && image.alpha <= 0.0 {
+                    crate::images::trace_image!("transparent", image.address, "{}: named by the page, at opacity 0 (nothing drawn)", crate::images::traced(&image.address));
+                } else if gradient.is_none() {
+                    crate::images::trace_image!("unknown", image.address, "{}: named by the page, not in its image store (nothing drawn)", crate::images::traced(&image.address));
+                }
                 continue;
             }
             let parent = self.page.nodes[n].parent.unwrap_or(n);
@@ -3956,10 +3961,14 @@ impl View {
             let clip = if image.is_background { canvas.unwrap_or(border) } else { area };
             let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
             if area.w <= 0.0 || area.h <= 0.0 {
+                if gradient.is_none() {
+                    crate::images::trace_image!("empty", image.address, "{}: its box is empty, {}x{} (nothing drawn)", crate::images::traced(&image.address), area.w, area.h);
+                }
                 continue;
             }
             let natural = if gradient.is_some() { Some((area.w, area.h)) } else { host.image_size(&image.address).map(|(w, h)| (w as f32, h as f32)) };
             let Some(natural) = natural else {
+                crate::images::trace_image!("unsized", image.address, "{}: no natural size (a grey box drawn in its place)", crate::images::traced(&image.address));
                 if !mask {
                     list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
                 }
@@ -4075,7 +4084,22 @@ impl View {
             } else if sized && texture.is_some() {
                 self.show_raster(host, n, &tracked, &key);
             }
-            let Some(texture) = texture.filter(|t| t.texture != 0) else { continue };
+            let Some(texture) = texture.filter(|t| t.texture != 0) else {
+                if crate::images::trace_images() && !host.image_pending(&key) {
+                    crate::images::trace_image!("textureless", key, "{}: sized, but no texture and none on its way (nothing drawn)", crate::images::traced(&image.address));
+                }
+                continue;
+            };
+            crate::images::trace_image!(
+                "drawn",
+                key,
+                "{}: drawn first at {x:.0},{y:.0} {w:.0}x{h:.0} (clip {:.0},{:.0} {:.0}x{:.0}, alpha {alpha})",
+                crate::images::traced(&image.address),
+                clip.x,
+                clip.y,
+                clip.w,
+                clip.h
+            );
             if std::env::var_os("LILYFRAME_DEBUG_IMAGES").is_some() {
                 eprintln!(
                     "image {key} {}x{} at {x},{y} {w}x{h} clip {clip:?} area {area:?} repeat {repeat:?} size {} pos {}",
