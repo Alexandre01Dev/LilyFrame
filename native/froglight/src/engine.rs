@@ -183,7 +183,13 @@ pub struct Optional {
     /// The app's name and id, and its icon (FrogEngine-CPP's engine_window_identity.cpp, 09f6e1e on): identity.rs.
     pub engine_set_app_identity: Option<crate::identity::SetIdentityFn>,
     pub window_set_icon_rgba: Option<crate::identity::SetIconFn>,
+    /// A cursor from straight RGBA pixels (engine_cursors.cpp): `cursor: none`'s, a transparent one, where the engine's
+    /// `frog_cursor_css` has no cursor for the keyword (`cursor_for_keyword`).
+    pub frog_cursor_from_rgba: Option<CursorFromRgbaFn>,
 }
+
+/// frog_cursor_from_rgba(rgba, width, height, hot x, hot y): the pixels top row first (copied), the hotspot from the top left.
+pub type CursorFromRgbaFn = unsafe extern "C" fn(*const u8, i32, i32, i32, i32) -> *mut c_void;
 
 /// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
 pub type MagnifyFn = unsafe extern "C" fn(i32, f64, f64, f64, i32);
@@ -302,6 +308,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, crate::identity::SetIdentityFn>(p)),
                         window_set_icon_rgba: find(b"window_set_icon_rgba\0")
                             .map(|p| std::mem::transmute::<*mut c_void, crate::identity::SetIconFn>(p)),
+                        frog_cursor_from_rgba: find(b"frog_cursor_from_rgba\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, CursorFromRgbaFn>(p)),
                     };
                     // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
                     // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).

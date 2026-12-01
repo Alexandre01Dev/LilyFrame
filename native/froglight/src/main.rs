@@ -515,6 +515,64 @@ fn waits_for_media(loading: bool, elapsed: std::time::Duration, said: &std::sync
     false
 }
 
+/// The engine's number for a cursor (`frog_cursor_css`, engine.h's FROG_CURSOR_*): 0 the arrow, else the CSS keyword's
+/// from 1 (`auto` 1, `default` 2, `none` 3…).
+fn engine_keyword(shape: CursorShape) -> i32 {
+    match shape {
+        CursorShape::Default => 0,
+        CursorShape::Keyword(k) => k as i32 + 1,
+    }
+}
+
+/// engine.h's FROG_CURSOR_NONE.
+const ENGINE_CURSOR_NONE: i32 = 3;
+
+/// The engine's cursor for `keyword` (`engine_keyword`) and how it was found, for the trace: null (the arrow) for 0;
+/// the engine's own (`css`, frog_cursor_css); for `none`, which the engine has no cursor for, a transparent one
+/// (`hidden`), as Chromium hides the pointer (ui::mojom::CursorType::kNone); else null, the arrow.
+fn cursor_for_keyword(
+    keyword: i32,
+    css: impl FnOnce(i32) -> *mut std::ffi::c_void,
+    hidden: impl FnOnce() -> *mut std::ffi::c_void,
+) -> (*mut std::ffi::c_void, &'static str) {
+    if keyword == 0 {
+        return (std::ptr::null_mut(), "the arrow");
+    }
+    let shape = css(keyword);
+    if !shape.is_null() {
+        return (shape, "set");
+    }
+    if keyword == ENGINE_CURSOR_NONE {
+        let hidden = hidden();
+        if !hidden.is_null() {
+            return (hidden, "hidden (a transparent cursor)");
+        }
+    }
+    (std::ptr::null_mut(), "none (the engine has no cursor for it)")
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::{CursorShape, ENGINE_CURSOR_NONE, cursor_for_keyword, engine_keyword};
+    use std::ffi::c_void;
+
+    #[test]
+    fn cursor_none_hides_the_pointer_where_the_engine_has_no_cursor_for_it() {
+        let shown = 0x10 as *mut c_void;
+        let hidden = 0x20 as *mut c_void;
+        let none = engine_keyword(CursorShape::Keyword(2));
+        assert_eq!(none, ENGINE_CURSOR_NONE, "CursorKind::None is the third keyword");
+        let (shape, how) = cursor_for_keyword(none, |_| std::ptr::null_mut(), || hidden);
+        assert_eq!(shape, hidden, "{how}");
+        // An engine without frog_cursor_from_rgba, or that could not make one: the arrow, as before.
+        assert!(cursor_for_keyword(none, |_| std::ptr::null_mut(), std::ptr::null_mut).0.is_null());
+        // The engine's own cursor wins; another keyword it has none for is the arrow, not hidden.
+        assert_eq!(cursor_for_keyword(none, |_| shown, || hidden).0, shown);
+        assert!(cursor_for_keyword(engine_keyword(CursorShape::Keyword(6)), |_| std::ptr::null_mut(), || hidden).0.is_null());
+        assert!(cursor_for_keyword(engine_keyword(CursorShape::Default), |_| shown, || hidden).0.is_null());
+    }
+}
+
 #[cfg(test)]
 mod media_wait_tests {
     use super::{MEDIA_WAIT, waits_for_media};
@@ -1780,6 +1838,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut list = DrawList::new();
     let mut pointer = (0f32, 0f32);
     let mut cursor_shown = CursorShape::Default;
+    // `cursor: none`'s transparent cursor once made (null: the engine could not make one).
+    let mut hidden_cursor: Option<*mut std::ffi::c_void> = None;
     let mut settle = 3u32;
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let mut quiet_since = Instant::now();
@@ -2397,21 +2457,24 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // (A page host's: its view's window shows it.)
         #[cfg(target_os = "macos")]
         if let Some(vo) = view_out.as_mut() {
-            vo.cursor(match cursor_now {
-                CursorShape::Default => 0,
-                CursorShape::Keyword(k) => k as i32 + 1,
-            });
+            vo.cursor(engine_keyword(cursor_now));
         }
         if cursor_now != cursor_shown {
             cursor_shown = cursor_now;
-            let keyword = match cursor_shown {
-                CursorShape::Default => 0,
-                CursorShape::Keyword(k) => k as i32 + 1,
-            };
+            let keyword = engine_keyword(cursor_shown);
             unsafe {
-                let shape = if keyword == 0 { std::ptr::null_mut() } else { (e.frog_cursor_css)(keyword) };
+                // `cursor: none`: a transparent cursor of the engine's (one clear pixel), made once and kept for the
+                // process.
+                let hidden = || {
+                    *hidden_cursor.get_or_insert_with(|| {
+                        let clear = [0u8; 4];
+                        let make = e.optional.frog_cursor_from_rgba;
+                        make.map_or(std::ptr::null_mut(), |from_rgba| from_rgba(clear.as_ptr(), 1, 1, 0, 0))
+                    })
+                };
+                let (shape, how) = cursor_for_keyword(keyword, |k| (e.frog_cursor_css)(k), hidden);
                 if std::env::var_os("FROG_TRACE_POINTER").is_some() {
-                    eprintln!("cursor: {cursor_shown:?} -> engine keyword {keyword}, shape {}", if shape.is_null() { "none (the engine has no cursor for it)" } else { "set" });
+                    eprintln!("cursor: {cursor_shown:?} -> engine keyword {keyword}, shape {how}");
                 }
                 (e.frog_cursor_set)(window, shape);
             }

@@ -240,7 +240,15 @@ What `view` and `input` do, as the C# host does it:
   look, and `::-webkit-scrollbar-thumb` gives a bar of the page's own (`ScrollbarStyle::styled`).
 - **Text**: selection as Blink places it (`selection`) and field editing (`field`).
 - **States and cursors**: `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within` from the precomputed
-  patches, and the CSS cursor.
+  patches, and the CSS cursor. The cursor follows the page where the pointer rests, as Chromium's
+  (`EventHandler::ScheduleCursorUpdate` after `LayoutObject::StyleDidChange`): a state rule's cursor, over its
+  element's text too (the compiler gives a state's cursor to the texts it inherits to), and one a script gives by an
+  inline style, a class, a stylesheet or `pointer-events` show with no other move (`View::update_cursor`, at the end
+  of each frame, hit-tests the last pointer position again when the page changed; `Page::assign` tells the core a
+  node's cursor, field, `user-select` and `pointer-events`). Over an iframe of ours its page's cursor shows, as
+  Chromium's `CursorManager` shows the view's under the mouse. `cursor: none` hides the pointer (a transparent cursor
+  of the engine's, `frog_cursor_from_rgba`; the arrow with an engine without it). Chromium waits 50 ms; here the next
+  frame.
 - **Keyboard and links**: Tab, Enter and Space, `#id` links, Ctrl+A and Ctrl+C, the caret's blink at the system's rate.
 
 What `froglight` does:
@@ -717,12 +725,16 @@ bs5-heroes, tw3-saas-landing) drawn again by the linked crate are identical byte
 
 ## Iframes of our own pages
 
-An iframe whose `srcdoc` or `src` names a page of the site (and without `data-lily-webview`) is shown natively, as the C#
-host's `LilyFrameView.Iframes` (35aa94b7) shows it: `lilyframe_host::frames`, shared by every host.
+An iframe whose `srcdoc` or `src` names a page of the site, or whose `src` is a `data:` URL of HTML (and without
+`data-lily-webview`) is shown natively, as the C# host's `LilyFrameView.Iframes` (35aa94b7) shows it:
+`lilyframe_host::frames`, shared by every host.
 
 - **Its page**: compiled in the process by the Rust compiler for the iframe's content box (`LiveSite::open_frame`, the
   C# `LilyIframePages.Compile`): its `srcdoc` in standards mode, its addresses starting in its parent page's folder,
-  else the site's file (`site::page_options`, the C# `StaticSite.Options`), in a box that fills the frame
+  else the site's file (`site::page_options`, the C# `StaticSite.Options`), else the document of a `data:text/html`
+  (or `application/xhtml+xml`) src, decoded from base64 or percent-encoding, its fragment set aside, at its data:
+  address (`frames::data_kind`, `LiveSite::open_data_frame`; Chromium's relative addresses there resolve to nothing,
+  here in the parent page's folder; a `data:` image or text shows nothing yet), in a box that fills the frame
   (`site::viewport_root_in`: a transparent canvas unless the page has one, no scrolling with `scrolling="no"`). Where
   the site is: `View::frame_site`, from `--site`, else the bundle's `site` and `page` (LilyFrameDesktop writes them),
   else the bundle's folder.
@@ -743,7 +755,7 @@ host's `LilyFrameView.Iframes` (35aa94b7) shows it: `lilyframe_host::frames`, sh
   (the same element, the C# `LilyIframe.SamePage`) with their page, scripts and scroll; the others are loaded anew.
   An iframe's page that a resize must compile again is compiled again for its new box.
 - **Origins**: an iframe whose page is of another origin than the page around it (a `sandbox` without
-  `allow-same-origin`, whose origin is opaque) and its page reach each other only as HTML's cross-origin `WindowProxy`
+  `allow-same-origin`, or a `data:` URL's document, whose origin is opaque, as HTML §7.1.1 gives it) and its page reach each other only as HTML's cross-origin `WindowProxy`
   and `Location`, both ways: `parent.document`, `contentWindow.document` and the like throw a `SecurityError`, and
   `contentDocument` is null. Their messages carry the sender's origin and its window as `source`, and messages waiting
   for an iframe follow it when the page's nodes move. The host tells the iframe's world (`crossOrigin` in the load);
@@ -1064,6 +1076,11 @@ The difference left is the text's rasterization.
   gesture only, one a gesture, the chosen file the page's, a cancelled one, a folder chosen kept for the app's next
   start and no other app's), `user_agent.rs` (`--user-agent` is the page's `navigator.userAgent` and `appVersion`,
   trimmed; blank or absent, the bridge's own).
+- **Cursors**: `tests/cursor_updates.rs` (a hover rule's cursor over a box and its text, with and without another
+  move; a script's inline style, class, stylesheet and click handler; `pointer-events` given back; an iframe's hover
+  rule and its script's cursor), `tests/data_iframes.rs` (a `data:` iframe percent-encoded and in base64, its cursor
+  and its opaque origin), the compiler's `tests/cursor_states.rs` (a state's cursor on its element's texts) and
+  froglight's `cursor_tests` (`cursor: none` hides the pointer).
 
 ## Not yet (FrogLight debt)
 
@@ -1071,7 +1088,12 @@ The difference left is the text's rasterization.
   Media Foundation thread of their own for all videos (each has its own device, made on the window's thread); the
   streams' codecs checked before playing (H.264, VP9, AV1; AAC, Opus), and decoding out of the process; a video from the
   network through the host's network layer (`SetSourceFromByteStream`).
-- **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead).
+- **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead,
+  as Chromium's until the image loads; the image needs the host's raster decoder, its hotspot and its scale, through
+  the engine's `frog_cursor_from_rgba`, and the core drops the image's id today).
+- **An iframe's page hears no pointer moves**: its scripts get presses, releases and clicks, not `mousemove`,
+  `mouseover` or `mouseenter` (`frames.rs` `script_pointer`); its states and cursor follow the pointer all the same.
+- **A `data:` iframe that is not HTML** (an image, a text): Chromium shows it as a document, here it shows nothing.
 - **Work still done by the build tool**: decoding raster images (PNG and JPEG): a page compiled in the process shows
   its SVG images (`svg::render`) but none of its raster ones yet.
 - **Viewport units on resize** (a bundle's page): lengths in `vh` stay at the compiled height; `vw` is sampled every
