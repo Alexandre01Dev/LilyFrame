@@ -5,7 +5,7 @@
 //! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll, Engine.dylib) opens the window and draws.
 //!
 //!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
-//!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom]
+//!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom|mobile|none]
 //!             [--color-scheme light|dark|system]
 //!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
@@ -44,6 +44,9 @@ mod proc_server;
 mod screen;
 mod snapshot;
 mod sys;
+// Android: the activity's arguments and window, and the fingers as the page's pointer, scroll and pinch (android.rs).
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(target_os = "macos")]
 mod view_out;
 #[cfg(target_os = "macos")]
@@ -120,6 +123,16 @@ thread_local! {
 
 fn push(e: Event) {
     EVENTS.with(|q| q.borrow_mut().push(e));
+}
+
+/// The process's arguments, the program's name first: std::env's, or on Android those the activity gave
+/// (android.rs: an app's process has no command line of its own).
+fn process_args() -> Vec<String> {
+    #[cfg(target_os = "android")]
+    if let Some(args) = android::args() {
+        return args;
+    }
+    std::env::args().collect()
 }
 
 unsafe extern "C" fn on_key(_: *mut GlfwWindow, key: i32, _scancode: i32, action: i32, mods: i32) {
@@ -309,6 +322,15 @@ struct Args {
     pinch_zoom: bool,
     wheel_zoom: bool,
     zoom: Option<f32>,
+    /// `--layout-width device|<px>`: on a phone or a tablet, the page laid out at the screen's width (`device`) or at a
+    /// desktop width shown scaled down to it (the "desktop scaled" mode), over what the page's `<meta name="viewport">`
+    /// and the app's manifest say. Some(None) is `device`.
+    layout_width: Option<Option<f64>>,
+    /// `--device mobile|tablet|desktop`: the form factor pages are told (`data-form-factor`, and a finger's pointer for
+    /// mobile and tablet: `pointer: coarse`, `hover: none`), to try a site's phone layout on a desktop.
+    device: Option<&'static str>,
+    /// `--platform android|ios|windows|macos|linux|web`: the platform pages are told (`data-platform`).
+    platform: Option<&'static str>,
     pinch_at: Option<(f64, f64)>,
     /// --trackpad px,count,x: the gesture is sideways.
     trackpad_sideways: bool,
@@ -718,12 +740,15 @@ fn parse() -> Result<Args, String> {
         renderer: None,
         memory_profile: true,
         images_displayed: false,
+        layout_width: None,
+        device: None,
+        platform: None,
         batch: None,
         electron: None,
         electron_window: 0,
         view_out: None,
     };
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = process_args().into_iter().skip(1).collect();
     let mut i = 0;
     let value = |i: &mut usize| -> Result<String, String> {
         *i += 1;
@@ -751,6 +776,21 @@ fn parse() -> Result<Args, String> {
                 a.steps.push(Step::Window(w.parse().map_err(|_| "--resize-window WxH")?, h.parse().map_err(|_| "--resize-window WxH")?));
             }
             "--capture" => a.capture = Some(value(&mut i)?),
+            "--layout-width" => {
+                let v = value(&mut i)?;
+                a.layout_width = Some(if v.trim().eq_ignore_ascii_case("device") {
+                    None
+                } else {
+                    Some(v.trim().trim_end_matches("px").parse::<f64>().ok().filter(|w| (200.0..=10000.0).contains(w)).ok_or("--layout-width device|<200 to 10000>")?)
+                });
+            }
+            "--device" => {
+                a.device = Some(lilyframe_host::device::form_factor_named(&value(&mut i)?).ok_or("--device mobile|tablet|desktop")?)
+            }
+            "--platform" => {
+                a.platform =
+                    Some(lilyframe_host::device::platform_named(&value(&mut i)?).ok_or("--platform android|ios|windows|macos|linux|web")?)
+            }
             "--batch" => a.batch = Some(value(&mut i)?),
             "--site" => a.site = Some(whole_site(value(&mut i)?)),
             "--app" => a.app = true,
@@ -852,7 +892,7 @@ fn parse() -> Result<Args, String> {
             }
             "--scrollbar" => {
                 a.scrollbar =
-                    Some(ScrollbarStyle::parse(&value(&mut i)?).ok_or("--scrollbar chrome|win11|win10|macos|linux|custom")?)
+                    Some(ScrollbarStyle::parse(&value(&mut i)?).ok_or("--scrollbar chrome|win11|win10|macos|linux|custom|mobile|none")?)
             }
             "--wheel" => a.wheel = Some(ScrollBehavior::parse(&value(&mut i)?).ok_or("--wheel chromium|instant|<px>|<pct>%")?),
             "--tab" => a.tabs = value(&mut i)?.parse().map_err(|_| "--tab n")?,
@@ -1061,7 +1101,7 @@ fn space_efficient_malloc() {
 fn main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
-    let raw: Vec<String> = std::env::args().collect();
+    let raw: Vec<String> = process_args();
     // scalpel's process reader on Windows (proc_server.rs): nothing of a window, the engine or the page is loaded.
     if raw.get(1).map(String::as_str) == Some("--scalpel-proc") {
         proc_server::run();
@@ -1177,6 +1217,34 @@ struct SelfTest {
     failures: Vec<String>,
 }
 
+/// A desktop layout on a phone (`desktop_width`, docs/mobile.md): zoomed so that its width fills the window's (less the
+/// bars at its sides), again only when the window's width changed (a rotation), so that a pinch's or Ctrl +'s zoom
+/// stays. Before the page is laid out for the window's size, in the frame and in the resize callback alike: fitted in
+/// the frame only, a rotated phone's page was first laid out at the old zoom and heard a resize to 2846 px wide before
+/// the one to 1280.
+fn fit_desktop_layout(view: &mut lilyframe_host::view::View, desktop_width: Option<f64>, fitted: &mut Option<(i32, f32)>, win_w: i32) {
+    let Some(layout) = desktop_width else { return };
+    if win_w <= 0 || fitted.is_some_and(|(w, _)| w == win_w) {
+        return;
+    }
+    #[cfg(target_os = "android")]
+    let sides = android::side_insets();
+    #[cfg(not(target_os = "android"))]
+    let sides = 0.0;
+    let fit = ((win_w as f32 - sides).max(1.0) / layout as f32).clamp(0.25, 5.0);
+    view.set_zoom(fit);
+    *fitted = Some((win_w, fit));
+}
+
+/// The page's width the layout width exactly where the fit's arithmetic left it a hair off (1279.9999): the page's
+/// `innerWidth` is the number the site asked for, as a phone's browser gives it.
+fn snap_to_layout(bounds: Rect, desktop_width: Option<f64>) -> Rect {
+    match desktop_width {
+        Some(layout) if (bounds.w as f64 - layout).abs() < 0.01 => Rect::new(bounds.x, bounds.y, layout as f32, bounds.h),
+        _ => bounds,
+    }
+}
+
 /// Input posted to the hidden window as the system posts it (Win32 messages GLFW turns into its callbacks), checked
 /// on the view: the pointer, a press, the wheel, the keys, typed characters.
 fn self_test(t: &mut SelfTest, view: &lilyframe_host::view::View, title: &str, frame: u64) {
@@ -1263,6 +1331,16 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
 fn navigate(url: &str, site_root: Option<&str>) {
     let Some(page) = page_of_site(url, site_root, "navigate") else { return };
     eprintln!("navigate: {page}");
+    // (Android: an app does not start its own process again; the window is closed and FrogLight run again in this one
+    // on the same activity window, android.rs.)
+    #[cfg(target_os = "android")]
+    {
+        let mut args = vec![process_args().first().cloned().unwrap_or_default()];
+        args.extend(again(&page, false));
+        android::restart(args);
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
     match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(again(&page, false)).spawn()) {
         Ok(_) => std::process::exit(0),
         Err(e) => eprintln!("navigate: FrogLight could not be started again: {e}"),
@@ -1274,6 +1352,15 @@ fn navigate(url: &str, site_root: Option<&str>) {
 fn open_window(url: &str, site_root: Option<&str>) {
     let Some(page) = page_of_site(url, site_root, "open") else { return };
     eprintln!("open: a window on {page}");
+    // (Android: one window per activity; the page opens in its place, as a phone's browser opens a tab over the page.)
+    #[cfg(target_os = "android")]
+    {
+        let mut args = vec![process_args().first().cloned().unwrap_or_default()];
+        args.extend(again(&page, true));
+        android::restart(args);
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
     if let Err(e) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(again(&page, true)).spawn()) {
         eprintln!("open: FrogLight could not be started: {e}");
     }
@@ -1308,7 +1395,8 @@ fn page_of_site(url: &str, site_root: Option<&str>, what: &str) -> Option<String
 /// `--quit-resident` dropped) nor a scripted run (`SCRIPTED_OPTIONS` dropped). A folder whose path holds a grant's separators (`,` `;` `|`) is not carried.
 fn again(page: &str, own_window: bool) -> Vec<String> {
     let scripted = SCRIPTED_ARGUMENTS.get();
-    let mut args: Vec<String> = std::env::args()
+    let mut args: Vec<String> = process_args()
+        .into_iter()
         .skip(1)
         .enumerate()
         .filter(|(k, _)| !(own_window && scripted.is_some_and(|s| s.get(*k).copied().unwrap_or(false))))
@@ -1431,8 +1519,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     }
     // `--scrollbar`: a page compiled here leaves its bar the room that style takes (none for macOS's overlay bar), as
     // LilyFrameDesktop compiles with its style's gutter.
+    // (The user's choice, over the one a page's code makes: `<meta name="scrollbar">`.)
     if let Some(bar) = args.scrollbar.clone() {
         options.scrollbar = bar;
+        options.page_scrollbar = false;
     }
     // (The pages of an Electron window's WebContentsViews are laid out as its page is.)
     let view_page_options = options.clone();
@@ -1510,6 +1600,25 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // An Electron window without the system's title bar (titleBarStyle, frame: false): an app window whose page draws
     // its title bar, as `--app` opens an installed app's, its buttons and overlay as its options say (electron.rs).
     let electron_title_bar = electron_start.as_ref().and_then(|s| s.title_bar.clone());
+    // The device pages are told (docs/mobile.md): the platform's (a phone or a tablet on Android), or --device and
+    // --platform's. Pages get it on their root (data-platform, data-form-factor) unless they are compared with a browser
+    // (--batch, --capture), and its pointer in media queries (pointer: coarse, hover: none on a touch screen).
+    {
+        use lilyframe_host::device;
+        let mut d = device::get();
+        #[cfg(target_os = "android")]
+        {
+            d.form_factor = android::form_factor();
+        }
+        if let Some(form) = args.device {
+            (d.form_factor, d.touch) = (form, form != "desktop");
+        }
+        if let Some(platform) = args.platform {
+            d.platform = platform;
+        }
+        d.marks_root = args.device.is_some() || args.platform.is_some() || args.batch.is_none() && args.capture.is_none();
+        device::set(d);
+    }
     let mut opened = match &args.site {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
@@ -1547,6 +1656,27 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     };
     let mut live = opened.live.take();
     trace("bundle opened");
+    // (On a phone: the strip under the status bar in the page's theme colour, the bars' icons readable over it.)
+    #[cfg(target_os = "android")]
+    android::set_theme(live.as_ref().and_then(|l| {
+        let (w, h) = args.size.unwrap_or((1000, 1000));
+        let media = lilyframe_host::app_window::viewport_media(w as f64, h as f64, lilyframe_host::platform_dark());
+        lilyframe_host::app_window::theme_color_of(l.dom(), media)
+    }));
+    // On a phone or a tablet, the width the page lays out at when it is a desktop layout shown scaled to the screen (the
+    // "desktop scaled" mode, docs/mobile.md): --layout-width's, else the page's `<meta name="viewport" content="width=N">`,
+    // else its app manifest's `layout_width`; None lays it out at the screen's width. The frame loop sets the zoom that
+    // fits it to the window.
+    let viewport_meta = live.as_ref().and_then(|l| lilyframe_host::app_window::viewport_of(l.dom())).unwrap_or_default();
+    let desktop_width = match args.layout_width {
+        Some(width) => width,
+        None => viewport_meta.width.or_else(|| live.as_ref().and_then(|l| l.app_manifest()).and_then(|m| m.layout_width)),
+    }
+    .filter(|_| lilyframe_host::device::get().handheld());
+    // (The fitting zoom last set: a pinch or Ctrl + changing the zoom is not undone until the window's width changes.)
+    let mut fitted: Option<(i32, f32)> = None;
+    #[cfg(target_os = "android")]
+    android::set_cover(viewport_meta.cover);
     if let Some(bar) = args.scrollbar.clone() {
         opened.view.bar_style(bar);
     }
@@ -1725,6 +1855,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     trace("app identity given");
 
     sys::keep_window_while_busy();
+    // (Android: the window is the activity's, its size the screen's; the fingers wired as the pointer, android.rs.)
+    #[cfg(target_os = "android")]
+    let window = android::create_window(e, &title);
+    #[cfg(not(target_os = "android"))]
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
     if window < 0 {
@@ -2093,6 +2227,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 if fw <= 0 || fh <= 0 {
                     return;
                 }
+                fit_desktop_layout(&mut view, desktop_width, &mut fitted, ww);
                 // Zoomed: laid out for the window over the zoom, drawn at the device's scale times it.
                 let z = view.zoom();
                 let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 } * z;
@@ -2104,6 +2239,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
                 };
                 let bounds = inspector.split(bounds);
+                // (On a phone, what the system's bars leave of the window.)
+                #[cfg(target_os = "android")]
+                let bounds = android::page_bounds(bounds, z);
+                let bounds = snap_to_layout(bounds, desktop_width);
                 // The scripts lay the page out for the new size before it is drawn (VS Code sizes its parts in JS).
                 if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                     let size = (bounds.w as f64, bounds.h as f64);
@@ -2118,7 +2257,11 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 if s != 1.0 {
                     host.set_scale(scale * s);
                 }
+                #[cfg(target_os = "android")]
+                android::begin_page(&mut list);
                 let page_drawn = view.frame(&mut host, &mut list, bounds, scale * s);
+                #[cfg(target_os = "android")]
+                android::end_page(&mut list);
                 inspector.end_page(&mut list);
                 if s != 1.0 {
                     host.set_scale(scale * view.pinch_raster_scale());
@@ -2284,6 +2427,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 settle = 3;
             }
         }
+        // (Android: a fling's next step, as the system's momentum after a trackpad's fingers.)
+        #[cfg(target_os = "android")]
+        android::after_poll();
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty() || electron_redraw;
         // (The zoom keys zoom the page: its main process told, which zooms the pages of the same origin with it.)
@@ -2639,7 +2785,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                     view.pointer_left();
                 }
-                Event::Resize => {}
+                // The window's buffers may be new though its size is not (an Android surface given back after a pause,
+                // whose first frame the system waits for): the picture drawn again, not taken as the one on screen.
+                Event::Resize => shown = None,
             }
             index += 1;
         }
@@ -2814,6 +2962,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
             let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at()].into_iter().flatten().min();
+            #[cfg(target_os = "android")]
+            let wake = wake.into_iter().chain(android::fling_wake()).min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             // (The window's stats are written on time while it rests.)
@@ -2843,6 +2993,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             wait_for_input(e, 50);
             continue;
         }
+        fit_desktop_layout(&mut view, desktop_width, &mut fitted, win_w);
         // Zoomed: the page laid out for the window's size over its zoom and drawn at the device's scale times it (text
         // and images rasterized at their drawn size, as a browser's).
         let zoom = view.zoom();
@@ -2858,6 +3009,15 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         };
         // The inspector open: the page has what it leaves of the window.
         let bounds = inspector.split(bounds);
+        // On a phone, what the system's bars leave of it (drawn at its place: android::begin_page); a page laid out under
+        // them (viewport-fit=cover) compiled again when their insets, its env(safe-area-inset-*), change.
+        #[cfg(target_os = "android")]
+        let bounds = android::page_bounds(bounds, zoom);
+        let bounds = snap_to_layout(bounds, desktop_width);
+        #[cfg(target_os = "android")]
+        if android::take_safe_area_changed() {
+            view.recompile_wanted = true;
+        }
         let frames = view.frames;
         // The bench: from the fifth frame, the pointer at the window's centre (its :hover follows), then each frame the
         // page scrolled 40 px (back at the bottom and the top) or the window 8 px wider or narrower (700 to 1300 px).
@@ -3266,7 +3426,11 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         if device_scale != 1.0 {
             host.set_scale(scale * device_scale);
         }
+        #[cfg(target_os = "android")]
+        android::begin_page(&mut list);
         let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
+        #[cfg(target_os = "android")]
+        android::end_page(&mut list);
         inspector.end_page(&mut list);
         if device_scale != 1.0 {
             host.set_scale(scale * view.pinch_raster_scale());

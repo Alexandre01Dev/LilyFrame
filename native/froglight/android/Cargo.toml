@@ -1,0 +1,21 @@
+[package]
+name = "froglight_android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "FrogLight as an Android app's library: the same sources as the froglight executable (../src/main.rs), entered from the activity's shell (shell.cpp) through froglight_android_run (../src/android.rs). LILYFRAME_MOBILE_PLAN.md §5."
+
+[lib]
+name = "froglight"
+crate-type = ["cdylib"]
+path = "../src/main.rs"
+
+[dependencies]
+lilyframe_host = { path = "../../lilyframe-host" }
+lilyframe_ui = { path = "../../lilyframe-ui" }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4

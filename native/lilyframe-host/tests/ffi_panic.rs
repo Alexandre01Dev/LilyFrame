@@ -155,6 +155,13 @@ fn a_panic_in_any_exports_work_stays_inside_it() {
     fault::arm();
     assert_eq!(lfh_set_color_scheme(0), LFH_PANIC);
     assert!(!fault::armed());
+    fault::arm();
+    // SAFETY: NULL names keep the current ones.
+    assert_eq!(unsafe { lfh_set_device(std::ptr::null(), std::ptr::null(), 0, 0) }, LFH_PANIC);
+    assert!(!fault::armed());
+    fault::arm();
+    assert_eq!(lfh_set_safe_area(0.0, 0.0, 0.0, 0.0), LFH_PANIC);
+    assert!(!fault::armed());
     let view = drawn(&dir, &host);
     fault::arm();
     // SAFETY: a live view.

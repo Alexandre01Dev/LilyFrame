@@ -1478,6 +1478,9 @@ pub struct Page {
     applied: Vec<usize>,
     /// Whether the page has states at all (the bundle's `states` flag).
     pub has_states: bool,
+    /// The root's `overscroll-behavior-y` is none (the bundle's `overscroll-y`): the window's page stops at its ends,
+    /// with no elastic band.
+    pub overscroll_none: bool,
     /// A page compiled in the process: its compilation, which restyles it for each state and window size (none for a
     /// bundle's page, whose states are its deltas).
     live: Option<crate::live::LiveStates>,
@@ -1597,6 +1600,7 @@ impl Page {
             key: StateKey::default(),
             applied: Vec::new(),
             has_states: bundle.meta.get("states").is_some_and(|v| v == "1"),
+            overscroll_none: bundle.meta.get("overscroll-y").is_some_and(|v| v == "none"),
             live: None,
             tree_change: None,
             refusal: None,

@@ -1302,6 +1302,53 @@ pub extern "C" fn lfh_set_color_scheme(scheme: u32) -> u32 {
     })
 }
 
+/// ABI 3 (added): the device every page the process compiles from now on is shown on (docs/mobile.md): `platform` one
+/// of android, ios, windows, macos, linux, web and `form_factor` one of mobile, tablet, desktop (NUL-terminated, case
+/// ignored; null keeps the current one), `touch` 1 for a finger's pointer (`pointer: coarse`, `hover: none`), and
+/// `marks_root` 1 for the pages' root to get `data-platform` and `data-form-factor`. LFH_INVALID_ARGUMENT for another
+/// name, nothing changed.
+///
+/// # Safety
+/// `platform` and `form_factor` must each be null or a valid C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_set_device(platform: *const c_char, form_factor: *const c_char, touch: u32, marks_root: u32) -> u32 {
+    guard(LFH_PANIC, || {
+        fault::point();
+        let mut device = crate::device::get();
+        // SAFETY: the caller's contract: null or a C string.
+        let name = |p: *const c_char| (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
+        if let Some(p) = name(platform) {
+            let Some(p) = crate::device::platform_named(&p) else { return LFH_INVALID_ARGUMENT };
+            device.platform = p;
+        }
+        if let Some(f) = name(form_factor) {
+            let Some(f) = crate::device::form_factor_named(&f) else { return LFH_INVALID_ARGUMENT };
+            device.form_factor = f;
+        }
+        (device.touch, device.marks_root) = (touch != 0, marks_root != 0);
+        crate::device::set(device);
+        LFH_OK
+    })
+}
+
+/// ABI 3 (added): `env(safe-area-inset-*)` for pages compiled from now on, in CSS px (top, right, bottom, left; a
+/// negative or non-finite one is 0; LFH_INVALID_ARGUMENT for one past 10 000, nothing changed): the system's bars over a
+/// page laid out under them (`viewport-fit=cover`). A page
+/// already open takes them when it is compiled again.
+#[unsafe(no_mangle)]
+pub extern "C" fn lfh_set_safe_area(top: f64, right: f64, bottom: f64, left: f64) -> u32 {
+    guard(LFH_PANIC, || {
+        fault::point();
+        let insets = [top, right, bottom, left];
+        // A budget that fails closed: an inset past any screen is the caller's mistake, refused with nothing changed.
+        if insets.iter().any(|v| v.is_finite() && *v > crate::device::MAX_INSET) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        crate::device::set_safe_area(insets);
+        LFH_OK
+    })
+}
+
 /// Opens a bundle (`path`, NUL-terminated UTF-8). On success writes a view owned by the caller.
 ///
 /// # Safety

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FrogLight as an Android app: a NativeActivity (shell.cpp, libfroglightshell.so), no Java (hasCode false),
+     packaged without Gradle by build_apk.sh. configChanges keeps the activity through a rotation: the surface changes
+     size instead (onNativeWindowResized). extractNativeLibs: FrogLight opens its libraries by path (FROG_ENGINE,
+     FROG_JSBRIDGE), which a library kept inside the APK has not. enableOnBackInvokedCallback false: from target SDK 36
+     the system keeps the Back key for its predictive back unless the app opts out, and an app without Java code cannot
+     register an OnBackInvokedCallback; the shell gets KEYCODE_BACK and goes back in FrogLight's history first. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.lilyframe.froglight"
+    android:versionCode="1"
+    android:versionName="0.1">
+
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+
+    <application
+        android:label="FrogLight"
+        android:hasCode="false"
+        android:extractNativeLibs="true">
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoTitleBar"
+            android:screenOrientation="fullUser"
+            android:windowSoftInputMode="adjustResize"
+            android:enableOnBackInvokedCallback="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
+            <meta-data android:name="android.app.lib_name" android:value="froglightshell" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

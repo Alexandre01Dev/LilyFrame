@@ -103,6 +103,14 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
   `--wheel chromium|instant|<px>|<pct>%`, `--states on|off`, `--color-scheme light|dark|system` (prefers-color-scheme;
   system, the platform's theme, by default as Edge; a bench against headless Edge, which answers light, passes light).
+- **Device and phone layouts** ([mobile.md](mobile.md)): `--device mobile|tablet|desktop` (the root's
+  `data-form-factor`, and `pointer: coarse` / `hover: none` for mobile and tablet), `--platform
+  android|ios|windows|macos|linux|web` (the root's `data-platform`; the machine's by default), `--layout-width
+  device|<px>` (on a phone or a tablet, `--device mobile` on a desktop: the page laid out at that width and zoomed to
+  fit the window, the "desktop scaled" mode; `device` lays it out at the screen's width whatever the page asks; a
+  page's `<meta name="viewport" content="width=1280">` and a manifest's `"layout_width": 1280` ask the same). A window
+  run marks the root by default; `--capture` and `--batch` runs only with `--device` or `--platform`, so benches
+  against Edge see the pages as before.
 - **Zoom, as Chromium's**: Ctrl (Cmd on a Mac) and `=` `-` `0` zoom the page whatever has the focus (a textarea being
   edited too: VS Code's editor is one), and so do Ctrl and the wheel; `--zoom 125%` starts there. A trackpad pinch
   reaches the page first as Chromium sends it, a `wheel` event with Ctrl held, `deltaY` -100 ln(scale) in pixels and

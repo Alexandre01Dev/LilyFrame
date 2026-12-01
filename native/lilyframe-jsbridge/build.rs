@@ -67,7 +67,8 @@ fn main() {
     build.compile("lilyjs");
     if target != "windows" {
         println!("cargo:rustc-link-lib=m");
-        if target != "macos" {
+        // Bionic keeps pthreads in libc: Android has no libpthread.
+        if target != "macos" && target != "android" {
             println!("cargo:rustc-link-lib=pthread");
         }
     } else if bellard {

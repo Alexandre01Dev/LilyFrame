@@ -182,13 +182,55 @@ pub struct CompiledElement {
     pub not_drawn: Vec<String>,
 }
 
-/// The viewport's overflow, scrollbar width, canvas colour and scrollbar style.
+/// The viewport's overflow, scrollbar width, canvas colour and scrollbar style, and what it does past its vertical
+/// ends (`overscroll_y`).
 #[derive(Clone, Debug, Default)]
 pub struct CompiledViewport {
     pub overflow: UiOverflow,
     pub scrollbar_width: f64,
     pub canvas_rgba: u32,
     pub scrollbar: Option<CompiledScrollbar>,
+    pub overscroll_y: Overscroll,
+}
+
+/// `overscroll-behavior` on one axis (CSS Overscroll Behavior 1 §3). Only the root element's reaches the viewport: unlike
+/// `overflow`, the body's is not propagated (§3, note). `Contain` keeps the viewport's own effect (the elastic band) and
+/// stops what would chain past it (a system's navigation gesture); `None` stops the effect too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overscroll {
+    #[default]
+    Auto,
+    Contain,
+    None,
+}
+
+impl Overscroll {
+    /// The y axis of an `overscroll-behavior` shorthand's value (`x [y]`, one value both), or of a longhand's; None when
+    /// it is no such value. A CSS-wide keyword is the initial value (the property is not inherited, and the root's parent
+    /// has the initial value).
+    pub fn parse_y(value: &str, shorthand: bool) -> Option<Overscroll> {
+        let words: Vec<String> = value.split_ascii_whitespace().map(lower_invariant).collect();
+        let word = match (words.len(), shorthand) {
+            (1, _) => &words[0],
+            (2, true) => &words[1],
+            _ => return None,
+        };
+        match word.as_str() {
+            "auto" | "initial" | "unset" | "inherit" | "revert" | "revert-layer" => Some(Overscroll::Auto),
+            "contain" => Some(Overscroll::Contain),
+            "none" => Some(Overscroll::None),
+            _ => None,
+        }
+    }
+
+    /// Its name, as a bundle's `overscroll-y` carries it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Overscroll::Auto => "auto",
+            Overscroll::Contain => "contain",
+            Overscroll::None => "none",
+        }
+    }
 }
 
 /// `CompiledPage`: the root node (None when the page is not compiled), the elements, what was reported.
@@ -345,6 +387,8 @@ pub struct Compilation {
     pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
     /// What the viewport was made from: the html element's and the body's overflow and background before it took them.
     pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
+    /// The root element's `overscroll-behavior` on the y axis, the viewport's (`CompiledViewport::overscroll_y`).
+    pub(crate) root_overscroll_y: Overscroll,
     pub(crate) pass: Option<states::RestylePass>,
     pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
     pub(crate) page_state: states::PageState,
@@ -514,6 +558,7 @@ impl Compilation {
             hidden_elements: HashSet::new(),
             moved_to_viewport: HashMap::new(),
             viewport_inputs: HashMap::new(),
+            root_overscroll_y: Overscroll::Auto,
             pass: None,
             state_rules: HashMap::new(),
             page_state: (None, None, None, false),

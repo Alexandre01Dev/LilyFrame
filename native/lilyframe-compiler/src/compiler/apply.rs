@@ -50,6 +50,10 @@ impl Compilation {
         not_drawn: &mut HashSet<String>,
         is_root_element: bool,
     ) {
+        // The root's declarations say the viewport's overscroll again each time they are applied (a restyle included).
+        if is_root_element {
+            self.root_overscroll_y = super::Overscroll::Auto;
+        }
         // Custom properties inherit: unset is inherit; initial is the guaranteed-invalid value (none). The element's own
         // declarations are a layer over what it inherits (shared, not copied).
         let mut own: Option<BTreeMap<String, Option<String>>> = None;
@@ -176,6 +180,17 @@ impl Compilation {
             }
             return;
         }
+        // The root's overscroll-behavior on the y axis is the viewport's (its elastic band past an end); it moves no box.
+        if is_root_element && matches!(property.as_str(), "overscroll-behavior" | "overscroll-behavior-y" | "overscroll-behavior-block") {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+            }
+            if let Some(y) = super::Overscroll::parse_y(&value, property == "overscroll-behavior") {
+                self.root_overscroll_y = y;
+            }
+            return;
+        }
         let paint = super::paint::PAINT.contains(&property.as_str());
         if IGNORED.contains(&property.as_str()) && !paint {
             return;
@@ -258,10 +273,11 @@ impl Compilation {
         let mut sized = false;
         let result = substitute_in(value, custom, depth, &mut |name| {
             let value = environment(name, area, width);
-            sized |= value.is_some() && name.starts_with("titlebar-area-");
+            sized |= value.is_some() && (name.starts_with("titlebar-area-") || name.starts_with("safe-area-"));
             value
         });
-        // The title bar area's width follows the viewport's: the element is restyled with it.
+        // The title bar area's width follows the viewport's, and the safe area turns with the screen: the element is
+        // restyled with the viewport.
         if sized {
             self.uses_viewport = true;
         }
@@ -1231,13 +1247,24 @@ pub fn has_substitution(value: &str) -> bool {
     lower.contains("var(") || lower.contains("env(")
 }
 
-/// An `env()` variable as a desktop browser defines it (CSS Environment Variables 1): no safe area or virtual keyboard
-/// (their insets 0px), and the Window Controls Overlay's title bar area when the window has one (`area`, its width
-/// from the viewport's); None for any other name (its fallback is used).
+/// An `env()` variable (CSS Environment Variables 1): the safe area's insets as the host says them (crate::device, 0px
+/// on a desktop and on a phone whose page does not lay out under the system's bars, as Chrome), no virtual keyboard
+/// (its insets 0px), and the Window Controls Overlay's title bar area when the window has one (`area`, its width from
+/// the viewport's); None for any other name (its fallback is used).
 pub fn environment(name: &str, area: Option<super::TitlebarArea>, viewport_width: f64) -> Option<String> {
     match name {
         "safe-area-inset-top" | "safe-area-inset-right" | "safe-area-inset-bottom" | "safe-area-inset-left" | "safe-area-max-inset-top"
-        | "safe-area-max-inset-right" | "safe-area-max-inset-bottom" | "safe-area-max-inset-left" | "keyboard-inset-top" | "keyboard-inset-right"
+        | "safe-area-max-inset-right" | "safe-area-max-inset-bottom" | "safe-area-max-inset-left" => {
+            let [top, right, bottom, left] = crate::device::get().safe_area;
+            let px = match name.rsplit('-').next() {
+                Some("top") => top,
+                Some("right") => right,
+                Some("bottom") => bottom,
+                _ => left,
+            };
+            Some(format!("{}px", (px.max(0.0) * 64.0).round() / 64.0))
+        }
+        "keyboard-inset-top" | "keyboard-inset-right"
         | "keyboard-inset-bottom" | "keyboard-inset-left" | "keyboard-inset-width" | "keyboard-inset-height" => Some("0px".into()),
         "titlebar-area-x" | "titlebar-area-y" | "titlebar-area-width" | "titlebar-area-height" => {
             let a = area?;

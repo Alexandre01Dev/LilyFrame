@@ -938,8 +938,12 @@ impl FrogletWorld {
         self.next_node = self.next_node.max(highest.saturating_add(1));
         // Where the page runs, as the web build's froglet-page.js says it (`web`; `mobile`, `tablet`, `desktop`): one
         // page's CSS serves every target with [data-platform=...] and [data-form-factor=...] (FROGLET_SPEC.md §15.3).
+        // The device the host says (lilyframe_compiler::device: a phone's `mobile` or `tablet`, the platform FrogLight
+        // was told with --platform), the same values the compiler marks the root with; PLATFORM and FORM_FACTOR are
+        // what it says when nothing was set on a desktop. Kept on the root's node too, so that the DOM host reads it.
         if let Some(root) = self.root {
-            for (name, value) in [("data-platform", PLATFORM), ("data-form-factor", FORM_FACTOR)] {
+            let device = lilyframe_compiler::device::get();
+            for (name, value) in [("data-platform", device.platform), ("data-form-factor", device.form_factor)] {
                 if let Some(node) = self.nodes.get_mut(&root) {
                     node.attrs.retain(|(k, _)| k != name);
                     node.attrs.push((name.to_string(), value.to_string()));

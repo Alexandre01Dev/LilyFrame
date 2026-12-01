@@ -1046,7 +1046,9 @@ impl LiveSite {
         height: f64,
     ) -> LiveSite {
         // As a browser running scripts reads it (a noscript's content raw text), as the C# compiler does.
-        let dom = html::parse_with(text, options.xhtml, options.scripting);
+        let mut dom = html::parse_with(text, options.xhtml, options.scripting);
+        // The device's data-platform and data-form-factor on the root, when the app's host asked for them.
+        lilyframe_compiler::device::mark_root(&mut dom);
         let base_resolve = options.resolve_image.clone();
         let base_size = options.image_size.clone();
         let resolve_image: lilyframe_compiler::compiler::ResolveFn = std::rc::Rc::new(move |src: &str| {
@@ -1241,6 +1243,7 @@ impl LiveSite {
             Some(no_scrolling) => (0, no_scrolling),
             None => (0xFFFFFFFF, false),
         };
+        let overscroll = page.viewport.as_ref().map(|v| v.overscroll_y).unwrap_or_default();
         // The window's bar as the page styles it (a window's page only: an iframe's bar is its frame's box's).
         let page_scrollbar = page
             .viewport
@@ -1277,6 +1280,7 @@ impl LiveSite {
         bundle.meta.insert("viewport.width".into(), lilyframe_compiler::number::format_double(self.width));
         bundle.meta.insert("viewport.height".into(), lilyframe_compiler::number::format_double(self.height));
         bundle.meta.insert("states".into(), if page.has_states() { "1" } else { "0" }.into());
+        bundle.meta.insert("overscroll-y".into(), overscroll.name().into());
         // The DOM for the scripts: the tree, each element's node, the scripts' files.
         let mut map = Vec::new();
         for (&element, &node) in &page.built {
@@ -2310,5 +2314,25 @@ mod tests {
         // macOS and Linux: the path's own slash is the third.
         assert_eq!(file_href("/Users/me/site/workbench.html"), "file:///Users/me/site/workbench.html");
         assert_eq!(file_href(r"\Users\me\site\workbench.html"), "file:///Users/me/site/workbench.html");
+    }
+}
+
+#[cfg(test)]
+mod overscroll_tests {
+    use super::*;
+
+    fn page(html: &str) -> crate::page::Page {
+        let mut live = LiveSite::from_html(desktop_options(400.0, 300.0), String::new(), String::new(), "about:blank".into(), html, None, 400.0, 300.0);
+        crate::page::Page::from_bundle(&live.compile().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_roots_overscroll_behavior_none_reaches_the_page_and_nothing_else_does() {
+        assert!(page("<!doctype html><style>html { overscroll-behavior-y: none }</style><p>a").overscroll_none);
+        assert!(page("<!doctype html><style>:root { overscroll-behavior: auto none }</style><p>a").overscroll_none);
+        // The x axis alone, contain, the body's (not propagated), nothing: the band stays.
+        for css in ["html { overscroll-behavior-x: none }", "html { overscroll-behavior: none auto }", "html { overscroll-behavior: contain }", "body { overscroll-behavior: none }", ""] {
+            assert!(!page(&format!("<!doctype html><style>{css}</style><p>a")).overscroll_none, "{css}");
+        }
     }
 }

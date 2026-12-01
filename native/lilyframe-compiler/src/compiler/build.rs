@@ -64,7 +64,13 @@ impl Compilation {
                 self.moved_to_viewport.insert(html, (overflow_moved, true));
             }
         }
-        CompiledViewport { overflow, scrollbar_width: self.tree[html].style.scrollbar_width, canvas_rgba: canvas, scrollbar }
+        CompiledViewport {
+            overflow,
+            scrollbar_width: self.tree[html].style.scrollbar_width,
+            canvas_rgba: canvas,
+            scrollbar,
+            overscroll_y: self.root_overscroll_y,
+        }
     }
 
     /// An element's boxes (see the C# `Build`). The element's own work is done by `build_open` and `build_close`, whose

@@ -1388,15 +1388,18 @@ impl Cascade {
             | ("prefers-contrast", Some("no-preference"))
             | ("forced-colors", Some("none"))
             | ("inverted-colors", Some("none"))
-            | ("hover" | "any-hover", Some("hover"))
-            | ("pointer" | "any-pointer", Some("fine"))
             | ("update", Some("fast"))
             | ("display-mode", Some("browser"))
             | ("color-gamut", Some("srgb"))
             | ("dynamic-range", Some("standard"))
             | ("grid", Some("0"))
             | ("monochrome", Some("0")) => true,
-            ("color" | "hover" | "pointer" | "any-hover" | "any-pointer", None) => true,
+            // The pointer the device has (crate::device): a finger is coarse and cannot hover, a mouse is fine and hovers.
+            ("pointer" | "any-pointer", Some("fine")) => !crate::device::get().touch,
+            ("pointer" | "any-pointer", Some("coarse")) => crate::device::get().touch,
+            ("hover" | "any-hover", Some("hover")) | ("hover" | "any-hover", None) => !crate::device::get().touch,
+            ("hover" | "any-hover", Some("none")) => crate::device::get().touch,
+            ("color" | "pointer" | "any-pointer", None) => true,
             ("monochrome" | "grid", None) => false,
             ("resolution" | "min-resolution" | "max-resolution", Some(dpr)) => resolution(key, dpr),
             ("-webkit-device-pixel-ratio" | "-webkit-min-device-pixel-ratio" | "-webkit-max-device-pixel-ratio", Some(ratio)) => {

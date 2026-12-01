@@ -170,6 +170,14 @@ fn the_root_says_which_system_and_form_the_page_runs_on() {
     let platform = format!(r#"{{"o":"attr","i":1,"n":"data-platform","v":"{system}"}}"#);
     assert!(records.contains(&platform), "{records}");
     assert!(records.contains(r#"{"o":"attr","i":1,"n":"data-form-factor","v":"desktop"}"#), "{records}");
+    // The device the host says (FrogLight on a tablet, docs/mobile.md) wins over the system the code was built for.
+    let native = lilyframe_host::device::get();
+    lilyframe_host::device::set(lilyframe_host::device::Device { platform: "android", form_factor: "tablet", ..native });
+    world.call("__lily_load", load).unwrap();
+    let records = world.call("__lily_mutations", "").unwrap();
+    lilyframe_host::device::set(native);
+    assert!(records.contains(r#"{"o":"attr","i":1,"n":"data-platform","v":"android"}"#), "{records}");
+    assert!(records.contains(r#"{"o":"attr","i":1,"n":"data-form-factor","v":"tablet"}"#), "{records}");
 }
 
 /// A seeded generator (xorshift64*): the same batches at every run.
