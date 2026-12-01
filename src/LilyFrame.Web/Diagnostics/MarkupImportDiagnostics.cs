@@ -29,7 +29,7 @@ public static class MarkupImportDiagnostics
             "Remove the construct or translate it explicitly. This importer does not recover HTML5, discard source, " +
             "or guess how an unknown feature should map."),
         new MarkupImportDiagnosticDefinition(SemanticMismatch, "Markup semantics cannot be represented",
-            "Restructure the fragment to fit the documented LillyFrame node and static-emitter subset; no partial " +
+            "Restructure the fragment to fit the documented LilyFrame node and static-emitter subset; no partial " +
             "node is returned."),
         new MarkupImportDiagnosticDefinition(ResourceLimit, "Markup import resource limit exceeded",
             "Reduce source length, nesting depth, or element/text-node count to stay within the documented limits."));

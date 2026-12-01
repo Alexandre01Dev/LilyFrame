@@ -1,6 +1,6 @@
 # Experimental markup ingress: XML-compatible subset
 
-`XmlCompatibleMarkupImporter.Import` is an experimental, deliberately narrow ingress into LillyFrame's existing
+`XmlCompatibleMarkupImporter.Import` is an experimental, deliberately narrow ingress into LilyFrame's existing
 `Node` model. Its name is intentional: it uses the .NET `System.Xml.XmlReader` in fragment mode and accepts only a
 strictly well-formed **XML-compatible markup subset**. It is not an HTML5 parser, is not named `HtmlParser`, and does
 not promise browser parsing or error-recovery parity.
@@ -16,7 +16,7 @@ The fragment contains exactly one root element, with no text (including whitespa
 instruction outside it. Every non-void element has an explicit matching end tag. Tag and attribute names are
 case-sensitive and must be lowercase. Namespace declarations and namespaced names are not represented.
 
-| Markup element | LillyFrame node | Mapped attributes |
+| Markup element | LilyFrame node | Mapped attributes |
 |---|---|---|
 | `div` | `Box` | `id`, `aria-hidden="true"` |
 | `span` | `Text` | `id`, `aria-hidden="true"` |

@@ -7,7 +7,7 @@ using LilyFrame.Web.Diagnostics;
 namespace LilyFrame.Web;
 
 /// <summary>
-/// Parses one strictly well-formed, XML-compatible markup fragment into the small LillyFrame node subset accepted by
+/// Parses one strictly well-formed, XML-compatible markup fragment into the small LilyFrame node subset accepted by
 /// <see cref="StaticHtmlEmitter"/>. This is not an HTML5 parser and does not implement browser error recovery, CSS,
 /// scripts, forms, custom elements, or DOM behaviour. The exact source is retained in every result.
 /// </summary>
@@ -300,7 +300,7 @@ public static class XmlCompatibleMarkupImporter
                         Add(MarkupImportDiagnostics.UnsupportedConstruct, builder.Location,
                             $"Namespaced attribute `{reader.Name}` is unsupported.",
                             "Namespace declarations and namespaced attributes are preserved by the source string but " +
-                            "cannot be represented on a LillyFrame Node.");
+                            "cannot be represented on a LilyFrame Node.");
                         reader.MoveToElement();
                         return false;
                     }
@@ -453,7 +453,7 @@ public static class XmlCompatibleMarkupImporter
             {
                 Add(MarkupImportDiagnostics.ResourceLimit, location,
                     $"Text-node nesting exceeds the maximum node depth of {MaximumNodeDepth}.",
-                    "Text becomes a LillyFrame Text child and counts toward the emitted node depth.");
+                    "Text becomes a LilyFrame Text child and counts toward the emitted node depth.");
                 return false;
             }
 
@@ -493,7 +493,7 @@ public static class XmlCompatibleMarkupImporter
             catch (ArgumentException exception)
             {
                 Add(MarkupImportDiagnostics.SemanticMismatch, builder.Location,
-                    $"Children of `{builder.Tag}` cannot be represented by the LillyFrame node model: " +
+                    $"Children of `{builder.Tag}` cannot be represented by the LilyFrame node model: " +
                     exception.Message,
                     "Text and element child order is retained; invalid child kinds are rejected rather than " +
                     "reordered or dropped.");
@@ -518,7 +518,7 @@ public static class XmlCompatibleMarkupImporter
             {
                 Add(MarkupImportDiagnostics.SemanticMismatch, _nodeLocations[node],
                     "The fragment contains more than one root element.",
-                    "A LillyFrame import result has exactly one root; roots are not silently wrapped or omitted.");
+                    "A LilyFrame import result has exactly one root; roots are not silently wrapped or omitted.");
                 return false;
             }
 
