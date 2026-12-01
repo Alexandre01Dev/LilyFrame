@@ -435,6 +435,9 @@ pub struct View {
     /// The looks boxes' own bars ask for (`ScrollbarStyle::styled`), by what they ask, the room they were laid out with
     /// and whether over a dark background: made at their first use, again once the look changes (`bar_style`).
     box_looks: Vec<(lilyframe_compiler::computed::CompiledScrollbar, f32, bool, ScrollbarStyle)>,
+    /// The window's bars are in the look the page gave them (`page_bar_style`), not the window's style
+    /// (`options.scrollbar`), which its boxes' bars start from.
+    page_bar: bool,
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
@@ -989,6 +992,7 @@ impl View {
             clip_commands: Vec::new(),
             dark_bars: None,
             box_looks: Vec::new(),
+            page_bar: false,
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
             shadow_textures: crate::shadow::Cache::default(),
@@ -1356,6 +1360,17 @@ impl View {
         self.bar.style = style;
         self.dark_bars = None;
         self.box_looks.clear();
+        self.page_bar = false;
+    }
+
+    /// The window's bars in the look the page asks for (its root's `scrollbar-color`, `scrollbar-width: thin` or
+    /// `::-webkit-scrollbar`: `ScrollbarStyle::styled` over the window's style); the window's style stays the one its
+    /// boxes' bars and the gutters of its compilations start from.
+    pub fn page_bar_style(&mut self, look: ScrollbarStyle) {
+        self.hbar.style = look.clone();
+        self.bar.style = look;
+        self.dark_bars = None;
+        self.page_bar = true;
     }
 
     /// The deepest node at a point of the window (what a script's mouse event targets).
@@ -4658,14 +4673,23 @@ impl View {
             self.box_geometry.retain(|g| g.0 != n);
             return;
         }
-        // Over a dark background, the look's dark colours (a light thumb on a dark track), as macOS and Chromium.
-        let dark = self.bar.style.follows_background() && self.dark_behind(n);
-        if dark && self.dark_bars.is_none() {
-            self.dark_bars = Some((self.bar.style.on_dark(), self.hbar.style.on_dark()));
-        }
-        let (base, hbase) = match &self.dark_bars {
-            Some((s, h)) if dark => (s, h),
-            _ => (&self.bar.style, &self.hbar.style),
+        // Over a dark background, the look's dark colours (a light thumb on a dark track), as macOS and Chromium. Under
+        // window bars the page styled (page_bar), from the window's style: what a box asks it asks for itself.
+        let platform_dark;
+        let (dark, base, hbase) = if self.page_bar {
+            let dark = self.options.scrollbar.follows_background() && self.dark_behind(n);
+            platform_dark = dark.then(|| self.options.scrollbar.on_dark());
+            let base = platform_dark.as_ref().unwrap_or(&self.options.scrollbar);
+            (dark, base, base)
+        } else {
+            let dark = self.bar.style.follows_background() && self.dark_behind(n);
+            if dark && self.dark_bars.is_none() {
+                self.dark_bars = Some((self.bar.style.on_dark(), self.hbar.style.on_dark()));
+            }
+            match &self.dark_bars {
+                Some((s, h)) if dark => (dark, s, h),
+                _ => (dark, &self.bar.style, &self.hbar.style),
+            }
         };
         // Thin, coloured or the page's own (scrollbar-width, scrollbar-color, ::-webkit-scrollbar): that look, both ways.
         let own = spec.map(|spec| {

@@ -427,6 +427,11 @@ pub const LFH_EVENT_POINTER: u32 = 1;
 pub const LFH_EVENT_KEY: u32 = 2;
 /// A character typed (`code` its code point).
 pub const LFH_EVENT_TEXT: u32 = 3;
+/// H4.5: a step of a trackpad's pinch (`code` its `pinch_phase` bits, 1 began, 2 changed, 4 ended, at least one;
+/// `notches` the step's scale, finite and above 0, 1 for none; `x`, `y` where the fingers are). The page hears it first
+/// (Chromium's wheel with Ctrl held, `Session::pinch`); one it does not take magnifies the view, its layout kept
+/// (`View::pinch`): the host draws the next frames `lfh_view_pinch`'s scale larger from its window's corner.
+pub const LFH_EVENT_PINCH: u32 = 4;
 /// The most events a batch takes.
 pub const LFH_MAX_EVENTS: u32 = 4096;
 
@@ -450,6 +455,8 @@ enum Input {
     Pointer(Pointer, i32),
     Key(i32, i32, i32, Option<char>),
     Text(u32),
+    /// Where, the step's scale, its phase bits, the modifiers.
+    Pinch((f32, f32), f32, u8, i32),
 }
 
 fn checked(e: &LfhEvent) -> Option<Input> {
@@ -470,6 +477,13 @@ fn checked(e: &LfhEvent) -> Option<Input> {
             Some(Input::Key(e.code as i32, e.action as i32, mods, typed))
         }
         LFH_EVENT_TEXT => char::from_u32(e.code).map(|_| Input::Text(e.code)),
+        LFH_EVENT_PINCH => {
+            let phases = e.code;
+            if phases == 0 || phases > 7 || !(e.x.is_finite() && e.y.is_finite() && e.notches.is_finite() && e.notches > 0.0) {
+                return None;
+            }
+            Some(Input::Pinch((e.x, e.y), e.notches, phases as u8, mods))
+        }
         _ => None,
     }
 }
@@ -588,10 +602,17 @@ impl Inner {
         }
     }
 
+    /// The device pixels a logical one that glyphs are made and snapped for: the frame's scale, times a pinch's
+    /// magnification once the fingers lifted (`View::pinch_raster_scale`), as FrogLight sets its host's scale.
+    fn raster_scale(&self) -> f32 {
+        self.scale * self.view.pinch_raster_scale()
+    }
+
     /// One input event, given as `lfh_view_pointer`, `lfh_view_key` and `lfh_view_text` give theirs; true for a key the
     /// page's scripts took.
     fn input(&mut self, host: &LfhHost, input: Input) -> bool {
-        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale, textures: &mut self.textures };
+        let raster = self.raster_scale();
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: raster, textures: &mut self.textures };
         let took = match input {
             Input::Pointer(p, mods) => {
                 match self.live.as_mut() {
@@ -616,6 +637,15 @@ impl Inner {
                 }
                 false
             }
+            Input::Pinch(at, scale, phases, mods) => {
+                match self.live.as_mut() {
+                    Some(live) => live.pinch(&mut self.view, at, scale as f64, phases, mods, true),
+                    None => {
+                        self.view.pinch(scale, at.0, at.1, phases);
+                    }
+                }
+                false
+            }
         };
         self.collect();
         took
@@ -631,7 +661,8 @@ impl Inner {
         }
         self.collect();
         self.list.clear();
-        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale, textures: &mut self.textures };
+        let raster = self.raster_scale();
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: raster, textures: &mut self.textures };
         let status = match self.view.frame(&mut bridge, &mut self.list, bounds, scale) {
             Ok(()) => LFH_OK,
             Err(e) => {
@@ -1301,14 +1332,19 @@ pub unsafe extern "C" fn lfh_set_device(platform: *const c_char, form_factor: *c
 }
 
 /// ABI 3 (added): `env(safe-area-inset-*)` for pages compiled from now on, in CSS px (top, right, bottom, left; a
-/// negative or non-finite one is 0): the system's bars over a page laid out under them (`viewport-fit=cover`). A page
+/// negative or non-finite one is 0; LFH_INVALID_ARGUMENT for one past 10 000, nothing changed): the system's bars over a
+/// page laid out under them (`viewport-fit=cover`). A page
 /// already open takes them when it is compiled again.
 #[unsafe(no_mangle)]
 pub extern "C" fn lfh_set_safe_area(top: f64, right: f64, bottom: f64, left: f64) -> u32 {
     guard(LFH_PANIC, || {
         fault::point();
-        let inset = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        crate::device::set_safe_area([inset(top), inset(right), inset(bottom), inset(left)]);
+        let insets = [top, right, bottom, left];
+        // A budget that fails closed: an inset past any screen is the caller's mistake, refused with nothing changed.
+        if insets.iter().any(|v| v.is_finite() && *v > crate::device::MAX_INSET) {
+            return LFH_INVALID_ARGUMENT;
+        }
+        crate::device::set_safe_area(insets);
         LFH_OK
     })
 }
@@ -2069,6 +2105,34 @@ pub unsafe extern "C" fn lfh_view_scroll_y(view: *const LfhView) -> f32 {
         // SAFETY: as documented.
         let Ok(call) = (unsafe { Call::enter(view) }) else { return 0.0 };
         call.inner().view.scroll_y()
+    })
+}
+
+/// H4.5: how much a pinch magnifies the view (`LFH_EVENT_PINCH`): `out[0]` the scale (1 when it does not), `out[1]`,
+/// `out[2]` the corner of the part shown in the window's units before magnification. The host draws the frame's list
+/// `out[0]` larger from its window's corner (the list already moved for it); glyphs come at the magnified scale.
+///
+/// # Safety
+/// `view` must be valid and `out` three writable floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_pinch(view: *const LfhView, out: *mut f32) -> u32 {
+    guard(LFH_PANIC, || {
+        if out.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented.
+        let call = match unsafe { Call::enter(view) } {
+            Ok(c) => c,
+            Err(status) => return status,
+        };
+        let (scale, x, y) = call.inner().view.pinch_scale();
+        // SAFETY: three writable floats, as documented.
+        unsafe {
+            out.write(scale);
+            out.add(1).write(x);
+            out.add(2).write(y);
+        }
+        LFH_OK
     })
 }
 

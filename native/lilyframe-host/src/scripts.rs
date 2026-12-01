@@ -2272,6 +2272,10 @@ impl Scripts {
                 compile |= live.apply(m);
                 // A field's value, a checkbox's checkedness: what the page shows of them changes.
                 props |= m.get("o").and_then(Json::str) == Some("prop");
+                // A text node whose element the live DOM gave to the text that replaced it: no longer the page's.
+                for old in live.take_forgotten() {
+                    self.text_parent.remove(&old);
+                }
             }
             let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
             match m.get("o").and_then(Json::str).unwrap_or("") {

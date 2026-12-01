@@ -203,6 +203,12 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
     }
     let viewport = (bundle.meta_f64("viewport.width").unwrap_or(1100.0), bundle.meta_f64("viewport.height").unwrap_or(720.0));
     let mut view = view::View::new(page, doc, options);
+    // A page compiled here that styles its window's bar: that look for the window's bar only (the gutters its scripts'
+    // compilations leave and its boxes' bars still start from the window's style, as Chromium's do from the platform's).
+    if let Some((spec, gutter)) = bundle.page_scrollbar.take() {
+        let look = view.options.scrollbar.styled(&spec, gutter);
+        view.page_bar_style(look);
+    }
     if let Some(dom) = &bundle.dom {
         view.origin = frames::origin_of(&dom.href);
     }
@@ -219,4 +225,58 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
         live: None,
         site: None,
     })
+}
+
+/// The window's bar of a page compiled in the process, as its root styles it: until plan H4.5 the C# host wrote that
+/// look into the bundle (SBAR, `LilyScrollbarStyle.FromPage`); without it scroll-color, scroll-webkit, scroll-thin and
+/// tw2-ghostwind lost their bar's colours and shape (0.4 to 1.5 points against Edge on the corpus, 2026-12-01).
+#[cfg(test)]
+mod page_scrollbar_tests {
+    use crate::scrollbar::{ScrollbarKind, ScrollbarStyle};
+    use crate::view::ViewOptions;
+
+    fn opened(tag: &str, css: &str) -> crate::Opened {
+        let dir = std::env::temp_dir().join(format!("lf-page-bar-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = format!("<!doctype html><style>{css} body {{ margin: 0; height: 3000px; }}</style><body></body>");
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let options = ViewOptions { scrollbar: ScrollbarStyle::windows11(), ..ViewOptions::default() };
+        let opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(options)).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        opened
+    }
+
+    #[test]
+    fn the_window_bar_takes_the_roots_scrollbar_color_and_the_window_style_stays() {
+        let o = opened("color", "html { scrollbar-color: #d9480f #ffe8cc; }");
+        let bar = &o.view.bar.style;
+        assert_eq!((bar.thumb, bar.thumb_hover, bar.thumb_active, bar.track), (0xD948_0FFF, 0xD948_0FFF, 0xD948_0FFF, 0xFFE8_CCFF));
+        assert_eq!((o.view.hbar.style.thumb, o.view.hbar.style.track), (0xD948_0FFF, 0xFFE8_CCFF));
+        assert_eq!(bar.gutter, ScrollbarStyle::windows11().gutter, "the platform's shape");
+        // The style the boxes' bars and the scripts' compilations start from is still the window's.
+        assert_eq!(o.view.options.scrollbar, ScrollbarStyle::windows11());
+        // A page that asks nothing: the window's look.
+        assert_eq!(opened("plain", "").view.bar.style, ScrollbarStyle::windows11());
+    }
+
+    #[test]
+    fn a_thin_root_thins_the_window_bar() {
+        let o = opened("thin", "html { scrollbar-width: thin; }");
+        assert_eq!((o.view.bar.style.gutter, o.view.bar.style.width), (10.0, 10.0));
+        assert!(o.view.bar.style.thumb_width < ScrollbarStyle::windows11().thumb_width);
+    }
+
+    #[test]
+    fn webkit_scrollbar_rules_make_the_window_bar_the_pages_own() {
+        let o = opened("webkit", "::-webkit-scrollbar { width: 8px; } ::-webkit-scrollbar-thumb { background: #123456; } ::-webkit-scrollbar-track { background: #abcdef; }");
+        let bar = &o.view.bar.style;
+        assert_eq!(bar.kind, ScrollbarKind::Custom);
+        assert_eq!((bar.gutter, bar.thumb, bar.track, bar.arrow_length), (8.0, 0x1234_56FF, 0xABCD_EFFF, 0.0));
+    }
+
+    #[test]
+    fn a_root_without_scrollbars_keeps_the_window_look() {
+        // scrollbar-width: none lays the page out without a gutter; the window's bar is left as it was.
+        assert_eq!(opened("none", "html { scrollbar-width: none; }").view.bar.style, ScrollbarStyle::windows11());
+    }
 }

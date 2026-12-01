@@ -95,8 +95,14 @@ pub fn set(device: Device) {
     *DEVICE.write().unwrap_or_else(|e| e.into_inner()) = device;
 }
 
-/// Says the safe area's insets alone (top, right, bottom, left, CSS px); whether they changed.
+/// The largest safe-area inset taken, in CSS px: past a screen's size, far past any system bar. The C ABI refuses a
+/// larger one; set here, it is brought down to it.
+pub const MAX_INSET: f64 = 10_000.0;
+
+/// Says the safe area's insets alone (top, right, bottom, left, CSS px); whether they changed. A negative or non-finite
+/// inset is 0, one past `MAX_INSET` is `MAX_INSET`: env() never gives a page a length it cannot lay out.
 pub fn set_safe_area(insets: [f64; 4]) -> bool {
+    let insets = insets.map(|v| if v.is_finite() { v.clamp(0.0, MAX_INSET) } else { 0.0 });
     let mut d = DEVICE.write().unwrap_or_else(|e| e.into_inner());
     let changed = d.safe_area != insets;
     d.safe_area = insets;

@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 lilyframe_host = { path = "../lilyframe-host" }
 lilyframe_ui = { path = "../lilyframe-ui" }
+# The CPU renderer's glyphs (cpu.rs): DirectWrite's, as the engine draws them.
+lilyframe_svg = { path = "../lilyframe-svg" }
 
 # The start-up snapshots' folder checked on Unix (the bridge's private_dir.rs: openat, O_NOFOLLOW, geteuid).
 [target.'cfg(unix)'.dependencies]

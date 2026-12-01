@@ -1,0 +1,1542 @@
+//! FROGLIGHT_RENDERER=cpu: a window drawn without a graphics device and without the engine (Windows). The page's draw list
+//! is rasterised on the CPU into the window's pixels (32-bit, BGRX), shown with GDI (SetDIBitsToDevice at WM_PAINT): no
+//! Engine.dll loaded, no Direct3D device, no driver. A small tool window's private bytes are then the process's own
+//! (Rust's heap, the page, its logic, a frame's pixels) and not the driver's ~22 MB (the AMD D3D11 driver; WARP's 27 MB).
+//!
+//! The arithmetic is the engine's UI shader's (ui.frag.hlsl, FROG_UI_LCD), pixel for pixel: a quad covers the pixels whose
+//! centres it holds; rectangles, rings and shapes (modes 2, 3, 11, 12) by their signed distances and a box filter one
+//! pixel wide; images sampled bilinearly; text as the engine rasterises it under its "edge" preset (DirectWrite's ClearType
+//! 3x1 texture, quarter-pixel pens at scale 1, Skia's coverage tables and RGB565, lilyframe_svg::lcd_glyph) blended per
+//! channel; the scissor of each clip and its rounded corners; layers folded (their alpha and colour matrix into their
+//! items, as renderer.rs folds most of them). Not drawn yet: layers that need a target of their own (blend modes,
+//! backdrops, blurs, masks: their content is drawn as a folded layer's, the mask left out), dashed and dotted borders
+//! (drawn solid), the halo of mode 3, colour glyphs (emoji), video and canvases on the GPU, web views. Input: the mouse's
+//! buttons, its moves and wheel, and characters typed; scripted steps --click, --move, --wheel-at, --wait and --shot; --capture.
+//!
+//! A prototype behind a flag: what it measures is in the branch's report (perf/froglight-idle-memory).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, Rect};
+use lilyframe_host::images::ImageStore;
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::session::Input;
+use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
+use lilyframe_host::{Pointer, PointerKind};
+
+use crate::{Args, Step, js, sys};
+
+/// Whether FROGLIGHT_RENDERER asks for the CPU renderer ("cpu", any case).
+pub fn wanted() -> bool {
+    std::env::var("FROGLIGHT_RENDERER").is_ok_and(|v| v.trim().eq_ignore_ascii_case("cpu"))
+}
+
+// ---- The host: glyphs, images and textures in memory, by number. ----
+
+enum Tex {
+    /// Straight RGBA, a row after another.
+    Rgba { w: u32, h: u32, px: Vec<u8> },
+    /// A glyph's raw ClearType coverage, three bytes a pixel.
+    Lcd { w: u32, h: u32, rgb: Vec<u8> },
+}
+
+struct CpuHost {
+    scale: f32,
+    textures: HashMap<u32, Tex>,
+    keyed: HashMap<String, u32>,
+    next: u32,
+    /// (face, device size's bits, code point, quarter pen) -> the glyph made, None where the face has none.
+    glyphs: HashMap<(String, u32, u32, u8), Option<Glyph>>,
+    images: ImageStore,
+    clipboard: Option<String>,
+}
+
+impl CpuHost {
+    fn add(&mut self, t: Tex) -> u32 {
+        self.next += 1;
+        self.textures.insert(self.next, t);
+        self.next
+    }
+
+    fn lcd(&mut self, font: &str, size: f32, codepoint: u32, quarter: u8) -> Option<Glyph> {
+        let px = (size * self.scale).max(1.0);
+        let key = (font.to_string(), px.to_bits(), codepoint, quarter);
+        if let Some(g) = self.glyphs.get(&key) {
+            return *g;
+        }
+        let s = self.scale;
+        let made = lilyframe_svg::lcd_glyph(font, px, codepoint, quarter).map(|m| {
+            let texture = if m.width > 0 && m.height > 0 {
+                self.add(Tex::Lcd { w: m.width as u32, h: m.height as u32, rgb: m.rgb })
+            } else {
+                0
+            };
+            Glyph {
+                texture,
+                width: m.width as f32 / s,
+                height: m.height as f32 / s,
+                bearing_x: m.left as f32 / s,
+                bearing_y: -(m.top as f32) / s,
+                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            }
+        });
+        self.glyphs.insert(key, made);
+        made
+    }
+
+    /// What a rest gives back: the glyphs (made again when drawn, a few µs each).
+    fn trim(&mut self) {
+        for g in self.glyphs.drain().filter_map(|(_, g)| g) {
+            if g.texture != 0 {
+                self.textures.remove(&g.texture);
+            }
+        }
+        self.glyphs.shrink_to_fit();
+        self.textures.shrink_to_fit();
+    }
+}
+
+impl Textures for CpuHost {
+    fn texture(&mut self, key: &str, width: u32, height: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        if let Some(&id) = self.keyed.get(key) {
+            return id;
+        }
+        let id = self.add(Tex::Rgba { w: width, h: height, px: make() });
+        self.keyed.insert(key.to_string(), id);
+        id
+    }
+
+    fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        self.forget_texture(key);
+        let id = self.add(Tex::Rgba { w: width, h: height, px: rgba.to_vec() });
+        self.keyed.insert(key.to_string(), id);
+        id
+    }
+
+    fn forget_texture(&mut self, key: &str) {
+        if let Some(id) = self.keyed.remove(key) {
+            self.textures.remove(&id);
+        }
+    }
+}
+
+impl Host for CpuHost {
+    fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
+        self.lcd(font_file, size, codepoint, 0)
+    }
+
+    fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
+        // At scale 1, the engine's corrected faces' quarter-pixel pens (host.rs's place_glyph_of).
+        if self.scale == 1.0 {
+            let shifted = pen_x + 0.125;
+            let whole = shifted.floor();
+            let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3) as u8;
+            let g = self.lcd(font_file, size, codepoint, quarter)?;
+            return Some((g, whole + g.bearing_x));
+        }
+        let g = self.lcd(font_file, size, codepoint, 0)?;
+        Some((g, self.snap(pen_x + g.bearing_x)))
+    }
+
+    fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, _grayscale: bool) -> Option<(Glyph, f32)> {
+        self.place_glyph(font_file, size, codepoint, pen_x)
+    }
+
+    fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
+        true
+    }
+
+    fn snap(&self, v: f32) -> f32 {
+        lilyframe_host::draw::round(v * self.scale) / self.scale
+    }
+
+    fn round_shapes(&self) -> bool {
+        true
+    }
+
+    fn cut_shapes(&self) -> bool {
+        true
+    }
+
+    fn round_clips(&self) -> bool {
+        true
+    }
+
+    fn blurs_layers(&self) -> bool {
+        false
+    }
+
+    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
+        let mut images = std::mem::replace(&mut self.images, ImageStore::new(HashMap::new()));
+        let result = images.image(key, rounded, shown, &mut |_, w, h, rgba| self.add(Tex::Rgba { w, h, px: rgba.to_vec() }));
+        for texture in images.take_dropped() {
+            self.textures.remove(&texture);
+        }
+        self.images = images;
+        result
+    }
+
+    fn swap_images(&mut self, images: &mut ImageStore) -> bool {
+        std::mem::swap(&mut self.images, images);
+        true
+    }
+
+    fn drop_images(&mut self, mut images: ImageStore) {
+        for texture in images.take_textures().into_iter().chain(images.take_dropped()) {
+            self.textures.remove(&texture);
+        }
+    }
+
+    fn image_size(&self, key: &str) -> Option<(u32, u32)> {
+        self.images.size(key)
+    }
+
+    fn image_pending(&self, key: &str) -> bool {
+        self.images.pending(key)
+    }
+
+    fn forget_image(&mut self, key: &str) {
+        for texture in self.images.forget(key) {
+            self.textures.remove(&texture);
+        }
+    }
+
+    fn has_image(&self, key: &str) -> bool {
+        self.images.has(key)
+    }
+
+    fn is_svg(&self, address: &str) -> bool {
+        self.images.is_svg(address)
+    }
+
+    fn clipboard_set(&mut self, text: &str) {
+        self.clipboard = Some(text.to_string());
+    }
+
+    fn clipboard_get(&mut self) -> Option<String> {
+        self.clipboard.clone()
+    }
+}
+
+// ---- The rasteriser: the UI shader's arithmetic, per pixel. ----
+
+/// The window's pixels: 0x00RRGGBB (a DIB's BGRX in memory), a row after another from the top.
+pub struct Frame {
+    pub w: i32,
+    pub h: i32,
+    pub px: Vec<u32>,
+}
+
+fn cov(d: f32, upp: f32) -> f32 {
+    (0.5 - d / upp).clamp(0.0, 1.0)
+}
+
+fn sd_round_rect(p: (f32, f32), h: (f32, f32), r: f32) -> f32 {
+    let q = (p.0.abs() - h.0 + r, p.1.abs() - h.1 + r);
+    let outside = (q.0.max(0.0).powi(2) + q.1.max(0.0).powi(2)).sqrt();
+    outside + q.0.max(q.1).min(0.0) - r
+}
+
+fn sd_ellipse(k: (f32, f32), r: (f32, f32)) -> f32 {
+    if r.0 == r.1 {
+        return (k.0 * k.0 + k.1 * k.1).sqrt() - r.0;
+    }
+    let n = (k.0 / r.0, k.1 / r.1);
+    let g = (2.0 * k.0 / (r.0 * r.0), 2.0 * k.1 / (r.1 * r.1));
+    (n.0 * n.0 + n.1 * n.1 - 1.0) / (g.0 * g.0 + g.1 * g.1).sqrt().max(1e-6)
+}
+
+fn sd_corner_rect(p: (f32, f32), h: (f32, f32), rx: [f32; 4], ry: [f32; 4]) -> f32 {
+    let d = (p.0.abs() - h.0, p.1.abs() - h.1);
+    let mut dist = (d.0.max(0.0).powi(2) + d.1.max(0.0).powi(2)).sqrt() + d.0.max(d.1).min(0.0);
+    for c in 0..4 {
+        let r = (rx[c], ry[c]);
+        let side = (if c == 1 || c == 2 { 1.0 } else { -1.0 }, if c >= 2 { 1.0 } else { -1.0 });
+        if r.0 > 0.0 && r.1 > 0.0 {
+            let k = (p.0 * side.0 - (h.0 - r.0), p.1 * side.1 - (h.1 - r.1));
+            if k.0 > 0.0 && k.1 > 0.0 {
+                dist = dist.max(sd_ellipse(k, r));
+            }
+        }
+    }
+    dist
+}
+
+fn unpack(rgba: u32) -> [f32; 4] {
+    [(rgba >> 24) as f32 / 255.0, ((rgba >> 16) & 0xFF) as f32 / 255.0, ((rgba >> 8) & 0xFF) as f32 / 255.0, (rgba & 0xFF) as f32 / 255.0]
+}
+
+fn fade(rgba: u32, alpha: f32) -> u32 {
+    (rgba & 0xFFFF_FF00) | (((rgba & 0xFF) as f32 * alpha).round_ties_even().clamp(0.0, 255.0) as u32)
+}
+
+/// A texel of straight RGBA sampled bilinearly at (u, v) (clamped at the edges), as the GPU's linear sampler.
+fn sample(w: u32, h: u32, px: &[u8], u: f32, v: f32) -> [f32; 4] {
+    let (fx, fy) = (u * w as f32 - 0.5, v * h as f32 - 0.5);
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let (tx, ty) = (fx - x0, fy - y0);
+    let at = |x: f32, y: f32| {
+        let xi = (x as i64).clamp(0, w as i64 - 1) as usize;
+        let yi = (y as i64).clamp(0, h as i64 - 1) as usize;
+        let o = (yi * w as usize + xi) * 4;
+        if o + 3 < px.len() { [px[o] as f32, px[o + 1] as f32, px[o + 2] as f32, px[o + 3] as f32] } else { [0.0; 4] }
+    };
+    let (a, b, c, d) = (at(x0, y0), at(x0 + 1.0, y0), at(x0, y0 + 1.0), at(x0 + 1.0, y0 + 1.0));
+    let mut out = [0.0; 4];
+    for i in 0..4 {
+        let top = a[i] + (b[i] - a[i]) * tx;
+        let bottom = c[i] + (d[i] - c[i]) * tx;
+        out[i] = (top + (bottom - top) * ty) / 255.0;
+    }
+    out
+}
+
+/// Blends a straight colour at coverage `a` over the pixel (the shader's premultiplied output, ONE / INV_SRC_ALPHA).
+fn blend(dst: &mut u32, c: [f32; 3], a: f32) {
+    let d = *dst;
+    let ch = |shift: u32, s: f32| {
+        let dv = ((d >> shift) & 0xFF) as f32 / 255.0;
+        (((s * a + dv * (1.0 - a)) * 255.0).round().clamp(0.0, 255.0) as u32) << shift
+    };
+    *dst = ch(16, c[0]) | ch(8, c[1]) | ch(0, c[2]);
+}
+
+struct Raster<'a> {
+    list: &'a DrawList,
+    host: &'a CpuHost,
+    scale: f32,
+    rows: &'static [[u8; 256]; 8],
+}
+
+impl Raster<'_> {
+    fn item(&self, frame: &mut Frame, item: &Item) {
+        let s = self.scale;
+        let kind = item.kind;
+        let shape = if kind == ItemKind::Shape { (item.texture as usize).checked_sub(1).and_then(|i| self.list.shapes.get(i)) } else { None };
+        if kind == ItemKind::Shape && shape.is_none() {
+            return;
+        }
+        let tex = match kind {
+            ItemKind::Image | ItemKind::Glyph => match self.host.textures.get(&item.texture) {
+                Some(t) => Some(t),
+                None => return,
+            },
+            ItemKind::Shape => shape.filter(|sh| sh.is_cut() && sh.image != 0).and_then(|sh| self.host.textures.get(&sh.image)),
+            ItemKind::Rect | ItemKind::Ring => None,
+            _ => return,
+        };
+        let sdf = matches!(kind, ItemKind::Rect | ItemKind::Ring | ItemKind::Shape);
+        let r = item.rect;
+        let (rx0, ry0, rx1, ry1) = (r.x * s, r.y * s, (r.x + r.w) * s, (r.y + r.h) * s);
+        let (cx, cy) = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5);
+        let (hw, hh) = ((rx1 - rx0) * 0.5, (ry1 - ry0) * 0.5);
+        // The quad drawn (local device pixels): the item's, a shape's part of it, grown under a matrix for its edges.
+        let (mut qx0, mut qy0, mut qx1, mut qy1) = (rx0, ry0, rx1, ry1);
+        let matrix = if item.matrix > 0 { self.list.matrices.get(item.matrix as usize - 1).copied() } else { None };
+        if let Some(sh) = shape
+            && !sh.part.is_empty()
+            && matrix.is_none()
+        {
+            let p = &sh.part;
+            (qx0, qy0) = (p.x.max(r.x) * s, p.y.max(r.y) * s);
+            (qx1, qy1) = ((p.right().min(r.right()) * s).max(qx0), (p.bottom().min(r.bottom()) * s).max(qy0));
+        }
+        if matrix.is_some() && sdf {
+            let m = 1.5 * s;
+            (qx0, qy0, qx1, qy1) = (qx0 - m, qy0 - m, qx1 + m, qy1 + m);
+        }
+        // Local device pixels from screen ones: the matrix's inverse (in device pixels, its translation times the scale).
+        let inverse = match matrix {
+            Some(m) => {
+                let det = m[0] * m[3] - m[1] * m[2];
+                if det.abs() < 1e-12 {
+                    return;
+                }
+                // (m maps (x, y) to (m0 x + m2 y + m4, m1 x + m3 y + m5): local x = (m3 dx - m2 dy) / det, local
+                // y = (-m1 dx + m0 dy) / det.)
+                let (a, b, c, d) = (m[3] / det, -m[1] / det, -m[2] / det, m[0] / det);
+                Some(([a, b, c, d], (m[4] * s, m[5] * s), m))
+            }
+            None => None,
+        };
+        // The pixels the quad may cover: its box on screen, within the clip's scissor and the frame.
+        let (mut bx0, mut by0, mut bx1, mut by1) = match inverse {
+            None => ((qx0 - 0.5).ceil(), (qy0 - 0.5).ceil(), (qx1 - 0.5).ceil(), (qy1 - 0.5).ceil()),
+            Some((_, t, m)) => {
+                let corners = [(qx0, qy0), (qx1, qy0), (qx0, qy1), (qx1, qy1)].map(|(x, y)| (m[0] * x + m[2] * y + t.0, m[1] * x + m[3] * y + t.1));
+                let (mut lx, mut ly, mut hx, mut hy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for (x, y) in corners {
+                    (lx, ly, hx, hy) = (lx.min(x), ly.min(y), hx.max(x), hy.max(y));
+                }
+                (lx.floor(), ly.floor(), hx.ceil(), hy.ceil())
+            }
+        };
+        let mut round_clip = None;
+        if item.clip >= 0 {
+            let Some(c) = self.list.clips.get(item.clip as usize) else { return };
+            let left = f64::from((c.x * s).floor());
+            let top = f64::from((c.y * s).floor());
+            let right = left + f64::from((c.w * s).ceil());
+            let bottom = top + f64::from((c.h * s).ceil());
+            bx0 = bx0.max(left.max(-1e7) as f32);
+            by0 = by0.max(top.max(-1e7) as f32);
+            bx1 = bx1.min(right.min(1e7) as f32);
+            by1 = by1.min(bottom.min(1e7) as f32);
+            if let Some(round) = self.list.clip_rounds.get(item.clip as usize).filter(|r| r.is_round()) {
+                let plain = matrix.is_none_or(|m| lilyframe_host::draw::translation_of(&m).is_some());
+                if plain {
+                    let cr = round.rect;
+                    let (chw, chh) = (cr.w * 0.5 * s, cr.h * 0.5 * s);
+                    round_clip = Some(((cr.x * s + chw, cr.y * s + chh), (chw, chh), round.radii.map(|v| v * s)));
+                }
+            }
+        }
+        let (bx0, by0) = (bx0.max(0.0) as i32, by0.max(0.0) as i32);
+        let (bx1, by1) = (bx1.min(frame.w as f32) as i32, by1.min(frame.h as f32) as i32);
+        if bx1 <= bx0 || by1 <= by0 {
+            return;
+        }
+        let color = unpack(item.rgba);
+        let upp = match inverse {
+            Some((inv, _, _)) => (inv[0] * inv[0] + inv[1] * inv[1]).sqrt().max(1e-6),
+            None => 1.0,
+        };
+        let shape_data = shape.map(|sh| {
+            let sc = |a: [f32; 4]| a.map(|v| v * s);
+            let (srx, sry, w) = (sc(sh.rx), sc(sh.ry), if sh.is_cut() { [0.0; 4] } else { sc(sh.widths) });
+            let c = [sh.cut[0] * s - cx, sh.cut[1] * s - cy, sh.cut[2] * s, sh.cut[3] * s];
+            let mut map = [0.0f32; 4];
+            if sh.image != 0 && sh.image_rect.w > 0.0 && sh.image_rect.h > 0.0 {
+                let (ir, uv) = (&sh.image_rect, &sh.image_uv);
+                let (su, sv) = (uv.w / (ir.w * s), uv.h / (ir.h * s));
+                map = [su, sv, uv.x + (cx - ir.x * s) * su, uv.y + (cy - ir.y * s) * sv];
+            }
+            (sh.is_cut(), srx, sry, w, c, map)
+        });
+        let rows = self.rows;
+        // A rectangle's core, where its coverage is whole (its distance at most -0.5 px): the colour as it is, opaque
+        // or at its alpha, without its distance worked out (the same bytes as the shader's, its arithmetic exact there).
+        let core = (kind == ItemKind::Rect && inverse.is_none() && round_clip.is_none()).then(|| {
+            let r = item.radius.max(item.bottom_radius) * s;
+            let opaque = (item.rgba & 0xFF) == 0xFF;
+            (r, opaque, item.rgba >> 8)
+        });
+        for py in by0..by1 {
+            let row = &mut frame.px[(py * frame.w) as usize..((py + 1) * frame.w) as usize];
+            for px in bx0..bx1 {
+                let (sx, sy) = (px as f32 + 0.5, py as f32 + 0.5);
+                let (lx, ly) = match inverse {
+                    None => (sx, sy),
+                    Some((inv, t, _)) => {
+                        let (dx, dy) = (sx - t.0, sy - t.1);
+                        let (lx, ly) = (inv[0] * dx + inv[2] * dy, inv[1] * dx + inv[3] * dy);
+                        if lx < qx0 || lx >= qx1 || ly < qy0 || ly >= qy1 {
+                            continue;
+                        }
+                        (lx, ly)
+                    }
+                };
+                let clip_a = match round_clip {
+                    Some((c, h, radii)) => cov(sd_corner_rect((sx - c.0, sy - c.1), h, radii, radii), 1.0),
+                    None => 1.0,
+                };
+                let uv = (lx - cx, ly - cy);
+                let dst = &mut row[px as usize];
+                match kind {
+                    ItemKind::Rect => {
+                        if let Some((r, opaque, rgb)) = core {
+                            let (ax, ay) = (uv.0.abs(), uv.1.abs());
+                            let inside = (ay <= hh - r - 0.5 && ax <= hw - 0.5) || (ay <= hh - 0.5 && ax <= hw - r - 0.5);
+                            if inside {
+                                if opaque {
+                                    *dst = rgb;
+                                } else if color[3] > 0.001 {
+                                    blend(dst, [color[0], color[1], color[2]], color[3]);
+                                }
+                                continue;
+                            }
+                        }
+                        let radius = if uv.1 > 0.0 { item.bottom_radius * s } else { item.radius * s };
+                        let a = color[3] * cov(sd_round_rect(uv, (hw, hh), radius), upp) * clip_a;
+                        if a > 0.001 {
+                            blend(dst, [color[0], color[1], color[2]], a);
+                        }
+                    }
+                    ItemKind::Ring => {
+                        let d = sd_round_rect(uv, (hw, hh), item.radius * s);
+                        let t = (item.thickness * s).max(1.0);
+                        let a = color[3] * (cov(d, upp) - cov(d + t, upp)) * clip_a;
+                        if a > 0.001 {
+                            blend(dst, [color[0], color[1], color[2]], a);
+                        }
+                    }
+                    ItemKind::Shape => {
+                        let Some((cut, srx, sry, w, c, map)) = shape_data else { continue };
+                        let h = (hw, hh);
+                        let mut a = cov(sd_corner_rect(uv, h, srx, sry), upp);
+                        if cut && c[2] > 0.0 && c[3] > 0.0 {
+                            a *= 1.0 - cov(sd_ellipse((uv.0 - c[0], uv.1 - c[1]), (c[2], c[3])), upp);
+                        }
+                        if w.iter().any(|&v| v > 0.0) {
+                            let inner_half = (h.0 - (w[3] + w[1]) * 0.5, h.1 - (w[0] + w[2]) * 0.5);
+                            let centre = ((w[3] - w[1]) * 0.5, (w[0] - w[2]) * 0.5);
+                            let irx = [(srx[0] - w[3]).max(0.0), (srx[1] - w[1]).max(0.0), (srx[2] - w[1]).max(0.0), (srx[3] - w[3]).max(0.0)];
+                            let iry = [(sry[0] - w[0]).max(0.0), (sry[1] - w[0]).max(0.0), (sry[2] - w[2]).max(0.0), (sry[3] - w[2]).max(0.0)];
+                            let inner = if inner_half.0 > 0.0 && inner_half.1 > 0.0 {
+                                cov(sd_corner_rect((uv.0 - centre.0, uv.1 - centre.1), inner_half, irx, iry), upp)
+                            } else {
+                                0.0
+                            };
+                            a = (a - inner).clamp(0.0, 1.0);
+                            let packed = (item.thickness + 0.5) as i32;
+                            let sides = packed & 15;
+                            if sides != 0 {
+                                let e = [uv.1 + h.1, h.0 - uv.0, h.1 - uv.1, uv.0 + h.0];
+                                let t: [f32; 4] = std::array::from_fn(|i| if w[i] <= 0.0 { 1e9 } else { e[i] / w[i].max(1e-6) });
+                                let mut side = 0;
+                                let mut best = t[0];
+                                for (i, &v) in t.iter().enumerate().skip(1) {
+                                    if v < best {
+                                        best = v;
+                                        side = i;
+                                    }
+                                }
+                                if sides & (1 << side) == 0 {
+                                    a = 0.0;
+                                }
+                            }
+                        }
+                        let mut c4 = color;
+                        if let Some(Tex::Rgba { w: tw, h: th, px: tp }) = tex
+                            && cut
+                        {
+                            let t = sample(*tw, *th, tp, uv.0 * map[0] + map[2], uv.1 * map[1] + map[3]);
+                            c4 = [c4[0] * t[0], c4[1] * t[1], c4[2] * t[2], c4[3] * t[3]];
+                        }
+                        let a = c4[3] * a * clip_a;
+                        if a > 0.001 {
+                            blend(dst, [c4[0], c4[1], c4[2]], a);
+                        }
+                    }
+                    ItemKind::Image => {
+                        let Some(Tex::Rgba { w: tw, h: th, px: tp }) = tex else { continue };
+                        let u = item.uv.x + (lx - rx0) / (rx1 - rx0).max(1e-6) * item.uv.w;
+                        let v = item.uv.y + (ly - ry0) / (ry1 - ry0).max(1e-6) * item.uv.h;
+                        let t = sample(*tw, *th, tp, u, v);
+                        let a = t[3] * color[3] * clip_a;
+                        if a > 0.001 {
+                            blend(dst, [t[0] * color[0], t[1] * color[1], t[2] * color[2]], a);
+                        }
+                    }
+                    ItemKind::Glyph => {
+                        let u = item.uv.x + (lx - rx0) / (rx1 - rx0).max(1e-6) * item.uv.w;
+                        let v = item.uv.y + (ly - ry0) / (ry1 - ry0).max(1e-6) * item.uv.h;
+                        match tex {
+                            Some(Tex::Lcd { w: tw, h: th, rgb }) => {
+                                let (tx, ty) = ((u * *tw as f32).floor() as i64, (v * *th as f32).floor() as i64);
+                                if tx < 0 || ty < 0 || tx >= *tw as i64 || ty >= *th as i64 {
+                                    continue;
+                                }
+                                let o = ((ty as usize) * (*tw as usize) + tx as usize) * 3;
+                                let c8 = [(item.rgba >> 24) & 0xFF, (item.rgba >> 16) & 0xFF, (item.rgba >> 8) & 0xFF];
+                                let mut k = [0f32; 3];
+                                let mut f = [0f32; 3];
+                                for i in 0..3 {
+                                    let t = rows[(c8[i] >> 5) as usize][rgb[o + i] as usize] as u32;
+                                    let q = if i == 1 { (t >> 2) as f32 / 63.0 } else { (t >> 3) as f32 / 31.0 };
+                                    let k8 = (q * color[3] * 255.0).round();
+                                    k[i] = k8 / 255.0;
+                                    f[i] = ((k8 + 0.25) / 255.0).min(1.0);
+                                }
+                                if k[0].max(k[1]).max(k[2]) * clip_a <= 0.001 {
+                                    continue;
+                                }
+                                let d = *dst;
+                                let ch = |i: usize, shift: u32| {
+                                    let dv = ((d >> shift) & 0xFF) as f32 / 255.0;
+                                    let out = color[i] * k[i] * clip_a + dv * (1.0 - f[i] * clip_a);
+                                    ((out * 255.0).round().clamp(0.0, 255.0) as u32) << shift
+                                };
+                                *dst = ch(0, 16) | ch(1, 8) | ch(2, 0);
+                            }
+                            Some(Tex::Rgba { w: tw, h: th, px: tp }) => {
+                                let t = sample(*tw, *th, tp, u, v);
+                                let a = color[3] * t[3] * clip_a;
+                                if a > 0.001 {
+                                    blend(dst, [color[0], color[1], color[2]], a);
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The list drawn over a white frame: layers folded into their items (alpha, colour matrix), a mask's items left out.
+    fn draw(&self, frame: &mut Frame) {
+        frame.px.fill(0x00FF_FFFF);
+        let list = self.list;
+        let mut fold = 1.0f32;
+        let mut filter: Option<ColorMatrix> = None;
+        let mut folds: Vec<(f32, Option<ColorMatrix>, bool)> = Vec::new();
+        let mut in_mask = 0usize;
+        for item in &list.items {
+            match item.kind {
+                ItemKind::LayerBegin => {
+                    folds.push((fold, filter, false));
+                    if in_mask > 0 {
+                        in_mask += 1;
+                        continue;
+                    }
+                    fold *= item.thickness.clamp(0.0, 1.0);
+                    let own = (item.texture as usize).checked_sub(1).and_then(|f| list.filters.get(f)).and_then(|f| f.color_matrix());
+                    if let Some(m) = own {
+                        filter = Some(match filter {
+                            Some(outer) => m.then(&outer),
+                            None => m,
+                        });
+                    }
+                    continue;
+                }
+                ItemKind::LayerMask => {
+                    if let Some(top) = folds.last_mut() {
+                        top.2 = true;
+                    }
+                    in_mask += 1;
+                    continue;
+                }
+                ItemKind::LayerEnd => {
+                    if let Some((f, m, masked)) = folds.pop() {
+                        (fold, filter) = (f, m);
+                        if masked || in_mask > 0 {
+                            in_mask = in_mask.saturating_sub(1);
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            if in_mask > 0 {
+                continue;
+            }
+            if fold < 1.0 || filter.is_some() {
+                let rgba = match filter {
+                    Some(m) if item.kind != ItemKind::Image => m.apply(item.rgba),
+                    _ => item.rgba,
+                };
+                let faded = Item { rgba: if fold < 1.0 { fade(rgba, fold) } else { rgba }, ..*item };
+                self.item(frame, &faded);
+            } else {
+                self.item(frame, item);
+            }
+        }
+    }
+}
+
+// ---- The window: hidden or shown, its pixels drawn by GDI. ----
+
+#[allow(non_snake_case, clippy::upper_case_acronyms)]
+mod win {
+    use std::ffi::c_void;
+    pub type Hwnd = *mut c_void;
+    pub type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
+    #[repr(C)]
+    pub struct WndClassExW {
+        pub cb_size: u32,
+        pub style: u32,
+        pub wnd_proc: Option<WndProc>,
+        pub cls_extra: i32,
+        pub wnd_extra: i32,
+        pub instance: *mut c_void,
+        pub icon: *mut c_void,
+        pub cursor: *mut c_void,
+        pub background: *mut c_void,
+        pub menu_name: *const u16,
+        pub class_name: *const u16,
+        pub icon_sm: *mut c_void,
+    }
+    #[repr(C)]
+    pub struct Msg {
+        pub hwnd: Hwnd,
+        pub message: u32,
+        pub wparam: usize,
+        pub lparam: isize,
+        pub time: u32,
+        pub pt: [i32; 2],
+        pub private: u32,
+    }
+    #[repr(C)]
+    pub struct BitmapInfoHeader {
+        pub size: u32,
+        pub width: i32,
+        pub height: i32,
+        pub planes: u16,
+        pub bit_count: u16,
+        pub compression: u32,
+        pub size_image: u32,
+        pub x_ppm: i32,
+        pub y_ppm: i32,
+        pub clr_used: u32,
+        pub clr_important: u32,
+    }
+    #[repr(C)]
+    pub struct PaintStruct {
+        pub hdc: *mut c_void,
+        pub erase: i32,
+        pub rc: [i32; 4],
+        pub restore: i32,
+        pub inc_update: i32,
+        pub reserved: [u8; 32],
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn RegisterClassExW(c: *const WndClassExW) -> u16;
+        pub fn CreateWindowExW(
+            ex: u32,
+            class: *const u16,
+            title: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: Hwnd,
+            menu: *mut c_void,
+            instance: *mut c_void,
+            param: *mut c_void,
+        ) -> Hwnd;
+        pub fn DefWindowProcW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
+        pub fn PeekMessageW(m: *mut Msg, h: Hwnd, lo: u32, hi: u32, remove: u32) -> i32;
+        pub fn TranslateMessage(m: *const Msg) -> i32;
+        pub fn DispatchMessageW(m: *const Msg) -> isize;
+        pub fn BeginPaint(h: Hwnd, p: *mut PaintStruct) -> *mut c_void;
+        pub fn EndPaint(h: Hwnd, p: *const PaintStruct) -> i32;
+        pub fn GetDpiForWindow(h: Hwnd) -> u32;
+        pub fn SetProcessDpiAwarenessContext(c: isize) -> i32;
+        pub fn ShowWindow(h: Hwnd, cmd: i32) -> i32;
+        pub fn InvalidateRect(h: Hwnd, r: *const c_void, erase: i32) -> i32;
+        pub fn DestroyWindow(h: Hwnd) -> i32;
+        pub fn GetForegroundWindow() -> Hwnd;
+        pub fn AdjustWindowRectExForDpi(r: *mut [i32; 4], style: u32, menu: i32, ex: u32, dpi: u32) -> i32;
+        pub fn SetWindowPos(h: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, cy: i32, flags: u32) -> i32;
+        pub fn LoadCursorW(i: *mut c_void, name: *const u16) -> *mut c_void;
+    }
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        pub fn SetDIBitsToDevice(
+            dc: *mut c_void,
+            x: i32,
+            y: i32,
+            w: u32,
+            h: u32,
+            sx: i32,
+            sy: i32,
+            start: u32,
+            lines: u32,
+            bits: *const c_void,
+            info: *const BitmapInfoHeader,
+            usage: u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    }
+}
+
+enum Event {
+    Pointer(PointerKind, f32, f32, u32, f32),
+    Char(u32),
+    Size(i32, i32),
+    Dpi(f32),
+    Close,
+}
+
+thread_local! {
+    static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    /// The frame WM_PAINT shows (its pixels' address, width, height; 0 for none): run's own, not a copy. Set after each
+    /// raster, cleared before the frame is replaced; read only while run pumps messages, the frame alive and untouched.
+    static SHOWN: std::cell::Cell<(usize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) };
+    static SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+fn push(e: Event) {
+    EVENTS.with(|q| q.borrow_mut().push(e));
+}
+
+unsafe extern "system" fn wnd_proc(h: win::Hwnd, m: u32, w: usize, l: isize) -> isize {
+    let (x, y) = ((l & 0xFFFF) as i16 as f32, ((l >> 16) & 0xFFFF) as i16 as f32);
+    let s = SCALE.with(|c| c.get());
+    match m {
+        0x0010 => {
+            push(Event::Close);
+            0
+        }
+        0x0005 => {
+            push(Event::Size((l & 0xFFFF) as i32, ((l >> 16) & 0xFFFF) as i32));
+            0
+        }
+        0x0014 => 1,
+        0x000F => {
+            let mut ps = win::PaintStruct { hdc: std::ptr::null_mut(), erase: 0, rc: [0; 4], restore: 0, inc_update: 0, reserved: [0; 32] };
+            // SAFETY: the window's own paint, its pixels the frame kept for it.
+            unsafe {
+                let dc = win::BeginPaint(h, &mut ps);
+                let (pixels, fw, fh) = SHOWN.with(|f| f.get());
+                if pixels != 0 {
+                    {
+                        let info = win::BitmapInfoHeader {
+                            size: 40,
+                            width: fw,
+                            height: -fh,
+                            planes: 1,
+                            bit_count: 32,
+                            compression: 0,
+                            size_image: 0,
+                            x_ppm: 0,
+                            y_ppm: 0,
+                            clr_used: 0,
+                            clr_important: 0,
+                        };
+                        win::SetDIBitsToDevice(dc, 0, 0, fw as u32, fh as u32, 0, 0, 0, fh as u32, pixels as *const std::ffi::c_void, &info, 0);
+                    }
+                }
+                win::EndPaint(h, &ps);
+            }
+            0
+        }
+        0x0200 => {
+            push(Event::Pointer(PointerKind::Move, x / s, y / s, 0, 0.0));
+            0
+        }
+        0x0201 | 0x0204 => {
+            push(Event::Pointer(PointerKind::Down, x / s, y / s, if m == 0x0204 { 1 } else { 0 }, 0.0));
+            0
+        }
+        0x0202 | 0x0205 => {
+            push(Event::Pointer(PointerKind::Up, x / s, y / s, if m == 0x0205 { 1 } else { 0 }, 0.0));
+            0
+        }
+        0x020A => {
+            let delta = ((w >> 16) & 0xFFFF) as i16 as f32 / 120.0;
+            push(Event::Pointer(PointerKind::Scroll, f32::NAN, f32::NAN, 0, -delta));
+            0
+        }
+        0x0102 => {
+            push(Event::Char(w as u32));
+            0
+        }
+        0x02E0 => {
+            push(Event::Dpi(((w & 0xFFFF) as f32 / 96.0).max(0.25)));
+            // SAFETY: the suggested rectangle Windows passes with WM_DPICHANGED.
+            unsafe {
+                let r = &*(l as *const [i32; 4]);
+                win::SetWindowPos(h, std::ptr::null_mut(), r[0], r[1], r[2] - r[0], r[3] - r[1], 0x0014);
+            }
+            0
+        }
+        // SAFETY: the default handling of every other message.
+        _ => unsafe { win::DefWindowProcW(h, m, w, l) },
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A window of `w` by `h` CSS pixels, hidden unless `show`: its handle and scale (device pixels a CSS pixel).
+fn make_window(title: &str, w: i32, h: i32, show: bool) -> Result<(win::Hwnd, f32), String> {
+    const STYLE: u32 = 0x00CF_0000; // WS_OVERLAPPEDWINDOW
+    // SAFETY: plain Win32 calls with structures that live through them.
+    unsafe {
+        win::SetProcessDpiAwarenessContext(-4);
+        let instance = win::GetModuleHandleW(std::ptr::null());
+        let class = wide("FrogLightCpu");
+        let wc = win::WndClassExW {
+            cb_size: std::mem::size_of::<win::WndClassExW>() as u32,
+            style: 0x0003,
+            wnd_proc: Some(wnd_proc),
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance,
+            icon: std::ptr::null_mut(),
+            cursor: win::LoadCursorW(std::ptr::null_mut(), 32512 as *const u16),
+            background: std::ptr::null_mut(),
+            menu_name: std::ptr::null(),
+            class_name: class.as_ptr(),
+            icon_sm: std::ptr::null_mut(),
+        };
+        win::RegisterClassExW(&wc);
+        let title = wide(title);
+        let hwnd = win::CreateWindowExW(0, class.as_ptr(), title.as_ptr(), STYLE, 0, 0, w, h, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null_mut());
+        if hwnd.is_null() {
+            return Err("the CPU renderer's window could not be made".into());
+        }
+        let dpi = win::GetDpiForWindow(hwnd).max(96);
+        let scale = dpi as f32 / 96.0;
+        let mut r = [0, 0, (w as f32 * scale).round() as i32, (h as f32 * scale).round() as i32];
+        win::AdjustWindowRectExForDpi(&mut r, STYLE, 0, 0, dpi);
+        win::SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, r[2] - r[0], r[3] - r[1], 0x0016);
+        if show {
+            win::ShowWindow(hwnd, 1);
+        }
+        SCALE.with(|c| c.set(scale));
+        Ok((hwnd, scale))
+    }
+}
+
+fn pump() -> Vec<Event> {
+    let mut m = win::Msg { hwnd: std::ptr::null_mut(), message: 0, wparam: 0, lparam: 0, time: 0, pt: [0; 2], private: 0 };
+    // SAFETY: this thread's messages, dispatched to its window procedure.
+    unsafe {
+        while win::PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, 1) != 0 {
+            win::TranslateMessage(&m);
+            win::DispatchMessageW(&m);
+        }
+    }
+    EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+fn write_capture(path: &str, f: &Frame) -> bool {
+    let mut rgb = Vec::with_capacity((f.w * f.h * 3) as usize);
+    for p in &f.px {
+        rgb.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+    }
+    crate::diff::write_bmp(path, &crate::diff::Picture { width: f.w as usize, height: f.h as usize, rgb }).is_ok()
+}
+
+#[derive(Default)]
+struct Times {
+    frames: u64,
+    rasters: u64,
+    script_ms: f64,
+    layout_ms: f64,
+    raster_ms: f64,
+    raster_max: f64,
+    clicks: Vec<f64>,
+}
+
+/// FrogLight's run with the CPU renderer: the page opened, its scripts or its Froglet logic, and the loop of main.rs's
+/// `run` for what this renderer does (input, steps, frames when asked, the trim at rest, the capture, --exit-after).
+pub fn run(args: Args, bundle: &str) -> Result<(), String> {
+    let started = Instant::now();
+    crate::trace("start");
+    // An Electron app's BrowserWindow (`--electron`), as main.rs: its main process's link first, the window's options
+    // from it. The window's commands that only move or decorate a window are not done here (see `electron_commands`).
+    let electron_start = match &args.electron {
+        Some(endpoint) => {
+            let token = std::env::var("UNBOUND_ELECTRON_TOKEN").unwrap_or_default();
+            let init = lilyframe_host::electron::connect(endpoint, &token, args.electron_window)?;
+            Some(crate::electron::StartOptions::from_init(&init.text))
+        }
+        None => None,
+    };
+    let title_bar = electron_start.as_ref().and_then(|s| s.title_bar.clone());
+    let mut options = ViewOptions {
+        states: args.states,
+        zoom_enabled: args.page_zoom,
+        pinch_zoom: args.pinch_zoom,
+        wheel_zoom: args.wheel_zoom,
+        ..ViewOptions::default()
+    };
+    if let Some(w) = args.wheel.clone() {
+        options.behavior = w;
+    }
+    if let Some(bar) = args.scrollbar.clone() {
+        options.scrollbar = bar;
+    }
+    let mut opened = match &args.site {
+        Some(site) => {
+            let (w, h) = args.size.unwrap_or((1000, 1000));
+            let clock = Instant::now();
+            // An Electron window drawing its own title bar: the page's overlay, as the engine's window gives it on
+            // Windows (a hidden or captured window; a shown one keeps the system's frame, this window not frameless yet).
+            let overlay = args.hidden || args.capture.is_some();
+            let opened = match &title_bar {
+                Some(bar) => lilyframe_host::open_app_as(site, &args.page, w as f64, h as f64, Some(options), overlay, |_| Some(bar.app_window()))?,
+                None if args.app => lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?,
+                None => lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?,
+            };
+            println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
+            opened
+        }
+        None => lilyframe_host::open(std::path::Path::new(bundle), Some(options))?,
+    };
+    let mut live = opened.live.take();
+    crate::trace("bundle opened");
+    if let Some(bar) = args.scrollbar.clone() {
+        opened.view.bar_style(bar);
+    }
+    if let Some(y) = args.scroll {
+        opened.view.set_scroll_y(y);
+    }
+    if let Some(zoom) = args.zoom {
+        opened.view.set_zoom(zoom);
+    }
+    if let Some(s) = electron_start.as_ref() {
+        opened.view.options.pinch_zoom = s.visual_zoom && args.pinch_zoom;
+    }
+    if let Some(zoom) = electron_start.as_ref().and_then(|s| s.zoom_factor) {
+        opened.view.set_zoom(zoom);
+    }
+    let (width, height) = match electron_start.as_ref().and_then(|s| s.width.zip(s.height)) {
+        Some(size) => size,
+        None => args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32)),
+    };
+    let capture = args.capture.clone();
+    let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
+    let mut dom = opened.dom.take();
+    let mut bytecode = std::mem::take(&mut opened.scripts);
+    // The command line's grants only (no project's manifest read here).
+    js::choose(&lilyframe_host::project::ProjectModules::default());
+    let grants = args.grant.clone();
+    if !grants.is_empty() {
+        eprintln!("froglight: the page is granted {}", grants.names().join(", "));
+    }
+    let mut granted = crate::capabilities(&grants, args.net.as_deref());
+    granted.push_str(&js::storage_line(None, capture.is_some()));
+    js::set_capabilities(granted);
+    let has_scripts =
+        !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts() || (electron_start.is_some() && args.scripts));
+    let froglet_script = match dom.as_ref().filter(|_| args.scripts).map(|d| lilyframe_host::froglet::script_of(&d.document)) {
+        Some(Ok(script)) => script,
+        Some(Err(why)) => {
+            eprintln!("{why}");
+            None
+        }
+        None => None,
+    };
+    let mut world = if let Some(script) = &froglet_script {
+        crate::froglet_world(script, args.site.as_deref(), &grants)
+    } else if has_scripts && args.scripts {
+        js::JsBridge::new()
+    } else {
+        None
+    };
+    crate::trace("world made");
+    let show = !args.hidden && capture.is_none();
+    let title = electron_start.as_ref().and_then(|s| s.title.clone()).unwrap_or_else(|| "FrogLight (CPU)".to_owned());
+    let (hwnd, mut scale) = make_window(&title, width, height, show)?;
+    crate::trace("window made");
+    let mut host = CpuHost {
+        scale,
+        textures: HashMap::new(),
+        keyed: HashMap::new(),
+        next: 0,
+        glyphs: HashMap::new(),
+        images: ImageStore::new(std::mem::take(&mut opened.images)),
+        clipboard: None,
+    };
+    host.images.displayed = args.images_displayed;
+    host.images.set_site(opened.site.clone());
+    let mut view = opened.view;
+    view.frame_site = crate::frame_site(args.site.as_deref(), &page_file, bundle, &opened.meta);
+    host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
+    view.motion_virtual_clock = capture.is_some();
+    let rows = lilyframe_svg::coverage_rows();
+    eprintln!("froglight: CPU renderer, no graphics device: {width}x{height} at scale {scale}");
+
+    // The client area asked for (make_window sized the frame around it); WM_SIZE says when it changes.
+    let (fb_w, fb_h) = (((width as f32 * scale).round() as i32).max(1), ((height as f32 * scale).round() as i32).max(1));
+    let mut frame = Frame { w: fb_w, h: fb_h, px: vec![0x00FF_FFFF; (fb_w * fb_h) as usize] };
+    let mut list = DrawList::new();
+    let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
+    let mut script_viewport: Option<(f64, f64)> = None;
+    let (mut settle, mut quiet_since, mut trimmed) = (3u32, Instant::now(), false);
+    let mut last_frame = Instant::now() - Duration::from_secs(1);
+    let (mut steps_done, mut wait_until, mut pending_shot) = (0usize, Instant::now(), None::<String>);
+    let mut shown: Option<u64> = None;
+    let mut first_error = None::<String>;
+    let mut times = Times::default();
+    let mut click_started: Option<Instant> = None;
+    let heartbeat_every = Duration::from_millis(500);
+    // FROGLIGHT_CPU_STATS=1: each frame rasterised, its items and time.
+    let stats = std::env::var_os("FROGLIGHT_CPU_STATS").is_some();
+    // The system's light or dark theme, followed as main.rs follows it.
+    let mut theme = lilyframe_host::app_window::ThemeWatch::default();
+    // An Electron window's `did-finish-load` and `ready-to-show`, each sent once.
+    let (mut loaded_sent, mut ready_sent) = (false, false);
+    let mut skipped_ops: Vec<String> = Vec::new();
+    loop {
+        if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
+            let (ws, private) = sys::memory();
+            println!("exit: working set {}, private {}; CPU renderer", sys::mb(ws), sys::mb(private));
+            let n = times.frames.max(1) as f64;
+            let r = times.rasters.max(1) as f64;
+            println!(
+                "exit: cpu: {} frames laid out (scripts {:.2} ms, layout {:.2} ms a frame), {} rasterised ({:.2} ms each, worst {:.2} ms) at {}x{}",
+                times.frames,
+                times.script_ms / n,
+                times.layout_ms / n,
+                times.rasters,
+                times.raster_ms / r,
+                times.raster_max,
+                frame.w,
+                frame.h
+            );
+            if !times.clicks.is_empty() {
+                let mut c = times.clicks.clone();
+                c.sort_by(f64::total_cmp);
+                println!(
+                    "exit: cpu: {} clicks to their frame drawn: median {:.2} ms, worst {:.2} ms",
+                    c.len(),
+                    c[c.len() / 2],
+                    c[c.len() - 1]
+                );
+            }
+            if let Some(f) = world.as_ref().and_then(|w| w.froglet_stats()) {
+                println!(
+                    "exit: froglet: {} calls into the page's logic in {:.3} ms ({:.0} ns a call), {} events without a handler not sent",
+                    f.calls,
+                    f.time.as_secs_f64() * 1000.0,
+                    f.time.as_nanos() as f64 / f.calls.max(1) as f64,
+                    f.skipped
+                );
+            }
+            crate::heapprof::report();
+            if crate::memmap::on() {
+                crate::memmap::mark("at exit");
+                crate::memmap::report("at exit");
+            }
+            // SAFETY: this thread's window.
+            unsafe { win::DestroyWindow(hwnd) };
+            return Ok(());
+        }
+        let events = pump();
+        let mut dirty = !events.is_empty();
+        for ev in events {
+            match ev {
+                // (An Electron window's main process decides: its BrowserWindow's `close` event.)
+                Event::Close if electron_start.is_some() => {
+                    lilyframe_host::electron::send_event("{\"ev\":\"close\"}");
+                }
+                Event::Close => {
+                    // SAFETY: this thread's window.
+                    unsafe { win::DestroyWindow(hwnd) };
+                    return Ok(());
+                }
+                Event::Size(w, h) if w > 0 && h > 0 && (w, h) != (frame.w, frame.h) => {
+                    SHOWN.with(|f| f.set((0, 0, 0)));
+                    frame = Frame { w, h, px: vec![0x00FF_FFFF; (w * h) as usize] };
+                    shown = None;
+                }
+                Event::Size(..) => {}
+                Event::Dpi(s) => {
+                    scale = s;
+                    SCALE.with(|c| c.set(s));
+                    shown = None;
+                }
+                Event::Char(c) => {
+                    if !crate::script_input(&mut world, &mut scripts, &mut view, Input::Text(c)) {
+                        view.text(&mut host, c);
+                    }
+                }
+                Event::Pointer(kind, x, y, button, notches) => {
+                    if kind == PointerKind::Move {
+                        crate::script_input(&mut world, &mut scripts, &mut view, Input::Move((x, y), 0));
+                        view.pointer(&mut host, Pointer { kind, x, y, button, notches, shift: false });
+                    } else if kind == PointerKind::Scroll {
+                        view.pointer(&mut host, Pointer { kind, x, y, button, notches, shift: false });
+                    } else {
+                        let taken = crate::script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, (x, y), button, 0));
+                        if !taken || kind == PointerKind::Up {
+                            view.pointer(&mut host, Pointer { kind, x, y, button, notches, shift: false });
+                        }
+                    }
+                }
+            }
+        }
+        // An Electron window's commands (its main process's and its page's): it goes, its page's zoom; what only moves,
+        // shows or decorates a window is not done by this renderer yet, said once by name.
+        if electron_start.is_some() {
+            if lilyframe_host::electron::closed() {
+                // SAFETY: this thread's window.
+                unsafe { win::DestroyWindow(hwnd) };
+                return Ok(());
+            }
+            for text in lilyframe_host::electron::take_commands() {
+                dirty = true;
+                let Some(cmd) = lilyframe_host::json::parse(&text) else { continue };
+                let op = cmd.get("op").and_then(lilyframe_host::json::Json::str).unwrap_or("");
+                let num = |k: &str| cmd.get(k).and_then(lilyframe_host::json::Json::num);
+                match op {
+                    "destroy" => {
+                        // SAFETY: this thread's window.
+                        unsafe { win::DestroyWindow(hwnd) };
+                        return Ok(());
+                    }
+                    "setZoomFactor" => {
+                        if let Some(z) = num("factor").filter(|z| *z > 0.0) {
+                            view.set_zoom(z as f32);
+                        }
+                    }
+                    "setZoomLevel" => {
+                        if let Some(level) = num("level") {
+                            view.set_zoom(1.2f64.powf(level) as f32);
+                        }
+                    }
+                    "titleBar" => {
+                        if let (Some(bar), Some(app)) = (cmd.get("titleBar").and_then(crate::electron::TitleBar::parse), view.app_window.as_mut()) {
+                            let before = app.window_json(1000.0);
+                            bar.apply_to(app);
+                            if app.window_json(1000.0) != before
+                                && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+                            {
+                                s.window_changed(w, &mut view);
+                            }
+                        }
+                    }
+                    // A hidden window is never shown; what has no meaning here yet is accepted and left, as main.rs
+                    // leaves it.
+                    "show" | "showInactive" | "hide" | "focus" | "setBackgroundColor" | "setRepresentedFilename" | "setDocumentEdited"
+                    | "setVibrancy" | "setHasShadow" | "setOpacity" | "setAlwaysOnTop" | "setProgressBar" | "setSkipTaskbar"
+                    | "setMenuBarVisibility" | "setAutoHideMenuBar" | "setIcon" | "setTouchBar" | "flashFrame" | "setResizable"
+                    | "setMovable" | "setMinimizable" | "setMaximizable" | "setClosable" | "blur" | "openDevTools" | "closeDevTools"
+                        if !show => {}
+                    op if !skipped_ops.iter().any(|s| s == op) => {
+                        eprintln!("froglight: the CPU renderer does not do the window command {op}");
+                        skipped_ops.push(op.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
+        if let Some(dark) = theme.changed() {
+            view.set_color_scheme(dark);
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                s.color_scheme(w, &mut view, dark);
+            }
+            dirty = true;
+        }
+        if dirty {
+            settle = 3;
+            quiet_since = Instant::now();
+            trimmed = false;
+        }
+        let now = Instant::now();
+        let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
+        let woken = view.wake_at().is_some_and(|t| now >= t)
+            || script_wake.is_some_and(|t| now >= t)
+            || scripts.as_ref().is_some_and(|s| s.io_pending())
+            || (electron_start.is_some() && lilyframe_host::electron::pending());
+        let step_wake = (!crate::steps_finished(steps_done, args.steps.len(), now, wait_until)).then(|| crate::step_wake_at(wait_until, started, args.steps_after));
+        let step_due = step_wake.is_some_and(|t| now >= t);
+        let heartbeat = now.duration_since(last_frame) >= if trimmed { Duration::from_secs(5) } else { heartbeat_every };
+        let want = capture.is_some()
+            || dirty
+            || settle > 0
+            || view.animating()
+            || woken
+            || step_due
+            || heartbeat
+            || (world.is_some() && scripts.is_none());
+        if !want {
+            if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
+                trimmed = true;
+                view.trim_idle(&mut host);
+                if let Some(s) = scripts.as_mut() {
+                    s.trim_idle();
+                }
+                if let Some(w) = world.as_mut() {
+                    w.trim();
+                }
+                list = DrawList::new();
+                host.trim();
+                sys::trim();
+            }
+            let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
+            let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
+            let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
+            let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
+            sys::wait_for_input(until.as_millis().clamp(1, 5000) as u32);
+            continue;
+        }
+        settle = settle.saturating_sub(1);
+        if view.animating() {
+            quiet_since = now;
+            trimmed = false;
+        }
+        let frame_started = Instant::now();
+        let bounds = Rect::new(0.0, 0.0, frame.w as f32 / scale, frame.h as f32 / scale);
+        let frames = view.frames;
+        // The scripted steps, as main.rs runs them: one every other frame from the second, each after its wait.
+        if frames >= 2
+            && (frames - 2) % 2 == 0
+            && ((frames - 2) / 2) as usize >= steps_done
+            && steps_done < args.steps.len()
+            && started.elapsed().as_secs_f64() * 1000.0 >= args.steps_after
+            && Instant::now() >= wait_until
+        {
+            let step = args.steps[steps_done].clone();
+            steps_done += 1;
+            match step {
+                Step::Click(x, y) => {
+                    click_started = Some(Instant::now());
+                    crate::script_input(&mut world, &mut scripts, &mut view, Input::Move((x, y), 0));
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
+                    if !crate::script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Down, (x, y), 0, 0)) {
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Down, x, y, button: 0, notches: 0.0, shift: false });
+                    }
+                    crate::script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Up, (x, y), 0, 0));
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Up, x, y, button: 0, notches: 0.0, shift: false });
+                }
+                Step::Move(x, y) => {
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
+                    crate::script_input(&mut world, &mut scripts, &mut view, Input::Move((x, y), 0));
+                }
+                Step::Wheel(x, y, n) => {
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
+                    crate::script_input(&mut world, &mut scripts, &mut view, Input::Move((x, y), 0));
+                    let delta = (0.0, f64::from(n) * lilyframe_host::session::WHEEL_PIXELS);
+                    if !crate::script_input(&mut world, &mut scripts, &mut view, Input::Wheel((x, y), delta, 0)) {
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
+                    }
+                }
+                Step::Wait(ms) => wait_until = Instant::now() + Duration::from_secs_f64(ms / 1000.0),
+                Step::Shot(file) => pending_shot = Some(file),
+                other => eprintln!("froglight: the CPU renderer does not run the step {other:?}"),
+            }
+            settle = 3;
+            quiet_since = Instant::now();
+            trimmed = false;
+        }
+        // The page's scripts: their events, their viewport, their frame; started at the first frame.
+        if world.is_none() {
+            view.take_css_events();
+            view.take_form_inputs();
+        }
+        if let Some(w) = world.as_mut() {
+            match scripts.as_mut() {
+                Some(s) => {
+                    let events = view.take_css_events();
+                    s.css_events(w, &mut view, &events);
+                    for (n, value) in view.take_form_inputs() {
+                        s.form_input(w, &mut view, n, &value);
+                    }
+                    let size = (bounds.w as f64, bounds.h as f64);
+                    if script_viewport != Some(size) {
+                        if script_viewport.is_some() {
+                            s.viewport(w, &mut view, size.0, size.1);
+                        }
+                        script_viewport = Some(size);
+                    }
+                    s.frame(w, &mut view);
+                }
+                None if view.frames >= 1 => {
+                    // An Electron window's preload (its main process's runtime and the app's own) runs before the
+                    // page's scripts, the page's DOM there.
+                    let preload = electron_start.as_ref().and_then(|_| lilyframe_host::electron::preload());
+                    let s = lilyframe_host::scripts::Scripts::start_with_preload(
+                        w,
+                        &mut view,
+                        dom.as_ref().unwrap(),
+                        &bytecode,
+                        (bounds.w as f64, bounds.h as f64),
+                        live.take(),
+                        "",
+                        grants.clone(),
+                        preload.as_deref().map(|p| ("unbound-electron-preload.js", p)),
+                    );
+                    if electron_start.is_some() && !loaded_sent {
+                        loaded_sent = true;
+                        lilyframe_host::electron::send_event("{\"ev\":\"did-finish-load\"}");
+                    }
+                    w.set_budget(250);
+                    println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
+                    crate::trace("scripts started");
+                    (dom, bytecode) = (None, Vec::new());
+                    scripts = Some(s);
+                }
+                None => {}
+            }
+        }
+        let laid_out = Instant::now();
+        host.scale = scale;
+        // An app window's buttons drawn as the window is: active (in front) or not, as app.rs reads the engine's.
+        if let Some(app) = view.app_window.as_mut() {
+            // SAFETY: a plain query of the window in front.
+            app.active = unsafe { win::GetForegroundWindow() } == hwnd;
+        }
+        list.clear();
+        host.images.begin_frame();
+        if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
+            if first_error.is_none() {
+                eprintln!("froglight: {err}");
+                first_error = Some(err.0.clone());
+            }
+            if capture.is_some() {
+                std::process::exit(4);
+            }
+        }
+        let layout_done = Instant::now();
+        times.frames += 1;
+        times.script_ms += (laid_out - frame_started).as_secs_f64() * 1000.0;
+        times.layout_ms += (layout_done - laid_out).as_secs_f64() * 1000.0;
+        if view.frames <= 2 || view.frames == 10 {
+            crate::trace(&format!("frame {} laid out", view.frames));
+        }
+        let picture = crate::picture_key(&list, frame.w, frame.h, scale);
+        if shown != Some(picture) || capture.is_some() || pending_shot.is_some() {
+            let raster = Raster { list: &list, host: &host, scale, rows };
+            raster.draw(&mut frame);
+            let ms = layout_done.elapsed().as_secs_f64() * 1000.0;
+            if stats {
+                eprintln!("cpu: frame {}: {} items rasterised in {ms:.2} ms (laid out in {:.2} ms)", view.frames, list.items.len(), (layout_done - laid_out).as_secs_f64() * 1000.0);
+            }
+            times.rasters += 1;
+            times.raster_ms += ms;
+            times.raster_max = times.raster_max.max(ms);
+            shown = Some(picture);
+            if show {
+                SHOWN.with(|f| f.set((frame.px.as_ptr() as usize, frame.w, frame.h)));
+                // SAFETY: this thread's window.
+                unsafe { win::InvalidateRect(hwnd, std::ptr::null(), 0) };
+            }
+            if let Some(t) = click_started.take() {
+                times.clicks.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            if view.frames <= 2 || view.frames == 10 {
+                crate::trace(&format!("frame {} rasterised", view.frames));
+            }
+        }
+        last_frame = Instant::now();
+        // (Once the page loaded, its first frame drawn is an Electron window's `ready-to-show`.)
+        if loaded_sent && !ready_sent && shown.is_some() {
+            ready_sent = true;
+            lilyframe_host::electron::send_event("{\"ev\":\"ready-to-show\"}");
+        }
+        if let Some(file) = pending_shot.take() {
+            println!("shot: {file}: {}", if write_capture(&file, &frame) { "written" } else { "not written" });
+        }
+        if let Some(shot) = &capture {
+            let soon = Duration::from_secs(1);
+            let scripts_idle = (world.is_none() || scripts.as_ref().is_some_and(|s| !s.wakes_within(soon))) && !view.frame_timers_due_within(soon)
+                || started.elapsed().as_secs() >= 10;
+            if view.frames >= args.frames
+                && crate::steps_finished(steps_done, args.steps.len(), Instant::now(), wait_until)
+                && (!view.settling() || view.frames >= args.frames + 600)
+                && scripts_idle
+            {
+                println!("captured scrolled {:.1} px", view.scroll_y());
+                let ok = write_capture(shot, &frame);
+                crate::heapprof::report();
+                std::process::exit(if ok { 0 } else { 3 });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> CpuHost {
+        CpuHost {
+            scale: 1.0,
+            textures: HashMap::new(),
+            keyed: HashMap::new(),
+            next: 0,
+            glyphs: HashMap::new(),
+            images: ImageStore::new(HashMap::new()),
+            clipboard: None,
+        }
+    }
+
+    /// The list drawn on a white frame of 16 by 16 at scale 1.
+    fn drawn(list: &DrawList) -> Frame {
+        let host = host();
+        let mut frame = Frame { w: 16, h: 16, px: vec![0; 256] };
+        Raster { list, host: &host, scale: 1.0, rows: lilyframe_svg::coverage_rows() }.draw(&mut frame);
+        frame
+    }
+
+    fn at(f: &Frame, x: i32, y: i32) -> u32 {
+        f.px[(y * f.w + x) as usize]
+    }
+
+    #[test]
+    fn an_opaque_rectangle_covers_its_pixels_and_only_them() {
+        let mut list = DrawList::new();
+        list.rect(Rect::new(2.0, 2.0, 10.0, 10.0), 0xFF00_00FF, 0.0, None);
+        let f = drawn(&list);
+        assert_eq!(at(&f, 2, 2), 0x00FF_0000);
+        assert_eq!(at(&f, 11, 11), 0x00FF_0000);
+        assert_eq!(at(&f, 1, 5), 0x00FF_FFFF);
+        assert_eq!(at(&f, 12, 5), 0x00FF_FFFF);
+        assert_eq!(at(&f, 5, 12), 0x00FF_FFFF);
+    }
+
+    #[test]
+    fn a_translucent_rectangle_blends_over_what_is_under_it() {
+        let mut list = DrawList::new();
+        list.rect(Rect::new(0.0, 0.0, 16.0, 16.0), 0x0000_FF80, 0.0, None);
+        let f = drawn(&list);
+        // Blue at 128/255 over white: red and green 255 * (1 - 128/255) = 127, blue 255.
+        assert_eq!(at(&f, 8, 8), 0x007F_7FFF);
+    }
+
+    #[test]
+    fn a_clip_cuts_what_it_holds() {
+        let mut list = DrawList::new();
+        list.push_clip(Rect::new(0.0, 0.0, 8.0, 16.0));
+        list.rect(Rect::new(0.0, 0.0, 16.0, 16.0), 0x0000_00FF, 0.0, None);
+        list.pop_clip();
+        let f = drawn(&list);
+        assert_eq!(at(&f, 7, 8), 0x0000_0000);
+        assert_eq!(at(&f, 8, 8), 0x00FF_FFFF);
+    }
+
+    #[test]
+    fn a_rounded_rectangle_leaves_its_corners_partly_covered() {
+        let mut list = DrawList::new();
+        list.rect(Rect::new(0.0, 0.0, 16.0, 16.0), 0x0000_00FF, 6.0, None);
+        let f = drawn(&list);
+        assert_eq!(at(&f, 0, 0), 0x00FF_FFFF, "the corner's outside");
+        let edge = at(&f, 1, 2) & 0xFF;
+        assert!(edge > 0 && edge < 0xFF, "an antialiased pixel on the arc, {edge:#x}");
+        assert_eq!(at(&f, 8, 0), 0x0000_0000, "the straight side");
+        assert_eq!(at(&f, 8, 8), 0x0000_0000);
+    }
+
+    #[test]
+    fn a_layers_opacity_fades_what_it_holds() {
+        let mut list = DrawList::new();
+        list.push_layer(0.5);
+        list.rect(Rect::new(0.0, 0.0, 16.0, 16.0), 0x0000_00FF, 0.0, None);
+        list.pop_layer();
+        let f = drawn(&list);
+        let grey = at(&f, 8, 8) & 0xFF;
+        assert!((126..=129).contains(&grey), "black at half over white, {grey}");
+    }
+
+    #[test]
+    fn a_turned_rectangle_is_drawn_where_its_matrix_puts_it() {
+        // A vertical bar through the middle turned a right angle about the middle (as an app window's close cross
+        // turns its strokes): a horizontal bar.
+        let mut list = DrawList::new();
+        list.push_matrix([0.0, 1.0, -1.0, 0.0, 16.0, 0.0]);
+        list.rect(Rect::new(7.0, 0.0, 2.0, 16.0), 0x0000_00FF, 0.0, None);
+        list.pop_matrix();
+        let f = drawn(&list);
+        assert_eq!(at(&f, 2, 7), 0x0000_0000, "on the turned bar");
+        assert_eq!(at(&f, 13, 8), 0x0000_0000, "on the turned bar");
+        assert_eq!(at(&f, 8, 2), 0x00FF_FFFF, "where the bar was");
+    }
+
+    #[test]
+    fn the_renderer_is_asked_for_by_name_only() {
+        // SAFETY: the tests of this module alone read FROGLIGHT_RENDERER.
+        unsafe { std::env::set_var("FROGLIGHT_RENDERER", "CPU") };
+        assert!(wanted());
+        unsafe { std::env::set_var("FROGLIGHT_RENDERER", "gpu") };
+        assert!(!wanted());
+        unsafe { std::env::remove_var("FROGLIGHT_RENDERER") };
+        assert!(!wanted());
+    }
+}
