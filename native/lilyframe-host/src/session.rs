@@ -46,7 +46,17 @@ pub enum Input {
 /// corner of the view's `bounds`), which is the window's for the window's page and is not for a WebContentsView's page
 /// drawn at its view's bounds (`view_pages.rs`).
 pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input: Input) -> bool {
-    let client = |at: (f32, f32), view: &View| (at.0 - view.bounds.x, at.1 - view.bounds.y);
+    // The window's point as the page lays it out: undone the pinch's magnifying and the view's zoom, as the view's own
+    // pointer does (`View::page_point`). Taken as page units, a tap on a phone's desktop-scaled page (zoom 0.32) or a
+    // click on a page zoomed with Ctrl + hit what lay under the point's numbers in the page, not what was drawn there.
+    let client = |at: (f32, f32), view: &View| {
+        let at = view.page_point(at.0, at.1);
+        (at.0 - view.bounds.x, at.1 - view.bounds.y)
+    };
+    let node_at = |at: (f32, f32), view: &View| {
+        let at = view.page_point(at.0, at.1);
+        view.node_at(at.0, at.1)
+    };
     // Over an iframe showing a page of ours, or pressed in one until the release, the pointer is that page's alone (the
     // view hands it to the frame, `iframe_pointer`): a browser gives the page around it nothing of it but that the
     // pointer left it (Chromium routes it to the frame's widget and tells the page's a mouse leave), and the press as
@@ -71,12 +81,12 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
     }
     match input {
         Input::Move(at, mods) => {
-            let node = view.node_at(at.0, at.1);
+            let node = node_at(at, view);
             let at = client(at, view);
             s.pointer_input(w, view, "move", node, at, 0, mods, (0.0, 0.0))
         }
         Input::Button(kind, at, button, mods) => {
-            let node = view.node_at(at.0, at.1);
+            let node = node_at(at, view);
             // The DOM's buttons: 0 left, 1 middle, 2 right.
             let button = match button {
                 1 => 2,
@@ -88,7 +98,7 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             s.pointer_input(w, view, kind, node, at, button, mods, (0.0, 0.0))
         }
         Input::Wheel(at, (dx, dy), mods) => {
-            let node = view.node_at(at.0, at.1);
+            let node = node_at(at, view);
             // Over an iframe showing a page of ours, the wheel is that page's: a browser gives the page around it none
             // of it, and the view hands it to the frame (its scripts, then its scrolling; the page around it scrolls when
             // the frame cannot). Given to this page first, VS Code took it and an extension's README never scrolled.
@@ -104,7 +114,7 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             taken
         }
         Input::Pinch(at, scale, mods) => {
-            let node = view.node_at(at.0, at.1);
+            let node = node_at(at, view);
             if node.is_some_and(|n| view.native_frame(n)) || !(scale > 0.0) || scale == 1.0 {
                 return false;
             }

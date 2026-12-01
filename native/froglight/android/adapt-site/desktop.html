@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Desktop scaled: laid out as on a 1280 px wide desktop and scaled to fit the screen's width (docs/mobile.md). A
+     site can also ask it of every page with "layout_width": 1280 in its manifest; FrogLight with --layout-width. -->
+<meta name="viewport" content="width=1280">
+<title>Adapt: desktop scaled</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>One site, every screen</h1>
+  <p>Desktop layout, scaled · <a href="index.html" style="color:#fff">adapted</a></p>
+</header>
+<main>
+  <nav>
+    <a href="#a">Overview</a>
+    <a href="#b">Pointer</a>
+    <a href="#c">Device</a>
+  </nav>
+  <section class="cards">
+    <div class="card" id="a">
+      <h2>Orientation</h2>
+      <p><span class="only portrait yes">portrait</span><span class="only landscape yes">landscape</span></p>
+      <p id="size">…</p>
+    </div>
+    <div class="card" id="b">
+      <h2>Pointer</h2>
+      <p><span class="only coarse yes">pointer: coarse</span><span class="only fine yes">pointer: fine</span></p>
+      <p><span class="only nohover yes">hover: none</span><span class="only hover yes">hover: hover</span></p>
+      <button id="tap">Tap me</button> <span id="taps">0</span>
+    </div>
+    <div class="card" id="c">
+      <h2>Device</h2>
+      <p>Form factor (CSS): <span class="only ff-mobile yes">mobile</span><span class="only ff-tablet yes">tablet</span><span class="only ff-desktop yes">desktop</span></p>
+      <p id="device">…</p>
+    </div>
+  </section>
+</main>
+<footer>The same style.css for both pages; safe-area insets pad the header and this footer.</footer>
+<script>
+  const root = document.documentElement;
+  // Read again at each resize: a rotation changes the width (and, desktop scaled, the zoom and so the pixel ratio).
+  function show() {
+    const line = 'platform=' + root.getAttribute('data-platform') + ' form=' + root.getAttribute('data-form-factor') +
+      ' width=' + innerWidth + ' dpr=' + Math.round(devicePixelRatio * 100) / 100 +
+      ' coarse=' + matchMedia('(pointer: coarse)').matches + ' dark=' + matchMedia('(prefers-color-scheme: dark)').matches;
+    document.getElementById('device').textContent = line;
+    document.getElementById('size').textContent = innerWidth + ' × ' + Math.round(innerHeight) + ' CSS px';
+    return line;
+  }
+  addEventListener('resize', () => console.log('adapt-test: resize ' + show()));
+  console.log('adapt-test: ' + document.title + ' ' + show());
+  let taps = 0;
+  document.getElementById('tap').addEventListener('click', () => {
+    document.getElementById('taps').textContent = ++taps;
+    console.log('adapt-test: tap ' + taps);
+  });
+</script>
+</body>
+</html>

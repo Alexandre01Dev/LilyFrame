@@ -164,6 +164,9 @@ impl Compilation {
         node.radii_percent = p.radii_percent;
         node.radii_y_percent = p.radii_y_percent;
         node.z_index = p.z_index;
+        // Fixed in the window, as an element's: without it the host scrolled a `body::before { position: fixed }` band
+        // (a status bar's backdrop under a safe-area inset) away with the page instead of keeping it at the top.
+        node.fixed = p.is_fixed;
         node.strut = Some(Box::new(self.strut_of(&p)));
         node.cursor = p.cursor.clone().unwrap_or_default();
         node.selectable = false;

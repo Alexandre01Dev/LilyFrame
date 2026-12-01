@@ -212,6 +212,39 @@ thread_local! {
     static SAFE: Cell<Safe> = const { Cell::new(Safe { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, width: 0.0, height: 0.0, zoom: 1.0 }) };
     /// The page's `<meta name="theme-color">` (RGBA), the colour of the strip under the status bar: white without one.
     static THEME: Cell<u32> = const { Cell::new(0xFFFF_FFFF) };
+    /// The page lays out under the system's bars (`<meta name="viewport" content="viewport-fit=cover">`): the whole
+    /// window is its, `env(safe-area-inset-*)` telling where the bars are.
+    static COVER: Cell<bool> = const { Cell::new(false) };
+    /// The safe area the page's `env(safe-area-inset-*)` were compiled for changed (a rotation): compiled again.
+    static SAFE_CHANGED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The device's form factor: a tablet when the screen's smaller side is 600 dp or more (the shell says it,
+/// FROGLIGHT_SMALLEST_WIDTH_DP), a phone otherwise.
+pub fn form_factor() -> &'static str {
+    let smallest = std::env::var("FROGLIGHT_SMALLEST_WIDTH_DP").ok().and_then(|v| v.trim().parse::<f64>().ok());
+    smallest.map_or("mobile", lilyframe_host::device::form_factor_for)
+}
+
+/// The page opened: whether it lays out under the system's bars (`viewport-fit=cover`).
+pub fn set_cover(cover: bool) {
+    COVER.with(|c| c.set(cover));
+}
+
+/// Whether the safe area pages are compiled for changed since the last call (the page is then compiled again: its
+/// `env(safe-area-inset-*)` are values of its compiled styles).
+pub fn take_safe_area_changed() -> bool {
+    SAFE_CHANGED.with(|c| c.replace(false))
+}
+
+/// The system's bars and cutout at the window's left and right (points): what a desktop layout shown scaled to the
+/// screen leaves out of its width, unless the page lays out under them.
+pub fn side_insets() -> f32 {
+    if COVER.with(|c| c.get()) {
+        return 0.0;
+    }
+    let (l, _, r, _) = safe_area();
+    l + r
 }
 
 /// The system's bars and the display's cutout over the window this frame (the page's units: points over its zoom), and
@@ -389,10 +422,18 @@ fn safe_area() -> (f32, f32, f32, f32) {
 /// The page's part of the window, `bounds` (the window's, in the page's units: points over `zoom`) less the system's
 /// bars and cutout, from (0, 0): as Chrome on Android lays a page out (one without `viewport-fit=cover`), not under the
 /// status bar nor the gesture bar of an edge-to-edge window. `begin_page` draws it at its place, and the touches are the
-/// page's from then on.
+/// page's from then on. A page with `viewport-fit=cover` has the whole window, and the bars' insets as its
+/// `env(safe-area-inset-*)` (`take_safe_area_changed` says when they change).
 pub fn page_bounds(bounds: Rect, zoom: f32) -> Rect {
     let zoom = if zoom > 0.0 { zoom } else { 1.0 };
     let (l, t, r, b) = safe_area();
+    // Under the bars (viewport-fit=cover): the whole window, the insets told to the page's CSS in its units.
+    let cover = COVER.with(|c| c.get());
+    let told = if cover { [t / zoom, r / zoom, b / zoom, l / zoom].map(|v| v as f64) } else { [0.0; 4] };
+    if lilyframe_host::device::set_safe_area(told) {
+        SAFE_CHANGED.with(|c| c.set(true));
+    }
+    let (l, t, r, b) = if cover { (0.0, 0.0, 0.0, 0.0) } else { (l, t, r, b) };
     let safe = Safe { left: l / zoom, top: t / zoom, right: r / zoom, bottom: b / zoom, width: bounds.w, height: bounds.h, zoom };
     SAFE.with(|s| s.set(safe));
     Rect::new(0.0, 0.0, (bounds.w - safe.left - safe.right).max(1.0), (bounds.h - safe.top - safe.bottom).max(1.0))

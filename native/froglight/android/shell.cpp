@@ -32,6 +32,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -340,9 +341,12 @@ void onLowMemory(ANativeActivity*) {
     native_lifecycle(id >= 0 ? id : 0, FROG_LIFECYCLE_LOW_MEMORY);
 }
 
-void onWindowCreated(ANativeActivity*, ANativeWindow* window) {
+void readInsets(ANativeActivity* activity, const char* when);
+
+void onWindowCreated(ANativeActivity* activity, ANativeWindow* window) {
     const int w = ANativeWindow_getWidth(window), h = ANativeWindow_getHeight(window);
     LOGI("onNativeWindowCreated %dx%d", w, h);
+    readInsets(activity, "window created");
     std::lock_guard<std::mutex> lock(g_lock);
     ANativeWindow_acquire(window);
     if (g_surface) ANativeWindow_release(g_surface);
@@ -352,16 +356,18 @@ void onWindowCreated(ANativeActivity*, ANativeWindow* window) {
     g_wake.notify_all();
 }
 
-void onWindowResized(ANativeActivity*, ANativeWindow* window) {
+void onWindowResized(ANativeActivity* activity, ANativeWindow* window) {
     const int w = ANativeWindow_getWidth(window), h = ANativeWindow_getHeight(window);
     LOGI("onNativeWindowResized %dx%d", w, h);
+    readInsets(activity, "window resized");
     const int id = g_windowId;
     if (id >= 0) native_window_resize(id, w, h, 0.0f);
 }
 
 // Android shows the window only once a frame drawn after this call reached it (frames presented before, the first
 // after a resume among them, may be dropped): have FrogLight draw one and wait for it before returning.
-void onWindowRedrawNeeded(ANativeActivity*, ANativeWindow*) {
+void onWindowRedrawNeeded(ANativeActivity* activity, ANativeWindow*) {
+    readInsets(activity, "redraw needed");
     const int id = g_windowId;
     if (id >= 0) LOGI("onNativeWindowRedrawNeeded: presented = %d", native_window_redraw_needed(id, 500));
 }
@@ -415,15 +421,28 @@ bool systemInsets(ANativeActivity* activity, int out[4]) {
     return ok;
 }
 
-void onContentRectChanged(ANativeActivity* activity, const ARect* rect) {
-    LOGI("onContentRectChanged %d %d %d %d", rect->left, rect->top, rect->right, rect->bottom);
+// The system's insets read again and given to the window when they changed. onContentRectChanged alone is not enough:
+// some devices never call it for an activity started in portrait (an Honor phone on Android 17: no call, so the page
+// was laid out under the status bar), so the window's creation, each resize and redraw request and the focus coming
+// back read them too (the decor view has its insets by then; a rotation resizes the window after they changed).
+void readInsets(ANativeActivity* activity, const char* when) {
     int insets[4] = {};
     if (!systemInsets(activity, insets)) return;
-    LOGI("system insets %d %d %d %d px", insets[0], insets[1], insets[2], insets[3]);
     std::lock_guard<std::mutex> lock(g_lock);
+    if (std::equal(insets, insets + 4, g_insets)) return;
+    LOGI("system insets %d %d %d %d px (%s)", insets[0], insets[1], insets[2], insets[3], when);
     for (int i = 0; i < 4; ++i) g_insets[i] = insets[i];
     const int id = g_windowId;
     if (id >= 0) native_window_set_safe_area(id, insets[0], insets[1], insets[2], insets[3]);
+}
+
+void onContentRectChanged(ANativeActivity* activity, const ARect* rect) {
+    LOGI("onContentRectChanged %d %d %d %d", rect->left, rect->top, rect->right, rect->bottom);
+    readInsets(activity, "content rect changed");
+}
+
+void onWindowFocusChanged(ANativeActivity* activity, int focused) {
+    if (focused) readInsets(activity, "focus");
 }
 
 void onInputQueueCreated(ANativeActivity*, AInputQueue* queue) {
@@ -471,9 +490,13 @@ extern "C" JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, vo
     AConfiguration* config = AConfiguration_new();
     AConfiguration_fromAssetManager(config, activity->assetManager);
     const int density = AConfiguration_getDensity(config);
+    // The screen's smaller side in dp: FrogLight tells pages a tablet from 600 (data-form-factor), as sw600dp resources.
+    const int smallest = AConfiguration_getSmallestScreenWidthDp(config);
     AConfiguration_delete(config);
     g_scale = density > 0 && density != ACONFIGURATION_DENSITY_NONE ? density / 160.0f : 1.0f;
-    LOGI("density %d dpi: scale %.2f", density, g_scale);
+    LOGI("density %d dpi: scale %.2f, smallest width %d dp", density, g_scale, smallest);
+    if (smallest > 0 && smallest != ACONFIGURATION_SMALLEST_SCREEN_WIDTH_DP_ANY)
+        setenv("FROGLIGHT_SMALLEST_WIDTH_DP", std::to_string(smallest).c_str(), 1);
 
     g_libDir = folderOf(reinterpret_cast<const void*>(&ANativeActivity_onCreate));
     g_filesDir = activity->internalDataPath ? activity->internalDataPath : "/data/local/tmp";
@@ -510,6 +533,7 @@ extern "C" JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, vo
     cb->onNativeWindowRedrawNeeded = onWindowRedrawNeeded;
     cb->onNativeWindowDestroyed = onWindowDestroyed;
     cb->onContentRectChanged = onContentRectChanged;
+    cb->onWindowFocusChanged = onWindowFocusChanged;
     cb->onInputQueueCreated = onInputQueueCreated;
     cb->onInputQueueDestroyed = onInputQueueDestroyed;
     cb->onConfigurationChanged = onConfigurationChanged;

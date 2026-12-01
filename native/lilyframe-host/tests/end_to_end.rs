@@ -572,6 +572,32 @@ fn a_trackpad_scrolls_at_once_by_its_pixels_and_keeps_the_scroller_it_began_over
 }
 
 #[test]
+fn a_root_with_overscroll_behavior_none_stops_at_its_ends_without_a_band() {
+    use lilyframe_host::scroll_phase::{BEGAN, CHANGED, ENDED, NONE};
+    let Some(path) = page() else { return };
+    let mut opened = lilyframe_host::open(&path, Some(ViewOptions::default())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let view = &mut opened.view;
+    view.page.overscroll_none = true;
+    // The fingers past the top: held at 0, not drawn past it.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, BEGAN, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 30.0, CHANGED, NONE);
+    assert_eq!(view.scroll_y(), 30.0);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, -80.0, CHANGED, NONE);
+    assert_eq!((view.scroll_y(), view.stretched()), (0.0, 0.0));
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, ENDED, NONE);
+    assert!(!view.animating(), "nothing springs back");
+    // A momentum into the bottom: held at the end, no bounce.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 30.0, NONE, BEGAN);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 1.0e6, NONE, CHANGED);
+    assert_eq!((view.scroll_y(), view.stretched()), (view.max_scroll_y(), 0.0));
+    assert!(!view.animating(), "no bounce at the end");
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
 fn the_page_zooms_by_levels_by_ctrl_and_the_wheel_and_by_a_pinch_when_the_options_allow_it() {
     use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
     use lilyframe_host::view::View;

@@ -685,6 +685,9 @@ impl View {
         let (cursor, cursor_point) = (self.cursor, self.cursor_point);
         let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
         let (app_window, title, screen) = (self.app_window.take(), self.document_title.take(), self.screen);
+        // (The zoom too: a page compiled again, its media queries answered anew, is shown at the zoom it had, a phone's
+        // desktop-scaled fit or a Ctrl + kept, as Chromium keeps a tab's zoom over a reload.)
+        let zoom = self.zoom;
         let options = self.options.clone();
         let mut old = std::mem::replace(self, View::new(page, doc, options));
         (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
@@ -704,6 +707,7 @@ impl View {
         self.bounds = bounds;
         self.scroll_y = scroll;
         self.page_serial = serial + 1;
+        self.set_zoom(zoom);
         // The pointer is where it was: what it is over is looked for again in the new page, its cursor too (at the first
         // frame, `update_cursor`: a stylesheet a script added shows its cursor without another move, as in Chromium).
         self.states_at = pointer;
@@ -1620,10 +1624,16 @@ impl View {
     }
 
     /// The window's page moved by a precise scroll (see `precise_scroll`): by the fingers, on the band past an end; by
-    /// the momentum, up to an end, where the page bounces.
+    /// the momentum, up to an end, where the page bounces. A root with `overscroll-behavior-y: none` has no band: the
+    /// page stops at its ends.
     pub(crate) fn scroll_pixels(&mut self, delta: f32) {
         self.motion.stop();
         let max = self.max_scroll_y();
+        if self.page.overscroll_none {
+            (self.stretch, self.stretch_raw, self.bounce) = (0.0, 0.0, None);
+            self.set_scroll_y((self.scroll_y + delta).clamp(0.0, max));
+            return;
+        }
         if self.precise_phase.1 == 0 {
             // The fingers: the band they pulled past an end gives back first, then the page moves.
             self.bounce = None;

@@ -21,6 +21,9 @@ pub struct AppManifest {
     pub background_color: Option<u32>,
     /// `icons`: the images a window, a task bar or the Dock may show for the app (`ManifestIcon::for_window`).
     pub icons: Vec<ManifestIcon>,
+    /// `layout_width` (LilyFrame's, not the Web App Manifest's): on a phone or a tablet, the app laid out at this desktop
+    /// width in CSS px and shown scaled to the screen (the "desktop scaled" mode, docs/mobile.md); 200 to 10000, else None.
+    pub layout_width: Option<f64>,
 }
 
 /// One of a manifest's `icons` (Web App Manifest, ImageResource: `src`, `sizes`, `type`, `purpose`).
@@ -119,6 +122,7 @@ impl AppManifest {
                 .get("icons")
                 .map(|v| v.array().iter().take(MAX_MANIFEST_ICONS).filter_map(ManifestIcon::parse).collect())
                 .unwrap_or_default(),
+            layout_width: json.get("layout_width").and_then(|v| v.num()).filter(|w| w.is_finite() && (200.0..=10000.0).contains(w)),
         })
     }
 
@@ -228,6 +232,19 @@ pub fn scrollbar_of(dom: &Dom, media: lilyframe_compiler::cascade::Media) -> Opt
             return None;
         }
         crate::scrollbar::ScrollbarStyle::parse(e.attr("content")?.trim())
+    })
+}
+
+/// What the page's first `<meta name="viewport" content="…">` asks, as Chrome on Android reads it
+/// (`lilyframe_compiler::device::ViewportMeta`): `width=<n>` for its desktop layout shown scaled down on a phone or a
+/// tablet, `viewport-fit=cover` to lay out under the system's bars. None when the page has none. Read as the page opens.
+pub fn viewport_of(dom: &Dom) -> Option<lilyframe_compiler::device::ViewportMeta> {
+    dom.descendants_and_self(0).into_iter().find_map(|id| {
+        let e = &dom[id];
+        if e.tag != "meta" || !e.attr("name")?.trim().eq_ignore_ascii_case("viewport") {
+            return None;
+        }
+        Some(lilyframe_compiler::device::ViewportMeta::parse(e.attr("content").unwrap_or("")))
     })
 }
 

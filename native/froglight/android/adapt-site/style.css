@@ -1,0 +1,65 @@
+/* One stylesheet for every platform (docs/mobile.md): the phone's layout from the same rules as the desktop's. */
+:root { color-scheme: light dark; --accent: #2f6fde; --bar: var(--accent); --bg: #f4f6f8; --card: #fff; --text: #1b2230; --line: #d9dee6; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14171c; --card: #1f242c; --text: #e6e9ee; --line: #343b46; }
+}
+body { font: 16px/1.45 system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--text); }
+/* Under the status bar when the page asks for it (viewport-fit=cover): the header's colour goes under the bar, its
+   text below it. */
+header {
+  background: var(--bar); color: #fff;
+  padding: calc(14px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 14px calc(16px + env(safe-area-inset-left));
+}
+/* The band under the status bar stays covered while the page scrolls under it: the page draws its own bar there, in
+   the header's colour, below the system's icons. Its look is the page's (a colour, an opacity, a blur, a border). */
+body::before {
+  content: ""; position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); z-index: 10;
+  background: var(--bar);
+}
+/* The same band over the navigation bar (gesture handle or buttons), when the page wants one: --nav-bar is its colour,
+   transparent (the default) to let the page show under the bar. On here for the demo, in the header's colour. */
+body::after {
+  content: ""; position: fixed; bottom: 0; left: 0; right: 0; height: env(safe-area-inset-bottom); z-index: 10;
+  background: var(--nav-bar, transparent);
+}
+:root { --nav-bar: var(--bar); }
+/* The page's elastic band past its ends: auto (as here), contain, or none to stop at the ends:
+   html { overscroll-behavior-y: none; } */
+header h1 { margin: 0; font-size: 22px; }
+header p { margin: 4px 0 0; font-size: 14px; }
+main { display: grid; grid-template-columns: 220px 1fr; gap: 16px; padding: 16px; }
+nav { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+nav a { display: block; padding: 8px 6px; color: var(--accent); }
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+.card h2 { margin: 0 0 6px; font-size: 18px; }
+footer { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); font-size: 13px; opacity: .8; }
+.yes { color: #0a8a3a; font-weight: 600; }
+.no { color: #b3261e; font-weight: 600; }
+.only { display: none; }
+
+/* Narrow: one column, the navigation as a row of tabs. */
+@media (max-width: 700px) {
+  main { grid-template-columns: 1fr; padding: 10px; gap: 10px; }
+  nav { display: flex; gap: 4px; padding: 6px; overflow: hidden; }
+  nav a { padding: 8px 10px; }
+  .cards { grid-template-columns: 1fr; gap: 10px; }
+}
+@media (min-width: 701px) and (max-width: 1000px) {
+  .cards { grid-template-columns: repeat(2, 1fr); }
+}
+@media (orientation: landscape) { .landscape { display: inline; } }
+@media (orientation: portrait) { .portrait { display: inline; } }
+
+/* A finger: bigger targets, no hover effects. A mouse: hover. */
+@media (pointer: coarse) { .coarse { display: inline; } button { min-height: 48px; } }
+@media (pointer: fine) { .fine { display: inline; } }
+@media (hover: none) { .nohover { display: inline; } }
+@media (hover: hover) { .hover { display: inline; } .card:hover { border-color: var(--accent); } }
+
+/* The root's attributes, from the host: CSS chooses by platform and form factor. */
+[data-form-factor="mobile"] .ff-mobile, [data-form-factor="tablet"] .ff-tablet, [data-form-factor="desktop"] .ff-desktop { display: inline; }
+[data-platform="android"] { --bar: #3a7d44; }
+[data-platform="ios"] { --bar: #555; }
+
+button { font: inherit; padding: 10px 18px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent); color: #fff; }

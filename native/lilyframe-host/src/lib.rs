@@ -67,6 +67,8 @@ pub use lilyframe_compiler::fallback as font_fallback;
 pub use lilyframe_compiler::site::set_color_scheme;
 /// Whether pages are styled dark (`set_color_scheme`, or the platform's scheme): the host evaluates media queries with it.
 pub use lilyframe_compiler::site::platform_dark;
+/// The device pages are shown on (platform, form factor, touch, safe area): what the host says, pages adapt to.
+pub use lilyframe_compiler::device;
 pub use input::{Pointer, PointerKind, keys, pinch_phase, scroll_phase};
 
 use std::collections::HashMap;

@@ -286,6 +286,12 @@ uint32_t lfh_install_engine(uint32_t abi, const lfh_engine *engine);
 /* ABI 3: prefers-color-scheme for every page the process compiles or restyles from now on: 0 the system's, 1 light,
  * 2 dark (FrogLight's --color-scheme). */
 uint32_t lfh_set_color_scheme(uint32_t scheme);
+/* ABI 3 (added): the device pages compiled from now on are shown on (docs/mobile.md): platform android, ios, windows,
+ * macos, linux or web, form_factor mobile, tablet or desktop (case ignored; NULL keeps the current one); touch 1 for a
+ * finger's pointer (pointer: coarse, hover: none); marks_root 1 for data-platform and data-form-factor on the root. */
+uint32_t lfh_set_device(const char *platform, const char *form_factor, uint32_t touch, uint32_t marks_root);
+/* ABI 3 (added): env(safe-area-inset-*) in CSS px for pages compiled from now on (viewport-fit=cover). */
+uint32_t lfh_set_safe_area(double top, double right, double bottom, double left);
 
 /* Opens a bundle; on LFH_OK writes a view the caller destroys. abi must be LFH_ABI_VERSION. */
 uint32_t lfh_view_open(uint32_t abi, const char *bundle_path, lfh_view **out);

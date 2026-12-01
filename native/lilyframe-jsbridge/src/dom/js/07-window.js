@@ -2210,6 +2210,8 @@
   // and the Window Controls Overlay (the title bar area the page draws in, beside the window's own buttons). ----
   let displayMode = 'browser';
   let forcedColors = false;
+  // A touch screen's finger as the primary pointer (the host's `touch`): `pointer: coarse`, `hover: none`.
+  let touchPointer = false;
   let wcoVisible = false;
   let wcoRect = [0, 0, 0, 0];
   // The screen the window is on (width, height, availLeft, availTop, availWidth, availHeight in CSS pixels), as the host
@@ -2234,6 +2236,7 @@
     if (typeof w.displayMode === 'string' && w.displayMode !== displayMode) { displayMode = w.displayMode; media = true; }
     if ((w.colorScheme === 'dark' || w.colorScheme === 'light') && w.colorScheme !== colorScheme) { colorScheme = w.colorScheme; media = true; }
     if (typeof w.forcedColors === 'boolean' && w.forcedColors !== forcedColors) { forcedColors = w.forcedColors; media = true; }
+    if (typeof w.touch === 'boolean' && w.touch !== touchPointer) { touchPointer = w.touch; media = true; }
     if (Array.isArray(w.screen) && w.screen.length >= 6) screenInfo = w.screen.slice(0, 6).map((v) => Number(v) || 0);
     // (Reading the clipboard is the `clipboard-read` capability, declared by the host with the world: no field of the
     // window's grants it.)
@@ -2461,8 +2464,8 @@
           case 'prefers-contrast': return value === 'no-preference';
           case 'prefers-reduced-transparency': return value === 'no-preference';
           case 'forced-colors': return value === undefined ? forcedColors : value === (forcedColors ? 'active' : 'none');
-          case 'hover': case 'any-hover': return value === undefined || value === 'hover';
-          case 'pointer': case 'any-pointer': return value === undefined || value === 'fine';
+          case 'hover': case 'any-hover': return touchPointer ? value === 'none' : value === undefined || value === 'hover';
+          case 'pointer': case 'any-pointer': return value === undefined || value === (touchPointer ? 'coarse' : 'fine');
           // (VS Code follows its devicePixelRatio by `(resolution: <ratio>dppx)`'s change event.)
           case 'resolution': return value === undefined ? dpr > 0 : sameRatio(dpr, dppx(value));
           case 'min-resolution': return dpr >= dppx(value);

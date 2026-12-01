@@ -1569,6 +1569,14 @@ fn an_apps_window_controls_overlay_display_mode_and_colour_scheme_are_the_hosts(
     assert_eq!(w.eval("[screen.width, screen.height, screen.availLeft, screen.availWidth, screen.availHeight].join()"), "400,300,0,400,300");
     w.call("__lily_window", r#"{"screen":[1707,960,0,0,1707,912]}"#);
     assert_eq!(w.eval("[screen.width, screen.height, screen.availTop, screen.availWidth, screen.availHeight, innerHeight === screen.height].join()"), "1707,960,0,1707,912,false");
+    // A touch screen (docs/mobile.md): a finger's coarse pointer that cannot hover, told to the lists listening.
+    let pointer = "['(pointer: fine)', '(pointer: coarse)', '(any-pointer)', '(hover)', '(hover: hover)', '(hover: none)'].map((q) => matchMedia(q).matches).join()";
+    assert_eq!(w.eval(pointer), "true,false,true,true,true,false");
+    w.eval("matchMedia('(pointer: coarse)').onchange = (e) => heard.push('coarse ' + e.matches);");
+    w.call("__lily_window", r#"{"touch":true}"#);
+    w.call("__lily_pump", "0");
+    assert_eq!(w.eval(pointer), "false,true,true,false,false,true");
+    assert!(w.eval("heard.join('; ')").ends_with("coarse true"));
     // Only what a browser says of the screen: its size and work area; not where the window or the screen is on the desktop.
     assert_eq!(w.eval("[screenX, screenY, screenLeft, screenTop, outerWidth === innerWidth, outerHeight === innerHeight, Object.keys(Object.getPrototypeOf(screen)).length >= 0].join()"), "0,0,0,0,true,true,true");
     // A page loaded with nothing said of its window: a browser's tab, light, no overlay.

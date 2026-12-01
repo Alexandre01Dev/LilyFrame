@@ -12,6 +12,7 @@ pub mod computed;
 pub mod css_color;
 pub mod css_parser;
 pub mod dates;
+pub mod device;
 pub mod entities;
 pub mod fallback;
 pub mod filter;

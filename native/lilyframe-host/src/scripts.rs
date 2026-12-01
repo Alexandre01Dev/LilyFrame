@@ -2356,6 +2356,11 @@ fn window_state(view: &View, width: f32) -> Option<String> {
     if let Some(s) = view.screen {
         fields.push(format!("\"screen\":[{},{},{},{},{},{}]", s[0], s[1], s[2], s[3], s[4], s[5]));
     }
+    // A finger's pointer (docs/mobile.md): matchMedia's `pointer: coarse` and `hover: none`, as the style sheets answer
+    // them. Said only on a touch device, so a desktop page's load is as before.
+    if lilyframe_compiler::device::get().touch {
+        fields.push("\"touch\":true".into());
+    }
     // (Reading the clipboard is the `clipboard-read` capability now, declared to the bridge with the others: not a field
     // of the window's that the page's own state could hold.)
     (!fields.is_empty()).then(|| format!("{{{}}}", fields.join(",")))

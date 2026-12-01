@@ -8,7 +8,7 @@
 #   <engine build dir>: an NDK CMake build of FrogEngine-CPP holding libEngine.so (cmake --build <dir> --target Engine).
 #   The Rust libraries are taken from $CARGO_TARGET_DIR/<triple>/release: libfroglight.so (cargo build --release
 #   --target <triple> in this folder) and liblilyframe_jsbridge.so (in native/lilyframe-jsbridge, with
-#   --no-default-features --features ... as the bridge's README says for a QuickJS build).
+#   --no-default-features: QuickJS, and no network backend on Android, see MOBILE.md).
 #
 # Environment: FROG_ENGINE_SRC (FrogEngine-CPP's checkout, for engine.h; required), CARGO_TARGET_DIR (required),
 # ANDROID_HOME (default %LOCALAPPDATA%/Android/Sdk), BUILD_TOOLS, ANDROID_PLATFORM_JAR, NDK (default the newest of each),

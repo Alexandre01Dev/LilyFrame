@@ -317,6 +317,15 @@ struct Args {
     pinch_zoom: bool,
     wheel_zoom: bool,
     zoom: Option<f32>,
+    /// `--layout-width device|<px>`: on a phone or a tablet, the page laid out at the screen's width (`device`) or at a
+    /// desktop width shown scaled down to it (the "desktop scaled" mode), over what the page's `<meta name="viewport">`
+    /// and the app's manifest say. Some(None) is `device`.
+    layout_width: Option<Option<f64>>,
+    /// `--device mobile|tablet|desktop`: the form factor pages are told (`data-form-factor`, and a finger's pointer for
+    /// mobile and tablet: `pointer: coarse`, `hover: none`), to try a site's phone layout on a desktop.
+    device: Option<&'static str>,
+    /// `--platform android|ios|windows|macos|linux|web`: the platform pages are told (`data-platform`).
+    platform: Option<&'static str>,
     pinch_at: Option<(f64, f64)>,
     /// --trackpad px,count,x: the gesture is sideways.
     trackpad_sideways: bool,
@@ -718,6 +727,9 @@ fn parse() -> Result<Args, String> {
         renderer: None,
         memory_profile: true,
         images_displayed: false,
+        layout_width: None,
+        device: None,
+        platform: None,
         batch: None,
         electron: None,
         electron_window: 0,
@@ -751,6 +763,21 @@ fn parse() -> Result<Args, String> {
                 a.steps.push(Step::Window(w.parse().map_err(|_| "--resize-window WxH")?, h.parse().map_err(|_| "--resize-window WxH")?));
             }
             "--capture" => a.capture = Some(value(&mut i)?),
+            "--layout-width" => {
+                let v = value(&mut i)?;
+                a.layout_width = Some(if v.trim().eq_ignore_ascii_case("device") {
+                    None
+                } else {
+                    Some(v.trim().trim_end_matches("px").parse::<f64>().ok().filter(|w| (200.0..=10000.0).contains(w)).ok_or("--layout-width device|<200 to 10000>")?)
+                });
+            }
+            "--device" => {
+                a.device = Some(lilyframe_host::device::form_factor_named(&value(&mut i)?).ok_or("--device mobile|tablet|desktop")?)
+            }
+            "--platform" => {
+                a.platform =
+                    Some(lilyframe_host::device::platform_named(&value(&mut i)?).ok_or("--platform android|ios|windows|macos|linux|web")?)
+            }
             "--batch" => a.batch = Some(value(&mut i)?),
             "--site" => a.site = Some(whole_site(value(&mut i)?)),
             "--app" => a.app = true,
@@ -1177,6 +1204,34 @@ struct SelfTest {
     failures: Vec<String>,
 }
 
+/// A desktop layout on a phone (`desktop_width`, docs/mobile.md): zoomed so that its width fills the window's (less the
+/// bars at its sides), again only when the window's width changed (a rotation), so that a pinch's or Ctrl +'s zoom
+/// stays. Before the page is laid out for the window's size, in the frame and in the resize callback alike: fitted in
+/// the frame only, a rotated phone's page was first laid out at the old zoom and heard a resize to 2846 px wide before
+/// the one to 1280.
+fn fit_desktop_layout(view: &mut lilyframe_host::view::View, desktop_width: Option<f64>, fitted: &mut Option<(i32, f32)>, win_w: i32) {
+    let Some(layout) = desktop_width else { return };
+    if win_w <= 0 || fitted.is_some_and(|(w, _)| w == win_w) {
+        return;
+    }
+    #[cfg(target_os = "android")]
+    let sides = android::side_insets();
+    #[cfg(not(target_os = "android"))]
+    let sides = 0.0;
+    let fit = ((win_w as f32 - sides).max(1.0) / layout as f32).clamp(0.25, 5.0);
+    view.set_zoom(fit);
+    *fitted = Some((win_w, fit));
+}
+
+/// The page's width the layout width exactly where the fit's arithmetic left it a hair off (1279.9999): the page's
+/// `innerWidth` is the number the site asked for, as a phone's browser gives it.
+fn snap_to_layout(bounds: Rect, desktop_width: Option<f64>) -> Rect {
+    match desktop_width {
+        Some(layout) if (bounds.w as f64 - layout).abs() < 0.01 => Rect::new(bounds.x, bounds.y, layout as f32, bounds.h),
+        _ => bounds,
+    }
+}
+
 /// Input posted to the hidden window as the system posts it (Win32 messages GLFW turns into its callbacks), checked
 /// on the view: the pointer, a press, the wheel, the keys, typed characters.
 fn self_test(t: &mut SelfTest, view: &lilyframe_host::view::View, title: &str, frame: u64) {
@@ -1524,6 +1579,25 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // An Electron window without the system's title bar (titleBarStyle, frame: false): an app window whose page draws
     // its title bar, as `--app` opens an installed app's, its buttons and overlay as its options say (electron.rs).
     let electron_title_bar = electron_start.as_ref().and_then(|s| s.title_bar.clone());
+    // The device pages are told (docs/mobile.md): the platform's (a phone or a tablet on Android), or --device and
+    // --platform's. Pages get it on their root (data-platform, data-form-factor) unless they are compared with a browser
+    // (--batch, --capture), and its pointer in media queries (pointer: coarse, hover: none on a touch screen).
+    {
+        use lilyframe_host::device;
+        let mut d = device::get();
+        #[cfg(target_os = "android")]
+        {
+            d.form_factor = android::form_factor();
+        }
+        if let Some(form) = args.device {
+            (d.form_factor, d.touch) = (form, form != "desktop");
+        }
+        if let Some(platform) = args.platform {
+            d.platform = platform;
+        }
+        d.marks_root = args.device.is_some() || args.platform.is_some() || args.batch.is_none() && args.capture.is_none();
+        device::set(d);
+    }
     let mut opened = match &args.site {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
@@ -1568,6 +1642,20 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         let media = lilyframe_host::app_window::viewport_media(w as f64, h as f64, lilyframe_host::platform_dark());
         lilyframe_host::app_window::theme_color_of(l.dom(), media)
     }));
+    // On a phone or a tablet, the width the page lays out at when it is a desktop layout shown scaled to the screen (the
+    // "desktop scaled" mode, docs/mobile.md): --layout-width's, else the page's `<meta name="viewport" content="width=N">`,
+    // else its app manifest's `layout_width`; None lays it out at the screen's width. The frame loop sets the zoom that
+    // fits it to the window.
+    let viewport_meta = live.as_ref().and_then(|l| lilyframe_host::app_window::viewport_of(l.dom())).unwrap_or_default();
+    let desktop_width = match args.layout_width {
+        Some(width) => width,
+        None => viewport_meta.width.or_else(|| live.as_ref().and_then(|l| l.app_manifest()).and_then(|m| m.layout_width)),
+    }
+    .filter(|_| lilyframe_host::device::get().handheld());
+    // (The fitting zoom last set: a pinch or Ctrl + changing the zoom is not undone until the window's width changes.)
+    let mut fitted: Option<(i32, f32)> = None;
+    #[cfg(target_os = "android")]
+    android::set_cover(viewport_meta.cover);
     if let Some(bar) = args.scrollbar.clone() {
         opened.view.bar_style(bar);
     }
@@ -2114,6 +2202,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 if fw <= 0 || fh <= 0 {
                     return;
                 }
+                fit_desktop_layout(&mut view, desktop_width, &mut fitted, ww);
                 // Zoomed: laid out for the window over the zoom, drawn at the device's scale times it.
                 let z = view.zoom();
                 let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 } * z;
@@ -2128,6 +2217,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 // (On a phone, what the system's bars leave of the window.)
                 #[cfg(target_os = "android")]
                 let bounds = android::page_bounds(bounds, z);
+                let bounds = snap_to_layout(bounds, desktop_width);
                 // The scripts lay the page out for the new size before it is drawn (VS Code sizes its parts in JS).
                 if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                     let size = (bounds.w as f64, bounds.h as f64);
@@ -2878,6 +2968,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             wait_for_input(e, 50);
             continue;
         }
+        fit_desktop_layout(&mut view, desktop_width, &mut fitted, win_w);
         // Zoomed: the page laid out for the window's size over its zoom and drawn at the device's scale times it (text
         // and images rasterized at their drawn size, as a browser's).
         let zoom = view.zoom();
@@ -2893,9 +2984,15 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         };
         // The inspector open: the page has what it leaves of the window.
         let bounds = inspector.split(bounds);
-        // On a phone, what the system's bars leave of it (drawn at its place: android::begin_page).
+        // On a phone, what the system's bars leave of it (drawn at its place: android::begin_page); a page laid out under
+        // them (viewport-fit=cover) compiled again when their insets, its env(safe-area-inset-*), change.
         #[cfg(target_os = "android")]
         let bounds = android::page_bounds(bounds, zoom);
+        let bounds = snap_to_layout(bounds, desktop_width);
+        #[cfg(target_os = "android")]
+        if android::take_safe_area_changed() {
+            view.recompile_wanted = true;
+        }
         let frames = view.frames;
         // The bench: from the fifth frame, the pointer at the window's centre (its :hover follows), then each frame the
         // page scrolled 40 px (back at the bottom and the top) or the window 8 px wider or narrower (700 to 1300 px).
