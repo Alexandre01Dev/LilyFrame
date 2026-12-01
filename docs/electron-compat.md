@@ -484,12 +484,16 @@ again from it, once and in place (`process.execve`, the same restart the V8 flag
 **The system's libraries.** Electron's framework links about sixty system libraries and frameworks (AppKit,
 AuthenticationServices, Security, LocalAuthentication…). An addon built with `-undefined dynamic_lookup` can leave
 their symbols to the flat namespace and find them in Electron. In a bare Node, dyld refuses it: Bitwarden's
-`desktop-napi` failed with "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'".
+`desktop-napi` failed with "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'". An addon
+can also ask the Objective-C runtime for a class as it runs (`objc_getClass`, as Rust's objc2 does) without linking
+its framework: in a bare Node it loads and finds nothing. Claude's `@ant/claude-native` aborted the app so when it
+started its sign-in: "class ASWebAuthenticationSession could not be found" (objc2's panic).
 `lib/macos-libraries.cjs` wraps `process.dlopen`:
-- an addon is first loaded with every symbol bound at once (`RTLD_NOW`);
-- when that fails for a flat-namespace symbol, it loads every library Electron's framework links, once, then loads the
-  addon again as asked. The list (67) is the union of what Electron 39.2.6, 44.10.0 and 45.3.3 link;
-- any other error stands, so an addon is never started twice.
+- before the first addon, it loads every library Electron's framework links, once, as Electron has them loaded. The
+  list (67) is the union of what Electron 39.2.6, 44.10.0 and 45.3.3 link;
+- then each addon is loaded as it was asked, and its error stands, so an addon is never started twice;
+- an app with no native addon never loads them. They cost about 40 ms warm and 265 ms cold, once (measured on an
+  M1 Pro), and about 36 MB of resident memory, mostly pages of the system's shared cache.
 
 ### macOS: Cocoa in the main process
 
@@ -1300,7 +1304,8 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 ## Tests
 
 `cd native/unbound-electron && npm test` runs 342 tests (`node --test test/*.test.cjs`; on 2026-12-01, 340 passed and 2
-were skipped; on 2026-11-30, of 332, 329 passed and 1 was skipped, the `frog` loop; under the whole suite's load 2 failed that pass alone, `two-views`' first (its right view
+were skipped; in a later run that day, with the machine's load average near 170, `scalpel-hardware`'s live CPU read
+failed (7% busy where it asks over 20%), its file passing 21 of 21 alone; on 2026-11-30, of 332, 329 passed and 1 was skipped, the `frog` loop; under the whole suite's load 2 failed that pass alone, `two-views`' first (its right view
 still at the window's size) and one of `web-contents-view`'s (`ENOTEMPTY` removing its temporary folder), each file alone
 passing 2 of 2 and 16 of 16; the live `scalpel-unbound` window's run keeps 512 MB of disk free, and fails when the disk
 has less):
@@ -1368,9 +1373,11 @@ has less):
 - `app-bundle`: the bundle's link and `Info.plist`, its identifier, when there is none; and, on macOS, the main process
   started again from it, its arguments and `process.execPath` unchanged (Claude); what a process started from it forks
   (a utility process, a fork of its Node) starts from it too, and nothing else does, units and a live app;
-- `macos-libraries`: an addon failing for a flat-namespace symbol loaded again once the libraries are, any other error
-  left as it is and no addon started twice; on macOS, every library of the list the system's, and a real addon built
-  with `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden);
+- `macos-libraries`: the libraries loaded before the first addon, once, then each addon as asked, its error left as
+  it is and no addon started twice; on macOS, every library of the list the system's, a real addon built with
+  `-undefined dynamic_lookup` loading in a registered process when a bare Node refuses it (Bitwarden), and one that
+  links only the Objective-C runtime finding `ASWebAuthenticationSession` there when a bare Node's finds nothing
+  (Claude);
 - `cocoa` (macOS, with a compiler): `getNativeWindowHandle()` an `NSView` in a window of the main process over the
   window's bounds, one per window, following it and gone with it; a shown window's anchor on screen (the window
   server's word) at the frame of another process's window, and off it when hidden; a block sent to the main dispatch queue run once
@@ -2293,7 +2300,8 @@ itself does; none is for one app.
 | | | Then, run by the user (a sign-in is theirs), its claude.ai window's page host panicked: "index out of bounds: the len is 0 but the index is 502" in `lilyframe-host/src/document.rs`, a script's `focus()` on a page compiled again before that page was laid out (its new document has no boxes until then). The user saw its captcha's images blank and its loading never end, the panic the last line of the run's log | A script's focus on a page not laid out yet is given right after the layout, as Chromium focuses an element once its style and layout are up to date (`Element::focus`); a page compiled again twice before a layout keeps it (lilyframe-host's `tests/script_focus.rs`) | Not run here: the sign-in and its challenge are the user's |
 | | | Its claude.ai view's calls to its main process refused: "Incoming "isHostLoopModeEnabled" call on interface "ClaudeVM" from an unconfirmed sender (process 5384, frame 1) did not pass origin validation", and so `ClaudeCode.resolveLocalSettings` and `LocalPlugins.getDownloadedRemotePlugins`. Every IPC event said frame 1, while a page's main frame is named by its WebContents's id, so only the first page's calls were confirmed | An IPC event's `frameId` is its sender frame's routing id: `webFrameMain.fromId(event.processId, event.frameId)` is `event.senderFrame`, as in Electron (`test/ipc-sender-frame.test.cjs`). The renderer's `webFrame.routingId` still says 1 | Not run here: Claude is run by the user |
 | | | Then, run by the user, its sign-in challenge (an iframe of another origin) drew blank pictures, its example and every tile. Each of its images, from a third origin, loaded at 0 x 0: the frame's realm has no network grant, and its img never asked the main process for the bytes, so a canvas drew nothing | An img of another origin in such a realm is asked of the main process as Blink's img asks it (HTML's "potential-CORS request": `no-cors` with credentials, or `cors` with its `crossorigin` attribute, destination `image`); an opaque answer keeps its bytes for the bridge's decoder only (a page's own `no-cors` fetch still gets none), and taints a canvas; one CORS let through leaves it clean; one CORS refused fires its error event (`test/frame-images.test.cjs`, failing before with every image at 0 x 0). Each such image is fetched while the frame's script waits, one at a time | Not run here: the sign-in and its challenge are the user's |
-| Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded for an addon that needs them | — |
+| | | Then, run by the user, its main process aborted (SIGABRT, its crash report's faulting frames in `claude-native-binding.node`) as its native addon started its sign-in's web authentication session: objc2 asks the Objective-C runtime for the class `ASWebAuthenticationSession` and panics when it is missing ("class ASWebAuthenticationSession could not be found", `src/platform/macos/web_auth.rs:20`). The addon links AppKit, Foundation and Security, not AuthenticationServices, which Electron's framework has loaded; the system libraries were loaded only once an addon failed for a flat-namespace symbol, and this one loads | Electron's system libraries loaded before an app's first native addon, as its framework has them ([macOS](#macos-an-app-bundle-and-the-systems-libraries); `test/macos-libraries.test.cjs`: an addon that links only the Objective-C runtime finds the class in a registered process, failing before). Of the class names in Claude's addon, it was the only class its own links did not bring | Not run here: the sign-in and its challenge are the user's |
+| Bitwarden 2026.2.1 | 39.2.6 | `loadFirstAvailable` in `@bitwarden/desktop-napi`: "symbol not found in flat namespace '_OBJC_CLASS_$_ASCredentialIdentityStore'" | The system libraries Electron's framework links, loaded before an app's first native addon | — |
 | | | Then "Cannot read properties of undefined (reading 'replace')", its `cleanUserAgent` reading `win.webContents.userAgent` | `webContents.userAgent`, and the user agents chained as Electron's | — |
 | | | Then "response.setEncoding is not a function" (electron-updater's check) | `net.request`'s response an `IncomingMessage`, a Readable | — |
 | | | Then "path must be shorter than SUN_LEN" for its IPC socket: scalpel's scratch home was under the system's long temporary folder (113 bytes, past `sun_path`'s 104) | scalpel gives an unbound run a short home, `/tmp/scalpel-home-XXXXXX` (scalpel's, not the emulation's) | Its login page, drawn ("Se connecter à Bitwarden"); nothing typed into it |

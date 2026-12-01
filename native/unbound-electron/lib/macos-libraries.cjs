@@ -6,12 +6,13 @@
 // links some sixty system frameworks and libraries, loaded with it before any addon. A Node links none of them, and
 // such an addon fails to load: Bitwarden's desktop-napi did, "symbol not found in flat namespace
 // '_OBJC_CLASS_$_ASCredentialIdentityStore'" (AuthenticationServices), and took the app down with it.
+// An addon may also look an Objective-C class up as it runs (`objc_getClass`, as Rust's objc2 does) without linking
+// its framework: it loads, and finds nothing. Claude's @ant/claude-native did, its sign-in (`AuthRequest.start`)
+// aborting the app: objc2's panic, "class ASWebAuthenticationSession could not be found" (src/platform/macos/web_auth.rs).
 //
-// On macOS, process.dlopen (which `require` of a .node file uses) loads an addon that fails so again, once those
-// libraries are loaded. An app with no such addon never loads them (they cost some 60 ms, and 2 MB of physical
-// footprint: they are the system's, mapped from its shared cache already). A first try binds every symbol at once
-// (RTLD_NOW), so that one left to the flat namespace fails there, not at its first call; one that dyld refuses
-// otherwise is tried again as it was asked, and an error from the addon's own start stands as it is.
+// On macOS, process.dlopen (which `require` of a .node file uses) loads those libraries before the first addon, as
+// Electron has them, then the addon as it was asked. An app with no native addon never loads them (some 40 ms
+// warm, 265 ms cold, measured on an M1 Pro; they are the system's, mapped from its shared cache already).
 //
 // A system library is loaded through process.dlopen too, which then throws ("did not self-register": it is no addon);
 // it stays loaded nonetheless, as every library of the shared cache does once loaded (dyld never unloads them).
@@ -90,19 +91,17 @@ const LIBRARIES = [
   '/usr/lib/libsandbox.1.dylib',
 ];
 
-const FLAT_NAMESPACE = /symbol not found in flat namespace/;
 const INSTALLED = Symbol.for('unbound-electron.macos-libraries');
 
 /**
- * `target.dlopen` (process's) made to load Electron's system libraries before an addon that fails for a symbol left
- * to the flat namespace, once, and to load that addon again. Returns what it did: { loaded() } (have the libraries been
- * loaded), or null where it does nothing (not macOS).
+ * `target.dlopen` (process's) made to load Electron's system libraries before the first addon, once, then each addon
+ * as it was asked. Returns what it did: { loaded() } (have the libraries been loaded), or null where it does nothing
+ * (not macOS).
  */
 function install({ target = process, platform = process.platform, libraries = LIBRARIES } = {}) {
   if (platform !== 'darwin' || typeof target.dlopen !== 'function') return null;
   if (target.dlopen[INSTALLED]) return target.dlopen[INSTALLED];
   const original = target.dlopen;
-  const { RTLD_LAZY = 1, RTLD_NOW = 2 } = os.constants.dlopen || {};
   let loaded = false;
   const state = { loaded: () => loaded };
   const loadLibraries = () => {
@@ -114,17 +113,8 @@ function install({ target = process, platform = process.platform, libraries = LI
     }
   };
   const dlopen = function dlopen(module, filename, flags) {
-    const asked = arguments.length > 2 ? [module, filename, flags] : [module, filename];
-    if (loaded) return original.apply(this, asked);
-    try {
-      return original.call(this, module, filename, ((flags === undefined ? RTLD_LAZY : flags) & ~RTLD_LAZY) | RTLD_NOW);
-    } catch (e) {
-      // (An error that is not dyld's, "dlopen(…): …", came once the addon was loaded, from its start: it stands.)
-      const message = String(e && e.message);
-      if (!message.startsWith('dlopen(')) throw e;
-      if (FLAT_NAMESPACE.test(message)) loadLibraries();
-      return original.apply(this, asked);
-    }
+    if (!loaded) loadLibraries();
+    return original.apply(this, arguments);
   };
   dlopen[INSTALLED] = state;
   target.dlopen = dlopen;
