@@ -577,6 +577,14 @@ pub struct Node {
     pub iframe: Option<Box<Iframe>>,
     /// The element's transitions and animations, and the opacity an animation moves (the C# `Transitions`,
     /// `Animations`, `AnimatedOpacity`).
+    /// Its transformation's functions (`transform`, `translate`, `rotate`, `scale` and `transform-origin`), when it
+    /// has one: a transition of it interpolates them as Blink does (a chevron turned about its centre stays there), not
+    /// its matrix.
+    pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
+    /// Its visibility as drawn, then as it computes (record VISIBILITY; `VISIBLE`, `HIDDEN`, `COLLAPSE`), [0, 0] when
+    /// both are visible. An element's differ while a transition of its visibility runs (`Compilation::visibility_held`,
+    /// Blink's `CSSVisibilityInterpolationType`), which its host runs; a text leaf's are its element's as drawn.
+    pub visibility: [u8; 2],
     pub motion: Option<Box<NodeMotion>>,
     /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
     /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
@@ -593,6 +601,9 @@ pub struct Node {
     /// An element's mix-blend-mode: 0 normal, else the bundle's BLEND byte; drawn, with all it holds, as one picture
     /// blended with what is under it, a stacking context (the C# `LilyNode.Blend`).
     pub blend: u8,
+    /// A box that scrolls: the bars its style gives it (CSS Scrollbars 1's scrollbar-width and scrollbar-color, or
+    /// `::-webkit-scrollbar`), the host's to draw (bundle prop SCROLLBAR); None, the platform's.
+    pub scrollbar: Option<Box<crate::computed::CompiledScrollbar>>,
     /// text-overflow: ellipsis on a block container that clips its overflow (CSS Overflow 4 §4): on each of its lines, the
     /// text past its content edge hidden and an ellipsis drawn after what still fits (the C# `LilyNode.TextOverflowEllipsis`).
     pub text_overflow: bool,
@@ -617,6 +628,16 @@ pub struct NodeMotion {
     pub animations: Option<Vec<crate::motion::Animation>>,
     /// An element whose opacity an animation moves: its own opacity, the element compiled at opacity 1.
     pub animated_opacity: Option<f64>,
+}
+
+/// `Node::visibility`'s values (record VISIBILITY).
+pub const VISIBLE: u8 = 0;
+pub const HIDDEN: u8 = 1;
+pub const COLLAPSE: u8 = 2;
+
+/// A computed visibility as `Node::visibility` gives it.
+pub fn visibility_code(visible: bool, collapsed: bool) -> u8 {
+    if visible { VISIBLE } else if collapsed { COLLAPSE } else { HIDDEN }
 }
 
 impl Node {
@@ -674,11 +695,14 @@ impl Node {
             list_text_rgba: 0,
             iframe: None,
             motion: None,
+            transform_source: None,
+            visibility: [VISIBLE; 2],
             group_opacity: None,
             filter: None,
             clip_path: None,
             backdrop: None,
             blend: 0,
+            scrollbar: None,
             text_overflow: false,
             background_clip: BACKGROUND_CLIP_BORDER_BOX,
             line_height_fixed: false,

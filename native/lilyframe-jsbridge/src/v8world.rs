@@ -785,6 +785,73 @@ fn base64_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     }
 }
 
+/// `__lily_value_kind(v)`: what a value is by its internal type, as V8 itself tells it (v8::Value's brand checks, which
+/// run no getter, trap or toString of the page's), for the console's text and an exception's (01-core.js's textOf, as
+/// V8's own V8ValueStringBuilder and Object::NoSideEffectsToString tell them apart). lilyjs.c's value_kind_call, the
+/// same names.
+fn value_kind_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let v = args.get(0);
+    let kind: &[u8] = if !v.is_object() {
+        b"primitive"
+    } else if v.is_proxy() {
+        b"proxy"
+    } else if v.is_native_error() {
+        b"error"
+    } else if v.is_array() {
+        b"array"
+    } else if v.is_function() {
+        b"function"
+    } else if v.is_date() {
+        b"date"
+    } else if v.is_reg_exp() {
+        b"regexp"
+    } else if v.is_arguments_object() {
+        b"arguments"
+    } else if v.is_number_object() {
+        b"number"
+    } else if v.is_string_object() {
+        b"string"
+    } else if v.is_boolean_object() {
+        b"boolean"
+    } else if v.is_symbol_object() {
+        b"symbol"
+    } else if v.is_big_int_object() {
+        b"bigint"
+    } else {
+        b"object"
+    };
+    rv.set(utf8(scope, kind).into());
+}
+
+/// `__lily_error_where(error)`: where a native error was made, `[file, line, column]` (1-based), from the stack V8
+/// captured as it was made (v8::Exception::CreateMessage, what V8 builds an uncaught exception's message from: no
+/// `stack` getter, no Error.prepareStackTrace runs); nothing for what is not a native error. The location of an
+/// ErrorEvent (05-events.js's reportException), as Blink takes it from that message.
+fn error_where_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let e = args.get(0);
+    if !e.is_native_error() {
+        return;
+    }
+    let message = v8::Exception::create_message(scope, e);
+    let Some(line) = message.get_line_number(scope) else { return };
+    let column = message.get_start_column() + 1;
+    let file: v8::Local<v8::Value> = match message.get_script_resource_name(scope) {
+        Some(name) if name.is_string() => name,
+        _ => utf8(scope, b"").into(),
+    };
+    let line = v8::Number::new(scope, line as f64);
+    let column = v8::Number::new(scope, column as f64);
+    let place = v8::Array::new_with_elements(scope, &[file, line.into(), column.into()]);
+    rv.set(place.into());
+}
+
+/// Whether the console's text is the developer's detailed one (LFJS_CONSOLE_DETAIL set, and not "0"; 07-window.js):
+/// told to every realm of every world as it is made (`__lily_console_detail`).
+fn console_detail() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LFJS_CONSOLE_DETAIL").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0"))
+}
+
 /// A big script's text given as a string (a worker's, `importScripts`'): compiled as the page's own sources are
 /// (source_text: one byte a character, from its mapped file), so that V8 keeps no copy of it in the heap for as long as
 /// the script lives, and the caller's string can go. VS Code's editor and TextMate workers held their sources as 6.6 and
@@ -867,7 +934,13 @@ fn install_globals(scope: &mut v8::PinScope, worker: bool) {
     let global = scope.get_current_context().global(scope);
     put_functions!(scope, global, "__lily_host" => host_call, "__lily_eval" => eval_call, "__lily_microtasks" => microtasks_call,
         "__lily_entries" => entries_call,
-        "__lily_bytes" => bytes_call, "__lily_binary" => binary_call, "__lily_base64" => base64_call);
+        "__lily_bytes" => bytes_call, "__lily_binary" => binary_call, "__lily_base64" => base64_call,
+        "__lily_value_kind" => value_kind_call, "__lily_error_where" => error_where_call);
+    if console_detail() {
+        let k = utf8(scope, b"__lily_console_detail");
+        let on = v8::Boolean::new(scope, true);
+        global.set(scope, k.into(), on.into());
+    }
     if !worker {
         put_functions!(scope, global, "__lily_new_realm" => new_realm_call);
     }
@@ -992,7 +1065,8 @@ fn wasm_now(_: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::
     rv.set_double(START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0);
 }
 
-/// room(): the bytes the world may still take (-1: no limit).
+/// room(): the bytes the world may still take (-1: no limit). Also __dom.imageRoom(), the room a canvas's cache of
+/// decoded images measures its budget by (src/dom/js/0864-canvas.js).
 fn wasm_room(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let w = world(scope);
     rv.set_double(room_of(scope, w).map_or(-1.0, |r| r as f64));
@@ -1346,6 +1420,80 @@ fn image_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut
         }
         Err(e) => rv.set(utf8(scope, e.as_bytes()).into()),
     }
+}
+
+/// An image file as __dom.imageInfo and __dom.imageDecode take it: a typed array's own bytes (read in place: its
+/// buffer neither shared nor detached), or a string of its base64 (`Text`, copied).
+enum ImageSource {
+    View(*const u8, usize),
+    Text(Vec<u8>),
+}
+
+impl ImageSource {
+    fn of(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<ImageSource> {
+        if v.is_string() {
+            return Some(ImageSource::Text(v.to_rust_string_lossy(scope).into_bytes()));
+        }
+        let view = v8::Local::<v8::ArrayBufferView>::try_from(v).ok()?;
+        let buffer = view.buffer(scope)?;
+        if buffer.was_detached() || buffer.get_backing_store().is_shared() {
+            return None;
+        }
+        let (p, n) = (view.data() as *const u8, view.byte_length());
+        (n == 0 || !p.is_null()).then_some(ImageSource::View(p, n))
+    }
+
+    /// The bytes, and whether they are base64.
+    fn bytes(&self) -> (&[u8], bool) {
+        match self {
+            // SAFETY: the view's own bytes, alive while it is (an argument of the call); nothing runs meanwhile.
+            ImageSource::View(p, n) => (if *n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(*p, *n) } }, false),
+            ImageSource::Text(t) => (t, true),
+        }
+    }
+}
+
+/// __dom.imageInfo(source), as dombind.c's: an image file's [width, height as it shows, orientation, format]
+/// (src/image: `info`), or null for what is no image file of a format the bridge decodes.
+fn image_info_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Some(source) = ImageSource::of(scope, args.get(0)) else { return rv.set_null() };
+    let (bytes, in_base64) = source.bytes();
+    match crate::image::info(bytes, in_base64) {
+        Some(found) => {
+            let items: Vec<v8::Local<v8::Value>> = found.iter().map(|&x| v8::Number::new(scope, f64::from(x)).into()).collect();
+            rv.set(v8::Array::new_with_elements(scope, &items).into());
+        }
+        None => rv.set_null(),
+    }
+}
+
+/// __dom.imageDecode(source, out), as dombind.c's: the image's pixels as they show into `out`, a Uint8ClampedArray the
+/// surface made of their size (src/image: `decode_into`); true, or false with `out` as it was (not decoded; `out`
+/// another kind of array, shared, detached or over the source's bytes).
+fn image_decode_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let target = args.get(1);
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(target) else { return rv.set_bool(false) };
+    if !target.is_uint8_clamped_array() && !target.is_uint8_array() {
+        return rv.set_bool(false);
+    }
+    let Some(buffer) = view.buffer(scope) else { return rv.set_bool(false) };
+    if buffer.was_detached() || buffer.get_backing_store().is_shared() {
+        return rv.set_bool(false);
+    }
+    let (p, n) = (view.data() as *mut u8, view.byte_length());
+    if n > 0 && p.is_null() {
+        return rv.set_bool(false);
+    }
+    let Some(source) = ImageSource::of(scope, args.get(0)) else { return rv.set_bool(false) };
+    let (bytes, in_base64) = source.bytes();
+    let (s0, o0) = (bytes.as_ptr() as usize, p as usize);
+    if n > 0 && !bytes.is_empty() && s0 < o0 + n && o0 < s0 + bytes.len() {
+        return rv.set_bool(false);
+    }
+    // SAFETY: the view's own bytes, alive while it is (an argument of this call), apart from the source's (checked
+    // above); nothing runs meanwhile.
+    let out: &mut [u8] = if n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(p, n) } };
+    rv.set_bool(crate::image::decode_into(bytes, in_base64, out));
 }
 
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).
@@ -2024,6 +2172,77 @@ fn version(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v
     rv.set_double(unsafe { dom::lfdom_version(dom_of(scope)) });
 }
 
+/// The user's own user agent (`LILYFRAME_USER_AGENT`), or undefined: `dom::lfdom_user_agent`.
+fn user_agent(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let p = unsafe { dom::lfdom_user_agent(dom_of(scope), &mut n) };
+    if !p.is_null() {
+        rv.set(string_of(scope, p, n).into());
+    }
+}
+
+fn hold(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    rv.set_uint32(unsafe { dom::lfdom_hold(dom_of(scope), id) });
+}
+
+/// The node's wrapper was collected (src/dom/mod.rs, Dom::unhold).
+fn unhold(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    unsafe { dom::lfdom_unhold(dom_of(scope), id) };
+}
+
+/// The node's WEAK subtree made strong again: its root, or 0 (Dom::promote).
+fn promote(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    rv.set_uint32(unsafe { dom::lfdom_promote(dom_of(scope), id) });
+}
+
+/// The roots of the WEAK subtrees made strong again since the last call (Dom::take_promoted).
+fn promoted(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let ids = unsafe { dom::lfdom_promoted(dom_of(scope), &mut n) };
+    rv.set(array_of(scope, ids, n).into());
+}
+
+/// What the last reclaim found of the subtrees kept by their held nodes (Dom::held_report).
+fn held(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let ids = unsafe { dom::lfdom_held(dom_of(scope), &mut n) };
+    rv.set(array_of(scope, ids, n).into());
+}
+
+/// A collection, when enough nodes wait for their wrappers to be collected (Dom::take_collect_advice): 1 if one was
+/// asked for. Moderate memory pressure starts an incremental marking (no pause of a full collection); it ends in the
+/// next steps and tasks, and the registry's cleanup task, pumped with the jobs, names the wrappers it found collected.
+fn collect(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    if unsafe { dom::lfdom_collect_advised(dom_of(scope)) } == 0 {
+        rv.set_uint32(0);
+        return;
+    }
+    scope.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    rv.set_uint32(1);
+}
+
+/// Wrappers of subtrees out of every document held weakly from now on (Dom::weak_wrappers).
+fn weak_wrappers(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let on = u(scope, &args, 0);
+    unsafe { dom::lfdom_weak_wrappers(dom_of(scope), on) };
+}
+
+/// A node kept by raw id for now: the next reclaim keeps its subtree, that time only.
+fn keep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    unsafe { dom::lfdom_keep(dom_of(scope), id) };
+}
+
+/// The nodes nothing reaches any more, freed: their ids (src/dom/mod.rs, Dom::reclaim).
+fn reclaim(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut n = 0usize;
+    let ids = unsafe { dom::lfdom_reclaim(dom_of(scope), &mut n) };
+    rv.set(array_of(scope, ids, n).into());
+}
+
 fn elements(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let Ok(arg) = s(scope, &args, 2) else { return };
     let (root, how) = (u(scope, &args, 0), u(scope, &args, 1));
@@ -2226,7 +2445,9 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
+        "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
+        "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
+        "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());

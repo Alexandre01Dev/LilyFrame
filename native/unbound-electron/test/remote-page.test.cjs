@@ -92,6 +92,44 @@ test("the cookie store keeps a server's cookies by RFC 6265's rules and gives th
   assert.equal(out.loopbackSecure, true, 'this machine is a secure address for cookies, as Chromium treats it');
 });
 
+// A Domain is checked against the public suffix list as Chromium checks it (cookie_util.cc GetCookieDomainWithString,
+// the private registries included). Before, only a Domain without a dot was refused: `co.uk` or `github.io` made a
+// cookie every site under that suffix was sent, and a suffix's own host naming itself set a cookie for all of them.
+test("a cookie's Domain is refused when it is a public suffix, private registries included, as Chromium refuses it", () => {
+  const out = probe(`
+    const { CookieStore } = require(${COOKIES});
+    const jar = new CookieStore(null);
+    const set = (url, line) => jar.setFromHeader(url, line, { http: true });
+    const results = {
+      suffix: set('https://a.example.co.uk/', 'suffix=1; Domain=co.uk; Path=/'),
+      registrable: set('https://a.example.co.uk/', 'registrable=2; Domain=example.co.uk; Path=/'),
+      privateSuffix: set('https://x.github.io/', 'pages=3; Domain=github.io; Path=/'),
+      ownSite: set('https://x.github.io/', 'own=4; Domain=x.github.io; Path=/'),
+      suffixHost: set('https://co.uk/', 'itself=5; Domain=co.uk; Path=/'),
+      ip: set('http://127.0.0.1/', 'ip=6; Domain=127.0.0.1; Path=/'),
+    };
+    let api = null;
+    try { await jar.set({ url: 'https://x.github.io/', name: 'api', value: '7', domain: '.github.io' }); api = 'set'; } catch (e) { api = e.message; }
+    const all = await jar.get({});
+    return {
+      results,
+      api,
+      otherUK: jar.header('https://b.example.co.uk/'),
+      otherSuffixSite: jar.header('https://a.co.uk/'),
+      otherPages: jar.header('https://y.github.io/'),
+      pages: jar.header('https://deep.x.github.io/'),
+      domains: Object.fromEntries(all.map((c) => [c.name, c.domain])),
+    };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.results, { suffix: false, registrable: true, privateSuffix: false, ownSite: true, suffixHost: true, ip: true });
+  assert.equal(out.api, 'Failed to set cookie with an invalid domain attribute', 'session.cookies.set applies the same rule');
+  assert.equal(out.otherUK, 'registrable=2');
+  assert.equal(out.otherSuffixSite, '', "a suffix's own host keeps a cookie naming itself as its own alone");
+  assert.equal(out.otherPages, '', 'another site under github.io gets nothing of x.github.io');
+  assert.equal(out.pages, 'own=4');
+  assert.deepEqual(out.domains, { registrable: '.example.co.uk', own: '.x.github.io', itself: 'co.uk', ip: '127.0.0.1' });
+});
+
 test("session.cookies is Electron's: get, set, remove, the changed event, and a persistent session's file", () => {
   const out = probe(`
     const fs = require('node:fs');
@@ -385,6 +423,82 @@ test("a page from the web is kept where the spool mirrors its address, at the ad
   // (The page's script sets a cookie, may not replace an HttpOnly one, and reads its own origin's only.)
   assert.deepEqual(out.answers, ['1', '1', 'seen=1; fromPage=3', '1']);
   assert.deepEqual(out.prevented, ['/app/other'], "will-navigate is told the address, read against the page's");
+});
+
+test("an iframe of a page from the web is a subframe as Electron has it: its events, mainFrame.frames, webRequest's subFrame, its own cookies", () => {
+  const out = probe(`
+    const fs = require('node:fs');
+    const { BrowserWindow, session, webFrameMain, webContents } = require('electron');
+    const page = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>page</p>'); });
+    // (The frame's site another host, localhost: cookies are a host's whatever its port, RFC 6265 §8.5 and Chromium's
+    // cookie store, so a server on another port of 127.0.0.1 would share the page's.)
+    const other = await new Promise((resolve) => {
+      const server = http.createServer((req, res) => {
+        if (req.url === '/start') { res.writeHead(302, { location: '/frame' }); res.end(); return; }
+        res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'frameSide=2; Path=/' });
+        res.end('<p>frame</p>');
+      });
+      server.listen(0, '::', () => { server.unref(); resolve('http://localhost:' + server.address().port); });
+    });
+    const strip = (u) => String(u).split(page).join('PAGE').split(other).join('OTHER');
+    const win = new BrowserWindow({ show: false });
+    const wc = win.webContents;
+    wc._url = page + '/index.html';
+    await session.defaultSession.cookies.set({ url: page + '/', name: 'pageSide', value: '1' });
+    const events = [];
+    wc.on('frame-created', (e, d) => events.push(['frame-created', strip(d.frame.url), d.frame.name, d.frame.parent === wc.mainFrame]));
+    wc.on('did-start-navigation', (d, url, inPlace, isMainFrame) => events.push(['did-start-navigation', strip(url), isMainFrame]));
+    wc.on('did-redirect-navigation', (d, url, inPlace, isMainFrame) => events.push(['did-redirect-navigation', strip(url), isMainFrame]));
+    wc.on('did-frame-navigate', (e, url, code, text, isMainFrame, pid, rid) => events.push(['did-frame-navigate', strip(url), code, text, isMainFrame, pid === wc.getProcessId(), rid === (wc.mainFrame.frames[0] || {}).routingId]));
+    wc.on('did-frame-finish-load', (e, isMainFrame, pid, rid) => events.push(['did-frame-finish-load', isMainFrame, rid === (wc.mainFrame.frames[0] || {}).routingId]));
+    const requests = [];
+    session.defaultSession.webRequest.onBeforeRequest((d, cb) => { requests.push([strip(d.url), d.resourceType, d.frame === (wc.mainFrame.frames[0] || null)]); cb({}); });
+    const ask = (msg) => new Promise((resolve) => win._request(msg, (a) => resolve(JSON.parse(a))));
+    const answer = await ask({ t: 'frame-load', url: other + '/start', name: 'challenge', parent: 0 });
+    const frame = wc.mainFrame.frames[0];
+    win._windowEvent({ ev: 'frame-loaded', frame: answer.frame });
+    const tree = {
+      frames: wc.mainFrame.frames.length,
+      subtree: wc.mainFrame.framesInSubtree.map((f) => strip(f.url)),
+      frame: { url: strip(frame.url), origin: strip(frame.origin), name: frame.name, top: frame.top === wc.mainFrame, parent: frame.parent === wc.mainFrame },
+      byId: webFrameMain.fromId(frame.processId, frame.routingId) === frame,
+      byToken: webFrameMain.fromFrameToken(frame.processId, frame.frameToken) === frame,
+      contents: webContents.fromFrame(frame) === wc,
+    };
+    const cookies = {
+      frame: await ask({ t: 'cookie-get', url: answer.url, frame: answer.frame }),
+      page: await ask({ t: 'cookie-get', url: wc._url }),
+      // (A frame names another origin's address: its own origin's cookies all the same.)
+      forged: await ask({ t: 'cookie-get', url: page + '/', frame: answer.frame }),
+    };
+    win._windowEvent({ ev: 'frame-gone', frame: answer.frame });
+    return {
+      answer: { frame: answer.frame === frame.routingId, url: strip(answer.url), status: answer.status, text: fs.readFileSync(answer.file, 'utf8'), base: strip(answer.base), inRoot: answer.file.startsWith(answer.root) },
+      events, requests, tree, cookies,
+      gone: { frames: wc.mainFrame.frames.length, detached: frame.detached, byId: webFrameMain.fromId(frame.processId, frame.routingId) || null },
+      refused: await ask({ t: 'frame-load', url: 'file:///etc/hosts', name: '', parent: 0 }),
+    };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.answer, { frame: true, url: 'OTHER/frame', status: 200, text: '<p>frame</p>', base: 'OTHER', inRoot: true });
+  assert.deepEqual(out.events, [
+    ['frame-created', 'OTHER/start', 'challenge', true],
+    ['did-start-navigation', 'OTHER/start', false],
+    ['did-redirect-navigation', 'OTHER/frame', false],
+    ['did-frame-navigate', 'OTHER/frame', 200, 'OK', false, true, true],
+    ['did-frame-finish-load', false, true],
+  ]);
+  assert.deepEqual(out.requests, [['OTHER/start', 'subFrame', true], ['OTHER/frame', 'subFrame', true]]);
+  assert.deepEqual(out.tree, {
+    frames: 1,
+    subtree: ['PAGE/index.html', 'OTHER/frame'],
+    frame: { url: 'OTHER/frame', origin: 'OTHER', name: 'challenge', top: true, parent: true },
+    byId: true,
+    byToken: true,
+    contents: true,
+  });
+  assert.deepEqual(out.cookies, { frame: 'frameSide=2', page: 'pageSide=1', forged: 'frameSide=2' });
+  assert.deepEqual(out.gone, { frames: 0, detached: true, byId: null });
+  assert.deepEqual(out.refused, { error: 'not an address of the web' });
 });
 
 // ---- The live test: a page from the web in a FrogLight window ----

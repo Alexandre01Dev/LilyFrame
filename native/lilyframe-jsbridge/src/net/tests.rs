@@ -29,6 +29,8 @@ struct HostLog {
     fetched: Vec<String>,
     /// Operations of the bridge's own that reached the host (there must be none).
     leaked: Vec<String>,
+    /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
+    canvases: Vec<String>,
 }
 
 unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
@@ -43,6 +45,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "console" => {
             log.console.push(arg);
             None
+        }
+        "canvas" => {
+            log.canvases.push(arg);
+            Some("1".to_string())
         }
         "fetch" => {
             let url = crate::json::Json::parse(&arg).ok().and_then(|j| j.get("url").and_then(|u| u.str().map(str::to_owned))).unwrap_or_default();
@@ -73,6 +79,11 @@ impl Page {
 
     /// The same, its iframes given realms of their own (`frameScripts`) when asked.
     fn with(caps: Option<&str>, href: &str, frame_scripts: bool) -> Page {
+        Page::of(caps, href, frame_scripts, EMPTY_DOCUMENT)
+    }
+
+    /// A page of this document (the host's JSON of it).
+    fn of(caps: Option<&str>, href: &str, frame_scripts: bool, document: &str) -> Page {
         let log = Box::new(Mutex::new(HostLog::default()));
         let js = unsafe { lfjs_new(Some(host), (&*log) as *const Mutex<HostLog> as *mut c_void, 128 << 20, 1 << 20, LFJS_DOM) };
         assert!(!js.is_null());
@@ -81,7 +92,7 @@ impl Page {
             assert_eq!(unsafe { lfjs_set_capabilities(js, c.as_ptr().cast(), c.len()) }, 0, "{c}");
         }
         let p = Page { js, log, started: Instant::now() };
-        p.call("__lily_load", &format!("{{\"href\":{},\"frameScripts\":{frame_scripts},\"document\":{EMPTY_DOCUMENT}}}", crate::json::quote(href)));
+        p.call("__lily_load", &format!("{{\"href\":{},\"frameScripts\":{frame_scripts},\"document\":{document}}}", crate::json::quote(href)));
         p.call("__lily_run", "");
         p
     }
@@ -311,6 +322,7 @@ fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
             thread::sleep(Duration::from_millis(50));
             let _ = s.shutdown(Shutdown::Both);
         }
+        "/image.png" => respond(&mut s, "200 OK", &[("Content-Type", "image/png".into())], &crate::image::png::encode(&IMAGE_RGBA.concat(), 2, 2)),
         "/ws" => websocket(s, &req)?,
         _ => respond(&mut s, "404 Not Found", &[], format!("no route {route} on {port}").as_bytes()),
     }
@@ -518,6 +530,9 @@ fn gzip_zeros(n: usize) -> Vec<u8> {
     b.out.extend_from_slice(&(n as u32).to_le_bytes());
     b.out
 }
+
+/// `/image.png`'s pixels (2 x 2, one half transparent).
+const IMAGE_RGBA: [[u8; 4]; 4] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [10, 20, 30, 0]];
 
 fn allow(server: &Server) -> String {
     format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"]}}}}"#, server.port)
@@ -1288,4 +1303,33 @@ fn security_the_address_really_connected_to_is_checked_against_the_local_network
     let r = p.run("try { await fetch('http://does-not-resolve.invalid/'); return 'fetched'; } catch (e) { return e.message; }");
     assert!(r.contains("the name does not resolve"), "{r}");
     p.assert_no_leak();
+}
+
+/// An image of another origin the 'net' capability reaches is fetched natively, decoded and drawn into a canvas as
+/// Chromium draws it, and taints it (the host does not say whether a CORS check passed: none is taken as passed): the
+/// host is given its pixels to show, the page cannot read them back. (Before: the img fired error when the host kept no
+/// copy of its bytes, and a canvas drew nothing of an image anyway.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn an_image_of_another_origin_is_drawn_into_a_canvas_and_taints_it() {
+    let s = server();
+    let document = r##"{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[{"i":20,"t":"canvas","a":{"id":"cv","width":"2","height":"2"},"c":[]}]}]}]}"##;
+    let p = Page::of(Some(&allow(&s)), "file:///site/index.html", false, document);
+    let r = p.run(&format!(
+        "const i = await new Promise((r) => {{ const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = 'http://127.0.0.1:{}/image.png'; }});
+         if (!i) return 'error';
+         const x = document.getElementById('cv').getContext('2d'); x.drawImage(i, 0, 0);
+         let read; try {{ x.getImageData(0, 0, 1, 1); read = 'none'; }} catch (e) {{ read = e.name; }}
+         return [i.naturalWidth, i.naturalHeight, i.currentSrc.endsWith('/image.png'), read];",
+        s.port
+    ));
+    assert_eq!(r, r#"[2,2,true,"SecurityError"]"#);
+    p.call("__lily_mutations", "");
+    let log = p.log.lock().unwrap();
+    let shown = log.canvases.iter().rev().find(|a| a.starts_with("20 ")).expect("the host is given the canvas to show");
+    let parts: Vec<&str> = shown.split(' ').collect();
+    assert_eq!((parts[1], parts[2]), ("2", "2"));
+    let drawn = crate::image::unbase64(parts[3].as_bytes()).unwrap();
+    // (The transparent pixel draws nothing: transparent black stays.)
+    assert_eq!(drawn, [&IMAGE_RGBA[..3].concat()[..], &[0, 0, 0, 0]].concat());
 }

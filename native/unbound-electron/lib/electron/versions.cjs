@@ -29,9 +29,37 @@ function systemVersion() {
   return system;
 }
 
-/** The default user agent (app.userAgentFallback's until an app sets one; a session's and a page's until they do). */
-function userAgent() {
-  return `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/${lilyframe} Electron/${electron} Safari/537.36`;
+/**
+ * The user's own user agent, when they gave one: UNBOUND_ELECTRON_USER_AGENT, else Chromium's `--user-agent=` switch on
+ * the command line (content/public/common/content_switches.cc, kUserAgent), else LILYFRAME_USER_AGENT (LilyFrame's own
+ * setting). It stands in for the default below, as the switch does for Chromium's, and an app still builds on it as it
+ * would on the default (Claude desktop's Windows MSIX build appends " MSIX" to app.userAgentFallback; its macOS build
+ * leaves the fallback as it is). It is the user's setting (scalpel's "User agent" field and its `--user-agent` option
+ * set the variable): unbound-electron never supplies a value for it.
+ */
+function userAgentOverride() {
+  const env = process.env.UNBOUND_ELECTRON_USER_AGENT;
+  if (env && env.trim()) return env.trim();
+  const arg = process.argv.find((a) => a.startsWith('--user-agent='));
+  const value = arg ? arg.slice('--user-agent='.length).trim() : '';
+  if (value) return value;
+  const lilyframeOwn = process.env.LILYFRAME_USER_AGENT;
+  return (lilyframeOwn && lilyframeOwn.trim()) || null;
+}
+
+/**
+ * The default user agent (app.userAgentFallback's until an app sets one; a session's and a page's until they do), built
+ * as Electron's BuildApplicationUserAgent (shell/common/application_info.cc): the app's name, its spaces removed, and its
+ * version come first (`Claude/1.2.3`), unless the name is Electron's own; then the engine's product and Electron's.
+ * LilyFrame stands where Electron has `Chrome/<version>`: the engine is LilyFrame, not Chromium. `app` is the app object
+ * (getName, getVersion), read on each call as Electron rebuilds its string when the name or version changes.
+ */
+function userAgent(app) {
+  const own = userAgentOverride();
+  if (own) return own;
+  const name = app ? String(app.getName() || '').replace(/ /g, '') : '';
+  const product = name && name !== 'Electron' ? `${name}/${app.getVersion()} ` : '';
+  return `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform}) AppleWebKit/537.36 (KHTML, like Gecko) ${product}LilyFrame/${lilyframe} Electron/${electron} Safari/537.36`;
 }
 
 /** A renderer's `process.versions`. */
@@ -39,4 +67,4 @@ function renderer() {
   return { ...process.versions, electron, chrome, lilyframe };
 }
 
-module.exports = { electron, chrome, lilyframe, renderer, systemVersion, userAgent };
+module.exports = { electron, chrome, lilyframe, renderer, systemVersion, userAgent, userAgentOverride };

@@ -129,7 +129,10 @@
   /* ---- the bar on top: the window's title bar too (no system one). Its first row is 48 pixels from the window's top,
      the window's buttons centred in it, and keeps clear of them: env(titlebar-area-*) says where they are (macOS: on
      the left, x past them; Windows, Linux: on the right, the area's width short of them; nothing without them). A
-     press on the header drags the window, but on what is pressed for something else. ---- */
+     press on the header drags the window, but on what is pressed for something else: its buttons, its fields, a crumb
+     that goes back, the language's menu. What only says something (the brand, the crumb of where one is, the status's
+     pills, the gaps between tools) drags it, as a title does: the last region under the pointer decides, and a no-drag
+     one there would keep the press for the page, which does nothing with it. ---- */
   header {
     flex: none;
     background: var(--panel);
@@ -138,7 +141,45 @@
     app-region: drag;
     -webkit-app-region: drag;
   }
-  header button, header input, header .crumb, header .status > *, header .langmenu { app-region: no-drag; -webkit-app-region: no-drag; }
+  header button, header input, header .crumb, header .langmenu { app-region: no-drag; -webkit-app-region: no-drag; }
+  header .crumbs .crumb.last { app-region: drag; -webkit-app-region: drag; }
+
+  /* ---- the glow: where one is, as a gradient behind the bar. The trees' accent; a tree's own colour (what it runs
+     on: FrogLight, Electron, Chromium…); a comparison's two, the first tree's on the left, the second's on the right;
+     the warning's while an unbound run is offered. Two layers: the new one fades in over the old, which then takes the
+     next. Short, as FrogLight draws every frame while something moves. ---- */
+  /* (The bar above the panes, its language menu over them: nothing in it clipped, the glow being its own size.) */
+  header { position: relative; z-index: 10; }
+  header > .top, header > .tools { position: relative; z-index: 1; }
+  header > .top { z-index: 2; }
+  .glow { position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 0; pointer-events: none; opacity: 0; transition: opacity 0.35s ease; }
+  .glow.on { opacity: 0.2; }
+  :root[data-theme="dark"] .glow.on { opacity: 0.3; }
+
+  /* ---- the split: two trees side by side, each its own lines and selection; the one the keys move in brighter, its
+     colour along its top. ---- */
+  main.split-main { display: flex; flex-direction: column; overflow: hidden; }
+  .split { flex: 1; min-height: 0; display: flex; gap: 12px; }
+  .pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; opacity: 0.72; transition: opacity 0.2s ease; position: relative; }
+  .pane.focused { opacity: 1; border-color: var(--tint); }
+  .pane .tintbar { position: absolute; left: 0; top: 0; right: 0; height: 3px; opacity: 0.35; }
+  .pane.focused .tintbar { opacity: 1; }
+  .pane .shade { position: absolute; left: 0; top: 0; right: 0; height: 96px; opacity: 0.07; pointer-events: none; }
+  .pane.focused .shade { opacity: 0.13; }
+  :root[data-theme="dark"] .pane.focused .shade { opacity: 0.2; }
+  .pane-head { position: relative; padding: 13px 14px 10px; display: flex; gap: 14px; align-items: center; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .pane-head .big { font-size: 24px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; white-space: nowrap; }
+  .pane-head .big small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .pane-head .who { min-width: 0; flex: 1; }
+  .pane-head .name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pane-head .what { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .pane-head .side { font: 600 10.5px var(--mono); color: var(--tint); border: 1px solid var(--tint); border-radius: 4px; padding: 1px 5px; flex: none; }
+  .pane .stack { margin: 10px 14px 0; height: 10px; position: relative; flex: none; }
+  .pane .rows { flex: 1; min-height: 0; overflow: auto; position: relative; margin-top: 8px; }
+  .pane .tree-head { position: relative; }
+  .pane .col-bar { width: 96px; }
+  .pane .row.sel { background: var(--panel-2); }
+  .pane.focused .row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--tint); }
   .top {
     display: flex; align-items: center; gap: 14px; min-height: 28px;
     padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px);
@@ -151,6 +192,12 @@
   .crumbs .crumb.last { color: var(--text); font-weight: 600; cursor: default; }
   .crumbs .crumb.last:hover { background: none; }
   .crumbs .sep { color: var(--faint); }
+  /* (Back, before the crumbs wherever there is somewhere to go back to: the earlier crumbs say where, but a pane too
+     narrow for them shows its last alone, and back is where a hand looks first.) */
+  .crumbs .back { flex: none; width: 20px; height: 24px; margin-right: -6px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .crumbs .back:hover { background: var(--line-2); color: var(--text); }
+  .crumbs .back:active { transform: translateX(-1px); }
+  .crumbs .back svg { width: 14px; height: 14px; }
   .status { display: flex; gap: 6px; align-items: center; flex: none; }
   .seg.theme { height: 24px; margin-left: 6px; }
   .seg.theme button { padding: 0 9px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
@@ -165,6 +212,15 @@
   .langbtn svg { width: 13px; height: 13px; flex: none; }
   .langbtn .code { font-weight: 600; letter-spacing: 0.02em; }
   .langbtn .caret { font-size: 8px; color: var(--faint); margin-left: 1px; }
+  /* (Splitting the pane with the keys: the window's own control, beside the theme and the language; side by side or
+     one above the other.) */
+  .splits { flex: none; display: flex; height: 24px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden; }
+  .splits button { width: 30px; height: 100%; padding: 0; border: 0; background: none; color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .splits button + button { border-left: 1px solid var(--line); }
+  .splits button:hover { background: var(--line-2); color: var(--text); }
+  .splits svg { width: 15px; height: 15px; flex: none; }
+  .topgap { display: none; }
+  .glow.instant { transition: none; }
   .langmenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 200px; padding: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 30px rgba(16, 22, 36, 0.14), 0 1px 3px rgba(16, 22, 36, 0.08); app-region: no-drag; -webkit-app-region: no-drag; }
   :root[data-theme="dark"] .langmenu { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4); }
   .langmenu[hidden] { display: none; }
@@ -184,12 +240,13 @@
   .busy .dot { animation: pulse 1s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: 0.25; } }
 
-  .tools { display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap; align-items: center; }
+  .tools { display: flex; gap: 5px; margin-top: 9px; flex-wrap: wrap; align-items: center; }
+  .tool svg { width: 13px; height: 13px; flex: none; margin-right: -1px; }
   .tool {
     border: 1px solid var(--line);
     background: var(--panel);
     border-radius: 6px;
-    padding: 3px 9px;
+    padding: 3px 8px;
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -220,7 +277,7 @@
   .message { margin: 12px 18px 0; padding: 7px 12px; border-radius: 7px; background: var(--accent-soft); color: var(--text); flex: none; }
 
   /* ---- the screen ---- */
-  main { flex: 1; overflow: auto; padding: 14px 18px 18px; }
+  main { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px 18px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; }
   .card > .title { padding: 10px 14px 0; font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
   .card > .title .sub { font-weight: 400; color: var(--muted); }
@@ -363,12 +420,19 @@
   .tag { flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
   .tag.native { border-color: var(--k-froglight); color: var(--k-froglight); }
   .tag.bridge { border-color: var(--g-js); color: var(--g-js); }
+  /* (Scalpel's own tree, in the list beside the others: said in the accent, filled, so it is found at a glance.) */
+  .tag.self { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .item.self .name { color: var(--muted); }
   .tag.exp { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); text-transform: uppercase; letter-spacing: 0.04em; font-size: 9.5px; }
   .list .name { font-weight: 600; min-width: 150px; }
   .list .go { flex: none; width: 124px; display: flex; justify-content: flex-end; }
   .tool.mini { height: 22px; padding: 1px 7px; font-size: 12px; gap: 5px; }
   .list .label { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .list .num { width: 96px; flex: none; }
+  .list .mem { width: 140px; flex: none; display: flex; align-items: baseline; white-space: nowrap; }
+  .list .mem .v { width: 74px; text-align: right; }
+  .list .mem .whole, .list .mem .rss { margin-left: 5px; }
+  .list .mem .rss { color: var(--faint); font-size: 11px; }
   .list .procs { width: 110px; flex: none; text-align: right; color: var(--muted); }
   .list .procs .num { width: auto; font-weight: 600; color: var(--text); margin-right: 3px; }
   .list .cpu { width: 64px; flex: none; color: var(--muted); }
@@ -432,37 +496,306 @@
   .run .head { display: flex; align-items: center; gap: 10px; padding: 10px 14px 0; }
   .run .head b { font-size: 14px; }
   .run .note { padding: 4px 14px 0; color: var(--muted); }
-  .log { margin: 8px 14px 12px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font: 11.5px/1.45 var(--mono); color: var(--muted); white-space: pre-wrap; word-break: break-all; max-height: 190px; overflow: auto; }
+  /* the run's output: a line a row, numbered since the run started; a click picks one, a shift-click a range, the
+     picked ones tinted as a list's selection; its own text not selectable, the page's picking instead */
+  .loghead { display: flex; align-items: center; gap: 8px; padding: 12px 14px 0; min-width: 0; }
+  .loghead .what { font-weight: 600; font-size: 12px; color: var(--text); flex: none; }
+  .loghead .count { color: var(--muted); font-size: 12px; flex: none; }
+  .loghead .hint { color: var(--faint); font-size: 12px; padding: 0; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+  .loghead .hint.said { color: var(--accent); font-weight: 600; }
+  .loghead .tool { flex: none; }
+  .log { position: relative; margin: 6px 14px 12px; padding: 4px 0; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font: 11.5px/1.45 var(--mono); color: var(--muted); max-height: 360px; overflow: auto; outline: none; user-select: none; -webkit-user-select: none; cursor: default; }
+  .log:focus { border-color: var(--line); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .log .ln { display: flex; min-height: 1.45em; }
+  .log .ln .no { flex: none; min-width: 5ch; padding: 0 10px 0 8px; text-align: right; color: var(--faint); }
+  .log .ln .tx { flex: 1 1 0; min-width: 0; padding-right: 10px; white-space: pre-wrap; word-break: break-all; }
+  .log .ln:hover { background: var(--track); }
+  .log .ln.on { background: var(--sel); color: var(--text); }
+  .log .ln.on .no { color: var(--accent); }
+  .log:focus .ln.on { box-shadow: inset 2px 0 0 var(--accent); }
+  .log .none { padding: 2px 10px; }
+  .run .settings-used { padding: 4px 14px 0; color: var(--muted); }
+  .run .settings-used code { font: 11.5px/1.45 var(--mono); color: var(--text); word-break: break-all; }
+  /* the run's settings: two columns, a row a setting, its options a segmented control, what it passes in mono */
+  .settings .title .tool { margin-left: auto; }
+  .sgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; padding: 0 14px 4px; }
+  .sgroup h3 { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 10px 0 2px; }
+  .sgroup .gabout { margin: 0 0 6px; color: var(--faint); font-size: 11.5px; }
+  .srow { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 3px 8px; margin: 0 -8px; border-radius: 7px; cursor: default; }
+  .srow.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .srow .slabel { flex: 0 0 150px; display: flex; align-items: center; gap: 6px; font-weight: 500; }
+  /* (a changed one's dot beside its label, never wrapped under it: the label's text wraps, the dot keeps its place) */
+  .srow.changed .slabel::after { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .srow .seg { flex: 0 1 auto; flex-wrap: wrap; height: auto; min-height: 24px; }
+  .srow .seg button { font-size: 12px; padding: 3px 9px; color: var(--muted); white-space: nowrap; }
+  .srow .seg button.on { color: var(--accent); }
+  .srow .seg button[data-value="default"] { font-style: italic; }
+  .srow .seg button[data-value="default"].on { font-style: normal; }
+  .srow .seg button:hover:not(.on) { background: var(--panel-2); color: var(--text); }
+  /* (a typed setting: its label over its field, the whole column wide; the user agent in its group, the more arguments after) */
+  .srow.text { margin-top: 4px; flex-direction: column; align-items: stretch; gap: 5px; padding-top: 6px; padding-bottom: 7px; }
+  .srow.text.extra { margin-top: 10px; }
+  .srow.text .slabel { flex: none; }
+  .srow .sfrom { font: 500 10.5px/16px var(--mono); color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 0 5px; }
+  .stext { width: 100%; box-sizing: border-box; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font: 12px var(--mono); }
+  .stext::placeholder { color: var(--faint); }
+  .stext:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .stext.bad, .stext.bad:focus { border-color: var(--up); }
+  .stext[readonly] { background: transparent; border-style: dashed; color: var(--muted); }
+  .stext[readonly]:focus { border-color: var(--line); box-shadow: none; }
+  .passes { margin: 10px 0 4px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); }
+  .passes .plabel { display: block; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 3px; }
+  .passes code { font: 11.5px/1.5 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+  .passes .none { color: var(--faint); }
+  .passes .sproblem { color: var(--up); }
+  .sabout { margin: 2px 14px 0; padding: 9px 0 0; border-top: 1px solid var(--line-2); color: var(--muted); min-height: 34px; }
+  .sabout code { font: 11.5px var(--mono); color: var(--accent); margin-right: 6px; }
   .pill.ended { background: var(--line-2); color: var(--text); }
   .pill.failed { background: var(--up); color: #fff; }
 
+  /* ---- the panes: the window shared as a tiling window manager (i3) shares a screen, a tree in each; drawn as Hyprland
+     draws its windows: gaps around them, rounded, a ring around each, the one with the keys in a gradient. One pane
+     alone fills the window unframed, its crumbs, status and tools in the window's bar. ---- */
+  :root { --ring-a: #1aa7ec; --ring-b: #0fc48a; --ring-off: #d5dae2; --ring-shadow: rgba(16, 22, 36, 0.12); --gap-bg: #e7eaef; }
+  :root[data-theme="dark"] { --ring-a: #33ccff; --ring-b: #00ff99; --ring-off: #363b46; --ring-shadow: rgba(0, 0, 0, 0.5); --gap-bg: #0d0f13; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { --ring-a: #33ccff; --ring-b: #00ff99; --ring-off: #363b46; --ring-shadow: rgba(0, 0, 0, 0.5); --gap-bg: #0d0f13; }
+  }
+  #tiling { flex: 1; min-height: 0; position: relative; background: var(--bg); }
+  body.multi #tiling { background: var(--gap-bg); }
+  .zone { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; }
+  .zin { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; background: var(--bg); }
+  .zhead { display: none; }
+  body.multi .zone { right: auto; bottom: auto; padding: 2px; border-radius: 12px; background: var(--ring-off); }
+  body.multi .zone.focused { background: linear-gradient(135deg, var(--ring-a), var(--ring-b)); box-shadow: 0 6px 20px var(--ring-shadow); }
+  body.multi .zin { border-radius: 10px; }
+  body.multi .zhead { display: block; flex: none; position: relative; overflow: hidden; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 10px 8px 12px; }
+  .zhead > .ztop, .zhead > .tools { position: relative; z-index: 1; }
+  .ztop { display: flex; align-items: center; gap: 10px; min-height: 24px; }
+  .ztop .crumbs { margin-left: -6px; }
+  .zhead .tools { margin-top: 7px; }
+  .zclose { flex: none; width: 24px; height: 24px; margin-left: -4px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--faint); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .zclose:hover { background: var(--line-2); color: var(--text); }
+  .zclose svg { width: 14px; height: 14px; }
+  /* (The grip: pressed and dragged, the pane goes where it is let go; so does the pane itself with ⌃ held.) */
+  .zgrip { flex: none; width: 16px; height: 24px; margin: 0 -4px 0 -4px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--faint); display: flex; align-items: center; justify-content: center; cursor: grab; }
+  .zgrip:hover { background: var(--line-2); color: var(--text); }
+  .zgrip svg { width: 8px; height: 14px; }
+  body.multi .zin > main { padding: 12px 14px 14px; }
+  body.multi .zin .message { margin: 10px 14px 0; }
+  body.multi header > .tools, body.multi header .crumbs, body.multi header .status { display: none; }
+  body.multi .topgap { display: block; flex: 1; }
+  /* (The dividers: in the gaps, pressed and dragged to share the space again, double-clicked to share it evenly; a
+     handle in the ring's colour where the pointer is. Their direction is split-row or split-column, never row: the
+     tree's .row would give a divider its padding (twice as wide, off the gap's middle), its bottom border (a line
+     under the panes) and its hover (a band over the gap and the next pane's edge).) */
+  .gutter { position: absolute; z-index: 5; }
+  .gutter.split-row { cursor: col-resize; }
+  .gutter.split-column { cursor: row-resize; }
+  .gutter::after { content: ""; position: absolute; left: 50%; top: 50%; border-radius: 3px; background: var(--ring-a); opacity: 0; transition: opacity 0.15s ease; }
+  .gutter.split-row::after { width: 4px; height: 40px; margin: -20px 0 0 -2px; }
+  .gutter.split-column::after { width: 40px; height: 4px; margin: -2px 0 0 -20px; }
+  .gutter:hover::after, .gutter.dragging::after { opacity: 1; }
+  body.dragging * { user-select: none; }
+  /* (The panes move as Hyprland's windows do: to their new place and size in a quarter of a second, eased out with a
+     touch of overshoot; a new one pops in, a closed one pops out. Not while a divider is dragged, nor while the window
+     is resized: the panes then follow the pointer, a frame each.) */
+  .zone { transition: left 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), top 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), width 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), height 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), opacity 0.2s ease; }
+  body.dragging .zone, body.instant .zone { transition: none; }
+  @keyframes zone-in { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: scale(1); } }
+  @keyframes zone-out { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.92); } }
+  .zone.pre { opacity: 0; transition: none; }
+  .zone.entering { animation: zone-in 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03) both; }
+  .zone.leaving { animation: zone-out 0.18s ease-in both; pointer-events: none; z-index: 0; }
+  /* (A pane narrower than the screens were drawn for: the summary's history under its bar, the tree's columns
+     tighter, its heading on one line.) */
+  .zone.narrow .summary { flex-wrap: wrap; gap: 14px 22px; }
+  .zone.narrow .total { min-width: 0; }
+  .zone.narrow .trendcol { flex: 1 1 100%; width: auto; border-left: 0; padding-left: 0; border-top: 1px solid var(--line-2); padding-top: 10px; }
+  .zone.narrow .col-bar { width: 84px; }
+  .zone.narrow .col-trend { width: 60px; }
+  .zone.narrow .tree-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* (The list of trees, narrow: each on two lines, what it is on the first (its button at the end), what it runs, how
+     many processes and its size on the second.) */
+  .list .br { display: none; }
+  .zone.narrow .list .item { flex-wrap: wrap; gap: 3px 10px; padding: 8px 12px; position: relative; }
+  .zone.narrow .list .br { display: block; flex: 0 0 100%; height: 0; }
+  .zone.narrow .list .kind { width: auto; }
+  .zone.narrow .list .name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .zone.narrow .list .item.has-go .name { margin-right: 112px; }
+  .zone.narrow .list .go { position: absolute; right: 12px; top: 6px; width: auto; }
+  .zone.narrow .list .label { flex: 1 1 0; margin-left: 30px; font-size: 12px; }
+  .zone.narrow .list .procs, .zone.narrow .list .cpu { width: auto; font-size: 12px; }
+  .zone.narrow .list .item > .num:not(.cpu) { width: auto; }
+  .zone.narrow .list .mem .v { width: auto; }
+  /* (A pane narrower still, a third of the window or less: what can be left out is, what must stay keeps its room.
+     Its head on one line, the last crumb (q goes back), the status's pills short; the tools without their keys (the
+     foot says them); the summary's figure, bar and history one under the other; a table wider than the pane scrolls
+     in its card; the tree keeps its names, its bars and histories left out.) */
+  .zone.compact .zhead { padding: 7px 8px 7px 10px; }
+  .zone.compact .ztop { gap: 8px; }
+  .zone.compact .crumbs .crumb:not(.last), .zone.compact .crumbs .sep { display: none; }
+  .zone.compact .crumbs .crumb.last { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .zone.compact .status .pill:not(.live):not(.gone):not(.mark) { display: none; }
+  .zone.compact .status .pill.busy { font-size: 0; padding: 2px 6px; }
+  .zone.compact .status .pill.busy .dot { margin-right: 0; vertical-align: 1px; }
+  .zone.compact .tools { gap: 4px; }
+  .zone.compact .tools .tool { padding: 3px 7px; gap: 4px; }
+  .zone.compact .tools .tool kbd, .zone.compact .tools .gap { display: none; }
+  .zone.compact main, body.multi .zone.compact .zin > main { padding: 10px; }
+  body.multi .zone.compact .zin .message { margin: 8px 10px 0; }
+  .zone.compact .card .body { padding: 8px 10px 10px; overflow-x: auto; }
+  .zone.compact .card > .title { padding: 9px 10px 0; flex-wrap: wrap; row-gap: 2px; }
+  .zone.compact .summary { flex-direction: column; align-items: stretch; gap: 12px; padding: 12px 10px; }
+  .zone.compact .total .big { font-size: 26px; }
+  .zone.compact .stack-wrap { width: 100%; }
+  .zone.compact .trendcol { width: auto; }
+  .zone.compact .measures { gap: 5px; }
+  .zone.compact .measure { min-width: 84px; padding: 4px 9px 5px; }
+  .zone.compact .tree-head, .zone.compact .row { gap: 8px; padding: 0 10px; }
+  .zone.compact .col-bar, .zone.compact .col-trend { display: none; }
+  .zone.compact .col-mb { width: 58px; }
+  .zone.compact th, .zone.compact td { padding: 4px 6px; }
+  .zone.compact .card .body > table { width: max-content; min-width: 100%; }
+  .zone.compact .pidrow { flex-wrap: wrap; padding: 10px 12px; }
+  /* (The narrowest: the share column left out too, the list's tags; the tools that can do nothing here (greyed) and the
+     measure's words; the measures three to a line, without their histories.) */
+  .zone.tiny .col-share { display: none; }
+  .zone.tiny .tools .tool[disabled], .zone.tiny .about { display: none; }
+  .zone.tiny .tools .tool { padding: 2px 6px; font-size: 12.5px; }
+  .zone.tiny .measure { min-width: 72px; padding: 4px 8px 5px; }
+  .zone.tiny .measure .ml { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .zone.tiny .measure .spark { display: none; }
+  .zone.tiny .list .kind .tag, .zone.tiny .list .label, .zone.tiny .list .go .tag { display: none; }
+  .zone.tiny .list .procs { flex: 1 1 0; margin-left: 30px; text-align: left; }
+  .zone.tiny .list .item.has-go .name { margin-right: 76px; }
+  /* (The window itself that narrow, one pane in it: its bar as a narrow pane's head, the brand its mark, the theme
+     its discs.) */
+  body.slim header { padding-left: 12px; padding-right: 12px; }
+  body.slim .top { gap: 8px; }
+  body.slim .brand { font-size: 0; gap: 0; }
+  body.slim .seg.theme button > span:not(.disc) { display: none; }
+  body.slim .seg.theme { margin-left: 0; }
+  body.slim header .crumbs .crumb:not(.last), body.slim header .crumbs .sep { display: none; }
+  body.slim header .crumbs .crumb.last { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  body.slim header .status .pill:not(.live):not(.gone):not(.mark) { display: none; }
+  body.slim header .status .pill.busy { font-size: 0; padding: 2px 6px; }
+  body.slim header .status .pill.busy .dot { margin-right: 0; }
+  body.slim header .tools { gap: 4px; }
+  body.slim header .tools .tool { padding: 3px 7px; gap: 4px; }
+  body.slim header .tools .tool kbd, body.slim header .tools .gap { display: none; }
+  /* (Nothing in the bar squeezed but the crumb; the every-n-seconds pill left out, as Auto and the interval say it.) */
+  body.slim .top > * { flex-shrink: 0; }
+  body.slim .top > .crumbs { flex-shrink: 1; }
+  body.slim header .status .pill.live:not(.busy) { display: none; }
+  /* (Narrower still: the split buttons left out (halves that narrow would show nothing), the greyed tools too.) */
+  body.thin .splits, body.thin header .tools .tool[disabled] { display: none; }
+  body.thin header .tools .tool { padding: 2px 6px; font-size: 12.5px; }
+  /* (A short pane: the measure's words and the cards' asides left out, the room for the lines.) */
+  .zone.short .about, .zone.short .measure .spark { display: none; }
+  body.drag-row, body.drag-row * { cursor: col-resize; }
+  body.drag-column, body.drag-column * { cursor: row-resize; }
+  /* (A pane being moved: where it would land drawn in the layout its drop would make, in the ring's colours, saying
+     what the drop does.) */
+  :root { --drop-bg: rgba(26, 167, 236, 0.13); --drop-edge: rgba(26, 167, 236, 0.32); }
+  :root[data-theme="dark"] { --drop-bg: rgba(51, 204, 255, 0.14); --drop-edge: rgba(51, 204, 255, 0.35); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { --drop-bg: rgba(51, 204, 255, 0.14); --drop-edge: rgba(51, 204, 255, 0.35); }
+  }
+  body.multi.ctrl .zone, body.multi.ctrl .zone * { cursor: grab; }
+  /* (The whole of a memory, the GPU's included, beside what it is without it: gold, in parentheses.) */
+  :root { --whole: #a35f00; }
+  :root[data-theme="dark"] { --whole: #f2b13a; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { --whole: #f2b13a; }
+  }
+  .whole { color: var(--whole); font-weight: 500; }
+  .big .whole { font-size: 0.5em; font-weight: 600; letter-spacing: 0; margin-left: 7px; }
+  .measure .mv .whole { font-weight: 500; font-size: 11.5px; margin-left: 4px; }
+  /* (The memory tile, its whole beside it: wider; where it is still too narrow, the whole goes under, whole.) */
+  .measure.with-whole { flex-grow: 1.6; }
+  .measure.with-whole .mv .nw, .measure.with-whole .mv .whole { display: inline-block; white-space: nowrap; }
+  body.moving, body.moving * { cursor: grabbing; user-select: none; }
+  /* (A pane carried: over the others, following the pointer without delay, shrunk around where it was taken as it is
+     picked up; let go, growing back into its place.) */
+  .zone.lifted, .zone.landing-from { z-index: 30; transition: none; pointer-events: none; }
+  /* (Landing, it grows from its top left corner, where it was carried: its box moves and grows as its scale does.) */
+  .zone.landing-from, .zone.landing { transform-origin: 0 0; }
+  body.multi .zone.lifted { box-shadow: 0 22px 60px rgba(0, 0, 0, 0.38); }
+  .zone.lifted.lifting { transition: transform 0.17s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .zone.landing { z-index: 30; transition: left 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), top 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), width 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), height 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), transform 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03); }
+  #drop { position: absolute; z-index: 6; display: none; align-items: center; justify-content: center; box-sizing: border-box; border: 2px solid var(--ring-a); border-radius: 12px; background: var(--drop-bg); box-shadow: 0 0 0 4px var(--drop-edge), 0 10px 30px var(--ring-shadow); pointer-events: none; }
+  #drop.on { display: flex; }
+  #drop.at-top { align-items: flex-start; padding-top: 12px; }
+  #drop.at-bottom { align-items: flex-end; padding-bottom: 12px; }
+  #drop { transition: left 0.14s ease-out, top 0.14s ease-out, width 0.14s ease-out, height 0.14s ease-out; }
+  #drop.snap { transition: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .zone, #drop, .zone.lifted.lifting, .zone.landing { transition: none; }
+    .zone.entering, .zone.leaving { animation: none; }
+  }
+  #drop .chip { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--text); font-size: 12.5px; font-weight: 600; box-shadow: 0 4px 14px var(--ring-shadow); white-space: nowrap; }
+  #drop .chip svg { width: 14px; height: 14px; color: var(--ring-a); flex: none; }
+
   /* the keys */
   footer { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 7px 18px; }
-  .keys { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 12px; }
-  .keys span { white-space: nowrap; }
-  .keys kbd { margin-right: 4px; }
+  .keys { display: flex; flex-wrap: wrap; gap: 2px 4px; color: var(--muted); font-size: 12px; margin: 0 -7px; }
+  /* (Each hint a button, the key it says: pressed when clicked. A hint with several keys, a button for each.) */
+  .keys .hint { display: inline-flex; align-items: center; white-space: nowrap; padding: 2px 7px; border-radius: 6px; }
+  /* (The font and colour said outright: LilyFrame gave a button its own, inherit or not, brighter and larger than the
+     hints that are only said.) */
+  .keys button { font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: var(--muted); background: none; border: 0; margin: 0; cursor: pointer; }
+  .keys button.hint:hover, .keys .hk:hover { background: var(--accent-soft); color: var(--accent); }
+  .keys button.hint:hover kbd, .keys .hk:hover kbd { color: var(--accent); border-color: var(--accent); }
+  .keys button.hint:active, .keys .hk:active { transform: translateY(1px); }
+  .keys .hk { padding: 1px; border-radius: 5px; display: inline-flex; }
+  .keys .hint > * { margin-right: 2px; }
+  .keys .hint > :last-child { margin-right: 5px; }
 </style>
 </head>
 <body>
 <header>
+  <div class="glow"></div><div class="glow"></div>
   <div class="top">
     <div class="brand"><img class="mark" src="icons/scalpel-64.png" alt="">Scalpel</div>
-    <div class="crumbs" id="crumbs"></div>
-    <div class="status" id="status"></div>
+    <div class="crumbs" data-r="crumbs"></div>
+    <div class="status" data-r="status"></div>
+    <span class="topgap"></span>
+    <div class="splits" id="splits"><button data-split="row" title="Split side by side"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M8 2.7v10.6"/></svg></button><button data-split="column" title="Split one above the other"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M1.7 8h12.6"/></svg></button></div>
     <div class="seg theme" id="theme" title="The window's theme (d)"><button data-theme="auto"><span class="disc"></span><span>Auto</span></button><button data-theme="light"><span class="disc"></span><span>Light</span></button><button data-theme="dark"><span class="disc"></span><span>Dark</span></button></div>
     <div class="lang"><button class="langbtn" id="langbtn" aria-haspopup="menu" aria-expanded="false" title="The interface's language (L)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class="code" id="langcode">EN</span><span class="caret">▼</span></button><div class="langmenu" id="langmenu" role="menu" hidden></div></div>
   </div>
-  <div class="tools" id="tools"></div>
+  <div class="tools" data-r="tools"></div>
 </header>
-<div id="message"></div>
-<main id="main"></main>
+<div id="tiling"></div>
 <footer><div class="keys" id="keys"></div></footer>
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
-const send = (input) => window.scalpel.input(input);
-let current = null;
+// (The panes, by id: each its last view, what each of its regions shows, its glow, its box. `tiling` is the main
+// process's tree of them and the one with the keys; `single` while there is one, which then fills the window unframed,
+// its crumbs, status and tools in the window's bar.)
+const zones = new Map();
+let tiling = { tree: null, shape: '', focused: null, panes: [] };
+let single = true;
 let testing = false;
+const focusedZone = () => {
+  const z = zones.get(tiling.focused);
+  return z && z.el ? z : [...zones.values()].find((x) => x.el) || null;
+};
+const cur = () => (focusedZone() || {}).view || null;
+// (An input to a pane's model: the keys' pane, or the one clicked in; the tiling's to the main process.)
+const sendTo = (z, input) => {
+  if (z) window.scalpel.input(z.id, input);
+};
+const send = (input) => sendTo(focusedZone(), input);
+const sendTiles = (input) => window.scalpel.input(tiling.focused, { type: 'tiles', ...input });
+const zoneOf = (el) => {
+  const box = el && el.closest ? el.closest('.zone') : null;
+  return box ? zones.get(Number(box.getAttribute('data-zone'))) || null : null;
+};
+// (Something in a pane's screen, by selector: ids repeat from pane to pane, so always looked for in its own.)
+const zq = (z, sel) => (z && z.r ? z.r.main.querySelector(sel) : null);
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 // (The page's words, in the model's language: tr() is scalpel-i18n.cjs's, over the dictionary the window sends when
@@ -526,14 +859,14 @@ function gauge(g, value) {
 // (The colours of a measure's parts, the tree's first level, in turn.)
 const PARTS = ['native', 'js', 'dom', 'graphics', 'files', 'stacks', 'tables', 'code', 'other'];
 
-// ---- the bar on top ----
-function drawHeader(v) {
-  // (The window's title — the system's window lists, Mission Control — follows the screen: its last crumb.)
-  const title = `Scalpel — ${v.crumbs[v.crumbs.length - 1] || tr('running trees')}`;
-  if (document.title !== title) document.title = title;
-  $('crumbs').innerHTML = v.crumbs
-    .map((c, i) => `${i ? '<span class="sep">›</span>' : ''}<span class="crumb${i === v.crumbs.length - 1 ? ' last' : ''}" data-depth="${i}">${esc(c)}</span>`)
-    .join('');
+// ---- the bar on top: a pane's crumbs, status and message; the window's title and keys, the keys' pane's ----
+const BACK_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>';
+function drawHead(z, v) {
+  const n = v.crumbs.length;
+  const back = n > 1 ? `<button class="back" data-back="${n - 2}" title="${esc(tr('Back to {name} (q)', { name: v.crumbs[n - 2] }))}">${BACK_ICON}</button>` : '';
+  put(z, 'crumbs', back + v.crumbs
+    .map((c, i) => `${i ? '<span class="sep">›</span>' : ''}<span class="crumb${i === n - 1 ? ' last' : ''}" data-depth="${i}">${esc(c)}</span>`)
+    .join(''));
   const st = v.status;
   const pills = [];
   if (st.busy) pills.push(`<span class="pill live busy"><span class="dot"></span>${tr('sampling')}</span>`);
@@ -541,19 +874,59 @@ function drawHeader(v) {
   if (st.gone) pills.push(`<span class="pill gone">${tr('gone')}</span>`);
   if (st.auto && v.screen !== 'trees') pills.push(`<span class="pill live"><span class="dot"></span>${esc(tr('every {n} s', { n: st.every }))}</span>`);
   if (st.mark && v.screen !== 'trees') pills.push(`<span class="pill mark">${esc(tr('mark {at}', { at: st.mark }))}</span>`);
-  $('status').innerHTML = pills.join('');
-  $('message').innerHTML = v.message ? `<div class="message">${esc(v.message)}</div>` : '';
+  put(z, 'status', pills.join(''));
+  // (What copying the run's output said is drawn in its log's head: a banner above would push down the button just clicked.)
+  const noted = v.compare && v.compare.unbound && v.compare.unbound.note && v.compare.unbound.note === v.message;
+  put(z, 'message', v.message && !noted ? `<div class="message">${esc(v.message)}</div>` : '');
+}
+let keysHTML = null;
+function drawFoot() {
+  const z = focusedZone();
+  const v = z && z.view;
+  if (!v) return;
+  // (The window's title — the system's window lists, Mission Control — follows the keys' pane: its last crumb.)
+  const title = `Scalpel — ${v.crumbs[v.crumbs.length - 1] || tr('running trees')}`;
+  if (document.title !== title) document.title = title;
   // (The toolbar's buttons show their own keys: the footer keeps the others, moving through the screen.)
-  const onToolbar = new Set([...document.querySelectorAll('#tools [data-key]')].map((b) => b.dataset.key));
+  const tools = regionOf(z, 'tools');
+  const onToolbar = new Set([...(tools ? tools.querySelectorAll('[data-key]') : [])].map((b) => b.dataset.key));
   // (L, the language, is the picker's, on top.)
   const keys = v.keys.filter(([k]) => k !== 'L' && !k.split(' ').every((one) => onToolbar.has(one === '−' ? '-' : one === '⏎' ? 'enter' : one)));
-  $('keys').innerHTML = [...keys, ['d', tr('theme')]].map(([k, what]) => `<span><kbd>${esc(k)}</kbd>${esc(what)}</span>`).join('');
+  // (The theme's key, d, is said on its own control in the header, not here: one hint fewer, the foot on one line.
+  // Panes side by side: the window's own keys after the pane's, to go from one to another, to share the space, to move
+  // one; said in few words, the foot on one line still.)
+  const html = keys.map(drawHint).join('') + (single ? '' : `<span class="hint"><kbd>⌥</kbd><kbd>←↑↓→</kbd>${esc(tr('another pane'))}</span><span class="hint"><kbd>⌥⇧</kbd><kbd>←↑↓→</kbd>${esc(tr('size'))}</span><span class="hint"><kbd>⌃</kbd>${esc(tr('drag to move'))}</span>`);
+  if (html === keysHTML) return;
+  keysHTML = html;
+  $('keys').innerHTML = html;
+}
+
+// (The footer's hints are buttons, a click the key they say. A hint with one key is one button; one with several, ↑↓
+// or + −, a button for each key, its words said once; a range, 1-9, and words, type, are only said.)
+const HINT_KEYS = { '↑': 'up', '↓': 'down', '←': 'left', '→': 'right', '⏎': 'enter', esc: 'escape', space: 'space', '−': '-' };
+function hintKeys(text) {
+  return text
+    .split(' ')
+    .flatMap((part) => (/^[↑↓←→]+$/.test(part) ? [...part] : [part]))
+    .map((shown) => ({ shown, key: HINT_KEYS[shown] || (shown.length === 1 ? shown : null) }));
+}
+function drawHint([k, what]) {
+  const keys = hintKeys(k);
+  if (keys.length === 1 && keys[0].key) return `<button class="hint" data-key="${esc(keys[0].key)}" title="${esc(k)}"><kbd>${esc(k)}</kbd>${esc(what)}</button>`;
+  const kbds = keys.map((x) => (x.key ? `<button class="hk" data-key="${esc(x.key)}" title="${esc(x.shown)}"><kbd>${esc(x.shown)}</kbd></button>` : `<kbd>${esc(x.shown)}</kbd>`)).join('');
+  return `<span class="hint">${kbds}${esc(what)}</span>`;
 }
 
 const tool = (key, label, { on = false, disabled = false } = {}) => `<button class="tool${on ? ' on' : ''}" data-key="${esc(key)}"${disabled ? ' disabled' : ''}>${label}<kbd>${esc(key)}</kbd></button>`;
 
-function drawTools(v) {
+// (Saving, as a download's arrow and JSON: the toolbar of a tree is full, in French and German above all.)
+const saveTool = () => `<button class="tool" data-key="s" title="${esc(tr('Save JSON'))}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4v7.4M4.9 6.9 8 10l3.1-3.1M2.8 11.4v1.3c0 .6.5 1.1 1.1 1.1h8.2c.6 0 1.1-.5 1.1-1.1v-1.3"/></svg>JSON<kbd>s</kbd></button>`;
+// (Whether the model offers a key on this screen: the window's buttons for keys it does not always offer.)
+const offers = (v, key) => v.keys.some(([k]) => k === key);
+function drawTools(z, v) {
   const t = [];
+  // (On a tree, where the toolbar is full, the same as the list's lines say it: Unbound, experimental.)
+  const unboundChip = (on) => `<button class="tool" data-key="x" title="${esc(tr('Start it again on unbound-electron, beside itself (experimental)'))}"${on ? '' : ' disabled'}>${tr('Unbound')}<span class="tag exp">${tr('exp')}</span><kbd>x</kbd></button>`;
   const unboundTool = (on) => `<button class="tool" data-key="x"${on ? '' : ' disabled'}>${tr('Run on unbound-electron')}<span class="tag exp">${tr('experimental')}</span><kbd>x</kbd></button>`;
   if (v.screen === 'trees') {
     t.push(tool('r', tr('List again')));
@@ -569,11 +942,27 @@ function drawTools(v) {
     t.push(tool('a', all ? tr('Untick all shown') : tr('Tick all shown'), { disabled: !p.rows.length }));
     t.push(tool('r', tr('List again')));
   } else if (v.screen === 'unbound') {
+    const u = v.unbound;
     t.push(`<span class="muted">${tr('Starting an Electron app again on unbound-electron, beside itself')}</span>`);
+    t.push('<span class="gap" style="flex:1"></span>');
+    if (u.settings.changed) t.push(tool('0', tr('Defaults')));
+    // (On a typed setting ⏎ types, so x starts.)
+    const onText = u.settings.texts.some((x) => x.selected);
+    t.push(`<button class="tool primary" data-key="${onText ? 'x' : 'enter'}"${u.ready ? '' : ' disabled'}>${tr('Start on unbound-electron')}<kbd>${onText ? 'x' : '⏎'}</kbd></button>`);
+  } else if (v.screen === 'split') {
+    const st = v.status;
+    const a = v.split.panes[0].tree;
+    t.push(tool('r', tr('Sample both')));
+    t.push(tool('a', tr('Auto'), { on: st.auto }));
+    t.push(saveTool());
+    t.push('<span class="gap"></span>');
+    if (!a.loading) t.push(`<div class="seg"><button data-key="${a.pivot === 'role' ? '' : 'g'}" class="${a.pivot === 'role' ? 'on' : ''}">${tr('By role')}</button><button data-key="${a.pivot === 'group' ? '' : 'g'}" class="${a.pivot === 'group' ? 'on' : ''}">${a.measure === 'memory' ? tr('By group') : tr('By part')}</button></div>`);
+    t.push(tool('w', tr('Table')));
   } else {
     const st = v.status;
     t.push(tool('r', v.screen === 'compare' ? tr('Sample both') : tr('Sample')));
     if (v.screen === 'compare' && v.compare.unbound) t.push(tool('a', tr('Auto'), { on: st.auto }));
+    if (v.screen === 'compare' && offers(v, 'w')) t.push(tool('w', tr('Split view')));
     if (v.screen !== 'compare') {
       t.push(tool('a', tr('Auto'), { on: st.auto, disabled: st.gone }));
       t.push(`<div class="stepper"><button data-key="-">−</button><span>${st.every} s</span><button data-key="+">+</button></div>`);
@@ -586,37 +975,44 @@ function drawTools(v) {
       t.push(tool('h', tr('V8 heaps'), { disabled: !v.tree.heaps }));
       if (v.tree.framesOffered) t.push(tool('f', tr('Frames')));
       t.push(tool('c', tr('Compare')));
-      if (v.tree.unbound) t.push(unboundTool(!st.gone));
+      if (v.tree.unbound) t.push(unboundChip(!st.gone));
     }
-    t.push(tool('s', tr('Save JSON')));
+    t.push(saveTool());
     if (v.screen === 'tree' && v.tree && !v.tree.loading) {
       t.push('<span class="gap"></span>');
       t.push(`<div class="seg"><button data-key="${v.tree.pivot === 'role' ? '' : 'g'}" class="${v.tree.pivot === 'role' ? 'on' : ''}">${tr('By role')}</button><button data-key="${v.tree.pivot === 'group' ? '' : 'g'}" class="${v.tree.pivot === 'group' ? 'on' : ''}">${v.tree.measure === 'memory' ? tr('By group') : tr('By part')}</button></div>`);
       if (v.tree.measure === 'memory') t.push(tool('t', tr('Tables'), { on: v.tree.tables }));
     }
   }
-  $('tools').innerHTML = t.join('');
+  put(z, 'tools', t.join(''));
 }
 
 // ---- the screens ----
+// (A tree's memory on the list: its footprint without the GPU's, the whole in gold beside it; its RSS, said so, until
+// the first read.)
+function memoryCell(it) {
+  if (it.ram === null || it.ram === undefined) return `<span class="v">${mb(it.rss)} MB</span><span class="rss">RSS</span>`;
+  return `<span class="v">${mb(it.ram)} MB</span><span class="whole" title="${esc(tr('With GPU memory'))}">(${mb(it.total)})</span>`;
+}
+
 function drawTrees(t) {
   const items = t.items
     .map(
-      (it) => `<div class="item${it.selected ? ' sel' : ''}" data-pick="${it.index}">
+      (it) => `<div class="item${it.selected ? ' sel' : ''}${it.self ? ' self' : ''}${it.unbound ? ' has-go' : ''}" data-pick="${it.index}">
         <span class="n">${it.n <= 9 ? it.n : ''}</span>
         <span class="kind"><span class="badge" style="background:${kindColor(it.kind === 'froglight' && !it.native ? 'unbound-electron' : it.kind)}">${esc(it.kindLabel)}</span>${tags(it.tags)}</span>
-        <span class="name">${esc(it.name)}</span>
+        <span class="name">${esc(it.name)}</span><span class="br"></span>
         <span class="label">${esc(it.label)}</span>
         <span class="procs">${trn(it.processes, '{n} process', '{n} processes', { n: `<b class="num">${it.processes}</b>` })}</span>
         ${t.cpu ? `<span class="num cpu">${it.cpu === null ? '–' : `${it.cpu.toFixed(1)}%`}</span>` : ''}
-        <span class="num">${mb(it.rss)} MB</span>
+        <span class="num mem">${memoryCell(it)}</span>
         <span class="go">${it.unbound ? `<button class="tool mini" data-unbound="${it.index}" title="${esc(tr('Start it again on unbound-electron, beside itself (experimental)'))}">${tr('Unbound')}<span class="tag exp">${tr('exp')}</span></button>` : ''}</span>
       </div>`,
     )
     .join('');
   const none = t.listed ? tr('Nothing running worth dissecting: no unbound-electron, VS Code, FrogLight or Electron app. Type a pid below.') : tr('Listing the processes…');
   return `<div class="card">
-    <div class="title">${t.forCompare !== null ? tr('Compare {name} with…', { name: esc(t.forCompare) }) : tr('Running trees')}<span class="sub">${tr('RSS, a quick guide: the footprint is read when a tree is opened')}${t.cpu ? ` · ${tr("CPU: ps's recent average, 100% is one core")}` : ''}</span></div>
+    <div class="title">${t.forCompare !== null ? tr('Compare {name} with…', { name: esc(t.forCompare) }) : tr('Running trees')}<span class="sub">${tr('Memory: the footprint without GPU memory; in gold, with it (the same RAM on a Mac)')}${t.cpu ? ` · ${tr("CPU: ps's recent average, 100% is one core")}` : ''}</span></div>
     <div class="body" style="padding:8px 0 0"><div class="list">${items || `<div class="empty">${none}</div>`}</div>
     <div class="pidrow${t.promptSelected ? ' sel' : ''}"><span class="muted">${tr('Or a pid:')}</span><input id="pid" inputmode="numeric" placeholder="12345" value="${esc(t.typing || '')}"><button class="tool" id="pidgo">${tr('Open')}</button></div></div>
   </div>`;
@@ -655,17 +1051,20 @@ function drawPick(p) {
   </div>`;
 }
 
-// (A FrogLight tree's tags: native, and whether its windows run on the JS bridge.)
-const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : /bridge/.test(t) ? 'bridge' : ''}">${esc(tr(t))}</span>`).join('');
+// (A FrogLight tree's tags: scalpel's own (self), native, and whether its windows run on the JS bridge.)
+const tags = (list) => (list || []).map((t) => `<span class="tag ${t === 'native' ? 'native' : t === 'self' ? 'self' : /bridge/.test(t) ? 'bridge' : ''}">${esc(tr(t))}</span>`).join('');
 
-function summaryCard(title, totalMB, what, groups, trend = null, trendLabel = '') {
+// (A whole beside the figure it is the rest of: in gold, in parentheses; nothing when there is none.)
+const wholeOf = (mbValue) => (mbValue === null || mbValue === undefined ? '' : `<span class="whole" title="${esc(tr('With GPU memory'))}">(${mb1(mbValue)})</span>`);
+
+function summaryCard(title, totalMB, what, groups, trend = null, trendLabel = '', wholeMB = null) {
   const stack = groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('');
   const legend = [...groups]
     .sort((a, b) => b.mb - a.mb)
     .map((g) => `<span><span class="sw" style="background:${color(g.key)}"></span>${esc(g.label)}<b>${mb1(g.mb)}</b><i>${pct(g.share)}</i></span>`)
     .join('');
   return `<div class="card"><div class="summary">
-    <div class="total"><div class="big">${mb1(totalMB)}<small>MB</small></div><div class="what">${what}</div></div>
+    <div class="total"><div class="big">${mb1(totalMB)}<small>MB</small>${wholeOf(wholeMB)}</div><div class="what">${what}</div></div>
     <div class="stack-wrap"><div class="stack">${stack}</div><div class="legend">${legend}</div></div>
     ${trendCol(trend, trendLabel)}
   </div></div>`;
@@ -690,7 +1089,7 @@ function sinceCard(since) {
 // (The measures as tabs, each with the tree's total: a click sizes the tree by it.)
 const measuresBar = (t) =>
   `<div class="measures">${t.measures
-    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}" data-measure="${esc(m.key)}" title="${esc(m.measured ? tr('Size the tree by {measure}', { measure: lang.lang === 'de' ? m.label : m.label.toLowerCase() }) : tr('Not measured in this sample: macOS only, and only for your own processes'))}"><span class="ml">${esc(m.label)}</span><span class="mv">${esc(m.text)}</span>${spark(m.spark)}</button>`)
+    .map((m) => `<button class="measure${m.selected ? ' on' : ''}${m.measured ? '' : ' off'}${m.whole ? ' with-whole' : ''}" data-measure="${esc(m.key)}" title="${esc(m.measured ? tr('Size the tree by {measure}', { measure: lang.lang === 'de' ? m.label : m.label.toLowerCase() }) : tr('Not measured in this sample: macOS only, and only for your own processes'))}"><span class="ml">${esc(m.label)}</span><span class="mv">${m.whole ? `<span class="nw">${esc(m.text)}</span><span class="whole">(${esc(m.whole)})</span>` : esc(m.text)}</span>${spark(m.spark)}</button>`)
     .join('')}</div>${t.about ? `<div class="about"><b>${esc(t.measures.find((m) => m.selected).label)}</b>${colon()}${esc(t.about)}</div>` : ''}`;
 
 // (A measure other than memory: its total, the machine, the first level as a stacked bar.)
@@ -711,12 +1110,13 @@ function drawTree(t) {
   if (t.loading) return `<div class="card"><div class="empty">${tr('Sampling {name}: one footprint call per process…', { name: esc(t.name) })}</div></div>`;
   const parts = [];
   const memory = t.measure === 'memory';
-  const kind = t.tags && t.tags.length ? `<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap"><span class="badge" style="background:${kindColor(t.kind === 'froglight' && !t.tags.includes('native') ? 'unbound-electron' : t.kind)}">${esc(t.kindLabel)}</span>${tags(t.tags)}</div>` : '';
+  const kind = t.tags && t.tags.length ? `<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap"><span class="badge" style="background:${kindColor(t.kind === 'froglight' && !t.tags.includes('native') && !t.tags.includes('self') ? 'unbound-electron' : t.kind)}">${esc(t.kindLabel)}</span>${tags(t.tags)}</div>` : '';
   const procs = trn(t.processes, '{n} process', '{n} processes');
-  const what = `${memory ? tr('footprint of {procs}', { procs }) : procs}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
+  const footprint = t.whole === null ? tr('footprint of {procs}', { procs }) : tr('footprint of {procs} without GPU memory; in gold, with it', { procs });
+  const what = `${memory ? footprint : procs}${t.label ? ` · ${esc(t.label)}` : ''}${kind}`;
   parts.push(measuresBar(t));
   if (memory) {
-    parts.push(summaryCard(t.name, t.total, what, t.groups, t.trend));
+    parts.push(summaryCard(t.name, t.ram, what, t.groups, t.trend, '', t.whole));
     if (t.since) parts.push(sinceCard(t.since));
     if (t.tables) parts.push(roleTableCard(t.table));
   } else {
@@ -904,9 +1304,119 @@ function runCard(u) {
   return `<div class="card run">
     <div class="head"><b>${esc(tr('{app} on unbound-electron', { app: u.app }))}</b><span class="tag exp">${tr('experimental')}</span><span class="pill ${pill}">${u.phase === 'starting' || u.phase === 'running' ? '<span class="dot"></span>' : ''}${esc(u.state)}</span><span style="flex:1"></span><button class="tool" data-key="q">${tr('Stop the run')}<kbd>q</kbd></button></div>
     <div class="note">${esc(u.warning)}</div>
+    ${u.settings ? `<div class="settings-used">${tr('its settings')}${colon()}<code>${esc(u.settings)}</code></div>` : ''}
     ${u.error ? `<div class="note problem">${esc(u.error)}</div>` : ''}
-    <div class="log">${u.log.length ? u.log.map(esc).join('\n') : tr('nothing written yet')}</div>
+    ${LOG_SLOT}
   </div>`;
+}
+
+// (The run's output, drawn apart from the screen around it: one box per pane, kept from one view to the next and moved
+// into the run card each time the card is drawn anew. Its lines are added at its end and dropped at its start as they
+// come and go, each named by its number since the run started, the picked ones tinted; its head's words and buttons are
+// changed in place. A run writing lines many times a second so changes a few rows, not the whole screen, and the button
+// being pressed stays the node the press began on. Copy takes the picked lines, Copy all every line kept, drawn or not.)
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+const MOD = MAC ? '⌘' : 'Ctrl+';
+const LOG_SLOT = '<div class="logslot" data-logslot></div>';
+function logRows(u, from, to) {
+  const pick = u.pick;
+  let html = '';
+  for (let n = from; n <= to; n++) {
+    html += `<div class="ln${pick && n >= pick.from && n <= pick.to ? ' on' : ''}" data-line="${n}"><span class="no">${n + 1}</span><span class="tx">${esc(u.log[n - u.from])}</span></div>`;
+  }
+  return html;
+}
+const setText = (el, text) => {
+  if (el.textContent !== text) el.textContent = text;
+};
+const setOff = (el, off) => {
+  if (el.disabled !== off) el.disabled = off;
+};
+function drawLog(z, main, u) {
+  const slot = u && main.querySelector('[data-logslot]');
+  if (!slot) {
+    z.log = null;
+    return;
+  }
+  let d = z.log;
+  if (!d || d.run !== u.run) {
+    const box = document.createElement('div');
+    box.className = 'logbox';
+    box.innerHTML = `<div class="loghead"><span class="what"></span><span class="count"></span><span class="hint"></span><button class="tool mini" data-logcopy="picked"><span></span><kbd>${MOD}C</kbd></button><button class="tool mini" data-logcopy="all"></button></div><div class="log" tabindex="0" data-log="run"></div>`;
+    const q = (sel) => box.querySelector(sel);
+    d = z.log = { run: u.run, box, what: q('.what'), count: q('.count'), hint: q('.hint'), copy: q('[data-logcopy="picked"]'), copied: q('[data-logcopy="picked"] span'), all: q('[data-logcopy="all"]'), log: q('.log'), from: 0, to: -1, pick: '', none: null };
+  }
+  // (Alone in its slot: what else is there, a copy of the card made some other way, goes.)
+  if (d.box.parentNode !== slot || slot.childNodes.length !== 1) slot.replaceChildren(d.box);
+  const said = [u.lines === 1 ? tr('1 line') : tr('{n} lines', { n: u.lines })];
+  if (u.log.length < u.lines) said.push(tr('the last {n} shown', { n: u.log.length }));
+  if (u.written > u.lines) said.push(tr('the {n} oldest dropped', { n: u.written - u.lines }));
+  setText(d.what, tr('Its output'));
+  setText(d.count, u.lines ? said.join(' · ') : '');
+  setText(d.hint, u.note || (u.lines ? tr('click a line, shift-click for a range, {key}A for all', { key: MOD }) : ''));
+  if (d.hint.classList.contains('said') !== Boolean(u.note)) d.hint.classList.toggle('said', Boolean(u.note));
+  setText(d.copied, u.picked ? (u.picked === 1 ? tr('Copy 1 line') : tr('Copy {n} lines', { n: u.picked })) : tr('Copy'));
+  setOff(d.copy, !u.picked);
+  setText(d.all, tr('Copy all'));
+  setOff(d.all, !u.lines);
+  const log = d.log;
+  const from = u.from;
+  const to = u.from + u.log.length - 1;
+  const pick = u.pick ? `${u.pick.from}-${u.pick.to}` : '';
+  if (to < from) {
+    const none = tr('nothing written yet');
+    if (d.none !== none) log.innerHTML = `<div class="none">${esc(none)}</div>`;
+    Object.assign(d, { from: 0, to: -1, pick, none });
+    return;
+  }
+  // (Drawn whole when none of the rows it has is still to be shown; otherwise the rows no longer shown taken out, the
+  // picks changed, the new rows added.)
+  if (d.none !== null || d.to < d.from || from < d.from || to < d.to || from > d.to) {
+    log.innerHTML = logRows(u, from, to);
+  } else {
+    for (let gone = from - d.from; gone > 0 && log.firstElementChild; gone--) log.firstElementChild.remove();
+    if (pick !== d.pick) {
+      for (const row of log.children) {
+        const n = Number(row.dataset.line);
+        const on = Boolean(u.pick && n >= u.pick.from && n <= u.pick.to);
+        if (row.classList.contains('on') !== on) row.classList.toggle('on', on);
+      }
+    }
+    if (to > d.to) log.insertAdjacentHTML('beforeend', logRows(u, d.to + 1, to));
+  }
+  Object.assign(d, { from, to, pick, none: null });
+}
+
+// (The log kept at its end while it was there, new lines shown as they come; scrolled up, its top line stays where it was.
+// Lines picked while it followed hold it still, so the shift-click that ends a range finds its lines where they were; it
+// follows again once nothing is picked.)
+const logHeld = new WeakMap();
+function logPlace(main) {
+  const log = main.querySelector('.log[data-log]');
+  if (!log) return null;
+  const end = log.scrollHeight - log.scrollTop - log.clientHeight < 4;
+  const rows = log.children;
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid].offsetTop + rows[mid].offsetHeight <= log.scrollTop) lo = mid + 1;
+    else hi = mid;
+  }
+  const top = rows[lo];
+  return top && top.dataset.line !== undefined ? { end, line: top.dataset.line, offset: top.offsetTop - log.scrollTop } : { end, scroll: log.scrollTop };
+}
+function logRestore(main, was) {
+  const log = main.querySelector('.log[data-log]');
+  if (!log) return;
+  const picked = log.querySelector('.ln.on') !== null;
+  const held = Boolean(logHeld.get(main)) || (picked && Boolean(was && was.end));
+  logHeld.set(main, held && picked);
+  const follow = !was || (held ? !picked : was.end);
+  // (Within what it can scroll: a line kept where it was, near its end once lines were dropped, could ask for more.)
+  const end = Math.max(0, log.scrollHeight - log.clientHeight);
+  const line = !follow && was.line !== undefined && log.querySelector(`[data-line="${was.line}"]`);
+  log.scrollTop = follow ? end : Math.min(end, Math.max(0, line ? line.offsetTop - was.offset : was.scroll || 0));
 }
 
 function drawUnbound(u) {
@@ -918,8 +1428,36 @@ function drawUnbound(u) {
     <div class="caution"><div class="sign">!</div><div><h2>${esc(u.title)}</h2><p>${esc(u.warning)}</p></div></div>
     <div class="title" style="padding-top:12px">${esc(u.app)}<span class="sub">pid ${u.pid} · ${esc(u.bundle)}</span></div>
     <div class="plan"><div><h3>${tr('What it does')}</h3>${list(u.steps)}</div><div><h3>${tr('Its limits')}</h3>${list(u.limits)}</div></div>
-    ${u.problem ? `<div class="note problem" style="padding:0 14px">${esc(tr('It cannot start: {problem}', { problem: u.problem }))}</div>` : ''}
-    <div class="actions">${go}<button class="tool" data-key="q">${tr('Cancel')}<kbd>q</kbd></button></div>
+    ${u.problem ? `<div class="note problem" style="padding:0 14px 12px">${esc(tr('It cannot start: {problem}', { problem: u.problem }))}</div>` : ''}
+  </div>
+  ${drawSettings(u.settings)}
+  <div class="actions" style="padding:2px 0 14px">${go}<button class="tool" data-key="q">${tr('Cancel')}<kbd>q</kbd></button></div>`;
+}
+
+function drawSettings(st) {
+  const row = (r) => `<div class="srow${r.selected ? ' sel' : ''}${r.changed ? ' changed' : ''}" data-setting="${esc(r.id)}" title="${esc(r.about)}">
+      <span class="slabel">${esc(r.label)}</span>
+      <span class="seg">${r.options.map((o) => `<button class="${o.on ? 'on' : ''}" data-setting="${esc(r.id)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</span>
+    </div>`;
+  // (A typed setting: a field, read only when the command line gave it (--user-agent), the tag saying so beside its label.)
+  const text = (x) => `<div class="srow text${x.id === 'extra' ? ' extra' : ''}${x.selected ? ' sel' : ''}${x.text.trim() ? ' changed' : ''}" data-setting="${esc(x.id)}" title="${esc(x.about)}">
+      <span class="slabel">${esc(x.label)}${x.fromOption ? '<span class="sfrom">--user-agent</span>' : ''}</span>
+      <input class="stext${x.problem ? ' bad' : ''}" data-text="${esc(x.id)}" autocomplete="off" spellcheck="false" placeholder="${esc(x.placeholder || '--states off --trim off')}" value="${esc(x.text)}"${x.fromOption ? ' readonly' : ''}>
+    </div>`;
+  const texts = (id) => st.texts.filter((x) => x.group === id && x.id !== 'extra').map(text).join('');
+  const group = (g) => `<div class="sgroup"><h3>${esc(g.title)}</h3><p class="gabout">${esc(g.about)}</p>${g.rows.map(row).join('')}${texts(g.id)}</div>`;
+  const x = st.extra;
+  const extra = text(x);
+  // (What the run will pass, flags then variables; while the more arguments do not read, why, since it cannot start.)
+  const said = x.problem ? `<span class="sproblem">${esc(x.problem)}</span>` : st.passes ? `<code>${esc(st.passes)}</code>` : `<span class="none">${tr('nothing: as unbound-electron and FrogLight have them')}</span>`;
+  const passes = `<div class="passes"><span class="plabel">${tr('passes')}</span>${said}</div>`;
+  const [windows, main] = st.groups;
+  const selected = [...windows.rows, ...main.rows, ...st.texts].find((r) => r.selected) || x;
+  const which = selected.flag || selected.variable;
+  return `<div class="card settings">
+    <div class="title">${tr('Its settings')}<span class="sub">${st.changed ? esc(tr('{n} changed', { n: st.changed })) : tr('as unbound-electron and FrogLight have them')}</span></div>
+    <div class="sgrid">${group(windows)}<div>${group(main)}${extra}${passes}</div></div>
+    <div class="sabout"><code>${esc(which)}</code>${esc(st.about)}</div>
   </div>`;
 }
 
@@ -942,6 +1480,64 @@ function drawCompare(c) {
   ${hardwareCompare(c)}`;
 }
 
+// (The split: the measures, shared, then a pane for each tree, its colour along its top, the keys' one brighter.)
+function drawSplit(sp) {
+  const a = sp.panes.find((p) => !p.tree.loading);
+  return `${a ? measuresBar(a.tree) : ''}<div class="split">${sp.panes.map(drawPane).join('')}</div>`;
+}
+function drawPane(p) {
+  const t = p.tree;
+  const tint = tintColor(p.tint);
+  const open = `<section class="pane${p.focused ? ' focused' : ''}" data-pane="${p.slot}" style="--tint:${tint}">
+    <div class="shade" style="background:linear-gradient(180deg, ${tint}, transparent)"></div><div class="tintbar" style="background:linear-gradient(90deg, ${tint}, transparent)"></div>`;
+  const side = `<span class="side">${p.slot.toUpperCase()}</span>`;
+  if (t.loading) return `${open}<div class="pane-head" data-pane="${p.slot}">${side}<div class="who"><div class="name">${esc(t.name)}</div></div></div><div class="empty">${tr('Sampling {name}: one footprint call per process…', { name: esc(t.name) })}</div></section>`;
+  const memory = t.measure === 'memory';
+  const procs = trn(t.processes, '{n} process', '{n} processes');
+  const big = memory ? `${mb1(t.ram)}<small>MB</small>${wholeOf(t.whole)}` : `${esc(t.totalText)}${t.unit === 'MB' ? '<small>MB</small>' : ''}`;
+  const head = `<div class="pane-head" data-pane="${p.slot}">${side}<div class="who"><div class="name">${esc(t.name)}</div><div class="what">${esc(t.kindLabel)} · ${procs}${t.label ? ` · ${esc(t.label)}` : ''}</div></div><div class="big">${big}</div></div>`;
+  const top = t.rows.filter((r) => r.depth === 1);
+  const PALETTE = new Map(top.map((r, i) => [r.id, `var(--g-${PARTS[i % PARTS.length]})`]));
+  const barColor = (r) => (memory ? color(r.group) : PALETTE.get(r.id) || PALETTE.get(r.id.split('/')[0]) || 'var(--accent)');
+  const stack = memory
+    ? t.groups.map((g) => `<div style="width:${(g.share * 100).toFixed(3)}%;background:${color(g.key)}" title="${esc(g.label)}"></div>`).join('')
+    : top.map((r) => `<div style="width:${(r.share * 100).toFixed(3)}%;background:${barColor(r)}" title="${esc(r.label)}"></div>`).join('');
+  const rows = t.rows
+    .map((r) => `<div class="row k-${r.kind}${r.selected ? ' sel' : ''}" data-pane="${p.slot}" data-id="${esc(r.id)}" data-pid="${r.pid || ''}">
+        <span class="what" style="padding-left:${r.depth * 16}px"><span class="twisty">${r.leaf ? '' : r.open ? '▾' : '▸'}</span>${r.shortcut && r.shortcut <= 9 && p.focused ? `<span class="key">${r.shortcut}</span>` : ''}<span class="label">${esc(r.label)}</span>${r.note ? `<span class="note">${esc(r.note)}</span>` : ''}</span>
+        <span class="num ${memory ? 'col-mb' : 'col-val'}">${memory ? mb1(r.mb) : esc(r.text)}</span>
+        <span class="num col-share">${pct(r.share)}</span>
+        <span class="col-bar"><div class="track"><div class="fill" style="width:${(r.share * 100).toFixed(2)}%;background:${barColor(r)}"></div></div></span>
+      </div>`)
+    .join('');
+  const heading = tr(memory ? (t.pivot === 'role' ? 'By role, process, group and category' : 'By group, category and process') : t.pivot === 'role' ? 'By role, process and part' : 'By part and process');
+  return `${open}${head}<div class="stack">${stack}</div>
+    <div class="rows"><div class="tree-head"><span style="flex:1">${heading}</span><span class="num ${memory ? 'col-mb' : 'col-val'}">${esc(memory ? 'MB' : t.unit)}</span><span class="num col-share">${tr('share')}</span><span class="col-bar"></span></div>${rows}</div>
+    ${t.gone ? `<div class="empty">${tr('This tree is gone: its last sample is shown.')}</div>` : ''}</section>`;
+}
+
+// (The colour of where one is: the accent, the warning, or a kind's.)
+const tintColor = (name) => (name === 'accent' ? 'var(--accent)' : name === 'warn' ? 'var(--warn)' : kindColor(name || 'pid'));
+
+// (The glow behind the bar: one colour from the left, or two, the first's from the left and the second's from the
+// right. A new one fades in on the layer not shown, the other fades out.)
+function drawGlow(z, tint) {
+  const colors = (tint || []).map(tintColor);
+  const css = colors.length > 1 ? `linear-gradient(100deg, ${colors[0]} 0%, transparent 46%, transparent 54%, ${colors[1]} 100%)` : colors.length ? `linear-gradient(100deg, ${colors[0]} 0%, transparent 62%)` : '';
+  if (css === z.glowShown) return;
+  z.glowShown = css;
+  const layers = single ? BAR.glows : z.r.glows;
+  const next = layers[1 - z.glowAt];
+  const was = layers[z.glowAt];
+  // (The first one shown at once: FrogLight does not draw a fade on what it has just laid out.)
+  const instant = !z.glowStarted;
+  z.glowStarted = true;
+  next.setAttribute('style', css ? `background: ${css}` : '');
+  next.className = `glow on${instant ? ' instant' : ''}`;
+  was.className = 'glow';
+  z.glowAt = 1 - z.glowAt;
+}
+
 // (Both trees on every measure beyond memory, at their last samples.)
 function hardwareCompare(c) {
   if (!c.hardware || !c.hardware.length) return '';
@@ -957,89 +1553,864 @@ function hardwareCompare(c) {
     <tr><th class="l">${tr('measure')}</th><th>${esc(c.names[0])}</th><th></th><th>${esc(c.names[1])}</th><th></th><th>${tr('second / first')}</th></tr>${rows}</table></div></div>`;
 }
 
-// ---- drawing a view, keeping the selected line in sight ----
-function draw(v) {
-  current = v;
-  drawTools(v);
-  drawHeader(v);
-  const main = $('main');
-  const focusedPid = document.activeElement && document.activeElement.id === 'pid';
-  const typed = focusedPid ? document.activeElement.value : null;
-  const focusedFilter = document.activeElement && document.activeElement.id === 'filter';
-  if (v.trees) main.innerHTML = drawTrees(v.trees);
-  else if (v.pick) main.innerHTML = drawPick(v.pick);
-  else if (v.tree) main.innerHTML = drawTree(v.tree);
-  else if (v.process) main.innerHTML = drawProcess(v.process);
-  else if (v.heaps) main.innerHTML = drawHeaps(v.heaps);
-  else if (v.frames) main.innerHTML = drawFrames(v.frames);
-  else if (v.compare) main.innerHTML = drawCompare(v.compare);
-  else if (v.unbound) main.innerHTML = drawUnbound(v.unbound);
-  const log = main.querySelector('.log');
-  if (log) log.scrollTop = log.scrollHeight;
-  if (focusedPid && $('pid')) {
-    $('pid').value = typed;
-    $('pid').focus();
-  }
-  // (The filter keeps the focus and its caret at the end while it is typed into: the model holds the text.)
-  if (focusedFilter && $('filter')) {
-    const f = $('filter');
-    f.focus();
-    f.setSelectionRange(f.value.length, f.value.length);
-  }
-  const sel = main.querySelector('.sel');
-  if (sel) {
-    const top = sel.offsetTop - main.offsetTop;
-    if (top < main.scrollTop + 40) main.scrollTop = Math.max(0, top - 40);
-    else if (top + sel.offsetHeight > main.scrollTop + main.clientHeight - 40) main.scrollTop = top + sel.offsetHeight - main.clientHeight + 40;
-  }
-  if (testing && !v.status.busy && !(v.trees && !v.trees.listed)) report(v);
+// ---- the focus, kept through a redraw ----
+// (Each view redraws the toolbar, the footer and the main panel: the button or the line that had the focus, a button
+// just clicked say, is gone, another in its place. A browser then gives the focus to the body; LilyFrame keeps it on
+// the element gone, and a key goes to what has the focus: to that element, out of the page, where no listener hears
+// it. Every key after a redraw was lost that way; one held down was heard only once it repeated, after the next
+// redraw: with Auto on, the window seemed to need each key held. So the focus is moved by hand: to the element that
+// took the gone one's place (same region, same tag, same data attributes), else to nothing, the body's, where the
+// keys reach the page. document.activeElement is null once its element is out of the page: it is read before.)
+// (The regions written again, the window's and each pane's: an element each, kept from one draw to the next.)
+const BAR_REGIONS = ['crumbs', 'status', 'tools'];
+const BAR = {
+  crumbs: document.querySelector('header [data-r="crumbs"]'),
+  status: document.querySelector('header [data-r="status"]'),
+  tools: document.querySelector('header [data-r="tools"]'),
+  glows: [...document.querySelectorAll('header > .glow')],
+};
+const regionOf = (z, name) => (single && BAR_REGIONS.includes(name) ? BAR[name] : z.r ? z.r[name] : null);
+const allRegions = () => [$('keys'), $('splits'), BAR.crumbs, BAR.status, BAR.tools, ...[...zones.values()].filter((z) => z.r).flatMap((z) => [z.r.crumbs, z.r.status, z.r.tools, z.r.message, z.r.main])];
+// (A region is written again only when what it shows changed: a view sent each second for a new sample changes the
+// numbers, not the toolbar or the footer, whose buttons then stay as they are, hovered, focused, pressed: a click
+// whose press and release fell either side of a redraw was lost, the button under the pointer another.)
+// (True while the confirmation of an unbound run is written again: see the focusout of its field.)
+let redrawing = false;
+function put(z, name, html) {
+  if (z.drawn.get(name) === html) return;
+  const el = regionOf(z, name);
+  if (!el) return;
+  z.drawn.set(name, html);
+  el.innerHTML = html;
+}
+const dataOf = (el) => (el.getAttributeNames ? el.getAttributeNames() : []).filter((n) => n.startsWith('data-')).map((n) => `${n}=${el.getAttribute(n)}`).join('&');
+function focusBefore() {
+  const el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return null;
+  const region = allRegions().find((r) => r && r.contains(el));
+  return { el, region, tag: el.tagName, data: dataOf(el) };
+}
+function focusAfter(was) {
+  if (!was || was.el.isConnected) return;
+  const again = was.region && was.region.isConnected && [...was.region.getElementsByTagName(was.tag)].find((el) => dataOf(el) === was.data && !el.disabled);
+  if (again) again.focus({ preventScroll: true });
+  else was.el.blur();
 }
 
-function report(v) {
-  const rows = [...document.querySelectorAll('.row')];
+// ---- drawing a pane's view, keeping its selected line in sight ----
+// (Per box that scrolls, the selection it was last scrolled to.)
+const sightSeen = new WeakMap();
+function drawZone(z) {
+  const v = z.view;
+  if (!v || !z.el) return;
+  const focus = focusBefore();
+  drawTools(z, v);
+  drawHead(z, v);
+  const main = z.r.main;
+  const active = document.activeElement;
+  const mine = Boolean(active && main.contains(active));
+  const focusedPid = mine && active.id === 'pid';
+  const typed = focusedPid ? active.value : null;
+  const focusedFilter = mine && active.id === 'filter';
+  const logWas = logPlace(main);
+  if (v.trees) put(z, 'main', drawTrees(v.trees));
+  else if (v.pick) put(z, 'main', drawPick(v.pick));
+  else if (v.tree) put(z, 'main', drawTree(v.tree));
+  else if (v.process) put(z, 'main', drawProcess(v.process));
+  else if (v.heaps) put(z, 'main', drawHeaps(v.heaps));
+  else if (v.frames) put(z, 'main', drawFrames(v.frames));
+  else if (v.compare) put(z, 'main', drawCompare(v.compare));
+  else if (v.split) put(z, 'main', drawSplit(v.split));
+  else if (v.unbound) {
+    // (The field of the more FrogLight arguments is written again as it is typed: its blur then is no leaving it.)
+    redrawing = true;
+    try {
+      put(z, 'main', drawUnbound(v.unbound));
+    } finally {
+      redrawing = false;
+    }
+  }
+  main.classList.toggle('split-main', Boolean(v.split));
+  drawGlow(z, v.tint);
+  drawLog(z, main, v.compare && v.compare.unbound);
+  logRestore(main, logWas);
+  const pid = zq(z, '#pid');
+  if (focusedPid && pid) {
+    pid.value = typed;
+    pid.focus();
+  }
+  // (The filter keeps the focus and its caret at the end while it is typed into: the model holds the text.)
+  const filter = zq(z, '#filter');
+  if (focusedFilter && filter) {
+    filter.focus();
+    filter.setSelectionRange(filter.value.length, filter.value.length);
+  }
+  focusAfter(focus);
+  // (A typed setting: its field has the keys while the model says it is typed, its caret at the end; the others not.)
+  for (const field of z && z.r && v.unbound && v.unbound.settings ? z.r.main.querySelectorAll('.stext') : []) {
+    const said = v.unbound.settings.texts.find((x) => x.id === field.dataset.text);
+    if (said && said.typing) {
+      if (document.activeElement !== field) field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+    } else if (document.activeElement === field) {
+      field.blur();
+    }
+  }
+  // (The selection kept in sight: in its pane's rows, each pane's, on the split, drawn again with each view; in the
+  // screen, elsewhere. A screen shown anew starts at its top, its summary first; then its selection is kept in sight as
+  // it moves, but not when it stays where it is: what grows above it (a card, the trend once there are two samples)
+  // does not scroll the screen down to it, nor does a tick scroll back what the person scrolled away.)
+  const keepInSight = (box, sel, always = false) => {
+    if (!box || !sel) return;
+    if (!always) {
+      const key = sel.dataset.id ?? sel.dataset.pick ?? sel.dataset.tick ?? sel.dataset.setting ?? sel.className;
+      const seen = sightSeen.get(box);
+      sightSeen.set(box, { screen: v.screen, key });
+      if (!seen || seen.screen !== v.screen) {
+        box.scrollTop = 0;
+        return;
+      }
+      if (seen.key === key) return;
+    }
+    const top = sel.offsetTop - box.offsetTop;
+    if (top < box.scrollTop + 40) box.scrollTop = Math.max(0, top - 40);
+    else if (top + sel.offsetHeight > box.scrollTop + box.clientHeight - 40) box.scrollTop = top + sel.offsetHeight - box.clientHeight + 40;
+  };
+  if (v.split) for (const box of main.querySelectorAll('.pane .rows')) keepInSight(box, box.querySelector('.sel'), true);
+  else keepInSight(main, main.querySelector('.sel'));
+  if (z === focusedZone()) drawFoot();
+  // (The window resized: the panes laid out again, at the next view if no resize was heard.)
+  const box = $('tiling');
+  if (box.clientWidth !== laidOut.w || box.clientHeight !== laidOut.h) layoutInstantly();
+  if (testing && !v.status.busy && !(v.trees && !v.trees.listed)) report(z, v);
+}
+
+// ---- the panes: made, laid out, given the keys, closed ----
+const GRIP_ICON = '<svg viewBox="0 0 8 14" fill="currentColor"><circle cx="2" cy="2" r="1.25"/><circle cx="6" cy="2" r="1.25"/><circle cx="2" cy="7" r="1.25"/><circle cx="6" cy="7" r="1.25"/><circle cx="2" cy="12" r="1.25"/><circle cx="6" cy="12" r="1.25"/></svg>';
+const SWAP_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5h10M10 3l2.5 2.5L10 8M13.5 10.5h-10M6 8l-2.5 2.5L6 13"/></svg>';
+const PLACE_ICON = { left: 'M10 3.5L5.5 8l4.5 4.5', right: 'M6 3.5l4.5 4.5L6 12.5', top: 'M3.5 10L8 5.5l4.5 4.5', bottom: 'M3.5 6L8 10.5l4.5-4.5' };
+const CLOSE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.6 4.6l6.8 6.8M11.4 4.6l-6.8 6.8"/></svg>';
+function ensureZone(id) {
+  let z = zones.get(id);
+  if (!z) {
+    z = { id, view: null, drawn: new Map(), glowAt: 0, glowShown: '', glowStarted: false, el: null, r: null, rect: null };
+    zones.set(id, z);
+  }
+  if (!z.el) {
+    const el = document.createElement('section');
+    el.className = 'zone';
+    el.setAttribute('data-zone', String(id));
+    el.innerHTML = `<div class="zin"><div class="zhead"><div class="glow"></div><div class="glow"></div><div class="ztop"><button class="zgrip" data-zgrip="${id}" title="${esc(tr('Drag to move this pane (or ⌃ and drag anywhere in it)'))}">${GRIP_ICON}</button><div class="crumbs" data-r="crumbs"></div><div class="status" data-r="status"></div><button class="zclose" data-zclose="${id}" title="${esc(tr('Close this pane'))}">${CLOSE_ICON}</button></div><div class="tools" data-r="tools"></div></div><div data-r="message"></div><main data-r="main"></main></div>`;
+    $('tiling').appendChild(el);
+    const at = (name) => el.querySelector(`[data-r="${name}"]`);
+    z.el = el;
+    z.r = { crumbs: at('crumbs'), status: at('status'), tools: at('tools'), message: at('message'), main: at('main'), glows: [...el.querySelectorAll('.zhead > .glow')] };
+  }
+  return z;
+}
+
+// (The bar's regions and the panes' heads trade places, one pane or several: each shown again from nothing.)
+function moveRegions() {
+  const clear = (g) => {
+    g.className = 'glow';
+    g.setAttribute('style', '');
+  };
+  for (const name of BAR_REGIONS) BAR[name].innerHTML = '';
+  BAR.glows.forEach(clear);
+  for (const z of zones.values()) {
+    if (!z.r) continue;
+    for (const name of BAR_REGIONS) {
+      z.r[name].innerHTML = '';
+      z.drawn.delete(name);
+    }
+    z.r.glows.forEach(clear);
+    z.glowShown = '';
+    z.glowStarted = false;
+    z.glowAt = 0;
+  }
+}
+
+// (A pane's class for a while: its pop in or out, then taken off, or the pane with it.)
+const POP_IN = 300;
+const POP_OUT = 200;
+function popIn(z) {
+  z.el.classList.add('entering');
+  const el = z.el;
+  setTimeout(() => el.classList.remove('entering'), POP_IN);
+}
+function popOut(z) {
+  const el = z.el;
+  el.classList.remove('focused', 'entering', 'lifted');
+  el.classList.add('leaving');
+  setTimeout(() => el.parentNode && el.parentNode.removeChild(el), POP_OUT);
+}
+
+function applyTiles(t) {
+  // (A divider being dragged keeps where the pointer has it, whatever the main process says meanwhile.)
+  if (drag && drag.ratio !== null) t = { ...t, tree: withRatio(t.tree, drag.path, drag.ratio) };
+  const wasSingle = single;
+  const had = tiling.panes.length > 0;
+  const changed = tiling.shape !== t.shape || JSON.stringify(tiling.tree) !== JSON.stringify(t.tree);
+  tiling = t;
+  single = t.panes.length <= 1;
+  // (The panes changed under a pane carried, one closed by itself: the move given up, its layouts no longer true.)
+  if (moving && moving.started && changed) moveEnd(true);
+  for (const [id, z] of [...zones]) {
+    if (t.panes.includes(id)) continue;
+    if (z.el && z.el.parentNode) popOut(z);
+    zones.delete(id);
+  }
+  const fresh = t.panes.filter((id) => !(zones.get(id) || {}).el).map(ensureZone);
+  document.body.classList.toggle('multi', !single);
+  if (single !== wasSingle) moveRegions();
+  // (A new pane is drawn first, unseen, in its place; the panes move once it is, a frame later: drawing a screen takes
+  // longer than a frame, and done while they moved it took most of their motion's frames.)
+  const later = had && fresh.length > 0;
+  for (const z of fresh) if (later) z.el.classList.add('pre');
+  layoutTiles(later ? new Set(fresh.map((z) => z.id)) : null);
+  for (const z of zones.values()) if (z.el) z.el.classList.toggle('focused', !single && z.id === t.focused);
+  for (const z of single !== wasSingle ? zones.values() : fresh) drawZone(z);
+  drawFoot();
+  if (later) {
+    settle();
+    const shown = tiling;
+    nextFrame(() =>
+      nextFrame(() => {
+        for (const z of fresh) {
+          if (!z.el) continue;
+          z.el.classList.remove('pre');
+          popIn(z);
+        }
+        if (tiling === shown) layoutTiles();
+        settle();
+      }),
+    );
+  } else if (had && changed) settle();
+}
+
+// (A pane given the keys at once, on a press in it, the main process told.)
+function focusZone(id) {
+  if (id === tiling.focused || !zones.has(id)) return;
+  tiling = { ...tiling, focused: id };
+  for (const z of zones.values()) if (z.el) z.el.classList.toggle('focused', !single && z.id === id);
+  drawFoot();
+  sendTiles({ op: 'focus', pane: id });
+}
+
+// (The tree laid out in pixels: the gaps around the panes and between them, a divider in each gap between two.)
+const GAP_OUT = 8;
+const GAP_IN = 8;
+const GRIP = 14;
+// (Narrower than NARROW, a pane's screens are laid out tighter; narrower than COMPACT, what can be is left out, and
+// more below TINY; lower than SHORT, the asides go. Classes on the pane, for its styles.)
+const NARROW = 820;
+const COMPACT = 600;
+const TINY = 400;
+const SHORT = 440;
+function sizeClasses(el, w, h) {
+  el.classList.toggle('narrow', w < NARROW);
+  el.classList.toggle('compact', w < COMPACT);
+  el.classList.toggle('tiny', w < TINY);
+  el.classList.toggle('short', h < SHORT);
+}
+const MIN_RATIO = 0.12;
+const MAX_RATIO = 0.88;
+const laidOut = { w: -1, h: -1 };
+function withRatio(node, path, ratio) {
+  if (!node || node.pane !== undefined) return node;
+  if (!path) return { ...node, ratio };
+  const side = path[0] === 'a' ? 'a' : 'b';
+  return { ...node, [side]: withRatio(node[side], path.slice(1), ratio) };
+}
+// (`only`: the panes placed now, the others' boxes worked out but left where they are, to move a moment later.)
+function layoutTiles(only = null) {
+  const box = $('tiling');
+  const W = box.clientWidth;
+  const H = box.clientHeight;
+  laidOut.w = W;
+  laidOut.h = H;
+  // (The dividers kept from one layout to the next, by their path: the one under the pointer stays the same element.)
+  const kept = new Map([...box.querySelectorAll('.gutter')].map((g) => [g.getAttribute('data-path'), g]));
+  const used = new Set();
+  const finish = () => {
+    for (const [path, g] of kept) if (!used.has(path)) g.parentNode.removeChild(g);
+  };
+  // (Only what changed is written: a frame of a drag touches the boxes that move, nothing else.)
+  const setAttr = (el, name, value) => {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  };
+  const setStyle = (el, style) => setAttr(el, 'style', style);
+  // (The window's own width: its bar laid out tighter when narrow, whatever its panes.)
+  document.body.classList.toggle('slim', W < COMPACT);
+  document.body.classList.toggle('thin', W < TINY);
+  if (single || !tiling.tree) {
+    for (const z of zones.values()) {
+      if (!z.el || (only && !only.has(z.id))) continue;
+      setStyle(z.el, `left:0px;top:0px;width:${W}px;height:${H}px`);
+      sizeClasses(z.el, W, H);
+      z.rect = [0, 0, W, H];
+    }
+    finish();
+    return;
+  }
+  // (A pane carried: the panes laid out as its drop would leave them, the carried one left where it floats, its place
+  // in that layout kept for its slot.)
+  const carried = moving && moving.started ? moving.pane : null;
+  const tree = (carried !== null && moving.preview) || tiling.tree;
+  const iw = W - 2 * GAP_OUT;
+  const ih = H - 2 * GAP_OUT;
+  const E = 1e-6;
+  const X = (f) => GAP_OUT + f * iw;
+  const Y = (f) => GAP_OUT + f * ih;
+  const place = (node, b, path) => {
+    if (!node) return;
+    if (node.pane !== undefined) {
+      const z = zones.get(node.pane);
+      if (!z || !z.el) return;
+      const l = Math.round(X(b.x) + (b.x > E ? GAP_IN / 2 : 0));
+      const t = Math.round(Y(b.y) + (b.y > E ? GAP_IN / 2 : 0));
+      const r = Math.round(X(b.x + b.w) - (b.x + b.w < 1 - E ? GAP_IN / 2 : 0));
+      const btm = Math.round(Y(b.y + b.h) - (b.y + b.h < 1 - E ? GAP_IN / 2 : 0));
+      if (node.pane === carried) {
+        moving.slot = [l, t, r - l, btm - t];
+        return;
+      }
+      z.rect = [l, t, r - l, btm - t];
+      if (node.pane === landing) return;
+      if (only && !only.has(z.id)) return;
+      setStyle(z.el, `left:${l}px;top:${t}px;width:${r - l}px;height:${btm - t}px`);
+      sizeClasses(z.el, r - l, btm - t);
+      return;
+    }
+    const row = node.dir === 'row';
+    const k = node.ratio;
+    const a = row ? { x: b.x, y: b.y, w: b.w * k, h: b.h } : { x: b.x, y: b.y, w: b.w, h: b.h * k };
+    const c = row ? { x: b.x + b.w * k, y: b.y, w: b.w * (1 - k), h: b.h } : { x: b.x, y: b.y + b.h * k, w: b.w, h: b.h * (1 - k) };
+    place(node.a, a, `${path}a`);
+    place(node.b, c, `${path}b`);
+    const g = kept.get(path) || document.createElement('div');
+    used.add(path);
+    const cls = `gutter ${row ? 'split-row' : 'split-column'}${drag && drag.path === path ? ' dragging' : ''}`;
+    if (g.className !== cls) g.className = cls;
+    setAttr(g, 'data-path', path);
+    // (The split's whole box, in pixels: where a drag's pointer is read from.)
+    setAttr(g, 'data-box', [X(b.x), Y(b.y), b.w * iw, b.h * ih].map((n) => Math.round(n)).join(','));
+    setAttr(g, 'title', tr('drag to resize, double-click to share evenly'));
+    const style = row
+      ? `left:${Math.round(X(c.x) - GRIP / 2)}px;top:${Math.round(Y(b.y))}px;width:${GRIP}px;height:${Math.round(b.h * ih)}px`
+      : `left:${Math.round(X(b.x))}px;top:${Math.round(Y(c.y) - GRIP / 2)}px;width:${Math.round(b.w * iw)}px;height:${GRIP}px`;
+    setStyle(g, style);
+    if (!g.parentNode) box.appendChild(g);
+  };
+  place(tree, { x: 0, y: 0, w: 1, h: 1 }, '');
+  finish();
+}
+
+// (The window resized: the panes follow its edges at once, their motion off until it has stopped a moment.)
+let instantTimer = 0;
+function layoutInstantly() {
+  document.body.classList.add('instant');
+  layoutTiles();
+  clearTimeout(instantTimer);
+  instantTimer = setTimeout(() => document.body.classList.remove('instant'), 180);
+}
+
+// (While a divider is dragged, a pane moved or the panes move to their new places, a pane's new view waits: drawing a
+// screen takes longer than a frame, and the gesture would stutter. It is drawn once the gesture is over.)
+const SETTLE = 320;
+let settleUntil = 0;
+let flushTimer = 0;
+const held = new Set();
+function inGesture() {
+  return Boolean(drag) || Boolean(moving && moving.started) || Date.now() < settleUntil;
+}
+function settle() {
+  settleUntil = Date.now() + SETTLE;
+  scheduleFlush(SETTLE + 10);
+}
+function scheduleFlush(ms) {
+  clearTimeout(flushTimer);
+  flushTimer = setTimeout(flushHeld, ms);
+}
+function flushHeld() {
+  if (inGesture()) {
+    if (!drag && !(moving && moving.started)) scheduleFlush(Math.max(10, settleUntil - Date.now() + 10));
+    return;
+  }
+  const zs = [...held];
+  held.clear();
+  for (const id of zs) {
+    const z = zones.get(id);
+    if (z && z.view) drawZone(z);
+  }
+}
+
+// (A divider dragged: laid out at once as the pointer moves, the main process told where it was let go.)
+let drag = null;
+function tilingOrigin() {
+  const box = $('tiling');
+  if (box.getBoundingClientRect) {
+    const r = box.getBoundingClientRect();
+    return { left: r.left, top: r.top };
+  }
+  return { left: box.offsetLeft, top: box.offsetTop };
+}
+function dragTo(e) {
+  const o = tilingOrigin();
+  const ratio = drag.row ? (e.clientX - o.left - drag.x) / drag.w : (e.clientY - o.top - drag.y) / drag.h;
+  if (!Number.isFinite(ratio)) return;
+  const next = Math.min(MAX_RATIO, Math.max(MIN_RATIO, ratio));
+  if (next === drag.ratio) return;
+  drag.ratio = next;
+  tiling = { ...tiling, tree: withRatio(tiling.tree, drag.path, drag.ratio) };
+  layoutTiles();
+}
+// (The pointer's moves while a divider is dragged: the last one laid out at the next frame, not each one heard.)
+let dragAt = null;
+let dragFrame = 0;
+const nextFrame = (f) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(f) : setTimeout(f, 16));
+const cancelFrame = (id) => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id));
+function dragToSoon(e) {
+  dragAt = { clientX: e.clientX, clientY: e.clientY };
+  if (dragFrame) return;
+  dragFrame = nextFrame(() => {
+    dragFrame = 0;
+    if (drag && dragAt) dragTo(dragAt);
+  });
+}
+function dragStart(g) {
+  const [x, y, w, h] = g.getAttribute('data-box').split(',').map(Number);
+  drag = { path: g.getAttribute('data-path'), row: g.classList.contains('split-row'), x, y, w, h, ratio: null };
+  dragAt = null;
+  g.classList.add('dragging');
+  document.body.classList.add('dragging');
+  document.body.classList.add(drag.row ? 'drag-row' : 'drag-column');
+}
+function dragEnd() {
+  if (dragFrame) {
+    cancelFrame(dragFrame);
+    dragFrame = 0;
+  }
+  if (drag && dragAt) dragTo(dragAt);
+  const d = drag;
+  drag = null;
+  document.body.classList.remove('dragging');
+  document.body.classList.remove('drag-row');
+  document.body.classList.remove('drag-column');
+  if (d.ratio !== null) sendTiles({ op: 'resize', path: d.path, ratio: d.ratio });
+  layoutTiles();
+  scheduleFlush(10);
+}
+// (A pane moved: by its grip, or pressed anywhere in it with ⌃ held, and dragged a few pixels. The pane under the
+// pointer says where it would go: its middle, the two swapped; nearer an edge, the moved one on that side of it, the
+// space there shared half each. Let go there, the main process told; let go elsewhere, or Esc, nothing.)
+const MOVE_SLOP = 4;
+const MOVE_MIDDLE = 0.3;
+let moving = null;
+let swallowClick = false;
+function dropSide(rect, x, y) {
+  const [l, t, w, h] = rect;
+  const fx = (x - l) / w;
+  const fy = (y - t) / h;
+  if (fx > MOVE_MIDDLE && fx < 1 - MOVE_MIDDLE && fy > MOVE_MIDDLE && fy < 1 - MOVE_MIDDLE) return 'center';
+  const edges = [['left', fx], ['right', 1 - fx], ['top', fy], ['bottom', 1 - fy]];
+  return edges.reduce((a, b) => (b[1] < a[1] ? b : a))[0];
+}
+function dropBox(rect, side) {
+  const [l, t, w, h] = rect;
+  const inset = 6;
+  const box = {
+    center: [l, t, w, h],
+    left: [l, t, w / 2, h],
+    right: [l + w / 2, t, w / 2, h],
+    top: [l, t, w, h / 2],
+    bottom: [l, t + h / 2, w, h / 2],
+  }[side];
+  return [box[0] + inset, box[1] + inset, box[2] - 2 * inset, box[3] - 2 * inset].map(Math.round);
+}
+function dropEl() {
+  let el = $('drop');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'drop';
+    $('tiling').appendChild(el);
+  }
+  return el;
+}
+// (The pane carried follows the pointer, made smaller around the point it was taken by, over the others; they make
+// room for it at once as they would once it is let go there (the main process sends, with each tree, the tree each
+// drop would make), and its place in that layout is drawn where it would land. The pane under the pointer is found
+// in the layout from before the move: the panes making room do not move what is under the pointer. Let go, it flies
+// to its place, or back to its own.)
+const CARRY_W = 320;
+const CARRY_H = 240;
+const CARRY_MAX = 0.6;
+const LIFT = 170;
+const LAND = 300;
+function moveStart(z, x, y) {
+  moving = { pane: z.id, x, y, started: false, target: null, side: null, shown: '', preview: null, slot: null, at: null, frame: 0 };
+}
+function carriedStyle(m) {
+  const [l, t, w, h] = m.from;
+  return `left:${l}px;top:${t}px;width:${w}px;height:${h}px;transform-origin:${m.gx}px ${m.gy}px;transform:translate(${Math.round(m.px - l - m.gx)}px,${Math.round(m.py - t - m.gy)}px) scale(${m.scale})`;
+}
+function moveTo(x, y) {
+  if (!moving.started) {
+    if (Math.hypot(x - moving.x, y - moving.y) < MOVE_SLOP) return;
+    const z = zones.get(moving.pane);
+    if (!z || !z.el || !z.rect) return;
+    const o = tilingOrigin();
+    const [l, t, w, h] = z.rect;
+    // (Taken again while it lands: from its place.)
+    if (landing === z.id) {
+      landing = null;
+      z.el.classList.remove('landing-from', 'landing');
+      layoutTiles();
+    }
+    moving.started = true;
+    moving.from = z.rect;
+    moving.rects = new Map([...zones.values()].filter((x) => x.el && x.rect).map((x) => [x.id, x.rect]));
+    moving.gx = Math.min(w, Math.max(0, moving.x - o.left - l));
+    moving.gy = Math.min(h, Math.max(0, moving.y - o.top - t));
+    moving.scale = Math.round(Math.min(CARRY_MAX, CARRY_W / w, CARRY_H / h) * 1000) / 1000;
+    document.body.classList.add('moving');
+    z.el.classList.add('lifted', 'lifting');
+    const el = z.el;
+    setTimeout(() => el.classList.remove('lifting'), LIFT);
+  }
+  moving.at = { x, y };
+  if (moving.frame) return;
+  moving.frame = nextFrame(() => {
+    if (!moving) return;
+    moving.frame = 0;
+    carry();
+  });
+}
+// (The pointer's last place applied: the pane carried there; the pane under it and the side, and if they changed, the
+// panes laid out as that drop would leave them.)
+function carry() {
+  const m = moving;
+  if (!m || !m.started || !m.at) return;
+  const o = tilingOrigin();
+  m.px = m.at.x - o.left;
+  m.py = m.at.y - o.top;
+  const z = zones.get(m.pane);
+  if (z && z.el) z.el.setAttribute('style', carriedStyle(m));
+  let target = null;
+  for (const [id, r] of m.rects) if (id !== m.pane && zones.has(id) && m.px >= r[0] && m.py >= r[1] && m.px < r[0] + r[2] && m.py < r[1] + r[3]) target = id;
+  m.target = target;
+  m.side = target === null ? null : dropSide(m.rects.get(target), m.px, m.py);
+  const key = target === null ? '' : `${target} ${m.side}`;
+  if (key === m.shown) {
+    placeChip(m);
+    return;
+  }
+  m.shown = key;
+  m.preview = target === null ? null : (tiling.places && tiling.places[`${m.pane} ${key}`]) || null;
+  m.slot = null;
+  layoutTiles();
+  const el = dropEl();
+  if (target === null) {
+    el.className = '';
+    return;
+  }
+  const appearing = !el.classList.contains('on');
+  if (appearing) el.className = 'on snap';
+  // (Where it would land: its place in the layout shown, or, from a main process that sends no layouts, half or all of
+  // the pane under the pointer.)
+  const [l, t, w, h] = m.slot ? [m.slot[0] + 2, m.slot[1] + 2, m.slot[2] - 4, m.slot[3] - 4] : dropBox(m.rects.get(target), m.side);
+  m.box = [l, t, w, h];
+  m.chipAt = '';
+  el.setAttribute('style', `left:${l}px;top:${t}px;width:${w}px;height:${h}px`);
+  if (appearing) nextFrame(() => nextFrame(() => el.classList.remove('snap')));
+  const icon = m.side === 'center' ? SWAP_ICON : `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${PLACE_ICON[m.side]}"/></svg>`;
+  el.innerHTML = `<span class="chip">${icon}${esc(tr(m.side === 'center' ? 'Swap the two panes' : 'Move the pane here'))}</span>`;
+  el.className = appearing ? 'on snap' : 'on';
+  placeChip(m);
+}
+// (What the drop says, never under the pane carried: in the middle of where it would land, or else at its top or its
+// bottom, whichever the pane covers least.)
+const CHIP_W = 230;
+const CHIP_H = 32;
+function placeChip(m) {
+  const el = $('drop');
+  if (!el || !m.box) return;
+  const [l, t, w, h] = m.box;
+  const s = m.scale;
+  const card = [m.px - s * m.gx, m.py - s * m.gy, s * m.from[2], s * m.from[3]];
+  const cw = Math.min(CHIP_W, w - 16);
+  const cl = l + (w - cw) / 2;
+  const over = (top) => {
+    const x = Math.max(0, Math.min(cl + cw, card[0] + card[2]) - Math.max(cl, card[0]));
+    const y = Math.max(0, Math.min(top + CHIP_H, card[1] + card[3]) - Math.max(top, card[1]));
+    return x * y;
+  };
+  const spots = [['', t + (h - CHIP_H) / 2], ['at-top', t + 14], ['at-bottom', t + h - 14 - CHIP_H]];
+  let best = spots[0];
+  if (over(best[1]) > 0) for (const spot of spots.slice(1)) if (over(spot[1]) < over(best[1])) best = spot;
+  m.chipOver = Math.round(over(best[1]));
+  if (best[0] === m.chipAt) return;
+  m.chipAt = best[0];
+  el.classList.toggle('at-top', best[0] === 'at-top');
+  el.classList.toggle('at-bottom', best[0] === 'at-bottom');
+}
+function moveEnd(cancel = false) {
+  const m = moving;
+  if (m && m.frame) {
+    cancelFrame(m.frame);
+    m.frame = 0;
+  }
+  if (m && m.started && m.at) carry();
+  moving = null;
+  document.body.classList.remove('moving');
+  const el = $('drop');
+  if (el) el.className = '';
+  if (!m || !m.started) return;
+  swallowClick = true;
+  const placed = !cancel && m.target !== null && m.side;
+  if (placed) {
+    sendTiles({ op: 'place', pane: m.pane, target: m.target, side: m.side });
+    // (The tree the main process will send, laid out now: nothing jumps when it comes.)
+    if (m.preview) tiling = { ...tiling, tree: m.preview, focused: m.pane };
+  }
+  land(m);
+  scheduleFlush(10);
+}
+// (The pane let go: from where it was carried, at its size there, to its place, growing back; the others to theirs.
+// Until its motion starts, a frame later, no layout moves it: the main process's tree, come meanwhile, would have it
+// jump to its full size first.)
+let landing = null;
+function land(m) {
+  const z = zones.get(m.pane);
+  if (!z || !z.el || m.px === undefined) {
+    if (z && z.el) z.el.classList.remove('lifted', 'lifting');
+    layoutTiles();
+    return;
+  }
+  const el = z.el;
+  const [, , w, h] = m.from;
+  el.classList.remove('lifting');
+  el.classList.add('landing-from');
+  el.setAttribute('style', `left:${Math.round(m.px - m.scale * m.gx)}px;top:${Math.round(m.py - m.scale * m.gy)}px;width:${w}px;height:${h}px;transform-origin:0 0;transform:scale(${m.scale})`);
+  el.classList.remove('lifted');
+  landing = m.pane;
+  layoutTiles();
+  for (const x of zones.values()) if (x.el) x.el.classList.toggle('focused', !single && x.id === tiling.focused);
+  settle();
+  let gone = false;
+  const go = () => {
+    if (gone) return;
+    gone = true;
+    if (landing !== m.pane) return;
+    landing = null;
+    el.classList.remove('landing-from');
+    el.classList.add('landing');
+    layoutTiles();
+    setTimeout(() => el.classList.remove('landing'), LAND);
+  };
+  // (Two frames, or a moment for a window that draws none.)
+  nextFrame(() => nextFrame(go));
+  setTimeout(go, 80);
+}
+// (⌃ held over the panes: the pointer says they can be taken.)
+let ctrlShown = false;
+function showCtrl(on) {
+  on = Boolean(on) && !single;
+  if (on === ctrlShown) return;
+  ctrlShown = on;
+  document.body.classList.toggle('ctrl', on);
+}
+document.addEventListener('mousedown', (e) => {
+  const at = (sel) => e.target.closest && e.target.closest(sel);
+  swallowClick = false;
+  if (e.button === 0 && !single) {
+    const grip = at('[data-zgrip]');
+    const z = zoneOf(e.target);
+    if (z && (grip || (e.ctrlKey && !at('input, textarea')))) {
+      e.preventDefault();
+      focusZone(z.id);
+      moveStart(z, e.clientX, e.clientY);
+      return;
+    }
+  }
+  const g = at('.gutter');
+  if (g) {
+    e.preventDefault();
+    dragStart(g);
+    return;
+  }
+  const z = zoneOf(e.target);
+  if (z) focusZone(z.id);
+  // (A line of the run's output: picked, a shift-click's range from the line picked first; a drag picks the lines it
+  // goes over. The box takes the keys: ⌘A, ⌘C, Esc.)
+  const line = e.button === 0 && at('.log[data-log] .ln');
+  if (line) {
+    e.preventDefault();
+    line.closest('.log').focus({ preventScroll: true });
+    logDrag = { z, line: line.dataset.line };
+    sendTo(z, { type: 'log-pick', line: Number(line.dataset.line), extend: e.shiftKey });
+  }
+});
+let logDrag = null;
+function logDragTo(e) {
+  if (!(e.buttons & 1)) {
+    logDrag = null;
+    return;
+  }
+  const line = e.target.closest && e.target.closest('.log[data-log] .ln');
+  if (!line || line.dataset.line === logDrag.line || zoneOf(line) !== logDrag.z) return;
+  logDrag.line = line.dataset.line;
+  sendTo(logDrag.z, { type: 'log-pick', line: Number(line.dataset.line), extend: true });
+}
+document.addEventListener('mousemove', (e) => {
+  showCtrl(e.ctrlKey);
+  if (moving) moveTo(e.clientX, e.clientY);
+  else if (drag) dragToSoon(e);
+  else if (logDrag) logDragTo(e);
+});
+// (A press redrawn before its release: a run writing lines redraws its card many times a second, the button pressed
+// given in its place a twin, the same in all but its node; the press's node gone, no click comes (FrogLight's, as the
+// HTML spec's, goes to what the press and the release share). The release on the twin is that click.)
+let pressed = null;
+function chainOf(el) {
+  const z = zoneOf(el);
+  const parts = [];
+  for (let n = el; n && n.nodeType === 1 && n !== document.body; n = n.parentNode) {
+    const data = [...n.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `${a.name}=${a.value}`);
+    parts.push(`${n.tagName}#${n.id}[${data.join('&')}]`);
+  }
+  return `${z ? z.id : ''}|${parts.join('<')}`;
+}
+document.addEventListener(
+  'mousedown',
+  (e) => {
+    pressed = e.button === 0 && e.target && e.target.nodeType === 1 ? { node: e.target, chain: chainOf(e.target) } : null;
+  },
+  true,
+);
+document.addEventListener('mouseup', (e) => {
+  logDrag = null;
+  const was = pressed;
+  pressed = null;
+  if (moving) moveEnd();
+  else if (drag) dragEnd();
+  else if (was && e.button === 0 && !was.node.isConnected && e.target && e.target.nodeType === 1 && !swallowClick && chainOf(e.target) === was.chain) {
+    clickOn(e.target);
+    // (A browser that clicks what they share then would click a second time.)
+    swallowClick = true;
+  }
+});
+// (⌃ and a click is the system's right click on macOS: over the panes, the page's move, not a menu.)
+document.addEventListener('contextmenu', (e) => {
+  if (e.ctrlKey && !single && zoneOf(e.target)) e.preventDefault();
+});
+document.addEventListener('keyup', (e) => {
+  if (e.key === 'Control') showCtrl(false);
+});
+window.addEventListener('blur', () => {
+  showCtrl(false);
+  if (moving) moveEnd(true);
+});
+window.addEventListener('resize', () => layoutInstantly());
+
+function report(z, v) {
+  const root = z.r.main;
+  const all = (sel) => [...root.querySelectorAll(sel)];
+  const one = (sel) => root.querySelector(sel);
+  const tools = regionOf(z, 'tools');
+  const rows = all('.row');
   window.scalpel.report({
+    pane: z.id,
     seq: v.seq,
     screen: v.screen,
-    crumbs: [...document.querySelectorAll('.crumb')].map((c) => c.textContent),
-    items: document.querySelectorAll('.list .item').length,
+    crumbs: [...regionOf(z, 'crumbs').querySelectorAll('.crumb')].map((c) => c.textContent),
+    items: all('.list .item').length,
     rows: rows.length,
     labels: rows.slice(0, 12).map((r) => r.querySelector('.label').textContent),
-    selected: (document.querySelector('.row.sel .label') || {}).textContent || null,
+    selected: (one('.row.sel .label') || {}).textContent || null,
     bars: rows.slice(0, 6).map((r) => r.querySelector('.fill').style.width),
-    deltas: document.querySelectorAll('.col-delta').length,
-    categories: document.querySelectorAll('main table tr').length,
-    total: (document.querySelector('.total .big') || {}).textContent || null,
+    deltas: all('.col-delta').length,
+    categories: all('table tr').length,
+    total: (one('.total .big') || {}).textContent || null,
     message: v.message,
-    kinds: [...document.querySelectorAll('.list .item .kind')].map((k) => k.textContent),
-    unboundButtons: document.querySelectorAll('[data-unbound]').length,
-    caution: (document.querySelector('.caution') || {}).textContent || null,
-    start: Boolean(document.querySelector('.actions [data-key="enter"]')),
-    run: v.compare && v.compare.unbound ? { phase: v.compare.unbound.phase, pid: v.compare.unbound.pid, dir: v.compare.unbound.dir, log: v.compare.unbound.lines } : null,
+    kinds: all('.list .item .kind').map((k) => k.textContent),
+    unboundButtons: all('[data-unbound]').length,
+    caution: (one('.caution') || {}).textContent || null,
+    start: Boolean(one('.actions [data-key="enter"]')),
+    settings: one('.sgrid') ? { rows: all('.srow').length, changed: all('.srow.changed').length, passes: (one('.passes code') || {}).textContent || null } : null,
+    run: v.compare && v.compare.unbound ? { phase: v.compare.unbound.phase, pid: v.compare.unbound.pid, dir: v.compare.unbound.dir, log: v.compare.unbound.lines, drawn: all('.log[data-log] .ln').length, picked: all('.log[data-log] .ln.on').map((l) => Number(l.dataset.line)), marked: all('[data-mark]').map((el) => (el.dataset.logcopy ? `copy-${el.dataset.logcopy}` : el.classList.contains('ln') ? 'line' : el.tagName.toLowerCase())), note: (all('.loghead .hint.said')[0] || {}).textContent || null, banner: (regionOf(z, 'message') && regionOf(z, 'message').textContent) || null, settings: v.compare.unbound.settings } : null,
     compared: v.compare && !v.compare.loading ? v.compare.processes : null,
     measure: v.tree && !v.tree.loading ? v.tree.measure : null,
     theme: document.documentElement.dataset.theme,
     themeChosen: theme.theme,
     background: getComputedStyle(document.body).backgroundColor,
-    about: (document.querySelector('.about') || {}).textContent || null,
-    columns: [...document.querySelectorAll('.columns dt')].map((d) => d.textContent),
-    measures: [...document.querySelectorAll('.measure')].map((m) => m.querySelector('.ml').textContent),
-    valueHead: (document.querySelector('.tree-head .col-val, .tree-head .col-mb') || {}).textContent || null,
-    hardware: [...document.querySelectorAll('.tile .tl')].map((d) => d.textContent),
-    titleBar: { inset: getComputedStyle(document.querySelector('.top')).paddingLeft, overlay: Boolean(navigator.windowControlsOverlay && navigator.windowControlsOverlay.visible) },
-    explained: document.querySelectorAll('.tile .why').length,
-    hardwareCompared: document.querySelectorAll('main .card:last-child table tr').length,
-    sparks: document.querySelectorAll('main .spark i').length,
-    trend: Boolean(document.querySelector('.trendcol .spark i')),
-    gauges: [...document.querySelectorAll('.gauge-of')].map((g) => g.textContent),
-    pick: v.pick ? { rows: document.querySelectorAll('.plist .prow').length, ticked: document.querySelectorAll('.plist .prow.on').length, groups: [...document.querySelectorAll('.plist .ghead')].map((g) => g.firstChild.nextSibling.textContent), filter: ($('filter') || {}).value, go: (document.querySelector('#tools .primary') || {}).textContent || null } : null,
-    categoriesCompared: document.querySelectorAll('#bycategory tr').length,
+    about: (one('.about') || {}).textContent || null,
+    columns: all('.columns dt').map((d) => d.textContent),
+    measures: all('.measure').map((m) => m.querySelector('.ml').textContent),
+    valueHead: (one('.tree-head .col-val, .tree-head .col-mb') || {}).textContent || null,
+    hardware: all('.tile .tl').map((d) => d.textContent),
+    titleBar: { inset: getComputedStyle(document.querySelector('header .top')).paddingLeft, overlay: Boolean(navigator.windowControlsOverlay && navigator.windowControlsOverlay.visible) },
+    explained: all('.tile .why').length,
+    hardwareCompared: all('.card:last-child table tr').length,
+    sparks: all('.spark i').length,
+    trend: Boolean(one('.trendcol .spark i')),
+    gauges: all('.gauge-of').map((g) => g.textContent),
+    pick: v.pick ? { rows: all('.plist .prow').length, ticked: all('.plist .prow.on').length, groups: all('.plist .ghead').map((g) => g.firstChild.nextSibling.textContent), filter: (one('#filter') || {}).value, go: (tools.querySelector('.primary') || {}).textContent || null } : null,
+    categoriesCompared: all('#bycategory tr').length,
     lang: { lang: lang.lang, html: document.documentElement.lang, code: $('langcode').textContent, open: langMenuOpen(), options: [...document.querySelectorAll('#langmenu [data-lang]')].map((b) => b.textContent), checked: [...document.querySelectorAll('#langmenu [aria-checked="true"]')].map((b) => b.dataset.lang) },
     title: document.title,
-    tools: [...document.querySelectorAll('#tools button')].map((b) => b.textContent),
-    keys: [...document.querySelectorAll('#keys span')].map((k) => k.textContent),
+    tools: [...tools.querySelectorAll('button')].map((b) => b.textContent),
+    keys: [...document.querySelectorAll('#keys .hint')].map((k) => k.textContent),
     themes: [...document.querySelectorAll('#theme button')].map((b) => b.textContent),
-    text: $('main').innerText.slice(0, 4000),
-    frames: { cards: document.querySelectorAll('main .fbar').length, tiles: [...document.querySelectorAll('main .tile .tl')].map((d) => d.textContent), briefs: document.querySelectorAll('main .brief').length, stages: document.querySelectorAll('.frames-stages .legend span').length },
+    text: root.innerText.slice(0, 4000),
+    frames: { cards: all('.fbar').length, tiles: all('.tile .tl').map((d) => d.textContent), briefs: all('.brief').length, stages: all('.frames-stages .legend span').length },
+    // (The panes: the tree's shape, the one with the keys, each one's screen, last crumb, box in pixels and ring.)
+    tiling: {
+      shape: tiling.shape,
+      focused: tiling.focused,
+      single,
+      gutters: document.querySelectorAll('#tiling .gutter').length,
+      // (Each divider's box and bottom border, as laid out: no tree row's padding or border on it.)
+      dividers: [...document.querySelectorAll('#tiling .gutter')].map((g) => ({ left: g.offsetLeft, width: g.offsetWidth, line: getComputedStyle(g).borderBottomWidth })),
+      // (Each split's share, by its path, as the tree the page lays out has it.)
+      ratios: (function ratios(node, path, out) {
+        if (node && node.ratio !== undefined) {
+          out.push([path, Math.round(node.ratio * 1000) / 1000]);
+          ratios(node.a, `${path}a`, out);
+          ratios(node.b, `${path}b`, out);
+        }
+        return out;
+      })(tiling.tree, '', []),
+      leaving: document.querySelectorAll('#tiling .zone.leaving').length,
+      grips: document.querySelectorAll('#tiling [data-zgrip]').length,
+      drop: moving && moving.started ? { pane: moving.pane, target: moving.target, side: moving.side, chip: ($('drop') && $('drop').textContent) || '', chipAt: moving.chipAt || 'middle', chipUnder: moving.chipOver || 0, box: $('drop') && $('drop').classList.contains('on') ? $('drop').getAttribute('style') : null } : null,
+      zones: [...zones.values()].filter((x) => x.el).map((x) => ({
+        id: x.id,
+        screen: x.view ? x.view.screen : null,
+        crumb: x.view ? x.view.crumbs[x.view.crumbs.length - 1] : null,
+        focused: x.el.classList.contains('focused'),
+        head: Boolean(x.r.crumbs.textContent),
+        rect: x.rect,
+        // (Carried: following the pointer, at that scale.)
+        carried: x.el.classList.contains('lifted') ? (/scale\(([\d.]+)\)/.exec(x.el.getAttribute('style') || '') || [])[1] || true : false,
+        // (How it fits its box: its size classes; how far its screen is scrolled, and how much wider than the pane it
+        // is (nothing, the tables scrolling in their cards); its tools' lines; its last crumb cut short or not.)
+        sizes: ['narrow', 'compact', 'tiny', 'short'].filter((c) => x.el.classList.contains(c)),
+        top: x.r.main.scrollTop,
+        wider: Math.max(0, x.r.main.scrollWidth - x.r.main.clientWidth),
+        toolRows: new Set([...x.r.tools.children].filter((b) => b.offsetWidth > 0).map((b) => b.offsetTop)).size,
+        crumbCut: (() => {
+          const last = x.r.crumbs.querySelector('.crumb.last');
+          return last ? last.scrollWidth > last.clientWidth + 1 : null;
+        })(),
+        // (Its back button, as shown (where it goes, said), or null where there is nowhere to go back to.)
+        back: (() => {
+          const b = regionOf(x, 'crumbs') && regionOf(x, 'crumbs').querySelector('[data-back]');
+          return b && b.offsetWidth > 0 ? b.title : null;
+        })(),
+      })),
+      bar: ['slim', 'thin'].filter((c) => document.body.classList.contains(c)),
+    },
   });
 }
 
@@ -1066,6 +2437,9 @@ function applyLang() {
   for (const b of document.querySelectorAll('#theme button')) b.lastChild.textContent = tr(THEME_WORDS[b.dataset.theme]);
   $('theme').title = tr("The window's theme (d)");
   $('langbtn').title = tr("The interface's language (L)");
+  for (const b of document.querySelectorAll('#splits [data-split]')) b.title = tr(b.dataset.split === 'row' ? 'Split side by side' : 'Split one above the other');
+  for (const b of document.querySelectorAll('[data-zclose]')) b.title = tr('Close this pane');
+  for (const b of document.querySelectorAll('[data-zgrip]')) b.title = tr('Drag to move this pane (or ⌃ and drag anywhere in it)');
   $('langcode').textContent = lang.lang.toUpperCase();
   $('langmenu').innerHTML = lang.langs
     .map((code) => `<button role="menuitemradio" aria-checked="${code === lang.lang}" class="${code === lang.lang ? 'on' : ''}" data-lang="${code}"><span class="code">${code.toUpperCase()}</span>${esc(lang.names[code])}<span class="check">${code === lang.lang ? '✓' : ''}</span></button>`)
@@ -1093,9 +2467,40 @@ if (window.scalpel.onLang) window.scalpel.onLang((l) => { lang = l; applyLang();
 
 // ---- input: keys and clicks to the model ----
 const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'enter', Escape: 'escape', ' ': 'space', PageUp: 'pageup', PageDown: 'pagedown', Home: 'home', End: 'end', Backspace: 'backspace' };
+const ARROWS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 document.addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
   const target = e.target;
+  if (moving && e.key === 'Escape') {
+    e.preventDefault();
+    moveEnd(true);
+    return;
+  }
+  if (e.key === 'Control') showCtrl(true);
+  // (⌥ and an arrow: the keys to the pane that way; ⌥⇧ and an arrow: the divider beside the pane moved that way. Not
+  // in a field, where ⌥ and an arrow move by a word.)
+  if (e.altKey && !e.metaKey && !e.ctrlKey && ARROWS[e.key] && !(target && /^(INPUT|TEXTAREA)$/.test(target.tagName))) {
+    e.preventDefault();
+    if (!single) sendTiles({ op: e.shiftKey ? 'nudge' : 'move', direction: ARROWS[e.key] });
+    return;
+  }
+  // (The run's output, focused, or its head's buttons: ⌘A picks every line, ⌘C copies the picked ones, Esc unpicks them
+  // (Ctrl off a Mac).)
+  const logBoxIn = target && target.closest && target.closest('.logbox');
+  const logIn = logBoxIn && logBoxIn.querySelector('.log[data-log]');
+  if (logIn) {
+    const k = e.key.toLowerCase();
+    if ((MAC ? e.metaKey : e.ctrlKey) && !e.altKey && (k === 'a' || k === 'c')) {
+      e.preventDefault();
+      sendTo(zoneOf(logIn), k === 'a' ? { type: 'log-all' } : { type: 'log-copy', key: MOD });
+      return;
+    }
+    if (e.key === 'Escape' && logIn.querySelector('.ln.on')) {
+      e.preventDefault();
+      sendTo(zoneOf(logIn), { type: 'log-pick', line: null });
+      return;
+    }
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
   // (The language's menu, open: the arrows move through it, Enter or space chooses, Esc closes it; another key closes
   // it and goes on.)
   if (langMenuOpen()) {
@@ -1120,10 +2525,19 @@ document.addEventListener('keydown', (e) => {
     }
     closeLangMenu();
   }
+  // (A typed setting, the user agent or the more FrogLight arguments: typed into as a field; Enter done, Esc puts back
+  // what was, an arrow moves on.)
+  if (target && target.classList && target.classList.contains('stext')) {
+    if (e.key === 'Enter' || e.key === 'Escape' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      sendTo(zoneOf(target), KEYS[e.key]);
+    }
+    return;
+  }
   if (target && target.id === 'pid') {
     if (e.key === 'Enter') {
       e.preventDefault();
-      openPid();
+      openPid(zoneOf(target));
     } else if (e.key === 'Escape') {
       target.blur();
     }
@@ -1136,28 +2550,23 @@ document.addEventListener('keydown', (e) => {
       target.blur();
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      if (target.value) send({ type: 'filter', text: '' });
+      if (target.value) sendTo(zoneOf(target), { type: 'filter', text: '' });
       else target.blur();
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       target.blur();
-      send(KEYS[e.key]);
+      sendTo(zoneOf(target), KEYS[e.key]);
     }
     return;
   }
-  if (e.key === '/' && current && current.screen === 'pick' && $('filter')) {
+  if (pageKey(e.key)) {
     e.preventDefault();
-    $('filter').focus();
     return;
   }
-  if (e.key === 'd') {
+  // (Tab moves the keys to the split's other side; elsewhere it moves the focus, as on any page.)
+  if (e.key === 'Tab' && cur() && cur().screen === 'split') {
     e.preventDefault();
-    chooseTheme(THEMES[(THEMES.indexOf(theme.theme) + 1) % THEMES.length]);
-    return;
-  }
-  if (e.key === 'p' && current && current.screen === 'trees' && $('pid')) {
-    e.preventDefault();
-    $('pid').focus();
+    send('tab');
     return;
   }
   const key = KEYS[e.key] || (e.key.length === 1 ? e.key : null);
@@ -1165,12 +2574,38 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   send(key);
 });
-function openPid() {
-  const pid = Number(($('pid') || {}).value);
-  if (Number.isInteger(pid) && pid > 0) send({ type: 'open', pid });
+// (The keys the page does itself, typed or clicked in the footer: the theme, and the fields' focus. True when done.)
+function pageKey(key) {
+  const z = focusedZone();
+  const v = z && z.view;
+  if (key === '/' && v && v.screen === 'pick' && zq(z, '#filter')) {
+    zq(z, '#filter').focus();
+    return true;
+  }
+  if (key === 'd') {
+    chooseTheme(THEMES[(THEMES.indexOf(theme.theme) + 1) % THEMES.length]);
+    return true;
+  }
+  if (key === 'p' && v && v.screen === 'trees' && zq(z, '#pid')) {
+    zq(z, '#pid').focus();
+    return true;
+  }
+  return false;
+}
+function openPid(z) {
+  const pid = Number((zq(z, '#pid') || {}).value);
+  if (Number.isInteger(pid) && pid > 0) sendTo(z, { type: 'open', pid });
 }
 document.addEventListener('click', (e) => {
-  const at = (sel) => e.target.closest && e.target.closest(sel);
+  // (The click a move's release makes is the move's.)
+  if (swallowClick) {
+    swallowClick = false;
+    return;
+  }
+  clickOn(e.target);
+});
+function clickOn(target) {
+  const at = (sel) => target.closest && target.closest(sel);
   let el;
   if ((el = at('#langbtn'))) {
     if (langMenuOpen()) closeLangMenu();
@@ -1183,42 +2618,184 @@ document.addEventListener('click', (e) => {
   }
   if (at('#langmenu')) return;
   closeLangMenu();
-  if ((el = at('#theme [data-theme]'))) {
+  // (A click in a pane is that pane's, given the keys first if it had not them; elsewhere, the keys' pane's.)
+  const clicked = zoneOf(target);
+  if (clicked) focusZone(clicked.id);
+  const z = clicked || focusedZone();
+  if ((el = at('[data-split]'))) {
+    sendTiles({ op: 'split', dir: el.dataset.split });
+  } else if ((el = at('[data-zclose]'))) {
+    sendTiles({ op: 'close', pane: Number(el.getAttribute('data-zclose')) });
+  } else if ((el = at('#theme [data-theme]'))) {
     chooseTheme(el.dataset.theme);
   } else if ((el = at('[data-measure]'))) {
-    send({ type: 'measure', key: el.dataset.measure });
+    sendTo(z, { type: 'measure', key: el.dataset.measure });
   } else if ((el = at('[data-unbound]'))) {
-    send({ type: 'unbound', index: Number(el.dataset.unbound) });
+    sendTo(z, { type: 'unbound', index: Number(el.dataset.unbound) });
+  } else if ((el = at('[data-value]'))) {
+    sendTo(z, { type: 'setting', id: el.dataset.setting, value: el.dataset.value });
+  } else if ((el = at('[data-setting]'))) {
+    sendTo(z, { type: 'setting', id: el.dataset.setting });
   } else if ((el = at('[data-tick]'))) {
-    send({ type: 'check', pid: Number(el.dataset.tick) });
+    sendTo(z, { type: 'check', pid: Number(el.dataset.tick) });
+  } else if ((el = at('[data-logcopy]'))) {
+    if (!el.disabled) sendTo(z, { type: 'log-copy', all: el.dataset.logcopy === 'all', key: MOD });
   } else if ((el = at('[data-key]'))) {
-    if (el.dataset.key && !el.disabled) send(el.dataset.key);
+    if (el.dataset.key && !el.disabled && !pageKey(el.dataset.key)) sendTo(z, el.dataset.key);
+  } else if ((el = at('[data-back]'))) {
+    sendTo(z, { type: 'back', depth: Number(el.dataset.back) });
   } else if ((el = at('.crumb'))) {
-    if (!el.classList.contains('last')) send({ type: 'back', depth: Number(el.dataset.depth) });
+    if (!el.classList.contains('last')) sendTo(z, { type: 'back', depth: Number(el.dataset.depth) });
   } else if ((el = at('[data-pick]'))) {
-    send({ type: 'pick', index: Number(el.dataset.pick) });
+    sendTo(z, { type: 'pick', index: Number(el.dataset.pick) });
   } else if ((el = at('#pidgo'))) {
-    openPid();
+    openPid(z);
   } else if ((el = at('.row'))) {
-    send({ type: 'toggle', id: el.dataset.id });
+    sendTo(z, el.dataset.pane ? { type: 'toggle', id: el.dataset.id, pane: el.dataset.pane } : { type: 'toggle', id: el.dataset.id });
+  } else if ((el = at('.pane'))) {
+    sendTo(z, { type: 'focus', pane: el.dataset.pane });
   }
-});
+}
 document.addEventListener('dblclick', (e) => {
+  const gutter = e.target.closest && e.target.closest('.gutter');
+  if (gutter) {
+    tiling = { ...tiling, tree: withRatio(tiling.tree, gutter.getAttribute('data-path'), 0.5) };
+    settle();
+    layoutTiles();
+    sendTiles({ op: 'resize', path: gutter.getAttribute('data-path'), ratio: 0.5 });
+    return;
+  }
   const row = e.target.closest && e.target.closest('.row');
-  if (row && row.dataset.pid) send({ type: 'process', pid: Number(row.dataset.pid) });
+  if (row && row.dataset.pid && !row.dataset.pane) sendTo(zoneOf(row), { type: 'process', pid: Number(row.dataset.pid) });
 });
 
 document.addEventListener('input', (e) => {
-  if (e.target && e.target.id === 'filter') send({ type: 'filter', text: e.target.value });
+  if (e.target && e.target.id === 'filter') sendTo(zoneOf(e.target), { type: 'filter', text: e.target.value });
+  if (e.target && e.target.classList && e.target.classList.contains('stext')) sendTo(zoneOf(e.target), { type: 'setting-text', id: e.target.dataset.text, text: e.target.value });
+});
+// (Leaving a typed setting's field, by a click elsewhere, ends its typing; a redraw's blur does not.)
+document.addEventListener('focusout', (e) => {
+  if (!redrawing && e.target && e.target.classList && e.target.classList.contains('stext')) sendTo(zoneOf(e.target), { type: 'setting-done' });
 });
 
-window.scalpel.onView(draw);
+// (A pane's view: drawn in its box; one come before the panes' tree, the pane alone until it comes.)
+window.scalpel.onView((pane, view) => {
+  if (!tiling.panes.length) applyTiles({ tree: { pane }, shape: String(pane), focused: pane, panes: [pane] });
+  const z = zones.get(pane);
+  if (!z) return;
+  z.view = view;
+  if (inGesture() && z.drawn.size) {
+    held.add(z.id);
+    if (!drag && !(moving && moving.started)) scheduleFlush(Math.max(10, settleUntil - Date.now() + 10));
+    // (A test's step taken while a pane is held over another, or a divider held: reported as the page shows it then,
+    // the new view waiting; the gesture ends only at a later step, which would otherwise never come.)
+    else if (testing && !view.status.busy && !(view.trees && !view.trees.listed)) report(z, view);
+    return;
+  }
+  held.delete(z.id);
+  drawZone(z);
+});
+window.scalpel.onTiles(applyTiles);
 // (A test's run: reported. A step's `page` is something done on the page itself, as a click would: lang-menu opens the
-// language's menu.)
+// language's menu; { move: { pane, target, at: [fx, fy], release } } drags `pane` by its grip to that point of
+// `target`'s box, let go there unless `release` is false (the drop then shown until a 'move-end' or 'move-cancel').)
+function testMove({ pane, target, at, release = true }) {
+  const z = zones.get(pane);
+  const to = zones.get(target);
+  if (!z || !z.rect || !to || !to.rect) return;
+  const o = tilingOrigin();
+  const grip = z.el.querySelector('[data-zgrip]');
+  const g = grip && grip.getBoundingClientRect ? grip.getBoundingClientRect() : null;
+  const x0 = g ? g.left + g.width / 2 : o.left + z.rect[0] + 20;
+  const y0 = g ? g.top + g.height / 2 : o.top + z.rect[1] + 20;
+  focusZone(z.id);
+  moveStart(z, x0, y0);
+  moveTo(o.left + to.rect[0] + to.rect[2] * at[0], o.top + to.rect[1] + to.rect[3] * at[1]);
+  // (Carried there at once, not at the next frame: a hidden window may draw none.)
+  if (moving && moving.frame) {
+    cancelFrame(moving.frame);
+    moving.frame = 0;
+  }
+  if (moving) carry();
+  if (release) moveEnd();
+}
+// { drag: { path, to, ms, release } } drags the divider at `path` to the ratio `to` over `ms` milliseconds, the pointer
+// heard every 8 ms as a mouse's moves are, let go at the end unless `release` is false.
+function ratioAt(node, path) {
+  for (const side of path) node = node && node[side];
+  return node && node.ratio !== undefined ? node.ratio : null;
+}
+function testDrag({ path = '', to, ms = 500, release = true }) {
+  const g = [...document.querySelectorAll('#tiling .gutter')].find((x) => x.getAttribute('data-path') === path);
+  const from = ratioAt(tiling.tree, path);
+  if (!g || from === null) return;
+  const [x, y, w, h] = g.getAttribute('data-box').split(',').map(Number);
+  const o = tilingOrigin();
+  const row = g.classList.contains('split-row');
+  dragStart(g);
+  const t0 = Date.now();
+  const step = () => {
+    if (!drag) return;
+    const f = Math.min(1, (Date.now() - t0) / ms);
+    const k = from + (to - from) * f;
+    dragToSoon(row ? { clientX: o.left + x + k * w, clientY: o.top + y + h / 2 } : { clientX: o.left + x + w / 2, clientY: o.top + y + k * h });
+    if (f < 1) setTimeout(step, 8);
+    else if (release) dragEnd();
+  };
+  step();
+}
 window.scalpel.onTest &&
   window.scalpel.onTest((what) => {
     testing = true;
     if (what === 'lang-menu') openLangMenu();
+    else if (what && what.drag) testDrag(what.drag);
+    else if (what === 'move-end' && moving) moveEnd();
+    else if (what === 'move-cancel' && moving) moveEnd(true);
+    else if (what && what.move) testMove(what.move);
+    else if (what && what.back) {
+      // (A pane's back button pressed: { back: pane }.)
+      const z = zones.get(what.back);
+      const b = z && regionOf(z, 'crumbs') && regionOf(z, 'crumbs').querySelector('[data-back]');
+      // (Pressed, let go, clicked, as a hand's click comes: the press is what ends a pane's move, the click after it.)
+      if (b) for (const type of ['mousedown', 'mouseup', 'click']) b.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 }));
+    }
+    else if (what && what.logClick) {
+      // (A line of the run's output pressed, as a hand presses it: { at: its index among the drawn ones, from the end
+      // when negative, shift }.)
+      const rows = [...document.querySelectorAll('.log[data-log] .ln')];
+      const ln = rows[what.logClick.at < 0 ? rows.length + what.logClick.at : what.logClick.at];
+      const shiftKey = Boolean(what.logClick.shift);
+      if (ln) for (const type of ['mousedown', 'mouseup', 'click']) ln.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: type === 'mousedown' ? 1 : 0, shiftKey }));
+    }
+    else if (what && what.pressRedrawn) {
+      // (What a selector names pressed, its pane drawn again before the release, released on its twin: no click then,
+      // as a hand's press redrawn under it gets none. { pressRedrawn: selector }.)
+      const b = document.querySelector(what.pressRedrawn);
+      const main = b && b.closest('main[data-r="main"]');
+      if (b && main) {
+        b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, buttons: 1 }));
+        main.innerHTML = main.innerHTML;
+        const twin = document.querySelector(what.pressRedrawn);
+        if (twin && twin !== b) twin.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, buttons: 0 }));
+      }
+    }
+    else if (what && what.mark) {
+      // (What a selector names marked, to see later whether it is still the same node: { mark: selector }.)
+      for (const el of document.querySelectorAll(what.mark)) el.setAttribute('data-mark', '');
+    }
+    else if (what && what.logKey) {
+      // (A key pressed with ⌘ (Ctrl off a Mac) in the run's output: { logKey: 'a' }.)
+      const log = document.querySelector('.log[data-log]');
+      if (log) {
+        log.focus();
+        log.dispatchEvent(new KeyboardEvent('keydown', { key: what.logKey, bubbles: true, cancelable: true, metaKey: MAC, ctrlKey: !MAC }));
+      }
+    }
+    else if (what && what.scroll) {
+      // (A pane's screen scrolled, as a wheel would: { pane, y }, y in pixels or 'end'.)
+      const z = zones.get(what.scroll.pane);
+      if (z && z.r) z.r.main.scrollTop = what.scroll.y === 'end' ? z.r.main.scrollHeight : Number(what.scroll.y) || 0;
+    }
   });
 window.scalpel.ready();
 </script>

@@ -1050,6 +1050,12 @@ impl Compilation {
         let mut ordered: Vec<Declaration> = declarations.iter().map(|d| (*d.declaration).clone()).collect();
         let at = author.unwrap_or(ordered.len());
         ordered.splice(at..at, hints);
+        // What the host's animations give it discretely (`animate_declarations`): the animations origin (CSS Cascade 5
+        // §6.1), over the normal declarations of every origin and under the important ones.
+        if let Some(animated) = self.animated.get(&element) {
+            let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
+            ordered.splice(at..at, animated.iter().cloned());
+        }
         let list = expand(ordered, sink, &mut self.warnings);
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
@@ -1066,7 +1072,11 @@ impl Compilation {
                 }
             }
         };
-        c.scrollbar = if !standard {
+        // None drawn (scrollbar-width: none; ::-webkit-scrollbar 0 wide, or not displayed): the box still scrolls.
+        let hidden = c.scrollbar_keyword == "none" || (!standard && webkit_scrollbar == Some(0.0));
+        c.scrollbar = if hidden {
+            Some(CompiledScrollbar { hidden: true, ..Default::default() })
+        } else if !standard {
             webkit_parts
         } else if c.scrollbar_thumb.is_some() || c.scrollbar_track.is_some() || c.scrollbar_keyword == "thin" {
             Some(CompiledScrollbar {
@@ -1084,6 +1094,10 @@ impl Compilation {
         }
         if self.uses_viewport && self.options.states {
             self.viewport_elements.insert(element);
+        }
+        // Its visibility as drawn while a transition or an animation of it runs (`compute_visibility`).
+        if (self.holds_visibility && self.pass.is_some()) || !self.visibility_held.is_empty() || !self.visibility_set.is_empty() {
+            self.compute_visibility(element, &mut c);
         }
         self.computed.insert(element, c.clone());
         c
@@ -1161,7 +1175,17 @@ impl Compilation {
             "padding-box" => border,
             _ => 0.0,
         };
-        styled.then(|| CompiledScrollbar { thumb, track, thumb_radius: radius, thumb_inset: inset, webkit: true, thin: false, thumb_hover: hover, thumb_active: active })
+        styled.then(|| CompiledScrollbar {
+            thumb,
+            track,
+            thumb_radius: radius,
+            thumb_inset: inset,
+            webkit: true,
+            thin: false,
+            thumb_hover: hover,
+            thumb_active: active,
+            hidden: false,
+        })
     }
 }
 

@@ -92,6 +92,8 @@ impl LiveStates {
 
     fn placed(mut page: CompiledPage, at: Placement, epoch: u64) -> LiveStates {
         page.set_restructures(true);
+        // Its host runs the transitions of visibility: a change holds what is drawn while one runs.
+        page.set_holds_visibility(true);
         LiveStates { page, at, epoch, whole: whole_by_default(), how: "" }
     }
 
@@ -153,6 +155,36 @@ impl LiveStates {
         let before = self.page.restructured();
         let (_, patched) = self.page.set_dark(dark);
         self.restyled(before, patched)
+    }
+
+    /// An element's visibility (`node`, its node's place) drawn as `drawn`, or as it computes it (None): a transition's
+    /// or an animation's of this moment (`CompiledPage::animate_visibility`); the records of the nodes that changed.
+    pub fn animate_visibility(&mut self, node: usize, drawn: Option<u8>, animation: bool) -> Restyled {
+        let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
+        let before = self.page.restructured();
+        let (_, patched) = self.page.animate_visibility(id, drawn, animation);
+        self.restyled(before, patched)
+    }
+
+    /// The declarations the host's animations give an element (`node`, its node's place) now
+    /// (`CompiledPage::animate_declarations`).
+    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Restyled {
+        let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
+        let before = self.page.restructured();
+        let (_, patched) = self.page.animate_declarations(id, declarations);
+        self.restyled(before, patched)
+    }
+
+    /// A script's keyframes compiled for an element (`node`, its node's place) as its `@keyframes` would be
+    /// (`CompiledPage::script_effect`).
+    pub fn script_effect(
+        &mut self,
+        node: usize,
+        keyframes: &[lilyframe_compiler::motion::ScriptKeyframe],
+        timing: &lilyframe_compiler::motion::ScriptTiming,
+    ) -> Result<lilyframe_compiler::motion::ScriptEffect, String> {
+        let Some(&id) = self.at.nodes.get(node) else { return Err("no element there".into()) };
+        self.page.script_effect(id, keyframes, timing)
     }
 
     /// The page for a window of this size; the records of the nodes that changed.
@@ -773,8 +805,11 @@ pub fn recompile_into(
         if !frames.is_empty() {
             view.give_frames(frames, &|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
         }
+        // (The messages waiting for its iframes or from them follow them.)
+        view.renumber_frame_messages(&|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
     } else {
         view.retired_frames.extend(frames.into_values());
+        view.renumber_frame_messages(&|_| None);
     }
     Ok(dom)
 }
@@ -843,6 +878,8 @@ pub struct LiveSite {
     pub compiles: u32,
     /// What the records applied since the page was last compiled or its changes compiled into it changed.
     changes: DomChanges,
+    /// The nodes the records took out of the tree since the last `reclaim` (some put back since).
+    detached: Vec<ElementId>,
 }
 
 
@@ -928,8 +965,59 @@ impl LiveSite {
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
         let options = CompileOptions { xhtml, math_budget, ..page_options(&root, &directory, base) };
-        let href = format!("{}{rest}", file_href(&file));
+        // (A file that stands for an address, a page from the web's or an app scheme's (`site::set_scheme_site`), is that
+        // address: a frame of `https://a.example` at `/frame.html` is `https://a.example/frame.html`, not a file: page.)
+        let href = match lilyframe_compiler::site::scheme_site_address(&file) {
+            Some(address) => format!("{address}{rest}"),
+            None => format!("{}{rest}", file_href(&file)),
+        };
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
+    }
+
+    /// The page a `data:` iframe shows (`frames::data_kind`): its decoded text `html` (XHTML read as XML), at its address
+    /// `href` (the data: URL), for a frame of `width` by `height`, in the mode its doctype gives (not a srcdoc's
+    /// standards mode). Its relative addresses are looked for in its parent page's folder `directory`, where Chromium's
+    /// resolve to nothing (a data: URL is no base for them).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_data_frame(
+        root: &str,
+        directory: &str,
+        html: &str,
+        xhtml: bool,
+        href: &str,
+        no_scrolling: bool,
+        width: f64,
+        height: f64,
+        math_budget: Option<(std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, u64)>,
+    ) -> LiveSite {
+        let (width, height) = (width.max(1.0), height.max(1.0));
+        let root = lilyframe_compiler::site::full_path(root);
+        let directory = lilyframe_compiler::site::full_path(directory);
+        let options = CompileOptions { xhtml, math_budget, ..page_options(&root, &directory, desktop_options(width, height)) };
+        LiveSite::from_html(options, root, directory, href.to_owned(), html, Some(no_scrolling), width, height)
+    }
+
+    /// The page of an iframe from the web whose document the main process loaded (`electron::load_frame`): its file
+    /// `file`, kept in the folder `root` that stands for its origin (`site::set_scheme_site`), at the address `href` it
+    /// ended at (query and fragment kept), for a frame of `width` by `height`. Its files are its origin's, asked of the
+    /// main process by address as the page's are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_web_frame(
+        root: &str,
+        file: &str,
+        href: &str,
+        no_scrolling: bool,
+        width: f64,
+        height: f64,
+        math_budget: Option<(std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, u64)>,
+    ) -> Result<LiveSite, String> {
+        let (width, height) = (width.max(1.0), height.max(1.0));
+        let root = lilyframe_compiler::site::full_path(root);
+        let file = lilyframe_compiler::site::full_path(file);
+        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
+        let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
+        let options = CompileOptions { math_budget, ..page_options(&root, &directory, desktop_options(width, height)) };
+        Ok(LiveSite::from_html(options, root, directory, href.to_owned(), &decode_text(&bytes), Some(no_scrolling), width, height))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -971,7 +1059,7 @@ impl LiveSite {
             directory,
             href,
             frame,
-            dom: TrackedDom { dom, touched: Vec::new() },
+            dom: TrackedDom { dom, touched: Vec::new(), free: Vec::new() },
             epoch: 0,
             ids: HashMap::new(),
             by_id: HashMap::new(),
@@ -979,6 +1067,7 @@ impl LiveSite {
             height,
             compiles: 0,
             changes: DomChanges::default(),
+            detached: Vec::new(),
         };
         // Ids in document order, the document 0 (the C# bundle writer's numbering).
         let mut next = 1;
@@ -1056,8 +1145,61 @@ impl LiveSite {
         self.epoch += 1;
         let dom = std::mem::take(&mut page.dom);
         let bundle = self.bundle(page, &dom);
-        self.dom = TrackedDom { dom, touched: Vec::new() };
+        // (The places freed stay free: the compilation reads the tree from the document, where none is.)
+        self.dom = TrackedDom { dom, touched: Vec::new(), free: std::mem::take(&mut self.dom.free) };
         bundle
+    }
+
+    /// Frees the elements the records took out of the document and left out, with all under them, once the page's
+    /// compilation took them out of its tree (`restructure`, or compiled again): their places go to the elements made
+    /// next, their ids are forgotten, and `states` (the page's, if it has some) forget them. Returns the bridge's ids of
+    /// the nodes freed (the host's maps keyed by them let them go).
+    ///
+    /// A browser keeps a node taken out as long as its script holds it, and lays out again one put back; the bridge
+    /// sends a node put back whole (`materialize`), so the host needs nothing of it meanwhile. Without this, every node a
+    /// script took out stayed in the host's DOM, in the states' copy of it, and in the compilation's maps, as long as
+    /// the page: Scalpel's tables, written again each second, grew FrogLight by some 100 MB an hour.
+    pub fn reclaim(&mut self, states: Option<&mut LiveStates>) -> Vec<i32> {
+        let mut page = states.map(|s| &mut s.page);
+        let mut roots = std::mem::take(&mut self.detached);
+        // (One taken out twice is freed once.)
+        roots.sort_unstable();
+        roots.dedup();
+        let mut freed_ids = Vec::new();
+        let mut freed = Vec::new();
+        for root in roots {
+            // Put back since, or freed already, or the document.
+            if root == DOCUMENT || root >= self.dom.nodes.len() || self.dom.is_free(root) || self.dom[root].parent.is_some() {
+                continue;
+            }
+            let start = freed.len();
+            let mut stack = vec![root];
+            while let Some(e) = stack.pop() {
+                freed.push(e);
+                stack.extend(self.dom[e].children.iter().copied());
+            }
+            // Still drawn, by the compilation's map (a compilation that kept its old tree): tried again next time.
+            if page.as_ref().is_some_and(|p| p.draws_any(&freed[start..])) {
+                freed.truncate(start);
+                self.detached.push(root);
+            }
+        }
+        for &e in &freed {
+            if let Some(id) = self.ids.remove(&e) {
+                self.by_id.remove(&id);
+                freed_ids.push(id);
+            }
+            self.dom.free(e);
+        }
+        if let Some(page) = page.as_mut() {
+            page.forget_elements(&freed);
+        }
+        freed_ids
+    }
+
+    /// How many elements the site's DOM holds in all, freed places included, and how many of them are free.
+    pub fn dom_slots(&self) -> (usize, usize) {
+        (self.dom.nodes.len(), self.dom.free.len())
     }
 
     fn bundle(&self, mut page: CompiledPage, dom: &Dom) -> Result<Bundle, String> {
@@ -1233,6 +1375,7 @@ impl LiveSite {
                             let children = std::mem::take(&mut self.dom.el(e).children);
                             for c in children {
                                 self.dom.el(c).parent = None;
+                                self.detached.push(c);
                             }
                             let t = self.dom.create(Element { tag: "#text".into(), text: Some(v), ..Default::default() });
                             self.dom.add(e, t);
@@ -1259,6 +1402,7 @@ impl LiveSite {
                 let children = std::mem::take(&mut self.dom.el(e).children);
                 for c in children {
                     self.dom.el(c).parent = None;
+                    self.detached.push(c);
                 }
                 if let Some(t) = id("t") {
                     let node = self.dom.create(Element { tag: "#text".into(), text: Some(x.to_string()), ..Default::default() });
@@ -1304,6 +1448,7 @@ impl LiveSite {
                 self.note_children(p);
                 self.changes.sheets |= self.holds_sheet(e);
                 self.dom.detach(e);
+                self.detached.push(e);
                 true
             }
             _ => false,
@@ -1436,6 +1581,8 @@ impl LiveSite {
             for old in std::mem::take(&mut self.dom.el(node).children) {
                 if self.dom[old].parent == Some(node) {
                     self.dom.el(old).parent = None;
+                    // (One sent again among `kids` is put back below.)
+                    self.detached.push(old);
                 }
             }
             for k in kids {
@@ -1451,11 +1598,14 @@ impl LiveSite {
 
 /// The site's DOM as its scripts change it, each element they change noted (`LiveSite::take_touched`): what the page's
 /// states need to bring their copy of it up to date without copying it whole (`LiveStates::restructure`). It changes
-/// only through it (it has no `IndexMut`): no change goes unnoted. A new element is past the end of the copy.
+/// only through it (it has no `IndexMut`): no change goes unnoted. A new element is past the end of the copy, or in the
+/// place of one freed (`LiveSite::reclaim`), noted.
 #[derive(Default)]
 struct TrackedDom {
     dom: Dom,
     touched: Vec<ElementId>,
+    /// The elements freed, whose places the next elements made take (a freed element is an empty one: no tag).
+    free: Vec<ElementId>,
 }
 
 impl std::ops::Deref for TrackedDom {
@@ -1494,8 +1644,30 @@ impl TrackedDom {
         &mut self.dom[e]
     }
 
+    /// A new element, not yet in the tree: in the place of one freed (noted: the states' copy has the old one there),
+    /// else past the end.
     fn create(&mut self, element: Element) -> ElementId {
-        self.dom.create(element)
+        match self.free.pop() {
+            Some(e) => {
+                self.dom.nodes[e] = element;
+                self.note(e);
+                e
+            }
+            None => self.dom.create(element),
+        }
+    }
+
+    /// Frees an element out of the tree whose children are freed too: what it holds let go, its place given to the next
+    /// element made. Noted, for the states' copy to let go of it as well.
+    fn free(&mut self, e: ElementId) {
+        self.dom.nodes[e] = Element::default();
+        self.note(e);
+        self.free.push(e);
+    }
+
+    /// Whether the element was freed (and not made again since).
+    fn is_free(&self, e: ElementId) -> bool {
+        self.dom.nodes[e].tag.is_empty()
     }
 
     /// Whether `child` put under `parent` would be under itself (the parent is the child, or under it). No DOM
@@ -1700,6 +1872,99 @@ mod tests {
         let a_now = live.element(a).unwrap();
         assert_ne!(live.dom()[a_now].parent, Some(a_now));
         assert!(live.compile().is_ok());
+    }
+
+    /// Every node's record, in the order the page draws them.
+    fn records_of(page: &CompiledPage) -> Vec<Vec<u8>> {
+        let order = page.tree.descendants_and_self(page.root.expect("compiled"));
+        let index: HashMap<NodeId, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+        order.iter().map(|&n| record(&page.tree, n, &index)).collect()
+    }
+
+    /// A table a script writes again and again (`innerHTML`, as Scalpel's each second): the rows taken out are freed
+    /// once the page no longer draws them, their places given to the next rows and their ids forgotten. The DOM stays
+    /// the size of what is drawn, the states' copy stays the scripts' DOM, and the page compiled in place is the page
+    /// compiled again. Before, every row ever written stayed (some 100 MB an hour in FrogLight).
+    #[test]
+    fn the_nodes_taken_out_are_freed_once_no_longer_drawn_and_their_places_given_to_new_ones() {
+        let html = "<!doctype html><style>li:hover{color:red} .r2{font-weight:bold}</style><body><ul id=u><li>0</li></ul><p id=p>p</p></body>";
+        let options = desktop_options(800.0, 600.0);
+        let mut live = LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let id = |live: &LiveSite, name: &str| live.js_id(live.dom().find_by_id(DOCUMENT, name).unwrap()).unwrap();
+        let (u, p) = (id(&live, "u"), id(&live, "p"));
+        let mut rows: Vec<i32> = live.dom()[live.element(u).unwrap()].children.iter().map(|&c| live.js_id(c).unwrap()).collect();
+        let mut next = 50_000;
+        let mut sizes = Vec::new();
+        for step in 0..60 {
+            let old = std::mem::take(&mut rows);
+            for r in &old {
+                live.apply(&record_of(&format!(r#"{{"o":"remove","p":{u},"i":{r}}}"#)));
+            }
+            for k in 0..5 {
+                let (li, text) = (next, next + 1);
+                next += 2;
+                live.apply(&record_of(&format!(
+                    r#"{{"o":"insert","p":{u},"b":null,"n":{{"i":{li},"t":"li","a":{{"class":"r{k}"}},"c":[{{"i":{text},"x":"row {step}.{k}"}}]}}}}"#
+                )));
+                rows.push(li);
+            }
+            // Taken out, but the page shown still draws them (not compiled since): kept, and tried again.
+            if step == 0 {
+                assert!(live.reclaim(Some(&mut states)).is_empty(), "freed while still drawn");
+            }
+            let (touched, changes) = (live.take_touched(), live.take_changes());
+            states.restructure(live.dom(), &touched, &changes).unwrap_or_else(|why| panic!("step {step}: {why}"));
+            let freed = live.reclaim(Some(&mut states));
+            assert_eq!(freed.len(), 2 * old.len(), "step {step}: each row and its text freed");
+            for r in &old {
+                assert_eq!(live.element(*r), None, "step {step}: row {r} still known");
+            }
+            sizes.push(live.dom_slots().0);
+        }
+        assert_eq!(sizes[2], sizes[59], "the DOM grew: {sizes:?}");
+        // No place freed twice (two new nodes would share it).
+        let mut free = live.dom.free.clone();
+        free.sort_unstable();
+        free.dedup();
+        assert_eq!(free.len(), live.dom.free.len());
+
+        // A row taken out and put back in the same batch, and one taken out twice (moved, then out): the first kept as
+        // it is, the other freed once.
+        let (kept, twice) = (rows[0], rows[1]);
+        let kept_element = live.element(kept).unwrap();
+        live.apply(&record_of(&format!(r#"{{"o":"remove","p":{u},"i":{kept}}}"#)));
+        live.apply(&record_of(&format!(r#"{{"o":"insert","p":{u},"b":null,"n":{{"i":{kept},"t":"li","a":{{"class":"r0"}},"c":[]}}}}"#)));
+        live.apply(&record_of(&format!(r#"{{"o":"remove","p":{u},"i":{twice}}}"#)));
+        live.apply(&record_of(&format!(r#"{{"o":"insert","p":{p},"b":null,"n":{{"i":{twice},"t":"li","a":{{"class":"r1"}},"c":[]}}}}"#)));
+        live.apply(&record_of(&format!(r#"{{"o":"remove","p":{p},"i":{twice}}}"#)));
+        let (touched, changes) = (live.take_touched(), live.take_changes());
+        states.restructure(live.dom(), &touched, &changes).unwrap();
+        let freed = live.reclaim(Some(&mut states));
+        assert!(!freed.contains(&kept) && freed.contains(&twice), "{freed:?}");
+        assert_eq!(live.element(kept), Some(kept_element));
+        let mut free = live.dom.free.clone();
+        free.sort_unstable();
+        free.dedup();
+        assert_eq!(free.len(), live.dom.free.len(), "a place freed twice");
+
+        // A row freed, put back by its script (the bridge sends it whole): made again.
+        live.apply(&record_of(&format!(
+            r#"{{"o":"insert","p":{u},"b":null,"n":{{"i":{twice},"t":"li","a":{{"class":"r2"}},"c":[{{"i":{next},"x":"back"}}]}}}}"#
+        )));
+        let back = live.element(twice).expect("made again");
+        assert_eq!(live.dom()[back].attr("class"), Some("r2"));
+        assert_eq!(live.dom()[live.dom()[back].children[0]].text.as_deref(), Some("back"));
+        let (touched, changes) = (live.take_touched(), live.take_changes());
+        states.restructure(live.dom(), &touched, &changes).unwrap();
+        assert!(live.reclaim(Some(&mut states)).is_empty());
+
+        // The states' copy is the scripts' DOM, and the page compiled in place is the page compiled again.
+        let touched = live.take_touched();
+        assert!(states.follow(live.dom(), &touched).is_some());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        let fresh = live.compile().unwrap().live.expect("states");
+        assert_eq!(records_of(&states.page), records_of(&fresh.page));
     }
 
     /// A field's value or checkedness set by a script is noted as the attribute the compiler reads it from, with its

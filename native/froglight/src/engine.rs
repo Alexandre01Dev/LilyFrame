@@ -531,11 +531,7 @@ pub fn find() -> Option<std::path::PathBuf> {
     }
     #[cfg(target_os = "macos")]
     if let Ok(home) = std::env::var("HOME") {
-        let home = PathBuf::from(home);
-        // The engine with the Metal backend (FrogEngine-CPP lf-ui-metal), then the C# hosts' runtimes folders.
-        candidates.push(home.join("CLionProjects/frogcpp-wt/lf-ui-metal/cmake-build-release/Engine.dylib"));
-        candidates.push(home.join("RiderProjects/lf-wt/lily-metal/Core/runtimes/osx-arm64/native/Engine.dylib"));
-        candidates.push(home.join("RiderProjects/lf-wt/integration/Core/runtimes/osx-arm64/native/Engine.dylib"));
+        candidates.extend(mac_candidates(&PathBuf::from(home)));
     }
     if let Ok(home) = std::env::var("USERPROFILE") {
         let home = PathBuf::from(home);
@@ -545,6 +541,25 @@ pub fn find() -> Option<std::path::PathBuf> {
         candidates.push(home.join(r"RiderProjects\lf-wt\integration\Core\runtimes\win-x64\native\Engine.dll"));
     }
     first_current(candidates)
+}
+
+/// Where a Mac's engine is looked for under `home`, in order: FrogEngine-CPP's own release build first (its main branch
+/// has the Metal backend since lf-unified-metal was merged, and it is the build kept up to date), then the worktree that
+/// had the Metal backend before (lf-ui-metal), then the C# hosts' runtimes folders. The worktree's build came first
+/// until 30/11/2026: built on 24/11, it draws 11 of the UI shader's modes, without mode 11 (a rectangle with corners
+/// of their own), so every default run drew a ring of mixed colours with rounded corners (a spinner's
+/// `border-top-color` with `border-radius: 50%`) as a square.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_candidates(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    [
+        "CLionProjects/FrogEngine-CPP/cmake-build-release/Engine.dylib",
+        "CLionProjects/frogcpp-wt/lf-ui-metal/cmake-build-release/Engine.dylib",
+        "RiderProjects/lf-wt/lily-metal/Core/runtimes/osx-arm64/native/Engine.dylib",
+        "RiderProjects/lf-wt/integration/Core/runtimes/osx-arm64/native/Engine.dylib",
+    ]
+    .iter()
+    .map(|p| home.join(p))
+    .collect()
 }
 
 /// The first of `candidates` that exists and is current (`CURRENT_EXPORT`); each existing one refused said on stderr.
@@ -580,6 +595,23 @@ mod find_tests {
         assert!(!exports(&file, CURRENT_EXPORT));
         assert!(!exports(&dir.join("missing-engine"), CURRENT_EXPORT));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Mac takes FrogEngine-CPP's own build before the lf-ui-metal worktree's when both are there and current (the
+    /// worktree's, older, drew mixed-colour rounded borders square), and the worktree's when it alone is.
+    #[test]
+    fn a_macs_engine_is_the_repositorys_build_first() {
+        let home = std::env::temp_dir().join(format!("froglight-engine-order-{}", std::process::id()));
+        let main = home.join("CLionProjects/FrogEngine-CPP/cmake-build-release/Engine.dylib");
+        let worktree = home.join("CLionProjects/frogcpp-wt/lf-ui-metal/cmake-build-release/Engine.dylib");
+        for p in [&main, &worktree] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"\xcf\xfa\xed\xfe padding\0_font_fallback_runs\0").unwrap();
+        }
+        assert_eq!(first_current(mac_candidates(&home)), Some(main.clone()));
+        std::fs::remove_file(&main).unwrap();
+        assert_eq!(first_current(mac_candidates(&home)), Some(worktree));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The engines this machine has, when it has them: one current, one from before the fonts' faces.

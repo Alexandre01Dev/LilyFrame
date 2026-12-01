@@ -9,6 +9,16 @@
 //! The window asks for each page with a command of its own link (`viewPage`, `viewPageDrop`, `viewLayout`): the
 //! host's FrogLight passes them here (`command`), calls `before_frame` and `frame` around its own page's, and gives
 //! its input here first (`pointer`, `key`…), the window's page getting what no view's page took.
+//!
+//! Where the window can show another process's frames (macOS), a view's page runs in a page host of its own instead
+//! (`viewRemote`, view_link.rs): it lives as long as its webContents, whatever window its view is in, and a page busy
+//! there holds up nothing here. Such a page is a `RemotePage`: the window routes the input to it as to a page of its
+//! own (in the view's points), and its compositor shows its latest frame at its place (`layers`). The pages drawn here
+//! are then the fallback, where that cannot be done.
+//!
+//! Either way, a trackpad gesture stays with the page it began over until it ends (`GestureLatch`), a press on a
+//! page's draggable region moves a frameless window (`PointerRoute::drag`), and a plain `View`'s background is drawn
+//! in the views' paint order.
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -17,11 +27,12 @@ use crate::draw::{DrawList, Rect};
 use crate::frames::{FrameSite, Worlds};
 use crate::grants::Grants;
 use crate::images::ImageStore;
-use crate::input::{Pointer, PointerKind};
+use crate::input::{Pointer, PointerKind, keys};
 use crate::json::{self, Json};
 use crate::scripts::JsWorld;
 use crate::session::LiveScripts;
 use crate::view::{CursorShape, Host, View, ViewOptions};
+use crate::view_link::{self, Frame, Input, Layout, Region};
 
 /// A view's page's JS world, and the factory of its iframes' worlds (which share its ports): None without a JS bridge.
 pub type PageWorlds = Rc<dyn Fn() -> Option<(Box<dyn JsWorld>, Option<Worlds>)>>;
@@ -34,7 +45,8 @@ pub const DEFAULT_BACKGROUND: u32 = 0xFFFF_FFFF;
 
 /// Where a view's page is shown, as the main process lays the window's views out: its view's bounds and what the views
 /// around it leave of them (`clip`), in window coordinates, whether it is shown (it and every view around it visible),
-/// and the colour under the page (RRGGBBAA; 0 for none).
+/// and the colour under the page (RRGGBBAA; 0 for none). A plain `View` (`plain`, id 0) has no page: its background
+/// alone is drawn, in its place in the paint order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub id: u64,
@@ -42,6 +54,7 @@ pub struct Placement {
     pub clip: Rect,
     pub visible: bool,
     pub background: u32,
+    pub plain: bool,
 }
 
 impl Placement {
@@ -58,7 +71,8 @@ impl Placement {
 }
 
 /// The views' layout the main process sent (`{views: [{id, x, y, width, height, clip, visible, background}]}`), bottom
-/// to top; an entry without an id or bounds is left out.
+/// to top, plain views (`plain: true`, no id) among them; an entry without an id or bounds is left out, and so is a
+/// plain view with no colour (it draws nothing).
 pub fn parse_layout(cmd: &Json) -> Vec<Placement> {
     let num = |j: &Json, k: &str| j.get(k).and_then(Json::num).filter(|v| v.is_finite()).map(|v| v as f32);
     let rect = |j: &Json| -> Option<Rect> { Some(Rect::new(num(j, "x")?, num(j, "y")?, num(j, "width")?.max(0.0), num(j, "height")?.max(0.0))) };
@@ -67,15 +81,21 @@ pub fn parse_layout(cmd: &Json) -> Vec<Placement> {
         .unwrap_or(&[])
         .iter()
         .filter_map(|v| {
-            let id = v.get("id").and_then(Json::num).filter(|n| *n >= 1.0)? as u64;
+            let plain = v.get("plain").and_then(Json::boolean).unwrap_or(false);
+            let id = if plain { 0 } else { v.get("id").and_then(Json::num).filter(|n| *n >= 1.0)? as u64 };
             let bounds = rect(v)?;
             let clip = v.get("clip").and_then(rect).unwrap_or(bounds);
             let visible = v.get("visible").and_then(Json::boolean).unwrap_or(true);
+            // (White under a page that sets no colour, as Chromium's; nothing for a plain view.)
+            let unset = if plain { 0 } else { DEFAULT_BACKGROUND };
             let background = match v.get("background").and_then(Json::str) {
-                Some(c) => parse_color(c).unwrap_or(DEFAULT_BACKGROUND),
-                None => DEFAULT_BACKGROUND,
+                Some(c) => parse_color(c).unwrap_or(unset),
+                None => unset,
             };
-            Some(Placement { id, bounds, clip, visible, background })
+            if plain && background & 0xFF == 0 {
+                return None;
+            }
+            Some(Placement { id, bounds, clip, visible, background, plain })
         })
         .collect()
 }
@@ -118,6 +138,125 @@ pub struct PointerRoute {
     pub taken: bool,
     /// The pointer left the window's page for a view's: the window's page hears it leave (before anything else).
     pub main_left: bool,
+    /// A press on a view's page's draggable region, the window frameless: the window's to drag from this event (on
+    /// macOS the drag starts in the window's process), the page hearing nothing of it.
+    pub drag: bool,
+}
+
+/// Which page a trackpad gesture goes to: the one under the pointer when it began, until it ends (its momentum
+/// included), as Chromium latches a scroll sequence and a pinch to their target; `Some(None)` is the window's page. A
+/// gesture that crosses a view's edge stays with its page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GestureLatch {
+    scroll: Option<Option<u64>>,
+    pinch: Option<Option<u64>>,
+}
+
+impl GestureLatch {
+    /// The page a trackpad's scroll step goes to (`hit`: the one under the pointer now), by its phases
+    /// (lilyframe-host's `scroll_phase`).
+    pub fn scroll(&mut self, hit: Option<u64>, phase: u8, momentum: u8) -> Option<u64> {
+        use crate::input::scroll_phase::{BEGAN, CANCELLED, ENDED, MAY_BEGIN, NONE};
+        // The fingers down: a gesture begins where the pointer is.
+        if phase == MAY_BEGIN || phase == BEGAN {
+            self.scroll = Some(hit);
+            return hit;
+        }
+        // A step of no gesture (a wheel that gives pixels): where the pointer is.
+        if phase == NONE && momentum == NONE {
+            self.scroll = None;
+            return hit;
+        }
+        // The gesture's steps, its end, its momentum: its page (the fingers lifted, the momentum may still come).
+        let target = *self.scroll.get_or_insert(hit);
+        if momentum == ENDED || momentum == CANCELLED {
+            self.scroll = None;
+        }
+        target
+    }
+
+    /// The page a pinch step goes to (the engine's phase: 1 or 2 began, 5 or 6 ended, else changed).
+    pub fn pinch(&mut self, hit: Option<u64>, phase: i32) -> Option<u64> {
+        match phase {
+            1 | 2 => {
+                self.pinch = Some(hit);
+                hit
+            }
+            5 | 6 => self.pinch.take().unwrap_or(hit),
+            _ => *self.pinch.get_or_insert(hit),
+        }
+    }
+
+    /// Page `id` is gone: what of its gesture is still to come goes where the pointer is.
+    pub fn forget(&mut self, id: u64) {
+        for latch in [&mut self.scroll, &mut self.pinch] {
+            if *latch == Some(Some(id)) {
+                *latch = None;
+            }
+        }
+    }
+}
+
+/// A view's page running in a page host of its own (view_link.rs), shown from the frames it shares with the window.
+pub struct RemotePage {
+    pub id: u64,
+    pub place: Placement,
+    link: view_link::Channel,
+    /// The layout it was last told.
+    sent: Option<Layout>,
+    /// Where it was last told the pointer is, in its points.
+    pointer: Option<(f64, f64)>,
+    /// The pointer's look over it.
+    pub cursor: CursorShape,
+    /// Its draggable regions, in its points.
+    pub regions: Vec<Region>,
+    /// The latest complete frame it sent: what the window shows.
+    pub frame: Option<Frame>,
+}
+
+impl RemotePage {
+    /// Its page host's process, as its link's socket tells it (what the window checks its surfaces came from).
+    pub fn peer_pid(&self) -> Option<i32> {
+        self.link.peer_pid()
+    }
+
+    fn send(&self, input: Input) {
+        self.link.send(view_link::kind::INPUT, &input.to_json(view_link::now_us()));
+    }
+
+    /// The pointer at `at` (window coordinates) told the page, in its points, when it moved.
+    fn point(&mut self, at: (f32, f32)) {
+        let local = ((at.0 - self.place.bounds.x) as f64, (at.1 - self.place.bounds.y) as f64);
+        if self.pointer != Some(local) {
+            self.pointer = Some(local);
+            self.send(Input::Move { x: local.0, y: local.1 });
+        }
+    }
+}
+
+/// What the window's compositor shows over its page when views' pages run in page hosts (`ViewPages::layers`),
+/// bottom to top: a plain view's background, or a page's frame on its view's colour; at its bounds, within its clip
+/// (window coordinates).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    /// The view's page (0: a plain view).
+    pub id: u64,
+    pub bounds: Rect,
+    pub clip: Rect,
+    pub background: u32,
+    /// The frame shown: its surface and size in pixels.
+    pub surface: Option<(u32, i32, i32)>,
+}
+
+/// What the views' page hosts said since the compositor last asked (`ViewPages::poll_remotes`).
+#[derive(Debug, Default)]
+pub struct RemoteNews {
+    /// The frames received, in order, by view: the compositor shows each view's last and gives the others back.
+    pub frames: Vec<(u64, Frame)>,
+    /// The pages whose page host is gone (its link ended) or that the window dropped: their layers go.
+    pub gone: Vec<u64>,
+    /// A page's look changed (its cursor, its regions): the window's pointer may change.
+    pub changed: bool,
 }
 
 /// One view's page.
@@ -190,8 +329,24 @@ pub struct ViewPages {
     settle: u32,
     /// A capture's clock (a 60th of a second a frame) for the pages' animations, as the window's page's.
     pub virtual_clock: bool,
-    /// Said once: the views' pages are not zoomed.
+    /// Said once: the views' pages drawn here are not zoomed.
     zoom_said: bool,
+    /// The views' pages running in page hosts of their own, by id.
+    remotes: Vec<RemotePage>,
+    /// The last layout, bottom to top, plain views included.
+    order: Vec<Placement>,
+    latch: GestureLatch,
+    /// The window has no system frame (`frame: false`, or a titleBarStyle other than the default): its views' pages'
+    /// draggable regions move it, as Electron's (a framed window's views' regions drag nothing).
+    pub drag_regions: bool,
+    /// Who the window is for its views' page hosts (the main process's token, its id) and where its process receives
+    /// their surfaces; None: it cannot show another process's frames, and a `viewRemote` is refused.
+    remote_identity: Option<(String, u64, String)>,
+    /// The window's pixels per point, and whether it is focused (a page host's page is told whether it has the keys).
+    scale: f32,
+    window_focused: bool,
+    /// Pages dropped since the compositor last asked.
+    gone: Vec<u64>,
 }
 
 impl ViewPages {
@@ -210,15 +365,212 @@ impl ViewPages {
             settle: 0,
             virtual_clock: false,
             zoom_said: false,
+            remotes: Vec::new(),
+            order: Vec::new(),
+            latch: GestureLatch::default(),
+            drag_regions: false,
+            remote_identity: None,
+            scale: 1.0,
+            window_focused: false,
+            gone: Vec::new(),
         }
     }
 
+    /// Whether the window has no view's page, drawn here or in a page host, nor a plain view to draw.
     pub fn is_empty(&self) -> bool {
-        self.pages.is_empty()
+        self.pages.is_empty() && self.remotes.is_empty() && !self.order.iter().any(|p| p.plain)
     }
 
+    /// The views' pages drawn here.
     pub fn len(&self) -> usize {
         self.pages.len()
+    }
+
+    /// The views' pages running in page hosts, bottom to top.
+    pub fn remotes(&self) -> &[RemotePage] {
+        &self.remotes
+    }
+
+    pub fn remote(&self, id: u64) -> Option<&RemotePage> {
+        self.remotes.iter().find(|p| p.id == id)
+    }
+
+    fn remote_mut(&mut self, id: u64) -> Option<&mut RemotePage> {
+        self.remotes.iter_mut().find(|p| p.id == id)
+    }
+
+    /// Whether a page host's frames are shown over the window (its compositor in use): the plain views' backgrounds
+    /// are then its to show too, in the paint order.
+    pub fn composited(&self) -> bool {
+        !self.remotes.is_empty()
+    }
+
+    /// Who the window is for its views' page hosts: the main process's `token`, its `window` id, and `rendezvous`, the
+    /// name its process receives their surfaces at (None: it cannot show them).
+    pub fn set_remote_identity(&mut self, token: &str, window: u64, rendezvous: Option<String>) {
+        self.remote_identity = rendezvous.map(|r| (token.to_owned(), window, r));
+    }
+
+    /// The window's pixels per point and whether it is focused, each turn: the page hosts told when that changes.
+    pub fn set_window(&mut self, scale: f32, focused: bool) {
+        if scale > 0.0 && (scale != self.scale || focused != self.window_focused) {
+            self.scale = scale;
+            self.window_focused = focused;
+            self.send_layouts();
+        }
+    }
+
+    /// Each page host told its view's layout, when it changed.
+    fn send_layouts(&mut self) {
+        let (scale, focused) = (self.scale, self.window_focused.then_some(self.focused).flatten());
+        for r in &mut self.remotes {
+            let shown = r.place.shown();
+            let layout = Layout {
+                width: r.place.bounds.w,
+                height: r.place.bounds.h,
+                scale,
+                visible: r.place.visible && !shown.is_empty(),
+                focused: focused == Some(r.id),
+                background: r.place.background,
+            };
+            if r.sent != Some(layout) {
+                r.sent = Some(layout);
+                r.link.send(view_link::kind::LAYOUT, &layout.to_json());
+            }
+        }
+    }
+
+    /// View `id`'s page shown from its page host, listening at `socket`: connected to, told who the window is.
+    pub fn open_remote(&mut self, host: &mut dyn Host, id: u64, socket: &str) -> Result<(), String> {
+        let Some((token, window, rendezvous)) = self.remote_identity.clone() else {
+            return Err("this window cannot show another process's frames".into());
+        };
+        let link = view_link::connect(socket, &token, window, &rendezvous)?;
+        // (A page of this view drawn here, or an earlier link to its page host: replaced. The earlier link's surfaces
+        // are gone with it: the compositor forgets them before it takes the new page host's.)
+        if self.pages.iter().any(|p| p.id == id) {
+            self.drop_page(host, id);
+        }
+        if self.remotes.iter().any(|r| r.id == id) {
+            self.remotes.retain(|r| r.id != id);
+            self.gone.push(id);
+        }
+        let place = self.order.iter().find(|p| !p.plain && p.id == id).copied().unwrap_or(Placement {
+            id,
+            bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
+            clip: Rect::new(0.0, 0.0, 0.0, 0.0),
+            visible: false,
+            background: DEFAULT_BACKGROUND,
+            plain: false,
+        });
+        self.remotes.push(RemotePage { id, place, link, sent: None, pointer: None, cursor: CursorShape::Default, regions: Vec::new(), frame: None });
+        self.reorder_remotes();
+        self.send_layouts();
+        self.settle = 3;
+        Ok(())
+    }
+
+    /// The page hosts in the layout's order (the pages not in it first, hidden).
+    fn reorder_remotes(&mut self) {
+        let order = &self.order;
+        let at = |id: u64| order.iter().position(|p| !p.plain && p.id == id).map_or(0, |i| i + 1);
+        self.remotes.sort_by_key(|r| at(r.id));
+    }
+
+    /// What the page hosts said since the last turn: their frames, cursors and regions; those whose link ended are
+    /// dropped. Called each turn of the window's loop, a frame of its own drawn or not.
+    pub fn poll_remotes(&mut self) -> RemoteNews {
+        let mut news = RemoteNews { gone: std::mem::take(&mut self.gone), ..RemoteNews::default() };
+        let mut ended = Vec::new();
+        for r in &mut self.remotes {
+            for (k, body) in r.link.take() {
+                let text = String::from_utf8_lossy(&body);
+                match k {
+                    view_link::kind::FRAME => {
+                        if let Some(frame) = Frame::parse(&text) {
+                            r.frame = Some(frame.clone());
+                            news.frames.push((r.id, frame));
+                        }
+                    }
+                    view_link::kind::CURSOR => {
+                        let n = json::parse(&text).and_then(|j| j.get("cursor").and_then(Json::num)).unwrap_or(0.0) as i64;
+                        r.cursor = if n <= 0 { CursorShape::Default } else { CursorShape::Keyword((n - 1).min(255) as u8) };
+                        news.changed = true;
+                    }
+                    view_link::kind::REGIONS => {
+                        r.regions = view_link::parse_regions(&text);
+                        news.changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            if r.link.closed() {
+                ended.push(r.id);
+            }
+        }
+        for id in ended {
+            eprintln!("electron: the page host of view {id} is gone");
+            self.forget(id);
+            self.remotes.retain(|r| r.id != id);
+            news.gone.push(id);
+        }
+        news
+    }
+
+    /// The window shows `surface` of view `id`'s page no more: its page host may draw into it again.
+    pub fn release(&self, id: u64, surface: u32) {
+        if let Some(r) = self.remote(id) {
+            r.link.send(view_link::kind::RELEASE, &format!("{{\"surface\":{surface}}}"));
+        }
+    }
+
+    /// What the compositor shows, bottom to top: the plain views' backgrounds and the page hosts' frames, each seen.
+    /// None without a page host: the plain views' backgrounds are then drawn in the window's frame, between the pages
+    /// drawn there (`frame`), which a layer over the window would hide.
+    pub fn layers(&self) -> Vec<Layer> {
+        let mut out = Vec::new();
+        if !self.composited() {
+            return out;
+        }
+        for place in &self.order {
+            if !place.visible || place.shown().is_empty() {
+                continue;
+            }
+            if place.plain {
+                out.push(Layer { id: 0, bounds: place.bounds, clip: place.clip, background: place.background, surface: None });
+            } else if let Some(r) = self.remote(place.id) {
+                let surface = r.frame.as_ref().map(|f| (f.surface, f.width, f.height));
+                out.push(Layer { id: r.id, bounds: r.place.bounds, clip: r.place.clip, background: r.place.background, surface });
+            }
+        }
+        out
+    }
+
+    /// What of a gone page is forgotten: the keys, the pointer, its gesture.
+    fn forget(&mut self, id: u64) {
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
+        if self.hovered == Some(id) {
+            self.hovered = None;
+        }
+        if self.held == Some(Some(id)) {
+            self.held = None;
+            self.buttons = 0;
+        }
+        self.latch.forget(id);
+    }
+
+    /// Whether a press at `at` (window coordinates) is on a draggable region of view `id`'s page.
+    fn drags_at(&self, id: u64, at: (f32, f32)) -> bool {
+        if let Some(r) = self.remote(id) {
+            return view_link::drags_at(&r.regions, at.0 - r.place.bounds.x, at.1 - r.place.bounds.y);
+        }
+        let Some(page) = self.page(id) else { return false };
+        let zoom = page.view.zoom().max(0.01);
+        let regions: Vec<Region> =
+            page.view.app_regions().iter().map(|t| Region { x: t.rect.x, y: t.rect.y, w: t.rect.w, h: t.rect.h, kind: t.kind }).collect();
+        view_link::drags_at(&regions, (at.0 - page.place.bounds.x) / zoom, (at.1 - page.place.bounds.y) / zoom)
     }
 
     /// The pages, bottom to top.
@@ -239,7 +591,8 @@ impl ViewPages {
         self.focused
     }
 
-    /// One of the window's commands for its views (`viewPage`, `viewPageDrop`, `viewLayout`); false for any other.
+    /// One of the window's commands for its views (`viewPage`, `viewRemote`, `viewPageDrop`, `viewLayout`,
+    /// `viewFocus`); false for any other.
     pub fn command(&mut self, host: &mut dyn Host, text: &str) -> bool {
         let Some(cmd) = json::parse(text) else { return false };
         let id = cmd.get("id").and_then(Json::num).filter(|n| *n >= 1.0).map(|n| n as u64);
@@ -268,12 +621,37 @@ impl ViewPages {
                     Err(e) => eprintln!("electron: the page of view {id} could not connect: {e}"),
                 }
             }
+            // A view's page running in a page host of its own, listening at `socket`: shown from its frames. One this
+            // window cannot show is said to the main process, which draws it here instead (`viewPage`).
+            "viewRemote" => {
+                let (Some(id), Some(socket)) = (id, cmd.get("socket").and_then(Json::str)) else {
+                    eprintln!("electron: a viewRemote without its id or socket");
+                    return true;
+                };
+                // (`window`: this window cannot show any page host's frames; else this page host could not be reached,
+                // and only its view's page is drawn here.)
+                let whole = self.remote_identity.is_none();
+                if let Err(why) = self.open_remote(host, id, socket) {
+                    eprintln!("electron: the page host of view {id} cannot be shown here: {why}");
+                    crate::electron::send_event(&format!(
+                        "{{\"ev\":\"view-remote-failed\",\"id\":{id},\"window\":{whole},\"why\":{}}}",
+                        json::quote(&why)
+                    ));
+                }
+            }
             "viewPageDrop" => {
                 if let Some(id) = id {
                     self.drop_page(host, id);
                 }
             }
             "viewLayout" => self.layout(&parse_layout(&cmd)),
+            // (`webContents.focus()` of a view whose page runs in a page host: that page has the keys, told so by its
+            // layout. One drawn here hears it on its own link, `before_frame`.)
+            "viewFocus" => {
+                if let Some(id) = id {
+                    self.focus(Some(id));
+                }
+            }
             _ => return false,
         }
         true
@@ -294,6 +672,11 @@ impl ViewPages {
     ) -> Result<(), String> {
         let open = || crate::open_site(site, page, size.0, size.1, Some(self.options.clone()));
         let mut opened = if linked { crate::electron::with_page(id, open) } else { open() }?;
+        // (Its page host's frames shown until now: this page drawn here instead.)
+        if self.remotes.iter().any(|r| r.id == id) {
+            self.remotes.retain(|r| r.id != id);
+            self.gone.push(id);
+        }
         let place = match self.pages.iter().position(|p| p.id == id) {
             Some(i) => {
                 let old = self.pages.remove(i);
@@ -301,7 +684,14 @@ impl ViewPages {
                 host.drop_images(old.images);
                 place
             }
-            None => Placement { id, bounds: Rect::new(0.0, 0.0, 0.0, 0.0), clip: Rect::new(0.0, 0.0, 0.0, 0.0), visible: false, background: DEFAULT_BACKGROUND },
+            None => self.order.iter().find(|p| !p.plain && p.id == id).copied().unwrap_or(Placement {
+                id,
+                bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
+                clip: Rect::new(0.0, 0.0, 0.0, 0.0),
+                visible: false,
+                background: DEFAULT_BACKGROUND,
+                plain: false,
+            }),
         };
         let mut images = ImageStore::new(std::mem::take(&mut opened.images));
         images.set_site(opened.site.clone());
@@ -327,32 +717,40 @@ impl ViewPages {
         Ok(())
     }
 
-    /// View `id`'s page gone (its link closed, its images given back).
+    /// View `id`'s page gone (its link closed, its images given back); one in a page host is no longer shown here
+    /// (its link closed: the page host goes on, for the window its view is in now).
     pub fn drop_page(&mut self, host: &mut dyn Host, id: u64) {
+        if let Some(i) = self.remotes.iter().position(|r| r.id == id) {
+            self.remotes.remove(i);
+            self.gone.push(id);
+            self.forget(id);
+            self.settle = 3;
+            return;
+        }
         let Some(i) = self.pages.iter().position(|p| p.id == id) else { return };
         let page = self.pages.remove(i);
         if page.linked {
             crate::electron::drop_page(id);
         }
         host.drop_images(page.images);
-        if self.focused == Some(id) {
-            self.focused = None;
-        }
-        if self.hovered == Some(id) {
-            self.hovered = None;
-        }
-        if self.held == Some(Some(id)) {
-            self.held = None;
-            self.buttons = 0;
-        }
+        self.forget(id);
         self.settle = 3;
     }
 
     /// The views laid out (bottom to top): the pages listed in that order, at their places; the others hidden, below.
     pub fn layout(&mut self, placements: &[Placement]) {
+        self.order = placements.to_vec();
+        for r in &mut self.remotes {
+            match placements.iter().find(|p| !p.plain && p.id == r.id) {
+                Some(place) => r.place = *place,
+                None => r.place.visible = false,
+            }
+        }
+        self.reorder_remotes();
+        self.send_layouts();
         let mut ordered: Vec<ViewPage> = Vec::with_capacity(self.pages.len());
         let mut rest = std::mem::take(&mut self.pages);
-        for place in placements {
+        for place in placements.iter().filter(|p| !p.plain) {
             if let Some(i) = rest.iter().position(|p| p.id == place.id) {
                 let mut page = rest.remove(i);
                 page.place = *place;
@@ -367,20 +765,32 @@ impl ViewPages {
         rest.extend(ordered);
         self.pages = rest;
         // The pointer over a page hidden now: over the window's page again (told by the next move).
-        if self.hovered.is_some_and(|id| !self.page(id).is_some_and(|p| p.place.visible)) {
+        let shown = |pages: &ViewPages, id: u64| {
+            pages.page(id).is_some_and(|p| p.place.visible) || pages.remote(id).is_some_and(|r| r.place.visible)
+        };
+        if self.hovered.is_some_and(|id| !shown(self, id)) {
             let id = self.hovered.take().unwrap();
             if let Some(page) = self.page_mut(id) {
                 let at = (page.place.bounds.x - 1.0, page.place.bounds.y - 1.0);
                 let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
                 as_page(linked, id, || session.leave(view, at));
+            } else if let Some(r) = self.remote_mut(id) {
+                r.pointer = None;
+                r.send(Input::Leave);
             }
         }
         self.settle = 3;
     }
 
-    /// The page the pointer at `at` (window coordinates) is over: the topmost visible one whose shown part has it.
+    /// The page the pointer at `at` (window coordinates) is over: the topmost visible one whose shown part has it
+    /// (drawn here or by a page host).
     pub fn hit(&self, x: f32, y: f32) -> Option<u64> {
-        self.pages.iter().rev().find(|p| p.place.hit(x, y)).map(|p| p.id)
+        self.order
+            .iter()
+            .rev()
+            .filter(|p| !p.plain && p.hit(x, y))
+            .find(|p| self.page(p.id).is_some() || self.remote(p.id).is_some())
+            .map(|p| p.id)
     }
 
     /// The pages' turn before a frame: each page's scripts (its messages, timers, the pointer's last move), started after
@@ -446,41 +856,29 @@ impl ViewPages {
     }
 
     /// Draws the visible pages over what `list` has (the window's page), each at its view's bounds within its clip, on
-    /// the colour under it; `scale` is the device's pixels per DIP.
+    /// the colour under it, and the plain views' backgrounds, in the views' paint order; `scale` is the device's pixels
+    /// per DIP. (When a page host's frames are shown, the compositor shows the plain views' backgrounds, above what is
+    /// drawn here: `layers`.)
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, scale: f32) {
-        for page in &mut self.pages {
-            let shown = page.place.shown();
-            let seen = page.seen();
-            // A page not shown (its view hidden, out of the window, of no size yet) is laid out all the same, unseen,
-            // until it has loaded: its scripts start after its first frame, and Electron loads a hidden view's page (an
-            // app often shows a view once its page has loaded).
-            if !page.laid_out() {
+        let composited = self.composited();
+        // The pages here are in the layout's order (`layout`), those out of it last: the plain views go between them.
+        let mut drawn = 0;
+        for place in &self.order {
+            if place.plain {
+                if !composited && place.visible && !place.shown().is_empty() {
+                    list.push_clip(place.shown());
+                    list.rect(place.bounds, place.background, 0.0, None);
+                    list.pop_clip();
+                }
                 continue;
             }
-            let mut unseen = DrawList::new();
-            let target = if seen { &mut *list } else { &mut unseen };
-            let size = page.size();
-            let bounds = if seen { page.place.bounds } else { Rect::new(page.place.bounds.x, page.place.bounds.y, size.0 as f32, size.1 as f32) };
-            target.push_clip(if seen { shown } else { bounds });
-            if seen && page.place.background & 0xFF != 0 {
-                target.rect(page.place.bounds, page.place.background, 0.0, None);
+            if self.pages.get(drawn).is_some_and(|p| p.id == place.id) {
+                draw_page(&mut self.pages[drawn], host, list, scale);
+                drawn += 1;
             }
-            page.images.begin_frame();
-            let swapped = host.swap_images(&mut page.images);
-            let (linked, id) = (page.linked, page.id);
-            let view = &mut page.view;
-            let drawn = if linked {
-                crate::electron::with_page(id, || view.frame(host, target, bounds, scale))
-            } else {
-                view.frame(host, target, bounds, scale)
-            };
-            if swapped {
-                host.swap_images(&mut page.images);
-            }
-            target.pop_clip();
-            if let Err(e) = drawn {
-                eprintln!("electron: the page of view {id}: {}", e.0);
-            }
+        }
+        for page in &mut self.pages[drawn..] {
+            draw_page(page, host, list, scale);
         }
         self.settle = self.settle.saturating_sub(1);
     }
@@ -507,7 +905,7 @@ impl ViewPages {
     /// The pointer's look: the page's it is over, None over the window's.
     pub fn cursor(&self) -> Option<CursorShape> {
         let id = self.held.unwrap_or(self.hovered)?;
-        self.page(id).map(|p| p.view.cursor)
+        self.page(id).map(|p| p.view.cursor).or_else(|| self.remote(id).map(|r| r.cursor))
     }
 
     /// The keys to page `id` (None: to the window's page): it hears `focus`, the one before `blur`.
@@ -515,13 +913,15 @@ impl ViewPages {
         if self.focused == id {
             return;
         }
+        // (A page host's page hears it from its page host, told it has the keys: `send_layouts`.)
         if let Some(before) = self.focused.and_then(|b| self.page(b)) {
             before.event("{\"ev\":\"blur\"}");
         }
-        self.focused = id.filter(|id| self.page(*id).is_some());
+        self.focused = id.filter(|id| self.page(*id).is_some() || self.remote(*id).is_some());
         if let Some(now) = self.focused.and_then(|f| self.page(f)) {
             now.event("{\"ev\":\"focus\"}");
         }
+        self.send_layouts();
         self.settle = 3;
     }
 
@@ -537,11 +937,27 @@ impl ViewPages {
                     if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
                         let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
                         as_page(linked, id, || session.leave(view, (p.x, p.y)));
+                    } else if let Some(r) = self.remote_mut(id) {
+                        r.pointer = None;
+                        r.send(Input::Leave);
                     }
                 }
                 None => route.main_left = true,
             }
             self.hovered = target;
+        }
+        // A press on a draggable region of the page under it (`-webkit-app-region: drag`, `no-drag` excepted), the
+        // window frameless: the window's to drag, from this event; the page hears nothing of it, nor of its release.
+        if p.kind == PointerKind::Down
+            && p.button == 0
+            && self.buttons == 0
+            && self.drag_regions
+            && let Some(id) = target
+            && self.drags_at(id, (p.x, p.y))
+        {
+            route.drag = true;
+            route.taken = true;
+            return route;
         }
         if p.kind == PointerKind::Down {
             if self.buttons == 0 {
@@ -550,13 +966,29 @@ impl ViewPages {
             self.buttons += 1;
             self.focus(target);
         }
-        if let Some(id) = target
-            && let Some(page) = self.pages.iter_mut().find(|q| q.id == id)
-        {
-            let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-            as_page(linked, id, || session.pointer(view, host, p, mods));
-            route.taken = true;
-            self.settle = 3;
+        if let Some(id) = target {
+            if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
+                let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
+                as_page(linked, id, || session.pointer(view, host, p, mods));
+                route.taken = true;
+                self.settle = 3;
+            } else if let Some(r) = self.remote_mut(id) {
+                // (Its page host told the pointer's place first, in its points, then the press or the wheel.)
+                r.point((p.x, p.y));
+                match p.kind {
+                    PointerKind::Down | PointerKind::Up => {
+                        let action = if p.kind == PointerKind::Down { 1 } else { 0 };
+                        r.send(Input::Button { button: p.button as i32, action, mods });
+                    }
+                    PointerKind::Scroll => r.send(Input::Scroll { dx: 0.0, dy: -p.notches as f64, mods }),
+                    PointerKind::Pixels => {
+                        let (phase, momentum) = (crate::input::scroll_phase::NONE, crate::input::scroll_phase::NONE);
+                        r.send(Input::Precise { dx: 0.0, dy: p.notches as f64, phase, momentum, mods });
+                    }
+                    PointerKind::Move => {}
+                }
+                route.taken = true;
+            }
         }
         if p.kind == PointerKind::Up {
             self.buttons = self.buttons.saturating_sub(1);
@@ -567,13 +999,61 @@ impl ViewPages {
         route
     }
 
-    /// A trackpad's scroll at `at` (window coordinates): the page's under it, true when one took it.
+    /// A trackpad's scroll at `at` (window coordinates): the page's the gesture began over (`GestureLatch`), true when
+    /// that is a view's page (false: the window's page's, even over a view now).
     pub fn precise_scroll(&mut self, host: &mut dyn Host, at: (f32, f32), delta: (f64, f64), phase: u8, momentum: u8, mods: i32) -> bool {
-        let Some(id) = self.held.unwrap_or_else(|| self.hit(at.0, at.1)) else { return false };
-        let Some(page) = self.pages.iter_mut().find(|q| q.id == id) else { return false };
-        let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-        as_page(linked, id, || session.precise_scroll(view, host, at, delta, phase, momentum, mods));
-        self.settle = 3;
+        let hit = self.held.unwrap_or_else(|| self.hit(at.0, at.1));
+        let Some(id) = self.latch.scroll(hit, phase, momentum) else { return false };
+        if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
+            let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
+            as_page(linked, id, || session.precise_scroll(view, host, at, delta, phase, momentum, mods));
+            self.settle = 3;
+            return true;
+        }
+        let Some(r) = self.remote_mut(id) else { return false };
+        r.point(at);
+        r.send(Input::Precise { dx: delta.0, dy: delta.1, phase, momentum, mods });
+        true
+    }
+
+    /// A wheel's notches at `at` (window coordinates; sideways positive left and up or down positive up, as GLFW's):
+    /// the page's under it, true when it is a view's (its scripts hear it first, its view scrolls what they did not
+    /// cancel, sideways too).
+    pub fn wheel(&mut self, host: &mut dyn Host, at: (f32, f32), notches: (f64, f64), mods: i32) -> bool {
+        let Some(id) = self.hit(at.0, at.1) else { return false };
+        if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
+            let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
+            as_page(linked, id, || session.wheel(view, host, at, notches, mods));
+            self.settle = 3;
+            return true;
+        }
+        let Some(r) = self.remote_mut(id) else { return false };
+        r.point(at);
+        r.send(Input::Scroll { dx: notches.0, dy: notches.1, mods });
+        true
+    }
+
+    /// A trackpad's pinch step at `at` (window coordinates; the engine's phase): the page's the pinch began over, true
+    /// when that is a view's. A page host's page is magnified as a window's page is (where its window's options allow
+    /// it); one drawn here only hears it (its scripts may zoom what they like), as it is not zoomed.
+    pub fn pinch(&mut self, at: (f32, f32), magnification: f64, phase: i32, mods: i32) -> bool {
+        use crate::input::pinch_phase::{BEGAN, CHANGED, ENDED};
+        let hit = self.hit(at.0, at.1);
+        let Some(id) = self.latch.pinch(hit, phase) else { return false };
+        if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
+            let bits = match phase {
+                1 | 2 => BEGAN,
+                5 | 6 => ENDED,
+                _ => CHANGED,
+            };
+            let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
+            as_page(linked, id, || session.pinch(view, at, 1.0 + magnification, bits, mods, false));
+            self.settle = 3;
+            return true;
+        }
+        let Some(r) = self.remote_mut(id) else { return false };
+        let (x, y) = ((at.0 - r.place.bounds.x) as f64, (at.1 - r.place.bounds.y) as f64);
+        r.send(Input::Pinch { magnification, x, y, phase, mods });
         true
     }
 
@@ -584,6 +1064,9 @@ impl ViewPages {
                 if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
                     let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
                     as_page(linked, id, || session.leave(view, at));
+                } else if let Some(r) = self.remote_mut(id) {
+                    r.pointer = None;
+                    r.send(Input::Leave);
                 }
                 false
             }
@@ -596,6 +1079,11 @@ impl ViewPages {
     /// typed). None: no view's page is focused.
     pub fn key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32, typed: Option<char>) -> Option<bool> {
         let id = self.focused?;
+        // (A page host's page: the key and its character go together; its page host decides what is typed.)
+        if let Some(r) = self.remote(id) {
+            r.send(Input::Key { key, action, mods, typed: typed.map(|c| c as u32) });
+            return Some(typed.is_some() && action != keys::RELEASE);
+        }
         let page = self.pages.iter_mut().find(|q| q.id == id)?;
         let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
         let taken = as_page(linked, id, || session.key(view, host, key, action, mods, typed));
@@ -606,6 +1094,10 @@ impl ViewPages {
     /// A character typed: the focused page's, true when there is one.
     pub fn text(&mut self, host: &mut dyn Host, codepoint: u32) -> bool {
         let Some(id) = self.focused else { return false };
+        if let Some(r) = self.remote(id) {
+            r.send(Input::Char { codepoint });
+            return true;
+        }
         let Some(page) = self.pages.iter_mut().find(|q| q.id == id) else { return false };
         let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
         as_page(linked, id, || session.text(view, host, codepoint));
@@ -629,7 +1121,11 @@ impl ViewPages {
             return false;
         }
         for kind in [PointerKind::Move, PointerKind::Down, PointerKind::Up] {
-            self.pointer(host, Pointer { kind, x: at.0, y: at.1, button, notches: 0.0, shift: false }, 0);
+            let route = self.pointer(host, Pointer { kind, x: at.0, y: at.1, button, notches: 0.0, shift: false }, 0);
+            // (A press on a draggable region is the window's: the page hears neither it nor its release.)
+            if route.drag {
+                break;
+            }
         }
         true
     }
@@ -639,6 +1135,37 @@ impl ViewPages {
         let page = self.pages.iter_mut().find(|q| q.id == id)?;
         let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
         as_page(linked, id, || session.call_function(view, name, arg))
+    }
+}
+
+/// Draws a page at its view's bounds within its clip, on the colour under it; one not shown (its view hidden, out of the
+/// window, of no size yet) is laid out all the same, unseen, until it has loaded: its scripts start after its first
+/// frame, and Electron loads a hidden view's page (an app often shows a view once its page has loaded).
+fn draw_page(page: &mut ViewPage, host: &mut dyn Host, list: &mut DrawList, scale: f32) {
+    let shown = page.place.shown();
+    let seen = page.seen();
+    if !page.laid_out() {
+        return;
+    }
+    let mut unseen = DrawList::new();
+    let target = if seen { &mut *list } else { &mut unseen };
+    let size = page.size();
+    let bounds = if seen { page.place.bounds } else { Rect::new(page.place.bounds.x, page.place.bounds.y, size.0 as f32, size.1 as f32) };
+    target.push_clip(if seen { shown } else { bounds });
+    if seen && page.place.background & 0xFF != 0 {
+        target.rect(page.place.bounds, page.place.background, 0.0, None);
+    }
+    page.images.begin_frame();
+    let swapped = host.swap_images(&mut page.images);
+    let (linked, id) = (page.linked, page.id);
+    let view = &mut page.view;
+    let drawn = if linked { crate::electron::with_page(id, || view.frame(host, target, bounds, scale)) } else { view.frame(host, target, bounds, scale) };
+    if swapped {
+        host.swap_images(&mut page.images);
+    }
+    target.pop_clip();
+    if let Err(e) = drawn {
+        eprintln!("electron: the page of view {id}: {}", e.0);
     }
 }
 
@@ -762,7 +1289,7 @@ mod tests {
         let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
         let mut host = NoHost;
         pages.open_page(&mut host, ID, &dir.to_string_lossy(), "index.html", (200.0, 100.0), Some(String::new()), true).unwrap();
-        pages.layout(&[Placement { id: ID, bounds: Rect::new(0.0, 0.0, 200.0, 100.0), clip: Rect::new(0.0, 0.0, 200.0, 100.0), visible: true, background: 0 }]);
+        pages.layout(&[Placement { id: ID, bounds: Rect::new(0.0, 0.0, 200.0, 100.0), clip: Rect::new(0.0, 0.0, 200.0, 100.0), visible: true, background: 0, plain: false }]);
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         let mut frames = 0;
         while (pages.focused() != Some(ID) || frames < 3) && Instant::now() < deadline {
@@ -791,6 +1318,7 @@ mod tests {
             clip: Rect::new(x, 0.0, clip_w, 100.0),
             visible,
             background: 0,
+            plain: false,
         };
         let placements = [place(1, 0.0, 200.0, true), place(2, 100.0, 50.0, true), place(3, 0.0, 200.0, false)];
         assert_eq!(pages.hit(10.0, 10.0), None, "no page: the window's");
@@ -801,5 +1329,342 @@ mod tests {
         assert_eq!(hit(170.0), Some(1), "the upper view's clip ends at 150: the one under it");
         assert_eq!(hit(10.0), Some(1), "a hidden view is never hit");
         assert_eq!(hit(250.0), None);
+    }
+
+    /// A plain `View`'s background (`setBackgroundColor` on a `View`) is drawn, between the pages in the views' paint
+    /// order, within its clip; one with no colour draws nothing.
+    #[test]
+    fn a_plain_view_s_background_is_drawn_in_its_place() {
+        let cmd = json::parse(
+            r##"{"op":"viewLayout","views":[
+                {"plain":true,"x":10,"y":20,"width":100,"height":50,"clip":{"x":0,"y":0,"width":60,"height":600},"background":"#ff336699"},
+                {"plain":true,"x":0,"y":0,"width":100,"height":50},
+                {"plain":true,"x":0,"y":0,"width":100,"height":50,"visible":false,"background":"#123456"}
+            ]}"##,
+        )
+        .unwrap();
+        let views = parse_layout(&cmd);
+        assert_eq!(views.len(), 2, "a plain view with no colour draws nothing: left out");
+        assert!(views[0].plain && views[0].id == 0);
+        assert_eq!(views[0].background, 0x3366_99FF, "Electron's alpha first");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        assert!(pages.is_empty());
+        pages.layout(&views);
+        assert!(!pages.is_empty(), "a plain view is something to draw");
+        assert_eq!(pages.hit(20.0, 30.0), None, "a plain view takes no pointer: the window's page has it");
+        let mut list = DrawList::new();
+        pages.frame(&mut NoHost, &mut list, 1.0);
+        let rects: Vec<&crate::draw::Item> = list.items.iter().filter(|i| i.kind == crate::draw::ItemKind::Rect).collect();
+        assert_eq!(rects.len(), 1, "the hidden one is not drawn: {rects:?}");
+        assert_eq!(rects[0].rgba, 0x3366_99FF);
+        assert_eq!(rects[0].rect, Rect::new(10.0, 20.0, 100.0, 50.0));
+        assert_eq!(list.clips[rects[0].clip as usize], Rect::new(10.0, 20.0, 50.0, 50.0), "within its clip");
+    }
+
+    /// A trackpad's scroll goes to the page it began over until it ends, its momentum included, and a pinch likewise; a
+    /// wheel's step of no gesture goes where the pointer is.
+    #[test]
+    fn a_gesture_stays_with_the_page_it_began_over() {
+        use crate::input::scroll_phase::{BEGAN, CHANGED, ENDED, NONE};
+        let mut latch = GestureLatch::default();
+        assert_eq!(latch.scroll(Some(1), BEGAN, NONE), Some(1));
+        assert_eq!(latch.scroll(Some(2), CHANGED, NONE), Some(1), "over another page now: still the first's");
+        assert_eq!(latch.scroll(None, ENDED, NONE), Some(1));
+        assert_eq!(latch.scroll(None, NONE, BEGAN), Some(1), "its momentum too");
+        assert_eq!(latch.scroll(Some(2), NONE, CHANGED), Some(1));
+        assert_eq!(latch.scroll(Some(2), NONE, ENDED), Some(1));
+        assert_eq!(latch.scroll(Some(2), NONE, NONE), Some(2), "the gesture over: where the pointer is");
+        assert_eq!(latch.scroll(None, BEGAN, NONE), None, "begun over the window's page");
+        assert_eq!(latch.scroll(Some(3), CHANGED, NONE), None, "it stays the window's page's over a view");
+        latch.forget(3);
+        assert_eq!(latch.scroll(Some(3), CHANGED, NONE), None);
+        assert_eq!(latch.scroll(Some(3), BEGAN, NONE), Some(3));
+        latch.forget(3);
+        assert_eq!(latch.scroll(Some(4), CHANGED, NONE), Some(4), "its page gone: where the pointer is");
+        assert_eq!(latch.pinch(Some(5), 2), Some(5));
+        assert_eq!(latch.pinch(None, 4), Some(5));
+        assert_eq!(latch.pinch(Some(6), 5), Some(5), "its end too");
+        assert_eq!(latch.pinch(Some(6), 4), Some(6), "a new one, where the pointer is");
+    }
+
+    /// A page host's side of a test: the window connects to it as to a view's page host.
+    #[cfg(unix)]
+    struct FakePageHost {
+        listener: crate::view_link::Listener,
+        link: Option<crate::view_link::Channel>,
+        dir: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl FakePageHost {
+        fn new(name: &str) -> FakePageHost {
+            let dir = std::env::temp_dir().join(format!("lfh-view-pages-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = dir.join("view.sock");
+            let listener = crate::view_link::Listener::bind(&socket.to_string_lossy(), "tok").unwrap();
+            FakePageHost { listener, link: None, dir }
+        }
+        fn socket(&self) -> String {
+            self.dir.join("view.sock").to_string_lossy().into_owned()
+        }
+        /// What the window sent since the last call (its link accepted first), waiting a little for `want` of them.
+        fn heard(&mut self, want: usize) -> Vec<(u8, String)> {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            let mut out = Vec::new();
+            while Instant::now() < deadline {
+                if self.link.is_none() {
+                    self.link = self.listener.accept().pop().map(|(_, c)| c);
+                }
+                if let Some(link) = &self.link {
+                    out.extend(link.take().into_iter().map(|(k, b)| (k, String::from_utf8(b).unwrap())));
+                }
+                if out.len() >= want {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            out
+        }
+        fn inputs(&mut self, want: usize) -> Vec<Input> {
+            self.heard(want).into_iter().filter(|(k, _)| *k == crate::view_link::kind::INPUT).map(|(_, b)| Input::parse(&b).unwrap().0).collect()
+        }
+        fn send(&self, kind: u8, body: &str) {
+            self.link.as_ref().unwrap().send(kind, body);
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakePageHost {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    #[cfg(unix)]
+    fn placed(id: u64, x: f32, w: f32) -> Placement {
+        Placement { id, bounds: Rect::new(x, 0.0, w, 100.0), clip: Rect::new(x, 0.0, w, 100.0), visible: true, background: 0xFFFF_FFFF, plain: false }
+    }
+
+    /// A view's page in a page host of its own: told its layout and whether it has the keys, given the pointer in its
+    /// points, the wheel sideways and down, a key with the character it types; its frames are what the window shows,
+    /// in the views' paint order with the plain views' backgrounds; when its page host is gone, its layer goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_host_s_page_is_shown_and_given_its_input() {
+        let mut page_host = FakePageHost::new("remote");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        assert!(pages.open_remote(&mut host, 5, &page_host.socket()).is_err(), "a window that cannot show its frames refuses it");
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.set_window(2.0, true);
+        let plain = Placement { id: 0, plain: true, background: 0x0000_FFFF, ..placed(0, 0.0, 400.0) };
+        pages.layout(&[plain, placed(5, 100.0, 200.0)]);
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        let said = page_host.heard(1);
+        let layout = Layout::parse(&said[0].1).unwrap();
+        assert_eq!((said[0].0, layout.width, layout.height, layout.scale, layout.visible), (crate::view_link::kind::LAYOUT, 200.0, 100.0, 2.0, true));
+        assert!(!layout.focused, "the keys are the window's page's until a press");
+        assert_eq!(pages.hit(150.0, 10.0), Some(5));
+
+        let press = |kind| Pointer { kind, x: 150.0, y: 40.0, button: 0, notches: 0.0, shift: false };
+        assert!(pages.pointer(&mut host, press(PointerKind::Down), 0).taken);
+        assert!(pages.pointer(&mut host, press(PointerKind::Up), 0).taken);
+        assert!(pages.wheel(&mut host, (150.0, 40.0), (1.0, -2.0), 0));
+        assert_eq!(pages.key(&mut host, keys::A, keys::PRESS, 0, Some('a')), Some(true), "its character goes with it");
+        let heard = page_host.heard(6);
+        let focused = heard.iter().find(|(k, _)| *k == crate::view_link::kind::LAYOUT).map(|(_, b)| Layout::parse(b).unwrap().focused);
+        assert_eq!(focused, Some(true), "a press gave it the keys: {heard:?}");
+        let inputs: Vec<Input> = heard.iter().filter(|(k, _)| *k == crate::view_link::kind::INPUT).map(|(_, b)| Input::parse(b).unwrap().0).collect();
+        assert_eq!(
+            inputs,
+            vec![
+                Input::Move { x: 50.0, y: 40.0 },
+                Input::Button { button: 0, action: 1, mods: 0 },
+                Input::Button { button: 0, action: 0, mods: 0 },
+                Input::Scroll { dx: 1.0, dy: -2.0, mods: 0 },
+                Input::Key { key: keys::A, action: keys::PRESS, mods: 0, typed: Some('a' as u32) },
+            ]
+        );
+
+        assert!(pages.layers().iter().all(|l| l.surface.is_none()), "no frame yet");
+        page_host.send(crate::view_link::kind::FRAME, &Frame { surface: 7, width: 400, height: 200, seq: 1, input: 0, dropped: vec![] }.to_json());
+        page_host.send(crate::view_link::kind::CURSOR, r#"{"cursor":3}"#);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut news = RemoteNews::default();
+        while news.frames.is_empty() && Instant::now() < deadline {
+            news = pages.poll_remotes();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(news.frames.len(), 1);
+        let layers = pages.layers();
+        assert_eq!(layers.len(), 2);
+        assert_eq!((layers[0].id, layers[0].background), (0, 0x0000_FFFF), "the plain view under it, as laid out");
+        assert_eq!((layers[1].id, layers[1].surface), (5, Some((7, 400, 200))));
+        pages.release(5, 7);
+        assert_eq!(page_host.heard(1).first().map(|(k, _)| *k), Some(crate::view_link::kind::RELEASE));
+
+        drop(page_host);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut gone = Vec::new();
+        while gone.is_empty() && Instant::now() < deadline {
+            gone = pages.poll_remotes().gone;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(gone, vec![5], "its page host gone, its layer goes");
+        assert_eq!(pages.hit(150.0, 10.0), None);
+    }
+
+    /// Without a page host, a plain view's background is drawn in the window's frame between the pages drawn there: no
+    /// layer of the compositor (which is over the window's frame) would hide them.
+    #[test]
+    fn a_plain_view_s_background_is_a_layer_only_over_page_hosts_frames() {
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let plain = Placement { id: 0, bounds: Rect::new(0.0, 0.0, 400.0, 300.0), clip: Rect::new(0.0, 0.0, 400.0, 300.0), visible: true, background: 0x16A3_4AFF, plain: true };
+        pages.layout(&[plain]);
+        assert!(!pages.composited());
+        assert!(pages.layers().is_empty(), "drawn in the window's frame, not over it: {:?}", pages.layers());
+        let mut list = DrawList::new();
+        pages.frame(&mut NoHost, &mut list, 1.0);
+        assert!(list.items.iter().any(|i| i.kind == crate::draw::ItemKind::Rect && i.rgba == 0x16A3_4AFF), "in the frame");
+    }
+
+    /// `webContents.focus()` of a view whose page runs in a page host (`viewFocus`): its page has the keys, told so by
+    /// its layout, and the keys go to it.
+    #[cfg(unix)]
+    #[test]
+    fn web_contents_focus_gives_a_page_host_s_page_the_keys() {
+        let mut page_host = FakePageHost::new("focus");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.set_window(2.0, true);
+        pages.layout(&[placed(5, 0.0, 200.0)]);
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        let first = page_host.heard(1);
+        assert!(!Layout::parse(&first[0].1).unwrap().focused);
+        assert!(pages.command(&mut host, r#"{"op":"viewFocus","id":5}"#), "a view command");
+        assert_eq!(pages.focused(), Some(5));
+        let heard = page_host.heard(1);
+        let layout = heard.iter().find(|(k, _)| *k == crate::view_link::kind::LAYOUT).map(|(_, b)| Layout::parse(b).unwrap());
+        assert_eq!(layout.map(|l| l.focused), Some(true), "told it has the keys: {heard:?}");
+        assert_eq!(pages.key(&mut host, keys::A, keys::PRESS, 0, Some('a')), Some(true));
+        assert_eq!(page_host.inputs(1), vec![Input::Key { key: keys::A, action: keys::PRESS, mods: 0, typed: Some('a' as u32) }]);
+    }
+
+    /// A view's page host connected to again (the window told `viewRemote` once more): the earlier link is gone first,
+    /// so the compositor forgets its surfaces, and gives none of them back to the new page host.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_host_linked_again_is_gone_first() {
+        let mut page_host = FakePageHost::new("again");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.layout(&[placed(5, 0.0, 200.0)]);
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        page_host.heard(1);
+        assert!(pages.poll_remotes().gone.is_empty());
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        assert_eq!(pages.poll_remotes().gone, vec![5], "the earlier link's surfaces forgotten");
+        assert_eq!(pages.remotes().len(), 1);
+    }
+
+    /// A trackpad's scroll that began over one view's page stays with it over the other's, and one that began over the
+    /// window's page stays the window's; the sideways wheel and a pinch reach a view's page.
+    #[cfg(unix)]
+    #[test]
+    fn a_trackpad_gesture_is_not_split_at_a_view_s_edge() {
+        use crate::input::scroll_phase::{BEGAN, CHANGED, ENDED, NONE};
+        let (mut left, mut right) = (FakePageHost::new("left"), FakePageHost::new("right"));
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.layout(&[placed(1, 0.0, 100.0), placed(2, 100.0, 100.0)]);
+        pages.open_remote(&mut host, 1, &left.socket()).unwrap();
+        pages.open_remote(&mut host, 2, &right.socket()).unwrap();
+        left.heard(1);
+        right.heard(1);
+        assert!(pages.precise_scroll(&mut host, (50.0, 10.0), (0.0, 5.0), BEGAN, NONE, 0));
+        assert!(pages.precise_scroll(&mut host, (150.0, 10.0), (0.0, 5.0), CHANGED, NONE, 0));
+        assert!(pages.precise_scroll(&mut host, (150.0, 10.0), (0.0, 0.0), ENDED, NONE, 0));
+        let steps = left.inputs(5).into_iter().filter(|i| matches!(i, Input::Precise { .. })).count();
+        assert_eq!(steps, 3, "the whole gesture went to the page it began over");
+        assert!(right.inputs(0).iter().all(|i| !matches!(i, Input::Precise { .. })), "none of it to the other");
+
+        assert!(!pages.precise_scroll(&mut host, (250.0, 10.0), (0.0, 5.0), BEGAN, NONE, 0), "begun over the window's page");
+        assert!(!pages.precise_scroll(&mut host, (150.0, 10.0), (0.0, 5.0), CHANGED, NONE, 0), "the window's still, over a view");
+        assert!(!pages.precise_scroll(&mut host, (150.0, 10.0), (0.0, 0.0), ENDED, NONE, 0));
+
+        assert!(pages.pinch((150.0, 10.0), 0.0, 2, 0));
+        assert!(pages.pinch((50.0, 10.0), 0.1, 4, 0));
+        assert!(pages.pinch((50.0, 10.0), 0.0, 5, 0));
+        let pinch: Vec<Input> = right.inputs(4).into_iter().filter(|i| matches!(i, Input::Pinch { .. })).collect();
+        assert_eq!(pinch.len(), 3, "the pinch stays with the page it began over: {pinch:?}");
+        assert_eq!(pinch[1], Input::Pinch { magnification: 0.1, x: -50.0, y: 10.0, phase: 4, mods: 0 }, "in its points");
+    }
+
+    /// A press on a view's page's draggable region drags a frameless window (the page hears nothing of it), and a
+    /// framed window's is the page's, as Electron's.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_s_draggable_region_moves_a_frameless_window() {
+        let mut page_host = FakePageHost::new("drag");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.layout(&[placed(3, 100.0, 200.0)]);
+        pages.open_remote(&mut host, 3, &page_host.socket()).unwrap();
+        page_host.heard(1);
+        let regions = [Region { x: 0.0, y: 0.0, w: 200.0, h: 30.0, kind: 1 }, Region { x: 150.0, y: 0.0, w: 50.0, h: 30.0, kind: 2 }];
+        page_host.send(crate::view_link::kind::REGIONS, &crate::view_link::regions_to_json(&regions));
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !pages.poll_remotes().changed && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let press = |x| Pointer { kind: PointerKind::Down, x, y: 10.0, button: 0, notches: 0.0, shift: false };
+        let up = |x| Pointer { kind: PointerKind::Up, x, y: 10.0, button: 0, notches: 0.0, shift: false };
+        let route = pages.pointer(&mut host, press(120.0), 0);
+        assert!(!route.drag && route.taken, "a framed window: the page's press");
+        pages.pointer(&mut host, up(120.0), 0);
+        pages.drag_regions = true;
+        let route = pages.pointer(&mut host, press(120.0), 0);
+        assert!(route.drag && route.taken, "a frameless window: its drag");
+        let route = pages.pointer(&mut host, press(270.0), 0);
+        assert!(!route.drag, "no-drag over it");
+        pages.pointer(&mut host, up(270.0), 0);
+        let route = pages.pointer(&mut host, press(120.0), 0);
+        assert!(route.drag);
+        let buttons = page_host.inputs(4).into_iter().filter(|i| matches!(i, Input::Button { action: 1, .. })).count();
+        assert_eq!(buttons, 2, "the page heard the framed window's press and the no-drag one, not the drags");
+    }
+
+    /// A scripted click (a test's `--click`) on a draggable region is the window's, as a press is: the page hears neither
+    /// its press nor its release; one on a no-drag part is the page's, both.
+    #[cfg(unix)]
+    #[test]
+    fn a_click_on_a_draggable_region_is_not_the_page_s() {
+        let mut page_host = FakePageHost::new("drag-click");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.drag_regions = true;
+        pages.layout(&[placed(3, 100.0, 200.0)]);
+        pages.open_remote(&mut host, 3, &page_host.socket()).unwrap();
+        page_host.heard(1);
+        let regions = [Region { x: 0.0, y: 0.0, w: 200.0, h: 30.0, kind: 1 }, Region { x: 150.0, y: 0.0, w: 50.0, h: 30.0, kind: 2 }];
+        page_host.send(crate::view_link::kind::REGIONS, &crate::view_link::regions_to_json(&regions));
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !pages.poll_remotes().changed && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(pages.click(&mut host, (120.0, 10.0), 0));
+        assert!(pages.click(&mut host, (270.0, 10.0), 0));
+        // (Until the last click's release, which comes after anything the first one sent.)
+        let mut buttons = Vec::new();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !buttons.contains(&0) && Instant::now() < deadline {
+            buttons.extend(page_host.inputs(1).into_iter().filter_map(|i| if let Input::Button { action, .. } = i { Some(action) } else { None }));
+        }
+        assert_eq!(buttons, vec![1, 0], "the no-drag click's press and release alone");
     }
 }

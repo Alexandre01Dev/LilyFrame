@@ -6,9 +6,9 @@
 //
 // The rules are RFC 6265's as Chromium applies them: a cookie is the server's host's alone unless it names a Domain
 // the host is in, its Path defaults to the request's folder, Max-Age wins over Expires, a Secure cookie is set from
-// and sent to secure addresses only, an HttpOnly cookie is never read nor written by a page's script. Not applied:
-// the public suffix list (a Domain that is a whole suffix, `co.uk`, is refused only when it has no dot), SameSite (a
-// cookie is sent on cross-site requests whatever its SameSite; kept and given back as set), and the store's limits.
+// and sent to secure addresses only, an HttpOnly cookie is never read nor written by a page's script. A Domain is
+// checked against the public suffix list as Chromium checks it (cookieDomain). Not applied: SameSite (a cookie is sent
+// on cross-site requests whatever its SameSite; kept and given back as set), and the store's limits.
 //
 // A persistent session's cookies that outlive the process (an Expires or a Max-Age) are kept in its folder of the
 // app's user data (`unbound-cookies.json`, Electron's `Cookies` database being Chromium's own), read when the store is
@@ -18,6 +18,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
+const { domainAndRegistry } = require('./public-suffix.cjs');
 
 /** The latest date a cookie keeps (Chromium caps an expiry at 400 days from now). */
 const MAX_AGE_SECONDS = 400 * 24 * 3600;
@@ -26,6 +27,28 @@ const MAX_COOKIES = 3000;
 /** A host in lower case, without the brackets of an IPv6 address. */
 function canonicalHost(host) {
   return String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+}
+
+/**
+ * The domain of a cookie set from `u` with the Domain attribute `attr` (canonical, its leading dot removed; '' for
+ * none), as Chromium's net/cookies/cookie_util.cc GetCookieDomainWithString decides it: `{ domain, hostOnly }`, or
+ * null when the cookie is refused. No Domain, or an IP address naming itself, is the host's cookie alone. Otherwise the
+ * host and the Domain must have the same registrable domain (GetEffectiveDomain: the public suffix list's, private
+ * registries included, for http, https, ws and wss; the name itself for another scheme) and the host be the Domain or
+ * below it. A host that has no registrable domain (a public suffix itself, one label, an IP address) keeps a cookie
+ * naming itself as its own alone and refuses any other: `co.uk` and `github.io` are refused as a Domain from
+ * `a.co.uk` or `x.github.io`.
+ */
+function cookieDomain(u, attr) {
+  const host = canonicalHost(u.hostname);
+  if (!attr || (net.isIP(host) && host === attr)) return { domain: host, hostOnly: true };
+  const scheme = u.protocol.replace(/:$/, '');
+  const effective = (name) => (['http', 'https', 'ws', 'wss'].includes(scheme) ? domainAndRegistry(name) : name);
+  const hostDomain = effective(host);
+  if (!hostDomain) return host === attr ? { domain: host, hostOnly: true } : null;
+  if (effective(attr) !== hostDomain) return null;
+  if (host !== attr && !host.endsWith('.' + attr)) return null;
+  return { domain: attr, hostOnly: false };
 }
 
 /** RFC 6265's domain-match: `host` is `domain` or a name below it (an IP address only itself). */
@@ -230,15 +253,10 @@ class CookieStore extends EventEmitter {
   set(details = {}) {
     const u = parseURL(details && details.url);
     if (!u) return Promise.reject(new Error('Failed to set cookie with an invalid url'));
-    const host = canonicalHost(u.hostname);
-    let domain = host;
-    let hostOnly = true;
-    if (details.domain) {
-      const d = canonicalHost(String(details.domain).replace(/^\./, ''));
-      if (!domainMatch(host, d)) return Promise.reject(new Error('Failed to set cookie with an invalid domain attribute'));
-      domain = d;
-      hostOnly = false;
-    }
+    // (CanonicalCookie::CreateSanitizedCookie: the same rule as a Set-Cookie line's Domain.)
+    const named = cookieDomain(u, details.domain ? canonicalHost(String(details.domain).replace(/^\./, '')) : '');
+    if (!named) return Promise.reject(new Error('Failed to set cookie with an invalid domain attribute'));
+    const { domain, hostOnly } = named;
     const secure = !!details.secure;
     if (secure && !secureURL(u)) return Promise.reject(new Error('Failed to set cookie with the secure attribute on an insecure address'));
     const expiration = Number(details.expirationDate);
@@ -301,7 +319,6 @@ function parseCookieLine(line, u, http) {
   const value = (eq < 0 ? pair : pair.slice(eq + 1)).trim();
   if (name === '' && value === '') return null;
   if (/[\x00-\x08\x0a-\x1f\x7f]/.test(name + value)) return null;
-  const host = canonicalHost(u.hostname);
   let domain = null;
   let cookiePath = null;
   let maxAge = null;
@@ -328,19 +345,16 @@ function parseCookieLine(line, u, http) {
   }
   if (httpOnly && !http) return null;
   if (secure && !secureURL(u)) return null;
-  let hostOnly = true;
-  if (domain !== null && domain !== host) {
-    // (A Domain the host is not in, or a top-level name alone, is refused.)
-    if (!domainMatch(host, domain) || !domain.includes('.')) return null;
-    hostOnly = false;
-  } else if (domain !== null) hostOnly = false;
+  // (A Domain the host is not in, or a public suffix, is refused: cookieDomain.)
+  const named = cookieDomain(u, domain || '');
+  if (!named) return null;
   const now = Date.now() / 1000;
   let expirationDate;
   if (maxAge !== null) expirationDate = maxAge <= 0 ? 0 : now + maxAge;
   else if (expires !== null) expirationDate = expires;
   const session = expirationDate === undefined;
   if (!session) expirationDate = Math.min(expirationDate, now + MAX_AGE_SECONDS);
-  return { name, value, domain: domain || host, hostOnly, path: cookiePath || defaultPath(u.pathname), secure, httpOnly, session, expirationDate, sameSite };
+  return { name, value, domain: named.domain, hostOnly: named.hostOnly, path: cookiePath || defaultPath(u.pathname), secure, httpOnly, session, expirationDate, sameSite };
 }
 
 module.exports = { CookieStore, parseCookieLine, domainMatch, pathMatch, defaultPath, secureURL };

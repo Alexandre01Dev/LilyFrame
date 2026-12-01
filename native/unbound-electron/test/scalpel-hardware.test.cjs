@@ -35,11 +35,11 @@ function timebase(numer, denom) {
   return `timebase ${b.toString('base64')}`;
 }
 
-test('rusage and task info as osascript prints them: times in the timebase, energy and the performance cores (v6), threads', () => {
+test('rusage and task info as osascript prints them: times in the timebase, the footprint, energy and the performance cores (v6), threads', () => {
   const text = [
     timebase(125, 3),
-    `100 6 ${rusage({ 0: 3000, 1: 600, 2: 10, 3: 5, 4: 7, 16: 4096, 17: 8192, 29: 900, 30: 300, 36: 2400, 37: 0, 40: 5e9, 41: 4e9, 44: 2 * MB })} ${taskinfo(12, 3)}`,
-    `200 4 ${rusage({ 0: 300, 1: 0, 16: 1, 17: 2, 29: 10, 30: 20 }, 4)} -`,
+    `100 6 ${rusage({ 0: 3000, 1: 600, 2: 10, 3: 5, 4: 7, 7: 383 * MB, 16: 4096, 17: 8192, 29: 900, 30: 300, 36: 2400, 37: 0, 40: 5e9, 41: 4e9, 44: 2 * MB })} ${taskinfo(12, 3)}`,
+    `200 4 ${rusage({ 0: 300, 1: 0, 7: 9 * MB, 16: 1, 17: 2, 29: 10, 30: 20 }, 4)} -`,
     '300 0 - -',
     'not a line',
   ].join('\n');
@@ -50,13 +50,16 @@ test('rusage and task info as osascript prints them: times in the timebase, ener
   assert.equal(a.cpuPNs, (2400 * 125) / 3);
   assert.deepEqual([a.wakeups, a.pageins, a.diskRead, a.diskWritten, a.instructions, a.cycles], [15, 7, 4096, 8192, 900, 300]);
   assert.deepEqual([a.energyNj, a.energyPNj, a.neural, a.threads, a.running], [5e9, 4e9, 2 * MB, 12, 3]);
+  assert.equal(a.footprint, 383 * MB, "the physical footprint: top's MEM");
   const b = byPid.get(200);
   assert.equal(b.cpuNs, 12500);
   assert.equal(b.cpuPNs, null, 'v4 has no performance cores');
+  assert.equal(b.footprint, 9 * MB, 'v4 has the footprint');
   assert.equal(b.energyNj, null, 'nor energy');
   assert.equal(b.threads, null, 'no task info: no threads');
   const c = byPid.get(300);
   assert.equal(c.cpuNs, null, "another user's process: nothing read");
+  assert.equal(c.footprint, null);
   assert.equal(byPid.size, 3);
   // (No timebase: ticks are nanoseconds.)
   assert.equal(hw.parseCounters(`5 6 ${rusage({ 0: 10 })} -`).byPid.get(5).cpuNs, 10);
@@ -212,7 +215,11 @@ test('the tree sized by each measure in turn (v forward, V back, or a tab), its 
   assert.equal(t.totalText, '85.0%');
   assert.match(t.about, /100% is one core/);
   assert.equal(t.measured, true);
-  assert.deepEqual(t.measures.map((m) => m.text), ['363.0 MB', '85.0%', '12.0%', '85.5 MB', '2.00 W', '8.0 MB/s', '2.3 KB/s', '24']);
+  // (Memory without the GPU's, its whole beside it: 363.0 MB of footprint, 85.5 MB of it the GPU's.)
+  assert.deepEqual(t.measures.map((m) => m.text), ['277.5 MB', '85.0%', '12.0%', '85.5 MB', '2.00 W', '8.0 MB/s', '2.3 KB/s', '24']);
+  assert.deepEqual(t.measures.map((m) => m.whole), ['363.0', null, null, null, null, null, null, null]);
+  assert.equal(t.ram.toFixed(1), '277.5');
+  assert.equal(t.whole.toFixed(1), '363.0');
   assert.equal(t.measures.find((m) => m.selected).key, 'cpu');
   assert.match(t.machine, /^Apple M1 Pro · 8 cores/);
   // (By role: the roles, biggest first, each its share; a process's parts are its cores.)
@@ -314,7 +321,8 @@ test("the list's CPU: ps's %CPU summed over each tree's processes; a column only
   assert.deepEqual(v.items.map((i) => i.cpu), [52.5, 3]);
   let text = ui.renderText(ui.view(state), { cols: 120, rows: 20 });
   text = Array.isArray(text) ? text.join('\n') : text;
-  assert.match(text, /RSS MB  CPU %/);
+  assert.match(text, / MB  CPU %/);
+  assert.match(text, /300\.0 RSS   52\.5/, 'RSS, said so, until the memory is read');
   assert.match(text, /52\.5/);
   state = ui.initial({ trees: TREES, now: AT });
   v = ui.view(state).trees;
@@ -327,7 +335,7 @@ test('the terminal: the measures as tabs, the selected one in brackets, what it 
   const { state } = run(opened(), 'v');
   let text = ui.renderText(ui.view(state), { cols: 110, rows: 40 });
   text = Array.isArray(text) ? text : text.split('\n');
-  assert.ok(text.some((l) => /Memory 363\.0 MB {3}\[CPU\] 85\.0%/.test(l)), text.join('\n'));
+  assert.ok(text.some((l) => /Memory 277\.5 MB \(363\.0\) {3}\[CPU\] 85\.0%/.test(l)), text.join('\n'));
   assert.ok(text.some((l) => /^ {2}How busy each process kept the CPU/.test(l)));
   assert.ok(text.some((l) => /^ {2}Apple M1 Pro · 8 cores/.test(l)));
   assert.ok(text.some((l) => /% CPU +share/.test(l)));

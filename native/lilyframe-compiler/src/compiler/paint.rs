@@ -223,9 +223,7 @@ impl Compilation {
                 if wide || value == "auto" {
                     c.z_index = if inherit { parent.z_index } else { None };
                 } else {
-                    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
-                    let z = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) { value.parse::<i32>().ok() } else { None };
-                    match z {
+                    match z_index(value) {
                         Some(z) => c.z_index = Some(z),
                         None => self.invalid(property, value),
                     }
@@ -1204,7 +1202,12 @@ impl Compilation {
     }
 
     /// A radius: pixels, or a percentage of the box's size.
+    /// A radius past 1e9 px is 1e9 (the core's bound, LF_UI_MAX_COORDINATE, past which it refuses the whole batch): one
+    /// larger than any box, drawn the same once the corners are scaled down to fit (CSS Backgrounds 3 §5.5). Tailwind 4's
+    /// `rounded-full`, `calc(infinity * 1px)`, is minified to `2147483647px`: Claude desktop's window page was refused
+    /// whole (status 4, INVALID_STYLE) once its style sheet was read.
     fn radius(&mut self, token: &str, c: &Computed) -> Option<(f64, f64)> {
+        const MAX_COORDINATE: f64 = 1e9;
         if let Some(p) = token.strip_suffix('%') {
             return parse_double(p).filter(|&p| p >= 0.0).map(|p| (0.0, p));
         }
@@ -1212,7 +1215,7 @@ impl Compilation {
         if token == "0" {
             return Some((0.0, 0.0));
         }
-        px(&p).filter(|&r| r >= 0.0).map(|r| (r, 0.0))
+        px(&p).filter(|&r| r >= 0.0).map(|r| (r.min(MAX_COORDINATE), 0.0))
     }
 
     /// The colour part of a border shorthand (left out: currentcolor).
@@ -1443,6 +1446,26 @@ fn stacking_reason(property: &str, value: &str) -> Option<u16> {
             Some(set)
         }
     }
+}
+
+/// `z-index` other than auto, as Blink reads it (longhands_custom.cc's ZIndex::ParseSingleValue:
+/// css_parsing_utils::ConsumeInteger, which takes a math function of the number type as well as an integer literal): a
+/// sign and digits, or a `calc()`, `min()`, `max()` or `clamp()` that is a number (`calc(1 * -1)`, what Tailwind
+/// writes for `-z-[1]`), rounded to the nearest integer and held in an int as its computed value is
+/// (CSSMathFunctionValue::ComputeInteger; CSS Values 4: a math function where only an integer is taken rounds to the
+/// nearest one). A math function with a length or a percentage in it is no integer. Before, only the literal was read:
+/// `calc(1 * -1)` left z-index auto, and a box meant to go under its context's content was painted over it.
+fn z_index(value: &str) -> Option<i32> {
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return value.parse::<i32>().ok();
+    }
+    if !["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
+        return None;
+    }
+    // (resolve_math writes a number without a unit, pixels with px and a percentage with %; only the first is one.)
+    let n = crate::number::parse_double(&resolve_math(value)).filter(|n| n.is_finite())?;
+    Some((n + 0.5).floor().clamp(i32::MIN as f64, i32::MAX as f64) as i32)
 }
 
 /// A CSS integer from 1 (`+` allowed, no fraction or exponent), clamped to 65 535.

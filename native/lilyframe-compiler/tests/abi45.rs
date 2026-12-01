@@ -193,6 +193,25 @@ fn stacking_contexts_the_core_does_not_see_are_marked() {
     assert!(!marked(&p, "hd"));
 }
 
+/// A radius past the core's coordinates (LF_UI_MAX_COORDINATE, 1e9) is 1e9: Tailwind 4's `rounded-full`,
+/// `calc(infinity * 1px)` minified to `2147483647px`, went to the core as it was, and the core refused the whole batch
+/// (status 4, INVALID_STYLE: Claude desktop's window page, once its style sheet was read). Drawn the same: the corners
+/// are scaled down to the box.
+#[test]
+fn a_radius_past_the_cores_coordinates_is_its_largest() {
+    let p = page(
+        "div { width: 64px; height: 64px }
+         #a { border-radius: 2147483647px } #b { border-radius: 5000000000px / 3e12px }
+         #c { border-top-left-radius: 2147483647px 10px } #d { border-radius: 12px }",
+        "<div id=a></div><div id=b></div><div id=c></div><div id=d></div>",
+    );
+    let corners = |k: UiCorners| [k.top_left, k.top_right, k.bottom_right, k.bottom_left];
+    assert_eq!(corners(node(&p, "a").style.radii), [1e9; 4]);
+    assert_eq!((corners(node(&p, "b").style.radii), corners(node(&p, "b").style.radii_y)), ([1e9; 4], [0.0; 4]), "both axes 1e9: circular");
+    assert_eq!((corners(node(&p, "c").style.radii), corners(node(&p, "c").style.radii_y)), ([1e9, 0.0, 0.0, 0.0], [10.0, 0.0, 0.0, 0.0]));
+    assert_eq!(corners(node(&p, "d").style.radii), [12.0; 4]);
+}
+
 #[test]
 fn elliptical_corners_are_written_on_both_axes() {
     let p = page(

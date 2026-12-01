@@ -163,6 +163,10 @@ pub enum CursorShape {
 pub const CURSOR_POINTER: u8 = 5;
 pub const CURSOR_TEXT: u8 = 10;
 
+/// What a view's cursor was worked out from (`View::update_cursor`): the pointer, the states (where the hover was found,
+/// at what scroll and revision), the document's revision, the page's serial and its restyles.
+pub(crate) type CursorKey = ((f32, f32), (Option<(f32, f32)>, f32, u64), u64, u64, u64);
+
 /// Options a view starts with.
 #[derive(Debug, Clone)]
 pub struct ViewOptions {
@@ -304,7 +308,7 @@ pub struct View {
     pub(crate) states_at: Option<(f32, f32)>,
     pub(crate) states_active: Option<usize>,
     states_hover: Option<usize>,
-    states_key: (Option<(f32, f32)>, f32, u64),
+    pub(crate) states_key: (Option<(f32, f32)>, f32, u64),
     /// When the page last scrolled (the hover waits for the scroll to end, as Chromium's) and where.
     scrolled_at: Option<Instant>,
     scrolled_y: f32,
@@ -375,6 +379,16 @@ pub struct View {
     /// point is on top), and the thumb being dragged (box, sideways, the pointer's start, the box's scroll then).
     pub(crate) box_bars: HashMap<usize, (Scrollbar, Scrollbar)>,
     pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
+    /// Each scrolling box's step where its clip closes for the last time this frame (its bars drawn there, over all it
+    /// clips: `paint_order::last_clip_closes`), and the clip commands open while painting; kept from frame to frame.
+    bar_closes: HashMap<usize, usize>,
+    clip_commands: Vec<usize>,
+    /// The window's bars' look over a dark background (`ScrollbarStyle::on_dark`), vertical and sideways: made at its
+    /// first use, again once the look changes (`bar_style`).
+    dark_bars: Option<(ScrollbarStyle, ScrollbarStyle)>,
+    /// The looks boxes' own bars ask for (`ScrollbarStyle::styled`), by what they ask, the room they were laid out with
+    /// and whether over a dark background: made at their first use, again once the look changes (`bar_style`).
+    box_looks: Vec<(lilyframe_compiler::computed::CompiledScrollbar, f32, bool, ScrollbarStyle)>,
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
@@ -422,6 +436,15 @@ pub struct View {
     /// Ctrl held (a list box's Ctrl+click adds or takes away an option).
     pub(crate) ctrl: bool,
     pub cursor: CursorShape,
+    /// Where the pointer was when the page last worked its cursor out (the window's units, as `cursor_for` takes it):
+    /// worked out again there when the page changes under a pointer that does not move (`update_cursor`). None when the
+    /// last event's cursor is not the page's to work out again (a bar, a drag, a field pressed) or the pointer left.
+    pub(crate) cursor_point: Option<(f32, f32)>,
+    /// What the cursor was last worked out from (`update_cursor`).
+    pub(crate) cursor_key: Option<CursorKey>,
+    /// Counts the page's restyles: what the host works a cursor out from (a node's `click`, its field) may have changed
+    /// with no change in the core.
+    pub(crate) cursor_generation: u64,
     /// Where this page is shown when it is an iframe's (the view around it sets it as it paints it): its scripts'
     /// observers with the implicit root see the top page's viewport through it (`Scripts`' `frame`); None for the top
     /// page.
@@ -564,8 +587,12 @@ struct Plan {
 struct Adoption {
     animations: crate::motion::Animations,
     before: HashMap<usize, usize>,
-    was: HashMap<usize, (crate::motion::Values, Option<f64>)>,
+    was: HashMap<usize, Drawn>,
 }
+
+/// How a node was drawn before a change: its colours, transformation, lengths and font, its group opacity, its
+/// transformation's functions (what its transitions start from), its visibility (`Node::visibility`).
+type Drawn = (crate::motion::Values, Option<f64>, Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>, [u8; 2]);
 
 /// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
 #[derive(Debug, Clone, Copy)]
@@ -592,6 +619,7 @@ impl View {
         }
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
         let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
+        let (cursor, cursor_point) = (self.cursor, self.cursor_point);
         let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
         let (app_window, title, screen) = (self.app_window.take(), self.document_title.take(), self.screen);
         let options = self.options.clone();
@@ -605,17 +633,18 @@ impl View {
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
             (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
-        self.previous = Some(Box::new(Previous {
-            nodes: std::mem::take(&mut old.page.nodes),
-            transitions: std::mem::take(&mut old.transitions),
-            animations: std::mem::take(&mut old.animations),
-        }));
+        // (The scripts' animations go on in this page's runner at once: their scripts find their elements again.)
+        let mut animations = std::mem::take(&mut old.animations);
+        self.animations.carry_scripts(&mut animations);
+        self.previous = Some(Box::new(Previous { nodes: std::mem::take(&mut old.page.nodes), transitions: std::mem::take(&mut old.transitions), animations }));
         drop(old);
         self.bounds = bounds;
         self.scroll_y = scroll;
         self.page_serial = serial + 1;
-        // The pointer is where it was: what it is over is looked for again in the new page.
+        // The pointer is where it was: what it is over is looked for again in the new page, its cursor too (at the first
+        // frame, `update_cursor`: a stylesheet a script added shows its cursor without another move, as in Chromium).
         self.states_at = pointer;
+        (self.cursor, self.cursor_point) = (cursor, cursor_point);
         Ok(())
     }
 
@@ -632,7 +661,7 @@ impl View {
             let n = &old[prev];
             let mut values = crate::motion::Values::of(&n.style, n.text_style.rgba);
             values.font = crate::motion::font_of(&n.text_style);
-            was.insert(new, (values, n.group_opacity));
+            was.insert(new, (values, n.group_opacity, n.transform_source.clone(), n.visibility));
         };
         for (prev, node) in old.iter().enumerate() {
             if node.text.is_some() {
@@ -716,6 +745,57 @@ impl View {
             && crate::motion::align_strut(&mut self.page, n, &target_style)
         {
             self.doc.restyle(&self.page, p, crate::style::field::CONTENT, 0);
+        }
+    }
+
+    // A node after a change (`before`: its visibility then, as drawn and as computed; `current`: its colours then): its
+    // colours given at once where its visibility as drawn changed (its compiler fades them out when it is not visible:
+    // they must not move over a transition, as a browser's do not); an element's visibility over its transition
+    // (`Transitions::intercept_visibility`) where it named it or runs one, and no animation gives it.
+    fn intercept_visibility(&mut self, now: f64, n: usize, current: &mut crate::motion::Values, before: [u8; 2]) {
+        let node = &self.page.nodes[n];
+        let visibility = node.visibility;
+        if visibility[0] != before[0] {
+            let mut target = crate::motion::Values::of(&node.style, node.text_style.rgba);
+            if node.text.is_none() {
+                target.text_rgba = current.text_rgba;
+            }
+            self.transitions.switch_colours(now, n, current, &target);
+        }
+        if node.text.is_none() && !self.animations.gives_visibility(n) && (visibility[0] != visibility[1] || before != visibility) {
+            let specs = node.motion.as_ref().and_then(|m| m.transitions.clone());
+            self.transitions.intercept_visibility(now, n, specs.as_deref(), visibility);
+        }
+    }
+
+    // A box's box-shadow after a change (`before`: as it was drawn), over its transition (`Transitions::intercept_shadows`):
+    // the shadows of this moment drawn while one runs.
+    fn intercept_shadows(&mut self, now: f64, n: usize, before: Option<&[lilyframe_compiler::node::Shadow]>) {
+        let node = &self.page.nodes[n];
+        if node.text.is_some() {
+            return;
+        }
+        let after = node.shadows.as_deref().cloned().unwrap_or_default();
+        let specs = node.motion.as_ref().and_then(|m| m.transitions.clone());
+        if let Some(list) = self.transitions.intercept_shadows(now, n, specs.as_deref(), before.unwrap_or(&[]), &after) {
+            self.page.nodes[n].shadows = (!list.is_empty()).then(|| Box::new(list));
+        }
+    }
+
+    // A box's outline colour after a change (`before`: as it was drawn, None without an outline), over its transition
+    // (`Transitions::intercept_outline`): the colour of this moment drawn while one runs. An outline that appears or goes
+    // (its style none, or 0 wide) has no colour to move from or to (its colour is the target's at once), nor do the
+    // inset, outset, groove and ridge styles, whose sides' shades the compiler gives (not interpolated).
+    fn intercept_outline(&mut self, now: f64, n: usize, before: Option<u32>) {
+        let node = &self.page.nodes[n];
+        let after = node.outline.as_deref().filter(|o| o.sides.is_none()).map(|o| o.rgba);
+        let specs = match (before, after) {
+            (Some(_), Some(_)) if node.text.is_none() => node.motion.as_ref().and_then(|m| m.transitions.clone()),
+            _ => None,
+        };
+        let shown = self.transitions.intercept_outline(now, n, specs.as_deref(), before.unwrap_or(0), after.unwrap_or(0));
+        if let (Some(rgba), Some(outline)) = (shown.filter(|_| after.is_some()), self.page.nodes[n].outline.as_deref_mut()) {
+            outline.rgba = rgba;
         }
     }
 
@@ -836,6 +916,10 @@ impl View {
             scroll_latch: None,
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
+            bar_closes: HashMap::new(),
+            clip_commands: Vec::new(),
+            dark_bars: None,
+            box_looks: Vec::new(),
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
             shadow_textures: crate::shadow::Cache::default(),
@@ -863,6 +947,9 @@ impl View {
             swallow_text: false,
             ctrl: false,
             cursor: CursorShape::Default,
+            cursor_point: None,
+            cursor_key: None,
+            cursor_generation: 0,
             frame_place: None,
             frame_withheld: false,
             frame_posts: HashMap::new(),
@@ -910,6 +997,72 @@ impl View {
         }
     }
 
+    /// A script's animation set (Web Animations: `Element.animate`; its effect's keyframes, timing or target changed):
+    /// its keyframes compiled for its element's node (`Page::script_effect`, as the page's `@keyframes` are), run with
+    /// the page's animations, over them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_script_animation(
+        &mut self,
+        uid: &str,
+        element: i32,
+        node: Option<usize>,
+        keyframes: Vec<lilyframe_compiler::motion::ScriptKeyframe>,
+        timing: lilyframe_compiler::motion::ScriptTiming,
+        clock: crate::motion::ScriptClock,
+    ) {
+        let effect = node.filter(|&n| n < self.page.nodes.len()).map(|n| {
+            self.page.script_effect(n, &keyframes, &timing).unwrap_or_else(|why| {
+                eprintln!("console.warn: a script's animation draws nothing: {why}");
+                Default::default()
+            })
+        });
+        self.animations.set_script(uid, element, node, keyframes, timing, effect, clock);
+    }
+
+    /// A script animation's time changed (played, paused, sought, reversed, finished, its rate updated).
+    pub fn script_animation_clock(&mut self, uid: &str, clock: crate::motion::ScriptClock) {
+        self.animations.script_clock(uid, clock);
+    }
+
+    /// A script animation cancelled, or removed (replaced): its values taken away.
+    pub fn cancel_script_animation(&mut self, uid: &str) {
+        self.animations.cancel_script(uid);
+    }
+
+    /// The page's CSS transitions and animations as its scripts are told of them (the bridge's `anim.list`, their
+    /// `CSSTransition`s and `CSSAnimation`s), their times on the motion clock.
+    pub fn css_animation_list(&self) -> Vec<crate::motion::CssListed> {
+        let mut list = self.transitions.list();
+        list.extend(self.animations.list(&self.page));
+        list
+    }
+
+    /// A CSS animation's (`a<uid>`) or transition's (`t<uid>`, `t<uid>.<i>`) time as a script set it (neither a start
+    /// nor a time held: cancelled). False: no such one.
+    pub fn control_css_animation(&mut self, uid: &str, clock: crate::motion::ScriptClock) -> bool {
+        let now = self.motion_now();
+        match css_uid(uid) {
+            Some(('a', n)) => self.animations.control_css(n, clock, now),
+            Some(('t', n)) => self.transitions.control(n, clock, now),
+            _ => false,
+        }
+    }
+
+    /// A CSS animation or transition cancelled by a script (`cancel()`). False: no such one.
+    pub fn cancel_css_animation(&mut self, uid: &str) -> bool {
+        let now = self.motion_now();
+        match css_uid(uid) {
+            Some(('a', n)) => self.animations.cancel_css(n, now),
+            Some(('t', n)) => self.transitions.cancel(n, now),
+            _ => false,
+        }
+    }
+
+    /// The scripts' animations' elements found again by the scripts (their page's tree changed, or it was compiled again).
+    pub fn rebind_script_animations(&mut self, node_of: &dyn Fn(i32) -> Option<usize>) {
+        self.animations.rebind_scripts(node_of);
+    }
+
     /// The transitions' and animations' clock, in milliseconds.
     pub(crate) fn motion_now(&self) -> f64 {
         if let Some(parent) = self.motion_clock {
@@ -934,12 +1087,43 @@ impl View {
                 self.animations.start(now, &self.page);
             }
         }
+        // The scripts' animations whose keyframes are to be compiled for their nodes (set, moved, restyled).
+        if self.animations.scripts_stale() {
+            let page = &mut self.page;
+            self.animations.compile_scripts(&mut |node, keyframes, timing| {
+                page.script_effect(node, keyframes, timing).unwrap_or_else(|why| {
+                    eprintln!("console.warn: a script's animation draws nothing: {why}");
+                    Default::default()
+                })
+            });
+        }
         let mut moved = Vec::new();
         if self.animations.active() {
             moved.extend(self.animations.advance(now, &mut self.page));
         }
+        // What the animations drive, no transition draws (CSS Transitions 1 §3).
+        if self.transitions.masked != self.animations.driven {
+            self.transitions.masked.clone_from(&self.animations.driven);
+        }
         if self.transitions.active() {
             moved.extend(self.transitions.advance(now, &mut self.page));
+        }
+        // A transition an animation drives ended under it: its end is the animations' own value, written over again.
+        if std::mem::take(&mut self.transitions.ended_under_animation) {
+            self.animations.rewrite();
+            moved.extend(self.animations.advance(now, &mut self.page));
+        }
+        // An element drawn with another visibility is compiled again: the animations' values of this moment written
+        // over what that restyled (its own values, under them), not drawn for a frame without them.
+        if self.draw_visibility_wanted() {
+            self.animations.rewrite();
+            moved.extend(self.animations.advance(now, &mut self.page));
+        }
+        // An element given other declarations by a script animation (its discrete properties) is compiled again: the
+        // same, the animations' values written over what that restyled.
+        if self.draw_declarations_wanted() {
+            self.animations.rewrite();
+            moved.extend(self.animations.advance(now, &mut self.page));
         }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
@@ -972,6 +1156,57 @@ impl View {
         }
     }
 
+    /// The elements whose visibility a transition or an animation has otherwise than they are drawn
+    /// (`Transitions::visibility_wanted`, `Animations::visibility_wanted`, the animations' last: they override the
+    /// transitions): drawn so by their page's compilation (`Page::animate_visibility`), what that restyles told the
+    /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
+    /// the next frame, which finds them again (an animation's are asked for again then).
+    fn draw_visibility_wanted(&mut self) -> bool {
+        let transitions = std::mem::take(&mut self.transitions.visibility_wanted).into_iter().map(|(n, v)| (n, v, false));
+        let animations = std::mem::take(&mut self.animations.visibility_wanted).into_iter().map(|(n, v)| (n, v, true));
+        let mut restyled = false;
+        for (n, visibility, animation) in transitions.chain(animations).collect::<Vec<_>>() {
+            if n >= self.page.nodes.len() {
+                continue;
+            }
+            let changes = self.page.animate_visibility(n, visibility, animation);
+            restyled |= self.restyled(changes);
+            if self.restructured() {
+                if animation {
+                    self.animations.rewrite();
+                }
+                break;
+            }
+        }
+        restyled
+    }
+
+    /// The elements a script animation gives other declarations (`Animations::declarations_wanted`, its discrete
+    /// properties): restyled by their page's compilation (`Page::animate_declarations`), what that restyled told the
+    /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
+    /// the next frame, which asks for them again.
+    fn draw_declarations_wanted(&mut self) -> bool {
+        let mut wanted = std::mem::take(&mut self.animations.declarations_wanted).into_iter();
+        let mut restyled = false;
+        while let Some((n, declarations)) = wanted.next() {
+            if n >= self.page.nodes.len() {
+                continue;
+            }
+            let changes = self.page.animate_declarations(n, &declarations);
+            restyled |= self.restyled(changes);
+            if self.restructured() {
+                self.animations.declarations_untold(wanted.collect());
+                break;
+            }
+        }
+        restyled
+    }
+
+    /// A script animation's values at a local time, as `Animation.commitStyles` writes them (`Animations::script_values`).
+    pub fn script_animation_values(&self, uid: &str, local: f64) -> Option<Vec<(String, String)>> {
+        self.animations.script_values(uid, local)
+    }
+
     /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window
     /// (true while there is no box yet).
     fn near_window(&self, n: usize) -> bool {
@@ -1001,6 +1236,11 @@ impl View {
         let now = self.motion_now();
         for c in changes {
             let n = c.node;
+            let mut before = c.before;
+            self.intercept_visibility(now, n, &mut before, c.before_visibility);
+            self.intercept_shadows(now, n, c.before_shadows.as_deref().map(Vec::as_slice));
+            self.intercept_outline(now, n, c.before_outline);
+            let c = &crate::page::Changed { before, ..c.clone() };
             // Its group opacity (a state fading it) over its opacity transition.
             if let Some(was) = c.opacity {
                 self.intercept_opacity(now, n, was);
@@ -1011,7 +1251,8 @@ impl View {
                     continue;
                 }
                 let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
-                let shown = self.transitions.intercept(now, n, specs.as_deref(), &c.before, &target);
+                let sources = (c.before_source.as_deref(), self.page.nodes[n].transform_source.as_deref());
+                let shown = self.transitions.intercept(now, n, specs.as_deref(), &c.before, &target, sources);
                 if shown != target {
                     crate::motion::write(&mut self.page.nodes[n].style, &shown);
                 }
@@ -1042,6 +1283,8 @@ impl View {
         self.options.scrollbar = style.clone();
         self.hbar.style = style.clone();
         self.bar.style = style;
+        self.dark_bars = None;
+        self.box_looks.clear();
     }
 
     /// The deepest node at a point of the window (what a script's mouse event targets).
@@ -2039,7 +2282,7 @@ impl View {
         }
         // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
-        let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
+        let drawn: HashMap<usize, Drawn> = change
             .records
             .iter()
             .filter_map(|&(n, _)| change.was(n).map(|o| (n, o)))
@@ -2047,7 +2290,7 @@ impl View {
                 let node = self.page.nodes.get(o)?;
                 let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
                 values.font = crate::motion::font_of(&node.text_style);
-                Some((n, (values, node.group_opacity)))
+                Some((n, (values, node.group_opacity, node.transform_source.clone(), node.visibility)))
             })
             .collect();
         let paged = std::time::Instant::now();
@@ -2151,6 +2394,8 @@ impl View {
         if !frames.is_empty() {
             self.give_frames(frames, &place);
         }
+        // (And the messages waiting for them or from them, with them.)
+        self.renumber_frame_messages(&place);
         self.iframe_nodes = None;
         self.selection.reset();
         self.invalidate_plan();
@@ -2185,15 +2430,18 @@ impl View {
 
     // Nodes a change restyled (`drawn`: how each was drawn before): each one's colours, transformation, lengths, font and
     // group opacity moved over its transitions from there, the document told.
-    fn restyled_over_transitions(&mut self, now: f64, drawn: HashMap<usize, (crate::motion::Values, Option<f64>)>) {
+    fn restyled_over_transitions(&mut self, now: f64, drawn: HashMap<usize, Drawn>) {
         let mut nodes: Vec<usize> = drawn.keys().copied().collect();
         nodes.sort_unstable();
         for n in nodes {
-            let Some((values, opacity)) = drawn.get(&n) else { continue };
+            let Some((values, opacity, source, visibility)) = drawn.get(&n) else { continue };
             // (A node the page no longer has moves over nothing.)
             if n >= self.page.nodes.len() {
                 continue;
             }
+            let mut values = *values;
+            self.intercept_visibility(now, n, &mut values, *visibility);
+            let values = &values;
             if self.page.nodes[n].text.is_some() {
                 self.intercept_text(now, n, values);
                 continue;
@@ -2206,7 +2454,8 @@ impl View {
                 continue;
             }
             let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
-            let shown = self.transitions.intercept(now, n, specs.as_deref(), values, &target);
+            let sources = (source.as_deref(), self.page.nodes[n].transform_source.as_deref());
+            let shown = self.transitions.intercept(now, n, specs.as_deref(), values, &target, sources);
             let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
             if fields == 0 {
                 continue;
@@ -2221,6 +2470,7 @@ impl View {
         if changes.is_empty() {
             return false;
         }
+        self.cursor_generation = self.cursor_generation.wrapping_add(1);
         // A state giving an element animations or taking them away (CSS Animations 1 §3): the new ones started, those
         // still listed carried on, the others cancelled (before the first frame, the page's are all started then).
         if self.animations_started {
@@ -2229,6 +2479,10 @@ impl View {
                 let list = self.page.nodes[c.node].motion.as_ref().and_then(|m| m.animations.clone());
                 self.animations.restyle(now, c.node, list.as_deref());
             }
+        }
+        // A script animation's neutral keyframes are its element's own values: compiled again over the restyle.
+        for c in changes.iter().filter(|c| c.fields != 0 || c.animations) {
+            self.animations.restyled_script_node(c.node);
         }
         self.intercept_transitions(&changes);
         const COLOURS: u32 = crate::style::field::RGBA | crate::style::field::TEXT_RGBA | crate::style::field::BORDER_RGBA;
@@ -2604,7 +2858,11 @@ impl View {
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
         self.box_geometry.clear();
-        for step in steps.iter().copied() {
+        // Each scrolling box's bars where its clip closes for the last time: over the positioned boxes it clips too.
+        let (mut clip_commands, mut bar_closes) = (std::mem::take(&mut self.clip_commands), std::mem::take(&mut self.bar_closes));
+        paint_order::last_clip_closes(&steps, &raw_kinds, &owners, |n| self.user_scrolls(n), &mut clip_commands, &mut bar_closes);
+        clip_commands.clear();
+        for (k, step) in steps.iter().copied().enumerate() {
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
                 if step.layer_end {
@@ -2662,8 +2920,18 @@ impl View {
             }
             if step.pop {
                 if clips > 0 {
+                    // A scrolling box's bars inside its own clip, before it closes (`bars_at_close`).
+                    let (items_before, clips_before) = (list.items.len(), list.clips.len());
+                    let closing = clip_commands.last().copied();
+                    if let Some(n) = self.bars_at_close(host, list, closing, k, &owners, &bar_closes, scale)
+                        && sideways != 0.0
+                        && self.fixed.as_ref().is_some_and(|f| f.contains(&n))
+                    {
+                        still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                    }
                     close_clip(list, &mut clip_masks);
                     clips -= 1;
+                    clip_commands.pop();
                 }
                 continue;
             }
@@ -2700,6 +2968,7 @@ impl View {
             if step.clip {
                 let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
                 clip_masks.push(masked);
+                clip_commands.push(step.command);
                 clips += 1;
                 if fixed_here {
                     still.push((items_before, list.items.len(), clips_before, list.clips.len()));
@@ -2745,6 +3014,7 @@ impl View {
                 core::PAINT_PUSH_CLIP => {
                     let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
                     clip_masks.push(masked);
+                    clip_commands.push(step.command);
                     clips += 1;
                     // A box that scrolls: its scrollport, where its bars go once its content is drawn.
                     if let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
@@ -2752,13 +3022,10 @@ impl View {
                     }
                 }
                 core::PAINT_POP_CLIP if clips > 0 => {
+                    self.bars_at_close(host, list, clip_commands.last().copied(), k, &owners, &bar_closes, scale);
                     close_clip(list, &mut clip_masks);
                     clips -= 1;
-                    if let Some(n) = owner.filter(|&n| self.user_scrolls(n))
-                        && let Some(&(port, seen_port)) = self.scrollports.get(&n)
-                    {
-                        self.paint_box_bars(host, list, n, port, seen_port, scale);
-                    }
+                    clip_commands.pop();
                 }
                 _ => {}
             }
@@ -2769,6 +3036,7 @@ impl View {
         for _ in 0..clips {
             close_clip(list, &mut clip_masks);
         }
+        (self.clip_commands, self.bar_closes) = (clip_commands, bar_closes);
         for _ in 0..matrices {
             list.pop_matrix();
         }
@@ -2914,6 +3182,9 @@ impl View {
         if !self.nested && self.take_frame_fonts_changed() {
             host.fonts_in_use(&self.all_fonts());
         }
+        // The page laid out and drawn (its iframes' pages too): the cursor where the pointer rests, if what is under it
+        // changed (Chromium's EventHandler::ScheduleCursorUpdate, after LayoutObject::StyleDidChange).
+        self.update_cursor();
         self.frames += 1;
         Ok(())
     }
@@ -4197,6 +4468,56 @@ impl View {
             && self.page.nodes.get(n).is_some_and(|node| node.text.is_none() && node.style.user_scrolls())
     }
 
+    /// Whether what is behind a box's bars is dark, its HSL lightness at most a half (Chromium's choice of the overlay
+    /// bars' colours, `RecalculateOverlayScrollbarColorScheme`): the first background at least half opaque from the box
+    /// out (its own, its parent's...); at the root, the canvas's (the root's, else its body's: CSS Backgrounds 3
+    /// §2.11.2). None at all: light.
+    pub(crate) fn dark_behind(&self, n: usize) -> bool {
+        let opaque = |rgba: u32| rgba & 0xFF >= 0x80;
+        let dark = |rgba: u32| {
+            let (r, g, b) = ((rgba >> 24) & 0xFF, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF);
+            r.max(g).max(b) + r.min(g).min(b) <= 255
+        };
+        let mut at = Some(n);
+        while let Some(i) = at {
+            let Some(node) = self.page.nodes.get(i) else { return false };
+            if opaque(node.style.rgba()) {
+                return dark(node.style.rgba());
+            }
+            if i == self.page.root() {
+                let body = node.children.iter().map(|&c| &self.page.nodes[c]).find(|c| c.tag.as_deref() == Some("body"));
+                return body.is_some_and(|b| opaque(b.style.rgba()) && dark(b.style.rgba()));
+            }
+            at = node.parent;
+        }
+        false
+    }
+
+    /// The bars of the box whose clip command `closed` is closing, at step `k`, when that is where its clip closes for the
+    /// last time (`closes`, `paint_order::last_clip_closes`): over all it clips, and still inside that clip (its padding
+    /// box, rounded as its inner border), as Chromium clips a box's overflow controls; drawn after it, a track (one pixel
+    /// longer at each end, for the window's edges) covered the box's border and its rounded corners. The box, when its
+    /// bars were drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn bars_at_close(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        closed: Option<usize>,
+        k: usize,
+        owners: &[Option<usize>],
+        closes: &HashMap<usize, usize>,
+        scale: f32,
+    ) -> Option<usize> {
+        let n = closed.and_then(|c| owners.get(c).copied().flatten())?;
+        if closes.get(&n) != Some(&k) {
+            return None;
+        }
+        let &(port, seen) = self.scrollports.get(&n)?;
+        self.paint_box_bars(host, list, n, port, seen, scale);
+        Some(n)
+    }
+
     /// A scrolling box's bars in its scrollport `port`, over what it drew and under what comes after it: the vertical one
     /// when it scrolls down, the sideways one when it scrolls across (short of the corner), in the window's style; noted
     /// where they are seen (`seen`, the port moved by the page's sideways scroll) for the pointer. The C# host's
@@ -4206,7 +4527,36 @@ impl View {
         if state.max_x <= 0.0 && state.max_y <= 0.0 {
             return;
         }
-        let (style, hstyle) = (&self.bar.style, &self.hbar.style);
+        // The box's own bars: none drawn (scrollbar-width: none, ::-webkit-scrollbar not drawn), the box still scrolling.
+        let spec = self.page.nodes[n].scrollbar.as_deref().copied();
+        if spec.is_some_and(|s| s.hidden) {
+            self.box_geometry.retain(|g| g.0 != n);
+            return;
+        }
+        // Over a dark background, the look's dark colours (a light thumb on a dark track), as macOS and Chromium.
+        let dark = self.bar.style.follows_background() && self.dark_behind(n);
+        if dark && self.dark_bars.is_none() {
+            self.dark_bars = Some((self.bar.style.on_dark(), self.hbar.style.on_dark()));
+        }
+        let (base, hbase) = match &self.dark_bars {
+            Some((s, h)) if dark => (s, h),
+            _ => (&self.bar.style, &self.hbar.style),
+        };
+        // Thin, coloured or the page's own (scrollbar-width, scrollbar-color, ::-webkit-scrollbar): that look, both ways.
+        let own = spec.map(|spec| {
+            let gutter = self.page.nodes[n].style.scrollbar_width() as f32;
+            match self.box_looks.iter().position(|l| l.0 == spec && l.1 == gutter && l.2 == dark) {
+                Some(at) => at,
+                None => {
+                    self.box_looks.push((spec, gutter, dark, base.styled(&spec, gutter)));
+                    self.box_looks.len() - 1
+                }
+            }
+        });
+        let (style, hstyle) = match own {
+            Some(at) => (&self.box_looks[at].3, &self.box_looks[at].3),
+            None => (base, hbase),
+        };
         let (down, across) =
             self.box_bars.entry(n).or_insert_with(|| (Scrollbar::new(style.clone()), Scrollbar::new_horizontal(hstyle.clone())));
         if down.style != *style {
@@ -4263,6 +4613,13 @@ impl View {
         let z = self.bar_zoom() * self.pinch.scale();
         let mut own = DrawList::new();
         let target: &mut DrawList = if z == 1.0 { list } else { &mut own };
+        // Over a dark page, the look's dark colours (as a box's bars): swapped in while they are drawn, then back.
+        let dark = self.bar.style.follows_background() && self.dark_behind(self.page.root());
+        if dark {
+            let (s, h) = self.dark_bars.get_or_insert_with(|| (self.bar.style.on_dark(), self.hbar.style.on_dark()));
+            std::mem::swap(&mut self.bar.style, s);
+            std::mem::swap(&mut self.hbar.style, h);
+        }
         let g = self.bar_geometry_in_bar_units();
         self.bar.paint(target, &g, host, scale / z);
         // The sideways bar, its held arrow repeating as the vertical one's.
@@ -4281,6 +4638,10 @@ impl View {
         // Where two classic bars meet: the corner square in the track's colour, as Windows and Chromium fill it.
         if gx.shown && g.shown && self.hbar.style.gutter > 0.0 && self.hbar.style.track != 0 {
             target.rect(Rect::new(g.bar.x, gx.bar.y, g.bar.w + 1.0, gx.bar.h + 1.0), self.hbar.style.track, 0.0, None);
+        }
+        if dark && let Some((s, h)) = self.dark_bars.as_mut() {
+            std::mem::swap(&mut self.bar.style, s);
+            std::mem::swap(&mut self.hbar.style, h);
         }
         if z != 1.0 {
             own.scale_about(0.0, 0.0, 1.0 / z);
@@ -5077,3 +5438,11 @@ mod border_shape_tests {
 #[cfg(test)]
 #[path = "hit_stacking_tests.rs"]
 mod hit_stacking_tests;
+
+/// A CSS animation's or transition's uid as the scripts have it (`a<n>`, `t<n>`, `t<n>.<property index>`): its kind and
+/// its runner's number.
+pub(crate) fn css_uid(uid: &str) -> Option<(char, u32)> {
+    let kind = uid.chars().next().filter(|c| matches!(c, 'a' | 't'))?;
+    let number = uid[1..].split('.').next()?;
+    Some((kind, number.parse().ok()?))
+}

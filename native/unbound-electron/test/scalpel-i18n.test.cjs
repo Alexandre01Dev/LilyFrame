@@ -19,8 +19,8 @@ const TOOLS = path.join(__dirname, '..', 'tools');
 const fixture = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', name), 'utf8');
 /** The files whose words are the interface's: the model, the hardware's, the window's page and its main process. */
 const SOURCES = ['scalpel-ui.cjs', 'scalpel-hardware.cjs', 'scalpel-window/index.html', 'scalpel-window/main.cjs'].map((f) => ({ file: f, text: fs.readFileSync(path.join(TOOLS, f), 'utf8') }));
-/** Where the texts translated by way of a table are written: those tables, and scalpel's GROUPS. */
-const TABLES = fs.readFileSync(path.join(TOOLS, 'scalpel.cjs'), 'utf8');
+/** Where the texts translated by way of a table are written: those tables, scalpel's GROUPS, an unbound run's settings. */
+const TABLES = ['scalpel.cjs', 'scalpel-run-settings.cjs'].map((f) => fs.readFileSync(path.join(TOOLS, f), 'utf8')).join('\n');
 
 // ---- the sources read: each call to tr() or trn(), its arguments ----
 
@@ -219,6 +219,16 @@ function screens(lang) {
   const compared = run(tree, 'c', { type: 'trees', trees: TREES }, 'enter', { type: 'sample', slot: 'b', pid: 400, sample: sampleOf({ grow: 20 }), at: AT });
   at('compare', compared);
   at('compare, a measure', run(compared, { type: 'measure', key: 'cpu' }));
+  at('split', run(compared, 'w'));
+  at('split, the other side, by group, a measure', run(compared, 'w', 'tab', 'down', 'right', 'g', { type: 'measure', key: 'cpu' }));
+  at('split, a side loading', run({ ...compared, b: { ...compared.b, sample: null } }, 'w'));
+  const paned = run(ui.initial({ trees: TREES, now: AT, lang, panes: true }), 'enter', { type: 'sample', slot: 'a', pid: 100, sample: sampleOf(), at: AT });
+  at('tree, panes', paned);
+  at('tree, a new pane asked', run(paned, 'n'));
+  at('trees, one opened in a new pane', run(ui.initial({ trees: TREES, now: AT, lang, panes: true }), 'n'));
+  at('trees, panes', ui.initial({ trees: TREES, now: AT, lang, panes: true }));
+  at('split, panes', run(paned, 'c', { type: 'trees', trees: TREES }, 'enter', { type: 'sample', slot: 'b', pid: 400, sample: sampleOf({ grow: 20 }), at: AT }, 'w'));
+  at('adopted', run(ui.initial({ now: AT, lang, panes: true }), { type: 'adopt', slot: paned.a }));
   at('compare, a second tree gone', run(tree, 'c', { type: 'trees', trees: TREES }, 'enter', { type: 'sample', slot: 'b', pid: 400, sample: EMPTY, at: AT }));
   at('pick, listing', run(start(lang), 's'));
   const rows = ui.processRows(PS, ui.findTrees(PS, 900), 900);
@@ -243,6 +253,14 @@ function screens(lang) {
   at('unbound, stopped', run(running, 'q'));
   at('unbound, failed', run(started, { type: 'unbound-failed', id: 1, message: 'unbound-electron: the JS bridge is older than this unbound-electron' }));
   at('unbound, gone before its sample', run(started, { type: 'sample', slot: 'a', pid: 500, sample: sampleOf(), at: AT }, { type: 'unbound-started', id: 1, pid: 901 }, { type: 'sample', slot: 'b', pid: 901, sample: EMPTY, at: AT }, { type: 'unbound-exit', id: 1, code: 1 }));
+  // (Its settings: some changed, the more arguments typed, ones that do not read, a run with them, FrogLight refusing.)
+  const set = run(start(lang), { type: 'unbound', pid: 500 }, { type: 'unbound-probe', pid: 500, probe: PROBE }, 'right', 'down', 'down', 'space', { type: 'setting', id: 'zoom', value: '125' }, { type: 'setting', id: 'locale', value: 'fr-FR' });
+  at('unbound, settings changed', set);
+  at('unbound, typing more arguments', run(set, 'end', 'enter', '-', '-', 's'));
+  at('unbound, more arguments that do not read', run(set, { type: 'setting-text', text: '[1' }, 'x'));
+  const withSettings = run(set, 'x', { type: 'sample', slot: 'a', pid: 500, sample: sampleOf(), at: AT }, { type: 'unbound-started', id: 1, pid: 900, dir: '/tmp/scalpel-unbound-x' });
+  at('unbound, running with settings', withSettings);
+  at('unbound, FrogLight refused', run(withSettings, { type: 'unbound-log', id: 1, lines: ['froglight: --wheel chromium|instant|<px>|<pct>%', 'usage: froglight <page.lfb> [--size WxH] …'] }));
   return out;
 }
 

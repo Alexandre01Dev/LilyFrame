@@ -12,6 +12,114 @@
     N.parseDocument(doc, '');
     return doc;
   }
+  // HTML's cross-origin objects (§7.2.1.3, CrossOriginProperties): of another origin's Window only window, self,
+  // location, close, closed, focus, blur, frames, length, top, opener, parent and postMessage are reached, and then,
+  // @@toStringTag, @@hasInstance and @@isConcatSpreadable read as undefined (CrossOriginPropertyFallback); of its Location
+  // only href's setter and replace. Anything else, read, written, defined, deleted or asked with `in`, is a SecurityError,
+  // as Blink's cross-origin interceptors throw it (third_party/blink/renderer/bindings/core/v8/
+  // v8_cross_origin_property_support.cc, binding_security.cc's "Blocked a frame with origin … from accessing a
+  // cross-origin frame."). Its prototype is null and cannot be set; each of its functions is the same object each time
+  // (HTML's cross-origin property descriptor map). `props`: name -> { value } or { get, set }.
+  const crossOriginFallback = new Set(['then', Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable]);
+  const crossOriginError = (verb, key, iface) => {
+    const name = typeof key === 'symbol' ? String(key.description) : String(key);
+    const how = verb === 'read' ? `read a named property '${name}' from` : verb === 'set' ? `set a named property '${name}' on` : `${verb} a property '${name}' on`;
+    let origin = 'null';
+    try { origin = G.location.origin; } catch { /* no location yet */ }
+    return new DOMException(`Failed to ${how} '${iface}': Blocked a frame with origin "${origin}" from accessing a cross-origin frame.`, 'SecurityError');
+  };
+  const crossOriginObject = (iface, props) => {
+    const has = (k) => Object.prototype.hasOwnProperty.call(props, k);
+    return new Proxy(Object.create(null), {
+      get(t, k) {
+        if (has(k)) {
+          const p = props[k];
+          if ('value' in p) return p.value;
+          if (p.get) return p.get();
+          throw crossOriginError('read', k, iface);
+        }
+        if (crossOriginFallback.has(k)) return undefined;
+        throw crossOriginError('read', k, iface);
+      },
+      set(t, k, v) {
+        if (has(k) && props[k].set) { props[k].set(v); return true; }
+        throw crossOriginError('set', k, iface);
+      },
+      has(t, k) {
+        if (has(k) || crossOriginFallback.has(k)) return true;
+        throw crossOriginError('read', k, iface);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        if (has(k)) {
+          const p = props[k];
+          return 'value' in p
+            ? { value: p.value, writable: false, enumerable: false, configurable: true }
+            : { get: p.get, set: p.set, enumerable: false, configurable: true };
+        }
+        if (crossOriginFallback.has(k)) return { value: undefined, writable: false, enumerable: false, configurable: true };
+        throw crossOriginError('read', k, iface);
+      },
+      defineProperty(t, k) { throw crossOriginError('define', k, iface); },
+      deleteProperty(t, k) { throw crossOriginError('delete', k, iface); },
+      ownKeys() { return [...Object.keys(props), ...crossOriginFallback]; },
+      getPrototypeOf() { return null; },
+      setPrototypeOf(t, v) { return v === null; },
+      isExtensible() { return true; },
+      preventExtensions() { return false; },
+    });
+  };
+  // What the page reaches of an iframe whose page is of another origin (HTML's WindowProxy for it): its messages, its
+  // navigation, whether it is closed, the windows around it; never its document, whose contentDocument is null.
+  function crossOriginFrameWindow(iframe) {
+    const navigate = (url) => { setA(iframe, 'src', String(url)); };
+    const location = crossOriginObject('Location', {
+      href: { set: navigate },
+      replace: { value: function replace(url) { navigate(url); } },
+    });
+    let proxy;
+    const self = { get: () => proxy };
+    proxy = crossOriginObject('Window', {
+      window: self, self, frames: self,
+      location: { get: () => location, set: navigate },
+      postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); postToFrame(iframe, message, targetOrigin, transfer); } },
+      close: { value: function close() {} },
+      focus: { value: function focus() { const e = wrap(iframe); if (e && typeof e.focus === 'function') e.focus(); } },
+      blur: { value: function blur() {} },
+      closed: { get: () => !frames.has(iframe) },
+      length: { get: () => 0 },
+      top: { get: () => G.top },
+      parent: { get: () => G },
+      opener: { get: () => null, set() {} },
+    });
+    return proxy;
+  }
+  // A message for an iframe's page: to its world through the host (`frame.post`), or, in this world, to its window.
+  function postToFrame(iframe, message, targetOrigin, transfer) {
+    // (A target origin that is no URL is a SyntaxError whoever would hear it, as HTML's postMessage steps say.)
+    const target = postTarget(targetOrigin, transfer);
+    // Its page in a world of the host's (frameScripts off: FrogEngine's hosts): the message goes to that world
+    // through the host (`frame.post`: the iframe, the target origin, the message with its ports: 0865-workers.js's
+    // frameMessage), a task of the frame's page, which the host gives it only when its origin is the target's.
+    if (!frameScripts) {
+      const h = N.hostId(iframe);
+      if (h === h) {
+        const m = frameMessage(message, target.transfer);
+        let answer;
+        try { answer = hostCall('frame.post', h + '\n' + target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }
+        m.carried(answer);
+        if (answer !== undefined) return;
+      }
+    }
+    const f = frames.get(iframe);
+    // (Another origin's page in this world runs no script: nobody there hears it.)
+    if (!f || f.crossOrigin) return;
+    // A page of this world is of this page's origin: a target of another origin does not reach it (HTML: the message
+    // is dropped, silently).
+    if (target.origin !== '*' && target.origin !== '/' && target.origin !== G.location.origin) return;
+    const data = structuredCloneValue(message);
+    const w = f.window;
+    if (w) queueTask(() => fireEvent(w.eventTarget, postedMessage('message', { data, origin: G.location.origin, source: G })));
+  }
   function frameWindow(iframe, doc) {
     const own = {
       get document() { return wrap(frames.get(iframe)?.doc || 0); },
@@ -33,25 +141,7 @@
         replace(url) { setA(iframe, 'src', String(url)); },
         reload() { loadFrame(iframe); },
       },
-      postMessage(message, targetOrigin, transfer) {
-        // Its page in a world of the host's (frameScripts off: FrogEngine's hosts): the message goes to that world
-        // through the host (`frame.post`: the iframe, the target origin, the message with its ports: 0865-workers.js's
-        // frameMessage), a task of the frame's page, which the host gives it only when its origin is the target's.
-        if (!frameScripts) {
-          const target = postTarget(targetOrigin, transfer);
-          const h = N.hostId(iframe);
-          if (h === h) {
-            const m = frameMessage(message, target.transfer);
-            let answer;
-            try { answer = hostCall('frame.post', h + '\n' + target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }
-            m.carried(answer);
-            if (answer !== undefined) return;
-          }
-        }
-        const data = structuredCloneValue(message);
-        const w = frames.get(iframe)?.window;
-        if (w) queueTask(() => fireEvent(w.eventTarget, new MessageEvent('message', { data, origin: G.location.origin, source: G })));
-      },
+      postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); postToFrame(iframe, message, targetOrigin, transfer); },
       getComputedStyle, matchMedia, getSelection: () => null, focus() {}, blur() {}, close() {}, print() {}, stop() {},
       eventTarget: null,
     };
@@ -110,10 +200,10 @@
     const atOnce = initial && blank;
     let doc;
     // A realm of its own (frameScripts) only for a page of the parent's origin that may run scripts: the realms of a world
-    // are not isolated from each other (their objects pass between them; no cross-origin WindowProxy yet), so another
-    // origin's page (a data: address, another site, a sandbox without allow-same-origin, which makes its origin opaque)
-    // is loaded without its scripts, as is a sandbox without allow-scripts (HTML §4.8.5). (E5 of the IndexedDB audit and
-    // M1 of the security audit, 2026-11-25.)
+    // are not isolated from each other (their objects pass between them), so another origin's page (a data: address,
+    // another site, a sandbox without allow-same-origin, which makes its origin opaque) never gets one here (below), and
+    // a sandbox without allow-scripts is loaded without its scripts (HTML §4.8.5). (E5 of the IndexedDB audit and M1 of
+    // the security audit, 2026-11-25.)
     const sandbox = N.getAttr(iframe, 'sandbox');
     const flags = sandbox === null ? null : new Set(sandbox.toLowerCase().split(/[\t\n\f\r ]+/).filter(Boolean));
     const scriptsAllowed = flags === null || (flags.has('allow-scripts') && flags.has('allow-same-origin'));
@@ -123,6 +213,18 @@
         return o !== 'null' && o === new URL(documentURL(owner)).origin;
       } catch { return false; }
     };
+    // Another origin's page: a sandbox without allow-same-origin (its origin opaque), a data: address, another site.
+    // This world never holds its document: its scripts run, if anywhere, in a world of the host's own (a host's
+    // iframe, frames.rs), and this page reaches it only as HTML's cross-origin WindowProxy (crossOriginFrameWindow:
+    // contentDocument null, its document a SecurityError), as Blink's binding_security.cc rules each access. (The
+    // page is not even fetched here, which would read another origin's response into this realm.)
+    if (flags !== null && !flags.has('allow-same-origin')) return loadCrossOrigin(iframe, atOnce);
+    if (srcdoc === null && !blank) {
+      let url;
+      try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
+      // (A javascript: address's document is an about:blank of this page's origin, HTML's "evaluate a javascript: URL".)
+      if (url !== 'about:blank' && !/^javascript:/i.test(url) && !sameOriginRealm(url, owner)) return loadCrossOrigin(iframe, false);
+    }
     if (frameScripts && newRealm && scriptsAllowed && (srcdoc !== null || blank))
       return loadRealm(iframe, srcdoc !== null ? 'about:srcdoc' : 'about:blank', srcdoc ?? '', atOnce);
     if (srcdoc !== null) {
@@ -134,8 +236,7 @@
       let url;
       try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
       const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
-      const source = url.startsWith('data:') ? (hostFetch(url, 'GET', new Headers(), null) || {}).bytes : undefined;
-      const text = source ? new TextDecoderImpl().decode(source) : hostCall('script.load', sitePath(url));
+      const text = hostCall('script.load', sitePath(url));
       // A page that is not there is still a document of its own (a browser's error page), in a realm of its own. Only a
       // page of the parent's origin gets one, by both rules (trust's sameOrigin, IndexedDB's sameOriginRealm): the
       // realms of a world are not isolated from one another (parent, top, the native DOM are shared), so another
@@ -160,6 +261,8 @@
     for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
     retire(frames.get(iframe));
     const entry = { doc, window: null };
+    // (Its page and realm are kept by its id: never freed.)
+    holdNode(iframe);
     frames.set(iframe, entry);
     entry.window = frameWindow(iframe, doc);
     documents.get(doc).readyState = 'complete';
@@ -170,6 +273,25 @@
     addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
       fireEvent(entry.window.eventTarget, new Event('DOMContentLoaded'));
+      fireEvent(wrap(iframe), new Event('load'));
+    }, 1);
+  }
+  // An iframe whose page is of another origin, as this world has it: an empty document of no script that nobody here
+  // reaches (contentDocument is null), and the cross-origin WindowProxy; its load event as any other page's.
+  function loadCrossOrigin(iframe, atOnce) {
+    const doc = blankDocument('about:blank');
+    scriptlessDocuments.add(doc);
+    retire(frames.get(iframe));
+    const entry = { doc, window: null, crossOrigin: true };
+    frames.set(iframe, entry);
+    entry.window = crossOriginFrameWindow(iframe);
+    documents.get(doc).readyState = 'complete';
+    if (atOnce) {
+      fireEvent(wrap(iframe), new Event('load'));
+      return;
+    }
+    addInternalTimer(() => {
+      if (frames.get(iframe) !== entry) return;
       fireEvent(wrap(iframe), new Event('load'));
     }, 1);
   }
@@ -245,7 +367,7 @@
   }
   isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v);
   Object.defineProperties(G.HTMLIFrameElement.prototype, {
-    contentDocument: { get() { const f = frames.get(this[ID]); return f ? (f.realm ? f.realm.document : wrap(f.doc)) : null; }, configurable: true },
+    contentDocument: { get() { const f = frames.get(this[ID]); return f && !f.crossOrigin ? (f.realm ? f.realm.document : wrap(f.doc)) : null; }, configurable: true },
     contentWindow: { get() { return frames.get(this[ID])?.window ?? null; }, configurable: true },
   });
   Object.defineProperty(Document.prototype, 'defaultView', {

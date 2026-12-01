@@ -9,6 +9,15 @@ mod wtf8;
 /// Messages between a page and an iframe's page in a world of the host's.
 mod frame_messages;
 
+/// Web Animations (0867-animations.js).
+mod web_animations;
+
+/// The console's text as V8 writes it, and LFJS_CONSOLE_DETAIL (07-window.js, 01-core.js's textOf).
+mod console;
+
+/// The nodes a page's script took out, freed once nothing reaches them (`Dom::reclaim`, 09-host.js's reclaimNodes).
+mod reclaim;
+
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;
@@ -60,6 +69,17 @@ struct HostState {
     /// A page from the web's session's cookies, as lilyframe-host answers `cookie.get` for one (an Electron app's main
     /// process keeps them); `cookie.set` adds the cookie's pair. None: the host answers neither, as for any other page.
     web_cookies: Option<String>,
+    /// The page's CSS transitions and animations as lilyframe-host lists them (`anim.list`); None: the host answers
+    /// nothing, as one with none.
+    anim_list: Option<String>,
+    /// The site's files the host has, by their path under file:///site/ (the canvas images' tests): `fetch` answers
+    /// their bytes (body64), typed by their extension, and `image.size` the size an image shows at, as lilyframe-host
+    /// answers them (decode.rs; "0" for a file it lacks or one that is no image). With none, neither is answered.
+    files: std::collections::HashMap<String, Vec<u8>>,
+    /// The host tells no image's size (`image.size` unanswered: an older host, or an Electron app's own scheme).
+    no_image_size: bool,
+    /// What `image.put` was given to keep (address -> base64), as lilyframe-host's WebImages: `image.bytes` gives it back.
+    kept_images: std::collections::HashMap<String, String>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -120,12 +140,47 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
         "frame.post" | "frame.up" => Some("1".to_string()),
         "css.supports" => state.supports_answer.map(str::to_owned),
+        // An animation's values at its time (commitStyles), as lilyframe-host interpolates them.
+        "anim.values" => Some(r#"{"opacity":"0.3"}"#.to_string()),
+        "anim.list" => state.anim_list.clone(),
         "cookie.get" => state.web_cookies.clone(),
         "cookie.set" => state.web_cookies.as_mut().map(|jar| {
             let pair = arg.split_once('\n').map_or("", |(_, line)| line).split(';').next().unwrap_or("").trim();
             jar.push_str(&format!("; {pair}"));
             "1".to_string()
         }),
+        // A file of the site the host has, as lilyframe-host's fetch_path answers it.
+        "fetch" if state.files.keys().any(|name| arg.contains(&format!("\"file:///site/{name}\""))) => {
+            let name = state.files.keys().find(|name| arg.contains(&format!("\"file:///site/{name}\""))).unwrap();
+            let kind = match name.rsplit('.').next() {
+                Some("png") => "image/png",
+                Some("jpg") => "image/jpeg",
+                Some("svg") => "image/svg+xml",
+                _ => "application/octet-stream",
+            };
+            Some(format!(
+                r#"{{"status":200,"statusText":"OK","headers":{{"content-type":"{kind}"}},"body64":"{}","url":"file:///site/{name}"}}"#,
+                crate::image::base64(&state.files[name])
+            ))
+        }
+        "image.size" if !state.files.is_empty() && !state.no_image_size => {
+            let file = arg.strip_prefix("/site/").and_then(|name| state.files.get(name));
+            Some(match file {
+                Some(bytes) => match crate::image::decode::info(bytes) {
+                    Some(info) => format!("[{},{}]", info.width, info.height),
+                    None if String::from_utf8_lossy(bytes).contains("<svg") => "[40,20,1]".to_string(),
+                    None => "0".to_string(),
+                },
+                None => "0".to_string(),
+            })
+        }
+        "image.put" => {
+            let (url, b64) = arg.split_once('\n').unwrap_or((arg, ""));
+            let info = crate::image::unbase64(b64.as_bytes()).and_then(|bytes| crate::image::decode::info(&bytes));
+            state.kept_images.insert(url.to_string(), b64.to_string());
+            Some(info.map_or("0".to_string(), |i| format!("[{},{}]", i.width, i.height)))
+        }
+        "image.bytes" => state.kept_images.get(arg).cloned(),
         // A page from the web's request, which its network answers (redirected, as an Electron app's main process says).
         "fetch" if arg.contains("\"https://net.test/") => Some(r#"{"status":200,"statusText":"OK","headers":{"content-type":"text/plain"},"body":"ok","url":"https://net.test/final","redirected":true,"type":"basic"}"#.to_string()),
         "desktop.available" => state.desktop.map(str::to_owned),
@@ -408,7 +463,63 @@ fn navigator_says_the_machine_the_bridge_runs_on() {
         assert!(agent.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"), "{agent}");
         assert_eq!(platform, "Win32");
     }
-    assert_eq!(w.eval("navigator.appVersion"), agent.trim_start_matches("Mozilla/").split(" AppleWebKit").next().unwrap());
+    // Everything past the first "/", as Blink's NavigatorID::appVersion (navigator_id.cc).
+    assert_eq!(w.eval("navigator.appVersion"), agent.trim_start_matches("Mozilla/"));
+}
+
+/// The user agent the host gives a page (`userAgent` in its first __lily_load: an Electron app's webContents' user agent,
+/// which Chromium's renderer takes at commit) is navigator's, appVersion's and its requests'; a later __lily_load, which a
+/// page can make itself, keeps it; a page without one keeps the bridge's own.
+#[test]
+fn navigator_says_the_user_agent_the_host_gives() {
+    let w = World::new();
+    let page = PAGE.replacen('{', r#"{"userAgent":"Example/2.0 (Test) Thing/3","#, 1);
+    w.call("__lily_load", &page);
+    assert_eq!(w.eval("navigator.userAgent"), "Example/2.0 (Test) Thing/3");
+    assert_eq!(w.eval("navigator.appVersion"), "2.0 (Test) Thing/3");
+    assert_eq!(w.eval("clientInformation.userAgent"), "Example/2.0 (Test) Thing/3");
+    w.call("__lily_load", &PAGE.replacen('{', r#"{"userAgent":"Other/1","#, 1));
+    assert_eq!(w.eval("navigator.userAgent"), "Example/2.0 (Test) Thing/3", "a later load keeps the host's");
+    let plain = World::new();
+    plain.call("__lily_load", PAGE);
+    assert!(plain.eval("navigator.userAgent").contains("LilyFrame/"), "a page without one keeps the bridge's own");
+}
+
+/// The user's own user agent for the process (`LILYFRAME_USER_AGENT`, which FrogLight's `--user-agent` sets, as Chromium's
+/// `--user-agent` switch), trimmed, is navigator's and appVersion's when the host gives none for the page; the host's for a
+/// page still comes first; unset or blank, the bridge says its own. The environment is the process's, so this test binary
+/// is run again with it.
+#[test]
+fn navigator_says_the_users_own_user_agent() {
+    const CHILD: &str = "LFJS_TEST_USER_AGENT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let w = World::new();
+        w.call("__lily_load", PAGE);
+        println!("plain={}|", w.eval("navigator.userAgent"));
+        println!("version={}|", w.eval("navigator.appVersion"));
+        let host = World::new();
+        host.call("__lily_load", &PAGE.replacen('{', r#"{"userAgent":"Host/2.0","#, 1));
+        println!("host={}|", host.eval("navigator.userAgent"));
+        return;
+    }
+    let run = |agent: Option<&str>| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "tests::navigator_says_the_users_own_user_agent", "--nocapture", "--test-threads=1"]).env(CHILD, "1");
+        match agent {
+            Some(a) => c.env("LILYFRAME_USER_AGENT", a),
+            None => c.env_remove("LILYFRAME_USER_AGENT"),
+        };
+        let out = c.output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let set = run(Some("  Mine/7.1 (Own) Thing/2 \t"));
+    assert!(set.contains("plain=Mine/7.1 (Own) Thing/2|"), "the user's own, trimmed: {set}");
+    assert!(set.contains("version=7.1 (Own) Thing/2|"), "{set}");
+    assert!(set.contains("host=Host/2.0|"), "the host's for a page comes first: {set}");
+    for (name, agent) in [("blank", Some("  ")), ("unset", None)] {
+        let out = run(agent);
+        assert!(out.contains("plain=Mozilla/5.0 (") && out.contains("LilyFrame/1.0 Safari/537.36|"), "{name}: the bridge's own: {out}");
+    }
 }
 
 #[test]

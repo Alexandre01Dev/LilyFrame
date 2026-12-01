@@ -519,7 +519,118 @@ const nativeImage = {
 
 const MIME_TEXT = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.ttf': 'font/ttf', '.woff': 'font/woff', '.woff2': 'font/woff2' };
 
-async function netFetch(input, init) {
+/** Electron's net.fetch: the default session's fetch (lib/browser/api/net.ts). */
+function netFetch(input, init) {
+  return fetchWithSession(input, init, process.type === 'utility' ? null : require('./protocol.cjs').session.defaultSession);
+}
+
+/** A Latin-1 string of a header's value, as net-client-request.ts's toByteString makes it for a Response. */
+function toByteString(value) {
+  const text = String(value);
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 255) return Buffer.from(text, 'utf-8').toString('latin1');
+  return text;
+}
+
+/**
+ * A request of the web made by the main process through `ses` (protocol.cjs's respond, as Electron's
+ * SimpleURLLoaderWrapper goes through the session's URLLoaderFactory): the session's user agent, its webRequest
+ * listeners, its `protocol.handle('https')` unless `bypassCustomProtocolHandlers`, its cookies by `credentials`
+ * ('include' sends and keeps them, 'omit' neither; 'same-origin' needs `origin`), and the network's own headers
+ * (Fetch Metadata with no initiator but `origin`: Sec-Fetch-Site `none`; Accept-Encoding). No Accept or Referer is
+ * added: only the request's own. `redirect`: 'follow', 'error' and 'manual' reject as Electron's ClientRequest does when
+ * nobody follows the redirect, 'answer' gives the redirect's response itself (net.request's old behaviour, kept).
+ * Answers a Response; a network failure rejects with Electron's error (`net::ERR_NAME_NOT_RESOLVED`).
+ */
+async function sessionRequest(url, { method = 'GET', headers = {}, body = null, credentials = 'include', origin = '', mode = 'no-cors', destination = 'empty', userActivation = false, redirect = 'follow', signal = null, bypassCustomProtocolHandlers = false, cache = null } = {}, ses) {
+  const protocolModule = require('./protocol.cjs');
+  const answer = await protocolModule.respond(url, {
+    method,
+    headers,
+    body,
+    credentials,
+    mode,
+    destination,
+    userActivation,
+    referrer: '',
+    cache,
+    redirect: redirect === 'follow' ? 'follow' : 'manual',
+    signal,
+    stream: true,
+    bypassCustomProtocolHandlers,
+    context: { session: ses, browser: true, resourceType: 'other', initiator: origin || '' },
+  });
+  if (signal && signal.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
+  if (!answer) throw new Error('net::ERR_UNKNOWN_URL_SCHEME');
+  if (answer.blocked) throw new Error('net::ERR_BLOCKED_BY_CLIENT');
+  if (answer.failed) throw new Error(`net::${answer.failed.code}`);
+  const status = answer.file ? 200 : answer.status;
+  const location = !answer.file && [301, 302, 303, 307, 308].includes(status) && answer.headers && Object.keys(answer.headers).some((k) => k.toLowerCase() === 'location');
+  if (location && (redirect === 'error' || redirect === 'manual') && answer.stream) answer.stream.destroy();
+  if (location && redirect === 'error') throw new Error("Attempted to redirect, but redirect policy was 'error'");
+  if (location && redirect === 'manual') throw new Error('Redirect was cancelled');
+  const out = new Headers();
+  for (const [k, v] of Object.entries(answer.headers || {})) for (const one of Array.isArray(v) ? v : [v]) out.append(k, toByteString(one));
+  for (const line of answer.setCookies || []) out.append('set-cookie', toByteString(line));
+  let bytes = answer.bytes;
+  if (answer.file) {
+    bytes = await fs.promises.readFile(answer.file);
+    if (!out.has('content-type')) out.set('content-type', MIME_TEXT[path.extname(answer.file).toLowerCase()] || 'application/octet-stream');
+  }
+  // (Its body as it comes, as net-fetch.ts gives the IncomingMessage's (Readable.toWeb); none for a null body status.)
+  const empty = [101, 204, 205, 304].includes(status) || String(method).toUpperCase() === 'HEAD';
+  if (empty && answer.stream) answer.stream.resume();
+  const content = empty ? null : answer.stream ? Readable.toWeb(answer.stream) : bytes || Buffer.alloc(0);
+  const response = new Response(content, { status, statusText: answer.statusText || '', headers: out });
+  Object.defineProperty(response, 'url', { value: answer.url || url });
+  Object.defineProperty(response, 'redirected', { value: !!answer.redirected });
+  return response;
+}
+
+/**
+ * Electron's session.fetch (lib/browser/api/net-fetch.ts, fetchWithSession): a fetch Request (its defaults:
+ * credentials 'same-origin', mode 'cors'), whose credentials become 'include' without an Origin header, and whose mode
+ * is sent only when it is not 'cors' or an Origin is given (else the loader's default, no-cors). An address of the web
+ * goes through `ses` (sessionRequest); `file:`, `data:`, `blob:` and an app's scheme as before. A utility process
+ * (no session: `ses` null) fetches the web with Node's fetch, as before.
+ */
+async function fetchWithSession(input, init, ses) {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  if (ses && /^https?:/i.test(url)) {
+    const req = new Request(input, init);
+    if (req.signal.aborted) throw req.signal.reason || new DOMException('The operation was aborted.', 'AbortError');
+    const origin = req.headers.get('origin') || '';
+    const credentials = req.credentials === 'same-origin' && !origin ? 'include' : req.credentials;
+    const mode = req.mode && (req.mode !== 'cors' || origin) ? req.mode : 'no-cors';
+    const headers = {};
+    for (const [k, v] of req.headers) headers[k] = v;
+    const body = req.body ? Buffer.from(await req.arrayBuffer()) : null;
+    // (The fetch is rejected as soon as its signal aborts, its request cut (net-fetch.ts).)
+    let stop;
+    const aborted = new Promise((_, reject) => {
+      stop = () => reject(req.signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
+      req.signal.addEventListener('abort', stop, { once: true });
+    });
+    aborted.catch(() => {});
+    try {
+      return await Promise.race([
+        sessionRequest(req.url, { method: req.method, headers, body, credentials, origin, mode, userActivation: headers['sec-fetch-user'] === '?1', redirect: req.redirect, signal: req.signal, bypassCustomProtocolHandlers: !!(init && init.bypassCustomProtocolHandlers), cache: CACHE_MODE[req.cache] || null }, ses),
+        aborted,
+      ]);
+    } finally {
+      req.signal.removeEventListener('abort', stop);
+    }
+  }
+  return nodeFetch(input, init);
+}
+
+/**
+ * A fetch cache mode's load flag, as electron_api_url_loader.cc maps it: 'no-cache' LOAD_VALIDATE_CACHE
+ * (Cache-Control: max-age=0), 'reload' LOAD_BYPASS_CACHE (Pragma and Cache-Control: no-cache); the others add no header
+ * (http_network_transaction.cc's BuildRequestHeaders).
+ */
+const CACHE_MODE = { 'no-cache': 'validate', reload: 'bypass' };
+
+async function nodeFetch(input, init) {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
   if (url.startsWith('file:')) {
     const file = fileURLToPath(url);
@@ -541,7 +652,7 @@ async function netFetch(input, init) {
     const scheme = url.split(':')[0];
     const protocolModule = require('./protocol.cjs');
     const file = await protocolModule.resolveToFile(url);
-    if (file) return netFetch(pathToFileURL(file).href, init);
+    if (file) return nodeFetch(pathToFileURL(file).href, init);
     throw new TypeError(`net::ERR_UNKNOWN_URL_SCHEME (${scheme})`);
   }
   return fetch(input, init);
@@ -599,6 +710,20 @@ class ClientRequest extends EventEmitter {
     this._url = url;
     this._method = options.method || 'GET';
     this._controller = new AbortController();
+    if (options.credentials === 'same-origin' && !options.origin) throw new Error('credentials: same-origin requires origin to be set');
+  }
+  /** Its session (net-client-request.ts: `session`, else `partition`, else the default one); none in a utility process. */
+  _session() {
+    if (process.type === 'utility') return null;
+    const { session: sessions } = require('./protocol.cjs');
+    if (this._options.session) return this._options.session;
+    if (typeof this._options.partition === 'string') return sessions.fromPartition(this._options.partition);
+    return sessions.defaultSession;
+  }
+  /** A header given to it, by its name in any case ('' when absent). */
+  _header(name) {
+    const key = Object.keys(this._headers).find((k) => k.toLowerCase() === name);
+    return key === undefined ? '' : String(this._headers[key]);
   }
   setHeader(name, value) {
     this._headers[name] = value;
@@ -618,13 +743,38 @@ class ClientRequest extends EventEmitter {
     if (typeof chunk === 'function') [cb, chunk] = [chunk, undefined];
     if (chunk != null) this.write(chunk, encoding);
     const body = this._chunks.length ? Buffer.concat(this._chunks) : undefined;
-    netFetch(this._url, {
-      method: this._method,
-      headers: this._headers,
-      body: this._method === 'GET' || this._method === 'HEAD' ? undefined : body,
-      redirect: this._options.redirect === 'manual' ? 'manual' : 'follow',
-      signal: this._controller.signal,
-    }).then(
+    const ses = this._session();
+    // (Through its session, as electron_api_url_loader.cc's request: its cookies only with `credentials` or
+    // `useSessionCookies` (kURLLoadOptionBlockAllCookies otherwise), Sec-Fetch-Mode, -Dest and -User from its headers.
+    // A redirect with `redirect: 'manual'` is answered as the response itself, as before.)
+    const sent =
+      ses && /^https?:/i.test(this._url)
+        ? sessionRequest(
+            this._url,
+            {
+              method: this._method,
+              headers: this._headers,
+              body: this._method === 'GET' || this._method === 'HEAD' ? null : body || null,
+              credentials: this._options.credentials || (this._options.useSessionCookies ? 'include' : 'omit'),
+              origin: this._options.origin || this._header('origin'),
+              mode: this._header('sec-fetch-mode') || 'no-cors',
+              destination: this._header('sec-fetch-dest') || 'empty',
+              userActivation: this._header('sec-fetch-user') === '?1',
+              redirect: this._options.redirect === 'manual' ? 'answer' : this._options.redirect === 'error' ? 'error' : 'follow',
+              signal: this._controller.signal,
+              bypassCustomProtocolHandlers: !!this._options.bypassCustomProtocolHandlers,
+              cache: CACHE_MODE[this._options.cache] || null,
+            },
+            ses,
+          )
+        : nodeFetch(this._url, {
+            method: this._method,
+            headers: this._headers,
+            body: this._method === 'GET' || this._method === 'HEAD' ? undefined : body,
+            redirect: this._options.redirect === 'manual' ? 'manual' : 'follow',
+            signal: this._controller.signal,
+          });
+    sent.then(
       (r) => {
         const response = new IncomingMessage(r);
         this._response = response;
@@ -992,4 +1142,5 @@ module.exports = {
   pushNotifications,
   ServiceWorkerMain,
   sharedTexture,
+  fetchWithSession,
 };

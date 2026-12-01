@@ -6,6 +6,82 @@
   documents.set(mainDocument, { kind: 'html', type: 'text/html', url: 'about:blank' });
   const documentObject = wrap(mainDocument);
 
+  // ---- The nodes nothing reaches any more, freed (the native side's Dom::reclaim). ----
+
+  // This realm's part: before, what it keeps by raw id outside the wrappers held, kept by this pass only (its live
+  // ranges' boundaries, which follow the tree's changes to nodes script never reached; the focused element, the
+  // pointer's, :target's), so that a subtree is freed by a later pass once they moved on; after, what it keeps by the
+  // freed ids forgotten, as the ids will be given to other nodes, which must not find the gone ones' state (a script
+  // marked already started, an image's request, a custom element's state, a name the window gives, an observer's
+  // target...). A node is freed once script holds none of its subtree's wrappers (01-core.js, wrappers held weakly):
+  // what script gets for a node and may keep (its childNodes, style, dataset, classList, attributes, live collections,
+  // sheet, a StaticRange) holds the node's wrapper and is cached by it (`pins`, perNode), and goes with it; a task about
+  // to fire at a node holds its wrapper until then. Registered weakly, as the ranges' hooks are (08-range.js): a retired
+  // realm goes.
+  {
+    const keepNode = typeof N.keep === 'function' ? (id) => { if (id) N.keep(id); } : holdNode;
+    const own = {
+      before() {
+        for (const ref of liveRanges) {
+          const s = rangeState.get(ref.deref());
+          if (s) { keepNode(s.sn); keepNode(s.en); }
+        }
+        keepNode(focused); keepNode(pointerCapture); keepNode(targetElement); keepNode(input.hovered); keepNode(input.down);
+      },
+      forget(freed) {
+        for (const id of freed) {
+          scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
+          computedDeclsCache.delete(id); manualAssigned.delete(id); popoverOpen.delete(id); controls.delete(id);
+          clicking.delete(id); submitting.delete(id); imageRequests.delete(id); imageNaturals.delete(id); imageStates.delete(id);
+          pendingToggles.delete(id); parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id);
+          assignedCache.delete(id); ceStates.delete(id); isValues.delete(id); opaqueOf.delete(id);
+          handlersScanned.delete(id);
+          const names = namedElements.get(id);
+          if (names) {
+            for (const name of names) dropName(name);
+            namedElements.delete(id);
+          }
+        }
+        for (const set of [resizeObservers, intersectionObservers]) {
+          for (const o of set) {
+            const targets = layoutObserverState.get(o).targets;
+            if (targets.size) for (const id of freed) targets.delete(id);
+          }
+        }
+      },
+    };
+    ownHooks.reclaim = own;
+    const realms = shared.reclaimRealms || (shared.reclaimRealms = new Set());
+    realms.add(new WeakRef(own));
+  }
+  const nativeReclaim = typeof N.reclaim === 'function' ? N.reclaim : null;
+  const nativeCollect = typeof N.collect === 'function' ? N.collect : null;
+  // Called at the end of the host's call to __lily_mutations: no script of the page is under way, so no raw id is on a
+  // stack (the main realm only, and not from inside one of its host calls). The ids a queued task or promise job keeps
+  // find their nodes free for a while (QUARANTINE, src/dom/mod.rs: kind 0, wrapped as null) before they are given again.
+  // First the nodes whose wrappers were collected are unheld (their subtrees freed by this pass when nothing else holds
+  // them), last the subtrees found kept only by their held nodes have their wrappers held weakly (01-core.js), and the
+  // engine is asked for a collection once enough nodes wait for one (a later pass frees what it collected).
+  function reclaimNodes() {
+    if (!nativeReclaim || realmParent || hostDepth) return;
+    const realms = [];
+    for (const ref of shared.reclaimRealms) {
+      const hooks = ref.deref();
+      if (hooks) realms.push(hooks);
+      else shared.reclaimRealms.delete(ref);
+    }
+    if (weak) { settleWeak(); unholdCollected(); }
+    for (const hooks of realms) hooks.before();
+    const freed = nativeReclaim.call(N);
+    if (weak) {
+      for (let i = 0; i < freed.length; i++) { weak.roots.delete(freed[i]); weak.refs.delete(freed[i]); }
+      weakenHeld(N.held());
+      // Enough nodes now wait for the engine to collect their wrappers: it is asked to (Dom::take_collect_advice).
+      if (nativeCollect) nativeCollect.call(N);
+    }
+    if (freed.length) for (const hooks of realms) hooks.forget(freed);
+  }
+
   // Records of what the host shows that the core does not record (a control's value, checkedness, selectedness).
   const hostRecords = [];
   let lastFlushedDomVersion = -1;
@@ -49,6 +125,7 @@
   forceLayout = () => {
     if (!reflows) return;
     flushNative();
+    flushAnimationRecords();
     if (hostRecords.length === 0) return;
     const out = '[' + hostRecords.join(',') + ']';
     const kept = hostRecords.splice(0);
@@ -74,6 +151,19 @@
     if (h !== h) return;
     hostRecords.push(JSON.stringify({ o: 'img', i: h }));
   };
+  // A script animation's record (0867-animations.js): `set` names its target element (false while that is not in the
+  // page: sent later), `state` and `cancel` do not.
+  hostAnimation = (id, record) => {
+    if (id) {
+      if (inDocument(id) !== mainDocument) return false;
+      const h = N.hostId(id);
+      if (h !== h) return false;
+      record.i = h;
+    }
+    flushNative();
+    hostRecords.push(JSON.stringify(record));
+    return true;
+  };
 
   // An iframe's page in a world of the host's (`__lily_load`'s `frame`): its parent is the page around the iframe, in
   // another world, which it reaches only by posting to it (`frame.up`: the target origin, the message with its ports,
@@ -82,6 +172,7 @@
   let frameWorld = false;
   const frameParent = {
     postMessage(message, targetOrigin, transfer) {
+      postMessageArity(arguments.length, 'Window');
       const target = postTarget(targetOrigin, transfer);
       const m = frameMessage(message, target.transfer);
       let answer;
@@ -93,12 +184,46 @@
   };
   for (const k of ['window', 'self', 'parent', 'top', 'frames']) Object.defineProperty(frameParent, k, { get: () => frameParent, enumerable: true });
   Object.freeze(frameParent);
+  // The page around, when it is of another origin (`__lily_load`'s crossOrigin, the host's word: this page's origin
+  // opaque, or not the page around's): HTML's cross-origin WindowProxy (086-frames.js's crossOriginObject), whose
+  // document, or anything else off its list, is a SecurityError, as Blink's v8_cross_origin_property_support.cc has
+  // it. Navigating it from here is blocked, as Chromium blocks a cross-origin frame's navigation of its top without
+  // a user gesture (a console error worded after Chromium's): this world has no way to navigate the page around it.
+  let frameCrossOrigin = false;
+  const blockedNavigation = (url) => {
+    let origin = 'null';
+    try { origin = location.origin; } catch { /* not loaded */ }
+    hostCall('console', ['error', `Unsafe attempt to initiate navigation for frame with origin '${origin}' to '${String(url)}'. The frame attempting navigation is neither same-origin with its target nor allowed to navigate it.`]);
+  };
+  const crossOriginParent = (() => {
+    const parentLocation = crossOriginObject('Location', {
+      href: { set: blockedNavigation },
+      replace: { value: function replace(url) { blockedNavigation(url); } },
+    });
+    let proxy;
+    const self = { get: () => proxy };
+    proxy = crossOriginObject('Window', {
+      window: self, self, frames: self, parent: self, top: self,
+      location: { get: () => parentLocation, set: blockedNavigation },
+      postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); frameParent.postMessage(message, targetOrigin, transfer); } },
+      close: { value: function close() {} },
+      focus: { value: function focus() {} },
+      blur: { value: function blur() {} },
+      closed: { get: () => false },
+      // (This frame is one of its frames.)
+      length: { get: () => 1 },
+      opener: { get: () => null, set() {} },
+    });
+    return proxy;
+  })();
+  // The page around as this world reaches it.
+  const parentWindow = () => frameCrossOrigin ? crossOriginParent : frameParent;
   // A message of another world's (the page around this iframe's, or an iframe's page's) as this window's message
   // event, from `source`, with its ports; a messageerror when it cannot be read.
   function fireFrameMessage(origin, text, source) {
     const m = frameReceive(text);
     if (!m) { fireEvent(G, new MessageEvent('messageerror', { data: null, origin, source })); return; }
-    fireEvent(G, new MessageEvent('message', { data: m.data, origin, source, ports: m.ports }));
+    fireEvent(G, postedMessage('message', { data: m.data, origin, source, ports: m.ports }));
   }
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
@@ -157,6 +282,7 @@
     TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,
     WebKitMutationObserver: MutationObserver,
     Crypto, SubtleCrypto, CryptoKey,
+    AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition, AnimationPlaybackEvent, ViewTransition, ViewTransitionTypeSet,
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
@@ -165,7 +291,7 @@
     for (const name of ['parent', 'top']) {
       let own;
       Object.defineProperty(G, name, {
-        get: () => own !== undefined ? own : frameWorld ? frameParent : G,
+        get: () => own !== undefined ? own : frameWorld ? parentWindow() : G,
         set: (v) => { own = v; },
         configurable: true, enumerable: false,
       });
@@ -1669,6 +1795,9 @@
         networkPage = !!m.network;
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
+        frameCrossOrigin = frameWorld && !!m.crossOrigin;
+        // (The user agent the host gives this page: navigator's, and its requests'.)
+        if (typeof m.userAgent === 'string' && m.userAgent.trim()) pageUserAgent = m.userAgent;
         if (Array.isArray(m.standardSchemes)) {
           for (const scheme of m.standardSchemes) if (typeof scheme === 'string' && /^[a-z][a-z0-9+.-]*$/.test(scheme)) standardSchemes.add(scheme + ':');
         }
@@ -1819,7 +1948,7 @@
       if (!frameWorld) return '';
       const nl = S.apply(S.indexOf, text, ['\n']);
       if (nl < 0) return '';
-      fireFrameMessage(S.apply(S.slice, text, [0, nl]), S.apply(S.slice, text, [nl + 1]), frameParent);
+      fireFrameMessage(S.apply(S.slice, text, [0, nl]), S.apply(S.slice, text, [nl + 1]), parentWindow());
       return '';
     },
     // A message one of this page's iframes posted (`parent.postMessage` in its world): the iframe element's host id,
@@ -1835,10 +1964,12 @@
     },
     __lily_mutations() {
       flushNative();
+      flushAnimationRecords();
       flushCanvases();
       if (hostRecords.length) layoutChanged();
       const out = '[' + hostRecords.join(',') + ']';
       hostRecords.length = 0;
+      reclaimNodes();
       return out;
     },
     // The host scrolled the window or a box ([host id or null for the window, x, y]): what the user scrolled, or where

@@ -277,6 +277,11 @@ pub fn parse_fragment(dom: &mut Dom, context: Id, owner: Id, html: &str, scripti
         b.dom.insert(fragment, k, NONE);
     }
     b.dom.adopt(fragment, owner);
+    // The scratch document and its root, empty now: freed with the next `reclaim`. The fragment too, once emptied
+    // into the page: script moves its children one by one (01-core.js, insertNode) and never hands it to `insert`.
+    // While script holds it (a wrapper) or anything in it, it stays.
+    b.dom.note_detached(scratch);
+    b.dom.note_detached(fragment);
     fragment
 }
 
@@ -2120,6 +2125,7 @@ impl Builder<'_> {
         let owner = self.dom.node(host).owner;
         let root = self.dom.create_fragment(owner);
         self.dom.shadows.insert(host, root);
+        self.dom.outer.insert(root, host);
         self.dom.templates.insert(template, root);
         self.open.push(template);
         if let Some(s) = self.stream.as_mut() {

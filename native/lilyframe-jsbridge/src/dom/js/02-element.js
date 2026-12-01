@@ -74,7 +74,7 @@
     const ns = N.attrAt(e, i, 0) || null;
     const local = N.attrAt(e, i, 2);
     const old = N.attrAt(e, i, 3);
-    const attr = attrObjects.get(e)?.get(attrKey(ns, local));
+    const attr = attrsOf(e)?.get(attrKey(ns, local));
     detachAttr(e, ns, local);
     if (ns === null) N.removeAttr(e, qn);
     else N.removeAttrNS(e, ns, local);
@@ -84,7 +84,7 @@
   function removeAttributeNS(e, ns, local) {
     const old = N.getAttrNS(e, ns || '', local);
     if (old === null) return null;
-    const attr = attrObjects.get(e)?.get(attrKey(ns, local));
+    const attr = attrsOf(e)?.get(attrKey(ns, local));
     detachAttr(e, ns, local);
     N.removeAttrNS(e, ns || '', local);
     changedAttribute(e, local, ns, old, null);
@@ -151,24 +151,31 @@
     const element = kids.findIndex((c) => N.kind(c) === 1);
     if (doctypes.length && element >= 0 && kids.indexOf(doctypes[0]) > element) throw fail('HierarchyRequestError', 'The doctype must come before the element.');
   }
-  const collections = new Map();
-  function cachedCollection(key, make) {
-    let c = collections.get(key);
-    if (!c) collections.set(key, (c = make()));
+  // A node's live collections, by what they hold (each holds the node's wrapper: `pins`).
+  const collections = new WeakMap(); // wrapper -> Map(key -> collection)
+  function cachedCollection(root, key, make) {
+    const w = wrap(root);
+    let m = collections.get(w);
+    if (!m) collections.set(w, (m = new Map()));
+    let c = m.get(key);
+    if (!c) {
+      m.set(key, (c = make()));
+      pins.set(c, w);
+    }
     return c;
   }
   function elementsByTagName(root, qn) {
-    return cachedCollection(root + '\u0001' + qn, () =>
+    return cachedCollection(root, '\u0001' + qn, () =>
       liveList(HTMLCollection.prototype, () => (qn === '*' ? N.elements(root, 0, '') : N.elements(root, 1, qn))));
   }
   function elementsByTagNameNS(root, ns, local) {
     ns = ns === '' || ns === null || ns === undefined ? null : String(ns);
-    return cachedCollection(root + '\u0002' + ns + '\u0002' + local, () =>
+    return cachedCollection(root, '\u0002' + ns + '\u0002' + local, () =>
       liveList(HTMLCollection.prototype, () => N.elements(root, 0, '').filter((e) =>
         (ns === '*' || (N.string(e, 2) || null) === ns) && (local === '*' || N.string(e, 0) === local))));
   }
   function elementsByClassName(root, names) {
-    return cachedCollection(root + '\u0003' + names, () => liveList(HTMLCollection.prototype, () => {
+    return cachedCollection(root, '\u0003' + names, () => liveList(HTMLCollection.prototype, () => {
       const classes = names.split(/[\t\n\f\r ]+/).filter(Boolean);
       if (!classes.length) return [];
       const quirks = N.quirks(docOf(root)) === 1;
@@ -417,8 +424,12 @@
       if (Number(pointerId) === 1 && pointerCapture === this[ID]) { pointerCapture = 0; pointerCaptureChanged = true; }
     }
     hasPointerCapture(pointerId) { return Number(pointerId) === 1 && pointerCapture === this[ID]; }
-    animate() { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, finish() {}, addEventListener() {}, removeEventListener() {} }; }
-    getAnimations() { return []; }
+    // Web Animations (0867-animations.js).
+    animate(keyframes, options = undefined) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'animate' on 'Element': 1 argument required, but only 0 present.");
+      return animateElement(this, keyframes, options);
+    }
+    getAnimations(options = undefined) { return elementAnimations(this, options); }
     checkVisibility() { return isConnected(this[ID]) && !this.closest('[hidden]'); }
     computedStyleMap() { return new Map(); }
   }
@@ -554,10 +565,9 @@
     }
     N.setAttrNS(e, s.ns || '', s.prefix ? s.prefix + ':' + s.local : s.local, value);
     s.element = e;
+    s.pin = element;
     s.document = N.owner(e);
-    let map = attrObjects.get(e);
-    if (!map) attrObjects.set(e, (map = new Map()));
-    map.set(attrKey(s.ns, s.local), attr);
+    attrsFor(e).set(attrKey(s.ns, s.local), attr);
     changedAttribute(e, s.local, s.ns, oldValue, value);
     return old;
   }
@@ -794,6 +804,7 @@
     get clonable() { return shadowRoots.get(this[ID]).clonable; }
     get serializable() { return shadowRoots.get(this[ID]).serializable; }
     get host() { return wrap(shadowRoots.get(this[ID]).host); }
+    getAnimations() { return animationsOf(this[ID], false, true); }
     get innerHTML() { return serializeChildren(this[ID]); }
     set innerHTML(html) { replaceAll(parseHtmlFragment(shadowRoots.get(this[ID]).host, html === null ? '' : String(html)), this[ID]); }
     getHTML() { return serializeChildren(this[ID]); }
@@ -809,6 +820,8 @@
 
   // Slots (named assignment; manual assignment through slot.assign()).
   const manualAssigned = new Map(); // slot -> [nodes]
+  // The nodes a slot was assigned, held by its wrapper: none is freed (its id given to another node) while assigned.
+  const manualPins = new WeakMap(); // slot's wrapper -> [nodes]
   function slotName(id) { return N.getAttr(id, 'name') ?? ''; }
   function slotsOf(root) { return N.elements(root, 1, 'slot').filter((s) => N.ns(s) === 1); }
   function findSlot(node) {

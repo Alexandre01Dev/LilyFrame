@@ -1937,7 +1937,10 @@ fn audit_h_a_cross_origin_iframe_runs_no_script_in_the_world() {
         for (let i = 0; i < 50; i++) await tick();
         eq([window.leaked, window.leakedData], [undefined, undefined], 'nothing reached the iframe');
         const w = document.querySelector('iframe').contentWindow;
-        ok(!w || w.ran === undefined, 'its scripts did not run');
+        // (Another origin's window is HTML's cross-origin WindowProxy: what its scripts would have set is not even read.)
+        let ran;
+        try { ran = w.ran; } catch (e) { ran = e.name; }
+        eq(ran, 'SecurityError', 'its scripts did not run in this world, whose page cannot read its window');
         "#,
     );
 }
@@ -2010,13 +2013,9 @@ fn audit_r2_a_cross_origin_documents_inline_handlers_never_run() {
         r#"
         document.body.innerHTML = '<iframe id="evil" src="https://evil.example/handlers.html"></iframe><iframe id="same" src="https://a.example/same.html"></iframe>';
         for (let i = 0; i < 50; i++) await tick();
-        const evil = document.getElementById('evil').contentDocument;
-        ok(evil && evil.getElementById('b'), 'the other origin\'s page is shown');
-        const b = evil.getElementById('b');
-        eq(b.onclick, null, 'its handler attribute reads null');
-        b.click();
-        evil.getElementById('l').click();
-        b.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        // Another origin's page is not even in this world (HTML's cross-origin WindowProxy: its contentDocument is
+        // null), so none of its handlers nor its links can run in this realm.
+        eq(document.getElementById('evil').contentDocument, null, 'the other origin\'s page is not in this world');
         for (let i = 0; i < 10; i++) await tick();
         eq(window.__pwn, undefined, 'none of its handlers nor its links ran');
         // the witness: the same handlers in a page of the same origin, in its own realm, run on a click

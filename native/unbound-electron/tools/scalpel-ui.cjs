@@ -8,7 +8,8 @@
 //
 // What it shows (tools/scalpel.cjs for the groups):
 //   - the trees running now worth dissecting: unbound-electron's main processes, FrogLight windows, Electron apps (VS
-//     Code among them) and Chromium apps, each with its processes and RSS (cheap: `ps`); or a pid typed;
+//     Code among them) and Chromium apps, each with its processes (`ps`) and its footprint without its GPU memory,
+//     and with it (top's MEM, footprint for the processes the GPU's is in, every 10 s at most); or a pid typed;
 //   - a tree, as spark shows a profile: the whole footprint, then by role, process, group and category, and for
 //     unbound's isolates the JS heap by isolate and V8 space, each line with its MB, its share of the tree and a bar;
 //     or by group first (who holds the JS heap). Above it, the role table and the groups' bar;
@@ -38,6 +39,7 @@ const { execFile } = require('node:child_process');
 const scalpel = require('./scalpel.cjs');
 const hw = require('./scalpel-hardware.cjs');
 const i18n = require('./scalpel-i18n.cjs');
+const runSettings = require('./scalpel-run-settings.cjs');
 const { roleOf } = require('./measure-tree.cjs');
 
 const { tr, trn, colon } = i18n;
@@ -53,6 +55,9 @@ const GROUP_LABEL = Object.fromEntries(scalpel.GROUPS.map((g) => [g.key, g.label
 const V8_TAG = 'App-Specific Tag 16';
 const WRAPPER = /^(\S*\/)?(sh|bash|zsh|env)(\s|$)/;
 const VSCODE = /Visual Studio Code|VSCodium|Code - OSS|Code - Insiders|\/MacOS\/Code(\s|$)/;
+// (What scalpel runs to read the machine: ps, lsof, footprint, and the hardware's (tools/scalpel-hardware.cjs); `(ps)`
+// once one has ended and not yet been reaped.)
+const SCALPEL_READS = /^(\S*\/)?\(?(ps|lsof|footprint|ioreg|nettop|osascript|sysctl)(\)|\s|$)/;
 
 const MB = (bytes) => bytes / MIB;
 const MEASURE_KEYS = hw.MEASURES.map((m) => m.key);
@@ -93,24 +98,25 @@ function treeName(kind, command, pid, native = true) {
 /** A FrogLight window is native unless unbound-electron started it (it then links to its main process: --electron). */
 const nativeFrogLight = (command) => !/\s--electron[= ]/.test(command);
 
-/** A tree's kind, said: FrogLight's as what it runs. */
+/** A tree's kind, said: FrogLight's as what it runs (scalpel's own, FrogLight). */
 function kindLabel(t) {
-  return t.kind === 'froglight' && t.native === false ? ON_FROGLIGHT : KIND_LABELS[t.kind] || t.kind;
+  return t.kind === 'froglight' && t.native === false && !t.self ? ON_FROGLIGHT : KIND_LABELS[t.kind] || t.kind;
 }
 
 /** Whether a tree's FrogLight windows run on the JS bridge (liblilyframe_jsbridge mapped), said; null when unknown. */
 const bridgeText = (t) => (t && t.jsBridge === true ? 'JS bridge' : t && t.jsBridge === false ? 'no JS bridge' : null);
 
-/** What a tree is beside its kind: a FrogLight's native, and whether it is on the JS bridge. */
+/** What a tree is beside its kind: scalpel's own (self), a FrogLight's native, and whether it is on the JS bridge. */
 function tagsOf(t) {
   if (!t || (t.kind !== 'froglight' && t.kind !== 'unbound-electron')) return [];
+  if (t.self) return ['self', bridgeText(t)].filter(Boolean);
   return [t.kind === 'froglight' && t.native !== false && 'native', bridgeText(t)].filter(Boolean);
 }
 
 /** What a tree's FrogLight processes are called in it: an unbound-electron app's windows, or native ones. */
 function frogLightAs(t) {
   if (!t || (t.kind !== 'froglight' && t.kind !== 'unbound-electron')) return null;
-  const base = t.kind === 'unbound-electron' || t.native === false ? ON_FROGLIGHT : 'FrogLight';
+  const base = t.kind === 'unbound-electron' || (t.native === false && !t.self) ? ON_FROGLIGHT : 'FrogLight';
   return [base, ...tagsOf(t).map((x) => tr(x))].join(' · ');
 }
 
@@ -147,10 +153,16 @@ function treeLabel(kind, command) {
  * Electron and Chromium apps' (a process with Chromium helpers of its own bundle below it), and FrogLight windows that
  * are no part of one of those. Each with its kind, name, label, processes (shells and `env`s left out) and RSS in bytes;
  * unbound's first, then FrogLight's, Electron's, Chromium's, the biggest first. VS Code is an Electron app like the
- * others, said as one; `vscode` on its tree only keeps x from starting it (whyNotUnbound).
- * `self` (the window's own main process) is left out; `isElectron(bundle)` tells Electron's bundles from Chromium's.
+ * others, said as one; `vscode` on its tree has x start it isolated from the user's VS Code (scalpel-unbound.cjs).
+ * `self` (the window's own main process) is scalpel's own tree, listed last as a FrogLight one with `self` true and
+ * named Scalpel: from `node tools/scalpel.cjs` that started it, when it did, down to its window, wherever it was started
+ * from (a terminal inside another app's tree: it is then cut out of that tree, which says so in `except`, the roots its
+ * sample leaves out; so is an app scalpel started on unbound-electron, x, out of scalpel's). `isElectron(bundle)` tells
+ * Electron's bundles from Chromium's.
  * A FrogLight tree says whether it is `native`; an app's tree carries its `bundle` (the experimental unbound option);
- * each its FrogLight processes' pids (`froglights`), and `jsBridge` null until withBridges says whether they run on it.
+ * each its FrogLight processes' pids (`froglights`), and `jsBridge` null until withBridges says whether they run on it;
+ * `gpuPids` the processes its GPU memory is in: its main process, Chromium's GPU process, its FrogLight windows (a
+ * renderer, a utility process hold next to none: under 0.1 MB in every app measured, readMemory's footprint left out).
  */
 function findTrees(table, self = 0, isElectron = electronBundle) {
   const rows = [];
@@ -183,38 +195,116 @@ function findTrees(table, self = 0, isElectron = electronBundle) {
     const kind = kindOf(r);
     if (kind) kinds.set(r.pid, kind);
   }
+  // (Scalpel's own tree: from the launcher that started its main process, if one did.)
+  const selfRoot = byPid.has(self) ? selfRootOf(byPid, self) : 0;
+  if (selfRoot) {
+    kinds.delete(self);
+    kinds.set(selfRoot, 'froglight');
+  }
+  // (Inside another tree, a tree is part of it; but scalpel's own is listed wherever it runs, and so is an app it
+  // started on unbound-electron, though it runs below scalpel.)
   const insideAnother = (pid) => {
+    if (pid === selfRoot) return false;
     const seen = new Set([pid]);
     for (let p = byPid.get(pid).ppid; p > 1 && byPid.has(p) && !seen.has(p); p = byPid.get(p).ppid) {
+      if (p === selfRoot && kinds.get(pid) === 'unbound-electron') return false;
       if (kinds.has(p)) return true;
       seen.add(p);
     }
     return false;
   };
+  const roots = new Set([...kinds.keys()].filter((pid) => !insideAnother(pid)));
+  // (A tree's processes stop at another tree listed: the roots met are the ones its sample leaves out.)
   const below = (pid) => {
     const out = [];
+    const cut = [];
     const seen = new Set();
     for (const stack = [pid]; stack.length; ) {
       const p = stack.pop();
       if (seen.has(p)) continue;
       seen.add(p);
+      if (p !== pid && roots.has(p)) {
+        cut.push(p);
+        continue;
+      }
       if (byPid.has(p)) out.push(byPid.get(p));
       for (const c of children.get(p) || []) stack.push(c.pid);
     }
-    return out.filter((r) => !WRAPPER.test(r.command));
+    return { list: out.filter((r) => !WRAPPER.test(r.command)), cut };
   };
   const trees = [];
   for (const [pid, kind] of kinds) {
-    if (pid === self || insideAnother(pid)) continue;
+    if (!roots.has(pid)) continue;
     const { command } = byPid.get(pid);
-    const list = below(pid);
-    const native = kind === 'froglight' ? nativeFrogLight(command) : null;
+    const mine = pid === selfRoot;
+    // (Scalpel's own reads, ps, lsof, footprint and the hardware's, are no part of what it runs: they come and go.)
+    const { list: all, cut } = below(pid);
+    const list = mine ? all.filter((r) => !(r.ppid === self && SCALPEL_READS.test(r.command))) : all;
+    const native = kind === 'froglight' && !mine ? nativeFrogLight(command) : null;
     const bundle = kind === 'electron' || kind === 'chromium' ? bundleOf(command) : null;
     const vscode = kind === 'electron' && VSCODE.test(command);
     const froglights = list.filter((r) => /(^|\/)froglight(\s|$)/.test(r.command)).map((r) => r.pid);
-    trees.push({ pid, kind, name: treeName(kind, command, pid, native !== false), label: treeLabel(kind, command), processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, vscode, froglights, jsBridge: null, pids: list.map((r) => r.pid), cpu: null });
+    const gpuPids = list.filter((r) => r.pid === pid || /\s--type=gpu-process(\s|$)/.test(r.command) || froglights.includes(r.pid)).map((r) => r.pid);
+    const name = mine ? `Scalpel ${pid}` : treeName(kind, command, pid, native !== false);
+    const label = mine ? treeLabel('unbound-electron', byPid.get(self).command) : treeLabel(kind, command);
+    trees.push({ pid, kind, name, label, processes: list.length, rss: list.reduce((s, r) => s + r.rss, 0), native, bundle, vscode, froglights, gpuPids, jsBridge: null, pids: list.map((r) => r.pid), cpu: null, ...(mine ? { self: true } : {}), ...(cut.length ? { except: cut.sort((a, b) => a - b) } : {}) });
   }
-  return trees.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
+  return trees.sort((a, b) => Boolean(a.self) - Boolean(b.self) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || b.rss - a.rss);
+}
+
+// ---- the running trees' memory: their footprint, without the GPU's and with it ----
+
+/**
+ * How often the list reads its trees' footprints, at most, in seconds: one rusage read for all their processes (about
+ * 0.15 s of CPU for 150 of them; top's MEM column, the same figure, costs 1.5 s).
+ */
+const MEMORY_EVERY = 10;
+
+/**
+ * How often it reads again what of them is the GPU's, in seconds: one footprint call per process that holds GPU memory
+ * (about 0.08 s of CPU each, 17 of them for 9 apps); a process the last read did not have is read with the next.
+ */
+const GPU_EVERY = 30;
+
+/**
+ * A tree's memory, from the last read (readMemory's, in `memory`): `total` its footprint, `gpu` what of it is the GPU's
+ * (footprint's GPU categories, as the GPU memory measure counts them), `ram` the rest, all in bytes; null before any
+ * read, or when the read knows none of its processes (one started since counts once the next read has it).
+ */
+function memoryOf(t, memory) {
+  if (!memory || !t) return null;
+  const known = (t.pids || []).filter((pid) => memory.footprint[pid] !== undefined);
+  if (!known.length) return null;
+  const total = known.reduce((sum, pid) => sum + memory.footprint[pid], 0);
+  const gpu = Math.min(total, (t.gpuPids || []).reduce((sum, pid) => sum + (memory.gpu[pid] || 0), 0));
+  return { total, gpu, ram: total - gpu };
+}
+
+/** The trees in findTrees' order, the biggest first by their memory without the GPU's once read (by RSS until then). */
+const byMemory = (trees, memory) => {
+  const size = (t) => {
+    const m = memoryOf(t, memory);
+    return m ? m.ram : t.rss;
+  };
+  return [...trees].sort((a, b) => Boolean(a.self) - Boolean(b.self) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || size(b) - size(a));
+};
+
+/**
+ * Where scalpel's own tree starts, its main process `self` given (a row of `byPid`, pid → { ppid, command }): the
+ * `node tools/scalpel.cjs` that started it, shells between them skipped, else `self` itself.
+ */
+function selfRootOf(byPid, self) {
+  let root = self;
+  const seen = new Set([self]);
+  for (let p = byPid.get(self).ppid; p > 1 && byPid.has(p) && !seen.has(p); p = byPid.get(p).ppid) {
+    seen.add(p);
+    const { command } = byPid.get(p);
+    // (A shell first: `zsh -c 'node tools/scalpel.cjs'` names it too, but is no part of it.)
+    if (WRAPPER.test(command)) continue;
+    if (/(^|[\s/])scalpel\.cjs(\s|$)/.test(command)) root = p;
+    else break;
+  }
+  return root;
 }
 
 // ---- every process, to pick some by hand ----
@@ -238,24 +328,19 @@ function programOf(command) {
 /**
  * Every process of a `ps -axww -o pid=,ppid=,rss=,command=` table, to pick from: each with its program, its role (as
  * in its tree, measure-tree's), its RSS in bytes and the tree it is part of (`trees`, findTrees's: its name, app and
- * kind), launchd, shells, `env`s and `self`'s own tree left out. The trees' processes first, in the trees' order, each tree's
- * main process first and the others biggest first; then the others, biggest first.
+ * kind), launchd, shells and `env`s left out; scalpel's own as Scalpel's (findTrees). The trees' processes first, in the
+ * trees' order, each tree's main process first and the others biggest first; then the others, biggest first.
  */
-function processRows(table, trees, self = 0) {
+function processRows(table, trees) {
   const rows = [];
   for (const line of table.split('\n')) {
     const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
     if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]) * 1024, command: m[4] });
   }
-  const mine = new Set(self ? [self] : []);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const r of rows) if (mine.has(r.ppid) && !mine.has(r.pid)) mine.add(r.pid), (grew = true);
-  }
   const treeOf = new Map();
   trees.forEach((t, order) => (t.pids || [t.pid]).forEach((pid) => treeOf.set(pid, { t, order })));
   return rows
-    .filter((r) => r.pid > 1 && !mine.has(r.pid) && !WRAPPER.test(r.command))
+    .filter((r) => r.pid > 1 && !WRAPPER.test(r.command))
     .map((r) => {
       const at = treeOf.get(r.pid);
       const top = Boolean(at && at.t.pid === r.pid);
@@ -480,6 +565,16 @@ function noteOf(measure, p) {
   }
 }
 
+/**
+ * A sample's memory: `whole` its processes' footprint, `gpu` what of it is the GPU's (their footprint's GPU categories,
+ * the GPU memory measure's; null when no process has them: off a Mac, or nothing for the GPU), `ram` the rest, in bytes.
+ */
+function heldBy(sample) {
+  const whole = sample.processes.reduce((sum, p) => sum + (p.footprint || 0), 0);
+  const gpu = sample.processes.some((p) => (p.categories || []).length) ? Math.min(whole, totalOf(sample, 'vram')) : null;
+  return { whole, gpu, ram: whole - (gpu || 0) };
+}
+
 /** Whether a sample says anything of a measure (one of its processes measured in it). */
 const measuredIn = (sample, measure) => sample.processes.some((p) => valueOf(measure, p) !== null);
 
@@ -610,8 +705,24 @@ function initial(options = {}) {
     screens: [{ name: 'trees', sel: 0, typing: null, forCompare: false }],
     unbound: null,
     runs: 0,
+    // (An unbound run's settings, by the app's bundle: kept from one run to the next, and saved by the window when one
+    // starts after they changed, `settingsChanged`.)
+    runSettings: options.runSettings && typeof options.runSettings === 'object' ? options.runSettings : {},
+    settingsChanged: false,
+    // (scalpel's --user-agent: the user agent of every run this session, in place of the app's own field; null when it
+    // was not given, '' when it was given empty: LilyFrame's own.)
+    userAgent: typeof options.userAgent === 'string' ? options.userAgent : null,
     trees: options.trees || [],
     listed: Boolean(options.trees),
+    // (The trees' memory, read apart from the list, MEMORY_EVERY seconds at most: { footprint, gpu, at, gpuAt }, bytes
+    // by pid, `at` the clock when it came, `gpuAt` when the GPU's parts were all read; `memoryAsked` while it is read:
+    // 'all', or 'new' when only the GPU processes not read yet are.)
+    memory: options.memory || null,
+    memoryAsked: false,
+    // (The running trees list themselves again on their own, each `every` seconds, two at least, while they are shown:
+    // `listing` while ps runs, `listedAt` the clock at the last list.)
+    listing: false,
+    listedAt: options.now || 0,
     procs: options.procs || null,
     every: options.every || 5,
     auto: false,
@@ -629,6 +740,8 @@ function initial(options = {}) {
     now: options.now || 0,
     json: options.json || null,
     top: options.top || 4,
+    // (Whether a tree can be split off into a pane of its own (n): the LilyFrame window's, not the terminal's.)
+    panes: Boolean(options.panes),
     effects: [],
     quit: false,
   };
@@ -668,7 +781,8 @@ function stamp(at) {
   return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
 }
 
-const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, vscode: Boolean(t.vscode), sample: null, at: null, gone: false, history: [] });
+// (`except`: the trees listed apart from it, below it, that its sample leaves out: findTrees's. `self`: scalpel's own.)
+const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, vscode: Boolean(t.vscode), ...(t.self ? { self: true } : {}), ...(t.except ? { except: t.except } : {}), sample: null, at: null, gone: false, history: [] });
 /** A tree opened by its pid, named once sampled: its program's name and its pid ('busy-target.cjs 23120'). */
 function programName(sample, pid) {
   const root = sample.processes.find((p) => p.pid === pid) || sample.processes[0];
@@ -679,7 +793,7 @@ const choices = (s) => (here(s).forCompare && s.a ? s.trees.filter((t) => t.pid 
 
 function sample(s, slot) {
   const x = s[slot];
-  return { ...ask(s, { kind: 'sample', slot, pid: x.pid, ...(x.pids ? { pids: x.pids } : {}) }), busy: s.busy + 1 };
+  return { ...ask(s, { kind: 'sample', slot, pid: x.pid, ...(x.pids ? { pids: x.pids } : {}), ...(x.except ? { except: x.except } : {}) }), busy: s.busy + 1 };
 }
 
 // ---- processes picked by hand ----
@@ -715,7 +829,7 @@ function confirmPick(s) {
     const keep = s.screens.filter((sc) => sc.name !== 'pick' && !(sc.name === 'trees' && sc.forCompare));
     return sample({ ...s, b: pickedSlot(rows, s.a.name), screens: [...keep, { name: 'compare', sel: 0 }], message: null }, 'b');
   }
-  const next = push({ ...patchHere(s, { picked: rows.map((r) => r.pid), typing: false }), a: pickedSlot(rows), b: null, mark: null, auto: false, open: [''] }, { name: 'tree', sel: '' });
+  const next = push({ ...patchHere(s, { picked: rows.map((r) => r.pid), typing: false }), a: pickedSlot(rows), b: null, mark: null, auto: true, open: [''] }, { name: 'tree', sel: '' });
   return sample(next, 'a');
 }
 
@@ -767,7 +881,7 @@ function pickKey(s, key) {
 function resample(s) {
   if (!s.a || s.busy) return s;
   let next = sample(s, 'a');
-  if (here(s).name === 'compare' && s.b && !s.b.gone) next = sample(next, 'b');
+  if ((here(s).name === 'compare' || here(s).name === 'split') && s.b && !s.b.gone) next = sample(next, 'b');
   return next;
 }
 
@@ -776,7 +890,8 @@ function openTree(s, t) {
     const next = { ...s, b: slotOf(t), screens: [...s.screens.slice(0, -1), { name: 'compare', sel: 0 }], message: null };
     return sample(next, 'b');
   }
-  const next = push({ ...s, a: slotOf(t), b: null, mark: null, auto: false, open: [''] }, { name: 'tree', sel: '' });
+  // (A tree opened samples itself again each `every` seconds, Auto on: a turns it off.)
+  const next = push({ ...s, a: slotOf(t), b: null, mark: null, auto: true, open: [''] }, { name: 'tree', sel: '' });
   return sample(next, 'a');
 }
 
@@ -895,7 +1010,9 @@ function hardwareSummary(sample) {
 
 // ---- the experimental unbound option: an Electron app started again on unbound-electron, beside itself ----
 
-const LOG_LINES = 200;
+// (The run's output kept, its oldest lines dropped past it; the window draws its last LOG_SHOWN, Copy all takes them all.)
+const LOG_LINES = 5000;
+const LOG_SHOWN = 400;
 const UNBOUND = {
   title: 'Experimental: not the best way to optimize an application',
   warning:
@@ -906,14 +1023,13 @@ const UNBOUND = {
   ],
 };
 
-/** Whether a tree's app can be started on unbound-electron from here: an Electron app's, for now, VS Code left out. */
+/** Whether a tree's app can be started on unbound-electron from here: an Electron app's (VS Code's isolated). */
 function unboundOffered(t) {
-  return Boolean(t && t.kind === 'electron' && t.bundle && !t.vscode);
+  return Boolean(t && t.kind === 'electron' && t.bundle);
 }
 
 /** Why a tree's cannot, said when x is pressed on it. */
 function whyNotUnbound(t) {
-  if (t.vscode) return tr('{name}: VS Code is left out, a run of it needs its own isolation (a portable folder, scratch data folders)', { name: t.name });
   switch (t.kind) {
     case 'chromium':
       return tr('{name} is a Chromium app: its backend is native code, with no JavaScript main process for unbound-electron to run', { name: t.name });
@@ -931,8 +1047,8 @@ const appName = (t) => String(t.name).replace(new RegExp(` ${t.pid}$`), '');
 function offerUnbound(s, t) {
   if (!t) return { ...s, message: tr('x starts an Electron app on unbound-electron: select one') };
   if (!unboundOffered(t)) return { ...s, message: whyNotUnbound(t) };
-  const target = { pid: t.pid, kind: t.kind, name: t.name, app: appName(t), label: t.label || '', bundle: t.bundle };
-  return ask(push(s, { name: 'unbound', target, probe: null, problem: null }), { kind: 'unbound-probe', pid: t.pid, bundle: t.bundle });
+  const target = { pid: t.pid, kind: t.kind, name: t.name, app: appName(t), label: t.label || '', bundle: t.bundle, ...(t.vscode ? { vscode: true } : {}) };
+  return ask(push(s, { name: 'unbound', target, probe: null, problem: null, sel: 0, typing: null }), { kind: 'unbound-probe', pid: t.pid, bundle: t.bundle });
 }
 
 /** The run started: the app's tree and the run's, side by side, sampled every few seconds. */
@@ -942,6 +1058,9 @@ function startUnbound(s) {
   if (screen.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.problem }) };
   if (!screen.probe) return { ...s, message: tr("still reading {app}'s bundle…", { app: t.app }) };
   if (screen.probe.problem) return { ...s, message: tr('{app} cannot start: {problem}', { app: t.app, problem: screen.probe.problem }) };
+  const run = runSettings.runOf(runSettingsOf(s, t.bundle));
+  if (run.problem) return { ...patchHere(s, { sel: SETTING_ROWS.length - 1, typing: null }), message: tr('More FrogLight arguments: {problem}', { problem: tr(run.problem) }) };
+  const passes = runSettings.describe(run);
   const id = (s.runs || 0) + 1;
   // (From the app's tree, that tree is kept, its sample and mark too; from the list, it is opened under the comparison.)
   const keep = Boolean(s.a && s.a.pid === t.pid && s.a.sample && s.screens[1] && s.screens[1].name === 'tree');
@@ -953,18 +1072,83 @@ function startUnbound(s) {
     mark: keep ? s.mark : null,
     open: keep ? s.open : [''],
     auto: true,
-    unbound: { id, app: t.app, of: t.pid, pid: null, dir: null, phase: 'starting', log: [], exit: null, error: null, source: screen.probe },
+    unbound: { id, app: t.app, of: t.pid, pid: null, dir: null, phase: 'starting', log: [], dropped: 0, pick: null, exit: null, error: null, source: screen.probe, settings: passes },
     screens: [s.screens[0], keep ? s.screens[1] : { name: 'tree', sel: '' }, { name: 'compare', sel: 0 }],
     message: null,
+    settingsChanged: false,
   };
-  next = ask(next, { kind: 'unbound', id, pid: t.pid, bundle: t.bundle });
+  next = ask(next, { kind: 'unbound', id, pid: t.pid, bundle: t.bundle, ...(t.vscode ? { vscode: true } : {}), ...(passes ? { settings: { args: run.args, env: run.env } } : {}) });
+  if (s.settingsChanged) next = ask(next, { kind: 'run-settings', all: s.runSettings });
   return keep ? next : sample(next, 'a');
 }
 
+// (The rows of the run's settings, in the order ↑ and ↓ go through them: FrogLight's for its windows, unbound-electron's
+// for its main process, then the typed ones, the user agent and the more FrogLight arguments.)
+const SETTING_ROWS = [...runSettings.SETTINGS.map((x) => x.id), ...runSettings.TEXTS.map((x) => x.id)];
+const TEXT_ROWS = new Set(runSettings.TEXTS.map((x) => x.id));
+const settingsFor = (s, bundle) => runSettings.normalize((s.runSettings || {})[bundle]);
+/** Whether a typed setting is the command line's this session (the user agent, --user-agent given): shown, not typed. */
+const fromOption = (s, id) => id === runSettings.USER_AGENT.id && typeof s.userAgent === 'string';
+/** The settings a run of the app passes: its own, its user agent --user-agent's when that was given. */
+const runSettingsOf = (s, bundle) => (fromOption(s, runSettings.USER_AGENT.id) ? { ...settingsFor(s, bundle), userAgent: s.userAgent } : settingsFor(s, bundle));
+
+/** The settings of the app offered changed by `f` (kept by its bundle; at their defaults, forgotten). */
+function patchSettings(s, f) {
+  const { bundle } = here(s).target;
+  const next = runSettings.normalize(f(settingsFor(s, bundle)));
+  const all = { ...s.runSettings };
+  if (Object.keys(next.values).length || next.extra || next.userAgent) all[bundle] = next;
+  else delete all[bundle];
+  return { ...s, runSettings: all, settingsChanged: true };
+}
+
+/** A typed setting's typing begun, what it says kept to be put back by esc; the user agent --user-agent gave is not typed. */
+function typeInto(s, id) {
+  const screen = here(s);
+  const sel = SETTING_ROWS.indexOf(id);
+  if (fromOption(s, id)) return { ...patchHere(s, { sel, typing: null }), message: tr("--user-agent gave the user agent: every run's until scalpel quits") };
+  const typing = screen.typing !== null && screen.typing !== undefined && SETTING_ROWS[screen.sel || 0] === id ? screen.typing : settingsFor(s, screen.target.bundle)[id];
+  return patchHere(s, { sel, typing });
+}
+
 function unboundKey(s, key) {
-  if (BACK.has(key) || key === 'left') return pop(s);
+  const screen = here(s);
+  // (Typing a typed setting, the selected one: every key is text but ⏎, which ends it, and esc, which puts back what was.)
+  if (screen.typing !== null && screen.typing !== undefined) {
+    const typed = SETTING_ROWS[screen.sel || 0];
+    if (key === 'enter') return patchHere(s, { typing: null });
+    if (key === 'escape') return patchHere(patchSettings(s, (x) => ({ ...x, [typed]: screen.typing })), { typing: null });
+    if (key === 'backspace') return patchSettings(s, (x) => ({ ...x, [typed]: x[typed].slice(0, -1) }));
+    if (key === 'space' || key.length === 1) return patchSettings(s, (x) => ({ ...x, [typed]: `${x[typed]}${key === 'space' ? ' ' : key}` }));
+    if (key !== 'up' && key !== 'down') return s;
+    s = patchHere(s, { typing: null });
+  }
+  if (BACK.has(key)) return pop(s);
+  const move = { up: -1, k: -1, down: 1, j: 1, home: -Infinity, end: Infinity }[key];
+  const last = SETTING_ROWS.length - 1;
+  if (move !== undefined) return patchHere(s, { sel: clamp(Number.isFinite(move) ? (screen.sel || 0) + move : move > 0 ? last : 0, 0, last) });
+  const id = SETTING_ROWS[screen.sel || 0];
+  if (TEXT_ROWS.has(id)) {
+    if (key === 'enter' || key === 'right' || key === 'l' || key === 'space') return typeInto(s, id);
+  } else {
+    if (key === 'right' || key === 'l' || key === 'space') return patchSettings(s, (x) => runSettings.stepped(x, id, 1));
+    if (key === 'left' || key === 'h') return patchSettings(s, (x) => runSettings.stepped(x, id, -1));
+  }
+  if (key === '0') return patchSettings(s, () => null);
   if (key === 'enter' || key === 'x') return startUnbound(s);
   return s;
+}
+
+/** A click on a setting: its row selected, and the option clicked chosen (a typed one: typed into). */
+function onSetting(s, e) {
+  const screen = here(s);
+  if (screen.name !== 'unbound') return s;
+  const sel = SETTING_ROWS.indexOf(e.id);
+  if (sel < 0) return s;
+  if (TEXT_ROWS.has(e.id)) return typeInto(s, e.id);
+  // (A click elsewhere ends the typing, what was typed kept.)
+  const next = patchHere(s, { sel, typing: null });
+  return e.value === undefined ? next : patchSettings(next, (x) => runSettings.withValue(x, e.id, e.value));
 }
 
 /** What the run's events change: its pid (then its tree sampled), its output, its end. Another run's are ignored. */
@@ -980,14 +1164,66 @@ function onUnbound(s, e) {
       const b = slotOf({ pid: e.pid, kind: 'unbound-electron', name: `${u.app} · unbound-electron ${e.pid}`, label: tr('experimental') });
       return sample({ ...s, unbound: { ...u, pid: e.pid, dir: e.dir || null, phase: 'running' }, b }, 'b');
     }
-    case 'unbound-log':
-      return { ...s, unbound: { ...u, log: [...u.log, ...(e.lines || []).map(String)].slice(-LOG_LINES) } };
+    case 'unbound-log': {
+      const lines = (e.lines || []).map(String);
+      const all = [...u.log, ...lines];
+      const cut = Math.max(0, all.length - LOG_LINES);
+      const log = cut ? all.slice(cut) : all;
+      // (Each line has its number since the run started: the lines picked stay picked as new ones come and old ones go.)
+      const dropped = (u.dropped || 0) + cut;
+      // (A window's FrogLight that refused an argument, a setting's or one typed, says so and its usage, then ends.)
+      const refused = runSettings.refusal(log.slice(-(lines.length + 1)));
+      return { ...s, unbound: { ...u, log, dropped, pick: keptPick(u.pick, dropped, dropped + log.length - 1) }, ...(refused ? { message: tr("FrogLight refused its arguments ({problem}): change the run's settings", { problem: refused }) } : {}) };
+    }
     case 'unbound-exit': {
       const how = e.signal ? tr('ended ({signal})', { signal: e.signal }) : tr('ended, code {code}', { code: e.code });
       return { ...s, unbound: { ...u, phase: 'ended', exit: { code: e.code ?? null, signal: e.signal || null } }, b: s.b ? { ...s.b, gone: true } : s.b, message: tr('{app} on unbound-electron {how}: its log is below', { app: u.app, how }) };
     }
     case 'unbound-failed':
       return { ...s, unbound: { ...u, phase: 'failed', error: e.message }, message: tr('{app} on unbound-electron: {error}', { app: u.app, error: e.message }) };
+    default:
+      return s;
+  }
+}
+
+/** The run's picked lines, by their numbers since it started, cut to the lines still kept; null once none is. */
+function keptPick(pick, first, last) {
+  if (!pick) return null;
+  const from = Math.max(pick.from, first);
+  const to = Math.min(pick.to, last);
+  return from > to ? null : { ...pick, from, to };
+}
+
+/**
+ * The run's log: lines picked (a click, a shift-click's range from the line clicked first, all) and copied, the picked
+ * ones or every line it keeps, drawn or not. A line is named by its number since the run started.
+ */
+function onLog(s, e) {
+  const u = s.unbound;
+  if (!u) return s;
+  const first = u.dropped || 0;
+  const last = first + u.log.length - 1;
+  // (What copying said is the run log's note, the window drawing it in the log's head, the page left where it was; picking
+  // other lines ends it.)
+  const withPick = (pick) => ({ ...s, unbound: { ...u, pick, note: null }, message: u.note && s.message === u.note ? null : s.message });
+  const noted = (message) => ({ ...s, unbound: { ...u, note: message }, message });
+  switch (e.type) {
+    case 'log-pick': {
+      if (e.line === null || e.line === undefined) return u.pick ? withPick(null) : s;
+      const line = Number(e.line);
+      if (!Number.isInteger(line) || line < first || line > last) return s;
+      const was = keptPick(u.pick, first, last);
+      if (e.extend && was) return withPick({ anchor: was.anchor, from: Math.min(was.anchor, line), to: Math.max(was.anchor, line) });
+      return withPick({ anchor: line, from: line, to: line });
+    }
+    case 'log-all':
+      return u.log.length ? withPick({ anchor: first, from: first, to: last }) : s;
+    case 'log-copy': {
+      const pick = e.all ? null : keptPick(u.pick, first, last);
+      const lines = e.all ? u.log : pick ? u.log.slice(pick.from - first, pick.to - first + 1) : [];
+      if (!lines.length) return noted(e.all ? tr('nothing written yet') : tr('No line picked: click one, shift-click another for a range, or press {key}A for all', { key: e.key || '⌘' }));
+      return ask(noted(lines.length === 1 ? tr('copied 1 line') : tr('copied {n} lines', { n: lines.length })), { kind: 'copy', text: lines.join('\n') });
+    }
     default:
       return s;
   }
@@ -1061,6 +1297,8 @@ function treesKey(s, key) {
       return { ...ask(s, { kind: 'list' }), message: null };
     case 'x':
       return screen.forCompare ? s : offerUnbound(s, items[screen.sel]);
+    case 'n':
+      return screen.forCompare || screen.sel >= items.length ? s : inNewPane(s, slotOf(items[screen.sel]));
     case 'left':
     case 'q':
     case 'escape':
@@ -1135,6 +1373,8 @@ function treeKey(s, key) {
       return ask(push(s, { name: 'trees', sel: 0, typing: null, forCompare: true }), { kind: 'list' });
     case 'x':
       return s.a.gone ? { ...s, message: tr('{name} is gone: nothing to start again', { name: s.a.name }) } : offerUnbound(s, s.a);
+    case 'n':
+      return newPane(s);
     default: {
       if (/^[1-9]$/.test(key)) {
         const node = root.children[Number(key) - 1];
@@ -1145,6 +1385,60 @@ function treeKey(s, key) {
       return actionKey(s, key) || s;
     }
   }
+}
+
+// ---- two trees side by side, each its own: the split ----
+
+/** The split of a comparison: its two trees side by side, a apart from b, each with its lines and its selection. */
+function splitOf(s) {
+  if (!s.a || !s.b) return s;
+  return push(s, { name: 'split', focus: 'a', panes: { a: { sel: here(s).name === 'tree' ? here(s).sel : '', open: s.open }, b: { sel: '', open: [''] } } });
+}
+
+/** A pane of the split as the tree screen it shows: its slot as a, its lines and selection; the mark is a's alone. */
+function paneState(s, slot) {
+  const pane = here(s).panes[slot];
+  return { ...s, a: s[slot], open: pane.open, mark: slot === 'a' ? s.mark : null, screens: [...s.screens.slice(0, -1), { name: 'tree', sel: pane.sel }] };
+}
+
+/**
+ * `f` (a tree screen's state → another) applied to a pane, which is then the one in focus: its lines and selection
+ * kept, and what both share (the pivot, the measure, the message). A new pivot closes both panes' lines; what would
+ * leave the tree screen (a process, the heaps) does nothing here.
+ */
+function inPane(s, slot, f) {
+  const screen = here(s);
+  if (!s[slot] || !s[slot].sample) return patchHere(s, { focus: slot });
+  const out = f(paneState(s, slot));
+  const o = here(out);
+  if (out.screens.length !== s.screens.length || o.name !== 'tree') return patchHere(s, { focus: slot });
+  const panes = out.pivot !== s.pivot ? { a: { sel: '', open: [''] }, b: { sel: '', open: [''] } } : { ...screen.panes, [slot]: { sel: o.sel, open: out.open } };
+  return patchHere({ ...s, pivot: out.pivot, measure: out.measure, message: out.message }, { focus: slot, panes });
+}
+
+const PANE_KEYS = new Set(['up', 'k', 'down', 'j', 'pageup', 'pagedown', 'home', 'end', 'enter', 'space', 'right', 'l', 'left', 'e', 'g', 'v', 'V']);
+
+function splitKey(s, key) {
+  const screen = here(s);
+  if (BACK.has(key) || key === 'w') return pop(s);
+  if (key === 'tab') return patchHere(s, { focus: screen.focus === 'a' ? 'b' : 'a' });
+  if (key === 'n') return inNewPane(s, s[screen.focus]);
+  if (PANE_KEYS.has(key) || /^[1-9]$/.test(key)) return inPane(s, screen.focus, (p) => treeKey(p, key));
+  return actionKey(s, key) || s;
+}
+
+/**
+ * A tree opened in a pane of its own, beside this one, going on by itself: the window's (main.cjs); not the terminal's.
+ * The list's n (the tree selected) and the split's (the side in focus).
+ */
+function inNewPane(s, x) {
+  if (!s.panes || !x) return s;
+  return { ...ask(s, { kind: 'pane', slot: x }), message: tr('{name} opened in a new pane', { name: x.name }) };
+}
+
+/** A new pane beside this one, on the running trees, as the window's split buttons open one: a tree's n. */
+function newPane(s) {
+  return s.panes ? ask(s, { kind: 'pane' }) : s;
 }
 
 function scrollKey(s, key, count) {
@@ -1168,7 +1462,7 @@ function rowCount(s) {
 }
 
 /** Whether a screen is being typed into (a pid, a filter): its keys are letters then, L too. */
-const typingIn = (screen) => (screen.name === 'trees' && screen.typing !== null && screen.typing !== undefined) || (screen.name === 'pick' && Boolean(screen.typing));
+const typingIn = (screen) => ((screen.name === 'trees' || screen.name === 'unbound') && screen.typing !== null && screen.typing !== undefined) || (screen.name === 'pick' && Boolean(screen.typing));
 
 /** The interface in another language, said in it. */
 function inLang(s, lang) {
@@ -1193,8 +1487,14 @@ function onKey(s, key) {
     case 'frames':
       return scrollKey(s, key, rowCount(s));
     case 'compare':
+      // (Lines of the run's output picked: Esc lets them go, wherever the keys are (the Copy just pressed has them), and
+      // not the comparison, whose leaving stops the run and deletes its log; the next Esc leaves.)
+      if (key === 'escape' && s.unbound && s.unbound.pick) return onLog(s, { type: 'log-pick', line: null });
       if (BACK.has(key) || key === 'left') return pop(s);
+      if (key === 'w') return splitOf(s);
       return actionKey(s, key) || s;
+    case 'split':
+      return splitKey(s, key);
     case 'unbound':
       return unboundKey(s, key);
     default:
@@ -1224,12 +1524,36 @@ function onSample(s, e) {
   return { ...next, [e.slot]: { ...x, name, sample: got, at: e.at, gone: false, history: [...(x.history || []), pointOf(got, e.at)].slice(-HISTORY) } };
 }
 
+/** `next`, whose trees came in another order, its list's selection still on the tree it was on (in `s`). */
+function keepSelection(s, next) {
+  const screen = here(next);
+  if (screen.name !== 'trees') return next;
+  const was = s.listed ? choices(s)[here(s).sel] : null;
+  const again = was ? choices(next).findIndex((t) => t.pid === was.pid) : -1;
+  return patchHere(next, { sel: again >= 0 ? again : clamp(screen.sel, 0, choices(next).length) });
+}
+
 function onEvent(s, e) {
   switch (e.type) {
     case 'trees': {
-      const next = { ...s, trees: e.trees, listed: true };
-      const screen = here(next);
-      return screen.name === 'trees' ? patchHere(next, { sel: clamp(screen.sel, 0, choices(next).length) }) : next;
+      const listed = { ...s, trees: byMemory(e.trees, s.memory), listed: true, listing: false, listedAt: s.now };
+      // (Their memory read again with them, once MEMORY_EVERY seconds passed since the last read; their GPU's part each
+      // GPU_EVERY seconds, the processes the last read did not have in between.)
+      const due = !s.memoryAsked && e.trees.length && !(s.memory && s.now - s.memory.at < MEMORY_EVERY * 1000);
+      if (!due) return keepSelection(s, listed);
+      const all = !(s.memory && s.now - s.memory.gpuAt < GPU_EVERY * 1000);
+      const gpuPids = [...new Set(e.trees.flatMap((t) => t.gpuPids || [t.pid]))];
+      const gpu = all ? gpuPids : gpuPids.filter((pid) => s.memory.gpu[pid] === undefined);
+      const next = { ...ask(listed, { kind: 'memory', trees: e.trees.map((t) => ({ pids: t.pids || [t.pid], gpuPids: t.gpuPids || [t.pid] })), gpu }), memoryAsked: all ? 'all' : 'new' };
+      return keepSelection(s, next);
+    }
+    case 'memory': {
+      // (The GPU's parts read before kept for the processes still there, unless all were read again.)
+      const footprint = e.footprint || {};
+      const all = s.memoryAsked !== 'new' || !s.memory;
+      const kept = all ? {} : Object.fromEntries(Object.entries(s.memory.gpu).filter(([pid]) => footprint[pid] !== undefined));
+      const memory = { footprint, gpu: { ...kept, ...(e.gpu || {}) }, at: s.now, gpuAt: all ? s.now : s.memory.gpuAt };
+      return keepSelection(s, { ...s, memory, memoryAsked: false, trees: byMemory(s.trees, memory) });
     }
     case 'sample':
       return onSample(s, e);
@@ -1249,13 +1573,19 @@ function onEvent(s, e) {
     }
     case 'tick': {
       const next = { ...s, now: e.now };
+      const screen = here(next);
+      if (screen.name === 'trees') {
+        const relist = next.listed && !next.listing && !typingIn(screen) && e.now - next.listedAt >= Math.max(2, next.every) * 1000;
+        return relist ? { ...ask(next, { kind: 'list' }), listing: true } : next;
+      }
       const due = next.auto && next.a && next.a.sample && !next.a.gone && !next.busy && e.now - next.a.at >= next.every * 1000;
       return due ? resample(next) : next;
     }
     case 'saved':
       return { ...s, message: tr('saved {file}', { file: e.file }) };
     case 'error':
-      return { ...s, busy: e.effect === 'sample' ? Math.max(0, s.busy - 1) : s.busy, message: e.message };
+      if (e.effect === 'memory') return { ...s, memoryAsked: false, memory: { footprint: {}, gpu: {}, gpuAt: s.now, ...(s.memory || {}), at: s.now }, message: e.message };
+      return { ...s, busy: e.effect === 'sample' ? Math.max(0, s.busy - 1) : s.busy, listing: e.effect === 'list' ? false : s.listing, message: e.message };
     case 'open':
       return Number.isInteger(e.pid) && e.pid > 0 ? openTree({ ...s, screens: s.screens.map((sc) => (sc.name === 'trees' ? { ...sc, typing: null } : sc)) }, treeForPid(s, e.pid)) : s;
     case 'pick': {
@@ -1263,8 +1593,19 @@ function onEvent(s, e) {
       return here(s).name === 'trees' && t ? openTree(s, t) : s;
     }
     case 'select':
+      if (here(s).name === 'split') return e.pane === 'a' || e.pane === 'b' ? inPane(s, e.pane, (p) => onEvent(p, { type: 'select', id: e.id })) : s;
       return here(s).name === 'tree' ? patchHere(s, { sel: e.id }) : patchHere(s, { sel: e.index ?? 0 });
+    case 'focus':
+      return here(s).name === 'split' && (e.pane === 'a' || e.pane === 'b') ? patchHere(s, { focus: e.pane }) : s;
+    case 'adopt': {
+      // (A tree another pane gave to this one (n): shown at once, sampled again on its own, Auto on.)
+      const x = e.slot;
+      if (!x || x.pid === undefined || x.pid === null) return s;
+      const next = push({ ...s, a: { ...x, gone: false, history: x.history || [] }, b: null, mark: null, auto: true, open: [''] }, { name: 'tree', sel: '' });
+      return x.sample ? next : sample(next, 'a');
+    }
     case 'toggle': {
+      if (here(s).name === 'split') return e.pane === 'a' || e.pane === 'b' ? inPane(s, e.pane, (p) => onEvent(p, { type: 'toggle', id: e.id })) : s;
       if (here(s).name !== 'tree') return s;
       const row = treeOf(s) && flatten(treeOf(s), s.open).find((r) => r.node.id === e.id);
       if (!row) return s;
@@ -1294,6 +1635,20 @@ function onEvent(s, e) {
     case 'unbound-exit':
     case 'unbound-failed':
       return onUnbound(s, e);
+    case 'log-pick':
+    case 'log-all':
+    case 'log-copy':
+      return onLog(s, e);
+    case 'setting':
+      return onSetting(s, e);
+    case 'setting-text': {
+      // (A typed setting's field in the window, typed into: its whole text; the more FrogLight arguments' when it names none.)
+      const id = TEXT_ROWS.has(e.id) ? e.id : runSettings.EXTRA.id;
+      if (here(s).name !== 'unbound' || fromOption(s, id)) return s;
+      return patchSettings(typeInto(s, id), (x) => ({ ...x, [id]: String(e.text || '') }));
+    }
+    case 'setting-done':
+      return here(s).name === 'unbound' && here(s).typing != null ? patchHere(s, { typing: null }) : s;
     case 'key':
       return onKey(s, e.key);
     case 'lang':
@@ -1328,6 +1683,7 @@ function crumbs(s) {
     } else if (screen.name === 'heaps') out.push(tr('V8 heaps'));
     else if (screen.name === 'frames') out.push(tr('Frames'));
     else if (screen.name === 'compare') out.push(tr('with {name}', { name: s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…' }));
+    else if (screen.name === 'split') out.push(tr('split view'));
     else if (screen.name === 'unbound') out.push(tr('{app} on unbound-electron', { app: screen.target.app }));
   }
   return out;
@@ -1349,6 +1705,7 @@ function keysOf(s) {
         ['s', tr('pick processes')],
         ['r', tr('list again')],
         ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', tr('unbound (experimental)')]] : []),
+        ...(s.panes && !screen.forCompare && screen.sel < choices(s).length ? [['n', tr('open in a new pane')]] : []),
         lang,
         ['q', screen.forCompare ? tr('back') : tr('quit')],
       ];
@@ -1372,6 +1729,7 @@ function keysOf(s) {
         ...(framesOffered(s.a) ? [['f', tr('frames')]] : []),
         ...(s.measure === 'memory' ? [['t', s.tables ? tr('hide tables') : tr('tables')]] : []),
         ['c', tr('compare')],
+        ...(s.panes ? [['n', tr('new pane')]] : []),
         ...(unboundOffered(s.a) && !s.a.gone ? [['x', tr('unbound (experimental)')]] : []),
         ...sampling,
         lang,
@@ -1382,10 +1740,32 @@ function keysOf(s) {
     case 'frames':
       return [['↑↓', tr('scroll')], ...(screen.name !== 'heaps' ? [['?', s.explain ? tr('hide what they mean') : tr('what each one means')]] : []), ...sampling, lang, ['q', tr('back')]];
     case 'compare':
-      if (s.unbound) return [['r', tr('sample both')], ['a', s.auto ? tr('auto off') : tr('auto')], ['s', tr('save')], lang, ['q', tr('stop the run, back')]];
-      return [['r', tr('sample both')], ['s', tr('save')], lang, ['q', tr('back')]];
-    case 'unbound':
-      return [['⏎', tr('start')], lang, ['q', tr('cancel')]];
+      if (s.unbound) return [...(s.b ? [['w', tr('split view')]] : []), ['r', tr('sample both')], ['a', s.auto ? tr('auto off') : tr('auto')], ['s', tr('save')], lang, ...(s.unbound.pick ? [['esc', tr('let the picked lines go')]] : []), ['q', tr('stop the run, back')]];
+      return [['w', tr('split view')], ['r', tr('sample both')], ['s', tr('save')], lang, ['q', tr('back')]];
+    case 'split':
+      return [
+        ['tab', tr('the other side')],
+        ['↑↓', tr('move')],
+        ['⏎ →', tr('open')],
+        ['←', tr('close')],
+        ['e', tr('open all')],
+        ['g', s.pivot === 'role' ? (s.measure === 'memory' ? tr('by group') : tr('by part')) : tr('by role')],
+        ['w', tr('the table')],
+        ...(s.panes ? [['n', tr('this side in a new pane')]] : []),
+        ['r', tr('sample both')],
+        ['a', s.auto ? tr('auto off') : tr('auto')],
+        ['s', tr('save')],
+        lang,
+        ['q', tr('back')],
+      ];
+    case 'unbound': {
+      const id = SETTING_ROWS[screen.sel || 0];
+      const agent = id === runSettings.USER_AGENT.id;
+      if (screen.typing !== null && screen.typing !== undefined) return [['type', agent ? tr('the user agent') : tr('FrogLight arguments')], ['⏎', tr('done')], ['esc', tr('cancel')]];
+      const onText = TEXT_ROWS.has(id);
+      const change = !onText ? ['←→', tr('its value')] : fromOption(s, id) ? null : ['→', agent ? tr('type it') : tr('type them')];
+      return [['↑↓', tr('a setting')], change, ['0', tr('defaults')], [onText ? 'x' : '⏎', tr('start')], lang, ['q', tr('cancel')]].filter(Boolean);
+    }
     default:
       return [];
   }
@@ -1404,6 +1784,7 @@ function treesView(s) {
       kindLabel: kindText(t),
       tags: tagsOf(t),
       native: t.kind === 'froglight' && t.native !== false,
+      self: Boolean(t.self),
       jsBridge: t.jsBridge ?? null,
       unbound: unboundOffered(t) && !screen.forCompare,
       pid: t.pid,
@@ -1411,6 +1792,9 @@ function treesView(s) {
       label: t.label,
       processes: t.processes,
       rss: MB(t.rss),
+      // (Its footprint without the GPU's memory, and with it: null until the first read, the RSS shown meanwhile.)
+      ram: memoryOf(t, s.memory) ? MB(memoryOf(t, s.memory).ram) : null,
+      total: memoryOf(t, s.memory) ? MB(memoryOf(t, s.memory).total) : null,
       cpu: t.cpu ?? null,
       selected: screen.sel === index,
     })),
@@ -1465,6 +1849,7 @@ function treeView(s) {
   const was = (id) => (mark ? mark.get(id) || 0 : 0);
   const sel = Math.max(0, rows.findIndex((r) => r.node.id === screen.sel));
   const summary = scalpel.summarize([a.sample], s.top);
+  const held = heldBy(a.sample);
   const out = {
     name: a.name,
     pid: a.pid,
@@ -1479,11 +1864,21 @@ function treeView(s) {
     unit: unitText(measure),
     about: tr(measureOf(measure).about),
     measured: measuredIn(a.sample, measure),
-    measures: hw.MEASURES.map((m) => ({ key: m.key, label: tr(m.label), text: measuredIn(a.sample, m.key) ? withUnit(m.key, totalOf(a.sample, m.key)) : '–', selected: m.key === measure, measured: measuredIn(a.sample, m.key), spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])) })),
+    measures: hw.MEASURES.map((m) => ({
+      key: m.key,
+      label: tr(m.label),
+      text: !measuredIn(a.sample, m.key) ? '–' : m.key === 'memory' ? withUnit('memory', held.ram) : withUnit(m.key, totalOf(a.sample, m.key)),
+      whole: m.key === 'memory' && held.gpu !== null ? hw.format('memory', held.whole) : null,
+      selected: m.key === measure,
+      measured: measuredIn(a.sample, m.key),
+      spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])),
+    })),
     trend: trendOf(a, measure),
     machine: a.sample.hardware ? hw.machineText(a.sample.hardware.machine, a.sample.hardware.gpuBusy) : null,
     total: memory ? MB(root.bytes) : root.value,
     totalText: hw.format(measure, root.value),
+    ram: MB(held.ram),
+    whole: held.gpu === null ? null : MB(held.whole),
     processes: a.sample.processes.length,
     groups: groupsOf(summary),
     tables: s.tables,
@@ -1882,7 +2277,30 @@ function unboundStatus(s) {
   const u = s.unbound;
   if (!u) return null;
   const state = { starting: () => tr('starting…'), running: () => tr('running, pid {pid}', { pid: u.pid }), ended: () => (u.exit && u.exit.signal ? tr('ended ({signal})', { signal: u.exit.signal }) : tr('ended, code {code}', { code: u.exit ? u.exit.code : '?' })), failed: () => tr('did not start') }[u.phase]();
-  return { app: u.app, phase: u.phase, state, pid: u.pid, dir: u.dir, error: u.error, log: u.log.slice(-12), lines: u.log.length, warning: tr(UNBOUND.warning) };
+  // (Its last LOG_SHOWN lines, the first numbered `from`; `lines` it keeps, `written` since it started; the lines picked.)
+  const first = u.dropped || 0;
+  const shown = Math.max(0, u.log.length - LOG_SHOWN);
+  const pick = keptPick(u.pick, first, first + u.log.length - 1);
+  return {
+    app: u.app,
+    phase: u.phase,
+    state,
+    pid: u.pid,
+    dir: u.dir,
+    error: u.error,
+    log: u.log.slice(shown),
+    from: first + shown,
+    lines: u.log.length,
+    written: first + u.log.length,
+    pick: pick ? { from: pick.from, to: pick.to } : null,
+    picked: pick ? pick.to - pick.from + 1 : 0,
+    warning: tr(UNBOUND.warning),
+    settings: u.settings || '',
+    // (Which run: the window's log box, kept from one view to the next, is drawn anew for another.)
+    run: u.id,
+    // (What copying said while it is still the message: drawn in the log's head, not above the page.)
+    note: u.note && s.message === u.note ? u.note : null,
+  };
 }
 
 /** What the comparison waits for, said. */
@@ -1956,7 +2374,9 @@ function unboundView(s) {
     warning: tr(UNBOUND.warning),
     steps: [
       code,
-      tr("It gets a scratch home folder: it starts signed out, with a profile of its own; {app}'s own data is neither read nor changed.", { app: t.app }),
+      t.vscode
+        ? tr("It runs as a portable VS Code in a scratch folder: its own user data, extensions and shared data, no extension installed, no updates, no telemetry; {app}'s own data and ~/.vscode are neither read nor changed.", { app: t.app })
+        : tr("It gets a scratch home folder: it starts signed out, with a profile of its own; {app}'s own data is neither read nor changed.", { app: t.app }),
       tr('{app} keeps running as it is; both trees are sampled side by side, every {n} s. The comparison is rough: one is in use, the other on its first screen.', { app: t.app, n: s.every }),
       tr('Leaving the comparison stops the run and deletes its scratch folder.'),
     ],
@@ -1964,6 +2384,60 @@ function unboundView(s) {
     reading: !probe && !problem,
     ready: Boolean(probe && !probe.problem),
     problem: problem || (probe && probe.problem) || null,
+    settings: settingsView(s),
+  };
+}
+
+/** The run's settings as the confirmation shows them: by group, each with its options, what it passes, the typed ones. */
+function settingsView(s) {
+  const screen = here(s);
+  const settings = settingsFor(s, screen.target.bundle);
+  const run = runSettings.runOf(runSettingsOf(s, screen.target.bundle));
+  const sel = screen.sel || 0;
+  const rows = runSettings.SETTINGS.map((x, index) => {
+    const value = runSettings.valueOf(settings, x.id);
+    return {
+      index,
+      id: x.id,
+      group: x.group,
+      label: tr(x.label),
+      about: tr(x.about),
+      flag: x.flag || null,
+      variable: x.variable || null,
+      value,
+      changed: value !== 'default',
+      options: x.options.map((o) => ({ value: o.value, label: o.name || tr(o.label), on: o.value === value })),
+      selected: sel === index,
+    };
+  });
+  // (The typed ones after: the user agent (--user-agent's, when given, shown and not typed), the more arguments.)
+  const typing = screen.typing !== null && screen.typing !== undefined;
+  const texts = runSettings.TEXTS.map((x, k) => {
+    const index = rows.length + k;
+    const option = fromOption(s, x.id);
+    return {
+      index,
+      id: x.id,
+      group: x.group,
+      label: tr(x.label),
+      about: option ? `${tr(x.about)} ${tr('Given by --user-agent, for every run until scalpel quits.')}` : tr(x.about),
+      variable: x.variable,
+      text: option ? s.userAgent : settings[x.id],
+      placeholder: x.placeholder ? tr(x.placeholder) : null,
+      fromOption: option,
+      typing: typing && sel === index,
+      selected: sel === index,
+      problem: x.id === runSettings.EXTRA.id && run.problem ? tr(run.problem) : null,
+    };
+  });
+  return {
+    groups: runSettings.GROUPS.map((g) => ({ id: g.id, title: tr(g.title), about: tr(g.about), rows: rows.filter((r) => r.group === g.id) })),
+    texts,
+    userAgent: texts.find((x) => x.id === runSettings.USER_AGENT.id),
+    extra: texts.find((x) => x.id === runSettings.EXTRA.id),
+    about: sel < rows.length ? rows[sel].about : texts[sel - rows.length].about,
+    passes: run.problem ? '' : runSettings.describe(run),
+    changed: Object.keys(settings.values).length + texts.filter((x) => x.text.trim()).length,
   };
 }
 
@@ -1988,6 +2462,7 @@ function viewIn(s) {
     },
     message: s.message,
     keys: keysOf(s),
+    tint: tintsOf(s),
   };
   if (screen.name === 'trees') v.trees = treesView(s);
   else if (screen.name === 'pick') v.pick = pickView(s);
@@ -1996,8 +2471,41 @@ function viewIn(s) {
   else if (screen.name === 'heaps') v.heaps = heapsView(s);
   else if (screen.name === 'frames') v.frames = framesView(s);
   else if (screen.name === 'compare') v.compare = compareView(s);
+  else if (screen.name === 'split') v.split = splitView(s);
   else if (screen.name === 'unbound') v.unbound = unboundView(s);
   return v;
+}
+
+/**
+ * The colour a tree is drawn in, as the window names it (its --k-* colours): what it runs on, an app on
+ * unbound-electron in unbound-electron's.
+ */
+const tintOf = (x) => (!x ? null : x.kind === 'unbound-electron' || (x.kind === 'froglight' && x.native === false && !x.self) ? 'unbound' : x.kind);
+
+/**
+ * Where one is, as a colour or two the window's glow takes: the trees' accent; a tree's own colour on its screens;
+ * a comparison's two, a to b (an unbound run's while it starts); the warning's while an unbound run is offered.
+ */
+function tintsOf(s) {
+  switch (here(s).name) {
+    case 'trees':
+    case 'pick':
+      return ['accent'];
+    case 'unbound':
+      return ['warn'];
+    case 'compare':
+    case 'split':
+      return [tintOf(s.a) || 'accent', tintOf(s.b) || (s.unbound ? 'unbound' : 'accent')];
+    default:
+      return [tintOf(s.a) || 'accent'];
+  }
+}
+
+/** The split's two trees, each as the tree screen draws it, the one in focus said. */
+function splitView(s) {
+  const screen = here(s);
+  const pane = (slot) => ({ slot, focused: screen.focus === slot, tint: tintOf(s[slot]) || 'accent', tree: treeView(paneState(s, slot)) });
+  return { focus: screen.focus, panes: [pane('a'), pane('b')] };
 }
 
 // ---- the terminal ----
@@ -2091,19 +2599,22 @@ function treesBody(t) {
   let selected = -1;
   if (t.forCompare !== null) body.push(tr('compare {name} with:', { name: t.forCompare }), '');
   const cpu = (text) => (t.cpu ? ` ${text.padStart(6)}` : '');
-  body.push(`     ${tr('kind').padEnd(KIND)} ${'pid'.padStart(6)} ${tr('procs').padStart(5)} ${'RSS MB'.padStart(8)}${cpu('CPU %')}   ${tr('what')}`);
+  // (Its memory: without the GPU's, then with it in parentheses; the RSS, marked so, until the first read.)
+  const memory = (item) => (item.ram !== null && item.ram !== undefined ? `${mb1(item.ram)} (${mb1(item.total)})` : `${mb1(item.rss)} RSS`);
+  const MEM = Math.max(15, ...t.items.map((item) => memory(item).length));
+  body.push(`     ${tr('kind').padEnd(KIND)} ${'pid'.padStart(6)} ${tr('procs').padStart(5)} ${'MB'.padStart(MEM)}${cpu('CPU %')}   ${tr('what')}`);
   for (const item of t.items) {
     if (item.selected) selected = body.length;
     const tags = item.tags.length ? `[${item.tags.map((x) => tr(x)).join(', ')}]` : '';
-    // (An app's name says what it is; unbound-electron's or FrogLight's would only say the kind again.)
+    // (An app's name says what it is, and Scalpel's; unbound-electron's or FrogLight's would only say the kind again.)
     const name = item.name.replace(new RegExp(` ${item.pid}$`), '');
-    const what = [tags, [item.kind === 'electron' || item.kind === 'chromium' ? name : '', item.label].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
-    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${mb1(item.rss).padStart(8)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? `   (${tr('x: unbound')})` : ''}`));
+    const what = [tags, [item.kind === 'electron' || item.kind === 'chromium' || item.self ? name : '', item.label].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
+    body.push(mark(item.selected, `${String(item.n <= 9 ? item.n : ' ').padStart(2)} ${item.kindLabel.padEnd(KIND)} ${String(item.pid).padStart(6)} ${String(item.processes).padStart(5)} ${memory(item).padStart(MEM)}${cpu(item.cpu === null ? '–' : item.cpu.toFixed(1))}   ${what}${item.unbound ? `   (${tr('x: unbound')})` : ''}`));
   }
   if (!t.items.length) body.push(`   ${t.listed ? tr('nothing running worth dissecting (unbound-electron, VS Code, FrogLight, Electron, Chromium): type a pid') : tr('listing…')}`);
   if (t.promptSelected) selected = body.length;
   body.push(mark(t.promptSelected, t.typing !== null ? ` … pid${colon()}${t.typing}▏` : ` … ${tr('type a pid')}`));
-  body.push('', `   ${tr('RSS counts shared pages in each process: a quick guide; the footprint is read when a tree is opened.')}`);
+  body.push('', `   ${tr("MB: each tree's footprint without GPU memory; in parentheses, with it (the same RAM on a Mac).")}`, `   ${tr('Read every 10 s; RSS until the first read.')}`);
   if (t.cpu) body.push(`   ${tr("CPU %: ps's, a recent average over the tree's processes (100% is one core).")}`);
   return { body, selected };
 }
@@ -2137,7 +2648,7 @@ function treeBody(t, cols) {
   const body = [];
   const memory = t.measure === 'memory';
   // (The measures, as tabs: the one the tree is sized by in brackets, each with the tree's total.)
-  body.push(...wrapKeys(t.measures.map((m) => [m.selected ? `[${m.label}]` : m.label, m.text]), (cols || 120) - 4));
+  body.push(...wrapKeys(t.measures.map((m) => [m.selected ? `[${m.label}]` : m.label, m.whole ? `${m.text} (${m.whole})` : m.text]), (cols || 120) - 4));
   if (t.about) body.push(...wrapWords(t.about, (cols || 120) - 4).map((l) => `  ${l}`));
   body.push('');
   body.push(...trendLine(t.trend, cols), '');
@@ -2194,9 +2705,37 @@ function unboundBody(u, cols) {
   const width = Math.max(40, Math.min(100, (cols || 100) - 8));
   const items = (list) => list.flatMap((text) => wrapText(text, width - 2).map((l, i) => `   ${i ? '  ' : '- '}${l}`));
   const body = [`  ${tr('{app} (pid {pid}) on unbound-electron', { app: u.app, pid: u.pid })}`, '', `  ! ${u.title}`, ...wrapText(u.warning, width).map((l) => `    ${l}`), '', `  ${tr('What it does')}${colon().trimEnd()}`, ...items(u.steps), '', `  ${tr('Its limits')}:`, ...items(u.limits), ''];
+  const { body: settings, selected } = settingsLines(u.settings, width);
+  const at = body.length;
+  body.push(...settings, '');
   if (u.problem) body.push(`  ${tr('It cannot start: {problem}', { problem: u.problem })}`);
   else body.push(`  ${u.reading ? tr('reading the bundle…') : tr('⏎ starts it, q cancels.')}`);
-  return { body, selected: -1 };
+  return { body, selected: at + selected };
+}
+
+/** The run's settings in a terminal: a line each, › on the selected, its value in brackets, what it passes after. */
+function settingsLines(st, width) {
+  const label = Math.max(...st.groups.flatMap((g) => g.rows.map((r) => r.label.length)), ...st.texts.map((x) => x.label.length)) + 2;
+  const body = [`  ${tr('Its settings')}${colon().trimEnd()} ${st.changed ? tr('{n} changed', { n: st.changed }) : tr('as unbound-electron and FrogLight have them')}`];
+  let selected = 0;
+  const mark = (on) => (on ? '›' : ' ');
+  for (const g of st.groups) {
+    body.push(`   ${g.title}`);
+    for (const r of g.rows) {
+      if (r.selected) selected = body.length;
+      const options = r.options.map((o) => (o.on ? `[${o.label}]` : o.label)).join(' ');
+      body.push(`  ${mark(r.selected)} ${r.label.padEnd(label)}${options}${r.changed ? `   ${r.flag || r.variable}` : ''}`);
+    }
+  }
+  for (const x of st.texts) {
+    if (x.selected) selected = body.length;
+    const empty = x.typing || x.text ? '' : x.placeholder ? `— ${x.placeholder}` : '—';
+    body.push(`  ${mark(x.selected)} ${x.label.padEnd(label)}${x.text}${x.typing ? '▏' : empty}${x.fromOption ? '   --user-agent' : ''}`);
+    if (x.problem) body.push(`    ${' '.repeat(label)}${x.problem}`);
+  }
+  body.push(...wrapText(st.about, width - 4).map((l) => `      ${l}`));
+  if (st.passes) body.push(...wrapText(`${tr('passes')}${colon()}${st.passes}`, width - 4).map((l) => `    ${l}`));
+  return { body, selected };
 }
 
 /** An unbound run's lines above its comparison: its state, the reminder, the end of its output. */
@@ -2205,6 +2744,7 @@ function runLines(u, cols) {
   return [
     `  ${tr('{app} on unbound-electron, experimental: {state}', { app: u.app, state: u.state })}${u.error ? `${colon()}${u.error}` : ''}`,
     ...wrapText(u.warning, width).map((l) => `    ${l}`),
+    ...(u.settings ? wrapText(`${tr('its settings')}${colon()}${u.settings}`, width).map((l) => `    ${l}`) : []),
     ...(u.log.length ? [`  ${tr('its output, the last lines:')}`, ...u.log.slice(-6).map((l) => `  │ ${l}`)] : []),
     '',
   ];
@@ -2386,6 +2926,7 @@ function renderIn(v, { height = 0, cols = 0 } = {}) {
   else if (v.heaps) part = heapsBody(v.heaps);
   else if (v.frames) part = framesBody(v.frames, cols);
   else if (v.compare) part = { body: [...(v.compare.unbound ? runLines(v.compare.unbound, cols) : []), ...(v.compare.loading ? [`  ${v.compare.waiting}`] : v.compare.lines)], selected: -1 };
+  else if (v.split) part = splitBody(v.split, cols);
   else if (v.unbound) part = unboundBody(v.unbound, cols);
   const foot = ['', ...wrapKeys(v.keys, (cols || 120) - 4)];
   let body = part.body;
@@ -2396,6 +2937,32 @@ function renderIn(v, { height = 0, cols = 0 } = {}) {
   }
   const lines = [...head, ...body, ...foot];
   return cols > 0 ? lines.map((l) => (l.length >= cols ? l.slice(0, cols - 1) : l)) : lines;
+}
+
+/** A pane of the split in the terminal, `width` characters wide: its tree's name and total, then its lines. */
+function paneLines(p, width) {
+  const t = p.tree;
+  const fit = (text, w) => (text.length > w ? `${text.slice(0, w - 1)}…` : text.padEnd(w));
+  const head = fit(`${p.focused ? '▶' : ' '} ${t.name}${t.loading ? '' : `  ${t.totalText}`}`, width);
+  if (t.loading) return { lines: [head, fit(`  ${tr('sampling {name}…', { name: t.name })}`, width)], selected: -1 };
+  const lines = [head, ''.padEnd(width)];
+  let selected = -1;
+  for (const r of t.rows) {
+    if (r.selected) selected = lines.length;
+    const mark = r.selected ? (p.focused ? '›' : '·') : ' ';
+    const num = (t.measure === 'memory' ? r.mb.toFixed(1) : r.text).padStart(9);
+    lines.push(`${mark}${fit(`${'  '.repeat(r.depth)}${r.leaf ? ' ' : r.open ? '▾' : '▸'} ${r.label}`, width - 10)}${num}`);
+  }
+  return { lines, selected };
+}
+
+/** The split in the terminal: the two panes side by side, the selection of the one in focus kept in sight. */
+function splitBody(sp, cols) {
+  const width = Math.max(30, Math.floor(((cols || 120) - 5) / 2));
+  const [a, b] = sp.panes.map((p) => paneLines(p, width));
+  const body = [];
+  for (let i = 0; i < Math.max(a.lines.length, b.lines.length); i++) body.push(`  ${a.lines[i] || ''.padEnd(width)} │ ${b.lines[i] || ''}`.trimEnd());
+  return { body, selected: (sp.focus === 'a' ? a : b).selected };
 }
 
 // ---- doing what the model asks ----
@@ -2414,6 +2981,37 @@ function withCpu(trees, text) {
   }
   if (!byPid.size) return trees;
   return trees.map((t) => ({ ...t, cpu: (t.pids || []).reduce((sum, pid) => sum + (byPid.get(pid) || 0), 0) }));
+}
+
+/**
+ * The memory of the trees' processes (`trees`: each its `pids` and `gpuPids`): `footprint` every process's (rusage's
+ * physical footprint, one osascript for all), `gpu` what of it is the GPU's in the processes that hold it (`gpu`, all
+ * the trees' `gpuPids` if not given: their footprint's GPU categories, one footprint each, three at a time), both in
+ * bytes by pid. A process footprint cannot read counts as holding none.
+ */
+async function readMemory(trees, { gpu: gpuPids = null, concurrency = 3 } = {}) {
+  // (rusage and footprint are macOS's: elsewhere the list keeps its RSS.)
+  if (process.platform !== 'darwin') return { footprint: {}, gpu: {} };
+  const wanted = [...new Set(trees.flatMap((t) => t.pids))];
+  const footprint = {};
+  const gpu = {};
+  if (!wanted.length) return { footprint, gpu };
+  const { byPid } = hw.parseCounters(await runAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', hw.JXA, ...wanted.map(String)]));
+  for (const [pid, c] of byPid) if (c.footprint !== null) footprint[pid] = c.footprint;
+  const queue = [...new Set(gpuPids || trees.flatMap((t) => t.gpuPids))].filter((pid) => footprint[pid] !== undefined);
+  const worker = async () => {
+    for (let pid = queue.shift(); pid !== undefined; pid = queue.shift()) {
+      try {
+        const [p] = scalpel.parseFootprint(await runAsync('/usr/bin/footprint', ['-f', 'bytes', '-p', String(pid)]));
+        gpu[pid] = p ? Math.min(footprint[pid], hw.gpuMemoryOf(p).bytes) : 0;
+      } catch {
+        // (Gone since, or not one of the user's: none, until all are read again.)
+        gpu[pid] = 0;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+  return { footprint, gpu };
 }
 
 /** The trees running now (findTrees), each told whether its FrogLight windows map the JS bridge (one lsof for all). */
@@ -2435,11 +3033,14 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
     case 'list':
       listTrees(self).then((trees) => dispatch({ type: 'trees', trees }), failed('list'));
       break;
+    case 'memory':
+      readMemory(effect.trees, { gpu: effect.gpu }).then((m) => dispatch({ type: 'memory', ...m }), failed('memory'));
+      break;
     case 'sample':
-      scalpel.collectAsync(effect.pids || effect.pid, undefined, { hardware: true }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
+      scalpel.collectAsync(effect.pids || effect.pid, undefined, { hardware: true, except: effect.except }).then((s) => dispatch({ type: 'sample', slot: effect.slot, pid: effect.pid, sample: s, at: Date.now() }), failed('sample'));
       break;
     case 'processes':
-      runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']).then((table) => dispatch({ type: 'processes', rows: processRows(table, findTrees(table, self), self) }), failed('processes'));
+      runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command=']).then((table) => dispatch({ type: 'processes', rows: processRows(table, findTrees(table, self)) }), failed('processes'));
       break;
     case 'save': {
       const text = `${JSON.stringify(effect.result, null, 2)}\n`;
@@ -2462,22 +3063,44 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
     case 'unbound-stop':
       require('./scalpel-unbound.cjs').stop(effect.id);
       break;
+    case 'copy':
+      copyText(effect.text).catch(failed('copy'));
+      break;
     default:
       break;
   }
 }
 
+/** Text put on the system's clipboard, where the window's Electron clipboard is not at hand (the terminal). */
+function copyText(text) {
+  const tools = process.platform === 'darwin' ? [['/usr/bin/pbcopy', []]] : process.platform === 'win32' ? [['clip.exe', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
+  const { spawn } = require('node:child_process');
+  const attempt = (i) =>
+    new Promise((resolve, reject) => {
+      const [file, args] = tools[i];
+      const child = spawn(file, args, { stdio: ['pipe', 'ignore', 'ignore'] });
+      child.on('error', reject);
+      child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(file)} ended, code ${code}`))));
+      child.stdin.end(String(text));
+    }).catch((error) => (i + 1 < tools.length ? attempt(i + 1) : Promise.reject(error)));
+  return attempt(0);
+}
+
 /** The terminal's key names, from readline's keypress. */
 function keyName(str, key = {}) {
   if (key.ctrl && key.name === 'c') return 'ctrl-c';
-  const names = { up: 'up', down: 'down', left: 'left', right: 'right', return: 'enter', enter: 'enter', escape: 'escape', backspace: 'backspace', delete: 'backspace', pageup: 'pageup', pagedown: 'pagedown', home: 'home', end: 'end', space: 'space' };
+  const names = { up: 'up', down: 'down', left: 'left', right: 'right', return: 'enter', enter: 'enter', escape: 'escape', backspace: 'backspace', delete: 'backspace', pageup: 'pageup', pagedown: 'pagedown', home: 'home', end: 'end', space: 'space', tab: 'tab' };
   if (key.name && names[key.name] && !key.ctrl && !key.meta) return names[key.name];
   return str || key.name || '';
 }
 
-/** Options of the interface: --menu (the terminal) or --window, --pid, --every, --json, --top, --theme, --lang. */
+/**
+ * Options of the interface: --menu (the terminal) or --window, --pid, --every, --json, --top, --theme, --lang, and
+ * --user-agent <value> (or --user-agent=<value>): the user agent of every unbound run this session, in place of the
+ * app's own "User agent" setting; an empty one, LilyFrame's own. The value is the user's: none is offered.
+ */
 function parseMenu(argv) {
-  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null };
+  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null, userAgent: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--menu') o.window = false;
@@ -2497,7 +3120,12 @@ function parseMenu(argv) {
       const lang = argv[++i];
       if (!i18n.LANGS.includes(lang)) throw new Error(`--lang takes ${i18n.LANGS.join(', ')}`);
       o.lang = lang;
-    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top, --theme, --lang)`);
+    } else if (a === '--user-agent' || a.startsWith('--user-agent=')) {
+      // (A value that is an option is the value forgotten: no user agent starts with --.)
+      const given = a === '--user-agent' ? argv[++i] : a.slice('--user-agent='.length);
+      if (given === undefined || given.startsWith('--')) throw new Error("--user-agent needs a value (an empty one: LilyFrame's own)");
+      o.userAgent = runSettings.textOf(runSettings.USER_AGENT.id, given).trim();
+    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --pid, --every, --json, --top, --theme, --lang, --user-agent)`);
   }
   return o;
 }
@@ -2507,7 +3135,7 @@ function runTerminal(options = {}) {
   const readline = require('node:readline');
   const { stdin, stdout } = process;
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('the menu needs a terminal: run it in one, or use --pid or --case');
-  let state = initial({ every: options.every, json: options.json, top: options.top, lang: options.lang, now: Date.now() });
+  let state = initial({ every: options.every, json: options.json, top: options.top, lang: options.lang, userAgent: options.userAgent, now: Date.now() });
   let restored = false;
   let timer = null;
   const restore = () => {
@@ -2575,7 +3203,7 @@ function runTerminal(options = {}) {
 function openWindow(options = {}, argv = []) {
   const { spawn } = require('node:child_process');
   const launcher = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
-  const args = argv.filter((a) => a !== '--window');
+  const args = windowArgs(argv);
   const env = { UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_BRIDGE_CHECK: '0', ...process.env };
   // (An unbound run started from the window turns the check on again: tools/scalpel-unbound.cjs.)
   if (!('UNBOUND_ELECTRON_BRIDGE_CHECK' in process.env)) env.SCALPEL_BRIDGE_CHECK_DEFAULTED = '1';
@@ -2584,6 +3212,14 @@ function openWindow(options = {}, argv = []) {
   if (icons.length) env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, icons);
   const child = spawn(process.execPath, [launcher, path.join(__dirname, 'scalpel-window'), ...args], { stdio: 'inherit', env });
   return new Promise((resolve) => child.on('exit', (code) => resolve((process.exitCode = code || 0))));
+}
+
+/**
+ * The window's arguments: scalpel's but --window, a --user-agent=<value> given as two. unbound-electron reads Chromium's
+ * `--user-agent=` on its own command line, and that user agent is the runs', not scalpel's window's.
+ */
+function windowArgs(argv) {
+  return argv.filter((a) => a !== '--window').flatMap((a) => (a.startsWith('--user-agent=') ? ['--user-agent', a.slice('--user-agent='.length)] : [a]));
 }
 
 /**
@@ -2627,6 +3263,8 @@ module.exports = {
   sparkText,
   wrapWords,
   UNBOUND,
+  LOG_LINES,
+  LOG_SHOWN,
   findTrees,
   processRows,
   pickMatches,
@@ -2641,6 +3279,11 @@ module.exports = {
   valuesById,
   valueOf,
   withCpu,
+  MEMORY_EVERY,
+  GPU_EVERY,
+  memoryOf,
+  byMemory,
+  readMemory,
   hardwareSummary,
   initial,
   update,
@@ -2650,6 +3293,7 @@ module.exports = {
   clock,
   keyName,
   parseMenu,
+  windowArgs,
   perform,
   listTrees,
   runTerminal,

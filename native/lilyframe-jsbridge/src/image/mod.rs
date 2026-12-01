@@ -2,10 +2,21 @@
 //! deflate.rs) and JPEG (jpeg.rs), written here without a crate. The surface (src/dom/js/03-html.js) asks through
 //! `__dom.image(kind, pixels, width, height, quality, base64)`: dombind.c for QuickJS, v8world.rs for V8. The pixels
 //! are the bridge's own bitmap (a canvas's pixels live in the bridge; the host only shows them).
+//!
+//! And the other way, an image file's pixels for a canvas to draw (drawImage, createPattern and createImageBitmap of an
+//! img or a Blob): `__dom.imageInfo(source)` and `__dom.imageDecode(source, out)`, by the host's own decoder (`decode`).
 
 pub mod deflate;
 pub mod jpeg;
 pub mod png;
+
+/// The host's decoder (lilyframe-host/src/decode.rs), compiled here as well: one decoder and one statement of its rules
+/// (the formats known by their signature only, the bombs' bounds, the system's codecs, EXIF orientation, alpha rounded
+/// as Chromium keeps it) for what pages show and what canvases draw; every host has it (the bridge decodes, not the
+/// host), and these tests run it without one. (FrogLight takes src/private_dir.rs from here the same way.)
+#[allow(dead_code)]
+#[path = "../../../lilyframe-host/src/decode.rs"]
+pub mod decode;
 
 /// The largest side and area a canvas's bitmap may have (Chrome's: 32767 and 2^28 pixels); the surface gives a larger
 /// canvas no bitmap (it draws nothing, serializes as "data:,"), and `encode` refuses one.
@@ -99,8 +110,116 @@ pub extern "C" fn lfimage_done() {
     OUTPUT.with(|o| *o.borrow_mut() = Vec::new());
 }
 
+// ---- An image file's pixels, for a canvas. ----
+
+/// The bytes of base64 (the forgiving base64 of atob and of a data: URL: ASCII whitespace passed, the padding
+/// optional); None for any other character, or a length no base64 has.
+pub fn unbase64(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 3);
+    let (mut acc, mut bits, mut seen, mut pad) = (0u32, 0u32, 0usize, 0usize);
+    for &c in text {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                pad += 1;
+                continue;
+            }
+            b' ' | b'\t' | b'\n' | b'\x0C' | b'\r' => continue,
+            _ => return None,
+        };
+        if pad > 0 {
+            return None;
+        }
+        acc = acc << 6 | u32::from(v);
+        bits += 6;
+        seen += 1;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    if seen % 4 == 1 || pad > 2 || (pad > 0 && (seen + pad) % 4 != 0) {
+        return None;
+    }
+    Some(out)
+}
+
+/// The image's bytes: `source` itself, or decoded from base64.
+fn bytes_of(source: &[u8], in_base64: bool) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if in_base64 { unbase64(source).map(std::borrow::Cow::Owned) } else { Some(std::borrow::Cow::Borrowed(source)) }
+}
+
+/// What `__dom.imageInfo` answers of an image's bytes before they are decoded: its width and height as it shows
+/// (turned by its EXIF orientation: an img's naturalWidth and naturalHeight), that orientation, and its format (0 PNG,
+/// 1 JPEG, 2 GIF, 3 BMP, 4 WebP, 5 ICO); None for bytes that are none of those (an SVG's, a TIFF's, a broken header).
+pub fn info(source: &[u8], in_base64: bool) -> Option<[u32; 4]> {
+    let i = decode::info(&bytes_of(source, in_base64)?)?;
+    let format = match i.format {
+        decode::Format::Png => 0,
+        decode::Format::Jpeg => 1,
+        decode::Format::Gif => 2,
+        decode::Format::Bmp => 3,
+        decode::Format::WebP => 4,
+        decode::Format::Ico => 5,
+    };
+    Some([i.width, i.height, u32::from(i.orientation), format])
+}
+
+/// What `__dom.imageDecode` does: the image's pixels as they show (turned by its EXIF orientation), straight RGBA as
+/// Chromium gives them back (`decode::canonical`), into `out`, which the surface made of their size (`info`'s width x
+/// height x 4, in the world's memory, where its limit counts it); false, `out` left as it is, when they are not
+/// decoded (no decoder on this system, a broken file, past `decode::MAX_TIME`, a frame of another size than its header
+/// says). What the decoder made is freed before it returns.
+pub fn decode_into(source: &[u8], in_base64: bool, out: &mut [u8]) -> bool {
+    let Some(bytes) = bytes_of(source, in_base64) else { return false };
+    let Some(i) = decode::info(&bytes) else { return false };
+    if out.len() as u64 != u64::from(i.width) * u64::from(i.height) * 4 {
+        return false;
+    }
+    let Some((w, h, mut rgba)) = decode::decode(&bytes) else { return false };
+    drop(bytes);
+    if decode::turned((w, h), i.orientation) != (i.width, i.height) {
+        return false;
+    }
+    decode::canonical(&mut rgba);
+    decode::orient_into(&rgba, w, h, i.orientation, out)
+}
+
+/// dombind.c's `imageInfo`: 1 and `info` in `out` (four numbers), else 0.
+///
+/// # Safety
+/// `source` has `length` bytes (or is null with 0); `out` has room for four; neither changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfimage_info(source: *const u8, length: usize, in_base64: u32, out: *mut u32) -> u32 {
+    let source = if source.is_null() || length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(source, length) } };
+    match info(source, in_base64 != 0) {
+        Some(found) => {
+            unsafe { std::ptr::copy_nonoverlapping(found.as_ptr(), out, 4) };
+            1
+        }
+        None => 0,
+    }
+}
+
+/// dombind.c's `imageDecode`: 1 and the pixels in `out`, else 0 (`decode_into`).
+///
+/// # Safety
+/// `source` has `length` bytes and `out` `out_length` (or each is null with 0), not overlapping, neither changed by
+/// anything else during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfimage_decode(source: *const u8, length: usize, in_base64: u32, out: *mut u8, out_length: usize) -> u32 {
+    let source = if source.is_null() || length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(source, length) } };
+    let out = if out.is_null() || out_length == 0 { &mut [][..] } else { unsafe { std::slice::from_raw_parts_mut(out, out_length) } };
+    decode_into(source, in_base64 != 0, out) as u32
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct Rng(u64);
@@ -239,5 +358,109 @@ mod tests {
         assert_eq!(MAX_DATA_URL, 500_000_000);
         assert_eq!(base64(b"abcde"), "YWJjZGU=");
         assert_eq!(base64(b""), "");
+    }
+
+    /// The forgiving base64 of atob and of data: URLs: ASCII whitespace passed, the padding optional, anything else
+    /// (a character past the padding, a length no base64 has) refused.
+    #[test]
+    fn base64_is_read_as_atob_reads_it() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for n in 0..40 {
+            let data: Vec<u8> = (0..n).map(|_| rng.next() as u8).collect();
+            let text = base64(&data);
+            assert_eq!(unbase64(text.as_bytes()).as_deref(), Some(&data[..]), "{text}");
+            assert_eq!(unbase64(text.trim_end_matches('=').as_bytes()).as_deref(), Some(&data[..]), "{text}");
+        }
+        assert_eq!(unbase64(b" YW Jj\nZGU\t=\r").as_deref(), Some(&b"abcde"[..]));
+        assert_eq!(unbase64(b"YQ==").as_deref(), Some(&b"a"[..]));
+        for bad in [&b"YWJjZGU=a"[..], b"Y", b"YWJjZ", b"YW===", b"YW=", b"=", b"Y-Jj", b"YWJj\0", b"YQ==YQ=="] {
+            assert_eq!(unbase64(bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    /// A file of the bridge's own PNG encoder with an eXIf chunk before its pixels (big-endian TIFF, its first
+    /// directory's only entry), saying `orientation`. (Also the canvas tests' images: tests_media.rs.)
+    pub(crate) fn png_oriented(rgba: &[u8], width: u32, height: u32, orientation: u16) -> Vec<u8> {
+        let file = png::encode(rgba, width, height);
+        let mut tiff = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+        tiff.extend_from_slice(&orientation.to_be_bytes());
+        tiff.extend_from_slice(&[0; 6]);
+        let mut chunk = (tiff.len() as u32).to_be_bytes().to_vec();
+        chunk.extend_from_slice(b"eXIf");
+        chunk.extend_from_slice(&tiff);
+        chunk.extend_from_slice(&png::crc32(&[&b"eXIf"[..], &tiff[..]]).to_be_bytes());
+        let at = 8 + 12 + 13; // past the signature and IHDR
+        [&file[..at], &chunk[..], &file[at..]].concat()
+    }
+
+    /// A file of the bridge's own JPEG encoder with an Exif APP1 segment after its SOI (little-endian TIFF).
+    pub(crate) fn jpeg_oriented(rgba: &[u8], width: u32, height: u32, orientation: u16) -> Vec<u8> {
+        let file = jpeg::encode(rgba, width, height, 95);
+        let mut body = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        body.extend_from_slice(&orientation.to_le_bytes());
+        body.extend_from_slice(&[0; 6]);
+        let mut segment = vec![0xFF, 0xE1];
+        segment.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+        segment.extend_from_slice(&body);
+        [&file[..2], &segment[..], &file[2..]].concat()
+    }
+
+    /// `info` (what an img's naturalWidth and naturalHeight are made of): the size as it shows, turned by the
+    /// orientation; the same from the bytes and from their base64; nothing for what is no image file.
+    #[test]
+    fn an_images_info_is_its_size_as_it_shows() {
+        let px = vec![9u8; 3 * 2 * 4];
+        let file = png_oriented(&px, 3, 2, 6);
+        assert_eq!(info(&file, false), Some([2, 3, 6, 0]));
+        assert_eq!(info(base64(&file).as_bytes(), true), Some([2, 3, 6, 0]));
+        assert_eq!(info(&png_oriented(&px, 3, 2, 3), false), Some([3, 2, 3, 0]));
+        assert_eq!(info(&png::encode(&px, 3, 2), false), Some([3, 2, 1, 0]));
+        let jpeg = jpeg_oriented(&vec![9u8; 16 * 8 * 4], 16, 8, 8);
+        assert_eq!(info(&jpeg, false), Some([8, 16, 8, 1]));
+        assert_eq!(info(b"<svg xmlns='http://www.w3.org/2000/svg'/>", false), None);
+        assert_eq!(info(b"", false), None);
+        assert_eq!(info(b"not base64!", true), None);
+        assert_eq!(info(&file[..20], false), None);
+    }
+
+    /// `decode_into` (what drawImage and createImageBitmap draw): the pixels turned by the EXIF orientation and their
+    /// alpha rounded as Chromium keeps it, from the bytes or their base64; `out` untouched when it is not the image's
+    /// size or the file is not decoded.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn an_image_file_is_decoded_turned_and_rounded_as_chromium_draws_it() {
+        // 3 x 2: red green blue / white black half-transparent orange; orientation 6 shows it 2 x 3, turned clockwise.
+        #[rustfmt::skip]
+        let px = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255, 200, 100, 50, 128];
+        let file = png_oriented(&px, 3, 2, 6);
+        #[rustfmt::skip]
+        let shown = [255, 255, 255, 255, 255, 0, 0, 255, 0, 0, 0, 255, 0, 255, 0, 255, 199, 100, 50, 128, 0, 0, 255, 255];
+        let mut out = vec![0u8; 2 * 3 * 4];
+        assert!(decode_into(&file, false, &mut out));
+        assert_eq!(out, shown);
+        let mut out = vec![0u8; 2 * 3 * 4];
+        assert!(decode_into(base64(&file).as_bytes(), true, &mut out));
+        assert_eq!(out, shown);
+        // Upright, the orange is still Chromium's (199, not 200).
+        let mut out = vec![0u8; 3 * 2 * 4];
+        assert!(decode_into(&png::encode(&px, 3, 2), false, &mut out));
+        assert_eq!(out[20..], [199, 100, 50, 128]);
+        // Not the image's size, not base64: false, nothing written.
+        let mut out = vec![7u8; 3 * 3 * 4];
+        assert!(!decode_into(&file, false, &mut out));
+        assert!(!decode_into(b"#not base64#", true, &mut out));
+        assert!(out.iter().all(|&b| b == 7));
+        // A JPEG, 16 x 8, red on its left and blue on its right, orientation 8 (turned counter-clockwise): blue on top.
+        let mut px = vec![0u8; 16 * 8 * 4];
+        for (i, p) in px.chunks_mut(4).enumerate() {
+            p.copy_from_slice(if i % 16 < 8 { &[255, 0, 0, 255] } else { &[0, 0, 255, 255] });
+        }
+        let jpeg = jpeg_oriented(&px, 16, 8, 8);
+        let mut out = vec![0u8; 8 * 16 * 4];
+        assert!(decode_into(&jpeg, false, &mut out));
+        let at = |x: usize, y: usize| &out[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4];
+        let near = |p: &[u8], q: [u8; 4]| p.iter().zip(q).all(|(&a, b)| a.abs_diff(b) <= 24);
+        assert!(near(at(4, 3), [0, 0, 255, 255]), "{:?}", at(4, 3));
+        assert!(near(at(4, 12), [255, 0, 0, 255]), "{:?}", at(4, 12));
     }
 }

@@ -265,7 +265,7 @@ fn an_image_of_another_origin_taints_the_canvas_it_is_drawn_into() {
          r.cors = errors(...drawn(await load('https://elsewhere.example/b.png', true)));
          r.srcset = errors(...drawn(await (async () => { const i = new Image(); i.srcset = 'https://elsewhere.example/c.png 2x'; i.src = 'pic.png'; await new Promise((ok) => { i.onload = ok; i.onerror = ok; }); return i; })()));
          r.same = errors(...drawn(await load('pic.png')));
-         r.data = errors(...drawn(await load('data:image/png;base64,iVBORw0KGgo=')));
+         r.data = errors(...drawn(await load('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==')));
          r.blank = errors(...drawn(new Image()));
          // The taint passes on: a canvas, a pattern, an OffscreenCanvas, an ImageBitmap.
          r.canvas = errors(...drawn(c));
@@ -1485,4 +1485,289 @@ fn modules_no_realm_will_claim_are_given_back() {
     pump_until(&w, "got.length === 3");
     assert_eq!(w.eval("JSON.stringify(got)"), r#"["ready","spinning","messageerror"]"#);
     assert_eq!(crate::v8world::parked_modules(w.js), (0, 0));
+}
+
+// ---- Images drawn into canvases as Chromium draws them: an img's pixels decoded natively (src/image, decode.rs),
+// turned by their EXIF orientation, alpha as Skia gives it back; patterns; ImageBitmaps of Blobs; broken images. ----
+
+/// A world on a page of file:///site/ (with a canvas, host id 20) whose host has these files, by their path in the site.
+fn site_with(files: &[(&str, Vec<u8>)]) -> World {
+    let mut w = World::new();
+    for (name, bytes) in files {
+        w.host.files.insert(name.to_string(), bytes.clone());
+    }
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    w
+}
+
+/// The images' tests' helpers: `load(src, srcset)` an img's event and the img (src null: not set), `pixels(source, w,
+/// h)` what drawImage puts at (0, 0) of a canvas of w x h, read back, `errors(f)` the name of what f throws.
+const IMAGES_JS: &str = "const load = (src, srcset) => new Promise((r) => { const i = new Image(); i.onload = () => r(['load', i]); i.onerror = () => r(['error', i]);
+   if (srcset) i.srcset = srcset; if (src !== null) i.src = src; });
+ const pixels = (source, w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.drawImage(source, 0, 0);
+   return [...x.getImageData(0, 0, w, h).data].join(','); };
+ const errors = (f) => { try { f(); return 'none'; } catch (e) { return e.name; } };
+ const bytesOf = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+";
+
+/// A 4 x 3 PNG whose pixel (x, y) is (60x, 80y, 200, 255).
+fn png_4x3() -> (Vec<u8>, String) {
+    let rgba: Vec<u8> = (0..3).flat_map(|y| (0..4).flat_map(move |x| [60 * x as u8, 80 * y as u8, 200, 255])).collect();
+    let text = rgba.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+    (crate::image::png::encode(&rgba, 4, 3), text)
+}
+
+/// A 3 x 2 PNG (a b c / d e f) with an eXIf chunk saying orientation 8 (turned a quarter anticlockwise to show): it shows
+/// 2 x 3, c f / b e / a d. `e` half transparent (200, 100, 50, 128), which reads back as Chromium gives it.
+const ORIENTED: [[u8; 4]; 6] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255], [200, 100, 50, 128], [0, 0, 0, 255]];
+fn png_oriented_8() -> Vec<u8> {
+    crate::image::tests::png_oriented(&ORIENTED.concat(), 3, 2, 8)
+}
+fn oriented_8_shown(flip: bool) -> String {
+    let [a, b, c, d, mut e, f] = ORIENTED;
+    e[0] = 199;
+    let rows = [[c, f], [b, e], [a, d]];
+    let rows: Vec<[[u8; 4]; 2]> = if flip { rows.iter().rev().copied().collect() } else { rows.to_vec() };
+    rows.concat().concat().iter().map(u8::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// An img of the site loads once its size is known, with it (naturalWidth, naturalHeight, complete, currentSrc), and a
+/// canvas draws its pixels; the same from a host that tells no image's size (its bytes then read through `fetch`).
+/// (Before: the img loaded sized 0 x 0, and drawImage drew nothing of it.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_site_image_loads_with_its_size_and_draws() {
+    let (png, shown) = png_4x3();
+    for tells in [true, false] {
+        let mut w = World::new();
+        w.host.files.insert("img/a.png".into(), png.clone());
+        w.host.no_image_size = !tells;
+        w.call("__lily_load", PAGE_WITH_CANVAS);
+        w.call("__lily_run", "");
+        let r = settle(&w, &format!("{IMAGES_JS} const [e, i] = await load('img/a.png'); return [e, i.naturalWidth, i.naturalHeight, i.complete, i.currentSrc, pixels(i, 4, 3)];"));
+        assert_eq!(r, format!(r#"["load",4,3,true,"file:///site/img/a.png","{shown}"]"#), "the host tells sizes: {tells}");
+    }
+}
+
+/// An image's EXIF orientation turns it as Chromium shows it (ImageOrientation, "from-image"): its natural size and its
+/// pixels, a JPEG's Exif APP1 segment and a PNG's eXIf chunk alike; a half transparent pixel reads back as Skia's
+/// premultiplied one gives it ((200, 100, 50, 128) as (199, 100, 50, 128)). (Before: 0 x 0, nothing drawn.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn an_images_exif_orientation_turns_it_as_chromium_shows_it() {
+    // 16 x 8, red on the left, blue on the right, orientation 6 (a quarter clockwise): 8 x 16, red above, blue below.
+    let rgba: Vec<u8> = (0..8).flat_map(|_| (0..16).flat_map(|x| if x < 8 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })).collect();
+    let jpeg = crate::image::tests::jpeg_oriented(&rgba, 16, 8, 6);
+    let w = site_with(&[("img/turned.jpg", jpeg), ("img/turned.png", png_oriented_8())]);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const [e, j] = await load('img/turned.jpg'); const [f, p] = await load('img/turned.png');
+             const near = (s, want) => s.split(',').map(Number).every((v, k) => Math.abs(v - want[k]) <= 24);
+             const top = pixels(j, 8, 16).split(',').slice((3 * 8 + 4) * 4, (3 * 8 + 4) * 4 + 4).join(), low = pixels(j, 8, 16).split(',').slice((12 * 8 + 4) * 4, (12 * 8 + 4) * 4 + 4).join();
+             return [e, j.naturalWidth, j.naturalHeight, near(top, [255, 0, 0, 255]), near(low, [0, 0, 255, 255]), f, p.naturalWidth, p.naturalHeight, pixels(p, 2, 3)];"
+        ),
+    );
+    assert_eq!(r, format!(r#"["load",8,16,true,true,"load",2,3,"{}"]"#, oriented_8_shown(false)));
+}
+
+/// A blob: URL's image draws (its bytes taken as the request starts: revoking the URL at once does not stop it), and a
+/// data: URL's whatever type it says (Blink's decoders know a format by its signature). (Before: a blob's drew nothing,
+/// a data: URL not typed image/ fired error.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn blob_and_data_url_images_draw() {
+    let b64 = crate::image::base64(&png_oriented_8());
+    let w = site_with(&[]);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const b64 = '{b64}';
+             const url = URL.createObjectURL(new Blob([bytesOf(b64)], {{ type: 'image/png' }}));
+             const i = new Image(); const done = new Promise((r) => {{ i.onload = () => r('load'); i.onerror = () => r('error'); }});
+             i.src = url; URL.revokeObjectURL(url);
+             const blob = [await done, i.naturalWidth, i.naturalHeight, pixels(i, 2, 3)];
+             const [e, d] = await load('data:application/octet-stream;base64,' + b64);
+             return [blob, [e, d.naturalWidth, d.naturalHeight, pixels(d, 2, 3)]];"
+        ),
+    );
+    let shown = oriented_8_shown(false);
+    assert_eq!(r, format!(r#"[["load",2,3,"{shown}"],["load",2,3,"{shown}"]]"#));
+}
+
+/// createPattern tiles an image's pixels from the user space's origin as its repetition says (null and "" repeat); an
+/// unknown repetition is a SyntaxError, a missing one a TypeError, as Blink's. (Before: a pattern filled nothing.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn create_pattern_tiles_an_image() {
+    let rgba = [[255u8, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]].concat();
+    let w = site_with(&[("img/p.png", crate::image::png::encode(&rgba, 2, 2))]);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const [, i] = await load('img/p.png');
+             const fill = (mode) => {{ const c = document.createElement('canvas'); c.width = 5; c.height = 3; const x = c.getContext('2d');
+               x.fillStyle = x.createPattern(i, mode); x.fillRect(0, 0, 5, 3); const d = x.getImageData(0, 0, 5, 3).data;
+               return [[3, 0], [2, 1], [1, 2], [1, 1]].map(([u, v]) => [...d.subarray((v * 5 + u) * 4, (v * 5 + u) * 4 + 4)].join('/')).join(' '); }};
+             const x = document.createElement('canvas').getContext('2d');
+             return [fill('repeat'), fill(null), fill(''), fill('no-repeat'), fill('repeat-x'), fill('repeat-y'), errors(() => x.createPattern(i, 'bogus')), errors(() => x.createPattern(i))];"
+        ),
+    );
+    let (g, b, wh, none) = ("0/255/0/255", "0/0/255/255", "255/255/255/255", "0/0/0/0");
+    let all = format!("{g} {b} {g} {wh}");
+    assert_eq!(
+        r,
+        format!(r#"["{all}","{all}","{all}","{none} {none} {none} {wh}","{g} {b} {none} {wh}","{none} {none} {g} {wh}","SyntaxError","TypeError"]"#)
+    );
+}
+
+/// createImageBitmap decodes a Blob's image, in a window and in a worker (turned by its EXIF orientation: "from-image");
+/// a Blob that is no image rejects with Blink's InvalidStateError. (Before: every Blob rejected.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn create_image_bitmap_decodes_a_blob_in_windows_and_workers() {
+    let b64 = crate::image::base64(&png_oriented_8());
+    let w = site_with(&[]);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const blob = new Blob([bytesOf('{b64}')], {{ type: 'image/png' }});
+             const b = await createImageBitmap(blob);
+             const win = [b.width, b.height, pixels(b, 2, 3)];
+             let bad; try {{ await createImageBitmap(new Blob(['not an image'])); bad = 'none'; }} catch (e) {{ bad = e.name + ': ' + e.message; }}
+             const code = `onmessage = async (e) => {{ const b = await createImageBitmap(e.data); const c = new OffscreenCanvas(b.width, b.height); const x = c.getContext('2d');
+               x.drawImage(b, 0, 0); postMessage([b.width, b.height, [...x.getImageData(0, 0, b.width, b.height).data].join(',')]); }};`;
+             const worker = new Worker(URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }})));
+             const got = await new Promise((resolve) => {{ worker.onmessage = (e) => resolve(e.data); worker.postMessage(blob); }});
+             return [win, bad, got];"
+        ),
+    );
+    let shown = oriented_8_shown(false);
+    assert_eq!(
+        r,
+        format!(
+            r#"[[2,3,"{shown}"],"InvalidStateError: Failed to execute 'createImageBitmap' on 'Window': The source image could not be decoded.",[2,3,"{shown}"]]"#
+        )
+    );
+}
+
+/// createImageBitmap of an img keeps its pixels as they show, and flips them for imageOrientation "flipY". (Before: it
+/// rejected: the img had no size.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn create_image_bitmap_of_an_image_keeps_its_pixels_and_flips() {
+    let w = site_with(&[("img/t.png", png_oriented_8())]);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const [, i] = await load('img/t.png');
+             const made = async (o) => {{ const b = await createImageBitmap(i, o); return [b.width, b.height, pixels(b, 2, 3)]; }};
+             return [await made(), await made({{ imageOrientation: 'flipY' }})];"
+        ),
+    );
+    assert_eq!(r, format!(r#"[[2,3,"{}"],[2,3,"{}"]]"#, oriented_8_shown(false), oriented_8_shown(true)));
+}
+
+/// A broken img (its file missing, or no image) fires error, and a canvas throws for it as Blink's usability check does
+/// (InvalidStateError: drawImage, createPattern, createImageBitmap); decode() rejects it (EncodingError), and one
+/// pending when another request replaces it, and resolves a good one once loaded. An img with no src, or an empty one,
+/// draws nothing and throws nothing. (Before: a missing file of the site loaded, and nothing threw or rejected.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_broken_image_throws_when_drawn_and_decode_rejects_it() {
+    let (png, _) = png_4x3();
+    let w = site_with(&[("img/a.png", png), ("img/notes.txt", b"not an image".to_vec())]);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const x = document.createElement('canvas').getContext('2d');
+             const settled = (p) => p.then(() => 'resolved', (e) => e.name);
+             const out = {{}};
+             for (const src of ['img/missing.png', 'img/notes.txt']) {{
+               const [e, i] = await load(src);
+               const bitmap = await settled(createImageBitmap(i));
+               out[src] = [e, i.complete, i.naturalWidth, errors(() => x.drawImage(i, 0, 0)), errors(() => x.createPattern(i, 'repeat')), bitmap, await settled(i.decode())].join();
+             }}
+             const [, good] = await load('img/a.png');
+             out.good = await settled(good.decode());
+             const p = new Image(); p.src = 'img/a.png'; const waiting = settled(p.decode()); p.src = 'img/notes.txt';
+             out.replaced = await waiting;
+             const q = new Image(); q.src = 'img/a.png'; out.pending = await q.decode().then(() => [q.complete, q.naturalWidth].join(), (e) => e.name);
+             const none = new Image();
+             out.none = [errors(() => x.drawImage(none, 0, 0)), x.createPattern(none, 'repeat'), await settled(none.decode())].join();
+             const [ev, empty] = await load('');
+             out.empty = [ev, errors(() => x.drawImage(empty, 0, 0)), x.createPattern(empty, 'repeat'), empty.currentSrc].join();
+             return out;"
+        ),
+    );
+    let broken = "error,true,0,InvalidStateError,InvalidStateError,InvalidStateError,EncodingError";
+    let expected = format!(
+        r#"{{"img/missing.png":"{broken}","img/notes.txt":"{broken}","good":"resolved","replaced":"EncodingError","pending":"true,4","none":"none,,EncodingError","empty":"error,none,,"}}"#
+    );
+    assert_eq!(r, expected);
+}
+
+/// From a host that tells no image's size but whether it has the file, a missing image errors without its bytes being
+/// asked for (an Electron app's main process would ask its handler for it a second time), and a present one is read.
+/// (Before: `fetch` was asked first, the missing image's included.)
+#[test]
+fn a_missing_image_is_not_fetched_when_the_host_says_it_has_no_such_file() {
+    let mut w = World::new();
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    let before = w.host.ops.len();
+    let r = settle(&w, &format!("{IMAGES_JS} const [e, i] = await load('/img/missing.png'); return [e, i.complete, i.naturalWidth];"));
+    assert_eq!(r, r#"["error",true,0]"#);
+    let asked: Vec<&String> = w.host.ops[before..].iter().filter(|o| *o == "image.size" || *o == "resource.exists" || *o == "fetch").collect();
+    assert_eq!(asked, ["image.size", "resource.exists"]);
+    let (png, _) = png_4x3();
+    w.host.files.insert("img/a.png".into(), png);
+    w.host.no_image_size = true;
+    let r = settle(&w, &format!("{IMAGES_JS} const [e, i] = await load('/site/img/a.png'); return [e, i.naturalWidth, i.naturalHeight];"));
+    assert_eq!(r, r#"["load",4,3]"#);
+}
+
+/// srcset is chosen as the HTML Standard chooses (simplified): the density nearest at or above the device's pixel
+/// ratio, src counting as 1x; widths against the viewport's width in device pixels (`sizes` not parsed: 100vw).
+/// currentSrc is the URL chosen. (Before: currentSrc was the src attribute's URL, and srcset alone loaded nothing.)
+#[test]
+fn srcset_chooses_the_image_and_current_src_says_which() {
+    let (png, _) = png_4x3();
+    let w = site_with(&[("img/a.png", png), ("img/p.png", crate::image::png::encode(&[0; 16], 2, 2))]);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const said = async (src, srcset) => {{ const [e, i] = await load(src, srcset); return [e, i.currentSrc.slice(13), i.naturalWidth].join(); }};
+             return [await said('img/a.png', 'img/p.png 2x'), await said(null, 'img/p.png 1x, img/a.png 2x'), await said(null, 'img/p.png 200w, img/a.png 800w'),
+               await said(null, 'img/p.png 100w, img/a.png 300w')];"
+        ),
+    );
+    assert_eq!(r, r#"["load,img/a.png,4","load,img/p.png,2","load,img/a.png,4","load,img/a.png,4"]"#);
+}
+
+/// Decoded images are kept by URL within a budget of the world's room: eight 1024 x 1024 images drawn in turn into a
+/// world of 64 MiB (32 MiB of pixels in all) neither kill the world nor fail to draw; the first, let go of by then, is
+/// decoded again. (Before: nothing was drawn.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn decoded_images_past_the_budget_are_dropped_not_the_world() {
+    let files: Vec<(String, Vec<u8>)> = (0..8u8)
+        .map(|k| {
+            let rgba: Vec<u8> = [k * 30, 255 - k * 30, 7, 255].repeat(1024 * 1024);
+            (format!("img/big{k}.png"), crate::image::png::encode(&rgba, 1024, 1024))
+        })
+        .collect();
+    let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
+    let w = site_with(&files);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const out = [];
+             for (const k of [0, 1, 2, 3, 4, 5, 6, 7, 0]) {{ const [e, i] = await load(`img/big${{k}}.png`); out.push(e + ' ' + i.naturalWidth + ' ' + pixels(i, 1, 1)); }}
+             return out;"
+        ),
+    );
+    let want: Vec<String> = [0u8, 1, 2, 3, 4, 5, 6, 7, 0].iter().map(|k| format!("\"load 1024 {},{},7,255\"", k * 30, 255 - k * 30)).collect();
+    assert_eq!(r, format!("[{}]", want.join(",")));
 }

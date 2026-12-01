@@ -96,6 +96,35 @@ const OTHER_PROPERTIES: &[&str] = &[
     "math-depth", "math-style", "math-shift",
 ];
 
+/// The properties whose value is colours, with how many each takes (`border-color` one to four, as a box's sides). The
+/// compiler applies them with the paint ones (`apply_paint`), which judge their values themselves; `@supports` and
+/// `CSS.supports` ask the colour parser those draw with (`try_color`). Out of this table they answered false for every
+/// colour: `@supports (color: red)` too, and Tailwind 4's `@supports (color: color-mix(in lab, red, red))` left its
+/// opaque fallback in place of the translucent colour (`bg-danger-200/10`: Claude desktop's error card, a solid red disc
+/// over its red icon).
+fn color_count(property: &str) -> Option<usize> {
+    Some(match property {
+        "color" | "background-color" | "border-left-color" | "border-top-color" | "border-right-color" | "border-bottom-color"
+        | "outline-color" | "text-decoration-color" | "-webkit-text-decoration-color" | "caret-color" | "column-rule-color"
+        | "-webkit-text-fill-color" => 1,
+        "border-color" => 4,
+        _ => return None,
+    })
+}
+
+/// Whether `value` (lower case, not a CSS-wide keyword) is what the colour property `property` keeps: one to `count`
+/// colours as the paint path reads them; a value with a substitution in it is kept until it is computed, as a browser
+/// keeps it.
+fn colors_valid(property: &str, value: &str, count: usize) -> bool {
+    if value.contains("var(") || value.contains("env(") || value.contains("attr(") {
+        return true;
+    }
+    let tokens = top_level_tokens(value);
+    !tokens.is_empty()
+        && tokens.len() <= count
+        && tokens.iter().all(|t| crate::compiler::paint::try_color(t).is_some() || (property == "caret-color" && t == "auto"))
+}
+
 /// The properties a box's size is: fit-content() and stretch() are not theirs in Edge 158.
 const SIZE_PROPERTIES: &[&str] = &[
     "width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis", "inline-size", "block-size",
@@ -232,6 +261,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     }
     if (property == "grid-template" || property == "grid") && value.split('/').any(|part| !auto_repeat_valid(part)) {
         return false;
+    }
+    if let Some(count) = color_count(property) {
+        return WIDE_KEYWORDS.contains(&value) || colors_valid(property, value, count);
     }
     // A CSS-wide keyword, or a value with a function in it (calc(), var(), min()…): valid when the property is.
     if WIDE_KEYWORDS.contains(&value) || starts_with_function(value) || value.contains('(') {

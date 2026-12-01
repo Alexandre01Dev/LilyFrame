@@ -502,3 +502,99 @@ fn layer(
         steps.push(Step { command: usize::MAX, clip: false, pop: true, layer: None, layer_end: false });
     }
 }
+
+/// Where each scrolling box's clip closes for the last time in `steps` (the step's index, by box): its bars are drawn
+/// there, over everything it clips. The positioned boxes in it are painted after its in-flow content, its clip pushed
+/// again around them (`layer`), so its own pop is not the last: drawn there, its bars went under them (a list's
+/// positioned rows over its thumb). Chromium paints overlay bars after the descendants their scroller contains
+/// (`PaintLayerScrollableArea`'s reordered overflow controls). Walks the clips as the view's paint loop does; `stack`
+/// and `out` are buffers kept from frame to frame.
+pub(crate) fn last_clip_closes(
+    steps: &[Step],
+    kinds: &[u32],
+    owners: &[Option<usize>],
+    scrolls: impl Fn(usize) -> bool,
+    stack: &mut Vec<usize>,
+    out: &mut HashMap<usize, usize>,
+) {
+    stack.clear();
+    out.clear();
+    for (k, step) in steps.iter().enumerate() {
+        if step.layer.is_some() {
+            continue;
+        }
+        let closed = if step.pop {
+            stack.pop()
+        } else if step.clip || kinds[step.command] == core::PAINT_PUSH_CLIP {
+            stack.push(step.command);
+            None
+        } else if kinds[step.command] == core::PAINT_POP_CLIP {
+            stack.pop()
+        } else {
+            None
+        };
+        if let Some(n) = closed.and_then(|c| owners[c]).filter(|&n| scrolls(n)) {
+            out.insert(n, k);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip_again(command: usize) -> Step {
+        Step { command, clip: true, pop: false, layer: None, layer_end: false }
+    }
+
+    fn pop() -> Step {
+        Step { command: usize::MAX, clip: false, pop: true, layer: None, layer_end: false }
+    }
+
+    #[test]
+    fn a_scrolling_box_closes_last_after_the_positioned_boxes_it_clips() {
+        // Box 1 scrolls: its clip (command 1), its in-flow row (2), its pop (3); a positioned row in it (4) painted
+        // after, its clip pushed again around it (box 0's, 5, holds everything).
+        let kinds = [core::PAINT_FILL, core::PAINT_PUSH_CLIP, core::PAINT_FILL, core::PAINT_POP_CLIP, core::PAINT_FILL, core::PAINT_PUSH_CLIP, core::PAINT_POP_CLIP];
+        let owners = [Some(0), Some(1), Some(2), Some(1), Some(3), Some(0), Some(0)];
+        let steps = [
+            Step::draw(0),
+            Step::draw(5),
+            Step::draw(1),
+            Step::draw(2),
+            Step::draw(3),
+            clip_again(1),
+            Step::draw(4),
+            pop(),
+            Step::draw(6),
+        ];
+        let (mut stack, mut out) = (Vec::new(), HashMap::new());
+        last_clip_closes(&steps, &kinds, &owners, |n| n == 1, &mut stack, &mut out);
+        assert_eq!(out.get(&1), Some(&7), "after the positioned row, where its clip pushed again closes");
+        assert_eq!(out.len(), 1, "only the boxes that scroll");
+        // Without the positioned row: its own pop.
+        let steps = [Step::draw(0), Step::draw(5), Step::draw(1), Step::draw(2), Step::draw(3), Step::draw(6)];
+        last_clip_closes(&steps, &kinds, &owners, |n| n == 1, &mut stack, &mut out);
+        assert_eq!(out.get(&1), Some(&4));
+    }
+
+    #[test]
+    fn layers_and_unmatched_pops_do_not_move_the_clips() {
+        let kinds = [core::PAINT_PUSH_CLIP, core::PAINT_FILL, core::PAINT_POP_CLIP, core::PAINT_POP_CLIP];
+        let owners = [Some(1), Some(2), Some(1), Some(1)];
+        let steps = [
+            Step::layer(2, false),
+            Step::draw(0),
+            Step::draw(1),
+            Step::layer(2, true),
+            Step::draw(2),
+            // A pop with nothing open: nothing closes (the view's loop skips it too).
+            Step::draw(3),
+            pop(),
+        ];
+        let (mut stack, mut out) = (Vec::new(), HashMap::new());
+        last_clip_closes(&steps, &kinds, &owners, |_| true, &mut stack, &mut out);
+        assert_eq!(out.get(&1), Some(&4));
+        assert!(stack.is_empty());
+    }
+}

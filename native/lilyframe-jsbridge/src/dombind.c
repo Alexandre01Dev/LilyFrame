@@ -65,6 +65,16 @@ uint32_t lfdom_by_host_id(DomWorld *w, double host);
 void lfdom_set_recording(DomWorld *w, uint32_t on);
 const char *lfdom_take_records(DomWorld *w, size_t *length);
 double lfdom_version(DomWorld *w);
+const char *lfdom_user_agent(DomWorld *w, size_t *length);
+uint32_t lfdom_hold(DomWorld *w, uint32_t id);
+void lfdom_unhold(DomWorld *w, uint32_t id);
+uint32_t lfdom_promote(DomWorld *w, uint32_t id);
+const uint32_t *lfdom_promoted(DomWorld *w, size_t *length);
+const uint32_t *lfdom_held(DomWorld *w, size_t *length);
+void lfdom_weak_wrappers(DomWorld *w, uint32_t on);
+uint32_t lfdom_collect_advised(DomWorld *w);
+void lfdom_keep(DomWorld *w, uint32_t id);
+const uint32_t *lfdom_reclaim(DomWorld *w, size_t *length);
 const uint32_t *lfdom_query(DomWorld *w, uint32_t root, const char *sel, size_t n, uint32_t all, uint32_t *error, size_t *length);
 uint32_t lfdom_matches(DomWorld *w, uint32_t id, const char *sel, size_t n);
 uint32_t lfdom_closest(DomWorld *w, uint32_t id, const char *sel, size_t n, uint32_t *error);
@@ -83,6 +93,10 @@ uint32_t lfcrypto_fill(uint8_t *bytes, size_t length);
 uint32_t lfimage_encode(uint32_t kind, const uint8_t *rgba, size_t length, uint32_t width, uint32_t height, double quality, uint32_t base64);
 const uint8_t *lfimage_output(size_t *length);
 void lfimage_done(void);
+/* An image file's pixels for a canvas (src/image/mod.rs): its size as it shows, orientation and format (1, else 0);
+ * its pixels as they show into out (1, else 0 and out untouched). */
+uint32_t lfimage_info(const uint8_t *source, size_t length, uint32_t base64, uint32_t *out);
+uint32_t lfimage_decode(const uint8_t *source, size_t length, uint32_t base64, uint8_t *out, size_t out_length);
 uint32_t lfcrypto_output_kind(size_t index);
 
 #define W lilyjs_dom_of(ctx)
@@ -437,6 +451,79 @@ FN(take_records)
 
 FN(version) { (void)this_val; (void)argc; (void)argv; return JS_NewFloat64(ctx, lfdom_version(W)); }
 
+/* The user's own user agent (LILYFRAME_USER_AGENT), or undefined: lfdom_user_agent. */
+FN(user_agent)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const char *p = lfdom_user_agent(W, &n);
+    return p ? JS_NewStringLen(ctx, p, n) : JS_UNDEFINED;
+}
+
+/* A wrapper was made for the node: the root of its WEAK subtree, or 0 (src/dom/mod.rs, Dom::hold). */
+FN(hold) { (void)this_val; return JS_NewUint32(ctx, lfdom_hold(W, u(ctx, argc, argv, 0))); }
+/* The node's wrapper was collected (Dom::unhold). */
+FN(unhold) { (void)this_val; lfdom_unhold(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+/* The node's WEAK subtree made strong again: its root, or 0 (Dom::promote). */
+FN(promote) { (void)this_val; return JS_NewUint32(ctx, lfdom_promote(W, u(ctx, argc, argv, 0))); }
+/* Wrappers of subtrees out of every document held weakly from now on (Dom::weak_wrappers). */
+FN(weak_wrappers) { (void)this_val; lfdom_weak_wrappers(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+/* A collection, when enough nodes wait for their wrappers to be collected (Dom::take_collect_advice): 1 if it ran. The
+   wrappers it finds collected are named by the registry's jobs, after this call. */
+FN(collect)
+{
+    (void)this_val; (void)argc; (void)argv;
+    if (!lfdom_collect_advised(W))
+        return JS_NewUint32(ctx, 0);
+    JS_RunGC(JS_GetRuntime(ctx));
+    return JS_NewUint32(ctx, 1);
+}
+/* A node kept by raw id for now: the next reclaim keeps its subtree, that time only. */
+FN(keep) { (void)this_val; lfdom_keep(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+
+static JSValue id_array(JSContext *ctx, const uint32_t *ids, size_t n)
+{
+    JSValue array = JS_NewArray(ctx);
+    for (size_t i = 0; i < n; i++)
+        JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, ids[i]));
+    return array;
+}
+
+/* The nodes nothing reaches any more, freed: their ids (src/dom/mod.rs, Dom::reclaim). */
+FN(reclaim)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const uint32_t *ids = lfdom_reclaim(W, &n);
+    return id_array(ctx, ids, n);
+}
+
+/* What the last reclaim found of the subtrees kept by their held nodes: [root, how, count, ids...]* (Dom::held_report). */
+FN(held)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const uint32_t *ids = lfdom_held(W, &n);
+    return id_array(ctx, ids, n);
+}
+
+/* The roots of the WEAK subtrees made strong again since the last call (Dom::take_promoted). */
+FN(promoted)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const uint32_t *ids = lfdom_promoted(W, &n);
+    return id_array(ctx, ids, n);
+}
+
 FN(elements)
 {
     (void)this_val;
@@ -748,6 +835,134 @@ FN(image)
     return result;
 }
 
+/*
+ * An image file as imageInfo and imageDecode take it: a typed array's bytes, read in place, or a string's (its base64;
+ * text set, to free). 0 and the bytes, or -1 for neither (nothing to free, no exception left pending).
+ */
+typedef struct {
+    const uint8_t *p;
+    size_t n;
+    const char *text;
+} image_source;
+
+static int image_source_of(JSContext *ctx, JSValueConst v, image_source *s)
+{
+    s->p = NULL;
+    s->n = 0;
+    s->text = NULL;
+    if (JS_IsString(v)) {
+        size_t n = 0;
+        const char *t = JS_ToCStringLen(ctx, &n, v);
+        if (t == NULL) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            return -1;
+        }
+        s->text = t;
+        s->p = (const uint8_t *)t;
+        s->n = n;
+        return 0;
+    }
+    if (!JS_IsObject(v))
+        return -1;
+    size_t offset = 0, length = 0, per = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, v, &offset, &length, &per);
+    if (JS_IsException(buffer)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return -1;
+    }
+    uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (p == NULL) {
+        JS_FreeValue(ctx, JS_GetException(ctx)); /* detached */
+        return length == 0 ? 0 : -1;
+    }
+    if (offset > size || length > size - offset)
+        return -1;
+    s->p = p + offset;
+    s->n = length;
+    return 0;
+}
+
+/*
+ * __dom.imageInfo(source): an image file's [width, height as it shows, orientation, format] (src/image: info), or null
+ * for what is no image file of a format the bridge decodes. source: a typed array of its bytes, or a string of base64.
+ */
+FN(imageInfo)
+{
+    (void)this_val;
+    image_source s;
+    if (argc < 1 || image_source_of(ctx, argv[0], &s) != 0)
+        return JS_NULL;
+    uint32_t found[4] = {0, 0, 0, 0};
+    uint32_t ok = lfimage_info(s.p, s.n, s.text != NULL, found);
+    if (s.text != NULL)
+        JS_FreeCString(ctx, s.text);
+    if (!ok)
+        return JS_NULL;
+    JSValue result = JS_NewArray(ctx);
+    if (JS_IsException(result))
+        return result;
+    for (uint32_t i = 0; i < 4; i++) {
+        if (JS_DefinePropertyValueUint32(ctx, result, i, JS_NewUint32(ctx, found[i]), JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, result);
+            return JS_EXCEPTION;
+        }
+    }
+    return result;
+}
+
+/*
+ * __dom.imageDecode(source, out): the image's pixels as they show into out, a Uint8ClampedArray the surface made of
+ * their size (src/image: decode_into); true, or false with out as it was (not decoded, or out no array of bytes, or
+ * over the source's bytes).
+ */
+FN(imageDecode)
+{
+    (void)this_val;
+    if (argc < 2 || !JS_IsObject(argv[1]))
+        return JS_FALSE;
+#ifndef LILYJS_BELLARD
+    int type = JS_GetTypedArrayType(argv[1]);
+    if (type != JS_TYPED_ARRAY_UINT8C && type != JS_TYPED_ARRAY_UINT8)
+        return JS_FALSE;
+#endif
+    size_t offset = 0, length = 0, per = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &length, &per);
+    if (JS_IsException(buffer)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_FALSE;
+    }
+    uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (p == NULL) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_FALSE;
+    }
+    if (per != 1 || offset > size || length > size - offset)
+        return JS_FALSE;
+    uint8_t *out = p + offset;
+    image_source s;
+    if (image_source_of(ctx, argv[0], &s) != 0)
+        return JS_FALSE;
+    uint32_t ok = 0;
+    uintptr_t s0 = (uintptr_t)s.p, o0 = (uintptr_t)out;
+    if (length == 0 || s.n == 0 || !(s0 < o0 + length && o0 < s0 + s.n))
+        ok = lfimage_decode(s.p, s.n, s.text != NULL, out, length);
+    if (s.text != NULL)
+        JS_FreeCString(ctx, s.text);
+    return JS_NewBool(ctx, ok != 0);
+}
+
+/* __dom.imageRoom(): the bytes the world may still take, which this engine does not tell: -1 (the canvas's cache of
+ * decoded images keeps its fixed budget). */
+FN(imageRoom)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    return JS_NewInt32(ctx, -1);
+}
+
 static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("query", 3, js_query),
     JS_CFUNC_DEF("matches", 2, js_matches),
@@ -804,12 +1019,25 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("hostId", 1, js_host_id),
     JS_CFUNC_DEF("byHostId", 1, js_by_host_id),
     JS_CFUNC_DEF("setRecording", 1, js_set_recording),
+    JS_CFUNC_DEF("hold", 1, js_hold),
+    JS_CFUNC_DEF("unhold", 1, js_unhold),
+    JS_CFUNC_DEF("promote", 1, js_promote),
+    JS_CFUNC_DEF("promoted", 0, js_promoted),
+    JS_CFUNC_DEF("held", 0, js_held),
+    JS_CFUNC_DEF("weakWrappers", 1, js_weak_wrappers),
+    JS_CFUNC_DEF("collect", 0, js_collect),
+    JS_CFUNC_DEF("keep", 1, js_keep),
+    JS_CFUNC_DEF("reclaim", 0, js_reclaim),
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
     JS_CFUNC_DEF("version", 0, js_version),
+    JS_CFUNC_DEF("userAgent", 0, js_user_agent),
     JS_CFUNC_DEF("elements", 3, js_elements),
     JS_CFUNC_DEF("idb", 2, js_idb),
     JS_CFUNC_DEF("crypto", 1, js_crypto),
     JS_CFUNC_DEF("image", 6, js_image),
+    JS_CFUNC_DEF("imageInfo", 1, js_imageInfo),
+    JS_CFUNC_DEF("imageDecode", 2, js_imageDecode),
+    JS_CFUNC_DEF("imageRoom", 0, js_imageRoom),
 };
 
 /* Puts __dom on the global object (the DOM's script takes it and deletes it). */

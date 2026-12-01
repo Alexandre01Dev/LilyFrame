@@ -100,6 +100,7 @@ fn place(id: u64, x: f32, y: f32) -> Placement {
         clip: Rect::new(0.0, 0.0, 500.0, 300.0),
         visible: true,
         background: lilyframe_host::view_pages::DEFAULT_BACKGROUND,
+        plain: false,
     }
 }
 

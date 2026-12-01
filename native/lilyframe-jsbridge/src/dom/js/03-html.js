@@ -340,12 +340,14 @@
     s.writing = true;
     try { setA(s.element, 'style', text); } finally { s.writing = false; }
   }
-  const styles = new Map();
+  // (By the element's wrapper, which each declaration holds: `pins`, perNode.)
+  const styles = new WeakMap();
   {
     const prevStyleAttr = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
       if (ns === null && local === 'style') {
-        const decl = styles.get(e);
+        const w = liveWrapper(e);
+        const decl = w && styles.get(w);
         if (decl) {
           const st = styleState.get(decl);
           if (st && !st.writing) st.dirty = true;
@@ -354,17 +356,10 @@
       prevStyleAttr(e, local, ns, old, value);
     };
   }
-  function styleOf(id) {
-    let decl = styles.get(id);
-    if (!decl) {
-      decl = makeDeclaration({ element: id, text: null, dirty: true, writing: false, decls: [] });
-      styles.set(id, decl);
-    }
-    return decl;
-  }
-  const computedStyles = new Map();
+  const styleOf = (id) => perNode(styles, id, () => makeDeclaration({ element: id, text: null, dirty: true, writing: false, decls: [] }));
+  const computedStyles = new WeakMap();
   function computedStyle(id) {
-    let cachedDecl = computedStyles.get(id);
+    let cachedDecl = computedStyles.get(wrap(id));
     if (cachedDecl) return cachedDecl;
     const decl = makeDeclaration({
       readOnly: true,
@@ -414,7 +409,9 @@
         return own;
       },
     });
-    computedStyles.set(id, decl);
+    const w = wrap(id);
+    computedStyles.set(w, decl);
+    pins.set(decl, w);
     return decl;
   }
   const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'dfn', 'em', 'i', 'img', 'kbd', 'label', 'mark', 'q',
@@ -435,10 +432,10 @@
   class DOMStringMap {
     constructor() { throw new TypeError('Illegal constructor'); }
   }
-  const datasets = new Map();
-  function datasetOf(id) {
-    let d = datasets.get(id);
-    if (d) return d;
+  const datasets = new WeakMap(); // element's wrapper -> its dataset
+  const datasetOf = (id) => perNode(datasets, id, () => makeDataset(id));
+  function makeDataset(id) {
+    let d;
     const toAttr = (key) => 'data-' + key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
     const toKey = (attr) => attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
     const keys = () => {
@@ -475,7 +472,6 @@
         return v === null ? undefined : { value: v, writable: true, enumerable: true, configurable: true };
       },
     });
-    datasets.set(id, d);
     return d;
   }
 
@@ -612,9 +608,9 @@
     else popoverOpen.delete(id);
     element.dispatchEvent(new ToggleEvent('toggle', { oldState: open ? 'closed' : 'open', newState: open ? 'open' : 'closed' }));
   }
-  const internals = new Map();
+  const internals = new WeakMap(); // element's wrapper -> its ElementInternals
   function attachInternals(id) {
-    if (internals.has(id)) throw fail('NotSupportedError', 'ElementInternals were already attached.');
+    if (internals.has(wrap(id))) throw fail('NotSupportedError', 'ElementInternals were already attached.');
     const states = new Set();
     const i = {
       get shadowRoot() { const sr = shadowOf.get(id); return sr ? wrap(sr) : null; },
@@ -625,7 +621,7 @@
       states: { add: (s) => states.add(s), delete: (s) => states.delete(s), has: (s) => states.has(s), clear: () => states.clear(),
         get size() { return states.size; }, [Symbol.iterator]: () => states.values() },
     };
-    internals.set(id, i);
+    perNode(internals, id, () => i);
     return i;
   }
 
@@ -1113,14 +1109,52 @@
   iface('HTMLModElement', 'ins del', (c) => reflect(c, 'cite:u dateTime:s:datetime'));
   iface('HTMLPictureElement', 'picture');
   iface('HTMLSourceElement', 'source', (c) => reflect(c, 'src:u type srcset sizes media width:n height:n'));
-  // An img element's image (the host draws it; here its events): when its src or srcset is set, or the parser makes
-  // it, a load event as a task for a URL, an error event for an empty one; a newer request replaces an older. Images
+  // An img element's image (the host draws it in the page; here its events, its sizes and, for a canvas, its pixels):
+  // when its src or srcset is set, or the parser makes it, a load event as a task once the image's size is known, an
+  // error event when there is none (no file, not an image, an empty URL); a newer request replaces an older. Images
   // load only in a document with a browsing context (not DOMParser's, a template's or a dropped stream node's).
   // When `net` is granted (or `src` is a `blob:` URL), remote/blob bytes are fetched and registered in the host's
   // image cache (`image.put`) before `load` fires so dynamic icons (e.g. Open VSX extension icons) display natively.
-  const imageRequests = new Map(); // img id -> its latest request
+  // A request settles on a record of the image (imageRecordAt), kept by its URL in `imageResources`, the HTML Standard's
+  // list of available images (another img of that URL finds it), never by an img's id, which a freed node gives up:
+  //   { url, kind, w, h, from, key?, bytes?, held, shown }: w and h the natural size as the image shows, turned by its
+  //   EXIF orientation (Blink's naturalWidth respects it: html_image_element.cc). kind 'raster': an image the bridge
+  //   decodes (src/image: decode.rs, the host's own decoder), its bytes asked for when a canvas first draws it, `from`
+  //   'bytes' (kept with the record: a Blob's, captured as the request started, or a download the host keeps no copy
+  //   of), 'data' (its URL parsed again), 'fetch' (the host's file) or 'kept' (the host's copy of a download, `key`).
+  //   'svg': an SVG (the host shows it, a canvas gets no pixels of it). 'unknown': an image the bridge cannot read
+  //   (another origin without 'net', a host that tells nothing but that it has the file): it loads, sized 0 x 0, and a
+  //   canvas draws nothing of it, tainted all the same. `shown`: the host was given its bytes (image.put).
+  // The img's own state, by id and forgotten with its node (09-host.js) as its pending request and its naturals are:
+  // `imageStates`, { url: the absolute URL chosen, rec: its record, null when broken (`failed`: a fetch failed, which a
+  // canvas throws for; else nothing was asked: an empty URL), undefined while pending; waiters: its decode() calls }.
+  const imageRequests = new Map(); // img id -> its latest request (a number no other request had, of any img)
+  let imageRequestCount = 0;
   const imageNaturals = new Map(); // img id -> [naturalWidth, naturalHeight]
-  const remoteImageCache = new Map(); // rawSrc -> Promise<[number, number] | null> | [number, number] | null
+  const imageStates = new Map(); // img id -> { url, rec, failed, waiters }
+  const imageResources = new Map(); // absolute URL -> its record (the list of available images: last used last)
+  const MAX_IMAGE_RESOURCES = 256;
+  const MAX_IMAGE_RESOURCE_BYTES = 64 * 1024 * 1024; // the bytes the records keep ('bytes'), at most
+  let imageResourceBytes = 0;
+  // The size as it shows, orientation and format of an image's bytes (a Uint8Array, or base64), natively; null for
+  // what the bridge does not decode (an SVG, no image).
+  const imageInfoOf = (source) => (typeof N.imageInfo === 'function' && source !== null && source !== undefined ? N.imageInfo(source) : null);
+  // Whether the page's own bytes (a Blob's, a data: URL's) are an SVG's text.
+  const looksLikeSvg = (bytes) => /<svg[\s>/]/i.test(String.fromCharCode.apply(null, bytes.subarray(0, 4096)));
+  function rememberImage(rec) {
+    const old = imageResources.get(rec.url);
+    if (old) { imageResources.delete(rec.url); imageResourceBytes -= old.held; }
+    imageResources.set(rec.url, rec);
+    imageResourceBytes += rec.held;
+    while (imageResources.size > 1 && (imageResources.size > MAX_IMAGE_RESOURCES || imageResourceBytes > MAX_IMAGE_RESOURCE_BYTES)) {
+      const oldest = imageResources.keys().next().value;
+      if (oldest === rec.url) break;
+      imageResourceBytes -= imageResources.get(oldest).held;
+      imageResources.delete(oldest);
+    }
+    return rec;
+  }
+  const remoteImageCache = new Map(); // rawSrc -> Promise<record | null> | record | null
   const MAX_REMOTE_IMAGE_BYTES = 8 * 1024 * 1024;
   const MAX_REMOTE_IMAGE_CACHE = 512;
   function encodeImageBase64(bytes) {
@@ -1182,9 +1216,16 @@
               return b;
             })();
             chunks.length = 0;
+            // (Its size as it shows from its bytes, natively: the bytes of another origin go through no built-in a
+            // page may replace; the host's answer for what the bridge does not decode, an SVG.)
+            const info = imageInfoOf(out);
             const sz = putHostImage(rawSrc, out);
-            remoteImageCache.set(rawSrc, sz);
-            resolve(sz);
+            // (The host keeps a copy: a canvas asks it for its bytes; when it keeps none, the record does.)
+            const rec = info && sz ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: rawSrc, held: 0, shown: true }
+              : info ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes: out, held: out.length, shown: false }
+              : sz ? { url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true } : null;
+            remoteImageCache.set(rawSrc, rec);
+            resolve(rec);
           },
           error() {
             if (aborted) return;
@@ -1202,15 +1243,142 @@
     rememberRemoteImage(rawSrc, pending);
     return pending;
   }
-  function imageExists(src, doc) {
-    let url;
-    try { url = new URL(src, documentBaseURL(doc)); } catch { return false; }
-    if (url.protocol === 'data:') return /^data:image\//i.test(url.href);
-    if (url.protocol === 'blob:') return true;
-    // A file of the site: the host says whether it has it ("1" or "0"; anything else, it cannot tell).
-    if (url.origin !== new URL(documentBaseURL(N.main())).origin) return true;
-    const answer = hostCall('resource.exists', sitePath(url.href));
-    return answer !== '0' && answer !== 0 && answer !== false;
+  // The image at `href` (absolute; `raw`, the URL as written, names the host's own copy of a Blob's bytes), as a
+  // record, or null when there is none. `blob`: a blob: URL's bytes, captured as the request started.
+  function imageRecordAt(href, raw, doc, blob) {
+    const known = imageResources.get(href);
+    if (known) return rememberImage(known);
+    if (href.startsWith('blob:')) {
+      if (!blob) return null;
+      const info = imageInfoOf(blob);
+      const sz = putHostImage(raw, blob);
+      if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes: blob, held: blob.length, shown: !!sz });
+      if (sz || looksLikeSvg(blob)) return rememberImage({ url: href, kind: 'svg', w: sz ? sz[0] : 0, h: sz ? sz[1] : 0, held: 0, shown: !!sz });
+      return null;
+    }
+    if (href.startsWith('data:')) {
+      // Its bytes sniffed whatever type it says (Blink's decoders know a format by its signature); an SVG only by its type.
+      const body = dataImageSource(href);
+      if (body === null) return null;
+      const info = imageInfoOf(body);
+      if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'data', held: 0 });
+      if (/^data:\s*image\/svg\+xml\s*[;,]/i.test(href)) return rememberImage({ url: href, kind: 'svg', w: 0, h: 0, held: 0 });
+      return null;
+    }
+    // Another origin's, without 'net': nothing to read it with (it loads; drawn, it draws nothing and taints).
+    let mine;
+    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
+    let origin;
+    try { origin = new URL(href).origin; } catch { return null; }
+    if (origin !== mine) return { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
+    // A file of the site, an app's or a granted folder's: its size as it shows, the host's answer ("[w,h]", "[w,h,1]"
+    // for an SVG, "0": no file, or no image).
+    const path = sitePath(href);
+    const answer = hostCall('image.size', path);
+    if (answer === '0') return null;
+    if (typeof answer === 'string' && answer !== '') {
+      let size = null;
+      try { size = JSON.parse(answer); } catch { size = null; }
+      if (Array.isArray(size) && size.length >= 2) {
+        return rememberImage({ url: href, kind: size[2] ? 'svg' : 'raster', w: size[0] | 0, h: size[1] | 0, from: 'fetch', held: 0 });
+      }
+    }
+    // A host that does not tell (an older one; an address an Electron app's main process answers, whose handler gave
+    // no file): whether it has the file at all first ("1" or "0"; anything else, it cannot tell), so that a missing
+    // image is not asked of the handler a second time; then its bytes, read natively and let go.
+    const exists = hostCall('resource.exists', path);
+    if (exists === '0' || exists === 0 || exists === false) return null;
+    const fetched = imageFetch(href);
+    if (fetched !== undefined) {
+      if (fetched === null) return null;
+      const info = imageInfoOf(fetched.source);
+      if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'fetch', held: 0 });
+      if (/image\/svg\+xml/i.test(fetched.type)) return rememberImage({ url: href, kind: 'svg', w: 0, h: 0, held: 0 });
+      return null;
+    }
+    return { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
+  }
+  // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.
+  function dataImageSource(href) {
+    const m = /^data:([^,]*?)(;\s*base64\s*)?,(.*)$/is.exec(href);
+    if (!m) return null;
+    if (!m[2]) return percentDecodeBytes(m[3]);
+    return m[3].includes('%') ? bytesToBinary(percentDecodeBytes(m[3])) : m[3];
+  }
+  // The host's answer for a file's bytes: { source: its base64 (or its text's bytes), type }, null when it has none
+  // (an error status), undefined when it does not answer.
+  function imageFetch(href) {
+    const r = hostJson('fetch', { url: href, method: 'GET', headers: {}, body: null });
+    if (!r || typeof r !== 'object') return undefined;
+    const status = r.status ?? 200;
+    if (status !== 0 && (status < 200 || status > 299)) return null;
+    const headers = r.headers || {};
+    let type = '';
+    for (const k of Object.keys(headers)) if (k.toLowerCase() === 'content-type') type = String(headers[k]);
+    const source = typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
+    return { source, type };
+  }
+  // An image's bytes when a canvas first draws it (src/dom/js/0864-canvas.js), as N.imageDecode takes them; null when
+  // they are not to be had (the host let its copy go, or never kept one).
+  function imageBytesOf(rec) {
+    switch (rec.from) {
+      case 'bytes': return rec.bytes;
+      case 'data': return dataImageSource(rec.url);
+      case 'kept': { const b64 = hostCall('image.bytes', rec.key); return typeof b64 === 'string' && b64 !== '' ? b64 : null; }
+      case 'fetch': { const f = imageFetch(rec.url); return f ? f.source : null; }
+      default: return null;
+    }
+  }
+  // The URL an img's src and srcset choose (the HTML Standard's selection of a source, simplified): with density
+  // descriptors the nearest at or above the device's pixel ratio (src counting as 1x when no candidate is), else the
+  // largest; with width descriptors the smallest at or above the viewport's width in device pixels (`sizes` is not
+  // parsed: 100vw), else the largest. As written; "" for none.
+  function chosenImageURL(src, srcset) {
+    if (srcset === null || srcset.trim() === '') return src === null ? '' : src;
+    const found = [];
+    const text = srcset;
+    let i = 0;
+    while (i < text.length) {
+      while (i < text.length && /[\s,]/.test(text[i])) i++;
+      if (i >= text.length) break;
+      let j = i;
+      while (j < text.length && !/\s/.test(text[j])) j++;
+      let url = text.slice(i, j);
+      let descriptor = '';
+      if (url.endsWith(',')) {
+        url = url.replace(/,+$/, '');
+        i = j;
+      } else {
+        let k = j;
+        while (k < text.length && text[k] !== ',') k++;
+        descriptor = text.slice(j, k).trim();
+        i = k + 1;
+      }
+      let m;
+      if ((m = /^(\d+)w$/.exec(descriptor))) found.push({ url, w: +m[1] });
+      else if ((m = /^(\d*\.?\d+(?:e[+-]?\d+)?)x$/i.exec(descriptor))) found.push({ url, d: +m[1] });
+      else if (descriptor === '') found.push({ url, d: 1 });
+    }
+    const ratio = +G.devicePixelRatio || 1;
+    const widths = found.filter((c) => c.w !== undefined);
+    if (widths.length) {
+      const want = (+G.innerWidth || 0) * ratio;
+      widths.sort((a, b) => a.w - b.w);
+      return (widths.find((c) => c.w >= want) || widths[widths.length - 1]).url;
+    }
+    if (src !== null && src !== '' && !found.some((c) => c.d === 1)) found.push({ url: src, d: 1 });
+    if (!found.length) return '';
+    found.sort((a, b) => a.d - b.d);
+    return (found.find((c) => c.d >= ratio) || found[found.length - 1]).url;
+  }
+  // decode() calls waiting on an img: each settled as its request settled (EncodingError when it is broken or its
+  // pixels cannot be had), or rejected all when another request replaces it.
+  const decodeRefused = () => fail('EncodingError', 'The source image cannot be decoded.');
+  function settleDecode(state, resolve, reject) {
+    const rec = state && state.rec;
+    if (!rec) return reject(decodeRefused());
+    if (rec.kind === 'raster' && !imagePixelsOf(rec)) return reject(decodeRefused());
+    resolve();
   }
   function updateImageData(id) {
     const doc = N.owner(id);
@@ -1218,47 +1386,47 @@
     const src = N.getAttr(id, 'src');
     const srcset = N.getAttr(id, 'srcset');
     imageNaturals.delete(id);
+    const before = imageStates.get(id);
+    imageStates.delete(id);
+    if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
     if (src === null && srcset === null) return;
-    const n = (imageRequests.get(id) || 0) + 1;
+    // (Numbered across the images: a request of an img freed since finds its id given to another img, whose own
+    // request has another number.)
+    const n = ++imageRequestCount;
     imageRequests.set(id, n);
-    if (doc === N.main() && (srcset === null || srcset.trim() === '') && src !== null && src.trim() !== '') {
-      const rawSrc = src.trim();
-      let parsed = null;
-      try { parsed = new URL(rawSrc, documentBaseURL(doc)); } catch { parsed = null; }
-      if (parsed && parsed.protocol === 'blob:' && blobURLs.has(parsed.href)) {
-        const href = parsed.href;
-        queueTask(() => {
-          if (imageRequests.get(id) !== n) return;
-          imageRequests.delete(id);
-          const blob = blobURLs.get(href);
-          const rec = blob && blobData.get(blob);
-          const sz = rec ? putHostImage(rawSrc, rec.bytes) : null;
-          if (sz) { imageNaturals.set(id, sz); hostImageReady(id); }
-          fireEvent(wrap(id), new Event(sz || rec ? 'load' : 'error'));
-        });
-        return;
-      }
-      if (parsed && netRoute(parsed.href)) {
-        fetchRemoteImage(rawSrc, parsed.href).then((sz) => {
-          queueTask(() => {
-            if (imageRequests.get(id) !== n) return;
-            imageRequests.delete(id);
-            if (sz) {
-              imageNaturals.set(id, sz);
-              hostImageReady(id);
-            }
-            fireEvent(wrap(id), new Event(sz ? 'load' : 'error'));
-          });
-        });
-        return;
-      }
+    // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,
+    // still loads and fires, its listeners kept with its wrapper.)
+    const pin = liveWrapper(id);
+    const raw = chosenImageURL(src, srcset).trim();
+    let href = '';
+    if (raw !== '') try { href = new URL(raw, documentBaseURL(doc)).href; } catch { href = ''; }
+    const state = { url: href, rec: undefined, failed: false, waiters: [] };
+    imageStates.set(id, state);
+    // A blob's bytes as the request starts (the URL may be revoked before its task runs: the image still loads).
+    const blobRecord = href.startsWith('blob:') && blobURLs.has(href) ? blobData.get(blobURLs.get(href)) : null;
+    const blob = blobRecord ? blobRecord.bytes : null;
+    const settle = (rec) => {
+      if (imageRequests.get(id) !== n) return;
+      imageRequests.delete(id);
+      state.rec = rec;
+      state.failed = !rec && href !== '';
+      if (rec && (rec.w || rec.h)) imageNaturals.set(id, [rec.w, rec.h]);
+      if (rec && rec.shown) hostImageReady(id);
+      const waiting = state.waiters;
+      state.waiters = [];
+      for (const [resolve, reject] of waiting) settleDecode(state, resolve, reject);
+      const target = pin || wrap(id);
+      if (target) fireEvent(target, new Event(rec ? 'load' : 'error'));
+    };
+    if (href !== '' && doc === N.main() && netRoute(href)) {
+      fetchRemoteImage(raw, href).then((rec) => {
+        queueTask(() => settle(rec ? rememberImage(rec) : null));
+      });
+      return;
     }
     queueTask(() => {
       if (imageRequests.get(id) !== n) return;
-      imageRequests.delete(id);
-      let ok = (srcset !== null && srcset.trim() !== '') || (src !== null && src !== '');
-      if (ok && (srcset === null || srcset.trim() === '')) ok = imageExists(src, doc);
-      fireEvent(wrap(id), new Event(ok ? 'load' : 'error'));
+      settle(href === '' ? null : imageRecordAt(href, raw, doc, blob));
     });
   }
   {
@@ -1282,11 +1450,22 @@
       naturalWidth: { get() { return imageNaturals.get(this[ID])?.[0] ?? 0; }, configurable: true },
       naturalHeight: { get() { return imageNaturals.get(this[ID])?.[1] ?? 0; }, configurable: true },
       complete: { get() { return !imageRequests.has(this[ID]); }, configurable: true },
-      currentSrc: { get() { return this.src; }, configurable: true },
+      currentSrc: { get() { return imageStates.get(this[ID])?.url ?? ''; }, configurable: true },
       x: { get() { return Math.round(boxOf(this[ID]).x); }, configurable: true },
       y: { get() { return Math.round(boxOf(this[ID]).y); }, configurable: true },
     });
-    c.prototype.decode = function () { return Promise.resolve(); };
+    // Resolved once the image's pixels are had (decoded now, kept for a canvas), as Blink's decode() (image_loader.cc);
+    // rejected with an EncodingError when it is broken, has no src, or is replaced by another request first.
+    c.prototype.decode = function () {
+      const id = this[ID];
+      return new Promise((resolve, reject) => {
+        const doc = N.owner(id);
+        if (doc !== N.main() && !isFrameDocument(doc)) return reject(decodeRefused());
+        const state = imageStates.get(id);
+        if (state && imageRequests.has(id)) state.waiters.push([resolve, reject]);
+        else settleDecode(state, resolve, reject);
+      });
+    };
   });
   iface('HTMLIFrameElement', 'iframe', (c) => {
     reflect(c, 'src:u srcdoc name sandbox:t allow allowFullscreen:b:allowfullscreen width height referrerPolicy:s:referrerpolicy align scrolling frameBorder:s:frameborder longDesc:u:longdesc marginHeight:s:marginheight marginWidth:s:marginwidth');
@@ -1352,7 +1531,7 @@
   iface('HTMLTrackElement', 'track', (c) => reflect(c, 'kind src:u srclang label default:b'));
   iface('HTMLMapElement', 'map', (c) => {
     reflect(c, 'name');
-    Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id + '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id, '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'))); }, configurable: true });
   });
   iface('HTMLAreaElement', 'area', (c) => { reflect(c, 'alt coords shape noHref:b:nohref'); anchor(c); });
   // (The canvas element, its 2D context, ImageData, OffscreenCanvas and ImageBitmap: 0864-canvas.js.)
@@ -1370,6 +1549,7 @@
     c.prototype.assignedElements = function (options) { return this.assignedNodes(options).filter((n) => n.nodeType === 1); };
     c.prototype.assign = function (...nodes) {
       manualAssigned.set(this[ID], nodes.map(idOf));
+      manualPins.set(this, nodes);
       slotsChanged(N.root(this[ID]));
     };
   });
@@ -1388,9 +1568,11 @@
       if (pending) { pending.newState = newState; return; }
       const entry = { oldState, newState };
       pendingToggles.set(e, entry);
+      // (Its wrapper held until the task fires: a details script let go of keeps its listeners for it.)
+      const pin = liveWrapper(e);
       queueTask(() => {
         pendingToggles.delete(e);
-        if (entry.oldState !== entry.newState) fireEvent(wrap(e), new ToggleEvent('toggle', { oldState: entry.oldState, newState: entry.newState }));
+        if (entry.oldState !== entry.newState) fireEvent(pin || wrap(e), new ToggleEvent('toggle', { oldState: entry.oldState, newState: entry.newState }));
       });
     };
   }
@@ -1409,7 +1591,9 @@
       if (value !== undefined) this.returnValue = value;
       control(this[ID]).modal = false;
       const id = this[ID];
-      queueTask(() => fireSimple(id, 'close'));
+      // (The dialog held until its close event fired, its listeners with it.)
+      const pin = this;
+      queueTask(() => { if (pin) fireSimple(id, 'close'); });
     };
     c.prototype.requestClose = function (value) {
       if (fireSimple(this[ID], 'cancel', { cancelable: true })) this.close(value);
@@ -1460,11 +1644,11 @@
         },
         configurable: true,
       },
-      tBodies: { get() { const id = this[ID]; return cachedCollection(id + '\u0004tbodies', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tbody')))); }, configurable: true },
+      tBodies: { get() { const id = this[ID]; return cachedCollection(id, '\u0004tbodies', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tbody')))); }, configurable: true },
       rows: {
         get() {
           const id = this[ID];
-          return cachedCollection(id + '\u0004rows', () => liveList(HTMLCollection.prototype, () => {
+          return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => {
             const kids = childIds(id);
             const rowsOf = (s) => childIds(s).filter((x) => isHtml(x, 'tr'));
             const out = [];
@@ -1521,7 +1705,7 @@
   iface('HTMLTableCaptionElement', 'caption', (c) => reflect(c, 'align'));
   iface('HTMLTableColElement', 'col colgroup', (c) => reflect(c, 'span:p align ch:s:char chOff:s:charoff vAlign:s:valign width'));
   const sectionRows = (c) => {
-    Object.defineProperty(c.prototype, 'rows', { get() { const id = this[ID]; return cachedCollection(id + '\u0004rows', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tr')))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'rows', { get() { const id = this[ID]; return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tr')))); }, configurable: true });
     c.prototype.insertRow = function (index = -1) {
       const rows = this.rows;
       index = toLong(index);
@@ -1542,7 +1726,7 @@
   iface('HTMLTableRowElement', 'tr', (c) => {
     reflect(c, 'align ch:s:char chOff:s:charoff vAlign:s:valign bgColor:s:bgcolor');
     Object.defineProperties(c.prototype, {
-      cells: { get() { const id = this[ID]; return cachedCollection(id + '\u0004cells', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'td') || isHtml(x, 'th')))); }, configurable: true },
+      cells: { get() { const id = this[ID]; return cachedCollection(id, '\u0004cells', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'td') || isHtml(x, 'th')))); }, configurable: true },
       rowIndex: {
         get() {
           let table = N.parent(this[ID]);
@@ -1623,7 +1807,7 @@
     enumerated(c, 'enctype', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded', 'application/x-www-form-urlencoded');
     Object.defineProperty(c.prototype, 'encoding', Object.getOwnPropertyDescriptor(c.prototype, 'enctype'));
     Object.defineProperties(c.prototype, {
-      elements: { get() { const id = this[ID]; return cachedCollection(id + '\u0004elements', () => liveList(HTMLFormControlsCollection.prototype, () => formElements(id))); }, configurable: true },
+      elements: { get() { const id = this[ID]; return cachedCollection(id, '\u0004elements', () => liveList(HTMLFormControlsCollection.prototype, () => formElements(id))); }, configurable: true },
       length: { get() { return formElements(this[ID]).length; }, configurable: true },
     });
     Object.assign(c.prototype, {
@@ -1759,7 +1943,7 @@
       options: {
         get() {
           const id = this[ID];
-          return cachedCollection(id + '\u0004options', () => {
+          return cachedCollection(id, '\u0004options', () => {
             const l = liveList(HTMLOptionsCollection.prototype, () => optionsOf(id));
             optionsOwner.set(l, id);
             return l;
@@ -1768,7 +1952,7 @@
         configurable: true,
       },
       length: { get() { return optionsOf(this[ID]).length; }, set(n) { this.options.length = n; }, configurable: true },
-      selectedOptions: { get() { const id = this[ID]; return cachedCollection(id + '\u0004selected', () => liveList(HTMLCollection.prototype, () => optionsOf(id).filter(optionSelected))); }, configurable: true },
+      selectedOptions: { get() { const id = this[ID]; return cachedCollection(id, '\u0004selected', () => liveList(HTMLCollection.prototype, () => optionsOf(id).filter(optionSelected))); }, configurable: true },
       selectedIndex: {
         get() { return optionsOf(this[ID]).findIndex(optionSelected); },
         set(i) {
@@ -1814,7 +1998,7 @@
     });
   });
   iface('HTMLDataListElement', 'datalist', (c) => {
-    Object.defineProperty(c.prototype, 'options', { get() { const id = this[ID]; return cachedCollection(id + '\u0004options', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'option'))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'options', { get() { const id = this[ID]; return cachedCollection(id, '\u0004options', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'option'))); }, configurable: true });
   });
   iface('HTMLOptGroupElement', 'optgroup', (c) => reflect(c, 'disabled:b label'));
   const HTMLOptionElement = iface('HTMLOptionElement', 'option', (c) => {
@@ -1910,7 +2094,7 @@
     controlCommon(c);
     Object.defineProperties(c.prototype, {
       type: { get() { return 'fieldset'; }, configurable: true },
-      elements: { get() { const id = this[ID]; return cachedCollection(id + '\u0004elements', () => liveList(HTMLCollection.prototype, () => N.elements(id, 0, '').filter((e) => N.ns(e) === 1 && LISTED.has(N.string(e, 0))))); }, configurable: true },
+      elements: { get() { const id = this[ID]; return cachedCollection(id, '\u0004elements', () => liveList(HTMLCollection.prototype, () => N.elements(id, 0, '').filter((e) => N.ns(e) === 1 && LISTED.has(N.string(e, 0))))); }, configurable: true },
     });
   });
   iface('HTMLLegendElement', 'legend', (c) => {
@@ -1969,17 +2153,20 @@
     set nonce(v) { setA(this[ID], 'nonce', String(v)); }
     get autofocus() { return getA(this[ID], 'autofocus') !== null; }
   }
-  const animated = new Map();
+  const animated = new WeakMap(); // element's wrapper -> Map(attribute -> its animated string)
   function animatedString(id, attr) {
-    const key = id + ':' + attr;
-    let a = animated.get(key);
+    const w = wrap(id);
+    let strings = animated.get(w);
+    if (!strings) animated.set(w, (strings = new Map()));
+    let a = strings.get(attr);
     if (!a) {
       a = Object.freeze({
         get baseVal() { return getA(id, attr) ?? ''; },
         set baseVal(v) { setA(id, attr, String(v)); },
         get animVal() { return getA(id, attr) ?? ''; },
       });
-      animated.set(key, a);
+      strings.set(attr, a);
+      pins.set(a, w);
     }
     return a;
   }

@@ -358,8 +358,13 @@ impl View {
         if e.kind == PointerKind::Up && e.button == 0 {
             self.states_active = None;
         }
+        // Where the page's cursor is worked out again from when what is under the pointer changes (`update_cursor`),
+        // whatever the event: Chromium's last known mouse position. None over what has a cursor of its own (a bar, a
+        // date picker, a web view's iframe).
+        (self.cursor_point, self.cursor_key) = (Some((e.x, e.y)), None);
         // An open date picker first: it is over everything, and the wheel scrolls it, not the page.
         if self.date_picker_pointer(host, &e) {
+            self.cursor_point = None;
             return true;
         }
         if self.field_wheel(&e, local) {
@@ -367,6 +372,7 @@ impl View {
         }
         // A scrolling box's bars: their thumbs dragged, their arrows and tracks pressed.
         if self.box_bar_pointer(&e) {
+            self.cursor_point = None;
             return true;
         }
         // The wheel scrolls the innermost page under the pointer that can scroll that way: an iframe's first.
@@ -379,6 +385,7 @@ impl View {
         }
         if self.scroll_pointer(&e, local) {
             self.states_at = None;
+            self.cursor_point = None;
             return true;
         }
         self.states_at = Some(local);
@@ -399,14 +406,17 @@ impl View {
             && self.page.nodes[frame].tag.as_deref() == Some("iframe")
             && host.frame_pointer(frame, &e)
         {
+            self.cursor_point = None;
             return true;
         }
         if self.field_pointer(host, &e, (e.x, e.y), over) {
             return true;
         }
         if e.kind == PointerKind::Down && e.button == 0 && self.date_press(local.0, local.1) {
+            self.cursor_point = None;
             return true;
         }
+        // (A text selection: its drag keeps the I-beam, `update_cursor` waits for its release.)
         if self.select_pointer(&e, local, over) {
             return true;
         }
@@ -438,6 +448,43 @@ impl View {
         }
         self.cursor = self.cursor_for(over, (e.x, e.y));
         true
+    }
+
+    /// The cursor where the pointer rests, worked out again when what is under it may have changed since (a state, a
+    /// script's style, class or stylesheet, a page compiled again, a scroll, an iframe's page): Chromium's
+    /// EventHandler::UpdateCursor, which ScheduleCursorUpdate runs 50 ms after a style changed a cursor
+    /// (LayoutObject::StyleDidChange), hit-testing the last mouse position with no move. Here at the end of each frame.
+    /// Over a page of ours in an iframe, its cursor (its own frame, drawn in this one, worked it out): the view under the
+    /// pointer owns it, as Chromium's CursorManager shows the cursor of the widget under the mouse.
+    pub(crate) fn update_cursor(&mut self) {
+        let Some(p) = self.cursor_point else { return };
+        // A text selection dragged, a field's text: the I-beam the drag's moves give (Chromium's SelectCursor keeps it
+        // while a selection is dragged).
+        if self.selecting && self.held || self.field_selecting {
+            return;
+        }
+        let local = (p.0 - self.bounds.x, p.1 - self.bounds.y);
+        let cursor = if let Some(frame) = self.frame_under(p, local) {
+            match self.iframes.get(&frame).and_then(|f| f.view.as_ref()) {
+                Some(view) => view.cursor,
+                None => return,
+            }
+        } else {
+            let key = (p, self.states_key, self.doc.revision(), self.page_serial, self.cursor_generation);
+            if self.cursor_key == Some(key) {
+                return;
+            }
+            self.cursor_key = Some(key);
+            let over = self.hit_at(local.0, local.1);
+            self.cursor_for(over, p)
+        };
+        if cursor != self.cursor {
+            static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *TRACE.get_or_init(|| std::env::var_os("FROG_TRACE_CURSOR").is_some()) {
+                eprintln!("update_cursor: {:?} -> {cursor:?} at ({:.0}, {:.0}), no move", self.cursor, p.0, p.1);
+            }
+            self.cursor = cursor;
+        }
     }
 
     fn background(&self, n: usize, hovered: bool) -> u32 {

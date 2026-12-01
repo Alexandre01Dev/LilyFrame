@@ -139,7 +139,7 @@ class App extends EventEmitter {
 
   /** Electron's global fallback user agent, of the sessions and pages without one of their own: the default until set. */
   get userAgentFallback() {
-    return this._userAgentFallback || require('./versions.cjs').userAgent();
+    return this._userAgentFallback || require('./versions.cjs').userAgent(this);
   }
   set userAgentFallback(ua) {
     this._userAgentFallback = ua ? String(ua) : null;

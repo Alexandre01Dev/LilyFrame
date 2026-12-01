@@ -17,11 +17,19 @@
 //   - it runs as a packaged app runs (UNBOUND_ELECTRON_PACKAGED=1: app.isPackaged, no dev server looked for), its V8
 //     heaps written to <scratch>/heaps for scalpel;
 //   - it is a process group of its own: stopping it ends the main process, its FrogLight windows and anything they
-//     started, then the scratch folder is deleted. Whatever is still running when this process exits is killed then.
+//     started, then the scratch folder is deleted. Whatever is still running when this process exits is killed then;
+//   - VS Code is isolated further (vscodeIsolation): its home alone would not keep it off the user's VS Code, which it
+//     finds by its data folders and shared storage. It runs as a portable VS Code, its user data, extensions and shared
+//     data (Recently Opened) in folders of its own in the scratch folder, with settings that keep it from updating
+//     itself, sending telemetry or updating extensions.
+//
+// Its settings, chosen before it starts (tools/scalpel-run-settings.cjs), pass FrogLight's options to every window
+// (UNBOUND_ELECTRON_FROGLIGHT_ARGS) and unbound-electron's variables to its main process; its log says them first.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const runSettings = require('./scalpel-run-settings.cjs');
 
 const MIB = 1048576;
 const LAUNCHER = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
@@ -168,6 +176,44 @@ function probe(bundle, { free = freeBytes() } = {}) {
   throw new Error(`no app.asar and no app folder in ${shortPath(resources)}: not an Electron app this can start`);
 }
 
+// ---- VS Code's isolation ----
+
+// (What a run of VS Code is given in its fresh user data: it neither updates itself nor its extensions, nor sends
+// telemetry, nor fetches experiments; the user's VS Code is not asked about anything.)
+const VSCODE_SETTINGS = {
+  'update.mode': 'none',
+  'update.showReleaseNotes': false,
+  'telemetry.telemetryLevel': 'off',
+  'extensions.autoUpdate': false,
+  'extensions.autoCheckUpdates': false,
+  'workbench.enableExperiments': false,
+  'workbench.settings.enableNaturalLanguageSearch': false,
+};
+
+/**
+ * A run of VS Code kept apart from the user's: under `dir`, a portable folder (VSCODE_PORTABLE: VS Code's portable
+ * mode, where it looks for its data and argv.json), its user data with VSCODE_SETTINGS, its extensions and its shared
+ * data (shared storage, Recently Opened among it: otherwise ~/.vscode-shared, which the scratch home would also keep
+ * out). Returns { env, args, folders }: the variable and the command line's options that point VS Code there.
+ */
+function vscodeIsolation(dir) {
+  const root = path.join(dir, 'vscode');
+  const folders = {
+    portable: path.join(root, 'portable'),
+    userData: path.join(root, 'user-data'),
+    extensions: path.join(root, 'extensions'),
+    shared: path.join(root, 'shared'),
+  };
+  for (const folder of Object.values(folders)) fs.mkdirSync(folder, { recursive: true });
+  fs.mkdirSync(path.join(folders.userData, 'User'), { recursive: true });
+  fs.writeFileSync(path.join(folders.userData, 'User', 'settings.json'), `${JSON.stringify(VSCODE_SETTINGS, null, 2)}\n`);
+  return {
+    env: { VSCODE_PORTABLE: folders.portable },
+    args: ['--user-data-dir', folders.userData, '--extensions-dir', folders.extensions, '--shared-data-dir', folders.shared],
+    folders,
+  };
+}
+
 // ---- a run ----
 
 const runs = new Map();
@@ -221,14 +267,28 @@ function makeHome(dir, base = homeBase()) {
   return { home: link, own: false };
 }
 
-/** The environment of a run: this one's, less what belongs to the process starting it, with the run's own. */
-function runEnv(base, own) {
+/**
+ * The environment of a run: this one's, less what belongs to the process starting it, with the run's own, and what its
+ * settings pass (tools/scalpel-run-settings.cjs's runOf: { args, env }): their variables, set even when empty, and
+ * their FrogLight arguments after any UNBOUND_ELECTRON_FROGLIGHT_ARGS already has, as a JSON array. The user agent is
+ * the settings' alone (the app's "User agent", or scalpel's --user-agent): one this process has is not passed on, so
+ * that an empty setting is LilyFrame's own user agent, as it says. That is UNBOUND_ELECTRON_USER_AGENT and LilyFrame's
+ * own LILYFRAME_USER_AGENT, which unbound-electron (lib/electron/versions.cjs) and the JS bridge read after it.
+ */
+function runEnv(base, own, settings = null) {
   const env = { ...base };
-  for (const name of ['UNBOUND_ELECTRON_QUIET', 'UNBOUND_ELECTRON_MAIN', 'UNBOUND_ELECTRON_SITE', 'UNBOUND_ELECTRON_JS_FLAGS_SET', 'UNBOUND_ELECTRON_HEAP_STATS', 'FROGLIGHT_STATS', 'SCALPEL_WINDOW_TEST', 'ELECTRON_RUN_AS_NODE']) delete env[name];
+  for (const name of ['UNBOUND_ELECTRON_QUIET', 'UNBOUND_ELECTRON_MAIN', 'UNBOUND_ELECTRON_SITE', 'UNBOUND_ELECTRON_JS_FLAGS_SET', 'UNBOUND_ELECTRON_HEAP_STATS', 'FROGLIGHT_STATS', 'SCALPEL_WINDOW_TEST', 'ELECTRON_RUN_AS_NODE', 'UNBOUND_ELECTRON_USER_AGENT', 'LILYFRAME_USER_AGENT']) delete env[name];
   // (The bridge check scalpel's own window turned off by default is on again: the app may need all of the bridge.)
   if (env.SCALPEL_BRIDGE_CHECK_DEFAULTED === '1') delete env.UNBOUND_ELECTRON_BRIDGE_CHECK;
   delete env.SCALPEL_BRIDGE_CHECK_DEFAULTED;
   for (const [name, value] of Object.entries(own)) if (value) env[name] = value;
+  if (settings) {
+    for (const [name, value] of Object.entries(settings.env || {})) env[name] = String(value);
+    if (settings.args && settings.args.length) {
+      const before = env.UNBOUND_ELECTRON_FROGLIGHT_ARGS ? runSettings.extraArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS).args : [];
+      env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = JSON.stringify([...before, ...settings.args]);
+    }
+  }
   return env;
 }
 
@@ -248,9 +308,11 @@ function lines(stream, give) {
 /**
  * The app of `bundle` started on unbound-electron, as said at the top. `dispatch` hears { type: 'unbound-log', id,
  * lines }, { type: 'unbound-started', id, pid, dir }, { type: 'unbound-exit', id, code, signal } and
- * { type: 'unbound-failed', id, message }. `env` is the environment to start from (this process's by default).
+ * { type: 'unbound-failed', id, message }. `settings` is what the run's settings pass ({ args, env }, none by default);
+ * `vscode`, that the app is VS Code, isolated as vscodeIsolation says; `env` the environment to start from (this
+ * process's by default).
  */
-async function start({ id, bundle }, dispatch, { env = process.env } = {}) {
+async function start({ id, bundle, settings = null, vscode = false }, dispatch, { env = process.env } = {}) {
   const say = (...text) => dispatch({ type: 'unbound-log', id, lines: text });
   const run = { id, dir: null, home: null, child: null, pid: null, stopped: false, timer: null };
   runs.set(id, run);
@@ -288,8 +350,11 @@ async function start({ id, bundle }, dispatch, { env = process.env } = {}) {
     if (made.own) run.home = home;
     const heaps = path.join(run.dir, 'heaps');
     fs.mkdirSync(heaps);
-    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1' });
-    const child = spawn(process.execPath, [LAUNCHER, app], { cwd: home, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const isolated = vscode ? vscodeIsolation(run.dir) : { env: {}, args: [] };
+    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1', ...isolated.env }, settings);
+    if (settings && (settings.args.length || Object.keys(settings.env).length)) say(`its settings: ${runSettings.describe(settings)}`);
+    if (vscode) say(`VS Code isolated: portable, its own user data, extensions and shared data, in ${shortPath(path.join(run.dir, 'vscode'))}; no updates, no telemetry`);
+    const child = spawn(process.execPath, [LAUNCHER, app, ...isolated.args], { cwd: home, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     run.child = child;
     run.pid = child.pid;
     lines(child.stdout, (l) => dispatch({ type: 'unbound-log', id, lines: l }));
@@ -344,4 +409,4 @@ function running() {
   return [...runs.values()].map(({ id, pid, dir }) => ({ id, pid, dir }));
 }
 
-module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, homeBase, makeHome, start, stop, stopAll, running };
+module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, vscodeIsolation, VSCODE_SETTINGS, homeBase, makeHome, start, stop, stopAll, running };

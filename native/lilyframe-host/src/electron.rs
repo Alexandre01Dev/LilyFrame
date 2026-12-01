@@ -67,6 +67,9 @@ pub struct Init {
     /// is a renderer's. Its other files, its fetches and its cookies are asked of it (`answers`, `cookie`), so that they go
     /// through the window's session: its webRequest listeners, its interception, its cookies.
     pub network: bool,
+    /// The page's user agent (its webContents' as the main process says it: the one set on it, its session's, or
+    /// `app.userAgentFallback`), navigator's in the page; none from an older main process.
+    pub user_agent: Option<String>,
 }
 
 #[derive(Default)]
@@ -141,6 +144,99 @@ pub fn with_page<R>(id: u64, f: impl FnOnce() -> R) -> R {
 /// The page this thread's calls are for (`with_page`), 0 for the window's own.
 pub fn current_page() -> u64 {
     CURRENT.with(Cell::get)
+}
+
+/// An iframe of a page from the web whose document the main process loaded (`load_frame`), as Chromium's network
+/// service loads a subframe's: its id there (its `WebFrameMain`'s routing id) and its address, the one it ended at.
+/// Its page's requests, files and cookies are asked of the main process as that frame's (`in_frame`): the frame's
+/// address is their initiator and what their root-relative names are read against, its origin their cookies'.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebFrame {
+    pub id: u64,
+    pub url: String,
+}
+
+thread_local! {
+    /// The iframe the calls of this thread are for (`in_frame`); None for the page's own (its main frame).
+    static FRAME: std::cell::RefCell<Option<WebFrame>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with this thread's calls for the iframe `frame` of the page (None: as they were, the main frame's outside
+/// any), as each of a page's frames asks its network as itself in Chromium (a request's initiator, its
+/// `details.frame`); a frame of no address of its own (a srcdoc's) asks as the frame around it. Nested calls restore
+/// the frame before them.
+pub fn in_frame<R>(frame: Option<&WebFrame>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<WebFrame>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            FRAME.with(|c| *c.borrow_mut() = before);
+        }
+    }
+    let Some(frame) = frame else { return f() };
+    let _restore = Restore(FRAME.with(|c| c.replace(Some(frame.clone()))));
+    f()
+}
+
+/// The iframe this thread's calls are for (`in_frame`), None for the page's main frame.
+pub fn current_frame() -> Option<WebFrame> {
+    FRAME.with(|c| c.borrow().clone())
+}
+
+/// `,"frame":<id>` for a request made for an iframe (`in_frame`), empty for the main frame's.
+fn frame_member() -> String {
+    current_frame().map(|f| format!(",\"frame\":{}", f.id)).unwrap_or_default()
+}
+
+/// An iframe's document as the main process loaded it (`load_frame`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedFrame {
+    /// The frame, at the address its document ended at (after redirects), its query and fragment kept.
+    pub frame: WebFrame,
+    /// The file the document's bytes were kept in, in the folder that stands for its origin (`root`, for `base`).
+    pub file: String,
+    pub root: String,
+    pub base: String,
+    /// The answer's HTTP status.
+    pub status: u16,
+}
+
+/// The document of an iframe at `url` (an address of the web) of a page from the web, named `name`, loaded by the main
+/// process as Chromium loads a subframe's: through the window's session (its `webRequest` listeners see a request of
+/// type `subFrame`, its cookies go with it), its redirects followed, the frame made in its frame tree (its
+/// `frame-created`, `did-start-navigation`, `did-frame-navigate`). The frame it is in is `in_frame`'s (the page's main
+/// frame outside it). Err with why it shows nothing (the network's error, or no main process).
+pub fn load_frame(url: &str, name: &str) -> Result<LoadedFrame, String> {
+    if !network_page() {
+        return Err("not a page from the web".into());
+    }
+    let parent = current_frame().map_or(0, |f| f.id);
+    let asked = format!("{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}}}", crate::json::quote(url), crate::json::quote(name));
+    let answer = request(&asked).ok_or("the main process did not answer")?;
+    loaded_frame(&answer)
+}
+
+/// The main process's answer to `frame-load` read: `{frame, url, file, root, base, status}`, or `{error}`.
+fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
+    let json = crate::json::parse(answer).ok_or("the main process's answer is not JSON")?;
+    if let Some(error) = json.get("error").and_then(|e| e.str()) {
+        return Err(error.to_owned());
+    }
+    let text = |key: &str| json.get(key).and_then(|v| v.str()).filter(|v| !v.is_empty()).map(str::to_owned).ok_or(format!("no {key} in the answer"));
+    let id = json.get("frame").and_then(|v| v.num()).filter(|n| *n >= 1.0).ok_or("no frame in the answer")? as u64;
+    let status = json.get("status").and_then(|v| v.num()).unwrap_or(200.0) as u16;
+    Ok(LoadedFrame { frame: WebFrame { id, url: text("url")? }, file: text("file")?, root: text("root")?, base: text("base")?, status })
+}
+
+/// An iframe the main process loaded (`load_frame`) has its document up, its scripts run: Electron's
+/// `did-frame-finish-load` for it.
+pub fn frame_loaded(id: u64) {
+    send_event(&format!("{{\"ev\":\"frame-loaded\",\"frame\":{id}}}"));
+}
+
+/// An iframe the main process loaded is gone (taken out of its page, or its page with it): its `WebFrameMain` detached.
+pub fn frame_gone(id: u64) {
+    send_event(&format!("{{\"ev\":\"frame-gone\",\"frame\":{id}}}"));
 }
 
 /// Whether this window belongs to an Electron app's main process.
@@ -301,7 +397,8 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 };
                 let (standard_schemes, secure_schemes) = (schemes("standardSchemes"), schemes("secureSchemes"));
                 let network = json.get("network").and_then(|n| n.boolean()).unwrap_or(false);
-                break Init { text, preload, url, standard_schemes, secure_schemes, network };
+                let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
+                break Init { text, preload, url, standard_schemes, secure_schemes, network, user_agent };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -357,6 +454,10 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
     if init.network && web_address(href) {
         out.push_str(",\"network\":true");
     }
+    // (Its webContents' user agent, navigator's: a Chromium renderer takes its frame's at commit, an iframe's included.)
+    if let Some(agent) = &init.user_agent {
+        out.push_str(&format!(",\"userAgent\":{}", crate::json::quote(agent)));
+    }
     out
 }
 
@@ -388,6 +489,10 @@ pub fn network_address(name: &str) -> Option<String> {
     if web_address(name) {
         return Some(name.to_owned());
     }
+    // (An iframe's page names its files from its own origin, as its own document's address is read.)
+    if let Some(frame) = current_frame() {
+        return network_address_from(&frame.url, name);
+    }
     let page = link.init.url.as_deref()?;
     network_address_from(page, name)
 }
@@ -406,17 +511,19 @@ fn network_address_from(page: &str, name: &str) -> Option<String> {
 
 /// A page from the web's `document.cookie` (`set` None) or a cookie its script sets (`set` Some): its session's cookies
 /// for the page's address, as the main process keeps them with the ones its servers set (HttpOnly ones neither read
-/// nor replaced). None outside a page from the web, and when the main process does not answer.
+/// nor replaced). An iframe's (`in_frame`) are its own origin's. None outside a page from the web, and when the main
+/// process does not answer.
 pub fn cookie(url: &str, set: Option<&str>) -> Option<String> {
     if !network_page() {
         return None;
     }
+    let frame = frame_member();
     match set {
         None => {
-            let answer = request(&format!("{{\"t\":\"cookie-get\",\"url\":{}}}", crate::json::quote(url)))?;
+            let answer = request(&format!("{{\"t\":\"cookie-get\",\"url\":{}{frame}}}", crate::json::quote(url)))?;
             crate::json::parse(&answer).and_then(|j| j.str().map(str::to_owned))
         }
-        Some(line) => request(&format!("{{\"t\":\"cookie-set\",\"url\":{},\"cookie\":{}}}", crate::json::quote(url), crate::json::quote(line))),
+        Some(line) => request(&format!("{{\"t\":\"cookie-set\",\"url\":{},\"cookie\":{}{frame}}}", crate::json::quote(url), crate::json::quote(line))),
     }
 }
 
@@ -450,7 +557,7 @@ pub fn scheme_file(url: &str) -> Option<String> {
     if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
         return known.clone();
     }
-    let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{}}}", crate::json::quote(url)))?;
+    let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{}{}}}", crate::json::quote(url), frame_member()))?;
     let file = crate::json::parse(&answer).and_then(|j| j.get("path").and_then(|p| p.str()).map(str::to_owned));
     let mut cache = link.files.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= 65536 {
@@ -478,7 +585,7 @@ fn initial_address(url: &str, address: &str) -> Option<String> {
 /// it (`{status, statusText, headers, body64}`), None when the main process does not answer. Not cached: a request may
 /// carry a body (an API's POST) and its answer change.
 pub fn protocol_fetch(request_json: &str) -> Option<String> {
-    request(&format!("{{\"t\":\"protocol-fetch\",\"request\":{request_json}}}"))
+    request(&format!("{{\"t\":\"protocol-fetch\",\"request\":{request_json}{}}}", frame_member()))
 }
 
 fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
@@ -724,6 +831,24 @@ mod tests {
         assert_eq!(page_schemes_of(&init, "app-other://x/"), r#","standardSchemes":["app-std"]"#);
         assert_eq!(page_schemes_of(&init, "http://app-std/"), r#","standardSchemes":["app-std"]"#);
         assert_eq!(page_schemes_of(&Init::default(), "app-std://app/"), "");
+    }
+
+    /// The page is told its webContents' user agent (INIT's `userAgent`), navigator's, whatever its address (an iframe's
+    /// document too, as Chromium's renderer takes its frame's at commit); nothing from a main process that gives none or
+    /// an empty one.
+    #[test]
+    fn a_page_is_told_its_web_contents_user_agent() {
+        let read = |init: &str| {
+            let mut frames = Vec::new();
+            write_frame(&mut frames, INIT, init.as_bytes()).unwrap();
+            handshake(&mut std::io::Cursor::new(frames), Box::new(std::io::sink()), "t", 1, None).unwrap().init.clone()
+        };
+        let init = read(r#"{"preload":"","userAgent":"Example/2.0 (Test) \"q\""}"#);
+        assert_eq!(init.user_agent.as_deref(), Some(r#"Example/2.0 (Test) "q""#));
+        assert_eq!(page_schemes_of(&init, "https://claude.ai/"), r#","userAgent":"Example/2.0 (Test) \"q\"""#);
+        assert_eq!(page_schemes_of(&init, "about:blank"), r#","userAgent":"Example/2.0 (Test) \"q\"""#);
+        assert_eq!(read(r#"{"userAgent":"  "}"#).user_agent, None);
+        assert_eq!(page_schemes_of(&read("{}"), "https://claude.ai/"), "");
     }
 
     /// A page from the web is told so (its navigations and document.cookie are the main process's), for an address of

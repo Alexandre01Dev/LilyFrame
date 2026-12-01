@@ -70,6 +70,29 @@ pub mod prop {
     pub const LABEL_FOR: u16 = 33;
     pub const TRANSITIONS: u16 = 34;
     pub const ANIMATIONS: u16 = 35;
+    /// Each keyframe's transformation as its functions (`compiler::transform::TransformSource::encode`), written after
+    /// ANIMATIONS when an animation moves a transformation (format 14 too: an older reader skips it and interpolates
+    /// the keyframes' matrices): an i32, the animations' count, then for each its keyframes' count (i32) and for each
+    /// keyframe the count of its numbers (i32, 0 for none) and the numbers (doubles).
+    pub const ANIMATION_TRANSFORMS: u16 = 54;
+    /// An element's transformation as its functions (`compiler::transform::TransformSource::encode`), when it draws
+    /// one: an i32, the count of its numbers, then the numbers (doubles). A transition of it interpolates them (format
+    /// 14 too: an older reader skips it and interpolates the matrices).
+    pub const TRANSFORM_SOURCE: u16 = 55;
+    /// A box's or a text leaf's visibility when it is not visible, drawn or computed (`Node::visibility`): two bytes,
+    /// as drawn then as computed (0 visible, 1 hidden, 2 collapse). An element's differ while a transition of its
+    /// visibility runs, which the host runs to its end (format 14 too: an older reader skips it, its colours faded as
+    /// they are drawn).
+    pub const VISIBILITY: u16 = 56;
+    /// After ANIMATIONS, when one of them names visibility (`motion::field::VISIBILITY`): each keyframe's visibility
+    /// (`Keyframe::visibility`), an i32, the animations' count, then for each its keyframes' count (i32) and a byte per
+    /// keyframe (format 14 too: an older reader skips it, the element's visibility then not animated).
+    pub const ANIMATION_VISIBILITY: u16 = 57;
+    /// After ANIMATIONS, when one of them names box-shadow (`motion::field::SHADOW`): each keyframe's shadows
+    /// (`Keyframe::shadows`), an i32, the animations' count, then for each its keyframes' count (i32) and for each
+    /// keyframe the count of its shadows (i32, -1 for none known) and each shadow as BOX_SHADOW lays one out (format 14
+    /// too: an older reader skips it, the shadows then not animated).
+    pub const ANIMATION_SHADOWS: u16 = 58;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
@@ -107,6 +130,32 @@ pub mod prop {
     /// A box's columns (document ABI 44): the core's `lf_ui_multicol`, 32 bytes (see the node's `multicol`), skipped by
     /// older readers. 50 is BOX_SHADOW (H4.2).
     pub const MULTICOL: u16 = 51;
+    /// A box that scrolls: the bars its style gives it (scrollbar-width, scrollbar-color, ::-webkit-scrollbar; see the
+    /// node's `scrollbar`), skipped by older readers (the platform's bars drawn). 52 is RADII_Y_PERCENT.
+    pub const SCROLLBAR: u16 = 53;
+}
+
+/// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
+/// hovered, held).
+pub mod scrollbar_flag {
+    pub const HIDDEN: u8 = 1;
+    pub const THIN: u8 = 2;
+    pub const WEBKIT: u8 = 4;
+    pub const THUMB: u8 = 8;
+    pub const TRACK: u8 = 16;
+    pub const THUMB_HOVER: u8 = 32;
+    pub const THUMB_ACTIVE: u8 = 64;
+}
+
+/// A shadow as BOX_SHADOW and ANIMATION_SHADOWS lay it out: its offsets, blur and spread (doubles), its colour (u32)
+/// and a byte, 1 for inset.
+fn shadow(b: &mut Writer, s: &crate::node::Shadow) {
+    b.f64(s.x);
+    b.f64(s.y);
+    b.f64(s.blur);
+    b.f64(s.spread);
+    b.u32(s.rgba.unwrap_or(0));
+    b.u8(s.inset as u8);
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -452,6 +501,23 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
             }
         });
     }
+    // Its transformation's functions, which a transition of it interpolates.
+    if let Some(source) = n.transform_source.as_deref() {
+        add(prop::TRANSFORM_SOURCE, &|b| {
+            let numbers = source.encode();
+            b.i32(numbers.len() as i32);
+            for v in numbers {
+                b.f64(v);
+            }
+        });
+    }
+    // Its visibility when it is not visible, as drawn and as computed (a transition of it runs while they differ).
+    if n.visibility != [crate::node::VISIBLE; 2] {
+        add(prop::VISIBILITY, &|b| {
+            b.u8(n.visibility[0]);
+            b.u8(n.visibility[1]);
+        });
+    }
     // Its animations (format 10), its keyframes as its values, and its own opacity when one animates it.
     // Its group opacity (format 12): an element drawn as one picture faded as a whole, compiled at opacity 1.
     if let Some(group) = n.group_opacity {
@@ -516,6 +582,28 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     // BLEND (46), an element's mix-blend-mode: a byte, 1 multiply … 15 luminosity (not written for normal).
     if n.blend != 0 {
         add(prop::BLEND, &|b| b.u8(n.blend));
+    }
+    // SCROLLBAR (53), a scrolling box's own bars: a byte of `scrollbar_flag`s, then the colours it says follow (u32s,
+    // straight 0xRRGGBBAA: thumb, track, thumb hovered, thumb held), then the thumb's corner radius and its inset from
+    // the track's edges (floats, CSS pixels).
+    if let Some(bar) = n.scrollbar.as_deref() {
+        use scrollbar_flag::*;
+        add(prop::SCROLLBAR, &|b| {
+            let colours = [(THUMB, bar.thumb), (TRACK, bar.track), (THUMB_HOVER, bar.thumb_hover), (THUMB_ACTIVE, bar.thumb_active)];
+            let mut flags = 0;
+            for (flag, on) in [(HIDDEN, bar.hidden), (THIN, bar.thin), (WEBKIT, bar.webkit)] {
+                flags |= if on { flag } else { 0 };
+            }
+            for (flag, colour) in colours {
+                flags |= if colour.is_some() { flag } else { 0 };
+            }
+            b.u8(flags);
+            for colour in colours.iter().filter_map(|c| c.1) {
+                b.u32(colour);
+            }
+            b.f32(bar.thumb_radius as f32);
+            b.f32(bar.thumb_inset as f32);
+        });
     }
     // MATH (49; 48 is DATE_INPUT on the unified branches), a MathML box's layout (document ABI 42: display: math, or an
     // mtable's inline table): a byte, its kind (LF_UI_MATH_*: 1 row, 2 token, 3 fraction, 4 sub, 5 sup, 6 subsup, 7 under,
@@ -597,6 +685,51 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
                 }
             }
         });
+        if animations.iter().any(|a| a.frames.iter().any(|k| k.transform_source.is_some())) {
+            add(prop::ANIMATION_TRANSFORMS, &|b| {
+                b.i32(animations.len() as i32);
+                for a in animations {
+                    b.i32(a.frames.len() as i32);
+                    for k in &a.frames {
+                        let numbers = k.transform_source.as_deref().map(|t| t.encode()).unwrap_or_default();
+                        b.i32(numbers.len() as i32);
+                        for v in numbers {
+                            b.f64(v);
+                        }
+                    }
+                }
+            });
+        }
+        if animations.iter().any(|a| a.fields & crate::motion::field::SHADOW != 0) {
+            add(prop::ANIMATION_SHADOWS, &|b| {
+                b.i32(animations.len() as i32);
+                for a in animations {
+                    b.i32(a.frames.len() as i32);
+                    for k in &a.frames {
+                        let Some(shadows) = &k.shadows else {
+                            b.i32(-1);
+                            continue;
+                        };
+                        let count = shadows.len().min(255);
+                        b.i32(count as i32);
+                        for s in &shadows[..count] {
+                            shadow(b, s);
+                        }
+                    }
+                }
+            });
+        }
+        if animations.iter().any(|a| a.fields & crate::motion::field::VISIBILITY != 0) {
+            add(prop::ANIMATION_VISIBILITY, &|b| {
+                b.i32(animations.len() as i32);
+                for a in animations {
+                    b.i32(a.frames.len() as i32);
+                    for k in &a.frames {
+                        b.u8(k.visibility);
+                    }
+                }
+            });
+        }
     }
     // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
     if let Some(date) = n.date_input.as_deref() {
@@ -631,12 +764,7 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
             let count = shadows.len().min(255);
             b.u8(count as u8);
             for s in &shadows[..count] {
-                b.f64(s.x);
-                b.f64(s.y);
-                b.f64(s.blur);
-                b.f64(s.spread);
-                b.u32(s.rgba.unwrap_or(0));
-                b.u8(s.inset as u8);
+                shadow(b, s);
             }
         });
     }

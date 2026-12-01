@@ -179,7 +179,14 @@ impl Compilation {
         if animates_opacity {
             animated_opacity = group_opacity;
         }
-        let before_finish = (lists.is_some() && !hidden && !none).then(|| c.clone());
+        // (Its keyframes are computed from its own visibility, not from the one an animation or a transition draws.)
+        let before_finish = (lists.is_some() && !hidden && !none).then(|| {
+            let mut before = c.clone();
+            if let Some(h) = self.visibility_held.get(&element) {
+                (before.visible, before.collapsed) = h.base;
+            }
+            before
+        });
         let best_effort = self.options.best_effort;
         let mut style = if hidden {
             let mut sink = HashSet::new();
@@ -350,6 +357,21 @@ impl Compilation {
             let animated_opacity = if animations.is_some() { animated_opacity } else { None };
             node.motion = (transitions.is_some() || animations.is_some())
                 .then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }));
+            // Its transformation's functions, for a transition of it, when it draws one (as `finish` folds them).
+            node.transform_source = m
+                .filter(|_| !node.style.transform.is_none())
+                .and_then(|m| {
+                    super::transform::TransformSource::of(
+                        m.transform.as_deref(),
+                        m.translate.as_deref(),
+                        m.rotate.as_deref(),
+                        m.scale.as_deref(),
+                        m.transform_origin.as_deref(),
+                        &super::transform::compiled_length,
+                    )
+                })
+                .filter(|s| s.matrix().map(|t| t.to_ui()) == Some(node.style.transform))
+                .map(Box::new);
             node.group_opacity = if none { None } else { group_opacity };
             // A filter that draws (even brightness(1) or opacity() alone): a filtered layer, an empty filter at least, so its
             // text is drawn in grayscale as Edge draws it.
@@ -365,6 +387,9 @@ impl Compilation {
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
             node.blend = if none { 0 } else { c.mix_blend };
+            // Its own bars (scrollbar-width, scrollbar-color, ::-webkit-scrollbar), on a box that scrolls.
+            let scrolls = |o: &str| matches!(o, "auto" | "scroll" | "overlay");
+            node.scrollbar = c.scrollbar.filter(|_| !none && (scrolls(&c.overflow_x) || scrolls(&c.overflow_y))).map(Box::new);
             node.backdrop = match c.backdrop_filter.as_deref() {
                 Some(f) if !none => Some(Box::new(crate::node::Backdrop { filter: f.to_filter(c.color).unwrap_or_default(), opacity: f.opacity })),
                 _ => None,
@@ -380,6 +405,7 @@ impl Compilation {
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.selectable = c.selectable;
             node.no_pointer = c.pointer_none || !c.visible;
+            node.visibility = self.visibility_of(element, &c);
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);
             node.multicol = if inside { None } else { super::finish::multicol_of(&c).map(Box::new) };
@@ -1065,6 +1091,7 @@ impl Compilation {
             n.name = Some("#text".into());
             n.selectable = c.selectable;
             n.no_pointer = c.pointer_none || !c.visible;
+            n.visibility = [crate::node::visibility_code(c.visible, c.collapsed); 2];
             n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
             n.selection_rgba = c.selection_background.unwrap_or(0);
             n.selection_text_rgba = c.selection_text.unwrap_or(0);
@@ -1985,8 +2012,12 @@ pub fn is_toggle(dom: &crate::html::Dom, element: ElementId) -> Option<Control> 
     toggle_kind(&e.attr("type").unwrap_or("").trim().lower_invariant())
 }
 
-/// Its box-shadows, a colour left out being the text colour.
-fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
+/// Its box-shadows, a colour left out being the text colour; none on a box not visible (CSS 2 §11.2: an invisible box
+/// draws nothing, its shadows neither, as Blink paints none: its colours are faded out, these are not).
+pub(super) fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
+    if !c.visible {
+        return None;
+    }
     let all = c.box_shadows.as_ref().filter(|a| !a.is_empty())?;
     Some(all.iter().map(|s| crate::node::Shadow { rgba: Some(s.rgba.unwrap_or(c.color)), ..s.clone() }).collect())
 }
@@ -2050,47 +2081,17 @@ impl Compilation {
                              fields: &mut u32,
                              lengths: &mut std::collections::BTreeSet<u8>|
              -> Keyframe {
-                let mut k = before.clone();
                 let mut easing = timing.easing.clone();
-                let (mut ignored, mut unseen) = (HashSet::new(), HashSet::new());
-                let mut opacity = false;
                 for d in declarations {
                     if d.property == "animation-timing-function" {
                         easing = Easing::parse(&d.value).unwrap_or(easing);
-                        continue;
-                    }
-                    let f = fields_of(&d.property);
-                    if f == field::NONE {
+                    } else if fields_of(&d.property) == field::NONE {
                         not_drawn.insert(format!("animation of {} (not animated yet)", d.property));
                     }
-                    *fields |= f;
-                    lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());
-                    opacity |= d.property == "opacity";
-                    this.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
                 }
-                let key_opacity = if opacity { k.opacity } else { own_opacity.unwrap_or(before.opacity) };
-                // The colours as the element is compiled (at opacity 1 when its opacity animates).
-                k.opacity = before.opacity;
-                let mut s = this.finish(&mut k, parent, is_root, tag, &mut ignored, true);
-                this.finish_paint(&mut s, &k, &mut ignored, false);
-                Keyframe {
-                    offset,
-                    rgba: s.rgba,
-                    border_rgba: s.border_rgba,
-                    text_rgba: fade(k.color, if k.visible { k.group_opacity() } else { 0.0 }),
-                    transform: s.transform,
-                    opacity: key_opacity,
-                    easing,
-                    lengths: Some(crate::motion::lengths(&s)),
-                    font: Some({
-                        let strut = this.strut_of(&k);
-                        crate::motion::KeyframeFont {
-                            size: strut.font_size,
-                            line_height: strut.line_height,
-                            letter_spacing: strut.letter_spacing,
-                        }
-                    }),
-                }
+                let declarations: Vec<&crate::css_parser::Declaration> =
+                    declarations.iter().filter(|d| d.property != "animation-timing-function").collect();
+                this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, fields, lengths)
             };
             let mut frames: Vec<Keyframe> = Vec::new();
             for (offset, declarations) in &by_offset {
@@ -2108,6 +2109,7 @@ impl Compilation {
             if fields == field::NONE {
                 continue;
             }
+            finish_frames(&mut frames, fields);
             result.get_or_insert_with(Vec::new).push(Animation {
                 name: name.clone(),
                 frames,
@@ -2119,9 +2121,261 @@ impl Compilation {
                 paused: timing.paused,
                 fields,
                 lengths: (!lengths.is_empty()).then(|| lengths.iter().copied().collect()),
+                iteration_start: 0.0,
+                end_delay: 0.0,
+                easing: Easing::linear(),
             });
         }
         result
+    }
+
+    /// A keyframe of an element's animation, a CSS one's or a script's: the element's values (`before`, its computed
+    /// values) with the keyframe's declarations applied over them, finished as the element is built; the fields and the
+    /// lengths the declarations name are added to `fields` and `lengths`.
+    #[allow(clippy::too_many_arguments)]
+    fn keyframe_of(
+        &mut self,
+        before: &Computed,
+        parent: &Computed,
+        is_root: bool,
+        tag: &str,
+        own_opacity: Option<f64>,
+        offset: f64,
+        declarations: &[&crate::css_parser::Declaration],
+        easing: crate::motion::Easing,
+        fields: &mut u32,
+        lengths: &mut std::collections::BTreeSet<u8>,
+    ) -> crate::motion::Keyframe {
+        use crate::motion::{fields_of, Keyframe};
+        let mut k = before.clone();
+        let (mut ignored, mut unseen) = (HashSet::new(), HashSet::new());
+        let mut opacity = false;
+        for d in declarations {
+            *fields |= fields_of(&d.property);
+            lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());
+            opacity |= d.property == "opacity";
+            self.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
+        }
+        let key_opacity = if opacity { k.opacity } else { own_opacity.unwrap_or(before.opacity) };
+        // The colours as the element is compiled (at opacity 1 when its opacity animates), as a visible element's: faded
+        // out below where the keyframe is not visible, unless the animation names visibility (its runner fades them out
+        // where it draws the element not visible, as Blink keeps a visible element's colours until its visibility
+        // changes).
+        k.opacity = before.opacity;
+        let visibility = crate::node::visibility_code(k.visible, k.collapsed);
+        k.visible = true;
+        let mut s = self.finish(&mut k, parent, is_root, tag, &mut ignored, true);
+        self.finish_paint(&mut s, &k, &mut ignored, false);
+        // Its transformation's functions, which the animation interpolates (as `finish` reads them).
+        let transform_source = k.motion.as_deref().and_then(|m| {
+            super::transform::TransformSource::of(
+                m.transform.as_deref(),
+                m.translate.as_deref(),
+                m.rotate.as_deref(),
+                m.scale.as_deref(),
+                m.transform_origin.as_deref(),
+                &super::transform::compiled_length,
+            )
+        });
+        Keyframe {
+            offset,
+            rgba: s.rgba,
+            border_rgba: s.border_rgba,
+            text_rgba: fade(k.color, k.group_opacity()),
+            transform: s.transform,
+            opacity: key_opacity,
+            easing,
+            lengths: Some(crate::motion::lengths(&s)),
+            font: Some({
+                let strut = self.strut_of(&k);
+                crate::motion::KeyframeFont { size: strut.font_size, line_height: strut.line_height, letter_spacing: strut.letter_spacing }
+            }),
+            transform_source: transform_source.map(Box::new),
+            visibility,
+            shadows: Some(shadows_of(&k).unwrap_or_default()),
+        }
+    }
+
+    /// A script's keyframe effect on `element` (Web Animations 1 §5.3, Blink's `KeyframeEffect`), compiled as its CSS
+    /// animations' keyframes are (`animations_of`: each keyframe the element's values with its declarations applied, one
+    /// interpolation for both), with what differs for a script's (Blink's `KeyframeEffectModelBase`): a keyframe's easing
+    /// is its own (linear by default, not `ease`), the effect has its own easing, iteration start and end delay, and each
+    /// property has its own keyframes, those that give it and neutral ones at 0 and 1 where none does (the element's own
+    /// value), properties written together (a transformation and `translate`, a font's size and line height, colours with
+    /// visibility) sharing theirs. A property its runner cannot interpolate is applied discretely (`Discrete`); what Blink
+    /// ignores in keyframes is ignored. Err when the element is not compiled.
+    pub(crate) fn script_effect(
+        &mut self,
+        element: ElementId,
+        keyframes: &[crate::motion::ScriptKeyframe],
+        timing: &crate::motion::ScriptTiming,
+    ) -> Result<crate::motion::ScriptEffect, String> {
+        use crate::motion::{field, fields_of, lengths_of, Animation, Discrete, Easing, ScriptEffect};
+        if element >= self.dom.nodes.len() || self.dom[element].is_text() {
+            return Err("not an element".into());
+        }
+        let is_root = Some(element) == self.root_element;
+        let mut parent = if is_root {
+            self.root_parent.clone()
+        } else {
+            match self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
+                Some(p) => p.clone(),
+                None => return Err("its parent is not compiled".into()),
+            }
+        };
+        if !is_root {
+            let animates = parent.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
+            if parent.opacity < 1.0 || animates {
+                parent.opacity = 1.0;
+            }
+        }
+        // Its computed values as its build has them (computed again when a change kept them no longer, the cache left as
+        // it was).
+        let cached = self.computed.contains_key(&element);
+        let had_pseudo = self.pseudo_of.contains_key(&element);
+        let mut before = self.compute(element, &parent, &mut HashSet::new(), &mut HashSet::new());
+        if !cached {
+            self.computed.remove(&element);
+        }
+        if !had_pseudo {
+            self.pseudo_of.remove(&element);
+        }
+        if before.display == "none" {
+            return Err("it is not displayed".into());
+        }
+        // Faded as a whole (group opacity): compiled at opacity 1, its own opacity the keyframes' where they name none.
+        let filter_opacity = before.filter.as_ref().map_or(1.0, |f| f.opacity);
+        let own_opacity = before.opacity * filter_opacity;
+        before.opacity = 1.0;
+        if let Some(h) = self.visibility_held.get(&element) {
+            (before.visible, before.collapsed) = h.base;
+        }
+        let tag = self.dom[element].tag.clone();
+        let mut effect = ScriptEffect::default();
+        // The properties the keyframes name, in their order, and the fields each writes.
+        let mut properties: Vec<String> = Vec::new();
+        for k in keyframes {
+            for (p, _) in &k.declarations {
+                if !properties.contains(p) {
+                    properties.push(p.clone());
+                }
+            }
+        }
+        let colours = field::RGBA | field::BORDER_RGBA | field::TEXT_RGBA | field::SHADOW;
+        let writes = |p: &str| -> (u32, Vec<u8>) {
+            let f = fields_of(p) & !field::LENGTH;
+            let f = if f & field::VISIBILITY != 0 { f | colours } else { f };
+            (f, lengths_of(p).to_vec())
+        };
+        let mut groups: Vec<(Vec<String>, u32, Vec<u8>)> = Vec::new();
+        for p in &properties {
+            if crate::motion::ignored_in_keyframes(p) {
+                effect.ignored.push(p.clone());
+                continue;
+            }
+            if fields_of(p) == field::NONE {
+                // Applied discretely: its keyframes, and neutral ones at 0 and 1 where it has none.
+                let mut keys: Vec<(f64, Easing, Option<String>)> = keyframes
+                    .iter()
+                    .filter_map(|k| k.declarations.iter().rev().find(|d| &d.0 == p).map(|d| (k.offset, k.easing.clone(), Some(d.1.clone()))))
+                    .collect();
+                if keys.first().is_none_or(|k| k.0 > 0.0) {
+                    keys.insert(0, (0.0, Easing::linear(), None));
+                }
+                if keys.last().is_none_or(|k| k.0 < 1.0) {
+                    keys.push((1.0, Easing::linear(), None));
+                }
+                effect.discrete.push(Discrete { property: p.clone(), keys });
+                continue;
+            }
+            let (f, l) = writes(p);
+            // With the groups whose fields or lengths it shares (merged into one).
+            let mut merged = (vec![p.clone()], f, l);
+            groups.retain(|g| {
+                if g.1 & merged.1 != 0 || g.2.iter().any(|x| merged.2.contains(x)) {
+                    merged.0.extend(g.0.iter().cloned());
+                    merged.1 |= g.1;
+                    merged.2.extend(g.2.iter().copied());
+                    false
+                } else {
+                    true
+                }
+            });
+            groups.push(merged);
+        }
+        // Each group's keyframes, in the order its properties first appear.
+        groups.sort_by_key(|g| g.0.iter().filter_map(|p| properties.iter().position(|q| q == p)).min());
+        for (names, _, _) in groups {
+            let mut fields = field::NONE;
+            let mut lengths: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
+            let mut frames: Vec<crate::motion::Keyframe> = Vec::new();
+            for k in keyframes {
+                let declarations: Vec<crate::css_parser::Declaration> = k
+                    .declarations
+                    .iter()
+                    .filter(|d| names.contains(&d.0))
+                    .map(|(p, v)| crate::css_parser::Declaration { property: p.clone(), value: v.clone(), important: false })
+                    .collect();
+                if declarations.is_empty() {
+                    continue;
+                }
+                let refs: Vec<&crate::css_parser::Declaration> = declarations.iter().collect();
+                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut fields, &mut lengths);
+                frames.push(frame);
+            }
+            // The neutral keyframes: the element's own values (Blink's synthetic keyframes, eased linearly).
+            if frames.first().is_none_or(|f| f.offset > 0.0) {
+                let first = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 0.0, &[], Easing::linear(), &mut fields, &mut lengths);
+                frames.insert(0, first);
+            }
+            if frames.last().is_none_or(|f| f.offset < 1.0) {
+                let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths);
+                frames.push(last);
+            }
+            if fields == field::NONE {
+                continue;
+            }
+            finish_frames(&mut frames, fields);
+            effect.parts.push(Animation {
+                name: String::new(),
+                frames,
+                duration: timing.duration,
+                delay: timing.delay,
+                iterations: timing.iterations,
+                direction: timing.direction,
+                fill: timing.fill,
+                paused: false,
+                fields,
+                lengths: (!lengths.is_empty()).then(|| lengths.iter().copied().collect()),
+                iteration_start: timing.iteration_start,
+                end_delay: timing.end_delay,
+                easing: timing.easing.clone(),
+            });
+        }
+        Ok(effect)
+    }
+}
+
+/// An animation's keyframes as its runner reads them, given the fields it moves: a keyframe that is not visible, of an
+/// animation that does not name visibility, with its colours faded out (as the element is drawn, which no runner
+/// changes); the shadows and the transformation's functions only where it moves them.
+fn finish_frames(frames: &mut [crate::motion::Keyframe], fields: u32) {
+    use crate::motion::field;
+    if fields & field::VISIBILITY == 0 {
+        for f in frames.iter_mut().filter(|f| f.visibility != crate::node::VISIBLE) {
+            (f.rgba, f.border_rgba, f.text_rgba) = (fade(f.rgba, 0.0), fade(f.border_rgba, 0.0), fade(f.text_rgba, 0.0));
+            f.shadows = Some(Vec::new());
+        }
+    }
+    if fields & field::SHADOW == 0 {
+        for f in frames.iter_mut() {
+            f.shadows = None;
+        }
+    }
+    if fields & field::TRANSFORM == 0 {
+        for f in frames.iter_mut() {
+            f.transform_source = None;
+        }
     }
 }
 

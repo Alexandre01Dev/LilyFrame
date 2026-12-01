@@ -2593,6 +2593,26 @@ mod tests {
         assert!(supports("selector(:is(a))"));
     }
 
+    /// A colour property is one `@supports` and `CSS.supports` know, its value judged by the colour parser the paint path
+    /// draws with: Tailwind 4 puts its translucent colours (`bg-danger-200/10`) behind `@supports (color: color-mix(in
+    /// lab, red, red))`, and every colour property answered false (Claude desktop's error card drew its opaque fallback).
+    #[test]
+    fn colour_properties_are_supported_with_the_colours_the_engine_reads() {
+        assert!(supports("(color:color-mix(in lab, red, red))"));
+        assert!(supports("(color: red)"));
+        assert!(supports("(background-color: hsl(0 56.2% 45.4% / 1))"));
+        assert!(supports("(color: lab(50% 0 0)) and (color: oklch(0.5 0.1 120))"));
+        assert!(supports("(border-color: red #fff transparent currentcolor)"));
+        assert!(supports("(color: var(--x))"));
+        assert!(supports("(caret-color: auto)"));
+        assert!(!supports("(color: notacolor)"));
+        assert!(!supports("(color: 12px)"));
+        assert!(!supports("(background-color: red blue)"));
+        assert!(!supports("(border-color: red red red red red)"));
+        assert!(supports_declaration("color", "color-mix(in oklab, red 10%, transparent)"));
+        assert!(!supports_declaration("outline-color", "solid"));
+    }
+
     /// A media length may be a math function (MDN's layout: `(width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))`,
     /// 1072 px): evaluated with a media query's units (em and rem 16 px, vw and vh the window's), in a range, in
     /// min-/max- forms and in `or`; one that cannot be evaluated makes its feature false, as any length this does not
