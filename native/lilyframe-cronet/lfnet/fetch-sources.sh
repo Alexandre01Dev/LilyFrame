@@ -5,10 +5,11 @@
 #   fetch-sources.sh <new directory>             downloads, then writes <new directory>/PROVENANCE.txt
 #   fetch-sources.sh --plan <new directory>      prints the steps (each URL and pin) and downloads nothing
 #   fetch-sources.sh --more <root> <path>...     adds files gn names as missing (addition C, below)
+#   fetch-sources.sh --deps <root>               adds the DEPS repositories listed since <root> was fetched
 #
 # The list is the one the user approved on 2026-11-30: the 15 items (docs/cronet.md, "The trusted build path"), then
-# additions A, B and C (docs/cronet.md, "What gn reads besides"). Anything beyond it is asked for first, then added
-# here. Rules this script keeps:
+# additions A, B and C, and D on 2026-12-01 (docs/cronet.md, "What gn reads besides"). Anything beyond it is asked for
+# first, then added here. Rules this script keeps:
 # - It starts only with at least 6.5 GiB free on the target's disk, and stops as soon as less than 1.5 GiB is left.
 # - Each download lands in a directory of its own that did not exist (or was empty) before.
 # - Nothing inside a downloaded tree is run. Archives are only checked (byte count, SHA-256) and unpacked; the
@@ -83,8 +84,8 @@ SRC_PATTERNS=(
   /tools/ipc_fuzzer/ipc_fuzzer.gni /tools/metrics/generate_allowlist_from_histograms_file.gni
 )
 
-# The repositories DEPS pins for those directories (items 2 to 11, then addition B): where each goes under src/, its
-# URL, its commit, and its sparse patterns when only some files are fetched (none: the whole tree at that commit).
+# The repositories DEPS pins for those directories (items 2 to 11, then additions B and D): where each goes under src/,
+# its URL, its commit, and its sparse patterns when only some files are fetched (none: the whole tree at that commit).
 DEPS_REPOS=(
   "third_party/boringssl/src https://boringssl.googlesource.com/boringssl 7968531b8f882e3ab4c38fac8d8674231f40442e"
   "net/third_party/quiche/src https://quiche.googlesource.com/quiche ac027f3065b8dcdf268386040785a5dc759f79a9"
@@ -98,6 +99,9 @@ DEPS_REPOS=(
   "third_party/fast_float/src https://chromium.googlesource.com/external/github.com/fastfloat/fast_float dbeabeeb3e6791cb96994c2a7a084c36e62ccfb2"
   # Addition B: ICU's config.gni alone (net/BUILD.gn imports it whatever the args; no ICU code is built). 2 KB.
   "third_party/icu https://chromium.googlesource.com/chromium/deps/icu.git d3c612f4414600bd06a68db89944df130b5bc248 /config.gni"
+  # Addition D (approved 2026-12-01): googletest's gtest_prod.h alone, the FRIEND_TEST macro //base/gtest_prod_util.h
+  # includes (through testing/gtest/include/gtest/gtest_prod.h) in most of //base and //net. 2,502 bytes; no test code.
+  "third_party/googletest/src https://chromium.googlesource.com/external/github.com/google/googletest.git 6450691fd7d07ef932582206fbafb1a513927e08 /googletest/include/gtest/gtest_prod.h"
 )
 
 # Addition C: further files gn gen names as missing, from the sparse repositories above (chromium/src at the tag, ICU
@@ -219,14 +223,69 @@ more() {
   done
 }
 
+fresh_dir() {
+  if [[ -e $1 ]]; then
+    [[ -d $1 && -z $(ls -A "$1") ]] || die "$1 exists and is not empty"
+  else
+    mkdir -p "$1"
+  fi
+}
+
+# One shallow, partial git fetch of one revision into a new directory, recorded in $provenance. Hooks are off: nothing
+# of the repository runs.
+git_fetch() {
+  local dir=$1 url=$2 rev=$3; shift 3
+  ensure_room
+  fresh_dir "$dir"
+  "$GIT" -C "$dir" -c init.defaultBranch=main init -q
+  "$GIT" -C "$dir" config core.hooksPath /dev/null
+  "$GIT" -C "$dir" remote add origin "$url"
+  if [[ $# -gt 0 ]]; then
+    "$GIT" -C "$dir" sparse-checkout set --no-cone "$@"
+  fi
+  "$GIT" -C "$dir" fetch -q --depth=1 --filter=blob:none origin "$rev"
+  "$GIT" -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  echo "git $url $rev -> ${dir#"$root"/} at $("$GIT" -C "$dir" rev-parse HEAD)" >>"$provenance"
+}
+
+# fetch-sources.sh --deps <root>: the DEPS repositories above that <root>'s PROVENANCE.txt does not record yet, for a
+# root fetched before they joined the list (each was approved first). One recorded at another commit is refused.
+deps() {
+  root=$1
+  [[ $root == /* ]] || die "give an absolute path: $root"
+  provenance=$root/PROVENANCE.txt
+  [[ -f $provenance ]] || die "$root has no PROVENANCE.txt: fetch into it first"
+  parent=$(dirname "$root")
+  local r dir url rev patterns recorded added=0
+  for r in "${DEPS_REPOS[@]}"; do
+    read -r dir url rev patterns <<<"$r"
+    recorded=$(/usr/bin/awk -v d="src/$dir" '$1 == "git" && $4 == "->" && $5 == d { print $2, $3 }' "$provenance")
+    if [[ -n $recorded ]]; then
+      [[ $recorded == "$url $rev" ]] || die "src/$dir is recorded as $recorded, not $url $rev"
+      continue
+    fi
+    # shellcheck disable=SC2086 # the patterns are words without spaces or glob characters
+    git_fetch "$root/src/$dir" "$url" "$rev" $patterns
+    echo "src/$dir: $url at $rev"
+    added=$((added + 1))
+  done
+  echo "$added repositories added"
+}
+
 if [[ ${1:-} == --more ]]; then
   shift
   [[ $# -ge 2 ]] || die "usage: fetch-sources.sh --more <root> <path>..."
   more "$@"
   exit 0
 fi
+if [[ ${1:-} == --deps ]]; then
+  shift
+  [[ $# -eq 1 ]] || die "usage: fetch-sources.sh --deps <root>"
+  deps "$1"
+  exit 0
+fi
 
-# --- Items 1 to 15, A and B ------------------------------------------------------------------------------------------
+# --- Items 1 to 15, A, B and D ------------------------------------------------------------------------------------------
 
 plan=0
 if [[ ${1:-} == --plan ]]; then plan=1; shift; fi
@@ -252,14 +311,6 @@ parent=$(dirname "$root")
 if "$GIT" -C "$parent" rev-parse --git-dir >/dev/null 2>&1; then die "$parent is inside a git repository"; fi
 [[ ! -e $root ]] || die "$root already exists: give a new directory"
 
-fresh_dir() {
-  if [[ -e $1 ]]; then
-    [[ -d $1 && -z $(ls -A "$1") ]] || die "$1 exists and is not empty"
-  else
-    mkdir -p "$1"
-  fi
-}
-
 free=$(free_kib "$parent")
 (( free >= START_KIB )) || die "only $((free / 1024)) MiB free: the build starts at 6.5 GiB"
 
@@ -269,22 +320,6 @@ provenance=$root/PROVENANCE.txt
   echo "lfnet sources, fetched $(date -u +%Y-%m-%dT%H:%M:%SZ) by native/lilyframe-cronet/lfnet/fetch-sources.sh"
   echo "Chrome stable tag: $TAG"
 } >"$provenance"
-
-# One shallow, partial git fetch of one revision into a new directory. Hooks are off: nothing of the repository runs.
-git_fetch() {
-  local dir=$1 url=$2 rev=$3; shift 3
-  ensure_room
-  fresh_dir "$dir"
-  "$GIT" -C "$dir" -c init.defaultBranch=main init -q
-  "$GIT" -C "$dir" config core.hooksPath /dev/null
-  "$GIT" -C "$dir" remote add origin "$url"
-  if [[ $# -gt 0 ]]; then
-    "$GIT" -C "$dir" sparse-checkout set --no-cone "$@"
-  fi
-  "$GIT" -C "$dir" fetch -q --depth=1 --filter=blob:none origin "$rev"
-  "$GIT" -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
-  echo "git $url $rev -> ${dir#"$root"/} at $("$GIT" -C "$dir" rev-parse HEAD)" >>"$provenance"
-}
 
 # One file, checked against its expected byte count when known, recorded with its SHA-256, then unpacked.
 fetch_file() {

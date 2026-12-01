@@ -20,8 +20,8 @@ unbound-electron talks to) and FrogEngine (P/Invoke). Design, sources and limits
 
 `lfnet.cc` and `BUILD.gn` were written against the files of tag `159.0.8154.34`, read on Gitiles. They are still
 drafts because nothing has been downloaded or built yet. The user approved the 15 downloads of
-`fetch-sources.sh` and additions A, B and C (the files gn also reads: docs/cronet.md, "Sources") on 2026-11-30; the
-build waits for 6.5 GiB of free disk. Places to confirm with the compiler are marked `UNVERIFIED` in `lfnet.cc`.
+`fetch-sources.sh` and additions A, B and C (the files gn also reads: docs/cronet.md, "Sources") on 2026-11-30, and
+addition D (googletest's `gtest_prod.h` alone) on 2026-12-01; the build waits for 6.5 GiB of free disk. Places to confirm with the compiler are marked `UNVERIFIED` in `lfnet.cc`.
 
 ## How `lfnet.cc` works
 
@@ -64,6 +64,7 @@ without downloading, and `tests/fetch_plan.rs` holds that plan to the approved l
 
 ```sh
 lfnet/fetch-sources.sh ~/RiderProjects/lfnet-159        # <root>: a new directory, outside any repository
+lfnet/fetch-sources.sh --deps ~/RiderProjects/lfnet-159 # only for a root fetched before addition D: adds what it lacks
 cd ~/RiderProjects/lfnet-159/src
 mkdir -p lilyframe && cp -R <LilyFrame>/native/lilyframe-cronet/lfnet lilyframe/net
 cp lilyframe/net/gclient_args.gni build/config/gclient_args.gni
@@ -81,6 +82,9 @@ git log -1 --format=%ct > build/util/LASTCHANGE.committime  # the tag's commit t
   macOS (gn's templates read a few `.pydeps` and a plist even for targets lfnet does not build; `//base` generates a
   header from a histograms file; the cxx bridge's code generator is built from vendored crates). After a new tag,
   run gn gen and ninja, fetch what they name with `--more`, and update the list.
+- **`--deps`** adds to an existing root the `DEPS` repositories listed since it was fetched (addition D,
+  googletest's `gtest_prod.h`, the `FRIEND_TEST` macro most of `//base` and `//net` include). It reads
+  `PROVENANCE.txt` and refuses a directory recorded there at another commit.
 - **`lfnet.gn`** replaces Chromium's `//.gn`, which imports ANGLE's settings and runs scripts with Chromium's
   bundled Python, neither of which the checkout has. Ours runs them with the `python3` on the `PATH`. gn reads a
   `--dotfile` only together with `--root` (`src/gn/setup.cc` of the pinned gn, `4df39f48`).

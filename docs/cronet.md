@@ -282,6 +282,14 @@ server's listing (Gitiles) before fetching, and refuses a path of a repository f
 missing file), one outside the repository (another repository's directory is listed and not fetched), and anything
 over the allowance: those are asked for again. The user approved A, B and C on 2026-11-30.
 
+**Addition D** comes from ninja rather than gn: most of `//base` and `//net` include `base/gtest_prod_util.h`, whose
+`FRIEND_TEST` macro is defined in googletest's `gtest_prod.h` (through `testing/gtest/include/gtest/gtest_prod.h`).
+That one header, 2,502 bytes and no test code, is a sparse checkout of
+`chromium.googlesource.com/external/github.com/google/googletest.git` at its `DEPS` pin `6450691f`, under
+`third_party/googletest/src`. Nothing else is taken from that repository. The user approved it on 2026-12-01.
+`fetch-sources.sh --deps <root>` adds it to a root fetched before it was listed, and refuses a root whose
+`PROVENANCE.txt` records that directory at another commit.
+
 ### Toolchain
 
 Chromium's own, from Chromium's own storage, at the revisions the tag pins. depot_tools is not needed:
@@ -846,7 +854,8 @@ numbers from a real stack, the contract run against `lfnet.cc`, and the live che
 2. **Downloads, each approved by the user from its exact list:** the 15 of `fetch-sources.sh` (the sparse
    `chromium/src` fetch at 159.0.8154.34 with `chrome/VERSION`, the `DEPS` repositories above at their pinned
    commits, Chromium's clang and Rust toolchains, gn and ninja from CIPD) were approved on 2026-11-30, and so were
-   additions A, B and C, the files gn also reads ([Sources](#sources), "What gn reads besides").
+   additions A, B and C, the files gn also reads ([Sources](#sources), "What gn reads besides"), and on 2026-12-01
+   addition D, googletest's `gtest_prod.h` alone.
 3. **`lfnet.cc` built** at that tag on this Mac (`native/lilyframe-cronet/lfnet/README.md`). Fix what the compiler
    and gn say, starting with the `UNVERIFIED` marks. Check the exports (`nm -gU`), run the contract against the
    library (`LILYFRAME_CRONET=… cargo test --test abi --test real --test service`), then the bridge's and

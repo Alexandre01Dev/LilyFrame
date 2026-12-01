@@ -74,7 +74,7 @@ fn the_plan_is_the_approved_list() {
         }
     }
     let files: Vec<&Vec<&str>> = steps.iter().filter(|s| s[0] == "file").collect();
-    assert_eq!((git.len(), files.len()), (12, 4), "the 15 approved items, and addition B:\n{plan}");
+    assert_eq!((git.len(), files.len()), (13, 4), "the 15 approved items, and additions B and D:\n{plan}");
     assert_eq!(steps.iter().filter(|s| s[0] != "sparse").count(), git.len() + files.len(), "no other kind of step");
 
     // Item 1 and addition A: chromium/src at the tag, with the directories lfnet's BUILD.gn builds from.
@@ -99,10 +99,11 @@ fn the_plan_is_the_approved_list() {
         let build = format!("/third_party/rust/{}/v{version}/", name.replace('-', "_"));
         assert!(sparse.contains(&build.as_str()), "{c}: {build}");
     }
-    // The wrapper directory of each DEPS repository inside it (A1), for its BUILD.gn.
-    for (step, _) in &git[1..] {
+    // The wrapper directory of each DEPS repository fetched whole inside it (A1), for its BUILD.gn. One fetched for a
+    // header alone (addition D) is built by nobody.
+    for (step, patterns) in &git[1..] {
         let dir = step[1].strip_prefix("/nowhere/lfnet-159/src").unwrap();
-        if let Some(wrapper) = dir.strip_suffix("/src") {
+        if let (Some(wrapper), true) = (dir.strip_suffix("/src"), patterns.is_empty()) {
             assert!(sparse.iter().any(|p| format!("{wrapper}/").starts_with(p)), "{wrapper}/ holds {dir}'s BUILD.gn");
         }
     }
@@ -113,6 +114,13 @@ fn the_plan_is_the_approved_list() {
         "https://chromium.googlesource.com/chromium/deps/icu.git",
         "d3c612f4414600bd06a68db89944df130b5bc248",
         ["/config.gni"].as_slice(),
+    ));
+    // Addition D: googletest's gtest_prod.h alone, at its DEPS pin.
+    let gtest = git.iter().find(|(s, _)| s[1].ends_with("/src/third_party/googletest/src")).expect("addition D");
+    assert_eq!((gtest.0[2], gtest.0[3], gtest.1.as_slice()), (
+        "https://chromium.googlesource.com/external/github.com/google/googletest.git",
+        "6450691fd7d07ef932582206fbafb1a513927e08",
+        ["/googletest/include/gtest/gtest_prod.h"].as_slice(),
     ));
 
     // Items 2 to 11: the DEPS repositories, by full commit, from Chromium's own git hosts, inside src/.
@@ -287,6 +295,44 @@ fn more_txt_is_what_more_accepts() {
         assert!(seen.insert(p), "{path}: listed twice");
     }
     assert!(read("lfnet/README.md").contains("fetch-sources.sh --more ~/RiderProjects/lfnet-159 $(grep -v '^#' lilyframe/net/more.txt)"));
+}
+
+/// `--deps` adds to an existing root the DEPS repositories PROVENANCE.txt does not record yet (addition D, listed after
+/// the first fetch). Checked without the network: a root recording every one fetches nothing, and one recorded at
+/// another commit is refused.
+#[test]
+fn deps_adds_only_what_provenance_lacks() {
+    let (ok, plan, err) = fetch_sources(&[Path::new("--plan"), Path::new("/r")]);
+    assert!(ok, "{err}");
+    let recorded: Vec<String> = plan
+        .lines()
+        .filter(|l| l.starts_with("git /r/src/"))
+        .map(|l| {
+            let f: Vec<&str> = l.split(' ').collect();
+            format!("git {} {} -> {} at {}\n", f[2], f[3], f[1].strip_prefix("/r/").unwrap(), f[3])
+        })
+        .collect();
+    let tmp = std::env::temp_dir().join(format!("lfnet-deps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let provenance = tmp.join("PROVENANCE.txt");
+    let deps = |root: &Path| fetch_sources(&[Path::new("--deps"), root]);
+
+    std::fs::write(&provenance, recorded.concat()).unwrap();
+    let (ok, out, err) = deps(&tmp);
+    assert!(ok && out.contains("0 repositories added"), "{out}{err}");
+
+    let moved = recorded.concat().replace("6450691fd7d07ef932582206fbafb1a513927e08 ->", &format!("{} ->", "3".repeat(40)));
+    std::fs::write(&provenance, &moved).unwrap();
+    let (ok, _, err) = deps(&tmp);
+    assert!(!ok && err.contains("src/third_party/googletest/src is recorded as"), "{err}");
+    assert!(!tmp.join("src").exists(), "nothing fetched");
+
+    let (ok, _, err) = deps(&tmp.join("nothing"));
+    assert!(!ok && err.contains("no PROVENANCE.txt"), "{err}");
+    let (ok, _, err) = deps(Path::new("root"));
+    assert!(!ok && err.contains("absolute path"), "{err}");
+    std::fs::remove_dir_all(&tmp).unwrap();
 }
 
 #[test]
