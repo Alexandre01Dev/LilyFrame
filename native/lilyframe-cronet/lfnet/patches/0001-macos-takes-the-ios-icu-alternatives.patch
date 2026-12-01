@@ -6,6 +6,9 @@ and none for macOS, where gn stops with "ICU alternative is not implemented for 
 CoreFoundation and //base, both on macOS, so macOS takes them: hosts must be ASCII (IDNToASCII refuses the rest; the
 consumers' WHATWG URLs already hold hosts in Punycode), and charsets convert through CoreFoundation.
 
+The macOS build checks unsafe buffer use (Chromium's unsafe-buffers plugin, -Werror), which refuses the strcmp in
+net_string_util_icu_alternatives_ios.mm: it compares through std::string_view instead, the same comparison.
+
 Against chromium/src 159.0.8154.34 (4deb883708d3d25100c5aac2148aafc95dae95ac). Applied in src/ with:
   git apply lilyframe/net/patches/*.patch
 
@@ -22,6 +25,19 @@ index 67db0dea..487022ba 100644
        # Use ICU alternative on iOS.
        sources += [ "base/net_string_util_icu_alternatives_ios.mm" ]
      } else {
+diff --git a/net/base/net_string_util_icu_alternatives_ios.mm b/net/base/net_string_util_icu_alternatives_ios.mm
+index 0527191c..9c972c83 100644
+--- a/net/base/net_string_util_icu_alternatives_ios.mm
++++ b/net/base/net_string_util_icu_alternatives_ios.mm
+@@ -20,7 +20,7 @@
+ 
+ bool CharsetToCFStringEncoding(const char* charset,
+                                CFStringEncoding* encoding) {
+-  if (charset == kCharsetLatin1 || strcmp(charset, kCharsetLatin1) == 0) {
++  if (charset == kCharsetLatin1 || std::string_view(charset) == kCharsetLatin1) {
+     *encoding = kCFStringEncodingISOLatin1;
+     return true;
+   }
 diff --git a/url/BUILD.gn b/url/BUILD.gn
 index fccc6c6b..1b6d7b80 100644
 --- a/url/BUILD.gn

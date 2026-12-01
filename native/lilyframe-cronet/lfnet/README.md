@@ -13,7 +13,7 @@ unbound-electron talks to) and FrogEngine (P/Invoke). Design, sources and limits
 | `BUILD.gn` | `//lilyframe/net:lfnet`, and the version header | **Draft, never run** |
 | `lfnet_version.h.in` | `LFNET_CHROMIUM_VERSION`, from `//chrome/VERSION` | Draft |
 | `lfnet.gn`, `args.gn`, `gclient_args.gni` | gn's dotfile, the build's args, and the file gclient would generate | **Draft, never run**; checked by `tests/fetch_plan.rs` |
-| `patches/` | Chromium's tree takes one patch, of two lines: macOS uses the iOS replacements for ICU | Applies to the tag |
+| `patches/` | Chromium's tree takes one patch, of three lines: macOS uses the iOS replacements for ICU | Applies to the tag |
 | `more.txt` | The files `--more` adds at 159 for macOS, found by running gn and ninja | Fetched and built with |
 | `fetch-sources.sh` | Downloads the approved sources and toolchain, and records their provenance; `--more` adds what gn names | Not run yet; its plan and `--more` are checked by `tests/fetch_plan.rs` |
 | `lfnet.exports`, `lfnet.lds` | The macOS and Linux export lists (Windows exports what `LFNET_EXPORT` marks) | Checked against `lfnet.h` by `tests/abi.rs` |
