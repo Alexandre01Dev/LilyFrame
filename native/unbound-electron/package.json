@@ -4,7 +4,8 @@
   "private": true,
   "description": "An Electron-compatible runtime: an app's main process in Node, its windows in FrogLight.",
   "bin": {
-    "unbound-electron": "bin/unbound-electron.js"
+    "unbound-electron": "bin/unbound-electron.js",
+    "scalpel": "tools/scalpel.cjs"
   },
   "main": "lib/electron/index.cjs",
   "engines": {

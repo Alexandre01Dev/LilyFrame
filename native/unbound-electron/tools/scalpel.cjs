@@ -36,6 +36,8 @@
 // against it, compares two trees, refreshes on a timer and saves the JSON. With no argument it opens in a LilyFrame
 // window (tools/scalpel-window, an app on unbound-electron) when there is a terminal to start from, and in the
 // terminal with --menu or when FrogLight is not built. Without a terminal, or with the other options, nothing changes.
+// For scripts and AI agents, commands (tools/scalpel-cli.cjs, docs/scalpel-cli.md): `list`, `measure --pid <pid>`,
+// `watch --pid <pid>`, `compare <a> <b>`, `help`, each printing text or one JSON document (--format json).
 // macOS only.
 // The interface speaks English, French, Spanish, German or Portuguese (--lang en|fr|es|de|pt, L to change it, the
 // window's picker, which the window remembers); this printout and the JSON stay in English.
@@ -301,6 +303,26 @@ function summarize(samples, top = 4) {
   return result;
 }
 
+/**
+ * Every category of a tree, summed over its processes, as a median over its samples (one a sample has not counts as
+ * nothing there), in MB, biggest first: what a whole tree holds, category by category.
+ */
+function categoriesOf(samples) {
+  const byCategory = new Map();
+  samples.forEach((s, i) => {
+    for (const p of s.processes) {
+      for (const c of p.categories) {
+        if (!byCategory.has(c.category)) byCategory.set(c.category, Array(samples.length).fill(0));
+        byCategory.get(c.category)[i] += c.dirty;
+      }
+    }
+  });
+  return [...byCategory]
+    .map(([category, values]) => ({ category, group: groupOf(category), mb: MB(median(values)) }))
+    .filter((c) => c.mb > 0)
+    .sort((a, b) => b.mb - a.mb || (a.category < b.category ? -1 : 1));
+}
+
 // ---- what is printed ----
 
 const cell = (mb, width = 7) => (mb < 0.5 ? '·' : mb.toFixed(0)).padStart(width);
@@ -468,6 +490,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
   const argv = process.argv.slice(2);
+  // (The commands, for scripts and agents: tools/scalpel-cli.cjs, its exit code its own.)
+  if (argv.length && require('./scalpel-cli.cjs').isCommand(argv[0])) {
+    process.exitCode = await require('./scalpel-cli.cjs').main(argv);
+    return;
+  }
   const tty = process.stdin.isTTY && process.stdout.isTTY;
   if (argv.includes('--menu') || argv.includes('--window') || ((argv.length === 0 || argv.every((a, i) => /^--(lang|theme|user-agent)$|^--user-agent=/.test(a) || /^--(lang|theme|user-agent)$/.test(argv[i - 1]))) && tty)) {
     // (The interface, tools/scalpel-ui.cjs: in a LilyFrame window unless --menu, or no FrogLight here.)
@@ -514,7 +541,7 @@ async function main() {
 }
 
 // (Exported before main runs: the interface, tools/scalpel-ui.cjs, requires this module back.)
-module.exports = { GROUPS, groupOf, nameOf, parseFootprint, groupBytes, readHeaps, readWindows, windowLine, heapFolderOf, heapFoldersOf, collect, collectAsync, dissect, summarize, resultOf, render, renderCase, renderSideBySide, renderHeaps, parse };
+module.exports = { GROUPS, groupOf, nameOf, parseFootprint, groupBytes, readHeaps, readWindows, windowLine, heapFolderOf, heapFoldersOf, collect, collectAsync, dissect, summarize, categoriesOf, resultOf, render, renderCase, renderSideBySide, renderHeaps, parse };
 
 if (require.main === module) {
   main().catch((error) => {

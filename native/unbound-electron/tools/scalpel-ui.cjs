@@ -3285,6 +3285,7 @@ module.exports = {
   byMemory,
   readMemory,
   hardwareSummary,
+  HARDWARE_UNITS,
   initial,
   update,
   view,
