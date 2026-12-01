@@ -1666,6 +1666,32 @@ fn a_blob_urls_image_is_given_to_the_host_for_a_style_to_name() {
     assert_eq!(kept(urls[4]), None, "an SVG's text typed text/plain");
 }
 
+/// A page from the web's img of another origin is asked of the host's network (`fetch.later`: an Electron app's main
+/// process, the page's session: its Referer, cookies and webRequest listeners) before the bridge's own (`net`, which an
+/// Electron window is granted, and which carries none of them). (Before, a granted `net` took it first: the server here
+/// is not the one `net` allows, so the picture failed; on Claude's page, a server checking the Referer refused it.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_page_from_the_webs_picture_of_another_origin_is_asked_of_its_network_first() {
+    let png = crate::image::png::encode(&[255u8, 0, 0, 255].repeat(6), 3, 2);
+    let mut w = World::granted("capability net https://elsewhere.test");
+    w.host.web_pictures.insert("https://pictures.test/a.png".into(), png.clone());
+    w.call("__lily_load", r##"{"href":"https://app.test/index.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const [e, i] = await load('https://pictures.test/a.png');
+             const img = document.createElement('img'); document.body.appendChild(img);
+             const shown = await new Promise((r) => {{ img.onload = () => r('load'); img.onerror = () => r('error'); img.src = 'https://pictures.test/a.png'; }});
+             return [e, i.naturalWidth, i.naturalHeight, shown, img.naturalWidth].join(' ');"
+        ),
+    );
+    assert_eq!(r, "\"load 3 2 load 3\"", "asked: {:?}", w.host.ops.iter().filter(|o| o.starts_with("fetch") || o.starts_with("net")).collect::<Vec<_>>());
+    let later: Vec<&String> = w.host.asked.iter().filter(|(op, _)| op == "fetch.later").map(|(_, a)| a).collect();
+    assert!(!later.is_empty() && later.iter().all(|a| a.contains("\"url\":\"https://pictures.test/a.png\"") && a.contains("\"destination\":\"image\"")), "{later:?}");
+}
+
 /// createPattern tiles an image's pixels from the user space's origin as its repetition says (null and "" repeat); an
 /// unknown repetition is a SyntaxError, a missing one a TypeError, as Blink's. (Before: a pattern filled nothing.)
 #[cfg(any(target_os = "macos", windows))]

@@ -1488,14 +1488,18 @@
       const target = pin || wrap(id);
       if (target) fireEvent(target, new Event(rec ? 'load' : 'error'));
     };
-    if (href !== '' && doc === N.main() && netRoute(href)) {
+    // Another origin's, answered later by the host (its record in a task of its own), this realm running meanwhile: a
+    // page from the web's asked of its network first (an Electron app's main process, as a renderer's go through its
+    // session: the page's Referer, its cookies, its webRequest listeners), the bridge's own (`net`, which carries none
+    // of them) only when the host does not answer it. (Before, a granted `net` took them first: a server checking the
+    // Referer refused the pictures of Claude's page.) One known already is the one had, however it came.
+    if (href !== '' && otherOriginImageLater(href, raw, N.getAttr(id, 'crossorigin'), settle)) return;
+    if (href !== '' && doc === N.main() && !imageResources.has(href) && netRoute(href)) {
       fetchRemoteImage(raw, href).then((rec) => {
         queueTask(() => settle(rec ? rememberImage(rec) : null));
       });
       return;
     }
-    // Another origin's, answered later by the host (its record in a task of its own), this realm running meanwhile.
-    if (href !== '' && otherOriginImageLater(href, raw, N.getAttr(id, 'crossorigin'), settle)) return;
     queueTask(() => {
       if (imageRequests.get(id) !== n) return;
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));

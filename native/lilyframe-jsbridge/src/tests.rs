@@ -82,6 +82,14 @@ struct HostState {
     no_image_size: bool,
     /// What `image.put` was given to keep (address -> base64), as lilyframe-host's WebImages: `image.bytes` gives it back.
     kept_images: std::collections::HashMap<String, String>,
+    /// Pictures of the web a page from the web's network answers later (`fetch.later`, then `fetch.answers`, as
+    /// lilyframe-host asks an Electron app's main process for them), by address. Empty: the host answers no request
+    /// later, as for any other page.
+    web_pictures: std::collections::HashMap<String, Vec<u8>>,
+    /// The tickets `fetch.later` gave and not answered yet, with the address each is for.
+    later: Vec<(u64, String)>,
+    /// How many tickets `fetch.later` gave.
+    later_given: u64,
 }
 
 /// A canvas the host was given to show: by which operation, its host id, its bitmap's size, its RGBA pixels.
@@ -219,6 +227,30 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             Some(info.map_or("0".to_string(), |i| format!("[{},{}]", i.width, i.height)))
         }
         "image.bytes" => state.kept_images.get(arg).cloned(),
+        // A page from the web's request of a picture of the web, sent to its network and answered at the next
+        // `fetch.answers` (lilyframe-host's `fetch.later`, scripts.rs); None for an address it does not have.
+        "fetch.later" if !state.web_pictures.is_empty() => {
+            let url = state.web_pictures.keys().find(|u| arg.contains(&format!("\"url\":\"{u}\""))).cloned();
+            url.map(|url| {
+                state.later_given += 1;
+                let ticket = state.later_given;
+                state.later.push((ticket, url));
+                format!("{{\"ticket\":{ticket}}}")
+            })
+        }
+        "fetch.answers" if !state.web_pictures.is_empty() => {
+            let asked: Vec<u64> = arg.trim_matches(['[', ']']).split(',').filter_map(|t| t.trim().parse().ok()).collect();
+            let (come, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.later).into_iter().partition(|(t, _)| asked.contains(t));
+            state.later = waiting;
+            let answers: Vec<String> = come
+                .iter()
+                .map(|(t, url)| {
+                    let body = crate::image::base64(&state.web_pictures[url]);
+                    format!(r#"[{t},{{"status":200,"statusText":"OK","headers":{{"content-type":"image/png"}},"body64":"{body}","type":"opaque"}}]"#)
+                })
+                .collect();
+            Some(format!("[{}]", answers.join(",")))
+        }
         // A page from the web's request, which its network answers (redirected, as an Electron app's main process says).
         "fetch" if arg.contains("\"https://net.test/") => Some(r#"{"status":200,"statusText":"OK","headers":{"content-type":"text/plain"},"body":"ok","url":"https://net.test/final","redirected":true,"type":"basic"}"#.to_string()),
         "desktop.available" => state.desktop.map(str::to_owned),
