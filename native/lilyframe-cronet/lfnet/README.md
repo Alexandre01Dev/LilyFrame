@@ -14,6 +14,7 @@ unbound-electron talks to) and FrogEngine (P/Invoke). Design, sources and limits
 | `lfnet_version.h.in` | `LFNET_CHROMIUM_VERSION`, from `//chrome/VERSION` | Draft |
 | `lfnet.gn`, `args.gn`, `gclient_args.gni` | gn's dotfile, the build's args, and the file gclient would generate | **Draft, never run**; checked by `tests/fetch_plan.rs` |
 | `patches/` | Chromium's tree takes one patch, of two lines: macOS uses the iOS replacements for ICU | Applies to the tag |
+| `more.txt` | The files `--more` adds at 159 for macOS, found by running gn and ninja | Fetched and built with |
 | `fetch-sources.sh` | Downloads the approved sources and toolchain, and records their provenance; `--more` adds what gn names | Not run yet; its plan and `--more` are checked by `tests/fetch_plan.rs` |
 | `lfnet.exports`, `lfnet.lds` | The macOS and Linux export lists (Windows exports what `LFNET_EXPORT` marks) | Checked against `lfnet.h` by `tests/abi.rs` |
 
@@ -68,15 +69,18 @@ mkdir -p lilyframe && cp -R <LilyFrame>/native/lilyframe-cronet/lfnet lilyframe/
 cp lilyframe/net/gclient_args.gni build/config/gclient_args.gni
 git apply lilyframe/net/patches/*.patch                 # macOS takes the iOS replacements for ICU
 git log -1 --format=%ct > build/util/LASTCHANGE.committime  # the tag's commit time, as gclient's lastchange hook writes it
+# The files gn and ninja also read at this tag (addition C), in one call:
+<LilyFrame>/native/lilyframe-cronet/lfnet/fetch-sources.sh --more ~/RiderProjects/lfnet-159 $(grep -v '^#' lilyframe/net/more.txt)
 ../gn/gn gen out/lfnet --root=. --dotfile=lilyframe/net/lfnet.gn --args='import("//lilyframe/net/args.gn")'
-# Only if gn names a file the checkout lacks: fetch it (addition C), then gen again.
-<LilyFrame>/native/lilyframe-cronet/lfnet/fetch-sources.sh --more ~/RiderProjects/lfnet-159 //the/file/gn/named.gni
 ../ninja/ninja -C out/lfnet lilyframe/net:lfnet
 ```
 
-- **`--more`** fetches what `gn gen` names as missing, from `chromium/src` at the tag or ICU at its pin, measured
-  from Gitiles before fetching and recorded in `PROVENANCE.txt`, up to 20 MB in all. A file of another repository,
-  or past the allowance, is refused and asked for again.
+- **`--more`** fetches what `gn gen` or ninja names as missing, from `chromium/src` at the tag or ICU at its pin,
+  measured from Gitiles before fetching and recorded in `PROVENANCE.txt`, up to 20 MB in all. A file of another
+  repository, or past the allowance, is refused and asked for again. **`more.txt`** lists what it took at 159 on
+  macOS (gn's templates read a few `.pydeps` and a plist even for targets lfnet does not build; `//base` generates a
+  header from a histograms file; the cxx bridge's code generator is built from vendored crates). After a new tag,
+  run gn gen and ninja, fetch what they name with `--more`, and update the list.
 - **`lfnet.gn`** replaces Chromium's `//.gn`, which imports ANGLE's settings and runs scripts with Chromium's
   bundled Python, neither of which the checkout has. Ours runs them with the `python3` on the `PATH`. gn reads a
   `--dotfile` only together with `--root` (`src/gn/setup.cc` of the pinned gn, `4df39f48`).

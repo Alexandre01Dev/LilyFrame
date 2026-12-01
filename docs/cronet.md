@@ -145,8 +145,7 @@ provenance file ([below](#the-package-and-how-it-is-found)).
 `is_official_build=true`, `is_component_build=false`, `use_platform_icu_alternatives=true` (no ICU),
 `disable_file_support=true`, `enable_websockets=true` (for version 2's WebSocket), `symbol_level=0`, plus `target_cpu`. zstd is behind
 the base feature `EnableZstdV2`, off by default in Cronet's context (`cronet_context.cc`). Chrome turns it on, so our
-library turns it on at start-up (`set_enable_zstd`, and the feature if 159 still gates it there: to confirm in the
-first build). That is Chromium's own code path, not an imitation. The exact arguments for each
+library turns it on at start-up (`set_enable_zstd`, which at 159 is all it takes: no feature gates it any more). That is Chromium's own code path, not an imitation. The exact arguments for each
 build are in [The trusted build path](#the-trusted-build-path).
 
 **Machines and disk.** A full Chromium checkout is about 100 GB with history (`fetch --no-history` is about 35 GB),

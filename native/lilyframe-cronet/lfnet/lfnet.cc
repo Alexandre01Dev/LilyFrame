@@ -372,7 +372,7 @@ class Job final : public net::URLRequest::Delegate {
     }
     pause_ = p.flags & LFNET_REQUEST_PAUSE_ON_CONNECT;
     request_ = context->CreateRequest(p.url, net::DEFAULT_PRIORITY, this, kAnnotation,
-                                      net::handles::kInvalidNetworkHandle);  // UNVERIFIED: the namespace
+                                      net::handles::kInvalidNetworkHandle);
     request_->set_method(p.method);
     // No credentials of the library's: no cookie, no client certificate, no HTTP authentication. It also sets
     // LOAD_DO_NOT_SAVE_COOKIES, which SetLoadFlags below must keep (it CHECKs).
@@ -563,8 +563,8 @@ class Job final : public net::URLRequest::Delegate {
       store->redirect = true;
       store->location = std::move(*location);
     }
-    // Where it came from: the connection's TransportInfo, else the response's endpoint (UNVERIFIED that a response
-    // can come without OnConnected; kept as a fallback).
+    // Where it came from: the connection's TransportInfo (the cache reports one too, as kCached), else the response's
+    // endpoint, for the one head that comes without a connection: an internal redirect (an HSTS upgrade).
     store->raw.remote = transport_ ? EndpointOf(transport_->endpoint, ViaOf(transport_->type))
                                    : EndpointOf(request_->GetResponseRemoteEndpoint(),
                                                 request_->proxy_chain().is_direct() ? LFNET_VIA_DIRECT
@@ -636,8 +636,8 @@ void EnsureProcess() {
   static const bool started = [] {
     // Leaked on purpose: //base's singletons are torn down with the process, never before.
     new base::AtExitManager;
-    // Chromium's defaults. UNVERIFIED: whether zstd also waits for a base::Feature at 159 besides set_enable_zstd
-    // (docs/cronet.md, "Building it ourselves"); if it does, its name goes in the first argument, as Chrome turns it on.
+    // Chromium's defaults. No feature gates zstd at 159: set_enable_zstd alone puts it in Accept-Encoding
+    // (HttpRequestHeaders::SetAcceptEncodingIfMissing).
     base::FeatureList::InitInstance(std::string(), std::string());
     base::ThreadPoolInstance::CreateAndStartWithDefaultParams("lfnet");
     // The network change notifier, one per process, on a thread of its own that lives as long (connection
@@ -721,7 +721,7 @@ int ProxyService(const lfnet_engine_options& o,
         return net::ERR_INVALID_ARGUMENT;
       }
       config.proxy_rules().ParseFromString(o.proxy_rules);
-      if (config.proxy_rules().empty()) {  // UNVERIFIED: ProxyRules::empty()
+      if (config.proxy_rules().empty()) {
         *why = std::string("proxy_rules: not Chromium's syntax: ") + o.proxy_rules;
         return net::ERR_INVALID_ARGUMENT;
       }

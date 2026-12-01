@@ -255,6 +255,40 @@ fn more_fetches_what_gn_names_within_its_allowance() {
     std::fs::remove_dir_all(&tmp).unwrap();
 }
 
+/// `lfnet/more.txt`, what `--more` adds at the tag on macOS, is fetched in one call (README.md): each line a plain path
+/// of chromium/src, or of a repository fetched sparse, never one fetched whole at its pin, and none twice.
+#[test]
+fn more_txt_is_what_more_accepts() {
+    let (ok, plan, err) = fetch_sources(&[Path::new("--plan"), Path::new("/r")]);
+    assert!(ok, "{err}");
+    // The DEPS repositories fetched whole: a git step no sparse pattern follows.
+    let lines: Vec<&str> = plan.lines().collect();
+    let whole: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| l.starts_with("git /r/src/") && !lines.get(i + 1).is_some_and(|n| n.starts_with("sparse ")))
+        .map(|(_, l)| l.split(' ').nth(1).unwrap().strip_prefix("/r/src/").unwrap())
+        .collect();
+    assert!(whole.contains(&"third_party/boringssl/src"), "{plan}");
+
+    let list = read("lfnet/more.txt");
+    let paths: Vec<&str> = list.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    assert!(!paths.is_empty());
+    let mut seen = std::collections::HashSet::new();
+    for path in &paths {
+        let p = path.strip_prefix("//").unwrap_or_else(|| panic!("gn's form, //path: {path}"));
+        let p = p.strip_suffix('/').unwrap_or(p);
+        assert!(
+            p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+                && p.chars().all(|c| c.is_ascii_alphanumeric() || "_./+-".contains(c)),
+            "a plain path: {path}"
+        );
+        assert!(!whole.iter().any(|w| p.starts_with(&format!("{w}/"))), "{path}: in a repository fetched whole");
+        assert!(seen.insert(p), "{path}: listed twice");
+    }
+    assert!(read("lfnet/README.md").contains("fetch-sources.sh --more ~/RiderProjects/lfnet-159 $(grep -v '^#' lilyframe/net/more.txt)"));
+}
+
 #[test]
 fn it_refuses_every_place_it_must_not_write_to_before_writing() {
     let (ok, _, err) = fetch_sources(&[]);

@@ -1,0 +1,37 @@
+# What `fetch-sources.sh --more` adds to the sources of 159.0.8154.34 for a macOS build (addition C), found by running
+# gn gen and ninja until neither named a missing file. A fresh checkout fetches it in one call (README.md):
+#
+#   fetch-sources.sh --more <root> $(grep -v '^#' lilyframe/net/more.txt)
+#
+# 4.96 MB of addition C's 20 MB. Sizes and commits go to PROVENANCE.txt as each is fetched.
+//tools/metrics/histograms/generate_allowlist_from_histograms_file.pydeps
+//tools/metrics/common/xml_utils.py
+//tools/metrics/histograms/extract_histograms.py
+//tools/metrics/histograms/generate_allowlist_from_histograms_file.py
+//tools/metrics/histograms/setup_modules.py
+//tools/metrics/python_support/setup_modules_lib.py
+//tools/metrics/histograms/metadata/memory/histograms.xml
+//tools/grit/grit.pydeps
+//chrome/app/app-Info.plist
+//third_party/rust/cxxbridge_cmd/v1/
+//third_party/rust/clap/v4/
+//third_party/rust/codespan_reporting/v0_13/
+//third_party/rust/chromium_crates_io/vendor/cxxbridge-cmd-v1/
+//third_party/rust/clap_builder/v4/
+//third_party/rust/termcolor/v1/
+//third_party/rust/unicode_width/v0_2/
+//third_party/rust/chromium_crates_io/vendor/clap-v4/
+//third_party/rust/chromium_crates_io/vendor/codespan-reporting-v0_13/
+//third_party/rust/anstyle/v1/
+//third_party/rust/clap_lex/v1/
+//third_party/rust/strsim/v0_11/
+//third_party/rust/chromium_crates_io/vendor/clap_builder-v4/
+//third_party/rust/chromium_crates_io/vendor/termcolor-v1/
+//third_party/rust/chromium_crates_io/vendor/unicode-width-v0_2/
+//third_party/rust/chromium_crates_io/vendor/anstyle-v1/
+//third_party/rust/chromium_crates_io/vendor/clap_lex-v1/
+//third_party/rust/chromium_crates_io/vendor/strsim-v0_11/
+//third_party/rust/hmac_sha256/v1/
+//third_party/rust/chromium_crates_io/vendor/hmac-sha256-v1/
+//chrome/app/theme/chromium/BRANDING
+//tools/protoc_wrapper/protoc_wrapper.py
