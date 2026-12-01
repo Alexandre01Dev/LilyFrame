@@ -136,6 +136,18 @@ impl AppManifest {
             .or_else(|| self.display.as_deref().and_then(known).filter(|m| *m != "window-controls-overlay"))
             .unwrap_or("standalone")
     }
+
+    /// Whether the app asks for the whole screen on a phone or a tablet, as Chrome on Android's installed app does:
+    /// the first of `display_override` a phone's window has (`fullscreen`, `standalone`, `minimal-ui`, `browser`) is
+    /// `fullscreen`, else `display` is. The system bars are then hidden (`SystemBars::AllHidden`).
+    pub fn fullscreen(&self) -> bool {
+        const MOBILE_MODES: [&str; 4] = ["fullscreen", "standalone", "minimal-ui", "browser"];
+        self.display_override
+            .iter()
+            .find(|m| MOBILE_MODES.contains(&m.as_str()))
+            .or(self.display.as_ref())
+            .is_some_and(|m| m == "fullscreen")
+    }
 }
 
 /// The manifest a page links (`<link rel="manifest" href>`, the first), read from the page's folder `directory`: a file
@@ -232,6 +244,55 @@ pub fn scrollbar_of(dom: &Dom, media: lilyframe_compiler::cascade::Media) -> Opt
             return None;
         }
         crate::scrollbar::ScrollbarStyle::parse(e.attr("content")?.trim())
+    })
+}
+
+/// The system bars a phone or a tablet keeps over an app's window (Android's status bar and navigation bar, the gesture
+/// bar or the three buttons). A hidden bar comes back over the page for a moment when the user swipes from its edge,
+/// as in Chrome's full screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SystemBars {
+    /// Both bars (the default).
+    #[default]
+    Shown,
+    /// The navigation bar hidden, the status bar kept.
+    NavigationHidden,
+    /// Both hidden: the page has the whole screen (the cutout still keeps its inset).
+    AllHidden,
+}
+
+impl SystemBars {
+    /// `shown`, `navigation` (the navigation bar hidden) or `all` (both hidden; also `hidden`, `none`, `fullscreen`),
+    /// ASCII case-insensitive; None for anything else.
+    pub fn parse(text: &str) -> Option<SystemBars> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "shown" | "show" | "visible" => Some(SystemBars::Shown),
+            "navigation" | "navigation-hidden" | "hide-navigation" => Some(SystemBars::NavigationHidden),
+            "all" | "hidden" | "none" | "fullscreen" => Some(SystemBars::AllHidden),
+            _ => None,
+        }
+    }
+
+    /// The shell's number for it (FrogLight's `set_system_bars`): 0 shown, 1 the navigation bar hidden, 2 both hidden.
+    pub fn code(self) -> i32 {
+        self as i32
+    }
+}
+
+/// The system bars a page's code asks for: the first `<meta name="system-bars" content="…">` in document order whose
+/// `media` the window answers (as `theme_color_of`) and whose content names a mode (`SystemBars::parse`). None when the
+/// page asks for none. Read as the page opens, at the window's size then.
+pub fn system_bars_of(dom: &Dom, media: lilyframe_compiler::cascade::Media) -> Option<SystemBars> {
+    let queries = lilyframe_compiler::cascade::Cascade::new(media, None);
+    dom.descendants_and_self(0).into_iter().find_map(|id| {
+        let e = &dom[id];
+        if e.tag != "meta" || !e.attr("name")?.trim().eq_ignore_ascii_case("system-bars") {
+            return None;
+        }
+        if e.attr("media").is_some_and(|m| queries.evaluate(m) != Some(true)) {
+            return None;
+        }
+        SystemBars::parse(e.attr("content")?)
     })
 }
 
@@ -925,5 +986,39 @@ mod tests {
         assert_eq!(scrollbar_of(&none, wide), Some(ScrollbarStyle::hidden()));
         let silent = lilyframe_compiler::html::parse("<html><head><title>t</title></head></html>", false);
         assert_eq!(scrollbar_of(&silent, wide), None);
+    }
+
+    /// The system bars a page's code asks for: the first `<meta name="system-bars">` whose media the window answers and
+    /// whose content names a mode; none asked, None (the host keeps them).
+    #[test]
+    fn the_page_hides_the_system_bars_with_a_meta() {
+        let (portrait, landscape) = (viewport_media(400.0, 800.0, false), viewport_media(800.0, 400.0, false));
+        let page = r#"<!doctype html><html><head>
+            <meta name="system-bars" content="sideways">
+            <meta name="System-Bars" media="(orientation: landscape)" content=" ALL ">
+            <meta name="system-bars" content="navigation">
+            </head><body></body></html>"#;
+        let dom = lilyframe_compiler::html::parse(page, false);
+        assert_eq!(system_bars_of(&dom, portrait), Some(SystemBars::NavigationHidden));
+        assert_eq!(system_bars_of(&dom, landscape), Some(SystemBars::AllHidden));
+        let shown = lilyframe_compiler::html::parse(r#"<html><head><meta name="system-bars" content="shown"></head></html>"#, false);
+        assert_eq!(system_bars_of(&shown, portrait), Some(SystemBars::Shown));
+        let silent = lilyframe_compiler::html::parse("<html><head><title>t</title></head></html>", false);
+        assert_eq!(system_bars_of(&silent, portrait), None);
+        assert_eq!(SystemBars::parse("hidden"), Some(SystemBars::AllHidden));
+        assert_eq!(SystemBars::parse("navigationx"), None);
+        assert_eq!([SystemBars::Shown.code(), SystemBars::NavigationHidden.code(), SystemBars::AllHidden.code()], [0, 1, 2]);
+    }
+
+    /// A manifest's `fullscreen`, through `display_override` as Chrome on Android reads it: the first mode a phone
+    /// knows decides, `display` only without one.
+    #[test]
+    fn a_manifest_asks_for_the_whole_screen() {
+        let fullscreen = |text: &str| AppManifest::parse(text).unwrap().fullscreen();
+        assert!(fullscreen(r#"{"display":"fullscreen"}"#));
+        assert!(!fullscreen(r#"{"display":"standalone"}"#));
+        assert!(!fullscreen("{}"));
+        assert!(fullscreen(r#"{"display":"standalone","display_override":["tabbed","fullscreen"]}"#));
+        assert!(!fullscreen(r#"{"display":"fullscreen","display_override":["minimal-ui","fullscreen"]}"#));
     }
 }

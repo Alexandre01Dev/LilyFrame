@@ -30,6 +30,7 @@
 #include <jni.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -52,6 +53,7 @@ struct FrogLightHost {
     void (*window_gone)(int id);
     int (*surface_size)(int* width, int* height);
     void (*set_bars)(int light_status, int light_navigation);
+    void (*set_system_bars)(int mode);
 };
 using RunFn = int (*)(const FrogLightHost*, int, const char* const*);
 using BackFn = int (*)();
@@ -72,6 +74,7 @@ float g_scale = 1.0f;                  // pixels per point (density / 160)
 AInputQueue* g_inputQueue = nullptr;
 int g_insets[4] = {-1, -1, -1, -1};    // the system's insets (px), under g_lock, for a window made later
 std::string g_libDir, g_filesDir, g_page = "index.html";
+std::string g_systemBarsArg;           // the launcher's choice (site.list `system-bars`, the intent's frog_system_bars)
 
 // ---------------------------------------------------------------------------------------------------------------
 // stdout and stderr into logcat
@@ -126,7 +129,8 @@ bool readAsset(AAssetManager* am, const std::string& name, std::string& out) {
 }
 
 // assets/site.list: the site's files, one path a line, relative to assets/site; a first line `page <name>` names the
-// page to open. The copy is made at every start (a new APK's site replaces the old one's).
+// page to open, a line `system-bars shown|navigation|all` the system bars the app keeps (FrogLight's --system-bars).
+// The copy is made at every start (a new APK's site replaces the old one's).
 std::string copySite(AAssetManager* am) {
     std::string list;
     const std::string dest = g_filesDir + "/site";
@@ -145,6 +149,10 @@ std::string copySite(AAssetManager* am) {
         if (rel.empty() || rel.find("..") != std::string::npos) continue;
         if (rel.rfind("page ", 0) == 0) {
             g_page = rel.substr(5);
+            continue;
+        }
+        if (rel.rfind("system-bars ", 0) == 0) {
+            g_systemBarsArg = rel.substr(12);
             continue;
         }
         std::string data;
@@ -223,10 +231,79 @@ void applyBars(ANativeActivity* activity, int flags) {
     env->PopLocalFrame(nullptr);
 }
 
+// The system bars hidden or shown (FrogLight's `set_system_bars`: 0 both shown, 1 the navigation bar hidden, the
+// gesture bar or the three buttons, 2 both hidden), UI thread. A hidden bar comes back over the page for a moment when
+// the user swipes from its edge (BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE, an immersive app's as Chrome's full screen),
+// without moving the page. Its inset goes to 0 (the cutout's stays), so the page's safe area grows into its place: the
+// insets are read again as the system applies it (readInsetsSoon). While a bar is hidden the window lays out into the
+// cutout on the short edges (LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES), where the bars were, as the C# FrogEngine's
+// activity does; the mode it had comes back with the bars.
+int g_systemBars = 0;      // applied (UI thread)
+int g_cutoutMode = -1;     // the window's layoutInDisplayCutoutMode before a bar was hidden, -1 before
+void readInsets(ANativeActivity* activity, const char* when);
+void readInsetsSoon();
+
+void applySystemBars(ANativeActivity* activity, int mode) {
+    JNIEnv* env = activity->env;
+    if (env->PushLocalFrame(16) != 0) return;
+    do {
+        jobject window = env->CallObjectMethod(activity->clazz,
+            env->GetMethodID(env->GetObjectClass(activity->clazz), "getWindow", "()Landroid/view/Window;"));
+        if (env->ExceptionCheck() || !window) break;
+        jclass windowClass = env->FindClass("android/view/Window");
+        jobject params = env->CallObjectMethod(window,
+            env->GetMethodID(windowClass, "getAttributes", "()Landroid/view/WindowManager$LayoutParams;"));
+        if (env->ExceptionCheck() || !params) break;
+        jclass paramsClass = env->FindClass("android/view/WindowManager$LayoutParams");
+        jfieldID cutoutField = env->GetFieldID(paramsClass, "layoutInDisplayCutoutMode", "I");
+        if (env->ExceptionCheck()) break;
+        const jint cutout = env->GetIntField(params, cutoutField);
+        if (g_cutoutMode < 0) g_cutoutMode = cutout;
+        const jint wanted = mode > 0 ? 1 /* SHORT_EDGES */ : g_cutoutMode;
+        if (cutout != wanted) {
+            env->SetIntField(params, cutoutField, wanted);
+            env->CallVoidMethod(window, env->GetMethodID(windowClass, "setAttributes", "(Landroid/view/WindowManager$LayoutParams;)V"), params);
+            if (env->ExceptionCheck()) break;
+        }
+        jobject controller = env->CallObjectMethod(window,
+            env->GetMethodID(windowClass, "getInsetsController", "()Landroid/view/WindowInsetsController;"));
+        if (env->ExceptionCheck() || !controller) break;
+        jclass typeClass = env->FindClass("android/view/WindowInsets$Type");
+        if (env->ExceptionCheck() || !typeClass) break;
+        const jint navigation = env->CallStaticIntMethod(typeClass, env->GetStaticMethodID(typeClass, "navigationBars", "()I"));
+        const jint status = env->CallStaticIntMethod(typeClass, env->GetStaticMethodID(typeClass, "statusBars", "()I"));
+        const jint hidden = mode >= 2 ? navigation | status : mode == 1 ? navigation : 0;
+        const jint shown = (navigation | status) & ~hidden;
+        jclass controllerClass = env->FindClass("android/view/WindowInsetsController");
+        // BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE (2).
+        env->CallVoidMethod(controller, env->GetMethodID(controllerClass, "setSystemBarsBehavior", "(I)V"), 2);
+        if (hidden) env->CallVoidMethod(controller, env->GetMethodID(controllerClass, "hide", "(I)V"), hidden);
+        if (shown) env->CallVoidMethod(controller, env->GetMethodID(controllerClass, "show", "(I)V"), shown);
+        if (env->ExceptionCheck()) break;
+        LOGI("system bars: %s (cutout mode %d)", mode >= 2 ? "all hidden" : mode == 1 ? "navigation hidden" : "shown", wanted);
+    } while (false);
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+    env->PopLocalFrame(nullptr);
+    readInsetsSoon();
+}
+
+// A byte a request: the icons' flags (0 to 3), or 0x10 plus a system bars mode. The last of each kind wins.
 int onBars(int fd, int, void*) {
-    char flags = -1, c;
-    while (read(fd, &c, 1) == 1) flags = c;
-    if (flags >= 0 && g_activity) applyBars(g_activity, flags);
+    int flags = -1, mode = -1;
+    char c;
+    while (read(fd, &c, 1) == 1) {
+        if (c & 0x10) mode = c & 3;
+        else flags = c & 3;
+    }
+    if (!g_activity) return 1;
+    if (mode >= 0 && mode != g_systemBars) {
+        g_systemBars = mode;
+        applySystemBars(g_activity, mode);
+    }
+    if (flags >= 0) applyBars(g_activity, flags);
     return 1;
 }
 
@@ -235,7 +312,36 @@ void setBars(int lightStatus, int lightNavigation) {
     if (g_barsPipe[1] >= 0 && write(g_barsPipe[1], &flags, 1) != 1) LOGE("set_bars: the UI thread's pipe refused it");
 }
 
-const FrogLightHost g_host = {makeWindow, windowGone, surfaceSize, setBars};
+void setSystemBars(int mode) {
+    const char byte = (char)(0x10 | std::clamp(mode, 0, 2));
+    if (g_barsPipe[1] >= 0 && write(g_barsPipe[1], &byte, 1) != 1) LOGE("set_system_bars: the UI thread's pipe refused it");
+}
+
+// The insets read again every 100 ms for a second (UI thread, a timerfd on its looper): the system gives the decor
+// view its new insets a few frames after the bars were hidden or shown, with no NativeActivity callback for it on
+// every device (onContentRectChanged, onNativeWindowResized come only when the content's or the surface's size changes).
+int g_insetsTimer = -1;
+int g_insetsTicks = 0;
+
+int onInsetsTimer(int fd, int, void*) {
+    uint64_t expirations = 0;
+    if (read(fd, &expirations, sizeof expirations) != (ssize_t)sizeof expirations) return 1;
+    if (g_activity) readInsets(g_activity, "system bars");
+    if (--g_insetsTicks <= 0) {
+        const itimerspec off{};
+        timerfd_settime(fd, 0, &off, nullptr);
+    }
+    return 1;
+}
+
+void readInsetsSoon() {
+    if (g_insetsTimer < 0) return;
+    g_insetsTicks = 10;
+    const itimerspec every{{0, 100'000'000}, {0, 100'000'000}};
+    timerfd_settime(g_insetsTimer, 0, &every, nullptr);
+}
+
+const FrogLightHost g_host = {makeWindow, windowGone, surfaceSize, setBars, setSystemBars};
 
 void* renderMain(void*) {
     const std::string lib = g_libDir + "/libfroglight.so";
@@ -247,9 +353,16 @@ void* renderMain(void*) {
     }
     g_back = reinterpret_cast<BackFn>(dlsym(handle, "froglight_android_back"));
     const std::string site = g_filesDir + "/site";
-    const char* argv[] = {"froglight", "--site", site.c_str(), "--page", g_page.c_str()};
-    LOGI("FrogLight starts: --site %s --page %s", site.c_str(), g_page.c_str());
-    const int code = run(&g_host, 5, argv);
+    if (!g_systemBarsArg.empty() && g_systemBarsArg != "shown" && g_systemBarsArg != "navigation" && g_systemBarsArg != "all" &&
+        g_systemBarsArg != "hidden") {
+        LOGE("system bars \"%s\" unknown (shown, navigation, all): the page's choice is kept", g_systemBarsArg.c_str());
+        g_systemBarsArg.clear();
+    }
+    const char* argv[] = {"froglight", "--site", site.c_str(), "--page", g_page.c_str(), "--system-bars", g_systemBarsArg.c_str()};
+    const int argc = g_systemBarsArg.empty() ? 5 : 7;
+    LOGI("FrogLight starts: --site %s --page %s%s%s", site.c_str(), g_page.c_str(), argc > 5 ? " --system-bars " : "",
+         g_systemBarsArg.c_str());
+    const int code = run(&g_host, argc, argv);
     LOGI("FrogLight ended (%d)", code);
     // (The window closed of itself, not for an activity going away: the activity finishes.)
     if (!g_quit && g_activity) ANativeActivity_finish(g_activity);
@@ -441,8 +554,11 @@ void onContentRectChanged(ANativeActivity* activity, const ARect* rect) {
     readInsets(activity, "content rect changed");
 }
 
+// (A hidden bar is hidden again as the focus comes back: after a dialog, the notification shade, another app.)
 void onWindowFocusChanged(ANativeActivity* activity, int focused) {
-    if (focused) readInsets(activity, "focus");
+    if (!focused) return;
+    if (g_systemBars > 0) applySystemBars(activity, g_systemBars);
+    readInsets(activity, "focus");
 }
 
 void onInputQueueCreated(ANativeActivity*, AInputQueue* queue) {
@@ -469,6 +585,30 @@ void onDestroy(ANativeActivity*) {
     // (FrogLight's state lives in the process: a NativeActivity made again in it would run FrogLight a second time
     // over statics the first left. The process ends with its activity.)
     _exit(0);
+}
+
+// A string extra of the intent that started the activity ("" without it), through JNI (UI thread).
+std::string intentExtra(ANativeActivity* activity, const char* name) {
+    JNIEnv* env = activity->env;
+    std::string out;
+    if (env->PushLocalFrame(8) != 0) return out;
+    do {
+        jobject intent = env->CallObjectMethod(activity->clazz,
+            env->GetMethodID(env->GetObjectClass(activity->clazz), "getIntent", "()Landroid/content/Intent;"));
+        if (env->ExceptionCheck() || !intent) break;
+        auto value = (jstring)env->CallObjectMethod(intent,
+            env->GetMethodID(env->GetObjectClass(intent), "getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;"),
+            env->NewStringUTF(name));
+        if (env->ExceptionCheck() || !value) break;
+        const char* chars = env->GetStringUTFChars(value, nullptr);
+        if (chars) {
+            out = chars;
+            env->ReleaseStringUTFChars(value, chars);
+        }
+    } while (false);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    return out;
 }
 
 std::string folderOf(const void* address) {
@@ -522,6 +662,11 @@ extern "C" JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, vo
         fcntl(g_barsPipe[0], F_SETFL, O_NONBLOCK);
         ALooper_addFd(ALooper_forThread(), g_barsPipe[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, onBars, nullptr);
     }
+    if (g_insetsTimer < 0 && (g_insetsTimer = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC)) >= 0)
+        ALooper_addFd(ALooper_forThread(), g_insetsTimer, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, onInsetsTimer, nullptr);
+    // The intent's frog_system_bars (shown, navigation, all), over the APK's own (adb shell am start ... --es
+    // frog_system_bars navigation; the C# FrogEngine's activity takes the same extra).
+    if (const std::string extra = intentExtra(activity, "frog_system_bars"); !extra.empty()) g_systemBarsArg = extra;
 
     ANativeActivityCallbacks* cb = activity->callbacks;
     cb->onResume = onResume;
