@@ -42,10 +42,25 @@ The library exports these functions; each returns the effects of the call:
 | --- | --- |
 | `start(): String` | the page is loaded (required) |
 | `handle(kind, action, target: String): String` | an event of type `kind` reached an element with `data-on-<kind>="<action>"`, the element itself or its nearest ancestor with one; `target` is that element's `id` (`""` without one) |
+| `handleEvent(kind, action, target, detail: String): String` | the same, with the event's detail; when exported, it is called in place of `handle` |
 | `timer(id: Int): String` | a timer the logic set is due |
 | `message(channel, payload: String): String` | the host sent the page a message: `__lily_message` (channel `message`), or an unbound-electron app's `webContents.send` (its channel; the payload is the argument when it is one string, else the arguments' JSON) |
 
-`handle`, `timer` and `message` are optional. The page's top-level code (its `var`s) runs when the runtime is made.
+`handle`, `handleEvent`, `timer` and `message` are optional. The page's top-level code (its `var`s) runs when the
+runtime is made.
+
+An event's detail is one line of tab-separated fields:
+
+| Event | Detail |
+| --- | --- |
+| `click`, `dblclick`, `pointerdown`, `pointerup` | `x  y  button  modifiers` (window pixels; modifiers some of `s`, `c`, `a`, `m`) |
+| `keydown`, `keyup` | `key  modifiers` (the DOM's `key`: `ArrowDown`, `a`, `Enter`…) |
+| `text` | the text typed, for what has the focus |
+| `input`, `change` | the element's value |
+| `resize` | `width  height` (the viewport, sent at the start and on each change; on the `body`'s `data-on-resize`) |
+
+A key goes to what has the focus, or to the `body` when nothing has (as `document.activeElement`), so a
+`data-on-keydown` on the `body` hears every key. A double click is two clicks within 500 ms on the same element.
 
 Events: `data-on-click`, `data-on-input` and so on, by the event's type. A click is what a browser makes of it: a
 press, then a release with button 0, sent to the nearest element that holds both the press and the release. A press
@@ -64,6 +79,15 @@ written `\\`, `\t` and `\n`.
 | `timer <n> <ms> <0\|1>` | `timer(n)` called in `ms`, and every `ms` after that when 1; the same `n` replaces it |
 | `cancel <n>` | timer `n` cancelled |
 | `send <channel> <payload>` | a message to the host: the main process's `ipcMain` in an unbound-electron app, else FrogLight's standard output (`froglet: message <channel> <payload>`) |
+| `html <id> <markup>` | the element's children replaced by the markup (see [Structure effects](#structure-effects)) |
+| `insert <parent> <before> <markup>` | the markup's nodes put in `parent`, before its child `before` (`""`: at its end) |
+| `remove <id>` | the element removed, with what it holds |
+| `move <id> <parent> <before>` | the element moved under `parent`, before `before` (`""`: at its end) |
+| `prevent` | the event being handled has its default prevented (a key the view would act on, text it would type) |
+| `focus <id>` | the element given the focus, at the next frame |
+| `reveal <id>` | the element scrolled into sight in what scrolls around it, at the next frame (the nearest edge, as `scrollIntoView({block: "nearest"})`) |
+| `scroll <id> <x> <y>` | the element scrolled to x, y, at the next frame |
+| `title <text>` | the page's title (the window's) |
 
 Elements are named by their `id` attribute, as with `getElementById`. Setting `id` or a `data-on-*` attribute
 updates the host's maps, so a handler can be added or moved. The prelude at the top of `logic.flet` (`setText`,
@@ -76,6 +100,42 @@ timers (`MAX_TIMERS`). A repeating timer runs at least 4 ms apart (`MIN_INTERVAL
 
 **One runtime per library.** Froglet's ABI allows one runtime per library and one thread, so one page per library
 at a time. A second world is refused until the first is dropped.
+
+### Structure effects
+
+`html`, `insert`, `remove` and `move` build and change the page's structure. The world keeps a mirror of the page's
+tree, so it turns each into the records the host's view applies (`__lily_mutations`: `text` to empty, `insert` with
+the nodes, `remove`), the records the JS bridge's DOM writes. Markup is read by the same HTML parser as the page's
+compiler, put in a body (`<!DOCTYPE html><html><head></head><body>…</body></html>`), and the whole batch is refused,
+nothing applied, when:
+
+- something would land outside the body: a head element, text or an element after the body, an attribute on
+  `html`, `head` or `body` (a `<body onload>` would merge into the page's own body);
+- an element is foreign or in `REFUSED_ELEMENTS`: `script`, `iframe`, `frame`, `frameset`, `object`, `embed`,
+  `applet`, `portal`, `fencedframe`, `base`, `meta`, `link`, `style`, `title`, and SVG's `set`, `animate`,
+  `animateMotion`, `animateTransform`, `discard`, `handler`, `listener`;
+- an attribute is an `on…` handler, `srcdoc`, an invalid name, or a URL attribute with a script address
+  (`javascript:`, `vbscript:`, `data:text/html`…, entities and blanks decoded first);
+- the target is in `REFUSED_PARENTS` (`script`, `style`, `iframe`, `frame`, `object`, `embed`, `template`,
+  `noscript`, `textarea`, `title`): markup is never put where the browser would read it as code or raw text;
+- the markup is past its bounds: 50,000 nodes (`MAX_MARKUP_NODES`) or 200 levels (`MAX_MARKUP_DEPTH`; the records'
+  JSON is read with a depth of 512).
+
+Like a missing id, these are skipped with a warning, the rest of the batch applied: an unknown id, a `before` that is
+not the parent's child, a move into the element itself or one of its descendants, the document's own parts (`html`,
+`head`, `body`) as what is moved or removed, and a moved subtree deeper than the bound. `id` and `data-on-*`
+attributes in markup join the host's maps, as `attr` does, and those of what leaves the page are forgotten.
+
+The security tests (rule 6b) are in `froglet.rs`: `hostile_markup_is_refused_whole` (56 hostile pieces, each refused
+whole: scripts in every spelling, handlers, script URLs with entities and blanks, `srcdoc`, SVG's animations of
+`href`, `<base>`, `<meta http-equiv>`, a style sheet, a body's attributes, markup into a `textarea`…),
+`plain_markup_is_read_as_the_html_compiler_reads_it`, `markup_past_its_bounds_is_refused`,
+`structure_effects_record_what_the_host_applies`, and `random_structure_effects_keep_the_host_and_the_world_alike`,
+a seeded property test: 400 pages times 40 random batches of `html`, `insert`, `remove`, `move`, `text` and `attr`,
+each applied to the world and its records replayed on a model of the host's DOM, after which both trees are the same,
+no record names a node the host lacks, and ids and handlers name only nodes in the page. Seventeen hand mutants of the
+checks were run against them: 16 killed, one survives (the check that the head stays empty, which no markup reaches
+with today's compiler; kept as a guard against a compiler change).
 
 ## Trust (Part H)
 
@@ -92,8 +152,9 @@ apply. Part H of the plan says that untrusted code runs on the VM or in WASM, ne
 - **Kept from the JS bridge.** The grant is the host's alone: `bridge_lines` never declares it, and no page
   JavaScript can see or ask for it. Mixed pages (Froglet logic and JavaScript) are not supported in this step.
 - **What the logic can do through the host is bounded.** It can change text and attributes by id (no `on…`
-  handlers), log, set timers, and send messages. It cannot inject markup and has no handle on host memory. But
-  this does not contain native code. The grant does, and only the grant.
+  handlers), build structure from markup the host parses and checks (see [Structure effects](#structure-effects)),
+  log, set timers, and send messages. It has no handle on host memory. But this does not contain native code. The
+  grant does, and only the grant.
 - **Untrusted Froglet:** the next step runs it on the C# VM, or compiles it to WASM, and the same contract applies
   (the effects are already data). It must never come through this native path.
 
@@ -186,18 +247,20 @@ the card's 500x300. The overlay is `overlay.mjs`, run on the two captures.
 - `set_budget` does nothing: native code cannot be interrupted. That is the grant's trust, and it is why
   untrusted logic belongs on the VM.
 - One page per library at a time, one thread: the ABI's rule.
-- No mixed Froglet and JavaScript page, and no structural DOM changes (no elements created, moved or removed).
+- No mixed Froglet and JavaScript page. In an unbound-electron window the app's preload is JavaScript: FrogLight
+  says once that this world cannot run it (`script: Uncaught this JS world cannot run a host's script
+  (unbound-electron-preload.js)`), and the IPC goes through the world's own `message` and `send` instead.
+- A Froglet library built by MinGW's gcc may import `libgcc_s_seh-1.dll` (`__popcountdi2`, from the runtime's maps),
+  which the host does not look for outside the library's folder and System32: link it with `-static-libgcc` (a
+  `--cc` wrapper; scalpel v2 does so) until `frog build --lib` passes it itself.
 
 ## What comes next
 
 ### HTML and MOSS
 
-The logic can change text and attributes; it cannot yet build structure. What comes next:
+What comes next:
 
-1. **Structure effects.** `html <id> <markup>`, the element's children replaced by markup compiled by the host's
-   HTML compiler (escaped by default, as Part H's `RawHtml` rule asks). Then finer effects:
-   `insert <parent> <before> <markup>`, `remove <id>` and `move`. The records already exist (`__lily_mutations`
-   carries the bridge's insert, remove and move), so this is the world's side plus the bounds.
+1. **Structure effects.** Done: `html`, `insert`, `remove` and `move` ([Structure effects](#structure-effects)).
 2. **Froglet's HTML templates.** A `Html` type built by interpolation that always escapes, so a list or a table is
    rendered by Froglet code, not by string concatenation.
 3. **MOSS.** A page's styles from MOSS (docs/moss.md) compiled at the site's build, with the logic switching
@@ -206,21 +269,123 @@ The logic can change text and attributes; it cannot yet build structure. What co
 5. **The VM path for untrusted logic.** The same contract run on the C# VM or in WASM, then a `frog build --page`
    that writes `.lily/froglet/` as part of a site's build.
 
-### Scalpel v2 and the v1/v2 benchmark
+## Scalpel v2
 
-Scalpel's window (`native/unbound-electron/tools/scalpel-window`) is an unbound-electron app. Its main process
-holds the models; its page (`index.html`, about 2,000 lines of JavaScript) receives each pane's view over IPC
-(`view`, `tiles`, `theme`, `lang`), renders it with `innerHTML` strings, and sends inputs back (`input`, `ready`,
-`report`). In v2 the page's logic is Froglet:
+Scalpel's window (`native/unbound-electron/tools/scalpel-window`) is an unbound-electron app. Its main process holds
+the models (`tools/scalpel-ui.cjs`, one per pane) and reads the machine; v1's page (`index.html`, about 2,000 lines of
+JavaScript) receives each pane's view as an object, renders it with `innerHTML` strings and sends inputs back. In v2
+(`node tools/scalpel.cjs --window --v2`, or `SCALPEL_WINDOW_V2=1`) the page is `v2.html`, the same header and
+`scalpel.css` (v1's style sheet, moved out), and its logic is `logic.flet`, run natively under the `froglet-native`
+grant that launching scalpel gives its own window. v1 stays as it was, beside it.
 
-1. **What this step already gives v2.** The IPC: `message(channel, payload)` receives `webContents.send`, and
-   `send` reaches `ipcMain`. Also clicks by `data-on-click`, keys by `data-on-keydown`, timers, and text and
-   attribute changes.
-2. **What v2 needs first.** The structure effects (item 1 above), since scalpel's panes are rebuilt from views, and
-   then a small JSON reader in Froglet for the views (or the views sent pre-shaped).
-3. **The benchmark.** The same scalpel window, v1 (JS) and v2 (Froglet), measured with the same scenario
-   (`--steps` or the window's test channel). Each figure below is reported as a median of runs, side by side:
-   - **Start:** process start to first frame, and to "ready".
-   - **Memory:** private bytes and working set at rest. With `FROGLIGHT_STATS`, the JS heap is gone in v2.
-   - **Calls:** the cost of one view update (main process send, logic, DOM changes) and of one input. These are
-     the `exit: froglet` line and the bridge's `scripts` time in `FROGLIGHT_TRACE_TIMES`.
+```bash
+# The logic, built once (and again after each change to logic.flet); -static-libgcc through a --cc wrapper, see
+# Known limits.
+frog build --lib tools/scalpel-window/logic.flet -o tools/scalpel-window/.lily/froglet --shared --cc <gcc wrapper>
+node tools/scalpel.cjs --window --v2
+```
+
+### How it is split
+
+| Part | Where | What |
+| --- | --- | --- |
+| The model | `scalpel-ui.cjs` (unchanged) | `update(state, input)`, `view(state)`, the effects that read the machine |
+| The shared part | `scalpel-shape.cjs` (new) | a view shaped into lines of tab-separated fields (`view`, `title`, `glow`, `crumb`, `pill`, `tool`, `hint`, `item`, `row`…), every number and size formatted and every word translated there (`mb`, `pct`, `delta`, the sparklines' slots, the panes' places as CSS `calc()` shares); `inputOf(action)` reads an input back |
+| The transport | `main.cjs` | channels `view`, `tiles`, `theme`, `lang`, `platform`, `test` out; `input`, `tiles`, `size`, `ready`, `report` in |
+| The page logic | `logic.flet` (new, about 800 lines) | the panes and the tiling, the theme, the language menu, the keys, and the frame, trees and tree screens built as markup through `html`/`insert`/`remove`, each region written again only when its markup changed |
+
+The page never sees a model object, only text, so the logic needs neither a JSON reader nor number formatting, which
+Froglet lacks today (no `split`, no text-to-number parsing: the logic splits lines and fields by divide and conquer).
+
+What v2 lays out today: the frame (bar, crumbs, status pills, tools, footer hints, the glow), the tiling (one pane or
+several, split from the bar, closed, the keys' pane), the theme and language switches, the keys, the running trees
+(the list, the pid field) and a tree (its measures, summary, stack, legend, tables and rows). The other screens (pick,
+process, heaps, frames, compare, the unbound run's settings, the log), dragging a pane and the language menu's arrow
+keys say "not laid out by scalpel v2 yet" and are v1's for now.
+
+### Same picture
+
+Captures of the real, presented window (off every monitor, PrintWindow; Direct3D 11, 1180x820), v1 and v2 driven by
+the same steps (`SCALPEL_WINDOW_TEST`) on the same recorded data (the model's list, memory and sample given back
+instead of reading the machine):
+
+| Screen | Differing pixels | Where |
+| --- | --- | --- |
+| The running trees, light | 0 | — |
+| The running trees, dark | 0 | — |
+| Three rows down (the selection moved) | 0 | — |
+| Two panes (n: a tree opened beside the list) | 0 | — |
+| A tree | 86 px | the "sampled hh:mm:ss" pill: the clock of each run |
+
+The overlays (`overlay.mjs`) and the masks were looked at; the first comparison found v1's glow behind the bar missing
+from v2, which v2 now draws (two layers, the new colour fading in, as v1).
+
+### The same logic on the web
+
+The same `logic.flet` builds for browsers (`frog build --target web`, FrogEngine-Csharp `feat/froglet-web-export`):
+30.5 KB of JavaScript (8.7 KB gzipped) and the 4.1 KB page runtime. Given the same 17 calls (start, the platform, the
+theme, the words, two tilings, three views of the list and of a tree, a resize, keys, clicks), the native library and
+the web module return the same effects: 111 effects, 57.7 KB, identical byte for byte. The web build exports
+`handleEvent`, but its page runtime (`froglet-page.js`) does not call it yet, nor apply the structure effects,
+`prevent`, `focus`, `reveal`, `scroll` and `title`: until it does, v2 runs natively only.
+
+### The seam between targets
+
+One code base for every target; what differs sits behind a narrow interface:
+
+- **The page side.** The root carries `data-platform` (`native desktop`; the web runtime sets `web desktop` or `web
+  mobile`) and `data-form-factor`, sent by the main process at `ready` (channel `platform`), so the style sheet can
+  follow the platform with `[data-platform~=…]` next to its media queries. The logic asks nothing else of its host.
+- **The transport.** The logic only receives texts (`message`) and sends texts (`send`). In an unbound-electron
+  window that is IPC; on the web it is the page runtime's channel (`post`, `fetch:<url>`, `ws:<url>`), so the same
+  logic can talk to a scalpel server.
+- **The request and the answer.** Everything that crosses is two texts: an input (`<pane>\t<action>`, read by
+  `inputOf`) and a view (`shape()`'s lines). A server that answers inputs with views (the main process today) can
+  move behind HTTP or a WebSocket without the page changing.
+- **Reading the machine.** `scalpel-proc.cjs` keeps one interface for Windows and Linux (FrogLight's reader
+  `froglight --scalpel-proc`, a request a line, or a PowerShell; `/proc` on Linux); macOS keeps its own tools.
+
+### How far v2 follows the one-project plan (§5)
+
+| §5 part | v2 today | What blocks the rest |
+| --- | --- | --- |
+| app/: the window in Froglet | the frame, tiling, theme, language, keys, trees and tree screens | the other screens, to port; Froglet's `split` and text-to-number parsing would shorten the logic |
+| shared/: view models, filters, size formatting, strings | in one module, `scalpel-shape.cjs`, apart from the page | it is JavaScript: shared code in Froglet needs the main process (Node) to run Froglet, or the model ported |
+| server/: the process reading as `server fun` | a request/response contract of two texts over IPC | `server fun` generation and the transports it would choose are compiler work, not started |
+| platform/: per-OS readers behind `expect`/`actual` | one JavaScript interface for Windows and Linux, macOS apart | `expect`/`actual` does not exist yet; `name.native.flet`/`name.web.flet` replace modules by target, not by OS |
+| The same app on desktop and web | the same logic.flet compiles for both and returns the same effects | the web runtime's `handleEvent`, structure effects and the others above; then a scalpel server for the browser |
+
+### The benchmark, v1 against v2
+
+Windows 11, RX 7800 XT, FrogLight release, Direct3D 11, the window off-screen and presented, 2026-12-01, a machine
+loaded by other builds. Medians of five interleaved runs (`bench.ps1`, `run.ps1`, `analyze.cjs`; `start` is node's
+start). "At rest": the list on recorded data, nothing moving. "Active": a tree sampled every second on recorded data
+(the same data each run), 20 keys at 13 s.
+
+| | v1 (JS) | v2 (Froglet) |
+| --- | --- | --- |
+| Start to FrogLight's first frame presented (at rest / active) | 1,785 / 1,222 ms | 1,123 / 1,052 ms |
+| Start to the page's `ready` (at rest / active) | 3,629 / 1,286 ms | 1,210 / 1,137 ms |
+| Start to the first view drawn (at rest / active) | 4,097 / 1,596 ms | 1,269 / 1,166 ms |
+| FrogLight's private bytes at rest | 61.8 MB | 54.6 MB |
+| FrogLight's private bytes, active | 109.2 MB | 99.9 MB |
+| FrogLight's working set at rest (trimmed after 2 s without a frame) / active | 6.2 / 52.9 MB | 5.0 / 54.7 MB |
+| The tree's private bytes (Node and FrogLight) at rest / active | 87.6 / 135.9 MB | 81.0 / 126.4 MB |
+| A view frame, active: the scripts stage (the call and the page compiled again) | 230 ms | 165 ms |
+| A key: input and scripts stages | 0.9 ms | 0.3 ms |
+| Calls into the logic, active run (`exit: froglet`) | — | 71 calls, 59 ms, 0.84 ms a call on average |
+
+With live sampling (the tree read from the machine each second, the reader process in the tree) the tree's private
+bytes were 183 MB (v1) and 159 MB (v2), FrogLight's 108 and 81 MB, but the data differs from run to run.
+
+What the figures say:
+
+- **The logic is not where the time goes.** A view update costs about 1 ms of Froglet, but 150 to 230 ms in the host:
+  the CPU profile of an active run puts 5.6 % of the main thread in `LiveStates::restructure_dom` (the page compiled
+  again for the new markup) and 0.4 % in the Froglet world. v1 pays the same restructure for its `innerHTML`. Smaller
+  structure changes (only the numbers that changed, by `text` and `attr`) are the next gain, on both sides.
+- **Memory.** v2 saves 7 MB of FrogLight's private bytes at rest and 9 MB active: the JS bridge and its heap. The
+  10–20 MB target is not met: FrogLight's floor without scripts is about 42 MB (the Direct3D 11 device and driver
+  about 22 MB, the page's bundle about 10 MB, the engine and its fonts), and an active window grows with the
+  compiler's restructures, not with the logic.
+- **Start.** v2 draws its first view sooner (no JS world to make), by 0.4 s in the steady runs.

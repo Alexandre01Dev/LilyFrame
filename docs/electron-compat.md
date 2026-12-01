@@ -1555,6 +1555,9 @@ has less):
 - `scalpel-tiles`: the panes' tree: split, closed, resized by its path, each pane's place, the pane beside one, a
   divider moved from the keyboard, the way a pane is best split, two panes swapped, a pane dragged onto another's side
   or middle, a tree read from anywhere made sound.
+- `scalpel-shape`: what scalpel v2's main process sends its Froglet page (`tools/scalpel-shape.cjs`): a field never
+  holding a tab or a line break, a view's first lines, a screen v2 does not lay out, sampling not settled, the
+  language's words, the panes' places and size classes, and the page's inputs read back (anything malformed is none).
 - `scalpel-run-settings`: an unbound run's settings made sound from a saved file, stepped round, what they pass and how
   it is said, the more arguments read as `UNBOUND_ELECTRON_FROGLIGHT_ARGS` reads them, a refusal found; and every option
   of every window setting given to the real FrogLight, which reads them all before it needs a page: each one accepted.
@@ -2065,6 +2068,13 @@ The scripts add 30 to 34 MB:
 - the bridge, QuickJS and the process heap's growth: about 23 MB, of which only 4.7 MB is QuickJS's JS heap.
 
 The main process's V8 holds 11 MB live; the Node floor is about 19 MB, and a 1 MB semi-space saves only about 2 MB.
+
+**Scalpel v2.** `scalpel --window --v2` (or `SCALPEL_WINDOW_V2=1`) opens the same window with its page's logic in
+Froglet instead of JavaScript: `tools/scalpel-window/v2.html` and `logic.flet`, run natively under the
+`froglet-native` grant scalpel gives its own window, the views sent as text shaped by `tools/scalpel-shape.cjs`. Its
+captures match v1's to the pixel on the screens it lays out, and FrogLight takes 7 MB fewer private bytes at rest (55
+against 62 MB) and 9 MB fewer active. The other screens are v1's for now. The details, the benchmark and how it
+follows the one-project plan: [A page's logic in Froglet](froglet-page-logic.md#scalpel-v2).
 
 **Interactive.** With no case, `node tools/scalpel.cjs` opens its interface (`tools/scalpel-ui.cjs`): in a LilyFrame
 window, `tools/scalpel-window`, an app on unbound-electron, when FrogLight is built and there is a terminal to start

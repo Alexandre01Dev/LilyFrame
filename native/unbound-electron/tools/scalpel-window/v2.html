@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" id="page" data-platform="desktop" data-form-factor="desktop">
+<head>
+<meta charset="utf-8">
+<title>Scalpel</title>
+<!-- scalpel v2: the same window as index.html, its page logic in Froglet (logic.flet, built to .lily/froglet/logic.dll
+     by `frog build --lib logic.flet -o .lily/froglet`) instead of JavaScript. One page for every target: what differs
+     between them is said by data-platform and data-form-factor on this element, media queries and safe areas, never a
+     second page (docs/froglet-page-logic.md, "One code base"). -->
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="scalpel.css">
+</head>
+<body id="body" data-on-click="none" data-on-keydown="keys" data-on-resize="size">
+<header>
+  <div class="glow" id="glow-a"></div><div class="glow" id="glow-b"></div>
+  <div class="top">
+    <div class="brand"><img class="mark" src="icons/scalpel-64.png" alt="">Scalpel</div>
+    <div class="crumbs" id="bar-crumbs"></div>
+    <div class="status" id="bar-status"></div>
+    <span class="topgap"></span>
+    <div class="splits" id="splits"><button id="split-row" data-on-click="split row" data-split="row" title="Split side by side"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M8 2.7v10.6"/></svg></button><button id="split-column" data-on-click="split column" data-split="column" title="Split one above the other"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M1.7 8h12.6"/></svg></button></div>
+    <div class="seg theme" id="theme" title="The window's theme (d)"><button id="theme-auto" data-on-click="theme auto" data-theme="auto"><span class="disc"></span><span id="theme-auto-word">Auto</span></button><button id="theme-light" data-on-click="theme light" data-theme="light"><span class="disc"></span><span id="theme-light-word">Light</span></button><button id="theme-dark" data-on-click="theme dark" data-theme="dark"><span class="disc"></span><span id="theme-dark-word">Dark</span></button></div>
+    <div class="lang"><button class="langbtn" id="langbtn" data-on-click="langbtn" aria-haspopup="menu" aria-expanded="false" title="The interface's language (L)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class="code" id="langcode">EN</span><span class="caret">▼</span></button><div class="langmenu" id="langmenu" role="menu" hidden></div></div>
+  </div>
+  <div class="tools" id="bar-tools"></div>
+</header>
+<div id="tiling"></div>
+<footer><div class="keys" id="keys"></div></footer>
+<script type="application/froglet" src="logic.flet"></script>
+</body>
+</html>

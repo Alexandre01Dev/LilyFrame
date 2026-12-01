@@ -27,7 +27,7 @@ The agent skill, `native/unbound-electron/skills/scalpel/SKILL.md`, tells an age
 Every command takes `--format text|json` (text by default) and `--json <file>`, which writes the JSON document there
 as well (`--json -` prints it on stdout, as `--format json`). Durations are `500ms`, `5s`, `2m`, `1h`, or a number of
 seconds. Any first word that is not an option goes to the commands, so a mistyped one is a usage error; scalpel's own
-options (`--pid`, `--case`, `--menu`, `--window`…) are unchanged.
+options (`--pid`, `--case`, `--menu`, `--window`, `--v2`…) are unchanged.
 
 `measure`, `watch` and `compare` read `footprint`, which is macOS's; `list` works wherever `ps` does.
 

@@ -25,6 +25,7 @@ const { app, BrowserWindow, ipcMain, dialog, nativeTheme, clipboard } = require(
 const ui = require('../scalpel-ui.cjs');
 const tiles = require('../scalpel-tiles.cjs');
 const i18n = require('../scalpel-i18n.cjs');
+const shape = require('../scalpel-shape.cjs');
 
 // (The app's name is package.json's productName, Scalpel: the menu bar's on macOS. Its icon, drawn by make-icon.cjs:
 // the window's and the Dock's in Electron. The window's title follows the page's, Scalpel and the screen shown.)
@@ -37,9 +38,12 @@ if (TEST) process.env.FROGLIGHT_STARTUP_SNAPSHOT = '0';
 // (SCALPEL_TRACE=1: each input the page sends and each view sent back, with the time since the epoch, on stderr: how
 // soon the window hears of a key, and answers.)
 const trace = process.env.SCALPEL_TRACE ? (what) => process.stderr.write(`scalpel: ${(Date.now() / 1000).toFixed(3)} ${what}\n`) : () => {};
+// (scalpel v2: the page in Froglet, v2.html and logic.flet, sent its views shaped (scalpel-shape.cjs) as texts; v1's
+// index.html, sent the views as objects, stays as it was. The model and what it does are the same for both.)
+const V2 = process.argv.includes('--v2') || process.env.SCALPEL_WINDOW_V2 === '1';
 let options;
 try {
-  options = ui.parseMenu(process.argv.slice(2).filter((a) => a !== '--window'));
+  options = ui.parseMenu(process.argv.slice(2).filter((a) => a !== '--window' && a !== '--v2'));
 } catch (error) {
   process.stderr.write(`scalpel: ${error.message}\n`);
   process.exit(2);
@@ -68,7 +72,7 @@ const TITLE_BAR = 48;
 const barColors = () => (darkNow() ? { color: '#1c1f26', symbolColor: '#e6e9ef' } : { color: '#ffffff', symbolColor: '#1b2130' });
 function sendTheme() {
   if (!win || win.isDestroyed()) return;
-  win.webContents.send('theme', { theme, system: systemTheme() });
+  win.webContents.send('theme', V2 ? `${theme}\t${systemTheme()}` : { theme, system: systemTheme() });
   if (process.platform !== 'darwin') {
     try {
       win.setTitleBarOverlay({ ...barColors(), height: TITLE_BAR });
@@ -110,7 +114,7 @@ function sendLang(lang) {
     } catch {}
   }
   sentLang = lang;
-  win.webContents.send('lang', { lang, langs: i18n.LANGS, names: i18n.NAMES, dict: i18n.dictionary(lang) });
+  win.webContents.send('lang', V2 ? shape.langText(lang) : { lang, langs: i18n.LANGS, names: i18n.NAMES, dict: i18n.dictionary(lang) });
 }
 
 // (An unbound run's settings, by app: the ones last started with, kept like the theme (a test's run neither reads
@@ -152,11 +156,14 @@ let expectFrom = 0;
 function send(p) {
   if (!win || win.isDestroyed() || p.closed) return;
   const v = ui.view(p.state);
-  const text = JSON.stringify(v);
+  const text = V2 ? shape.shape(p.id, v, { single: panes.size <= 1, focused: p.id === focused }) : JSON.stringify(v);
   if (text === p.shown) return;
   p.shown = text;
   sendLang(v.lang);
-  win.webContents.send('view', { pane: p.id, view: { ...v, seq: ++seq } });
+  ++seq;
+  // (v2: the shaped text, its first record numbered: `view pane seq screen`.)
+  if (V2) win.webContents.send('view', text.replace(`view\t${p.id}\t0\t`, `view\t${p.id}\t${seq}\t`));
+  else win.webContents.send('view', { pane: p.id, view: { ...v, seq } });
   trace(`view ${seq} sent to pane ${p.id} (${v.screen})`);
 }
 
@@ -176,7 +183,8 @@ function placesOf(tree) {
 /** The panes' tree sent to the page: it lays them out, and gives the keys to the focused one. */
 function sendTiles() {
   if (!win || win.isDestroyed() || !layout) return;
-  win.webContents.send('tiles', { tree: layout, shape: tiles.shape(layout), focused, panes: tiles.ids(layout), places: placesOf(layout) });
+  if (V2) win.webContents.send('tiles', shape.tilesText({ tree: layout, focused, panes: tiles.ids(layout) }, windowSize[0], windowSize[1]));
+  else win.webContents.send('tiles', { tree: layout, shape: tiles.shape(layout), focused, panes: tiles.ids(layout), places: placesOf(layout) });
   trace(`tiles ${tiles.shape(layout)}, pane ${focused} focused`);
 }
 
@@ -389,7 +397,34 @@ function tilesInput(input) {
   }
 }
 
+// (v2's page: its window's size (for the panes' size classes), the tiling's inputs as words, an input as
+// "<pane>\t<action>", which scalpel-shape.cjs's inputOf reads: the contract's request half, the same over a socket.)
+let windowSize = [1180, 820];
+ipcMain.on('size', (_event, text) => {
+  const [w, h] = String(text).split('\t').map(Number);
+  if (!(w > 0 && h > 0) || (w === windowSize[0] && h === windowSize[1])) return;
+  windowSize = [w, h];
+  sendTiles();
+});
+ipcMain.on('tiles', (_event, text) => {
+  const [op, arg] = String(text).split(' ');
+  if (op === 'split') tilesInput({ op, dir: arg === 'column' ? 'column' : 'row' });
+  else if (op === 'close' || op === 'focus') tilesInput({ op, pane: Number(arg) });
+  else if (op === 'move' || op === 'nudge') tilesInput({ op, direction: arg });
+});
 ipcMain.on('input', (_event, msg) => {
+  if (V2) {
+    const text = String(msg);
+    const tab = text.indexOf('\t');
+    const pane = Number(text.slice(0, tab));
+    const input = shape.inputOf(text.slice(tab + 1));
+    trace(`input ${JSON.stringify(input)} from pane ${pane}`);
+    const p = panes.get(pane);
+    if (!p || input === null) return;
+    if (pane !== focused && panes.size > 1) tilesInput({ op: 'focus', pane });
+    dispatch(p, input);
+    return;
+  }
   const input = msg && msg.input;
   trace(`input ${JSON.stringify(input)} from pane ${msg && msg.pane}`);
   if (input && input.type === 'tiles') return tilesInput({ ...input, pane: input.pane ?? msg.pane });
@@ -397,7 +432,13 @@ ipcMain.on('input', (_event, msg) => {
   if (p) dispatch(p, input);
 });
 ipcMain.on('ready', () => {
-  if (TEST) win.webContents.send('test');
+  trace('ready');
+  // (What the page cannot know by itself: the platform it runs on, for its data-platform and data-form-factor. The
+  // tokens are the web build's (froglet-page.js sets `web desktop` or `web mobile`, LilyFrame's host `native
+  // desktop`), so one style sheet follows both with [data-platform~=…].)
+  if (V2) win.webContents.send('platform', 'native desktop\tdesktop');
+  if (TEST && V2) win.webContents.send('test', '1');
+  else if (TEST) win.webContents.send('test');
   sendTheme();
   const was = sentLang;
   sentLang = null;
@@ -419,7 +460,9 @@ function testInput(input) {
   else if (panes.has(focused)) apply(panes.get(focused), input);
   return !first.closed;
 }
-ipcMain.on('report', (_event, what) => {
+ipcMain.on('report', (_event, given) => {
+  // (v2's report: "<pane>\t<seq>", the view it drew.)
+  const what = V2 ? (([pane, n]) => ({ pane: Number(pane), seq: Number(n) }))(String(given).split('\t')) : given;
   if (!TEST || held || !(what.seq >= expectFrom) || what.pane !== first.id || first.closed) return;
   expectFrom = Infinity;
   reports.push(what);
@@ -473,7 +516,7 @@ app.whenReady().then(() => {
   win.once('ready-to-show', () => win.show());
   win.on('closed', quitApp);
   openPane();
-  win.loadFile(path.join(__dirname, 'index.html'));
+  win.loadFile(path.join(__dirname, V2 ? 'v2.html' : 'index.html'));
   const timer = setInterval(() => {
     const now = Date.now();
     for (const p of [...panes.values()]) dispatch(p, { type: 'tick', now });

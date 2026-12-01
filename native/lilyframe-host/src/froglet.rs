@@ -53,10 +53,11 @@
 //!
 //! The events: `click`, `dblclick` (two clicks on one element within 500 ms), `pointerdown`, `pointerup`,
 //! `pointermove`, `wheel`, `pointerleave` (detail `x\ty\tbutton\tmods`, the wheel's with `\tdx\tdy` after; mods the
-//! letters `s`, `c`, `a`, `m` held), `keydown` and `keyup` (on what has the focus, else the page's element; detail
-//! `key\tmods`), `text` (typed text, on what has the focus; `prevent` keeps the view from typing it), `change` (a
-//! control's value) and `resize` (on the page's element; detail `width\theight` in CSS pixels, given once after `start`
-//! and at each resize). A release off the page goes to the page's element, so that a drag the logic follows ends.
+//! letters `s`, `c`, `a`, `m` held), `keydown` and `keyup` (on what has the focus, else the body, as a browser's
+//! `document.activeElement`; detail `key\tmods`), `text` (typed text, on what has the focus; `prevent` keeps the view
+//! from typing it), `change` (a control's value) and `resize` (on the body, so the body's handler or the html
+//! element's hears it; detail `width\theight` in CSS pixels, given once after `start` and at each resize). A release
+//! off the page goes to the body, so that a drag the logic follows ends.
 //!
 //! # Trust
 //!
@@ -739,7 +740,7 @@ pub struct FrogletWorld {
     rt: *mut c_void,
     /// The page's nodes (elements and texts) by the host's ids, as the effects left them.
     nodes: HashMap<i32, Node>,
-    /// The document's element (`<html>`): where keys, text and resizes go when nothing has the focus.
+    /// The document's element (`<html>`); its body (`body()`) is where keys, text and resizes go when nothing has the focus.
     root: Option<i32>,
     /// The DOM's elements by their `id` attribute (the first one, as getElementById), each one's `id`, its handlers
     /// (`data-on-<type>` → action).
@@ -1129,12 +1130,20 @@ impl FrogletWorld {
         Ok(true)
     }
 
-    /// What has the focus in the page, or its element when nothing has.
+    /// What has the focus in the page, or its body when nothing has (a browser's `document.activeElement`), so that a
+    /// key reaches a `data-on-keydown` on the body.
     fn focused(&self) -> Option<i32> {
         crate::scripts::host_op("active", "")
             .and_then(|a| a.trim().parse::<i32>().ok())
-            .filter(|e| self.nodes.contains_key(e))
-            .or(self.root)
+            .filter(|e| self.nodes.get(e).is_some_and(|n| n.tag.as_deref().is_some_and(|t| t != "html" && !t.starts_with('#'))))
+            .or_else(|| self.body())
+    }
+
+    /// The page's body (the html element's body child), else its html element.
+    fn body(&self) -> Option<i32> {
+        let root = self.root?;
+        let children = &self.nodes.get(&root)?.children;
+        children.iter().copied().find(|c| self.nodes.get(c).is_some_and(|n| n.tag.as_deref() == Some("body"))).or(Some(root))
     }
 
     fn event(&mut self, arg: &str) -> Result<String, String> {
@@ -1161,7 +1170,7 @@ impl FrogletWorld {
                     "up" => {
                         let pressed = self.pressed.take();
                         // (Released off the page: its element has it, so that a drag the logic follows ends.)
-                        if let Some(t) = target.or(self.root) {
+                        if let Some(t) = target.or_else(|| self.body()) {
                             self.dispatch(t, "pointerup", &at)?;
                         }
                         if let Some(t) = target
@@ -1185,7 +1194,7 @@ impl FrogletWorld {
                     // (Only to an element that asks for it, the page's element while the logic follows a drag: no call
                     // for each move otherwise.)
                     "move" => {
-                        if let Some(t) = target.or(self.root) {
+                        if let Some(t) = target.or_else(|| self.body()) {
                             self.dispatch(t, "pointermove", &at)?;
                         }
                     }
@@ -1196,7 +1205,7 @@ impl FrogletWorld {
                         }
                     }
                     "leave" => {
-                        if let Some(r) = self.root {
+                        if let Some(r) = self.body() {
                             self.dispatch(r, "pointerleave", &at)?;
                         }
                     }
@@ -1241,7 +1250,7 @@ impl FrogletWorld {
         }
         self.viewport = Some((w, h));
         if self.started
-            && let Some(r) = self.root
+            && let Some(r) = self.body()
         {
             self.dispatch(r, "resize", &format!("{}\t{}", w.round() as i64, h.round() as i64))?;
         }
@@ -1625,7 +1634,7 @@ impl JsWorld for FrogletWorld {
                 self.invoke(|out| unsafe { start(rt, out) })?;
                 self.started = true;
                 // (The viewport the host gave before the logic ran: its size now, for the logic's layout.)
-                if let (Some((w, h)), Some(r)) = (self.viewport, self.root) {
+                if let (Some((w, h)), Some(r)) = (self.viewport, self.body()) {
                     self.dispatch(r, "resize", &format!("{}\t{}", w.round() as i64, h.round() as i64))?;
                 }
                 Ok(String::new())
@@ -2455,6 +2464,20 @@ mod tests {
         // Each event starts unprevented.
         assert_eq!(w.event(r#"{"class":"keyboard","type":"keydown","target":"active","init":{"key":"a"}}"#), Ok(String::new()));
         assert!(!w.prevented);
+        // Nothing focused (no host here to ask): a key goes to the body, as document.activeElement is then, not to the
+        // html element above it; the body's handler takes it.
+        assert_eq!(w.focused(), Some(4));
+        let skipped = w.stats.skipped;
+        w.apply(parse_effects("attr\tbody\tdata-on-keydown\tkeys").unwrap()).unwrap();
+        assert_eq!(w.handler_for(w.focused().unwrap(), "keydown"), Some((4, "keys".into())));
+        let _ = w.event(r#"{"class":"keyboard","type":"keydown","target":"active","init":{"key":"ArrowDown"}}"#);
+        assert_eq!(w.stats.skipped, skipped, "the key found the body's handler");
+        // A resize, and a release off the page, go to the body too: its handler hears them.
+        w.apply(parse_effects("attr\tbody\tdata-on-resize\tsize\nattr\tbody\tdata-on-pointerup\tup").unwrap()).unwrap();
+        w.started = true;
+        w.resized("[640,480]").unwrap();
+        let _ = w.event(r#"{"class":"pointer","type":"up","init":{"x":-5,"y":3,"button":0}}"#);
+        assert_eq!(w.stats.skipped, skipped, "the resize and the release found the body's handlers");
     }
 
     #[test]
