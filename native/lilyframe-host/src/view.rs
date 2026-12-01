@@ -4,6 +4,8 @@
 //! scrollbar). Input is in `input.rs`. Everything an engine does (glyphs, textures, the clipboard) goes through `Host`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::core;
@@ -30,13 +32,50 @@ pub struct Glyph {
 }
 
 /// A canvas's pixels as its page's scripts drew them (RGBA, its bitmap's size), and which of them is on the GPU.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug)]
 pub struct CanvasPicture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
     pub version: u64,
     pub uploaded: u64,
+    /// Its texture's key in the host, never another canvas's. A page and its iframes' pages draw through one host, and
+    /// each document numbers its elements from its own start: keyed by its element's id alone, a canvas often had
+    /// another document's canvas's key, the view that drew last took it, and the other canvas showed its pixels
+    /// (Claude's sign-in challenge lost its pictures once the window was touched). Given back when the picture goes
+    /// (`RETIRED_CANVAS_TEXTURES`).
+    key: String,
+}
+
+static NEXT_CANVAS_KEY: AtomicU64 = AtomicU64::new(1);
+/// The texture keys of the canvas pictures let go (their view gone: a frame navigated or removed, a page replaced),
+/// given back to the host by the next frame drawn (`View::frame`); a key that host does not have is nothing to it.
+static RETIRED_CANVAS_TEXTURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+impl Default for CanvasPicture {
+    fn default() -> Self {
+        let key = format!("canvas:{}", NEXT_CANVAS_KEY.fetch_add(1, Ordering::Relaxed));
+        Self { width: 0, height: 0, rgba: Vec::new(), version: 0, uploaded: 0, key }
+    }
+}
+
+impl Clone for CanvasPicture {
+    /// The same pixels under a key of its own, uploaded the first time it is drawn.
+    fn clone(&self) -> Self {
+        let mut picture = Self::default();
+        (picture.width, picture.height, picture.rgba, picture.version) = (self.width, self.height, self.rgba.clone(), self.version);
+        picture
+    }
+}
+
+impl Drop for CanvasPicture {
+    fn drop(&mut self) {
+        if self.uploaded > 0
+            && let Ok(mut retired) = RETIRED_CANVAS_TEXTURES.lock()
+        {
+            retired.push(std::mem::take(&mut self.key));
+        }
+    }
 }
 
 /// An image on the GPU.
@@ -2683,6 +2722,11 @@ impl View {
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         // (Outside every script's call: their worlds can go now.)
         self.retired_frames.clear();
+        // The textures of the canvases let go (their views gone, those of the frames just dropped too) given back.
+        let retired = RETIRED_CANVAS_TEXTURES.lock().map(|mut keys| std::mem::take(&mut *keys)).unwrap_or_default();
+        for key in retired {
+            host.forget_texture(&key);
+        }
         self.bounds = bounds;
         self.screen_bounds = list.on_screen(bounds);
         // The shadow textures no frame drew for long, or past their pixels, given back.
@@ -3800,12 +3844,11 @@ impl View {
         if area.w <= 0.0 || area.h <= 0.0 || picture.width == 0 || picture.height == 0 {
             return;
         }
-        let key = format!("canvas:{id}");
         let texture = if picture.uploaded != picture.version {
             picture.uploaded = picture.version;
-            host.replace_texture(&key, picture.width, picture.height, &picture.rgba)
+            host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba)
         } else {
-            host.texture(&key, picture.width, picture.height, &mut || picture.rgba.clone())
+            host.texture(&picture.key, picture.width, picture.height, &mut || picture.rgba.clone())
         };
         if texture != 0 {
             list.image(texture, area, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
