@@ -13,6 +13,7 @@ unbound-electron talks to) and FrogEngine (P/Invoke). Design, sources and limits
 | `BUILD.gn` | `//lilyframe/net:lfnet`, and the version header | **Draft, never run** |
 | `lfnet_version.h.in` | `LFNET_CHROMIUM_VERSION`, from `//chrome/VERSION` | Draft |
 | `lfnet.gn`, `args.gn`, `gclient_args.gni` | gn's dotfile, the build's args, and the file gclient would generate | **Draft, never run**; checked by `tests/fetch_plan.rs` |
+| `patches/` | Chromium's tree takes one patch, of two lines: macOS uses the iOS replacements for ICU | Applies to the tag |
 | `fetch-sources.sh` | Downloads the approved sources and toolchain, and records their provenance; `--more` adds what gn names | Not run yet; its plan and `--more` are checked by `tests/fetch_plan.rs` |
 | `lfnet.exports`, `lfnet.lds` | The macOS and Linux export lists (Windows exports what `LFNET_EXPORT` marks) | Checked against `lfnet.h` by `tests/abi.rs` |
 
@@ -65,6 +66,7 @@ lfnet/fetch-sources.sh ~/RiderProjects/lfnet-159        # <root>: a new director
 cd ~/RiderProjects/lfnet-159/src
 mkdir -p lilyframe && cp -R <LilyFrame>/native/lilyframe-cronet/lfnet lilyframe/net
 cp lilyframe/net/gclient_args.gni build/config/gclient_args.gni
+git apply lilyframe/net/patches/*.patch                 # macOS takes the iOS replacements for ICU
 ../gn/gn gen out/lfnet --root=. --dotfile=lilyframe/net/lfnet.gn --args='import("//lilyframe/net/args.gn")'
 # Only if gn names a file the checkout lacks: fetch it (addition C), then gen again.
 <LilyFrame>/native/lilyframe-cronet/lfnet/fetch-sources.sh --more ~/RiderProjects/lfnet-159 //the/file/gn/named.gni
@@ -82,6 +84,9 @@ cp lilyframe/net/gclient_args.gni build/config/gclient_args.gni
   every target of every `BUILD.gn` it reads, tests included, and would ask for `//testing`, googletest and the rest
   of their dependencies. gn still reads each of those `BUILD.gn` files whole, so their `import`s must be in the
   checkout even where the targets that use them are not built (docs/cronet.md, "Sources").
+- **`patches/0001`** makes macOS build `//net` and `//url` without ICU the way iOS does (`args.gn` turns ICU off,
+  as Cronet does). Chromium has no replacement for ICU on macOS, where Chrome always ships it; the iOS one needs only
+  CoreFoundation and `//base`. Hosts must then be ASCII, which the consumers' WHATWG URLs already ensure (Punycode).
 - **`gclient_args.gni`** is the file gclient writes into `build/config` from `DEPS` at each sync, with `DEPS`'s
   defaults for a Mac checkout. `build/config/chrome_build.gni` imports it.
 - **`args.gn`** holds the args, each explained there. Chromium's allocator stays inside the library, because the

@@ -159,6 +159,7 @@ server_listing() {
 }
 
 # fetch-sources.sh --more <root> <path>...: each path as gn names it (//foo/bar.gni, or foo/bar/ for a directory).
+# Every path is checked before anything is fetched, and one refused path refuses them all.
 more() {
   local root=$1; shift
   [[ $root == /* ]] || die "give an absolute path: $root"
@@ -166,7 +167,9 @@ more() {
   [[ -f $provenance ]] || die "$root has no PROVENANCE.txt: fetch into it first"
   parent=$(dirname "$root")
   local used; used=$(/usr/bin/awk '$1 == "more" { sum += $NF } END { print sum + 0 }' "$provenance")
-  local raw
+  # What each accepted path fetches: its repository, its sparse pattern, the file or directory it checks out, its
+  # PROVENANCE.txt line, and what to say once it is there.
+  local raw repos=() wanted=() paths=() records=() said=()
   for raw in "$@"; do
     local p=${raw#//}; p=${p%/}
     [[ $p =~ ^[A-Za-z0-9_][A-Za-z0-9_./+-]*$ && /$p/ != */../* && /$p/ != */./* ]] ||
@@ -196,12 +199,23 @@ more() {
     (( used + bytes <= MORE_BUDGET )) ||
       die "$p: $bytes bytes would bring addition C to $((used + bytes)) bytes, over its 20 MB: ask"
     /usr/bin/awk '$1 == "commit" { print "not fetched, another repository (ask first): " $3 }' <<<"$listing"
-    ensure_room
-    "$GIT" -C "$repo" sparse-checkout add "$pattern"
-    [[ -e $repo/$rel ]] || die "$p: not checked out"
     used=$((used + bytes))
-    echo "more $url $head $p $bytes" >>"$provenance"
-    echo "$p: $bytes bytes from $url (addition C: $used of $MORE_BUDGET bytes used)"
+    repos+=("$repo") wanted+=("$pattern") paths+=("$repo/$rel") records+=("more $url $head $p $bytes")
+    said+=("$p: $bytes bytes from $url (addition C: $used of $MORE_BUDGET bytes used)")
+  done
+
+  # One sparse-checkout add per repository: each one rewrites the whole index, about a minute on Chromium's.
+  ensure_room
+  local r i add
+  while IFS= read -r r; do
+    add=()
+    for i in "${!repos[@]}"; do [[ ${repos[$i]} == "$r" ]] && add+=("${wanted[$i]}"); done
+    "$GIT" -C "$r" sparse-checkout add "${add[@]}"
+  done < <(printf '%s\n' "${repos[@]}" | /usr/bin/sort -u)
+  for i in "${!repos[@]}"; do
+    [[ -e ${paths[$i]} ]] || die "${paths[$i]#"$root"/src/}: not checked out"
+    echo "${records[$i]}" >>"$provenance"
+    echo "${said[$i]}"
   done
 }
 

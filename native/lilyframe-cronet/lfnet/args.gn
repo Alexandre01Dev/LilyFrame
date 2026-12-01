@@ -8,12 +8,19 @@ symbol_level = 0
 target_cpu = "arm64"
 
 # The library is loaded into someone else's process (FrogEngine, Electron's Node, the service): Chromium's allocator
-# stays inside it instead of replacing that process's malloc.
+# stays inside it instead of replacing that process's malloc. BackupRefPtr protects only what PartitionAlloc allocates,
+# so it goes too (base/allocator/allocator.gni asserts it is off without PartitionAlloc as malloc), and raw_ptr is
+# plain.
 use_partition_alloc_as_malloc = false
 use_allocator_shim = false
+enable_backup_ref_ptr_support = false
 
-# //net as lfnet uses it: no ICU (IDN and the like through //base's alternatives), no file: URLs, WebSocket kept for
-# the next version of the ABI.
+# -fsanitize=alloc-token tags each allocation for the allocator shim, which lfnet leaves out
+# (base/allocator/allocator.gni asserts it is off without the shim).
+use_alloc_token = false
+
+# //net as lfnet uses it: no ICU (hosts must be ASCII, as the consumers' WHATWG URLs already are; charsets through
+# CoreFoundation: patches/0001), no file: URLs, WebSocket kept for the next version of the ABI.
 use_platform_icu_alternatives = true
 disable_file_support = true
 enable_websockets = true

@@ -7,6 +7,11 @@
 
 buildconfig = "//build/config/BUILDCONFIG.gn"
 
+# gn forbids expand_directory outside an allowlist. This is Chromium's own list, from //build: libc++'s headers, and
+# the macOS SDK's headers that //build/modules hands to clang as modules.
+import("//build/dotfile_settings.gni")
+expand_directory_allowlist = build_dotfile_settings.expand_directory_allowlist
+
 # The Python 3 on the PATH runs Chromium's build scripts (exec_script and actions).
 script_executable = "python3"
 

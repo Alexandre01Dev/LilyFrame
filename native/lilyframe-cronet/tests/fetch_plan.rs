@@ -168,8 +168,8 @@ fn more(root: &Path, paths: &[&str]) -> (bool, String, String) {
     fetch_sources(&args)
 }
 
-/// Addition C: `--more` fetches what gn names from the repository and commit PROVENANCE.txt records, one sparse path at
-/// a time, within 20 MB in all, and refuses the rest before fetching. A local repository stands in for Chromium's
+/// Addition C: `--more` fetches what gn names from the repository and commit PROVENANCE.txt records, as sparse paths,
+/// within 20 MB in all, and refuses the rest before fetching anything. A local repository stands in for Chromium's
 /// server (the script lists a `file://` origin with git, Chromium's hosts through Gitiles).
 #[test]
 fn more_fetches_what_gn_names_within_its_allowance() {
@@ -234,7 +234,9 @@ fn more_fetches_what_gn_names_within_its_allowance() {
     refused(&["//more/dir/sub"], "no such file");
     refused(&["//third_party/zstd/src/lib/zstd.h"], "fetched whole at its pin");
     refused(&["//third_party/icu/icu.gni"], "not a fetched repository");
-    assert!(!src.join("big").exists());
+    // One refused path refuses the whole call: e.txt, accepted on its own, is not fetched either.
+    refused(&["//keep2/e.txt", "//no/such.gni"], "no such file");
+    assert!(!src.join("big").exists() && !src.join("keep2").exists());
 
     // The allowance counts every run, from what PROVENANCE.txt records: 1 byte is left, e.txt has 2.
     std::fs::write(&provenance, format!("{recorded}more {url} {commit} elsewhere 19999982\n")).unwrap();
@@ -294,6 +296,7 @@ fn the_build_files_agree() {
     let readme = read("lfnet/README.md");
     for step in [
         "cp lilyframe/net/gclient_args.gni build/config/gclient_args.gni",
+        "git apply lilyframe/net/patches/*.patch",
         "gn gen out/lfnet --root=. --dotfile=lilyframe/net/lfnet.gn --args='import(\"//lilyframe/net/args.gn\")'",
         "ninja -C out/lfnet lilyframe/net:lfnet",
     ] {

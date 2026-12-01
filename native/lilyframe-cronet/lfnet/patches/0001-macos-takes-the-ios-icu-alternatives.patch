@@ -1,0 +1,37 @@
+macOS takes the iOS replacements for ICU
+
+lfnet builds //net without ICU (use_platform_icu_alternatives = true, as Cronet does). //net and //url then need a
+platform's replacement for ICU's charset conversion and IDNA: Chromium has one for Android (Java) and one for iOS,
+and none for macOS, where gn stops with "ICU alternative is not implemented for platform". The iOS ones need only
+CoreFoundation and //base, both on macOS, so macOS takes them: hosts must be ASCII (IDNToASCII refuses the rest; the
+consumers' WHATWG URLs already hold hosts in Punycode), and charsets convert through CoreFoundation.
+
+Against chromium/src 159.0.8154.34 (4deb883708d3d25100c5aac2148aafc95dae95ac). Applied in src/ with:
+  git apply lilyframe/net/patches/*.patch
+
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+index 67db0dea..487022ba 100644
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -1910,7 +1910,7 @@ component("net") {
+     if (is_android) {
+       # Use ICU alternative on Android.
+       sources += [ "base/net_string_util_icu_alternatives_android.cc" ]
+-    } else if (is_ios) {
++    } else if (is_ios || is_mac) {
+       # Use ICU alternative on iOS.
+       sources += [ "base/net_string_util_icu_alternatives_ios.mm" ]
+     } else {
+diff --git a/url/BUILD.gn b/url/BUILD.gn
+index fccc6c6b..1b6d7b80 100644
+--- a/url/BUILD.gn
++++ b/url/BUILD.gn
+@@ -105,7 +105,7 @@ component("url") {
+     if (is_android) {
+       sources += [ "url_idna_icu_alternatives_android.cc" ]
+       deps += [ ":buildflags" ]
+-    } else if (is_ios) {
++    } else if (is_ios || is_mac) {
+       sources += [ "url_idna_icu_alternatives_ios.mm" ]
+     } else {
+       assert(false,

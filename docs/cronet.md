@@ -132,8 +132,14 @@ are two ways to get the C ABI.
    It also depends on nothing Android-shaped. This is the option taken: [`lfnet.h`](#the-abi-lfneth), and the Rust
    binding below speaks it through one module (`api.rs`).
 
-Either way, **no file of Chromium's own tree is patched**: our directory is added beside it, and `//net` is built as
-Chrome builds it. If a patch were ever needed, it would be listed in the package's provenance file ([below](#the-package-and-how-it-is-found)).
+Either way, our directory is added beside Chromium's tree, and `//net` is built as Chrome builds it, with **one
+patch of two lines** (`lfnet/patches/0001-macos-takes-the-ios-icu-alternatives.patch`). Without ICU, `//net` and
+`//url` need a platform's replacement for it: Chromium has one for Android (Java) and one for iOS (Foundation), and
+none for macOS, where Chrome always ships ICU (gn stops with `ICU alternative is not implemented for platform`). The
+iOS one needs only CoreFoundation and `//base`, which macOS has too, so the patch makes macOS take it: `IDNToASCII`
+accepts ASCII hosts only (the consumers' WHATWG URLs already hold hosts in Punycode), and charsets convert through
+CoreFoundation. Each patch is listed in the package's
+provenance file ([below](#the-package-and-how-it-is-found)).
 
 **Build arguments** start from Cronet's own release arguments (`cr_cronet.py gn --release`):
 `is_official_build=true`, `is_component_build=false`, `use_platform_icu_alternatives=true` (no ICU),
@@ -204,7 +210,7 @@ ourselves](#building-it-ourselves)), in a directory of ours added beside Chromiu
   It would still lack what LilyFrame needs (the remote endpoint, WebSocket, the verifier and proxy hooks, empty header
   values). More upkeep for less.
 
-So no file of Chromium's tree is patched, and the library is current. The ABI is
+So Chromium's tree takes one two-line patch for macOS ([Building it ourselves](#building-it-ourselves)), and the library is current. The ABI is
 [`lfnet.h`](../native/lilyframe-cronet/lfnet/lfnet.h) ([The ABI, `lfnet.h`](#the-abi-lfneth)). The binding and every
 consumer already speak it, over a stand-in until the library is built ([Prototype](#prototype)).
 
@@ -307,12 +313,15 @@ C++ unit test target is planned: the conformance test is the crate's contract ru
 
 - **On this Mac, first:** `args.gn`: `is_debug=false is_component_build=false is_official_build=false symbol_level=0
   use_platform_icu_alternatives=true disable_file_support=true enable_websockets=true
-  use_partition_alloc_as_malloc=false use_allocator_shim=false target_cpu="arm64"`, and
+  use_partition_alloc_as_malloc=false use_allocator_shim=false enable_backup_ref_ptr_support=false
+  use_alloc_token=false target_cpu="arm64"`, and
   `enable_device_bound_sessions=false enable_mdns=false enable_disk_cache_sql_backend=false enable_reporting=false`:
   their macOS defaults would bring SQLite, ICU's code and re2 (three more `DEPS` repositories) for features lfnet
   does not expose; `.local` names still resolve through the system's resolver. Not an official build, so no PGO
   profile to download and no ThinLTO cache, and the installed SDK is accepted. The allocator stays inside the
-  library: a library loaded into FrogEngine's or Node's process must not replace that process's `malloc`.
+  library: a library loaded into FrogEngine's or Node's process must not replace that process's `malloc`. Two more
+  args follow from that, because Chromium asserts them without PartitionAlloc as `malloc`: no BackupRefPtr (it guards
+  only what PartitionAlloc allocates), and no `-fsanitize=alloc-token` (it tags allocations for the allocator shim).
 - **Shipped builds, on CI:** the same plus `is_official_build=true`, `chrome_pgo_phase=0` (Chrome's PGO profiles are
   for the browser and are one more download) and, on a Mac without Google's pinned Xcode,
   `mac_allow_system_xcode_for_official_builds_for_testing=true`, as NaiveProxy does.
@@ -637,7 +646,7 @@ froglet.fletproj          name lilyframe_cronet
 README.md
 LICENSE                   Chromium's BSD-3 licence
 THIRD_PARTY_NOTICES       generated for the library's dependencies (licenses.py)
-PROVENANCE                the Chromium tag and commit, the GN arguments, our C ABI's commit, the patches (none),
+PROVENANCE                the Chromium tag and commit, the GN arguments, our C ABI's commit, the patches,
                           each file's SHA-256, the build machine's OS and toolchain
 native/<rid>/…            one folder per platform: osx-arm64, osx-x64, win-x64, win-arm64, linux-x64, linux-arm64
 ```
