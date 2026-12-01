@@ -543,6 +543,8 @@ pub struct View {
     pub(crate) pointer_left_for_frame: bool,
     /// The page's scripts heard a press not yet released: the pointer is theirs until then, over an iframe too.
     pub(crate) page_pressed: bool,
+    /// GLFW's modifier bits with the pointer's last event (`Session::pointer`): its iframes' pages hear them with it.
+    pub(crate) pointer_mods: i32,
     /// An iframe's page: its fonts are reported by the page around it (with its own), not to the host.
     pub(crate) nested: bool,
     pub(crate) own_fonts: Vec<(String, f32)>,
@@ -1034,6 +1036,7 @@ impl View {
             hover_frame: None,
             pointer_left_for_frame: false,
             page_pressed: false,
+            pointer_mods: 0,
             nested: false,
             own_fonts: Vec::new(),
             fonts_changed: false,

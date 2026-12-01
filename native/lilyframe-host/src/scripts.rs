@@ -1696,34 +1696,6 @@ impl Scripts {
         self.next_wake().is_some_and(|due| due.saturating_duration_since(Instant::now()) <= within)
     }
 
-    /// A mouse event on the node under the pointer (mousedown, mouseup, click…); true when a handler cancelled it.
-    pub fn pointer(
-        &mut self,
-        world: &mut dyn JsWorld,
-        view: &mut View,
-        kind: &str,
-        node: Option<usize>,
-        x: f32,
-        y: f32,
-        button: u32,
-    ) -> bool {
-        self.sync_view_rebase(view);
-        let target = {
-            let data = self.data.borrow();
-            node.and_then(|n| element_of(&view.page, &data.node_element, n))
-        };
-        let Some(target) = target else { return false };
-        if kind == "mousedown" || kind == "pointerdown" {
-            self.data.borrow_mut().activate();
-        }
-        let buttons = if kind == "mousedown" { 1 << button } else { 0 };
-        let event = format!(
-            "{{\"target\":{target},\"type\":{},\"class\":\"mouse\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"clientX\":{x},\"clientY\":{y},\"pageX\":{x},\"pageY\":{y},\"button\":{button},\"buttons\":{buttons},\"detail\":1}}}}",
-            json::quote(kind)
-        );
-        self.call(world, view, "__lily_event", &event) == "prevented"
-    }
-
     /// An event of the page's CSS animations or transitions on its element (CSS Animations 1 §4.2, CSS Transitions 1
     /// §6): an `AnimationEvent` or a `TransitionEvent`, which bubbles and cannot be cancelled (the C# host's
     /// `LilyFrameScripts.Css`); dropped when its element is not the DOM's.

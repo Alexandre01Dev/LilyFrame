@@ -338,6 +338,7 @@ impl LiveScripts {
     /// `mods` GLFW's modifier bits. The page's scripts first; the view gets what they did not cancel.
     pub fn pointer(&mut self, view: &mut View, host: &mut dyn Host, p: Pointer, mods: i32) {
         let at = (p.x, p.y);
+        view.pointer_mods = mods;
         match p.kind {
             PointerKind::Move => {
                 view.pointer(host, p);

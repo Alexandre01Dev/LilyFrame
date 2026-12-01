@@ -14,6 +14,7 @@ use crate::draw::{DrawList, Rect, snap};
 use crate::input::{Pointer, PointerKind};
 use crate::page::Iframe;
 use crate::scripts::{JsWorld, Scripts};
+use crate::session::Input;
 use crate::view::{Host, View};
 
 /// What runs the scripts of a page's iframes: a new world of the JS bridge for each (None when the bridge is not there:
@@ -24,8 +25,39 @@ pub type Worlds = Rc<dyn Fn() -> Option<Box<dyn JsWorld>>>;
 struct FrameScripts {
     world: Box<dyn JsWorld>,
     scripts: Scripts,
-    /// The node a press was on (a click goes to the node a press and its release were on).
-    down: Option<usize>,
+    /// The pointer's last move over its page that its scripts have not heard yet (a point of the window, GLFW's modifier
+    /// bits): heard at their next turn (`Frame::pump`), or before the press, release or leave after it, as the page
+    /// around hears its own moves once a frame (`Session::flush_move`).
+    pending_move: Option<((f32, f32), i32)>,
+    /// Where they last heard the pointer (a point of the window): where it left from.
+    at: (f32, f32),
+}
+
+impl FrameScripts {
+    /// The pointer as its page's scripts hear it: as the page around hears its own (`session::script_input`), at a point
+    /// of the window, on the node of its page under it. The DOM makes the events of it (over, out, enter, leave, the
+    /// pointer events and their mouse ones, clicks, double clicks, the context menu, the pointer captured), with the
+    /// button the DOM numbers and the modifiers held; over an iframe of its own page that shows a page of ours, that
+    /// page's, it hears only that the pointer left it. True when the page cancelled it (a press: no focus, no selection).
+    fn hear(&mut self, view: &mut View, input: Input) -> bool {
+        if let Input::Move(at, _) | Input::Button(_, at, ..) | Input::Leave(at, _) = input {
+            self.at = at;
+        }
+        crate::session::script_input(self.world.as_mut(), &mut self.scripts, view, input)
+    }
+
+    /// The pointer's last move heard, if they have not heard it yet.
+    fn flush_move(&mut self, view: &mut View) {
+        if let Some((at, mods)) = self.pending_move.take() {
+            self.hear(view, Input::Move(at, mods));
+        }
+    }
+
+    /// The pointer left their page (for the page around it, another frame, or out of the window).
+    fn left(&mut self, view: &mut View, mods: i32) {
+        self.flush_move(view);
+        self.hear(view, Input::Leave(self.at, mods));
+    }
 }
 
 /// How near the view a lazy iframe is loaded: Chromium's distance for a fast connection (1250 CSS pixels, its
@@ -98,9 +130,11 @@ impl Frame {
         }
     }
 
-    /// Its scripts' turn: the timers due by now, what they changed applied (the page compiled again when it must be).
+    /// Its scripts' turn: the pointer's last move, the timers due by now, what they changed applied (the page compiled
+    /// again when it must be).
     fn pump(&mut self) {
         if let (Some(s), Some(view)) = (self.scripts.as_mut(), self.view.as_mut()) {
+            s.flush_move(view);
             s.scripts.frame(s.world.as_mut(), view);
         }
     }
@@ -530,7 +564,7 @@ impl View {
                         Some(web) => Scripts::start_web_frame(world.as_mut(), &mut view, dom, (w, h), Some(live), &name, web.frame.clone()),
                         None => Scripts::start_named(world.as_mut(), &mut view, dom, &[], (w, h), Some(live), &name),
                     };
-                    f.scripts = Some(FrameScripts { world, scripts, down: None });
+                    f.scripts = Some(FrameScripts { world, scripts, pending_move: None, at: (0.0, 0.0) });
                 }
                 f.view = Some(Box::new(view));
                 // (Its document up and its scripts run: Electron's did-frame-finish-load, once for the document.)
@@ -618,10 +652,7 @@ impl View {
         if let Some(left) = self.hover_frame
             && Some(left) != target
         {
-            if let Some(v) = self.iframes.get_mut(&left).and_then(|f| f.view.as_mut()) {
-                v.pointer_left();
-            }
-            self.hover_frame = None;
+            self.frame_left(left);
         }
         let Some(n) = target else { return false };
         let Some(f) = self.iframes.get_mut(&n) else { return false };
@@ -640,7 +671,8 @@ impl View {
             self.doc.focus(&self.page, Some(n), false);
             self.hover(None);
         }
-        // Its page's scripts see presses, releases and clicks before its view acts on them.
+        // Its page's scripts hear the pointer before its view acts on it: its moves at their next turn, a press or a
+        // release now (one they cancel gives the view no focus, no selection, as the page around's: `Session::pointer`).
         if matches!(e.kind, PointerKind::Down | PointerKind::Up) && std::env::var_os("FROG_TRACE_POINTER").is_some() {
             let c = content;
             eprintln!(
@@ -655,10 +687,24 @@ impl View {
                 if scripts.is_some() { "" } else { ", no scripts to hear it" }
             );
         }
+        let mods = self.pointer_mods;
+        let mut cancelled = false;
         if let Some(s) = scripts.as_mut() {
-            script_pointer(s, &mut view, e);
+            match e.kind {
+                PointerKind::Move => s.pending_move = Some(((e.x, e.y), mods)),
+                PointerKind::Down | PointerKind::Up => {
+                    s.flush_move(&mut view);
+                    cancelled = s.hear(&mut view, Input::Button(e.kind, (e.x, e.y), e.button, mods)) && e.kind == PointerKind::Down;
+                }
+                _ => {}
+            }
         }
-        view.pointer(host, *e);
+        view.pointer_mods = mods;
+        if cancelled {
+            view.cancel_selection_drag();
+        } else {
+            view.pointer(host, *e);
+        }
         self.cursor = view.cursor;
         // (Its page's cursor followed at each frame while the pointer stays over it: `update_cursor`.)
         self.put_frame(n, view, scripts);
@@ -747,11 +793,29 @@ impl View {
         self.hover(None);
         self.cursor = crate::view::CursorShape::Default;
         (self.cursor_point, self.cursor_key) = (None, None);
+        if let Some(n) = self.hover_frame {
+            self.frame_left(n);
+        }
         for f in self.iframes.values_mut() {
             if let Some(v) = f.view.as_mut() {
                 v.pointer_left();
             }
         }
+    }
+
+    /// The pointer left the page of iframe `n`, which had it: nothing in it is hovered any more, and its scripts are
+    /// told (what the pointer was over is left: `pointerout`, `mouseleave`...).
+    fn frame_left(&mut self, n: usize) {
+        let mods = self.pointer_mods;
+        if let Some(f) = self.iframes.get_mut(&n)
+            && let Some(v) = f.view.as_mut()
+        {
+            v.pointer_left();
+            if let Some(s) = f.scripts.as_mut() {
+                s.left(v, mods);
+            }
+        }
+        self.hover_frame = None;
     }
 
     /// The view an iframe of the page with the focus shows and its scripts, taken out to be given the keys (put back
@@ -888,27 +952,6 @@ impl View {
             }
             self.iframes.insert(now, f);
         }
-    }
-}
-
-/// A press or a release sent to a frame's scripts: mousedown, mouseup, and click when both were on one node.
-fn script_pointer(s: &mut FrameScripts, view: &mut View, e: &Pointer) {
-    let node = view.node_at(e.x, e.y);
-    // The page's coordinates in the frame (its client area).
-    let (x, y) = (e.x - view.bounds.x, e.y - view.bounds.y);
-    match e.kind {
-        PointerKind::Down => {
-            s.down = node;
-            s.scripts.pointer(s.world.as_mut(), view, "mousedown", node, x, y, e.button);
-        }
-        PointerKind::Up => {
-            s.scripts.pointer(s.world.as_mut(), view, "mouseup", node, x, y, e.button);
-            if e.button == 0 && node.is_some() && s.down == node {
-                s.scripts.pointer(s.world.as_mut(), view, "click", node, x, y, e.button);
-            }
-            s.down = None;
-        }
-        _ => {}
     }
 }
 
