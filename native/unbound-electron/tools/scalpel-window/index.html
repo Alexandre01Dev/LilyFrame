@@ -38,6 +38,9 @@
     --k-chromium: #c2560f;
     --k-pid: #5f6f86;
     --k-picked: #b5651d;
+    --sb-thumb: #c9ced8;
+    --sb-thumb-hover: #a3abba;
+    --sb-thumb-active: #8c95a6;
     --mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
   }
   /* the dark theme: chosen (data-theme, set by the page from the window's choice), or the system's before one arrives */
@@ -73,6 +76,9 @@
       --k-chromium: #f0894a;
       --k-pid: #93a3bb;
       --k-picked: #e8a15a;
+      --sb-thumb: #3a404c;
+      --sb-thumb-hover: #525a69;
+      --sb-thumb-active: #646d7e;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme]) {
@@ -107,6 +113,9 @@
       --k-chromium: #f0894a;
       --k-pid: #93a3bb;
       --k-picked: #e8a15a;
+      --sb-thumb: #3a404c;
+      --sb-thumb-hover: #525a69;
+      --sb-thumb-active: #646d7e;
     }
   }
   * { box-sizing: border-box; }
@@ -123,6 +132,15 @@
 
   :root { color-scheme: light; }
   :root[data-theme="dark"] { color-scheme: dark; }
+  /* The scrollbars: the same thin bar on every platform (as macOS draws it, not Windows' with its arrows), in the
+     theme's colours: 10 pixels of gutter, the thumb 6 wide inside its transparent border, rounded, no track. Only
+     ::-webkit-scrollbar: scrollbar-width or scrollbar-color would win over it (Chromium 121 and later, FrogLight too). */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--sb-thumb); border: 2px solid transparent; border-radius: 5px; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--sb-thumb-hover); background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:active { background: var(--sb-thumb-active); background-clip: padding-box; }
   /* (On the dark theme the badges' colours are light: their text dark.) */
   :root[data-theme="dark"] .badge { color: #10131a; }
 
