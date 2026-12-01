@@ -1,6 +1,7 @@
 //! FrogLight: a LilyFrame page in a FrogEngine window, in Rust, with no .NET and no NativeAOT in the process
-//! (LILYFRAME_PLAN.md §2, `desktop-light`). The page comes compiled in a bundle (`LilyFrameDesktop --site <folder>
-//! --bundle page.lfb`); the LilyFrame core (linked in) lays it out; the shared host logic (`lilyframe_host`) scrolls
+//! (LILYFRAME_PLAN.md §2, `desktop-light`). The page is compiled in the process from its site (`--site <folder>`), or
+//! comes compiled in a bundle (written by the C# host's `LilyFrameDesktop --bundle` until plan H4.5, which removed it;
+//! bundles written before still open); the LilyFrame core (linked in) lays it out; the shared host logic (`lilyframe_host`) scrolls
 //! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll, Engine.dylib) opens the window and draws.
 //!
 //!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
@@ -17,6 +18,9 @@ mod app;
 mod batch;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
+/// FROGLIGHT_RENDERER=cpu: a window drawn on the CPU, without the engine or a graphics device.
+#[cfg(windows)]
+mod cpu;
 mod diff;
 mod electron;
 mod engine;
@@ -28,6 +32,7 @@ mod identity;
 mod inspector;
 mod js;
 mod media;
+mod memmap;
 mod webview;
 mod renderer;
 mod resident;
@@ -1110,7 +1115,7 @@ fn main() {
     }
     let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
         eprintln!(
-            "usage: froglight <page.lfb> [options]; make a bundle with: LilyFrameDesktop --site <folder> --bundle page.lfb"
+            "usage: froglight --site <folder> [--page index.html] [options], or froglight <page.lfb> [options]"
         );
         std::process::exit(64);
     };
@@ -1388,6 +1393,10 @@ fn script_input(
 }
 
 fn trace(stage: &str) {
+    // FROG_MEMORY_MAP=1: what each stage committed, said by owner at the end (memmap.rs).
+    if memmap::on() {
+        memmap::mark(stage);
+    }
     if std::env::var_os("FROGLIGHT_TRACE_MEMORY").is_some() {
         let (ws, private) = sys::memory();
         eprintln!("trace: {stage}: working set {}, private {}", sys::mb(ws), sys::mb(private));
@@ -1398,6 +1407,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     let started = Instant::now();
     // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
     cpuprof::start();
+    #[cfg(windows)]
+    if cpu::wanted() {
+        return cpu::run(args, bundle);
+    }
     trace("start");
     let path = engine::find()
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
@@ -2063,6 +2076,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             // (FROG_HEAP_PROFILE=1: where the Rust heap is at the end of a `--hidden --exit-after` run, an Electron
             // window's included, as at the end of a capture.)
             heapprof::report();
+            if memmap::on() {
+                memmap::mark("at exit");
+                memmap::report("at exit");
+            }
             break;
         }
         if target.is_none() {
@@ -3183,6 +3200,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     }
                     w.set_budget(250);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
+                    trace("scripts started");
                     // The DOM's JSON and the bytecode are in the JS world now: given back.
                     (dom, bytecode) = (None, Vec::new());
                     let mut s = s;
@@ -3568,6 +3586,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             spares_due = true;
         }
         frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, Some(ms_since(present_started, Instant::now())));
+        if view.frames == 1 {
+            trace("first frame presented");
+        }
         shown = out_sent.then_some(picture);
         if let Some(w) = electron_window.as_mut() {
             w.frame_drawn(e, window);

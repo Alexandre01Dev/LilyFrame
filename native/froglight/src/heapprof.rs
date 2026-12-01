@@ -15,7 +15,7 @@ pub struct Profiler;
 
 const SAMPLE: isize = 64 * 1024;
 const FRAMES: usize = 24;
-/// 0 not checked yet, 1 off, 2 on.
+/// 0 not checked yet, 1 off, 2 on, 3 counting only (FROG_MEMORY_MAP: the live and peak bytes, no samples).
 static STATE: AtomicU8 = AtomicU8::new(0);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -39,18 +39,47 @@ unsafe extern "system" {
     fn GetCurrentProcess() -> *mut c_void;
 }
 
-fn on() -> bool {
+fn env_on(name: &core::ffi::CStr) -> bool {
+    let mut b = [0u8; 4];
+    // SAFETY: a NUL-terminated name and a 4-byte buffer; allocates nothing.
+    let n = unsafe { GetEnvironmentVariableA(name.as_ptr().cast(), b.as_mut_ptr(), 4) };
+    n > 0 && b[0] != b'0'
+}
+
+fn state() -> u8 {
     match STATE.load(Relaxed) {
-        2 => true,
-        1 => false,
-        _ => {
-            let mut b = [0u8; 4];
-            // SAFETY: a NUL-terminated name and a 4-byte buffer; allocates nothing.
-            let n = unsafe { GetEnvironmentVariableA(c"FROG_HEAP_PROFILE".as_ptr().cast(), b.as_mut_ptr(), 4) };
-            let enabled = n > 0 && b[0] != b'0';
-            STATE.store(if enabled { 2 } else { 1 }, Relaxed);
-            enabled
+        0 => {
+            let s = if env_on(c"FROG_HEAP_PROFILE") {
+                2
+            } else if env_on(c"FROG_MEMORY_MAP") {
+                3
+            } else {
+                1
+            };
+            STATE.store(s, Relaxed);
+            s
         }
+        s => s,
+    }
+}
+
+fn on() -> bool {
+    state() == 2
+}
+
+/// The Rust heap's live bytes now and at their peak (FROG_HEAP_PROFILE or FROG_MEMORY_MAP; 0 otherwise).
+pub fn live() -> usize {
+    LIVE.load(Relaxed)
+}
+
+pub fn peak() -> usize {
+    PEAK.load(Relaxed)
+}
+
+fn count(ptr: *mut u8, size: usize) {
+    if !ptr.is_null() {
+        let live = LIVE.fetch_add(size, Relaxed) + size;
+        PEAK.fetch_max(live, Relaxed);
     }
 }
 
@@ -102,31 +131,43 @@ fn forget(ptr: *mut u8, size: usize) {
 unsafe impl GlobalAlloc for Profiler {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let p = unsafe { System.alloc(layout) };
-        if on() {
-            record(p, layout.size());
+        match state() {
+            2 => record(p, layout.size()),
+            3 => count(p, layout.size()),
+            _ => {}
         }
         p
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let p = unsafe { System.alloc_zeroed(layout) };
-        if on() {
-            record(p, layout.size());
+        match state() {
+            2 => record(p, layout.size()),
+            3 => count(p, layout.size()),
+            _ => {}
         }
         p
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if on() {
-            forget(ptr, layout.size());
+        match state() {
+            2 => forget(ptr, layout.size()),
+            3 => {
+                LIVE.fetch_sub(layout.size(), Relaxed);
+            }
+            _ => {}
         }
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if on() {
+        let s = state();
+        if s == 2 {
             forget(ptr, layout.size());
         }
         let p = unsafe { System.realloc(ptr, layout, new_size) };
-        if on() {
+        if s == 2 {
             record(if p.is_null() { ptr } else { p }, if p.is_null() { layout.size() } else { new_size });
+        } else if s == 3 && !p.is_null() {
+            LIVE.fetch_sub(layout.size(), Relaxed);
+            count(p, new_size);
         }
         p
     }
@@ -215,6 +256,7 @@ pub fn report() {
     let mut names: HashMap<usize, String> = HashMap::new();
     let mut by_site: HashMap<String, usize> = HashMap::new();
     let mut by_crate: HashMap<String, usize> = HashMap::new();
+    let mut large: Vec<(usize, String)> = Vec::new();
     for (size, frames) in &samples {
         let weight = (*size).max(SAMPLE as usize);
         let mut chosen: Vec<String> = Vec::new();
@@ -227,6 +269,9 @@ pub fn report() {
             if chosen.len() == 2 {
                 break;
             }
+        }
+        if *size >= 256 * 1024 {
+            large.push((*size, chosen.join("  <-  ")));
         }
         let first = chosen.first().cloned().unwrap_or_else(|| "(unknown)".into());
         let krate = first.split("::").next().unwrap_or("?").trim_start_matches('<').to_owned();
@@ -249,5 +294,9 @@ pub fn report() {
     sites.sort_by(|a, b| b.1.cmp(&a.1));
     for (s, b) in sites.iter().take(40) {
         println!("  {:>7.1} MB  {}", mb(*b), s.chars().take(220).collect::<String>());
+    }
+    large.sort_by(|a, b| b.0.cmp(&a.0));
+    for (size, s) in &large {
+        println!("  one block of {} KB: {}", size / 1024, s.chars().take(220).collect::<String>());
     }
 }

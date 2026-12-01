@@ -6,8 +6,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { read, compare, writePng } from './pixdiff.mjs';
+// Plan H4.5 (2026-12-01): LilyFrameConformance and the C# host's painting went from FrogEngine-Csharp, so this bench has
+// nothing to run; the C# host's last captures stay as the reference they were (README.md, "Running it").
+console.error('benchall.mjs: LilyFrameConformance and the C# host went with plan H4.5; take Edge\'s references with edgeref.mjs and the captures with flcapture.mjs (README.md).');
+process.exit(2);
 const [S, R, ...only] = process.argv.slice(2);
-const sites = path.join(R, 'sites'), out = path.join(R, 'report', process.env.BENCH_OUT || 'corpus');
+const sites =path.join(R, 'sites'), out = path.join(R, 'report', process.env.BENCH_OUT || 'corpus');
 const env = { ...process.env, LILYFRAME_RUST_UI_LIBRARY: path.join(S, process.env.BENCH_BIN || 'bin', 'conformance', 'lilyframe_ui.dll') };
 const conformance = path.join(S, process.env.BENCH_BIN || 'bin', 'conformance', 'LilyFrameConformance.exe');
 const desktop = path.join(S, process.env.BENCH_BIN || 'bin', 'desktop', 'LilyFrameDesktop.exe');

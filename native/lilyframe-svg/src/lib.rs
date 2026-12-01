@@ -24,6 +24,9 @@ use std::collections::HashMap;
 pub mod color;
 #[cfg(windows)]
 mod dwrite;
+/// An HTML glyph as FrogEngine-CPP rasterises it and its coverage tables, for a host drawing without the engine.
+#[cfg(windows)]
+pub use dwrite::{LcdMask, coverage_rows, lcd_glyph};
 mod filter;
 mod fonts;
 mod gradient;
