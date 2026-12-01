@@ -4,7 +4,7 @@
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/LillyFrame.Layout/LillyFrame.Layout.csproj" />
-    <InternalsVisibleTo Include="LillyFrame.Tests" />
+    <ProjectReference Include="../../src/LilyFrame.Layout/LilyFrame.Layout.csproj" />
+    <InternalsVisibleTo Include="LilyFrame.Tests" />
   </ItemGroup>
 </Project>

@@ -378,7 +378,7 @@ public sealed class NativePaintSceneTests
     public void ExampleProjectDependsOnlyOnLayoutWithoutPackagesOrRenderingLibraries()
     {
         DirectoryInfo? root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(System.IO.Path.Combine(root.FullName, "LillyFrame.sln")))
+        while (root is not null && !File.Exists(System.IO.Path.Combine(root.FullName, "LilyFrame.sln")))
         {
             root = root.Parent;
         }
@@ -386,7 +386,7 @@ public sealed class NativePaintSceneTests
         XDocument project = XDocument.Load(System.IO.Path.Combine(root.FullName,
             "examples/NativePaintScene/NativePaintScene.csproj"));
         Assert.Empty(project.Descendants("PackageReference"));
-        Assert.Equal("../../src/LillyFrame.Layout/LillyFrame.Layout.csproj",
+        Assert.Equal("../../src/LilyFrame.Layout/LilyFrame.Layout.csproj",
             (string?)Assert.Single(project.Descendants("ProjectReference")).Attribute("Include"));
         Assert.DoesNotContain(typeof(PaintProgram).Assembly.GetReferencedAssemblies(), reference =>
             reference.Name?.Contains("Skia", StringComparison.OrdinalIgnoreCase) == true ||
