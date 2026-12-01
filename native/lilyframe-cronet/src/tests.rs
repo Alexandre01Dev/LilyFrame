@@ -54,6 +54,12 @@ fn errors_keep_chromium_numbers() {
     assert!(Error::new(-202, "").is_tls());
     assert!(Error::new(-107, "").is_tls());
     assert!(!Error::new(-105, "").is_tls());
+    // ERR_NAME_RESOLUTION_FAILED is not TLS; ERR_SSL_UNRECOGNIZED_NAME_ALERT is, and is -159, not -148.
+    assert!(!Error::new(-137, "").is_tls());
+    assert!(Error::new(-159, "").is_tls());
+    assert_eq!(net_error_name(-159), Some("ERR_SSL_UNRECOGNIZED_NAME_ALERT"));
+    assert_eq!(net_error_name(-148), None, "removed from Chromium before 159");
+    assert_eq!(net_error_name(-906), Some("ERR_BLOB_REFERENCED_FILE_UNAVAILABLE"));
     assert!(Error::new(-118, "").is_timeout());
     assert!(Error::aborted().is_aborted());
     assert_eq!(Error::invalid("x").net, -4);

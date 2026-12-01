@@ -278,6 +278,24 @@ fn the_contract_over_chromium() {
     contract(load(Path::new(&path)).expect("Chromium's library"), false);
 }
 
+/// The crate's table of names (src/error.rs: `Error::name`, the binding's words when it does not ask the library) is
+/// the library's: the same name for every number Chromium defines, and none for a number it does not.
+#[test]
+fn the_crates_error_names_are_the_librarys() {
+    let Some(path) = std::env::var_os("LILYFRAME_CRONET").filter(|p| !p.is_empty()) else {
+        eprintln!("skipped: LILYFRAME_CRONET names no Chromium library");
+        return;
+    };
+    let api = load(Path::new(&path)).expect("Chromium's library");
+    let mut named = 0;
+    for net in -1999..=-1 {
+        let library = name(api, net);
+        named += usize::from(library.is_some());
+        assert_eq!(lilyframe_cronet::net_error_name(net).map(str::to_string), library, "net error {net}");
+    }
+    assert!(named > 200, "the library names Chromium's errors ({named})");
+}
+
 // ---- The contract ----
 
 struct Engine<'a> {
