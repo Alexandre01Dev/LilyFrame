@@ -1231,6 +1231,12 @@ impl LiveSite {
             Some(no_scrolling) => (0, no_scrolling),
             None => (0xFFFFFFFF, false),
         };
+        // The window's bar as the page styles it (a window's page only: an iframe's bar is its frame's box's).
+        let page_scrollbar = page
+            .viewport
+            .as_ref()
+            .filter(|_| self.frame.is_none())
+            .and_then(|v| v.scrollbar.filter(|s| !s.hidden).map(|s| (s, v.scrollbar_width as f32)));
         let Some(root) = viewport_root_in(&mut page, canvas, no_scrolling) else {
             return Err(format!("the page is not compiled: {}", page.unsupported.join("; ")));
         };
@@ -1239,7 +1245,7 @@ impl LiveSite {
             return Err(why);
         }
         let (at, _) = Placement::of(&page.tree, page.tree.descendants_and_self(root));
-        let mut bundle = Bundle { nodes: section_nodes(&node_section(&page.tree, root)), ..Bundle::default() };
+        let mut bundle = Bundle { nodes: section_nodes(&node_section(&page.tree, root)), page_scrollbar, ..Bundle::default() };
         // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
         let faces = platform_faces();
         bundle.faces.push((String::new(), faces.get("times new roman").cloned().unwrap_or_default()));

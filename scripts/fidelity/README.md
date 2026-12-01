@@ -16,48 +16,53 @@ this repository, in `conformance-data` (`sites/<page>/` and `report/<run>/`).
 
 ## Running it
 
-`<scratch>` holds the builds: `bin-u\conformance` and `bin-u\desktop` (FrogEngine-Csharp `LilyFrameConformance` and
-`LilyFrameDesktop`, whose `--hidden` keeps a capture's window hidden (in `master` since 2026-11-26; `fast.mjs --cs`
-stops with an error when a picture is not written), built against this repository's `lilyframe_ui.dll`), and
-FrogLight's `froglight.exe`.
+`<scratch>` holds the builds: FrogLight's `froglight.exe` and a FrogEngine-Csharp `LilyFrameDesktop` folder (its
+`Engine.dll`; its `LilyFrameDesktop.exe` is LilyHostView, the same Rust host in a FrogEngine window).
+
+Until plan H4.5 (2026-12-01) step 1 was the C# site bench, `benchall.mjs`: FrogEngine-Csharp's `LilyFrameConformance`
+walked each page's boxes against Edge's and the C# host took its captures (`native-<i>.png`). Both went with the C#
+compiler and painter; `benchall.mjs` now stops with that message, and the C# host's last captures stay as the reference
+they were. `follow.mjs` followed that bench's log, so it has nothing to follow now: take the pages' references and
+captures with `edgeref.mjs` and `flcapture.mjs`, given pages. Both read a page's scrolls from
+`report/<run>/site-<page>/scrolls.txt`, which the C# bench wrote: the pages measured so far keep theirs, a new page
+gets one by hand (one scroll a line), or is shot at the top only.
 
 ```powershell
-# 1. The C# site bench: boxes, the C# host's captures at each section (report/<run>/site-<page>/).
-$env:BENCH_OUT = "fidelity"; $env:BENCH_BIN = "bin-u"
-node benchall.mjs <scratch> <conformance-data>
-# 2. Edge's GPU references (screenshots, text lines, group opacity) and FrogLight's captures, page batch by batch as step 1
-#    finishes them (or edgeref.mjs and flcapture.mjs on their own, given pages).
-$env:FL_EXE = "<froglight.exe>"; $env:FL_BIN = "<scratch>\bin-u\desktop"
-node follow.mjs <scratch> <conformance-data> fidelity <page count>
-# 3. The pages with group opacity again under grayscale text (the engine fades such layers twice under Edge text).
-$env:FL_TEXT = "grayscale"; $env:FL_HOST = "cs"; $env:FL_TAG = "csgray"; node flcapture.mjs <scratch> <conformance-data> fidelity <pages>
-$env:FL_HOST = "fl"; $env:FL_TAG = "flgray"; node flcapture.mjs <scratch> <conformance-data> fidelity <pages>
-# 4. Aggregate, compare, generate.
+# 1. Edge's GPU references (screenshots, text lines, group opacity), then FrogLight's captures.
+$env:FL_EXE = "<froglight.exe>"; $env:FL_BIN = "<LilyFrameDesktop folder>"
+node edgeref.mjs <scratch> <conformance-data> fidelity <pages>
+node flcapture.mjs <scratch> <conformance-data> fidelity <pages>
+# 2. The pages with group opacity again under grayscale text (the engine fades such layers twice under Edge text);
+#    FL_HOST=lhv takes LilyHostView's pictures instead of FrogLight's.
+$env:FL_TEXT = "grayscale"; $env:FL_HOST = "fl"; $env:FL_TAG = "flgray"; node flcapture.mjs <scratch> <conformance-data> fidelity <pages>
+# 3. Aggregate, compare, generate.
 node analyze.mjs <conformance-data>                 # report/fidelity/bench-data.json (BENCH_OUT=fidelity)
 node compare.mjs <conformance-data> fidelity         # report/fidelity/fidelity-data.json
 node generate.mjs <conformance-data> fidelity ..\..\docs\fidelity.md runs\2026-11-24.json
 ```
 
-## The fast mode: FrogLight against Edge and the C# host in about 35 seconds
+## The fast mode: FrogLight against Edge and the C# host in about a minute
 
-Once Edge's references (`edgegpu-<i>.png`, `edgegpu.json`) and the C# host's captures (`native-<i>.png`) exist, a change
-to FrogLight's painting is measured on every page with [`fast.mjs`](fast.mjs) (plan §2.3b, H4.2): 211 pages (the corpus
-and `lily-tests`), 399 shots, in 33-35 s on this machine (16 cores, Radeon RX 7800 XT), where the slow way took an hour.
+Once Edge's references (`edgegpu-<i>.png`, `edgegpu.json`) exist, a change to FrogLight's painting is measured on every
+page with [`fast.mjs`](fast.mjs) (plan §2.3b, H4.2): 211 pages (the corpus and `lily-tests`), about 400 shots.
 
-- Bundles (`LilyFrameDesktop --bundle`, 2-10 s each) are kept in a cache, written again only where the page's files or the
-  C# writer changed (then on every core at once: 150 s for all of them).
 - `froglight --batch <plan>` captures a list of shots in one process (the engine, the hidden window and the faces made
-  once; each page opened afresh from its bundle and drawn until it has settled as `--capture` waits), and compares each
-  picture with Edge's and the C# host's on the spot (pixels within 8 on every channel), printing a line a shot. Its
-  pictures are those of `--capture`, pixel for pixel (`--keep` writes them as `flfast-<i>.bmp` to check).
+  once; each page compiled afresh from its site folder, as `froglight --site` does, and drawn until it has settled as
+  `--capture` waits), and compares each picture with Edge's and the C# host's on the spot (pixels within 8 on every
+  channel), printing a line a shot. Its pictures are those of `--capture`, pixel for pixel (`--keep` writes them as
+  `flfast-<i>.bmp` to check).
 - `workers` FrogLights at once, the shots shared out by what each took the last time (`times.json` in the cache).
-- `--cs` takes the C# host's pictures again (another C# build or core: 16 hidden LilyFrameDesktops at once, about 9 min)
-  as `native-<i>.bmp` in each suite's `cs` folder.
+- The C# column is the C# host's last captures (`native-<i>.png|bmp` in each suite's `cs` folder), a reference that no
+  longer moves: the C# host went with plan H4.5. Until then pages were opened from bundles the C# host wrote
+  (`LilyFrameDesktop --bundle`, kept in the cache) and `--cs` took its pictures again; nothing writes a bundle now
+  (FrogLight and the host still read one), `--cs` stops with an error and `--site-mode` is the only way, still accepted.
+- `--rust-host <LilyFrameDesktop folder>` measures LilyHostView instead of FrogLight: its pictures taken from the sites,
+  `workers` hidden at once, then compared by the batch.
 - A video's first picture is waited for up to `LILYFRAME_VIDEO_WAIT` = 20 s (5 s otherwise): sixteen decoders at once
   start slowly.
 
 ```powershell
-# config.json: { "desktop": "<LilyFrameDesktop folder>", "froglight": "<froglight.exe>", "cache": "<folder>", "workers": 16,
+# config.json: { "froglight": "<froglight.exe>", "engine": "<Engine.dll>", "cache": "<folder>", "workers": 16,
 #   "suites": [ { "name": "corpus", "sites": "<conformance-data>\\sites", "edge": "<conformance-data>\\report\\fidelity",
 #                 "cs": "<conformance-data>\\report\\<run with the C# host's native-<i>.png>" } ] }
 node fast.mjs config.json --out after.json --before before.json   # pages under the C# host by more than 0.1 point, pages moved
@@ -69,9 +74,8 @@ node fast.mjs config.json --before before.json --overlay overlays 5  # the 5 wor
 `before.json` from another day measures other things than the change. On 2026-11-25 the Edge references of the pages
 with a dark scheme were taken again in the light one, and those pages went from about 1 % to about 85 % between two
 runs of the same build. Three more things move a page without any change of the code, to rule out before reading a
-difference: `desktop` must be the folder the current compilers are built in (`lf-wt\lilyframe-run`; with an old one the
-bundles in `cache` are old too: Foundation's grid cells stacked, 55 % instead of 89 %, until the cache was written
-again); two runs of one build differ by up to 0.05 point on pages with a video or an animation (its first frame), and
+difference: `engine` must be an Engine.dll as recent as FrogLight's (until H4.5 an old `desktop` folder also meant old
+bundles: Foundation's grid cells stacked, 55 % instead of 89 %, until the cache was written again); two runs of one build differ by up to 0.05 point on pages with a video or an animation (its first frame), and
 by a few antialiasing pixels in about one picture in seven (53 of 363), so a byte comparison of the pictures proves
 nothing: run the baseline twice to know the noise, and look at the moved pages with `diffreport.mjs`.
 

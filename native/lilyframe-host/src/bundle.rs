@@ -1,5 +1,6 @@
-//! The page bundle (`.lfb`): a compiled page as one file, written by `LilyFrameDesktop --bundle` (LilyBundle.cs) and read
-//! here without .NET. Little-endian throughout: the magic `LFBUNDLE`, the version (1), a reserved word, then sections
+//! The page bundle (`.lfb`): a compiled page as one file, written by the C# host's `LilyFrameDesktop --bundle`
+//! (LilyBundle.cs, removed with the C# host at plan H4.5: nothing writes one now, those written before still open) and
+//! read here without .NET. Little-endian throughout: the magic `LFBUNDLE`, the version (1), a reserved word, then sections
 //! (a 4-byte tag, a reserved word, a 64-bit length, the bytes) up to `END\0`. A reader skips a section it does not know.
 //! See docs/froglight.md for every section.
 
@@ -167,6 +168,11 @@ pub struct Bundle {
     pub dom: Option<crate::scripts::Dom>,
     /// A page compiled in the process: its compilation, for its states (it has no STAT or MDIA section).
     pub live: Option<crate::live::LiveStates>,
+    /// A window's page compiled in the process: the bar its root asks for (`scrollbar-color`, `scrollbar-width: thin`,
+    /// `::-webkit-scrollbar` on the root or the body, the viewport's) and the room it was laid out with beside it; the
+    /// window's bar is drawn so (`ScrollbarStyle::styled`), as the C# host drew it (`LilyScrollbarStyle.FromPage`, in the
+    /// bundles' SBAR until plan H4.5). None for a bundle, whose SBAR is already its look, and for an iframe's page.
+    pub page_scrollbar: Option<(lilyframe_compiler::computed::CompiledScrollbar, f32)>,
 }
 
 impl Bundle {
