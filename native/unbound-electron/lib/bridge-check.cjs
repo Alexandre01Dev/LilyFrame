@@ -53,6 +53,7 @@ const BRIDGE_FEATURES = [
   { what: 'createImageBitmap(Blob) in windows and workers', since: '26ea6b76', file: '0864-canvas.js', text: 'function blobImageSource(blob, what) {' },
   { what: 'fillRect with an image pattern', since: '26ea6b76', file: '0864-canvas.js', text: 'function fillPattern(s, x, y, w, h, p) {' },
   { what: 'a missing image not fetched when the host says it has no such file', since: '1d8d0951', file: '03-html.js', text: 'image is not asked of the handler a second time; then its bytes, read natively and let go.' },
+  { what: "a canvas's pixels given to the host as they are, not in base64", since: '99e73ace', file: '09-host.js', text: "if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}" },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */
