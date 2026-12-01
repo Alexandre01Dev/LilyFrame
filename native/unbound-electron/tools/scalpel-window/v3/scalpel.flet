@@ -394,10 +394,28 @@ fun moveRegions() {
     for (p in panes) { clearGlow("z" + p + "-glow"); }
 }
 
-/// The panes' tree (`tiles`: {tree, shape, focused, panes}).
+/// The last tree's shape and shares, as text ("" before one).
+fun treeText(): String {
+    if (tilesText == "") { return ""; }
+    const t = json.parse(tilesText);
+    const tree = t.get("tree");
+    if (tree == null) { return ""; }
+    return field(t, "shape") + dump(tree);
+}
+
+/// The panes' tree (`tiles`: {tree, shape, focused, panes, places}).
 fun applyTiles(text: String) {
+    const before = treeText();
     tilesText = text;
     const t = json.parse(text);
+    // (The main process's answer to a drop or a divider let go: its tree laid out from now on. A divider being dragged
+    // keeps where the pointer has it; a pane carried while the panes changed, one closed by itself, is given up.)
+    placedKey = "";
+    if (!dragging) {
+        pinPath = "";
+        pinRatio = -1;
+    }
+    if (moving && moveStarted && before != treeText()) { moveEnd(true); }
     const wasSingle = single;
     const had = panes.length > 0;
     List<String> now = [];
@@ -426,7 +444,7 @@ fun applyTiles(text: String) {
     panes = kept;
     document.body.classList.toggle("multi", !single);
     if (single != wasSingle) { moveRegions(); }
-    layout(t.get("tree"));
+    layout(t);
     for (p in panes) { byId("z" + p).classList.toggle("focused", !single && p == focused); }
     if (single != wasSingle) {
         for (p in panes) { drawPane(p); }
@@ -437,12 +455,53 @@ fun applyTiles(text: String) {
 }
 
 // (The tree laid out: v1's gaps around the panes and between them; their places as shares of the box (CSS calc), so
-// that they follow the window's size by themselves; their size classes from the box's size in pixels.)
+// that they follow the window's size by themselves; their size classes, their boxes in pixels (where a pane carried is
+// let go) and the dividers between them (in the gaps, in pixels) from the box's size.)
 const GAP_OUT = 8;
 const GAP_IN = 8;
 const NEAR = 1000;
+/// A divider's width, across its gap; a split's shares are kept between MIN_RATIO and MAX_RATIO (billionths).
+const GRIP = 14;
+const MIN_RATIO = 120000000;
+const MAX_RATIO = 880000000;
 
-fun layout(tree: Json?) {
+/// Each pane's box in the tiling, in pixels (left, top, width, height), as last laid out.
+var rectL: Map<String, Int> = {};
+var rectT: Map<String, Int> = {};
+var rectW: Map<String, Int> = {};
+var rectH: Map<String, Int> = {};
+/// The dividers on the page, by their split's path (`a`/`b` from the root: "" the root's own), and those of the last
+/// layout: one under the pointer stays the same element from one layout to the next.
+var gutters: List<String> = [];
+var guttersNow: List<String> = [];
+/// A split's share kept as the pointer has it (`pinPath`, `pinRatio` billionths, -1 none): while its divider is dragged,
+/// whatever the main process sends meanwhile, and once let go until the tree it answers comes.
+var pinPath = "";
+var pinRatio = -1;
+
+/// `a` / `b` rounded to the nearest (both positive).
+fun near(a: Int, b: Int): Int { return (2 * a + b) / (2 * b); }
+
+/// The tree the panes are laid out from: the main process's, or, while a pane is carried over another (or let go
+/// there, until the main process answers), the tree that drop makes (`places`, which main.cjs sends with each tree).
+fun treeOf(t: Json): Json? {
+    var key = "";
+    if (moving && moveStarted && movePreview != "") { key = movePreview; }
+    if (!moving && placedKey != "") { key = placedKey; }
+    if (key != "") {
+        const places = t.get("places");
+        if (places != null) {
+            const p = places.get(key);
+            if (p != null) {
+                if (!p.isNull) { return p; }
+            }
+        }
+    }
+    return t.get("tree");
+}
+
+fun layout(t: Json) {
+    const tree = treeOf(t);
     const box = byId("tiling");
     var w = box.clientWidth;
     var h = box.clientHeight;
@@ -456,15 +515,38 @@ fun layout(tree: Json?) {
     // (The window's own width: its bar laid out tighter when narrow, whatever its panes.)
     document.body.classList.toggle("slim", w < 600);
     document.body.classList.toggle("thin", w < 400);
+    List<String> none = [];
+    guttersNow = none;
     if (single || tree == null) {
-        for (p in panes) { place(p, "left:0px;top:0px;width:100%;height:100%", w, h); }
-        return;
+        for (p in panes) {
+            setRect(p, 0, 0, w, h);
+            place(p, "left:0px;top:0px;width:100%;height:100%", w, h);
+        }
+    } else {
+        placeNode(tree, "", 0, 0, BILLION, BILLION, w, h);
     }
-    placeNode(tree, 0, 0, BILLION, BILLION, w, h);
+    // (The dividers no longer in the tree go.)
+    for (g in gutters) {
+        if (!guttersNow.contains(g)) { byId("gutter-" + g).remove(); }
+    }
+    gutters = guttersNow;
 }
 
-fun placeNode(node: Json, x: Int, y: Int, bw: Int, bh: Int, w: Int, h: Int) {
+fun setRect(p: String, l: Int, t: Int, w: Int, h: Int) {
+    rectL.set(p, l);
+    rectT.set(p, t);
+    rectW.set(p, w);
+    rectH.set(p, h);
+}
+
+/// A share `f` of the inner box (less GAP_OUT each side, `inner` pixels wide), in billionths of a pixel from the box.
+fun at(f: Int, inner: Int): Int { return GAP_OUT * BILLION + f * inner; }
+
+fun placeNode(node: Json, path: String, x: Int, y: Int, bw: Int, bh: Int, w: Int, h: Int) {
+    const iw = w - 2 * GAP_OUT;
+    const ih = h - 2 * GAP_OUT;
     if (has(node, "pane")) {
+        const id = field(node, "pane");
         var l = 0;
         var t = 0;
         var r = 0;
@@ -473,26 +555,83 @@ fun placeNode(node: Json, x: Int, y: Int, bw: Int, bh: Int, w: Int, h: Int) {
         if (y > NEAR) { t = GAP_IN / 2; }
         if (x + bw < BILLION - NEAR) { r = GAP_IN / 2; }
         if (y + bh < BILLION - NEAR) { b = GAP_IN / 2; }
+        // (Its box in pixels, rounded as v1 rounds its edges.)
+        const pl = near(at(x, iw) + l * BILLION, BILLION);
+        const pt = near(at(y, ih) + t * BILLION, BILLION);
+        const pr = near(at(x + bw, iw) - r * BILLION, BILLION);
+        const pb = near(at(y + bh, ih) - b * BILLION, BILLION);
+        if (moving && moveStarted && id == movePane) {
+            // (The pane carried: where it would land kept for the drop's box, the pane left where it floats.)
+            slotL = pl;
+            slotT = pt;
+            slotW = pr - pl;
+            slotH = pb - pt;
+            return;
+        }
+        setRect(id, pl, pt, pr - pl, pb - pt);
+        if (id == landing) { return; }
         const width = "calc(" + trimFixed(bw * 100, 5) + "% - " + trimFixed(bw * 2 * GAP_OUT + (l + r) * BILLION, 5) + "px)";
         const height = "calc(" + trimFixed(bh * 100, 5) + "% - " + trimFixed(bh * 2 * GAP_OUT + (t + b) * BILLION, 5) + "px)";
         const style = "left:" + edge(x, l) + ";top:" + edge(y, t) + ";width:" + width + ";height:" + height;
-        const pw = (bw * (w - 2 * GAP_OUT)) / BILLION - l - r;
-        const ph = (bh * (h - 2 * GAP_OUT)) / BILLION - t - b;
-        place(field(node, "pane"), style, pw, ph);
+        const pw = (bw * iw) / BILLION - l - r;
+        const ph = (bh * ih) / BILLION - t - b;
+        place(id, style, pw, ph);
         return;
     }
-    const k = num(node, "ratio");
+    var k = num(node, "ratio");
+    if (path == pinPath && pinRatio >= 0) { k = pinRatio; }
     const a = part(node, "a");
     const c = part(node, "b");
-    if (field(node, "dir") == "row") {
+    const row = field(node, "dir") == "row";
+    if (row) {
         const aw = bw * k / BILLION;
-        placeNode(a, x, y, aw, bh, w, h);
-        placeNode(c, x + aw, y, bw - aw, bh, w, h);
+        placeNode(a, path + "a", x, y, aw, bh, w, h);
+        placeNode(c, path + "b", x + aw, y, bw - aw, bh, w, h);
+        gutter(path, true, x, y, bw, bh, x + aw, iw, ih);
     } else {
         const ah = bh * k / BILLION;
-        placeNode(a, x, y, bw, ah, w, h);
-        placeNode(c, x, y + ah, bw, bh - ah, w, h);
+        placeNode(a, path + "a", x, y, bw, ah, w, h);
+        placeNode(c, path + "b", x, y + ah, bw, bh - ah, w, h);
+        gutter(path, false, x, y, bw, bh, y + ah, iw, ih);
     }
+}
+
+/// The divider of the split at `path` (v1's .gutter): in the gap at `cut`, across the split's box; its box (where a
+/// drag's pointer is read from) in data-box.
+fun gutter(path: String, row: Bool, x: Int, y: Int, bw: Int, bh: Int, cut: Int, iw: Int, ih: Int) {
+    const found = document.getElementById("gutter-" + path);
+    if (found != null) {
+        shapeGutter(found, path, row, x, y, bw, bh, cut, iw, ih);
+    } else {
+        const made = el("div", "", "");
+        made.id = "gutter-" + path;
+        byId("tiling").append(made);
+        shapeGutter(made, path, row, x, y, bw, bh, cut, iw, ih);
+    }
+    guttersNow.add(path);
+}
+
+fun shapeGutter(g: Element, path: String, row: Bool, x: Int, y: Int, bw: Int, bh: Int, cut: Int, iw: Int, ih: Int) {
+    var cls = "gutter split-column";
+    if (row) { cls = "gutter split-row"; }
+    if (dragging && dragPath == path) { cls = cls + " dragging"; }
+    if (g.className != cls) { g.className = cls; }
+    setAttr(g, "data-path", path);
+    const box = str(near(at(x, iw), BILLION)) + "," + str(near(at(y, ih), BILLION)) + "," + str(near(bw * iw, BILLION)) + "," + str(near(bh * ih, BILLION));
+    setAttr(g, "data-box", box);
+    setAttr(g, "title", tr("drag to resize, double-click to share evenly"));
+    var style = "";
+    if (row) {
+        style = "left:" + str(near(at(cut, iw) - GRIP * BILLION / 2, BILLION)) + "px;top:" + str(near(at(y, ih), BILLION)) + "px;width:" + str(GRIP) + "px;height:" + str(near(bh * ih, BILLION)) + "px";
+    } else {
+        style = "left:" + str(near(at(x, iw), BILLION)) + "px;top:" + str(near(at(cut, ih) - GRIP * BILLION / 2, BILLION)) + "px;width:" + str(near(bw * iw, BILLION)) + "px;height:" + str(GRIP) + "px";
+    }
+    setAttr(g, "style", style);
+}
+
+/// An attribute written only when it changes (a frame of a drag touches only what moves).
+fun setAttr(e: Element, name: String, value: String) {
+    if (attrOf(e, name) != value || !e.hasAttribute(name)) { e.setAttribute(name, value); }
 }
 
 /// An edge at share `v` of the inner box (the box less GAP_OUT each side), moved half a gap off a neighbour.
@@ -518,6 +657,12 @@ fun place(id: String, style: String, w: Int, h: Int) {
     }
 }
 
+/// A pane's style written by other hands (carried, landing): the next layout writes its place again.
+fun styled(id: String, style: String) {
+    byId("z" + id).setAttribute("style", style);
+    drawn.remove("z" + id + "-style");
+}
+
 fun sizeClasses(w: Int, h: Int): String {
     var out = "";
     if (w < 820) { out = out + "n"; }
@@ -527,11 +672,473 @@ fun sizeClasses(w: Int, h: Int): String {
     return out;
 }
 
-/// The window resized: the panes' size classes again (their places follow by themselves).
+/// The panes laid out again from the last tree (the window resized, a divider dragged, a pane carried).
 fun relayout() {
     if (tilesText == "") { return; }
-    const t = json.parse(tilesText);
-    layout(t.get("tree"));
+    layout(json.parse(tilesText));
+}
+
+// ---- Dragging: a divider to share a split again, a pane by its grip (or ⌃ and a press anywhere in it) to dock it
+// on another's edge or swap the two (v1's dragStart/dragTo/dragEnd and moveStart/moveTo/carry/moveEnd/land). ----
+
+/// Where the tiling is in the viewport (the pointer's clientX and clientY are read from it).
+fun originX(): Int { return byId("tiling").offsetLeft; }
+fun originY(): Int { return byId("tiling").offsetTop; }
+
+/// A divider dragged: its split's path and direction, its split's box (pixels in the tiling), the share the pointer
+/// gives it (billionths, -1 until it moves).
+var dragging = false;
+var dragPath = "";
+var dragRow = true;
+var dragX = 0;
+var dragY = 0;
+var dragW = 0;
+var dragH = 0;
+var dragRatio = -1;
+
+fun dragStart(g: Element) {
+    const b = pieces(attrOf(g, "data-box"), ",");
+    if (b.length != 4) { return; }
+    dragging = true;
+    dragPath = attrOf(g, "data-path");
+    dragRow = g.classList.contains("split-row");
+    dragX = digitsOf(b[0]);
+    dragY = digitsOf(b[1]);
+    dragW = digitsOf(b[2]);
+    dragH = digitsOf(b[3]);
+    dragRatio = -1;
+    g.classList.add("dragging");
+    document.body.classList.add("dragging");
+    if (dragRow) { document.body.classList.add("drag-row"); } else { document.body.classList.add("drag-column"); }
+}
+
+/// The pointer at (x, y) in the viewport: the split's share there, laid out at once.
+fun dragTo(x: Int, y: Int) {
+    var r = 0;
+    if (dragRow) {
+        if (dragW <= 0) { return; }
+        r = (x - originX() - dragX) * BILLION / dragW;
+    } else {
+        if (dragH <= 0) { return; }
+        r = (y - originY() - dragY) * BILLION / dragH;
+    }
+    const next = Int(clamp(r, MIN_RATIO, MAX_RATIO));
+    if (next == dragRatio) { return; }
+    dragRatio = next;
+    pinPath = dragPath;
+    pinRatio = next;
+    relayout();
+}
+
+fun dragEnd() {
+    dragging = false;
+    document.body.classList.remove("dragging");
+    document.body.classList.remove("drag-row");
+    document.body.classList.remove("drag-column");
+    if (dragRatio >= 0) { sendTiles("\"op\":\"resize\",\"path\":" + json.quote(dragPath) + ",\"ratio\":" + trimFixed(dragRatio, 9)); }
+    relayout();
+}
+
+/// A divider double-clicked: the split shared evenly.
+fun evenly(g: Element) {
+    pinPath = attrOf(g, "data-path");
+    pinRatio = BILLION / 2;
+    relayout();
+    sendTiles("\"op\":\"resize\",\"path\":" + json.quote(pinPath) + ",\"ratio\":0.5");
+}
+
+/// A pane moved: pressed (`moving`), carried once the pointer went MOVE_SLOP pixels (`moveStarted`). Its box when it
+/// was taken, where it was taken by (gx, gy from its corner), its scale while carried (thousandths), the pointer's
+/// place in the tiling; the pane under the pointer and the side (center, left, right, top, bottom), the drop shown and
+/// its tree (`places` key); where it would land (the slot), the drop's box and where its words are.
+const MOVE_SLOP = 4;
+const MOVE_MIDDLE = 300000000;
+var moving = false;
+var moveStarted = false;
+var movePane = "";
+var moveX0 = 0;
+var moveY0 = 0;
+var fromL = 0;
+var fromT = 0;
+var fromW = 0;
+var fromH = 0;
+var moveGX = 0;
+var moveGY = 0;
+var moveScale = 1000;
+var movePX = 0;
+var movePY = 0;
+var moveAtX = 0;
+var moveAtY = 0;
+var moveTarget = "";
+var moveSide = "";
+var moveShown = "";
+var movePreview = "";
+var slotL = 0;
+var slotT = 0;
+var slotW = -1;
+var slotH = -1;
+var boxL = 0;
+var boxT = 0;
+var boxW = 0;
+var boxH = 0;
+var chipAt = "";
+/// The panes' boxes when the move started: the pane under the pointer is found in them, so that the panes making room
+/// do not move what is under the pointer.
+var startL: Map<String, Int> = {};
+var startT: Map<String, Int> = {};
+var startW: Map<String, Int> = {};
+var startH: Map<String, Int> = {};
+/// The drop let go, laid out until the main process's tree comes; the pane landing; the click a move's release makes.
+var placedKey = "";
+var landing = "";
+var swallowClick = false;
+/// ⌃ held over the panes: they can be taken.
+var ctrlShown = false;
+
+fun showCtrl(held: Bool) {
+    const shown = held && !single;
+    if (shown == ctrlShown) { return; }
+    ctrlShown = shown;
+    document.body.classList.toggle("ctrl", shown);
+}
+
+fun moveStart(pane: String, x: Int, y: Int) {
+    moving = true;
+    moveStarted = false;
+    movePane = pane;
+    moveX0 = x;
+    moveY0 = y;
+    moveTarget = "";
+    moveSide = "";
+    moveShown = "";
+    movePreview = "";
+    slotW = -1;
+    chipAt = "";
+}
+
+fun moveTo(x: Int, y: Int) {
+    if (!moveStarted) {
+        const dx = x - moveX0;
+        const dy = y - moveY0;
+        if (dx * dx + dy * dy < MOVE_SLOP * MOVE_SLOP) { return; }
+        if (!rectW.containsKey(movePane)) { return; }
+        // (Taken again while it lands: from its place.)
+        if (landing == movePane) {
+            landing = "";
+            const z = byId("z" + movePane);
+            z.classList.remove("landing-from");
+            z.classList.remove("landing");
+            relayout();
+        }
+        fromL = rectL.get(movePane, 0);
+        fromT = rectT.get(movePane, 0);
+        fromW = rectW.get(movePane, 1);
+        fromH = rectH.get(movePane, 1);
+        moveStarted = true;
+        Map<String, Int> l = {};
+        Map<String, Int> t = {};
+        Map<String, Int> w = {};
+        Map<String, Int> h = {};
+        for (p in panes) {
+            if (rectW.containsKey(p)) {
+                l.set(p, rectL.get(p, 0));
+                t.set(p, rectT.get(p, 0));
+                w.set(p, rectW.get(p, 0));
+                h.set(p, rectH.get(p, 0));
+            }
+        }
+        startL = l;
+        startT = t;
+        startW = w;
+        startH = h;
+        moveGX = Int(clamp(moveX0 - originX() - fromL, 0, fromW));
+        moveGY = Int(clamp(moveY0 - originY() - fromT, 0, fromH));
+        var s = 600;
+        const sw = near(320000, fromW);
+        const sh = near(240000, fromH);
+        if (sw < s) { s = sw; }
+        if (sh < s) { s = sh; }
+        moveScale = s;
+        document.body.classList.add("moving");
+        lift(movePane);
+    }
+    moveAtX = x;
+    moveAtY = y;
+    carry();
+}
+
+/// The pane taken up: over the others, shrinking to the scale it is carried at.
+fun lift(pane: String) {
+    const z = byId("z" + pane);
+    z.classList.add("lifted");
+    z.classList.add("lifting");
+    unliftSoon(pane);
+}
+// (Apart: a function that makes a closure keeps its locals as values of any type, which the native build does not call
+// page members on.)
+fun unliftSoon(pane: String) { setTimeout(fun() { unlift(pane); }, 170); }
+fun unlift(pane: String) { byId("z" + pane).classList.remove("lifting"); }
+
+fun scaleText(): String { return trimFixed(moveScale * 1000000, 3); }
+
+/// The pointer's last place applied: the pane carried there; the pane under it and the side, and if they changed, the
+/// panes laid out as that drop would leave them and the drop shown where it would land.
+fun carry() {
+    if (!moving || !moveStarted) { return; }
+    movePX = moveAtX - originX();
+    movePY = moveAtY - originY();
+    styled(movePane, "left:" + str(fromL) + "px;top:" + str(fromT) + "px;width:" + str(fromW) + "px;height:" + str(fromH) + "px;transform-origin:" + str(moveGX) + "px " + str(moveGY) + "px;transform:translate(" + str(movePX - fromL - moveGX) + "px," + str(movePY - fromT - moveGY) + "px) scale(" + scaleText() + ")");
+    var target = "";
+    for (p in panes) {
+        if (p != movePane && startW.containsKey(p)) {
+            const l = startL.get(p, 0);
+            const t = startT.get(p, 0);
+            if (movePX >= l && movePY >= t && movePX < l + startW.get(p, 0) && movePY < t + startH.get(p, 0)) { target = p; }
+        }
+    }
+    moveTarget = target;
+    moveSide = "";
+    if (target != "") { moveSide = dropSide(target, movePX, movePY); }
+    var key = "";
+    if (target != "") { key = target + " " + moveSide; }
+    if (key == moveShown) {
+        placeChip();
+        return;
+    }
+    moveShown = key;
+    movePreview = "";
+    if (key != "") { movePreview = movePane + " " + key; }
+    slotW = -1;
+    relayout();
+    const drop = dropEl();
+    if (target == "") {
+        drop.className = "";
+        return;
+    }
+    const appearing = !drop.classList.contains("on");
+    if (appearing) { drop.className = "on snap"; }
+    // (Where it would land: its place in the layout shown, or, without the main process's layouts, half or all of the
+    // pane under the pointer.)
+    if (slotW >= 0) {
+        boxL = slotL + 2;
+        boxT = slotT + 2;
+        boxW = slotW - 4;
+        boxH = slotH - 4;
+    } else {
+        dropBox(target, moveSide);
+    }
+    chipAt = "";
+    drop.setAttribute("style", "left:" + str(boxL) + "px;top:" + str(boxT) + "px;width:" + str(boxW) + "px;height:" + str(boxH) + "px");
+    if (appearing) { unsnapSoon(); }
+    drop.replaceChildren();
+    drop.append(chipOf(moveSide));
+    if (appearing) { drop.className = "on snap"; } else { drop.className = "on"; }
+    placeChip();
+}
+
+fun unsnapSoon() { setTimeout(fun() { unsnap(); }, 34); }
+fun unsnap() { byId("drop").classList.remove("snap"); }
+
+/// The drop's words: the swap's arrows, or an arrow to the side, and what letting go does.
+fun chipOf(side: String): Element {
+    if (side == "center") {
+        const c = clone("t-chip-swap");
+        c.append(words(tr("Swap the two panes")));
+        return c;
+    }
+    const c = clone("t-chip-place");
+    var d = "M3.5 6L8 10.5l4.5-4.5";
+    if (side == "left") { d = "M10 3.5L5.5 8l4.5 4.5"; }
+    if (side == "right") { d = "M6 3.5l4.5 4.5L6 12.5"; }
+    if (side == "top") { d = "M3.5 10L8 5.5l4.5 4.5"; }
+    find(c, "path").setAttribute("d", d);
+    c.append(words(tr("Move the pane here")));
+    return c;
+}
+
+/// The side of pane `p` the point (x, y) is on: its middle (the two swapped), else the nearest edge.
+fun dropSide(p: String, x: Int, y: Int): String {
+    const l = startL.get(p, 0);
+    const t = startT.get(p, 0);
+    const w = startW.get(p, 1);
+    const h = startH.get(p, 1);
+    const fx = (x - l) * BILLION / w;
+    const fy = (y - t) * BILLION / h;
+    if (fx > MOVE_MIDDLE && fx < BILLION - MOVE_MIDDLE && fy > MOVE_MIDDLE && fy < BILLION - MOVE_MIDDLE) { return "center"; }
+    var side = "left";
+    var best = fx;
+    if (BILLION - fx < best) {
+        side = "right";
+        best = BILLION - fx;
+    }
+    if (fy < best) {
+        side = "top";
+        best = fy;
+    }
+    if (BILLION - fy < best) { side = "bottom"; }
+    return side;
+}
+
+/// The drop's box without a layout for it: half the pane under the pointer on that side, or all of it, inset.
+fun dropBox(p: String, side: String) {
+    var l = startL.get(p, 0);
+    var t = startT.get(p, 0);
+    var w = startW.get(p, 0);
+    var h = startH.get(p, 0);
+    if (side == "left" || side == "right") {
+        if (side == "right") { l = l + w / 2; }
+        w = w / 2;
+    }
+    if (side == "top" || side == "bottom") {
+        if (side == "bottom") { t = t + h / 2; }
+        h = h / 2;
+    }
+    boxL = l + 6;
+    boxT = t + 6;
+    boxW = w - 12;
+    boxH = h - 12;
+}
+
+fun dropEl(): Element {
+    const d = document.getElementById("drop");
+    if (d != null) { return d; }
+    const made = el("div", "", "");
+    made.id = "drop";
+    byId("tiling").append(made);
+    return made;
+}
+
+/// What the drop says, never under the pane carried: in the middle of where it would land, or else at its top or its
+/// bottom, whichever the pane covers least (in thousandths of a pixel).
+fun placeChip() {
+    const d = document.getElementById("drop");
+    if (d == null || !moveStarted) { return; }
+    const s = moveScale;
+    const c0 = movePX * 1000 - s * moveGX;
+    const c1 = movePY * 1000 - s * moveGY;
+    const c2 = s * fromW;
+    const c3 = s * fromH;
+    var cw = boxW - 16;
+    if (cw > 230) { cw = 230; }
+    const cl = boxL * 1000 + (boxW - cw) * 500;
+    const middle = boxT * 1000 + (boxH - 32) * 500;
+    const top = boxT * 1000 + 14000;
+    const bottom = (boxT + boxH - 14 - 32) * 1000;
+    var best = "";
+    var under = over(cl, cw * 1000, middle, c0, c1, c2, c3);
+    if (under > 0) {
+        const a = over(cl, cw * 1000, top, c0, c1, c2, c3);
+        if (a < under) {
+            best = "at-top";
+            under = a;
+        }
+        const b = over(cl, cw * 1000, bottom, c0, c1, c2, c3);
+        if (b < under) { best = "at-bottom"; }
+    }
+    if (best == chipAt) { return; }
+    chipAt = best;
+    d.classList.toggle("at-top", best == "at-top");
+    d.classList.toggle("at-bottom", best == "at-bottom");
+}
+
+/// How much of the words' box (left, width, top; 32 pixels high) the card (c0..c3) covers.
+fun over(cl: Int, cw: Int, top: Int, c0: Int, c1: Int, c2: Int, c3: Int): Int {
+    const x = Int(max(0, Int(min(cl + cw, c0 + c2)) - Int(max(cl, c0))));
+    const y = Int(max(0, Int(min(top + 32000, c1 + c3)) - Int(max(top, c1))));
+    return (x / 1000) * (y / 1000);
+}
+
+/// The move ended: let go over a pane, the main process told (and the tree it will send laid out now); let go
+/// elsewhere, or given up (Esc, the panes changed), nothing. The pane lands where it goes.
+fun moveEnd(cancel: Bool) {
+    if (moving && moveStarted) { carry(); }
+    const started = moveStarted;
+    moving = false;
+    moveStarted = false;
+    document.body.classList.remove("moving");
+    const d = document.getElementById("drop");
+    if (d != null) { d.className = ""; }
+    if (!started) { return; }
+    swallowClick = true;
+    if (!cancel && moveTarget != "" && moveSide != "") {
+        sendTiles("\"op\":\"place\",\"pane\":" + movePane + ",\"target\":" + moveTarget + ",\"side\":" + json.quote(moveSide));
+        placedKey = movePreview;
+        focused = movePane;
+    }
+    land(movePane);
+}
+
+/// The pane let go: from where it was carried, at its size there, to its place, growing back; the others to theirs.
+fun land(pane: String) {
+    const z = byId("z" + pane);
+    z.classList.remove("lifting");
+    z.classList.add("landing-from");
+    styled(pane, "left:" + str(near(movePX * 1000 - moveScale * moveGX + 1000000, 1000) - 1000) + "px;top:" + str(near(movePY * 1000 - moveScale * moveGY + 1000000, 1000) - 1000) + "px;width:" + str(fromW) + "px;height:" + str(fromH) + "px;transform-origin:0 0;transform:scale(" + scaleText() + ")");
+    z.classList.remove("lifted");
+    landing = pane;
+    relayout();
+    for (p in panes) { byId("z" + p).classList.toggle("focused", !single && p == focused); }
+    drawFoot();
+    landedSoon(pane);
+}
+fun landedSoon(pane: String) { setTimeout(fun() { landed(pane); }, 34); }
+
+fun landed(pane: String) {
+    if (landing != pane) { return; }
+    landing = "";
+    const z = byId("z" + pane);
+    z.classList.remove("landing-from");
+    z.classList.add("landing");
+    relayout();
+    unlandSoon(pane);
+}
+fun unlandSoon(pane: String) { setTimeout(fun() { unland(pane); }, 300); }
+fun unland(pane: String) { byId("z" + pane).classList.remove("landing"); }
+
+fun onPointerDown(e: Event) {
+    swallowClick = false;
+    const target = e.target;
+    if (target == null) { return; }
+    if (e.button == 0 && !single) {
+        const z = zoneOf(target);
+        const grip = target.closest("[data-zgrip]");
+        if (z != "" && (grip != null || (e.ctrlKey && target.closest("input, textarea") == null))) {
+            e.preventDefault();
+            focusZone(z);
+            moveStart(z, e.clientX, e.clientY);
+            return;
+        }
+    }
+    const g = target.closest(".gutter");
+    if (g != null) {
+        e.preventDefault();
+        dragStart(g);
+    }
+}
+
+fun onPointerMove(e: Event) {
+    showCtrl(e.ctrlKey);
+    if (moving) {
+        moveTo(e.clientX, e.clientY);
+    } else if (dragging) {
+        dragTo(e.clientX, e.clientY);
+    }
+}
+
+fun onPointerUp(e: Event) {
+    if (moving) {
+        moveEnd(false);
+    } else if (dragging) {
+        dragEnd();
+    }
+}
+
+fun onPointerCancel(e: Event) {
+    if (moving) {
+        moveEnd(true);
+    } else if (dragging) {
+        dragEnd();
+    }
 }
 
 // ---- The glow behind the bar (v1's drawGlow): two layers, the new colour fading in over the old. ----
@@ -2102,6 +2709,13 @@ fun openPid(pane: String) {
 }
 
 fun onKey(e: Event) {
+    // (A pane carried: Esc gives the move up.)
+    if (moving && e.key == "Escape") {
+        e.preventDefault();
+        moveEnd(true);
+        return;
+    }
+    if (e.key == "Control") { showCtrl(true); }
     const target = e.target;
     var inField = false;
     var onPid = "";
@@ -2211,6 +2825,11 @@ fun onTyped(e: Event) {
 }
 
 fun onClick(e: Event) {
+    // (The click a move's release makes is the move's.)
+    if (swallowClick) {
+        swallowClick = false;
+        return;
+    }
     const target = e.target;
     if (target == null) { return; }
     if (target.closest("#langbtn") != null) {
@@ -2290,6 +2909,11 @@ fun onClick(e: Event) {
 fun onDoubleClick(e: Event) {
     const target = e.target;
     if (target == null) { return; }
+    const g = target.closest(".gutter");
+    if (g != null) {
+        evenly(g);
+        return;
+    }
     const r = target.closest(".row");
     if (r == null) { return; }
     const pid = digitsOf(attrOf(r, "data-pid"));
@@ -2313,6 +2937,11 @@ export fun start() {
     document.addEventListener("dblclick", fun(e: Event) { onDoubleClick(e); });
     document.addEventListener("keydown", fun(e: Event) { onKey(e); });
     document.addEventListener("beforeinput", fun(e: Event) { onTyped(e); });
+    document.addEventListener("keyup", fun(e: Event) { if (e.key == "Control") { showCtrl(false); } });
+    document.addEventListener("pointerdown", fun(e: Event) { onPointerDown(e); });
+    document.addEventListener("pointermove", fun(e: Event) { onPointerMove(e); });
+    document.addEventListener("pointerup", fun(e: Event) { onPointerUp(e); });
+    document.addEventListener("pointercancel", fun(e: Event) { onPointerCancel(e); });
     window.addEventListener("resize", fun(e: Event) { relayout(); });
     onMessage(fun(channel: String, payload: String) {
         if (channel == "view") {

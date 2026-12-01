@@ -200,7 +200,8 @@ function placesOf(tree) {
 function sendTiles() {
   if (!win || win.isDestroyed() || !layout) return;
   if (V2) win.webContents.send('tiles', shape.tilesText({ tree: layout, focused, panes: tiles.ids(layout) }, windowSize[0], windowSize[1]));
-  else if (V3) win.webContents.send('tiles', JSON.stringify({ tree: layout, shape: tiles.shape(layout), focused, panes: tiles.ids(layout) }));
+  // (v3: v1's object as JSON, with each drop's tree, which the page lays out while a pane is carried.)
+  else if (V3) win.webContents.send('tiles', JSON.stringify({ tree: layout, shape: tiles.shape(layout), focused, panes: tiles.ids(layout), places: placesOf(layout) }));
   else win.webContents.send('tiles', { tree: layout, shape: tiles.shape(layout), focused, panes: tiles.ids(layout), places: placesOf(layout) });
   trace(`tiles ${tiles.shape(layout)}, pane ${focused} focused`);
 }

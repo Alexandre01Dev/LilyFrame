@@ -535,6 +535,20 @@ node tools/scalpel.cjs --window --v3          # or SCALPEL_WINDOW_V3=1; --v2 and
   (measures, summary with stack and legend, the since-mark card, the role and group tables, the windows' frames card,
   the rows with their sparklines). The other screens (pick, process, heaps, frames alone, compare, the unbound run,
   the log) say "Not laid out by scalpel v3 yet" and are v1's for now.
+- **Dragging, as v1.** The script listens to `pointerdown`, `pointermove`, `pointerup` and `pointercancel` on the
+  document (v1 needs no pointer capture: the host gives the moves and the release to the page wherever the pointer
+  is). A divider (`.gutter`, one per split, in its gap, kept by its split's path from one layout to the next) is pressed
+  and dragged: the split's share follows the pointer at once (between 0.12 and 0.88), kept whatever tree the main
+  process sends meanwhile, and the main process is told where it was let go (`resize` with the path and the ratio);
+  double-clicked, it shares the split evenly. A pane is taken by its grip, or with ⌃ pressed anywhere in it, and
+  carried after 4 pixels: it follows the pointer, shrunk around where it was taken, over the others (`lifted`); the
+  others make room as the drop under the pointer would leave them (each drop's tree comes with the tiling, `places`),
+  the drop shows where it would land with its words ("Move the pane here", "Swap the two panes"), placed where the
+  pane does not cover them; let go on a pane's middle the two are swapped, nearer an edge it goes on that side
+  (`place`), and it lands there (`landing-from`, `landing`); Esc, or the panes changing under it, gives the move up.
+  `body.dragging`, `drag-row` / `drag-column`, `moving` and `ctrl` give the cursors and turn the transitions off, as
+  v1's style sheet has them. The tiling's place in the window comes from `offsetLeft` / `offsetTop`, members added to
+  std.dom for this (with `offsetWidth` / `offsetHeight`; the host answers them from the layout, as the JS bridge does).
 
 ### The same picture as v1
 
@@ -552,11 +566,13 @@ on the same recorded data (`bench/run.ps1` with a replay of the model's list, me
 
 ### The same tree natively and on the web
 
-`frog build --target web v3/scalpel.flet` gives 99 KB of JavaScript (24.5 KB gzipped). LilyFrame's
+`frog build --target web v3/scalpel.flet` gives 115 KB of JavaScript (28.6 KB gzipped). LilyFrame's
 `tests/froglet_dom.rs` (`scalpel_v3_leaves_the_same_tree_natively_as_on_the_web`) runs the native library on
-`v3/scalpel.html` with 15 steps made from recorded views (the theme, the words, the list, a key, a click opening a
-tree, its sampling, a measure clicked, a second pane, French) and compares what it prints, the page's whole tree at
-each dump, with what the web build printed on the C# repository's small DOM for Node (`dom-run.mjs`): 3,315 lines,
+`v3/scalpel.html` with 43 steps made from recorded views (the theme, the words, the list, a key, a click opening a
+tree, its sampling, a measure clicked, a second pane, French; then the divider dragged with the old tree sent
+meanwhile, let go, double-clicked; pane 2 carried by its grip to pane 1's bottom edge, let go, landed; a ⌃ move given
+up with Esc; a ⌃ move to the other pane's middle, a swap) and compares what it prints, the page's whole tree at each
+dump, with what the web build printed on the C# repository's small DOM for Node (`dom-run.mjs`): 12,711 lines,
 identical.
 
 ### The benchmark, v1 against v3
@@ -585,7 +601,9 @@ of the whole pane's markup compiled again.
 
 ### Not done in v3
 
-- The other screens (above); dragging a pane, its gutters and resizing panes with the mouse (the keys do it).
+- The other screens (above).
+- While a divider is dragged or a pane carried, v1 holds the panes' new views until the gesture ends; v3 draws them
+  as they come (its drawing only writes what changed).
 - A tree's rows are kept in sight with `scrollIntoView` (nearest), not v1's 40 px margin.
 - The language menu's focus follows the arrows but does not move the keyboard focus into the menu as v1 does.
 - A limit of the C backend met on the way: in a function that makes a closure, locals are typed Any, so std.dom

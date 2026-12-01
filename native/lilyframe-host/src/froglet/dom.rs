@@ -1171,6 +1171,12 @@ impl FrogletWorld {
             }
             89 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 17)),
             90 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 18)),
+            // offsetLeft, offsetTop (from the offset parent), offsetWidth, offsetHeight (the border box): the CSSOM
+            // View's boxes as the JS bridge reads them (scripts.rs `layout`), 0 for an element without a box.
+            91 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 24)),
+            92 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 25)),
+            93 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 2)),
+            94 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 3)),
             100..=104 => {
                 let e = self.element_handle(c.node)?;
                 for t in [&t1, &t2].into_iter().take(if c.op == 104 { 2 } else { 1 }) {
@@ -2510,5 +2516,19 @@ mod tests {
             }
         }
         eprintln!("{calls} calls on 150 pages, {refusals} refused, the page and its records in step after each");
+    }
+
+    /// clientWidth/Height and offsetLeft/Top/Width/Height (ops 89 to 94): an element's box from the layout, 0 where
+    /// there is none (no window here); refused on what is not an element (the document, the window, a node let go).
+    #[test]
+    fn boxes_are_an_elements_and_zero_without_a_layout() {
+        let mut w = world(PAGE);
+        for op in 89..=94 {
+            let r = ask(&mut w, op, handle(7), 0, -1, None, None);
+            assert_eq!((r.0, r.1), (0, 0), "op {op} on an element");
+            for node in [DOCUMENT, WINDOW, handle(999)] {
+                assert_ne!(ask(&mut w, op, node, 0, -1, None, None).0, 0, "op {op} on {node}");
+            }
+        }
     }
 }
