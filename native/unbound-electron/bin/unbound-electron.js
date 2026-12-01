@@ -60,11 +60,12 @@ if (!fs.existsSync(main)) {
 }
 
 // What Electron's main process has from its start, this Node is started again for, once and in place (process.execve,
-// where there is one: not on Windows): the V8 flags it lacks (lib/js-flags.cjs), read when a Node starts, and on macOS
-// an app bundle to run from (lib/app-bundle.cjs), which the system frameworks take from the path a process was started
-// by. UNBOUND_ELECTRON_JS_FLAGS_SET marks the second start, so that a flag this Node does not show in its execArgv
-// cannot start it over and over.
-if (!restarted && typeof process.execve === 'function') {
+// where there is one: not on Windows, where Node 22 has the function but it throws ERR_FEATURE_UNAVAILABLE_ON_PLATFORM,
+// so the platform is asked as well as the function): the V8 flags it lacks (lib/js-flags.cjs), read when a Node starts,
+// and on macOS an app bundle to run from (lib/app-bundle.cjs), which the system frameworks take from the path a process
+// was started by. UNBOUND_ELECTRON_JS_FLAGS_SET marks the second start, so that a flag this Node does not show in its
+// execArgv cannot start it over and over.
+if (!restarted && process.platform !== 'win32' && typeof process.execve === 'function') {
   const again = require('../lib/js-flags.cjs').mainRestartArgs({ execPath: process.execPath, execArgv: process.execArgv, script: __filename, args: argv });
   const bundled = require('../lib/app-bundle.cjs').mainExecutable({ appPath });
   if (again || bundled) {
@@ -109,8 +110,26 @@ process.on('uncaughtException', (e) => {
   process.stderr.write(`Uncaught Exception:\n${e && e.stack ? e.stack : e}\n`);
 });
 
+// A CommonJS main script is required, as Electron requires it; an ES module one imported. (Imported, a CommonJS script
+// is run by Node's ES module loader, whose require does not ask module.registerHooks's resolve hooks on Node 22 once a
+// load hook is registered too, as lib/register.cjs's is: `require('electron')` failed there, on Windows' Node 22.19.)
+function commonJs(file) {
+  if (file.endsWith('.cjs')) return true;
+  if (file.endsWith('.mjs')) return false;
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    let pkg;
+    try {
+      pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    } catch (e) {
+      if (e.code !== 'ENOENT') return false;
+    }
+    if (pkg) return pkg.type !== 'module';
+    if (path.dirname(dir) === dir) return true;
+  }
+}
+
 app._mainStarted();
-import(pathToFileURL(main).href).then(
+(commonJs(main) ? new Promise((resolve) => resolve(require(main))) : import(pathToFileURL(main).href)).then(
   () => app._mainLoaded(),
   (e) => {
     process.stderr.write(`App threw an error during load\n${e && e.stack ? e.stack : e}\n`);

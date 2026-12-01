@@ -105,7 +105,7 @@ test('the main process: started again in place with its flags, and the app sees 
       return JSON.parse(r.stdout);
     };
     const seen = run(['--js-flags=--expose-gc', 'more'], { UNBOUND_ELECTRON_JS_FLAGS: '--max-semi-space-size=1' });
-    if (typeof process.execve === 'function') {
+    if (process.platform !== 'win32' && typeof process.execve === 'function') {
       assert.deepEqual(seen.execArgv, ['--max-semi-space-size=1', '--expose-gc']);
       assert.equal(seen.gc, 'function');
     }

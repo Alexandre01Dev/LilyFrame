@@ -31,3 +31,9 @@ test('`node:original-fs`, when an app’s own hook resolves to it, is Node’s f
   const out = JSON.parse(execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' }));
   assert.deepEqual(out, { same: true, named: 'function' });
 });
+
+test('a CommonJS main script, through the launcher: its `electron` required as Electron’s', () => {
+  const launcher = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
+  const out = JSON.parse(execFileSync(process.execPath, [launcher, path.join(__dirname, 'fixtures', 'commonjs-main')], { encoding: 'utf8', env: { ...process.env, UNBOUND_ELECTRON_BRIDGE_CHECK: '0' } }));
+  assert.deepEqual(out, { app: 'object', BrowserWindow: 'function', name: 'commonjs-main' });
+});
