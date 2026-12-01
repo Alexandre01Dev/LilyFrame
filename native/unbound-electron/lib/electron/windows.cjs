@@ -544,7 +544,9 @@ class WebContents extends EventEmitter {
     return {
       sender: wc,
       senderFrame: wc.mainFrame,
-      frameId: 1,
+      // (Its sender frame's routing id, as Electron's: webFrameMain.fromId(event.processId, event.frameId) is
+      // event.senderFrame. Claude confirms a sender so before checking its origin.)
+      frameId: wc.mainFrame.routingId,
       processId: wc.getProcessId(),
       type: 'frame',
       ports: [],
