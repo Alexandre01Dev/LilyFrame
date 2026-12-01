@@ -42,6 +42,7 @@
 
 #include "base/at_exit.h"
 #include "base/check.h"
+#include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -647,6 +648,11 @@ void EnsureProcess() {
   static const bool started = [] {
     // Leaked on purpose: //base's singletons are torn down with the process, never before.
     new base::AtExitManager;
+    // //base reads the process's command line (its switches, the feature list's). The host's is not Chromium's: an
+    // empty one, as Cronet initializes it. The library's copy of //base is its own, so this touches no other.
+    if (!base::CommandLine::InitializedForCurrentProcess()) {
+      base::CommandLine::Init(0, nullptr);
+    }
     // Chromium's defaults. No feature gates zstd at 159: set_enable_zstd alone puts it in Accept-Encoding
     // (HttpRequestHeaders::SetAcceptEncodingIfMissing).
     base::FeatureList::InitInstance(std::string(), std::string());
