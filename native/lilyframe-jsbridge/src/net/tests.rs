@@ -1285,8 +1285,9 @@ fn security_a_world_has_a_bounded_number_of_requests_at_once() {
 /// the page sees neither head nor body, for a request nor a WebSocket. A name that does not resolve is refused.
 #[test]
 fn security_the_address_really_connected_to_is_checked_against_the_local_network() {
-    // Chromium's network resolves names itself, out of the test's hooks' reach: over the real library, the same check
-    // is lilyframe_cronet's ("the address connected to is checked before anything is sent", tests/engine.rs).
+    // Chromium's network resolves names itself, out of the test's hooks' reach. Over the real library, the connected
+    // address is checked by lilyframe_cronet's tests/real.rs (`a_hop_through_chromium`: the endpoint Chromium reports,
+    // and a connection refused before anything is sent), and the bridge answers it as here (src/net/cronet.rs).
     #[cfg(feature = "net-cronet")]
     if super::cronet::chromium_chosen() {
         return;
