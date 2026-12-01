@@ -129,6 +129,32 @@ public sealed class StaticHtmlPageTests
         Assert.Contains(page.Diagnostics, diagnostic => diagnostic.Code == "LF1101");
     }
 
+    // Sheets that compile but cannot be emitted as CSS: two properties write overflow at one keyframe offset
+    // (LF1122); a token exports the keyframes name `fade.in` as a literal word (LF1125).
+    public static TheoryData<string, string> EmissionOnlyErrors() => new()
+    {
+        { "@keyframes fade { from { overflow: visible } 0% { ellipsis: true } } style page { animation: fade 1s }",
+            "LF1122" },
+        { "tokens { motion: fade.in 1s } @keyframes fade.in { from { opacity: 0 } } style page { animation: motion }",
+            "LF1125" },
+    };
+
+    [Theory]
+    [MemberData(nameof(EmissionOnlyErrors))]
+    public void CssEmissionErrorsFailClosedInsteadOfAnUnstyledPage(string source, string code)
+    {
+        MossCompilation styles = MossCompiler.Compile(source, "site.moss");
+        Assert.True(styles.IsSuccess, string.Join("\n", styles.Diagnostics));
+
+        HtmlPageResult page = StaticHtmlEmitter.EmitPage(new Node(NodeKind.Box).WithStyles("page"), styles,
+            new HtmlPageOptions("Emission"));
+
+        Assert.False(page.IsSuccess);
+        Assert.Null(page.Html);
+        Assert.Null(page.Css);
+        Assert.Contains(page.Diagnostics, diagnostic => diagnostic.Code == code && diagnostic.IsError);
+    }
+
     [Fact]
     public void WebOnlyPropertiesStillRenderAndKeepTheirInformation()
     {

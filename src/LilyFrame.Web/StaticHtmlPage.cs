@@ -77,8 +77,8 @@ public static partial class StaticHtmlEmitter
     /// references at most one MOSS style by name (<see cref="Node.Styles"/>) and gets that style's atomic classes
     /// (<see cref="CssEmission.ClassesFor"/>). The CSS is returned separately for an external
     /// <c>&lt;link rel="stylesheet"&gt;</c>; no <c>style</c> element, inline style, script or event attribute is
-    /// ever emitted. Fails closed: MOSS errors, invalid options and every fragment rule give diagnostics and no
-    /// output.
+    /// ever emitted. Fails closed: MOSS errors (of compilation or of CSS emission), invalid options and every
+    /// fragment rule give diagnostics and no output.
     /// </summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     public static HtmlPageResult EmitPage(Node root, MossCompilation styles, HtmlPageOptions options)
@@ -99,6 +99,13 @@ public static partial class StaticHtmlEmitter
         }
 
         CssEmission css = AtomicCssEmitter.Emit(styles.Styles);
+        // A compiled sheet can still fail CSS emission (overlapping keyframe effects, an unreviewed mapping, an
+        // ambiguous token export). Its CSS and classes are then empty: fail, rather than write an unstyled page.
+        if (!css.IsSuccess)
+        {
+            return new HtmlPageResult(null, null, href, css.Diagnostics);
+        }
+
         EmissionContext context = new EmissionContext(styles.Styles, css);
         if (context.ValidateTreeBounds(root))
         {

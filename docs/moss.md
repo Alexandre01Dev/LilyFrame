@@ -255,12 +255,13 @@ Required frame lists/selectors still fail with `LF1116` when empty; an unknown b
 models**. Other model data and `StyleValue` implementations remain trusted application code; reference checks do not
 make deserialized/malicious models or untrusted MOSS generally safe.
 
-**Integration action still pending:** `lilly/safe-moss-preview` independently changes
-`examples/MossPreview/Program.cs`; this branch deliberately leaves that file untouched. During integration, after
-`AtomicCssEmitter.Emit`, render every `emission.Diagnostics` entry and stop on `!emission.IsSuccess` **before**
-`RenderHtml`, creating files, or replacing any existing output. Add a preview regression for an emission-only failure
-(such as overlapping keyframe effects at one offset) and verify existing output stays untouched. Checking compilation
-alone is insufficient. Coordinate this change with that branch rather than considering the bundled preview fixed here.
+**Emission failures fail closed in both callers.** A sheet can compile and still fail CSS emission (LF1122
+overlapping keyframe effects, LF1123 an unreviewed mapping, LF1125 an ambiguous token export); its CSS and classes are
+then empty. `examples/MossPreview/Program.cs` renders every `emission.Diagnostics` entry and stops on
+`!emission.IsSuccess` before `RenderHtml` and before creating any file (it only ever writes into an empty directory).
+`StaticHtmlEmitter.EmitPage` returns the emission diagnostics with no HTML and no CSS instead of a page whose nodes
+have no classes. Checking compilation alone is insufficient; `MossPreviewTests` and `StaticHtmlPageTests` cover both
+callers with an LF1122 and an LF1125 sheet.
 
 A manual CSSOM regression probe is supplied at `tests/LilyFrame.Tests/Fixtures/keyframe-contract.html`, with its
 external `.css` and source `.moss` next to it. An xUnit test compares that CSS byte-for-byte with actual compiler/emitter

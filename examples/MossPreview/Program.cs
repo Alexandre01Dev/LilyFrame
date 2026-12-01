@@ -15,9 +15,11 @@ public static class Program
     public static int Run(string[] args, TextWriter output, TextWriter error) => Run(args, output, error, null);
 
     // Per-invocation hooks let tests reproduce filesystem races without global state or timing assumptions.
+    // Source, when set, is the MOSS text compiled instead of the bundled showcase.moss.
     internal sealed record PreviewHooks(
         Action<string>? AfterDirectoryChecked = null,
-        Action<string>? AfterHtmlWritten = null);
+        Action<string>? AfterHtmlWritten = null,
+        string? Source = null);
 
     internal static int Run(string[] args, TextWriter output, TextWriter error, PreviewHooks? hooks)
     {
@@ -44,7 +46,8 @@ public static class Program
             }
 
             string sourcePath = Path.Combine(AppContext.BaseDirectory, "showcase.moss");
-            MossCompilation compilation = MossCompiler.Compile(File.ReadAllText(sourcePath), sourcePath);
+            MossCompilation compilation = MossCompiler.Compile(hooks?.Source ?? File.ReadAllText(sourcePath),
+                sourcePath);
             foreach (LfDiagnostic diagnostic in compilation.Diagnostics)
             {
                 error.Write(LfDiagnosticRenderer.Render(diagnostic, compilation.Syntax.Source));
@@ -56,7 +59,20 @@ public static class Program
                 return 1;
             }
 
+            // A compiled sheet can still fail CSS emission; its CSS and classes are then empty. Report why and stop
+            // before anything is written.
             CssEmission emission = AtomicCssEmitter.Emit(compilation.Styles);
+            if (!emission.IsSuccess)
+            {
+                foreach (LfDiagnostic diagnostic in emission.Diagnostics)
+                {
+                    error.Write(LfDiagnosticRenderer.Render(diagnostic, compilation.Syntax.Source));
+                }
+
+                error.WriteLine("MOSS CSS emission failed; no preview was written.");
+                return 1;
+            }
+
             string html = RenderHtml(emission);
             string htmlPath = Path.Combine(directory, "index.html");
             string cssPath = Path.Combine(directory, "style.css");

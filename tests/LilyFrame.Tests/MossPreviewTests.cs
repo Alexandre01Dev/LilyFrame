@@ -105,6 +105,37 @@ public sealed class MossPreviewTests
         }
     }
 
+    // Sheets that compile but cannot be emitted as CSS: two properties write overflow at one keyframe offset
+    // (LF1122); a token exports the keyframes name `fade.in` as a literal word (LF1125).
+    public static TheoryData<string, string> EmissionOnlyErrors() => new()
+    {
+        { "@keyframes fade { from { overflow: visible } 0% { ellipsis: true } } style page { animation: fade 1s }",
+            "LF1122" },
+        { "tokens { motion: fade.in 1s } @keyframes fade.in { from { opacity: 0 } } style page { animation: motion }",
+            "LF1125" },
+    };
+
+    [Theory]
+    [MemberData(nameof(EmissionOnlyErrors))]
+    public void EmissionErrorsAreReportedAndNothingIsWritten(string source, string code)
+    {
+        MossCompilation compilation = MossCompiler.Compile(source, "emission.moss");
+        Assert.True(compilation.IsSuccess, string.Join("\n", compilation.Diagnostics));
+        Assert.False(AtomicCssEmitter.Emit(compilation.Styles).IsSuccess);
+        using TemporaryDirectory temp = new TemporaryDirectory();
+        string directory = temp.CreateDirectory("output");
+        StringWriter output = new StringWriter();
+        StringWriter error = new StringWriter();
+
+        Assert.Equal(1, Program.Run(new[] { directory }, output, error, new Program.PreviewHooks(Source: source)));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(directory));
+        Assert.Equal("", output.ToString());
+        Assert.Contains($"error[{code}]: ", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("MOSS CSS emission failed; no preview was written.", error.ToString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("Partial output may remain", error.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void PreviewRequiresAnExplicitOutputDirectory()
     {
