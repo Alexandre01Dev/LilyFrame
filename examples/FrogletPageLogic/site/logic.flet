@@ -1,0 +1,125 @@
+/// The logic of the Froglet counter page (index.html), run by FrogLight in place of JavaScript.
+///
+/// Built ahead of time to a native library (frog build --lib, see ../README.md); the host loads it only when it
+/// grants froglet-native (docs/froglet-page-logic.md). The host calls the four entry points below, each returning the
+/// effects the call produced as one text: one effect a line, its fields separated by tabs (see `effect`).
+
+// ---- The page contract's prelude (the same in every page's logic until it is a module of its own). ----
+
+/// The effects of the call in progress, sent back as its result.
+var outbox = "";
+
+/// A field of an effect: a backslash, a tab and a line break written as \\, \t and \n.
+fun field(text: String): String {
+    return text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n");
+}
+
+fun effect(line: String) {
+    outbox = outbox + line + "\n";
+}
+
+/// The effects so far, handed to the host; the outbox is empty again.
+fun drain(): String {
+    String out = outbox;
+    outbox = "";
+    return out;
+}
+
+/// The text of the element with this id (its children replaced by the text, as textContent does).
+fun setText(id: String, text: String) {
+    effect("text\t" + field(id) + "\t" + field(text));
+}
+
+/// An attribute of the element with this id.
+fun setAttr(id: String, name: String, value: String) {
+    effect("attr\t" + field(id) + "\t" + field(name) + "\t" + field(value));
+}
+
+fun removeAttr(id: String, name: String) {
+    effect("rmattr\t" + field(id) + "\t" + field(name));
+}
+
+/// A line in the page's console (FrogLight's standard error, as console.log's).
+fun log(text: String) {
+    effect("log\t" + field(text));
+}
+
+/// Calls timer(id) after `ms` milliseconds, and again every `ms` when `repeat`; the same id replaces it.
+fun setTimer(id: Int, ms: Int, repeat: Bool) {
+    String again = "0";
+    if (repeat) { again = "1"; }
+    effect("timer\t" + str(id) + "\t" + str(ms) + "\t" + again);
+}
+
+fun clearTimer(id: Int) {
+    effect("cancel\t" + str(id));
+}
+
+/// A message to the host: an unbound-electron app's main process (ipcRenderer.send(channel, payload)), else
+/// FrogLight's standard output.
+fun send(channel: String, payload: String) {
+    effect("send\t" + field(channel) + "\t" + field(payload));
+}
+
+// ---- The page's own logic. ----
+
+var count = 0;
+var seconds = 0;
+
+fun showCount() {
+    setText("count", "Count: " + str(count));
+    if (count == 0) {
+        setAttr("reset", "disabled", "");
+    } else {
+        removeAttr("reset", "disabled");
+    }
+}
+
+/// The page is loaded: its first state shown, its clock started, the host told.
+export fun start(): String {
+    showCount();
+    setText("status", "Froglet logic running");
+    setTimer(1, 1000, true);
+    log("froglet: the counter page started");
+    send("ready", "counter");
+    return drain();
+}
+
+/// An event on an element that names a handler (data-on-click="increment"): `kind` the event's type, `action` the
+/// handler's name, `target` the id of the element that names the handler (the event's target or its nearest ancestor
+/// with one; "" when that element has no id).
+export fun handle(kind: String, action: String, target: String): String {
+    if (action == "increment") {
+        count = count + 1;
+        showCount();
+        if (count % 5 == 0) {
+            send("milestone", str(count));
+        }
+    } else if (action == "reset") {
+        count = 0;
+        showCount();
+        log("froglet: reset from " + target);
+    } else {
+        log("froglet: no handler " + action + " for " + kind);
+    }
+    return drain();
+}
+
+/// A timer is due.
+export fun timer(id: Int): String {
+    if (id == 1) {
+        seconds = seconds + 1;
+        setText("clock", str(seconds) + " s");
+    }
+    return drain();
+}
+
+/// A message from the host (the main process's ipc, or the page around this one).
+export fun message(channel: String, payload: String): String {
+    if (channel == "reset") {
+        count = 0;
+        showCount();
+    }
+    log("froglet: message " + channel + " " + payload);
+    return drain();
+}

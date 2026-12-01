@@ -443,6 +443,45 @@ fn capabilities(grants: &lilyframe_host::grants::Grants, net: Option<&str>) -> S
     text
 }
 
+/// The page's Froglet logic as its world: the library its site's build put in `<site>/.lily/froglet/` (lilyframe-host's
+/// froglet.rs), loaded only when `froglet-native` is granted. None, said on the standard error, otherwise: not granted,
+/// no site folder (a bundle carries no native code), no library or a broken one.
+fn froglet_world(
+    script: &lilyframe_host::froglet::Script,
+    site: Option<&str>,
+    grants: &lilyframe_host::grants::Grants,
+) -> Option<js::JsBridge> {
+    if !grants.froglet_native {
+        eprintln!(
+            "froglet: the page's logic ({}) is native code and does not run: it needs the user's grant (--grant {})",
+            script.src,
+            lilyframe_host::grants::FROGLET_NATIVE
+        );
+        return None;
+    }
+    let Some(site) = site else {
+        eprintln!("froglet: the page's logic runs only from a site's folder (--site), where its build put it");
+        return None;
+    };
+    let path = lilyframe_host::froglet::library_path(std::path::Path::new(site), script);
+    match lilyframe_host::froglet::FrogletWorld::open(&path, &script.prefix) {
+        Ok(world) => {
+            let stats = world.stats();
+            eprintln!(
+                "froglet: the page's logic runs from {} (loaded in {:.2} ms, its runtime made in {:.3} ms)",
+                path.display(),
+                stats.load.as_secs_f64() * 1000.0,
+                stats.create.as_secs_f64() * 1000.0
+            );
+            Some(js::JsBridge::froglet(world))
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            None
+        }
+    }
+}
+
 /// Whether the user approved what the project's manifest asks for (its `capability` lines), and what it asks for among
 /// lilyframe-host's capabilities: asked once at the application's first start (lilyframe-host's `approvals`), the answer
 /// kept for that folder and that request; refused without asking when the run cannot ask (a capture, a hidden window).
@@ -1590,8 +1629,26 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // (engine_prepare_context).
     let has_scripts =
         !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts() || (electron_start.is_some() && args.scripts));
-    let mut world = if has_scripts && args.scripts { js::JsBridge::new() } else { None };
-    if has_scripts && args.scripts && world.is_none() {
+    // A page whose logic is Froglet (`<script type="application/froglet">`, lilyframe-host's froglet.rs) runs it from
+    // the native library its site was built with, only when granted `froglet-native` (native code is the user's to
+    // trust, never inferred from the files beside the page); else that logic does not run at all. No JS world then.
+    let froglet_script = match dom.as_ref().filter(|_| args.scripts).map(|d| lilyframe_host::froglet::script_of(&d.document)) {
+        Some(Ok(script)) => script,
+        Some(Err(why)) => {
+            eprintln!("{why}");
+            None
+        }
+        None => None,
+    };
+    let froglet_page = froglet_script.is_some();
+    let mut world = if let Some(script) = &froglet_script {
+        froglet_world(script, args.site.as_deref(), &grants)
+    } else if has_scripts && args.scripts {
+        js::JsBridge::new()
+    } else {
+        None
+    };
+    if has_scripts && args.scripts && world.is_none() && !froglet_page {
         if bridge_listed {
             eprintln!(
                 "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
@@ -1980,6 +2037,15 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 view.pinch_scale().2
             );
             println!("exit: {presented_frames} frames presented, {unchanged_frames} laid out as the picture on screen and not drawn again");
+            if let Some(f) = world.as_ref().and_then(|w| w.froglet_stats()) {
+                println!(
+                    "exit: froglet: {} calls into the page's logic in {:.3} ms ({:.0} ns a call), {} events without a handler not sent",
+                    f.calls,
+                    f.time.as_secs_f64() * 1000.0,
+                    f.time.as_nanos() as f64 / f.calls.max(1) as f64,
+                    f.skipped
+                );
+            }
             cpuprof::report();
             break;
         }

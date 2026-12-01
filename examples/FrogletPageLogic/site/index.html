@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Froglet counter</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 0; padding: 24px; background: #f6f7f9; color: #1d2330; }
+  main { max-width: 360px; padding: 20px; background: #fff; border: 1px solid #dde1e8; border-radius: 8px; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  #count { font-size: 28px; font-weight: 600; margin: 8px 0 16px; }
+  .row { display: flex; gap: 8px; }
+  button { font: inherit; padding: 6px 14px; border: 1px solid #b9c0cc; border-radius: 6px; background: #eef1f5; }
+  button[disabled] { color: #9aa1ad; background: #f6f7f9; }
+  #increment { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+  .meta { margin-top: 16px; font-size: 13px; color: #5d6575; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Froglet counter</h1>
+  <div id="count">Count: -</div>
+  <div class="row">
+    <button id="increment" data-on-click="increment">Add one</button>
+    <button id="reset" data-on-click="reset">Reset</button>
+  </div>
+  <div class="meta"><span id="status">Waiting for the logic</span><span id="clock">0 s</span></div>
+</main>
+<!-- The page's logic: Froglet, built to .lily/froglet/logic.dll (see ../README.md), run by the host in place of JavaScript. -->
+<script type="application/froglet" src="logic.flet"></script>
+</body>
+</html>

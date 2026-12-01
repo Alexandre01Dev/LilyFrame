@@ -184,7 +184,7 @@ pub fn load(path: &Path) -> Result<&'static Api, String> {
 }
 
 #[cfg(windows)]
-mod os {
+pub(crate) mod os {
     use std::ffi::c_void;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -211,7 +211,7 @@ mod os {
 
 /// macOS and Linux: dlopen (libSystem / libc: nothing to link).
 #[cfg(unix)]
-mod os {
+pub(crate) mod os {
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     unsafe extern "C" {
         fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
@@ -247,7 +247,7 @@ mod os {
 }
 
 #[cfg(not(any(windows, unix)))]
-mod os {
+pub(crate) mod os {
     pub fn open(path: &std::path::Path) -> Result<*mut std::ffi::c_void, String> {
         Err(format!("cannot load {} on this platform", path.display()))
     }

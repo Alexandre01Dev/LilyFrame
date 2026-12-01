@@ -228,8 +228,14 @@ fn api() -> Option<&'static Api> {
     })
 }
 
-/// One isolated world with the emulated DOM (lilyframe-host's), the window's clipboard given to it.
-pub struct JsBridge(World);
+/// The page's world: one isolated world with the emulated DOM (lilyframe-host's), the window's clipboard given to it;
+/// or the page's logic in Froglet (lilyframe-host's `froglet`), a native library the page was granted to run.
+pub struct JsBridge(Inner);
+
+enum Inner {
+    Js(World),
+    Froglet(lilyframe_host::froglet::FrogletWorld),
+}
 
 impl JsBridge {
     /// The page's world, when the bridge can be found and loaded: declared what main granted it (`set_capabilities`).
@@ -251,58 +257,96 @@ impl JsBridge {
         // SAFETY: a plain call.
         let _ = LOOP_THREAD.set(unsafe { GetCurrentThreadId() });
         world.set_wake(wake_loop);
-        Some(JsBridge(world))
+        Some(JsBridge(Inner::Js(world)))
+    }
+
+    /// The page's Froglet logic as its world (no JS bridge: the page has no JavaScript).
+    pub fn froglet(world: lilyframe_host::froglet::FrogletWorld) -> JsBridge {
+        JsBridge(Inner::Froglet(world))
+    }
+
+    /// What the calls into the page's Froglet logic cost, for a Froglet page.
+    pub fn froglet_stats(&self) -> Option<lilyframe_host::froglet::Stats> {
+        match &self.0 {
+            Inner::Froglet(f) => Some(f.stats()),
+            Inner::Js(_) => None,
+        }
     }
 
     pub fn set_budget(&mut self, ms: u32) {
-        self.0.set_budget(ms);
+        if let Inner::Js(w) = &mut self.0 {
+            w.set_budget(ms);
+        }
     }
 
     pub fn trim(&mut self) {
-        self.0.trim();
+        if let Inner::Js(w) = &mut self.0 {
+            w.trim();
+        }
     }
 
-    /// The bridge's heaps (`lfjs_heap_stats`): the page's world and its workers', as JSON. None from an older bridge.
+    /// The bridge's heaps (`lfjs_heap_stats`): the page's world and its workers', as JSON. None from an older bridge
+    /// (and for a Froglet page).
     pub fn heap_stats(&mut self) -> Option<String> {
-        self.0.heap_stats()
+        match &mut self.0 {
+            Inner::Js(w) => w.heap_stats(),
+            Inner::Froglet(_) => None,
+        }
     }
 
     /// The id of the world's ports' hub, for its iframes' pages' worlds (`in_port_hub`).
     pub fn port_hub(&self) -> Option<u64> {
-        self.0.port_hub()
+        match &self.0 {
+            Inner::Js(w) => w.port_hub(),
+            Inner::Froglet(_) => None,
+        }
+    }
+
+    fn world(&mut self) -> &mut dyn JsWorld {
+        match &mut self.0 {
+            Inner::Js(w) => w,
+            Inner::Froglet(f) => f,
+        }
+    }
+
+    fn world_ref(&self) -> &dyn JsWorld {
+        match &self.0 {
+            Inner::Js(w) => w,
+            Inner::Froglet(f) => f,
+        }
     }
 }
 
 impl JsWorld for JsBridge {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
-        self.0.call(name, arg)
+        self.world().call(name, arg)
     }
 
     fn run_jobs(&mut self) -> Result<(), String> {
-        self.0.run_jobs()
+        self.world().run_jobs()
     }
 
     fn load_bytecode(&mut self, envelope: &[u8]) -> bool {
-        self.0.load_bytecode(envelope)
+        self.world().load_bytecode(envelope)
     }
 
     fn loads_bytecode_files(&self) -> bool {
-        self.0.loads_bytecode_files()
+        self.world_ref().loads_bytecode_files()
     }
 
     fn set_budget(&mut self, ms: u32) {
-        self.0.set_budget(ms);
+        self.world().set_budget(ms);
     }
 
     fn trim(&mut self) {
-        self.0.trim();
+        self.world().trim();
     }
 
     fn eval(&mut self, code: &str, filename: &str) -> Result<(), String> {
-        self.0.eval(code, filename)
+        self.world().eval(code, filename)
     }
 
     fn pending(&self) -> bool {
-        self.0.pending()
+        self.world_ref().pending()
     }
 }

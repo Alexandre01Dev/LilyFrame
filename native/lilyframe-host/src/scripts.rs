@@ -296,6 +296,11 @@ pub fn host_op_in(realm: i32, op: &str, arg: &str) -> Option<String> {
     with_calling_realm(realm, || host_op(op, arg))
 }
 
+/// Whether a call of `Scripts` into a world is in progress on this thread (host operations have a page to answer from).
+pub fn in_call() -> bool {
+    HOST.with(|h| h.borrow().is_some())
+}
+
 /// Whether the page's own realm asks (not an iframe's, not a worker's).
 fn asked_by_page() -> bool {
     CALLER.with(|c| c.get()) == REALM_PAGE

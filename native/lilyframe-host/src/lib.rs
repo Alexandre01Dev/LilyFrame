@@ -22,6 +22,7 @@ pub mod electron;
 pub mod ffi;
 pub mod field;
 pub mod files;
+pub mod froglet;
 pub mod frames;
 pub mod inspect;
 pub mod inspect_agent;
