@@ -4067,6 +4067,16 @@ mod tests {
         let world = super::froglet_world(&script, Some(&site_text), &granted);
         assert!(world.is_some(), "the granted logic of a site did not run");
         drop(world);
+        // The same library in a folder that holds what a server answered (an Electron window's spool, marked by its
+        // INIT): not run, granted or not.
+        let mirror = std::env::temp_dir().join(format!("froglight-froglet-mirror-{}", std::process::id()));
+        let mirrored = lilyframe_host::froglet::library_path(&mirror, &script);
+        std::fs::create_dir_all(mirrored.parent().unwrap()).unwrap();
+        std::fs::copy(&lib, &mirrored).unwrap();
+        lilyframe_host::froglet::mark_mirror(&mirror);
+        let mirror_text = mirror.to_string_lossy().into_owned();
+        assert!(super::froglet_world(&script, Some(&mirror_text), &granted).is_none(), "ran from a server's bytes");
+        let _ = std::fs::remove_dir_all(&mirror);
         // A prefix that is no lower-case C identifier names no library, granted or not.
         let outside = lilyframe_host::froglet::Script { src: "../../logic.flet".into(), prefix: "Logic".into() };
         assert!(super::froglet_world(&outside, Some(&site_text), &granted).is_none(), "an upper-case prefix");

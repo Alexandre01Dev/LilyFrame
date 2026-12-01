@@ -1056,6 +1056,27 @@ mod tests {
         // Delays outside an i64 or below zero: refused, clamped.
         assert!(parse_effects("timer\t1\t99999999999999999999\t0").is_err());
         assert_eq!(parse_effects("timer\t1\t-5\t0").unwrap(), vec![Effect::Timer { id: 1, ms: 0.0, repeat: false }]);
+        // Above the longest delay a timer takes (as setTimeout's): that delay.
+        let longest = crate::scripts::MAX_TIMER_DELAY_MS as f64;
+        assert_eq!(parse_effects(&format!("timer\t1\t{}\t1", i64::MAX)).unwrap(), vec![Effect::Timer { id: 1, ms: longest, repeat: true }]);
+        // Lines ending in CR LF: the CR is the line's end, not its last field's.
+        assert_eq!(
+            parse_effects("log\ta\r\ntext\tx\tb\r\n").unwrap(),
+            vec![Effect::Log("a".into()), Effect::Text { id: "x".into(), text: "b".into() }]
+        );
+    }
+
+    /// An attribute's name is a plain one: a letter first, then letters, digits, `-_:.`, at most 256 characters.
+    #[test]
+    fn attribute_names_are_plain_names() {
+        for name in ["1x", "-x", "_x", ":x", ".x", "x y", "x\"", "x=", "x>"] {
+            assert!(parse_effects(&format!("attr\tx\t{name}\tv")).unwrap_err().contains("no attribute's name"), "{name:?}");
+            assert!(parse_effects(&format!("rmattr\tx\t{name}")).is_err(), "{name:?}");
+        }
+        let longest = format!("a{}", "b".repeat(255));
+        assert!(parse_effects(&format!("attr\tx\t{longest}\tv")).is_ok());
+        assert!(parse_effects(&format!("attr\tx\t{longest}b\tv")).unwrap_err().contains("no attribute's name"));
+        assert!(parse_effects("rmattr\tx\tonclick").is_err() && parse_effects("rmattr\tx\tdata-x").is_ok());
     }
 
     #[test]
@@ -1312,10 +1333,23 @@ mod tests {
         let far = Script { src: "../../../elsewhere/logic.flet".into(), prefix: "logic".into() };
         assert_eq!(locate(&site, &far).unwrap(), found);
         // A prefix that is no lower-case identifier, made by hand: never a path.
-        for prefix in ["", "..", "../logic", "..\\logic", "Logic", "LOGIC", "lo-gic", "lo.gic", "9logic", "c:logic", "logic ", "logic\0"] {
+        let long = "a".repeat(65);
+        for prefix in
+            ["", "..", "../logic", "..\\logic", "Logic", "LOGIC", "lOgic", "logiC", "lo-gic", "lo.gic", "9logic", "c:logic", "logic ", "logic\0", &long]
+        {
             let script = Script { src: format!("{prefix}.flet"), prefix: prefix.into() };
-            assert!(locate(&site, &script).is_err(), "{prefix:?} was located");
+            let e = locate(&site, &script).unwrap_err();
+            assert!(e.contains("no library's name"), "{prefix:?}: {e}");
         }
+        // Lower-case identifiers up to 64 characters are names (none of these was built).
+        for prefix in ["_logic", "logic_2", &"a".repeat(64)] {
+            let script = Script { src: format!("{prefix}.flet"), prefix: prefix.into() };
+            assert!(locate(&site, &script).unwrap_err().contains("no library at"), "{prefix:?}");
+        }
+        // A folder where the library should be is no library.
+        let dir_script = Script { src: "folder.flet".into(), prefix: "folder".into() };
+        std::fs::create_dir_all(lib_dir.join("folder").with_extension(&ext)).unwrap();
+        assert!(locate(&site, &dir_script).unwrap_err().contains("no library at"));
         // A site that is not there.
         assert!(locate(&root.join("missing"), &logic()).is_err());
         let _ = std::fs::remove_dir_all(&root);

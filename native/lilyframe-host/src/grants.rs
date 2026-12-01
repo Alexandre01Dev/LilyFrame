@@ -614,6 +614,7 @@ mod tests {
         assert!(declared.froglet_native && declared.pty);
         assert_eq!(bridge, "capability pty\n");
         assert!(super::declared("capability froglet-native yes\n").is_err(), "it takes no word");
+        assert!(!super::declared("capability froglet-native off\n").unwrap().0.froglet_native, "off is off");
         let mut merged = Grants::parse_option("pty").unwrap();
         merged.merge(&g);
         assert_eq!(merged.names(), vec![PTY, FROGLET_NATIVE]);
